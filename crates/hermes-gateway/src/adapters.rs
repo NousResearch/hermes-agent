@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -77,6 +77,12 @@ pub(crate) const MAX_SANITIZED_ERROR_BYTES: usize = 512;
 
 /// Maximum character count accepted in one Telegram message.
 const TELEGRAM_MESSAGE_MAX_CHARS: usize = 4_096;
+
+/// Maximum number of rich Markdown chunks sent for one response.
+pub const TELEGRAM_MAX_RICH_CHUNKS: usize = 20;
+
+/// Default minimum delay between Telegram streaming-draft updates.
+pub const DEFAULT_DRAFT_EDIT_INTERVAL_MS: u64 = 500;
 
 /// Maximum automatic retries after a Telegram HTTP 429 response.
 const MAX_TELEGRAM_429_RETRIES: u8 = 2;
@@ -745,6 +751,7 @@ impl TelegramAdapter {
     ) -> HermesResult<()> {
         self.send_html_with_fallback(chat_id, html, html, message_thread_id, reply_markup)
             .await
+            .map(|_| ())
     }
 
     /// Convert Markdown to Telegram HTML and send it, falling back to the
@@ -761,6 +768,70 @@ impl TelegramAdapter {
         let html = markdown_to_telegram_html(markdown);
         self.send_html_with_fallback(chat_id, &html, markdown, message_thread_id, reply_markup)
             .await
+            .map(|_| ())
+    }
+
+    /// Send rich Markdown and return Telegram's identifier for the new message.
+    ///
+    /// # Errors
+    ///
+    /// Returns validation, transport, or Bot API errors. Also returns a protocol
+    /// error when a successful `sendMessage` response omits `result.message_id`.
+    pub async fn send_rich_message_returning_id(
+        &self,
+        chat_id: &str,
+        markdown: &str,
+        message_thread_id: Option<i64>,
+        reply_markup: Option<&InlineKeyboardMarkup>,
+    ) -> HermesResult<i64> {
+        let html = markdown_to_telegram_html(markdown);
+        let result = self
+            .send_html_with_fallback(chat_id, &html, markdown, message_thread_id, reply_markup)
+            .await?;
+        result
+            .get("message_id")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| {
+                HermesError::Protocol("Telegram sendMessage response missing message_id".to_owned())
+            })
+    }
+
+    /// Send rich Markdown in Telegram-sized chunks inside an optional topic.
+    ///
+    /// At most [`TELEGRAM_MAX_RICH_CHUNKS`] messages are sent. `reply_markup_on_last`
+    /// is validated before the first request and attached only to the last chunk.
+    ///
+    /// # Errors
+    ///
+    /// Returns validation errors before sending, or the first transport or Bot API
+    /// error encountered while sending a chunk.
+    pub async fn send_rich_chunked_in_thread(
+        &self,
+        chat_id: &str,
+        markdown: &str,
+        message_thread_id: Option<i64>,
+        reply_markup_on_last: Option<&InlineKeyboardMarkup>,
+    ) -> HermesResult<usize> {
+        ensure_chat_id(chat_id)?;
+        if let Some(markup) = reply_markup_on_last {
+            markup.validate()?;
+        }
+        let mut chunks = chunk_markdown_message(markdown, TELEGRAM_MESSAGE_MAX_CHARS);
+        if chunks.is_empty() {
+            return Ok(0);
+        }
+        cap_rich_chunks(&mut chunks);
+        let sent = chunks.len();
+        for (index, chunk) in chunks.iter().enumerate() {
+            let reply_markup = if index + 1 == sent {
+                reply_markup_on_last
+            } else {
+                None
+            };
+            self.send_rich_message(chat_id, chunk, message_thread_id, reply_markup)
+                .await?;
+        }
+        Ok(sent)
     }
 
     /// Send one HTML message, falling back to plain text when HTML expansion
@@ -772,7 +843,7 @@ impl TelegramAdapter {
         plain_text: &str,
         message_thread_id: Option<i64>,
         reply_markup: Option<&InlineKeyboardMarkup>,
-    ) -> HermesResult<()> {
+    ) -> HermesResult<serde_json::Value> {
         ensure_chat_id(chat_id)?;
         if let Some(markup) = reply_markup {
             markup.validate()?;
@@ -788,8 +859,7 @@ impl TelegramAdapter {
                 message_thread_id,
                 reply_markup,
             };
-            let _: serde_json::Value = self.api_request("sendMessage", &plain, 0).await?;
-            return Ok(());
+            return self.api_request("sendMessage", &plain, 0).await;
         }
         ensure_telegram_message_text(html)?;
         let payload = TelegramSendMessage {
@@ -802,7 +872,7 @@ impl TelegramAdapter {
         let result: HermesResult<serde_json::Value> =
             self.api_request("sendMessage", &payload, 0).await;
         match result {
-            Ok(_) => Ok(()),
+            Ok(value) => Ok(value),
             Err(error) if is_telegram_http_400(&error) => {
                 if ensure_telegram_message_text(plain_text).is_err() {
                     return Err(error);
@@ -814,8 +884,7 @@ impl TelegramAdapter {
                     message_thread_id,
                     reply_markup,
                 };
-                let _: serde_json::Value = self.api_request("sendMessage", &plain, 0).await?;
-                Ok(())
+                self.api_request("sendMessage", &plain, 0).await
             }
             Err(error) => Err(error),
         }
@@ -827,6 +896,55 @@ impl TelegramAdapter {
     /// [`TelegramAdapter::send_html_message`] applies when `parse_mode_html` is
     /// true and Telegram returns HTTP 400.
     pub async fn edit_message_text(
+        &self,
+        chat_id: &str,
+        message_id: i64,
+        text: &str,
+        parse_mode_html: bool,
+        reply_markup: Option<&InlineKeyboardMarkup>,
+    ) -> HermesResult<()> {
+        let result = self
+            .edit_message_text_once(chat_id, message_id, text, parse_mode_html, reply_markup)
+            .await;
+        match result {
+            Err(error) if parse_mode_html && is_telegram_http_400(&error) => {
+                self.edit_message_text_once(chat_id, message_id, text, false, reply_markup)
+                    .await
+            }
+            other => other,
+        }
+    }
+
+    async fn edit_rich_message_text(
+        &self,
+        chat_id: &str,
+        message_id: i64,
+        markdown: &str,
+        reply_markup: Option<&InlineKeyboardMarkup>,
+    ) -> HermesResult<()> {
+        let html = markdown_to_telegram_html(markdown);
+        if html.chars().count() > TELEGRAM_MESSAGE_MAX_CHARS
+            && markdown.chars().count() <= TELEGRAM_MESSAGE_MAX_CHARS
+        {
+            return self
+                .edit_message_text_once(chat_id, message_id, markdown, false, reply_markup)
+                .await;
+        }
+        let result = self
+            .edit_message_text_once(chat_id, message_id, &html, true, reply_markup)
+            .await;
+        match result {
+            Err(error)
+                if is_telegram_http_400(&error) && !is_telegram_message_not_modified(&error) =>
+            {
+                self.edit_message_text_once(chat_id, message_id, markdown, false, reply_markup)
+                    .await
+            }
+            other => other,
+        }
+    }
+
+    async fn edit_message_text_once(
         &self,
         chat_id: &str,
         message_id: i64,
@@ -847,23 +965,8 @@ impl TelegramAdapter {
             parse_mode: parse_mode_html.then_some("HTML"),
             reply_markup,
         };
-        let result: HermesResult<serde_json::Value> =
-            self.api_request("editMessageText", &payload, 0).await;
-        match result {
-            Ok(_) => Ok(()),
-            Err(error) if parse_mode_html && is_telegram_http_400(&error) => {
-                let plain = TelegramEditMessageText {
-                    chat_id,
-                    message_id,
-                    text,
-                    parse_mode: None,
-                    reply_markup,
-                };
-                let _: serde_json::Value = self.api_request("editMessageText", &plain, 0).await?;
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
+        let _: serde_json::Value = self.api_request("editMessageText", &payload, 0).await?;
+        Ok(())
     }
 
     /// Answer a Telegram inline-keyboard callback query.
@@ -971,6 +1074,242 @@ impl TelegramAdapter {
             self.bot_token.as_str(),
         )
         .await
+    }
+}
+
+/// Throttled controller for a Telegram `editMessageText` streaming draft.
+pub struct TelegramDraftStreamer {
+    chat_id: String,
+    message_thread_id: Option<i64>,
+    message_id: Option<i64>,
+    min_interval: Duration,
+    last_sent_at: Option<Instant>,
+    last_sent_text: String,
+    cooldown_until: Option<Instant>,
+    max_draft_chars: usize,
+}
+
+impl TelegramDraftStreamer {
+    /// Create a streaming-draft controller for a chat and optional forum topic.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error when `chat_id` is empty or contains control
+    /// characters.
+    pub fn new(chat_id: impl Into<String>, message_thread_id: Option<i64>) -> HermesResult<Self> {
+        let chat_id = chat_id.into();
+        ensure_chat_id(&chat_id)?;
+        Ok(Self {
+            chat_id,
+            message_thread_id,
+            message_id: None,
+            min_interval: Duration::from_millis(DEFAULT_DRAFT_EDIT_INTERVAL_MS),
+            last_sent_at: None,
+            last_sent_text: String::new(),
+            cooldown_until: None,
+            max_draft_chars: TELEGRAM_MESSAGE_MAX_CHARS.clamp(1, TELEGRAM_MESSAGE_MAX_CHARS),
+        })
+    }
+
+    /// Set the minimum interval between draft updates.
+    #[must_use]
+    pub fn with_min_interval(mut self, interval: Duration) -> Self {
+        self.min_interval = interval;
+        self
+    }
+
+    /// Return the Telegram message identifier after the first successful send.
+    #[must_use]
+    pub fn message_id(&self) -> Option<i64> {
+        self.message_id
+    }
+
+    /// Whether `candidate` should be sent at `now`.
+    #[must_use]
+    pub fn should_flush(&self, candidate: &str, now: Instant) -> bool {
+        let candidate = candidate.trim();
+        if candidate.is_empty() || candidate == self.last_sent_text.trim() {
+            return false;
+        }
+        if self.cooldown_until.is_some_and(|cooldown| now < cooldown) {
+            return false;
+        }
+        self.last_sent_at
+            .is_none_or(|last_sent| now.saturating_duration_since(last_sent) >= self.min_interval)
+    }
+
+    /// Send or edit a draft when its preview has changed and throttle windows allow.
+    ///
+    /// HTTP 400 `message is not modified` responses are acknowledged without an
+    /// error. Exhausted HTTP 429 responses set a best-effort cooldown and return
+    /// `Ok(false)` instead of interrupting the caller's turn.
+    ///
+    /// # Errors
+    ///
+    /// Returns validation, transport, protocol, or other Bot API errors from the
+    /// underlying send or edit operation.
+    pub async fn update(
+        &mut self,
+        adapter: &TelegramAdapter,
+        markdown: &str,
+    ) -> HermesResult<bool> {
+        let preview = draft_preview(markdown, self.max_draft_chars);
+        if !self.should_flush(&preview, Instant::now()) {
+            return Ok(false);
+        }
+        let Some(message_id) = self.message_id else {
+            let result = adapter
+                .send_rich_message_returning_id(
+                    &self.chat_id,
+                    &preview,
+                    self.message_thread_id,
+                    None,
+                )
+                .await;
+            return match result {
+                Ok(message_id) => {
+                    self.message_id = Some(message_id);
+                    self.record_sent(&preview);
+                    Ok(true)
+                }
+                Err(error) if is_telegram_rate_limited(&error) => {
+                    self.apply_rate_limit_cooldown(&error);
+                    Ok(false)
+                }
+                Err(error) => Err(error),
+            };
+        };
+        let result = adapter
+            .edit_rich_message_text(&self.chat_id, message_id, &preview, None)
+            .await;
+        match result {
+            Ok(()) => {
+                self.record_sent(&preview);
+                Ok(true)
+            }
+            Err(error) if is_telegram_message_not_modified(&error) => {
+                self.record_sent(&preview);
+                Ok(false)
+            }
+            Err(error) if is_telegram_rate_limited(&error) => {
+                self.apply_rate_limit_cooldown(&error);
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Finish the draft with the final Markdown and optional inline keyboard.
+    ///
+    /// A single-chunk response edits the draft in place. A multi-chunk response
+    /// edits the draft with the first chunk and sends the rest separately, while
+    /// an unused streamer delegates to rich chunked sending. The same
+    /// [`TELEGRAM_MAX_RICH_CHUNKS`] cap applies in every case.
+    ///
+    /// # Errors
+    ///
+    /// Returns validation, transport, protocol, or Bot API errors. An HTTP 400
+    /// `message is not modified` response is treated as an applied final edit.
+    pub async fn finish(
+        &mut self,
+        adapter: &TelegramAdapter,
+        final_markdown: &str,
+        reply_markup: Option<&InlineKeyboardMarkup>,
+    ) -> HermesResult<()> {
+        if final_markdown.trim().is_empty() {
+            return Ok(());
+        }
+        if let Some(markup) = reply_markup {
+            markup.validate()?;
+        }
+        let Some(message_id) = self.message_id else {
+            return adapter
+                .send_rich_chunked_in_thread(
+                    &self.chat_id,
+                    final_markdown,
+                    self.message_thread_id,
+                    reply_markup,
+                )
+                .await
+                .map(|_| ());
+        };
+        let chunks = chunk_markdown_message(final_markdown, TELEGRAM_MESSAGE_MAX_CHARS);
+        let [final_chunk] = chunks.as_slice() else {
+            return self
+                .finish_multiple(adapter, message_id, chunks, reply_markup)
+                .await;
+        };
+        if final_markdown == self.last_sent_text && reply_markup.is_none() {
+            return Ok(());
+        }
+        self.finish_single(adapter, message_id, final_chunk, reply_markup)
+            .await
+    }
+
+    async fn finish_single(
+        &mut self,
+        adapter: &TelegramAdapter,
+        message_id: i64,
+        final_chunk: &str,
+        reply_markup: Option<&InlineKeyboardMarkup>,
+    ) -> HermesResult<()> {
+        let result = adapter
+            .edit_rich_message_text(&self.chat_id, message_id, final_chunk, reply_markup)
+            .await;
+        match result {
+            Err(error) if !is_telegram_message_not_modified(&error) => return Err(error),
+            Ok(()) | Err(_) => {}
+        }
+        self.record_sent(final_chunk);
+        Ok(())
+    }
+
+    async fn finish_multiple(
+        &mut self,
+        adapter: &TelegramAdapter,
+        message_id: i64,
+        mut chunks: Vec<String>,
+        reply_markup: Option<&InlineKeyboardMarkup>,
+    ) -> HermesResult<()> {
+        cap_rich_chunks(&mut chunks);
+        let Some((first, remaining)) = chunks.split_first() else {
+            return Ok(());
+        };
+        let result = adapter
+            .edit_rich_message_text(&self.chat_id, message_id, first, None)
+            .await;
+        match result {
+            Err(error) if !is_telegram_message_not_modified(&error) => return Err(error),
+            Ok(()) | Err(_) => {}
+        }
+        self.record_sent(first);
+        let last_index = chunks.len().saturating_sub(1);
+        for (offset, chunk) in remaining.iter().enumerate() {
+            let index = offset + 1;
+            let markup = if index == last_index {
+                reply_markup
+            } else {
+                None
+            };
+            adapter
+                .send_rich_message(&self.chat_id, chunk, self.message_thread_id, markup)
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn apply_rate_limit_cooldown(&mut self, error: &HermesError) {
+        let seconds = telegram_retry_after_seconds(error)
+            .unwrap_or(2)
+            .clamp(1, 60);
+        self.cooldown_until = Some(Instant::now() + Duration::from_secs(seconds));
+    }
+
+    fn record_sent(&mut self, text: &str) {
+        self.last_sent_text.clear();
+        self.last_sent_text.push_str(text);
+        self.last_sent_at = Some(Instant::now());
+        self.cooldown_until = None;
     }
 }
 
@@ -1169,6 +1508,62 @@ fn is_telegram_http_400(error: &HermesError) -> bool {
         return false;
     };
     text.contains("returned HTTP 400") || text.contains("failed (code 400):")
+}
+
+fn is_telegram_message_not_modified(error: &HermesError) -> bool {
+    let HermesError::Provider(text) = error else {
+        return false;
+    };
+    is_telegram_http_400(error) && text.contains("message is not modified")
+}
+
+fn is_telegram_rate_limited(error: &HermesError) -> bool {
+    let HermesError::Provider(text) = error else {
+        return false;
+    };
+    text.contains("returned HTTP 429") || text.contains("failed (code 429):")
+}
+
+fn telegram_retry_after_seconds(error: &HermesError) -> Option<u64> {
+    if !is_telegram_rate_limited(error) {
+        return None;
+    }
+    let HermesError::Provider(text) = error else {
+        return None;
+    };
+    let json_start = text.find('{')?;
+    let body = serde_json::from_str::<serde_json::Value>(&text[json_start..]).ok()?;
+    body.get("parameters")?.get("retry_after")?.as_u64()
+}
+
+fn draft_preview(markdown: &str, max_chars: usize) -> String {
+    if markdown_char_count(markdown) <= max_chars {
+        return markdown.to_owned();
+    }
+    if max_chars <= 3 {
+        return ".".repeat(max_chars);
+    }
+    let (head, _) = split_at_markdown_chars(markdown, max_chars - 3);
+    let mut preview = String::with_capacity(head.len() + 3);
+    preview.push_str(head);
+    preview.push_str("...");
+    preview
+}
+
+fn cap_rich_chunks(chunks: &mut Vec<String>) {
+    const NOTICE: &str = "\n\n[truncated]";
+    if chunks.len() <= TELEGRAM_MAX_RICH_CHUNKS {
+        return;
+    }
+    chunks.truncate(TELEGRAM_MAX_RICH_CHUNKS);
+    if let Some(last) = chunks.last_mut() {
+        let keep = TELEGRAM_MESSAGE_MAX_CHARS.saturating_sub(markdown_char_count(NOTICE));
+        let (head, _) = split_at_markdown_chars(last, keep);
+        let mut final_chunk = String::with_capacity(head.len() + NOTICE.len());
+        final_chunk.push_str(head);
+        final_chunk.push_str(NOTICE);
+        *last = final_chunk;
+    }
 }
 
 /// Maximum nested inline Markdown formatting depth.
@@ -1796,16 +2191,66 @@ fn chunk_markdown_hard(text: &str, max_chars: usize) -> Vec<String> {
     chunks
 }
 
+fn is_pipe_table_row(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with('|') && trimmed[1..].contains('|')
+}
+
+fn is_pipe_table_separator(line: &str) -> bool {
+    let trimmed = line.trim().trim_matches('|');
+    !trimmed.is_empty()
+        && trimmed.split('|').all(|cell| {
+            let cell = cell.trim().trim_matches(':');
+            !cell.is_empty() && cell.chars().all(|ch| ch == '-')
+        })
+}
+
+fn pipe_table_header(header: &str, separator: &str) -> String {
+    format!(
+        "{}\n{}",
+        header.trim_end_matches(['\r', '\n']),
+        separator.trim_end_matches(['\r', '\n'])
+    )
+}
+
+fn append_pipe_table_row(
+    row: &str,
+    header: &str,
+    chunks: &mut Vec<String>,
+    current: &mut String,
+    max_chars: usize,
+) {
+    if markdown_char_count(current) + markdown_char_count(row) <= max_chars {
+        current.push_str(row);
+        return;
+    }
+    if !current.is_empty() {
+        chunks.push(std::mem::take(current));
+    }
+    let repeated_len = markdown_char_count(header)
+        .saturating_add(1)
+        .saturating_add(markdown_char_count(row));
+    if repeated_len <= max_chars {
+        current.push_str(header);
+        current.push('\n');
+        current.push_str(row);
+    } else {
+        append_plain_chunk_text(row, chunks, current, max_chars);
+    }
+}
+
 /// Split Markdown into UTF-8-safe chunks of at most `max_chars` characters.
 ///
 /// Splitting is fence-aware: when a boundary falls inside a fenced code block,
 /// the current chunk is closed with the same fence marker and the next chunk is
-/// reopened with the same marker and language tag.  For `max_chars >= 16` every
-/// returned chunk respects the limit, including synthetic fence lines.  Input
-/// that already fits is returned untouched, and empty input yields no chunks.
-/// This helper is independent of [`PrefixStableStreamer`]; streaming invariants
-/// are unchanged.
+/// reopened with the same marker and language tag. For `max_chars >= 16` every
+/// returned chunk respects the limit, including synthetic fence lines. Pipe table
+/// continuations repeat the two-line header and separator when they fit with the
+/// next row. Input that already fits is returned untouched, and empty input yields
+/// no chunks. This helper is independent of [`PrefixStableStreamer`]; streaming
+/// invariants are unchanged.
 #[allow(clippy::cognitive_complexity)]
+#[must_use]
 pub fn chunk_markdown_message(text: &str, max_chars: usize) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
@@ -1823,7 +2268,9 @@ pub fn chunk_markdown_message(text: &str, max_chars: usize) -> Vec<String> {
     let mut chunks = Vec::new();
     let mut current = String::new();
     let mut open_fence: Option<MarkdownFence> = None;
-    for line in text.split_inclusive('\n') {
+    let mut table_header: Option<String> = None;
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
         if let Some(fence) = open_fence.clone() {
             if is_chunk_fence_close(line, &fence) {
                 if markdown_char_count(&current) + markdown_char_count(line) > max_chars {
@@ -1845,6 +2292,7 @@ pub fn chunk_markdown_message(text: &str, max_chars: usize) -> Vec<String> {
             continue;
         }
         if let Some(fence) = chunk_fence_open(line) {
+            table_header = None;
             if !current.is_empty() {
                 chunks.push(std::mem::take(&mut current));
             }
@@ -1856,6 +2304,31 @@ pub fn chunk_markdown_message(text: &str, max_chars: usize) -> Vec<String> {
             open_fence = Some(fence);
             continue;
         }
+        if let Some(header) = table_header.as_ref() {
+            if is_pipe_table_row(line) {
+                append_pipe_table_row(line, header, &mut chunks, &mut current, max_chars);
+                continue;
+            }
+            table_header = None;
+        }
+        let starts_table = lines
+            .peek()
+            .is_some_and(|next| is_pipe_table_row(line) && is_pipe_table_separator(next));
+        if starts_table {
+            if !current.is_empty() {
+                chunks.push(std::mem::take(&mut current));
+            }
+            let Some(separator) = lines.next() else {
+                continue;
+            };
+            let initial = format!("{line}{separator}");
+            append_plain_chunk_text(&initial, &mut chunks, &mut current, max_chars);
+            let header = pipe_table_header(line, separator);
+            if markdown_char_count(&header) <= max_chars {
+                table_header = Some(header);
+            }
+            continue;
+        }
         append_plain_chunk_text(line, &mut chunks, &mut current, max_chars);
     }
     if !current.is_empty() {
@@ -1865,6 +2338,115 @@ pub fn chunk_markdown_message(text: &str, max_chars: usize) -> Vec<String> {
         chunks.push(current);
     }
     chunks
+}
+
+const MAX_EXTRACTED_MEDIA_MARKERS: usize = 16;
+
+/// Extract `MEDIA:<path>` markers and return cleaned text and unique paths.
+///
+/// Marker lines are removed, and inline whitespace-delimited markers are removed
+/// without joining the surrounding words. Paths retain their exact spelling and
+/// first-seen order, so underscore suffixes remain distinct. Empty paths, control
+/// characters, and parent-directory components are rejected. At most 16 paths are
+/// returned; file access remains subject to the caller's path policy.
+#[must_use]
+pub fn extract_media_markers(text: &str) -> (String, Vec<String>) {
+    let mut media = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut cleaned = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let (content, has_newline) = match line.strip_suffix('\n') {
+            Some(content) => (content, true),
+            None => (line, false),
+        };
+        let trimmed = content.trim_start_matches([' ', '\t']);
+        if let Some(rest) = trimmed.strip_prefix("MEDIA:") {
+            collect_media_path(rest, &mut media, &mut seen);
+            continue;
+        }
+        cleaned.push_str(&extract_inline_media_markers(
+            content, &mut media, &mut seen,
+        ));
+        if has_newline {
+            cleaned.push('\n');
+        }
+    }
+    (cleaned, media)
+}
+
+#[allow(clippy::cognitive_complexity)]
+fn extract_inline_media_markers(
+    line: &str,
+    media: &mut Vec<String>,
+    seen: &mut BTreeSet<String>,
+) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut scan_from = 0usize;
+    let mut copy_from = 0usize;
+    while scan_from < line.len() {
+        let Some(relative) = line[scan_from..].find("MEDIA:") else {
+            break;
+        };
+        let marker = scan_from + relative;
+        let token_start = marker == 0
+            || line[..marker]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+        if !token_start {
+            scan_from = marker + "MEDIA:".len();
+            continue;
+        }
+        out.push_str(&line[copy_from..marker]);
+        let mut path_start = marker + "MEDIA:".len();
+        while let Some(ch) = line[path_start..].chars().next() {
+            if ch == ' ' || ch == '\t' {
+                path_start += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let mut path_end = path_start;
+        for (offset, ch) in line[path_start..].char_indices() {
+            if ch.is_whitespace() {
+                break;
+            }
+            path_end = path_start + offset + ch.len_utf8();
+        }
+        collect_media_path(&line[path_start..path_end], media, seen);
+        while out.ends_with(' ') || out.ends_with('\t') {
+            let _ = out.pop();
+        }
+        let mut tail_start = path_end;
+        while let Some(ch) = line[tail_start..].chars().next() {
+            if ch == ' ' || ch == '\t' {
+                tail_start += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if !out.is_empty() && tail_start < line.len() {
+            out.push(' ');
+        }
+        copy_from = tail_start;
+        scan_from = tail_start;
+    }
+    out.push_str(&line[copy_from..]);
+    out
+}
+
+fn collect_media_path(raw: &str, media: &mut Vec<String>, seen: &mut BTreeSet<String>) {
+    let path = raw.trim();
+    if path.is_empty()
+        || path.chars().any(|ch| ch == '\0' || ch.is_control())
+        || path.split(['/', '\\']).any(|part| part == "..")
+        || media.len() >= MAX_EXTRACTED_MEDIA_MARKERS
+    {
+        return;
+    }
+    if seen.insert(path.to_owned()) {
+        media.push(path.to_owned());
+    }
 }
 
 /// Discord webhook adapter.
@@ -3353,6 +3935,40 @@ mod tests {
     }
 
     #[test]
+    fn chunk_markdown_message_repeats_table_header_across_chunks_without_overflow() {
+        use super::chunk_markdown_message;
+
+        let table =
+            "| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n| 7 | 8 |\n| 9 | 10 |";
+        let chunks = chunk_markdown_message(table, 35);
+        assert_eq!(chunks.len(), 5, "{chunks:?}");
+        for chunk in &chunks {
+            assert!(chunk.chars().count() <= 35, "{chunk:?}");
+            assert!(chunk.starts_with("| a | b |\n| --- | --- |\n"), "{chunk:?}");
+        }
+        assert!(chunks[0].contains("| 1 | 2 |"));
+        assert!(chunks[1].contains("| 3 | 4 |"));
+        assert!(chunks[4].contains("| 9 | 10 |"));
+    }
+
+    #[test]
+    fn extract_media_markers_preserves_distinct_underscore_suffixes() {
+        use super::extract_media_markers;
+
+        let (cleaned, media) = extract_media_markers(
+            "MEDIA:/tmp/chart_v2_final.png\nMEDIA:/tmp/chart_v2.png\nMEDIA:/tmp/chart_v2_final.png\nbody MEDIA:/tmp/chart_v2.png done",
+        );
+        assert_eq!(cleaned, "body done");
+        assert_eq!(
+            media,
+            vec![
+                "/tmp/chart_v2_final.png".to_owned(),
+                "/tmp/chart_v2.png".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
     fn inline_keyboard_rejects_oversized_callback_data() {
         use super::{InlineKeyboardButton, InlineKeyboardMarkup};
 
@@ -3374,6 +3990,24 @@ mod tests {
         calls: Arc<Mutex<Vec<(String, Value)>>>,
         fail_html: Arc<AtomicBool>,
         retry_once: Arc<AtomicBool>,
+        rate_limit_edits: Arc<AtomicBool>,
+        message_not_modified: Arc<AtomicBool>,
+    }
+
+    fn telegram_rate_limit_response() -> Response {
+        let body = json!({
+            "ok": false,
+            "error_code": 429,
+            "description": "Too Many Requests",
+            "parameters": {"retry_after": 0},
+        })
+        .to_string();
+        Response::builder()
+            .status(StatusCode::TOO_MANY_REQUESTS)
+            .header("retry-after", "0")
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
     }
 
     async fn rich_api_request(
@@ -3401,22 +4035,155 @@ mod tests {
             )
                 .into_response();
         }
-        if state.retry_once.swap(false, Ordering::SeqCst) {
-            let body = json!({
-                "ok": false,
-                "error_code": 429,
-                "description": "Too Many Requests",
-                "parameters": {"retry_after": 0},
-            })
-            .to_string();
-            return Response::builder()
-                .status(StatusCode::TOO_MANY_REQUESTS)
-                .header("retry-after", "0")
-                .header("content-type", "application/json")
-                .body(Body::from(body))
-                .unwrap();
+        if method == "editMessageText" && state.rate_limit_edits.load(Ordering::SeqCst) {
+            return telegram_rate_limit_response();
         }
-        Json(json!({"ok": true, "result": {}})).into_response()
+        if method == "editMessageText" && state.message_not_modified.load(Ordering::SeqCst) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "error_code": 400,
+                    "description": "Bad Request: message is not modified",
+                })),
+            )
+                .into_response();
+        }
+        if state.retry_once.swap(false, Ordering::SeqCst) {
+            return telegram_rate_limit_response();
+        }
+        let result = if method == "sendMessage" {
+            json!({"message_id": 55})
+        } else {
+            json!({})
+        };
+        Json(json!({"ok": true, "result": result})).into_response()
+    }
+
+    #[tokio::test]
+    async fn draft_streamer_throttles_dedups_and_respects_cooldown() {
+        use std::time::Instant;
+
+        use super::{TelegramAdapter, TelegramDraftStreamer};
+
+        let state = RichApiState::default();
+        let app = Router::new()
+            .route("/bot{token}/{method}", post(rich_api_request))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let adapter = TelegramAdapter::with_loopback_api_base(
+            "123456:rich_Draft-9",
+            format!("http://{addr}"),
+            "pairing-key",
+        )
+        .unwrap();
+        let mut streamer = TelegramDraftStreamer::new("42", Some(77))
+            .unwrap()
+            .with_min_interval(Duration::from_secs(60));
+        assert!(TelegramDraftStreamer::new(" \n", None).is_err());
+        assert!(!streamer.should_flush(" \n", Instant::now()));
+        assert!(!streamer.update(&adapter, "").await.unwrap());
+        assert!(streamer.update(&adapter, "**first**").await.unwrap());
+        assert_eq!(streamer.message_id(), Some(55));
+        assert!(!streamer.update(&adapter, "**first**").await.unwrap());
+        assert!(!streamer.update(&adapter, "**second**").await.unwrap());
+        assert_eq!(state.calls.lock().unwrap().len(), 1);
+
+        streamer = streamer.with_min_interval(Duration::ZERO);
+        assert!(streamer.update(&adapter, "**second**").await.unwrap());
+        assert_eq!(state.calls.lock().unwrap().len(), 2);
+        state.message_not_modified.store(true, Ordering::SeqCst);
+        assert!(!streamer.update(&adapter, "**third**").await.unwrap());
+        assert!(!streamer.update(&adapter, "**third**").await.unwrap());
+        assert_eq!(state.calls.lock().unwrap().len(), 3);
+
+        state.message_not_modified.store(false, Ordering::SeqCst);
+        state.rate_limit_edits.store(true, Ordering::SeqCst);
+        assert!(!streamer.update(&adapter, "**fourth**").await.unwrap());
+        assert_eq!(state.calls.lock().unwrap().len(), 6);
+        assert!(!streamer.update(&adapter, "**fifth**").await.unwrap());
+        assert_eq!(state.calls.lock().unwrap().len(), 6);
+        assert!(!streamer.should_flush("**fifth**", Instant::now()));
+        assert!(streamer.should_flush("**fifth**", Instant::now() + Duration::from_secs(61)));
+
+        state.rate_limit_edits.store(false, Ordering::SeqCst);
+        streamer.finish(&adapter, "**done**", None).await.unwrap();
+        assert_eq!(state.calls.lock().unwrap().len(), 7);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn send_rich_chunked_in_thread_caps_chunks_and_attaches_markup_only_on_last() {
+        use super::{
+            InlineKeyboardButton, InlineKeyboardMarkup, TELEGRAM_MAX_RICH_CHUNKS,
+            TELEGRAM_MESSAGE_MAX_CHARS, TelegramAdapter,
+        };
+
+        let state = RichApiState::default();
+        let app = Router::new()
+            .route("/bot{token}/{method}", post(rich_api_request))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let adapter = TelegramAdapter::with_loopback_api_base(
+            "123456:rich_Chunks-9",
+            format!("http://{addr}"),
+            "pairing-key",
+        )
+        .unwrap();
+        let markdown = format!("{}\n", "x".repeat(TELEGRAM_MESSAGE_MAX_CHARS))
+            .repeat(TELEGRAM_MAX_RICH_CHUNKS + 1);
+        let markup = InlineKeyboardMarkup::empty();
+        let sent = adapter
+            .send_rich_chunked_in_thread("42", &markdown, Some(77), Some(&markup))
+            .await
+            .unwrap();
+        assert_eq!(sent, TELEGRAM_MAX_RICH_CHUNKS);
+        {
+            let calls = state.calls.lock().unwrap();
+            assert_eq!(calls.len(), TELEGRAM_MAX_RICH_CHUNKS);
+            assert!(
+                calls[..calls.len() - 1]
+                    .iter()
+                    .all(|(_, payload)| payload.get("reply_markup").is_none())
+            );
+            assert!(calls.last().unwrap().1.get("reply_markup").is_some());
+            assert!(calls.iter().all(|(method, payload)| {
+                method == "sendMessage"
+                    && payload["message_thread_id"] == 77
+                    && payload["text"].as_str().unwrap().chars().count()
+                        <= TELEGRAM_MESSAGE_MAX_CHARS
+            }));
+            assert!(
+                calls.last().unwrap().1["text"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("[truncated]")
+            );
+        }
+
+        state.calls.lock().unwrap().clear();
+        let invalid = InlineKeyboardMarkup {
+            inline_keyboard: vec![vec![InlineKeyboardButton {
+                text: "bad".to_owned(),
+                callback_data: "x".repeat(65),
+            }]],
+        };
+        assert!(
+            adapter
+                .send_rich_chunked_in_thread("42", "text", None, Some(&invalid))
+                .await
+                .is_err()
+        );
+        assert!(state.calls.lock().unwrap().is_empty());
+        server.abort();
     }
 
     #[tokio::test]
@@ -3553,7 +4320,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(state.calls.lock().unwrap().len(), 0);
+        assert!(state.calls.lock().unwrap().is_empty());
 
         server.abort();
         let error = adapter
@@ -3608,7 +4375,7 @@ mod tests {
                 .await,
             Err(HermesError::Validation(_))
         ));
-        assert_eq!(state.calls.lock().unwrap().len(), 0);
+        assert!(state.calls.lock().unwrap().is_empty());
 
         // If raw Markdown exceeds the limit but rendered HTML shrinks under it,
         // an HTTP 400 returns the original provider error instead of sending an

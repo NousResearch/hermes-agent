@@ -110,11 +110,15 @@ it (`icacls <folder> /inheritance:r` and re-grant) or use a folder under
 
 While the policy value is set, `HERMES_MANAGED_DIR` is ignored on that machine,
 so a per-user environment variable cannot repoint the managed scope. If the
-named folder does not exist, there is no managed scope, as with a missing
-`/etc/hermes`. Checks that read the managed config strictly (security gates that
+named folder does not exist and its existing parents pass the same checks,
+there is no managed scope, as with a missing `/etc/hermes`. Mapped network and
+removable drives are refused. Checks that read the managed config strictly (security gates that
 fail closed) report an error while the policy is set but refused. To check a machine
 without changing it, run `python scripts/probe_windows_managed_policy.py` from
 the Hermes checkout.
+
+In remote mode the managed `.env` still applies; the remote gateway supplies
+configuration and locks instead of the local managed `config.yaml`.
 
 Without the policy, `HERMES_MANAGED_DIR` still works as described above, set in
 the environment of an administrator-controlled launcher or service. A

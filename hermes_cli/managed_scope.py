@@ -80,7 +80,10 @@ _FILE_DELETE_CHILD = 0x40
 ANCESTOR_WRITE = _FILE_DELETE_CHILD | _DELETE | _WRITE_DAC | _WRITE_OWNER | _GENERIC_ALL | _GENERIC_WRITE
 # The managed folder, its entries and the registry key: also add/write data (FILE_ADD_FILE =
 # FILE_WRITE_DATA = KEY_SET_VALUE = 0x2; FILE_ADD_SUBDIRECTORY = FILE_APPEND_DATA = KEY_CREATE_SUB_KEY = 0x4).
-OBJECT_WRITE = ANCESTOR_WRITE | 0x2 | 0x4
+OBJECT_WRITE = ANCESTOR_WRITE | 0x2 | 0x4 | 0x10 | 0x100  # + FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES
+# Registry rights use different low bits: 0x10 is KEY_NOTIFY, not a write.
+REGISTRY_WRITE = ANCESTOR_WRITE | 0x2 | 0x4
+_DRIVE_FIXED = 3
 _REG_SZ = 1
 _POLICY_TTL = 5.0  # seconds a verdict is reused; permission fixes show up after this
 
@@ -170,6 +173,25 @@ def validate_policy_dir(path: Path, read_security) -> Optional[str]:
     return None
 
 
+def _fixed_drive(root: str) -> bool:
+    """Whether a Windows drive root is a fixed local volume, not a mapped or removable one."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    return ctypes.WinDLL("kernel32").GetDriveTypeW(root) == _DRIVE_FIXED
+
+
+def _missing_policy_route_problem(path: Path, read_security) -> Optional[str]:
+    for ancestor in reversed(path.parents):
+        if not os.path.lexists(ancestor):
+            break
+        problem = security_problem(read_security(ancestor), ANCESTOR_WRITE, f"parent folder {ancestor}")
+        if problem:
+            return problem
+    return None
+
+
 def _resolve_policy(read_policy, read_security, windows: bool) -> Optional[ManagedPolicy]:
     found = read_policy()
     if found is None:
@@ -179,16 +201,20 @@ def _resolve_policy(read_policy, read_security, windows: bool) -> Optional[Manag
     problem = None
     if reg_type != _REG_SZ:
         problem = f"the value must be REG_SZ (type {reg_type} given; REG_EXPAND_SZ would expand per-user variables)"
-    problem = problem or security_problem(key_security, OBJECT_WRITE, f"registry key HKLM\\{POLICY_KEY}")
+    problem = problem or security_problem(key_security, REGISTRY_WRITE, f"registry key HKLM\\{POLICY_KEY}")
     problem = problem or _policy_path_problem(text, windows)
+    if not problem and windows and not _fixed_drive(text[:3]):
+        problem = f"{text!r} is not on a fixed local drive (mapped network and removable drives are refused)"
     path = Path(text) if not problem else None
     if path is not None:
         try:
-            path.stat()
-        except FileNotFoundError:
-            return ManagedPolicy(POLICY_SOURCE, text, None, None)
-        try:
-            problem = validate_policy_dir(path, read_security)
+            if not os.path.lexists(path):
+                # Missing means no scope only when no untrusted link or parent controls the route.
+                problem = _missing_policy_route_problem(path, read_security)
+                if not problem:
+                    return ManagedPolicy(POLICY_SOURCE, text, None, None)
+            else:
+                problem = validate_policy_dir(path, read_security)
         except OSError as exc:
             problem = f"could not read the permissions under {path}: {exc}"
     if problem:

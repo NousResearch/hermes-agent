@@ -61,7 +61,7 @@ def main(argv: list[str]) -> int:
     found = ms.read_windows_policy()
     print(f"policy {ms.POLICY_SOURCE}: {'not set' if found is None else repr(found[0]) + f' (type {found[1]})'}")
     if found is not None:
-        print(f"  key: {ms.security_problem(found[2], ms.OBJECT_WRITE, 'registry key') or 'ok'}")
+        print(f"  key: {ms.security_problem(found[2], ms.REGISTRY_WRITE, 'registry key') or 'ok'}")
     policy = ms.machine_policy()
     print(f"machine_policy(): {policy}")
     print(f"get_managed_dir(): {ms.get_managed_dir()}  (HERMES_MANAGED_DIR={os.environ.get('HERMES_MANAGED_DIR', '')!r})")

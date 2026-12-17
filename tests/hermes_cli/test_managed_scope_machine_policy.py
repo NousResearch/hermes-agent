@@ -68,6 +68,37 @@ def test_policy_folder_is_trusted_only_when_admins_alone_control_it(tmp_path, ca
         assert policy.path is None and expect_problem in policy.problem
 
 
+def test_policy_checks_the_route_before_treating_a_missing_folder_as_absent(tmp_path, monkeypatch):
+    parent = tmp_path / "redirect"
+    parent.mkdir()
+    path = parent / "missing"
+    refused = _resolve(str(path), {parent: ms.Security(None, (), reparse=True)})
+    assert refused.problem and "reparse point" in refused.problem
+    assert _resolve(str(path)).problem is None
+    monkeypatch.setattr(ms, "_fixed_drive", lambda _: False)
+    policy = ms._resolve_policy(lambda: (r"Z:\shared", 1, _admin_only()),
+                                lambda _: pytest.fail("must not read a mapped drive"), windows=True)
+    assert policy.problem and "fixed" in policy.problem
+
+
+def test_attribute_writes_are_not_read_only_and_env_io_does_not_stop_startup(tmp_path, monkeypatch):
+    from hermes_cli import env_loader
+
+    managed = _tree(tmp_path)
+    for mask in (0x10, 0x100):
+        assert _resolve(str(managed), {managed: _admin_only(ms.Ace(0, 0, mask, USERS))}).problem
+    monkeypatch.setattr(ms, "get_managed_dir", lambda: managed)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(env_loader, "_load_dotenv_with_fallback", denied)
+    env_loader._apply_managed_env()
+    (managed / ".env").unlink()
+    (managed / ".env").mkdir()
+    env_loader._apply_managed_env()
+
+
 def test_windows_policy_value_must_name_a_local_drive_path():
     for value in (r"\\fileserver\hermes", r"\\?\C:\hermes", r"C:hermes", r"\hermes", r"C:\corp\..\hermes"):
         assert ms._policy_path_problem(value, windows=True), value

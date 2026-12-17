@@ -311,6 +311,9 @@ def _active_terminal_env(task_id: str | None):
 
 
 def _agent_cache_base_for_env(env: Any) -> str | None:
+    from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- defer terminal tool registration until use
+    if _docker_session_isolation_enabled():
+        return None
     if env is not None:
         remote_home = getattr(env, "_remote_home", None)
         if remote_home:

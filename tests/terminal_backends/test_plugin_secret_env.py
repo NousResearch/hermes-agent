@@ -101,3 +101,29 @@ def test_env_passthrough_opts_a_plugin_secret_back_in(isolated_home):
         assert observe_terminal(env, PLUGIN_SECRETS + KEPT) == expected
     finally:
         env.cleanup()
+
+
+def test_retry_incomplete_plugin_scan(isolated_home, monkeypatch):
+    home = isolated_home / "hermes"
+    _install_plugin(home)
+    other = home / "plugins" / "group" / "other"
+    other.mkdir(parents=True)
+    target = other / "plugin.yaml"
+    target.write_text("name: other\nconfig_schema:\n  token: {type: secret, env: OTHER_KEY}\n", encoding="utf-8")
+    read_text = Path.read_text
+    reads = 0
+
+    def read(path, *args, **kwargs):
+        nonlocal reads
+        if path == target:
+            reads += 1
+            if reads == 1:
+                raise OSError("temporary read failure")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    for expected in ({"OTHER_KEY": VALUE}, {}, {}):
+        out = {}
+        local._filter_secret_env({PLUGIN_SECRETS[0]: VALUE, "OTHER_KEY": VALUE}, out, unwrap_force=False)
+        assert out == expected
+    assert reads == 2

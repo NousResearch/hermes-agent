@@ -10,6 +10,7 @@ from pathlib import Path
 
 from agent.safe_worker_policy import safe_worker_enabled
 from hermes_cli.config import _platform_manifest_env_entries
+from hermes_cli.plugin_identity import is_skipped_plugin_dir
 from hermes_cli.plugins_discovery import scan_directory
 from hermes_cli.plugins_settings.fields import _field_type, secret_env_name
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -35,7 +36,9 @@ def _manifest_stamp(root: str, depth: int = 0) -> tuple:
     below a manifest-less dir, ``<category>/<name>/``): an install, removal or edit changes it."""
     try:
         with os.scandir(root) as it:
-            children = sorted(entry.path for entry in it if entry.is_dir())
+            children = sorted(
+                entry.path for entry in it if not is_skipped_plugin_dir(entry.name) and entry.is_dir()
+            )
     except OSError:
         return ()
     stamp: list = []
@@ -46,9 +49,10 @@ def _manifest_stamp(root: str, depth: int = 0) -> tuple:
                 sigs.append((file_name, file_signature(os.stat(os.path.join(child, file_name)))))
             except OSError:
                 continue
-        stamp.append((child, tuple(sigs)))
-        if not sigs and depth == 0:
-            stamp.append(_manifest_stamp(child, 1))
+        if sigs:
+            stamp.append((child, tuple(sigs)))
+        elif depth == 0:
+            stamp.extend(_manifest_stamp(child, 1))
     return tuple(stamp)
 
 
@@ -61,6 +65,11 @@ def plugin_secret_env() -> frozenset:
     root = str(home / "plugins")
     key, stamp = hermes_home_key(home), _manifest_stamp(root)
     cached = _HOME_CACHE.get(key)
-    if cached is None or cached[0] != stamp:
-        cached = _HOME_CACHE[key] = (stamp, _manifest_secret_names(scan_directory(Path(root), "user")))
-    return cached[1]
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    manifests = scan_directory(Path(root), "user")
+    names = _manifest_secret_names(manifests)
+    # A transient read error can drop a manifest without changing its stat signature.
+    if {m.path for m in manifests} == {directory for directory, _ in stamp}:
+        _HOME_CACHE[key] = (stamp, names)
+    return names

@@ -141,7 +141,7 @@ function parseHunks(diff: string): ParsedHunk[] {
 
   for (const line of stripDiffFileHeaders(diff).split('\n')) {
     if (line.startsWith('@@')) {
-      const match = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
+      const match = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line)
 
       if (!match) {
         active = null
@@ -149,7 +149,8 @@ function parseHunks(diff: string): ParsedHunk[] {
         continue
       }
 
-      active = { oldStart: Number(match[1]), newStart: Number(match[2]), lines: [] }
+      // A zero-length new range names the preceding line, not the first row of the hunk.
+      active = { oldStart: Number(match[1]), newStart: Number(match[2]) + (match[3] === '0' ? 1 : 0), lines: [] }
       hunks.push(active)
 
       continue

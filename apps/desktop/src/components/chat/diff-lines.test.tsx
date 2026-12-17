@@ -31,6 +31,19 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('offers the leading gap when a zero-context deletion follows line one', () => {
+  const { container } = render(
+    <FileDiffPanel
+      diff={'@@ -2 +1,0 @@\n-removed'}
+      path="file.ts"
+      renderGap={index => `gap ${index}`}
+      showLineNumbers
+    />
+  )
+
+  expect(Array.from(container.querySelectorAll('[data-diff-gap]'), row => row.textContent)).toEqual(['gap 0', 'gap 1'])
+})
+
 const DIFF = [
   'diff --git a/file.ts b/file.ts',
   '--- a/file.ts',

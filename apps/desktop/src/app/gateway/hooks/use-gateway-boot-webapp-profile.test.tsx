@@ -223,6 +223,21 @@ it("a tab loaded on a profile its gateway does not serve stays on the gateway's 
   expect(FakeWebSocket.instances).toHaveLength(1)
 })
 
+it('logs profile names literally and keeps the profile switch error separate', async () => {
+  const error = new Error('switch failed')
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  vi.spyOn(await import('@/store/profile'), 'ensureGatewayProfile').mockRejectedValueOnce(error)
+  installed.push('work%s')
+  await bootWebappTab('/?profile=work%25s#/')
+
+  expect(warn).toHaveBeenCalledWith(
+    '[gateway] could not open this tab on profile "%s"; it stays on "%s"',
+    'work%s',
+    'default',
+    error
+  )
+})
+
 it('picking a profile the gateway does not serve is refused with the reason and dials nothing', async () => {
   installed = ['default', 'research', 'solo']
   served = ['default', 'research']

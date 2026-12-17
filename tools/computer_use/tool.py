@@ -27,6 +27,7 @@ from hermes_constants import get_hermes_home_override
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_parse import _positive_int
+from tools.computer_use.perception import perceive_capture
 
 logger = logging.getLogger(__name__)
 
@@ -533,7 +534,7 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_)
     # pid/window_id forwarded only when given so older backends keep their defaults.
     cap = backend.capture(mode=mode, app=args.get("app"), **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
     fence()
-    return _capture_response(cap, session_id=session_id)
+    return _capture_response(cap, session_id=session_id, fence=fence)
 
 def _do_listing(backend, action, args, key, **_):
     return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
@@ -789,11 +790,21 @@ def _capture_digest(cap: CaptureResult) -> str:
                           + (cap.png_b64 or "").encode("ascii", "ignore")).hexdigest()
 
 def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEMENTS,
-                      session_id: Optional[str] = None) -> Any:
+                      session_id: Optional[str] = None, fence: Callable[[], None] = lambda: None) -> Any:
     v = _capture_view(cap, max_elements)
     lines = _capture_summary_lines(v)
     summary, extra = "\n".join(lines), None  # multimodal/aux paths use this; text paths append notes and rebuild
-    if v.has_image and session_id and _screenshot_dedup_check(
+    route_aux = _should_route_through_aux_vision() if v.has_image else False
+    local = perceive_capture(cap, v.width, v.height) if v.has_image and route_aux else None
+    if local is not None:
+        fence()  # OCR may have outlived a human takeover; do not escalate that frame to auxiliary vision.
+        lines.append(local.note)
+        summary = "\n".join(lines)
+    if local is not None and not local.use_vision:
+        # Local results never seed image dedup: a subsequent explicit vision request still needs pixels.
+        # AX indices/tokens remain the driver's, and every call observes a fresh capture.
+        extra = local.payload()
+    elif v.has_image and session_id and _screenshot_dedup_check(
             _scoped_sid(session_id), _capture_digest(cap), (str(cap.app or ""), str(cap.window_title or ""))):
         # Unchanged frame: same pixels for the same target in this session — no image (and no aux-vision call);
         # the text metadata is fresh and the note says which earlier result still applies.
@@ -804,7 +815,7 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
     elif v.has_image:
         # Hand the screenshot to auxiliary.vision (text-only result) when the main model may not consume images
         # natively; returning the multimodal envelope unconditionally tripped HTTP 404/400 at the provider.
-        if not _should_route_through_aux_vision():  # envelope carrying the screenshot (not the elements array, so no truncation note)
+        if not route_aux:  # envelope carrying the screenshot (not the elements array, so no truncation note)
             return {
                 "_multimodal": True,
                 "content": [{"type": "text", "text": summary},
@@ -847,7 +858,7 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
         logger.warning("follow-up capture failed: %s", e)
         return _text_response(res)
     fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
-    resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
+    resp, payload = _capture_response(cap, session_id=session_id, fence=fence), _action_payload(res)
     if isinstance(resp, dict) and resp.get("_multimodal"):
         # Keep the evidence/verdict contract visible alongside the image — it governs whether input may repeat.
         resp["content"][0]["text"] = resp["text_summary"] = json.dumps(payload) + "\n\n" + resp["text_summary"]

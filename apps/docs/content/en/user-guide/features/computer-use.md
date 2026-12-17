@@ -260,6 +260,77 @@ for the full menu (built-in `arrow` vs `teardrop` silhouette, custom
 SVG / PNG / ICO via `--cursor-icon`, runtime gradient colors, bloom
 halo).
 
+## Optional local perception on macOS (Elara)
+
+Text-only main models normally send each image capture to `auxiliary.vision`.
+Elara can answer routine `mode="som"` captures locally: useful accessibility
+content first, Apple Vision OCR when AX is sparse, then explicit vision when
+pixels need interpretation. It also applies to `capture_after` with the default
+`capture_after_mode: som`. It is off by default; native image delivery and
+explicit `mode="ax"` / `mode="vision"` retain their existing behavior. The tool
+schema, action approval and driver permissions do not change.
+
+Build the small OCR helper from your Hermes checkout, using the Python from
+your activated Hermes environment:
+
+```bash
+elara_bin="$(python -c 'from hermes_constants import get_hermes_home; print(get_hermes_home() / "bin" / "elara-ocr")')"
+mkdir -p "$(dirname "$elara_bin")"
+swiftc -O tools/computer_use/elara_ocr.swift -o "$elara_bin"
+"$elara_bin" --warmup
+```
+
+The warmup recognizes generated text without reading the screen. The first
+Apple Vision invocation after a reboot can take tens of seconds; warm it once
+before interactive work. Warmup is best effort; new image workloads can still
+trigger cold initialization. Each actual OCR call is bounded by a subprocess deadline
+(1.5 seconds by default); a timed-out helper is killed and reaped.
+
+Merge this section into the profile's `config.yaml`:
+
+```yaml
+computer_use:
+  local_perception:
+    mode: auto                 # off (default), auto (AX -> OCR), or ocr
+    ocr_timeout_seconds: 1.5    # clamped to 0.1..5 seconds
+    vision_fallback: explicit  # explicit (default) or auto
+    ocr_apps: [Radiant Canvas]  # optional exact capture app names, case-insensitive
+    # ocr_binary: /absolute/path/to/elara-ocr
+```
+
+`ocr_binary` defaults to `<active Hermes home>/bin/elara-ocr`. `ocr_apps` forces
+OCR for partially accessible applications whose toolbars are visible to AX but
+whose main content is not. `mode: ocr` forces the OCR rung for every eligible
+capture. The AX heuristic accepts at least two labelled content controls or five
+labelled text nodes; window containers and common window controls do not count.
+This is a heuristic, not proof that every target is exposed.
+
+Local responses keep `mode`, `elements`, `summary`, and `screenshot_path`, and
+add `perception` (tier, status, processing time, `needs_vision`, truncation) plus
+`ocr` when text was recognized. AX indices and snapshot tokens remain entirely
+owned by cua-driver. OCR entries are observations, not clickable element IDs;
+their `bounds` and `center` use pixels of the exact captured image, with the
+origin at its top left. Use `coordinate=entry.center` against that captured
+window. Do not apply AX `bounds_scale`, a Retina scale, or a screen origin to OCR
+coordinates. Text can label something that is not clickable; the driver's
+action verdict still governs verification and retries.
+
+On missing helper, timeout, empty text, or OCR error, `vision_fallback: explicit`
+returns the available AX data and `needs_vision: true` immediately. Request
+`capture(mode="vision", ...)` for icons, images, charts, colors, layout, missing
+targets, or ambiguous text. `vision_fallback: auto` instead invokes the existing
+auxiliary pipeline on OCR failure, accepting its network latency. No new
+approval prompt is added. Successful OCR is not evidence of action success.
+
+The helper processes only bytes already captured and authorized by cua-driver;
+it neither reads the desktop independently nor uses `cginput`/AppleScript to
+send input. The driver still takes its normal snapshot (often including pixels
+even for AX). Elara removes auxiliary inference from routine observations; it
+does not remove driver startup or a slow accessibility walk. Every call gets a
+fresh driver capture, and local responses do not seed screenshot dedup, so an
+explicit vision request after a local observation still receives visual analysis.
+Set `local_perception.mode: off` to restore legacy routing.
+
 ## Going deeper — the cua-driver skill pack
 
 Hermes keeps its wrapper skill (`skills/autonomous-ai-agents/computer-use/SKILL.md`)

@@ -690,13 +690,9 @@ _REASONING_REQUIRED_MARKERS = (
     "always enabled", "cannot be turned off",
 )
 
-# Same rejection, wording by *value*: an endpoint that publishes a closed level set refuses the
-# thinking-OFF encoding because ``none`` is not in it — "'reasoning_effort' must be one of:
-# 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'" (Alibaba token-plan / DashScope
-# routes, code ``invalid_parameter_error``). The field is understood and has to stay on the wire;
-# only the disabled level is invalid, so the floor step-up (the weakest accepted level) is the
-# right recovery. Neither the strip rung nor its "unsupported" wording matches this message, so
-# without these markers the title lane fails outright instead of retrying at the floor.
+# Closed-set effort refusals need reasoning recovery rather than a validation abort.
+# DashScope's rejected thinking-off value and bare vLLM enums share that recovery;
+# paired-field constraints and enums about other fields retain their own classes.
 _REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for")
 _REASONING_CONFLICT_MARKERS = ("conflicting values", "both provided", "mutually exclusive", "cannot be used together")
 
@@ -707,12 +703,7 @@ def is_workspace_reasoning_rejection(error_msg: str) -> bool:
     return ("reasoning_effort_not_allowed" in msg
             or "reasoning level isn't available for the selected model in your workspace" in msg)
 
-# A vLLM chat template whose set is narrower than the OpenAI schema layer rejects an out-of-set
-# level the same way but drops the "one of": "DeepSeek V4.1 reasoning_effort must be low, high,
-# xhigh, max, or an integer within [1, 100] in chat_template_kwargs" (#143247; ``param`` is
-# ``null`` so no structured rule can match). The trailing ","/"or" after the first level is the
-# enum tell — a paired-field constraint ("must be 'none' when 'enable_thinking' is false") has a
-# plain "when" tail and keeps its own class.
+# "must be low, high, ..." is an enum; "must be 'none' when ..." is not.
 _REASONING_LEVEL_ENUM_RE = re.compile(
     r"must be\s+(?:one of[:\s]+)?['\"]?(?:none|off|minimal|low|medium|high|xhigh|max|ultra|an integer)"
     r"['\"]?\s*(?:,|\bor\b)"
@@ -720,15 +711,8 @@ _REASONING_LEVEL_ENUM_RE = re.compile(
 
 
 def is_reasoning_level_rejection(error_msg: str) -> bool:
-    """Provider 400 rejecting the *value* of a reasoning wire control against the endpoint's closed
-    level set ("'reasoning_effort' must be one of: 'minimal', 'low', …", Alibaba token-plan /
-    DashScope routes, code ``invalid_parameter_error``; or "reasoning_effort must be low, high,
-    xhigh, max, …" with ``param: null`` from a vLLM chat template narrower than the OpenAI schema
-    layer, #143247). The reasoning-field token must be present next to the wording — a 400 enum
-    complaint about some other field is not this class. The field is understood and has to stay on
-    the wire; only the disabled level ("none") is invalid, so the recovery is the floor step-up in
-    the auxiliary ladder and the disable-drop in the main loop, not the strip rung and not an abort
-    to the fallback chain."""
+    """Recognize a closed-set effort refusal next to its reasoning-field token.
+    Other-field enums stay out; existing reasoning recovery handles refused values."""
     msg = (error_msg or "").lower()
     token = _REASONING_FIELD_TOKEN.search(msg)
     if token is None:

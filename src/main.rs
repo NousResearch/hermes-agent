@@ -157,6 +157,9 @@ pub(crate) enum Command {
     Doctor,
     /// Show a concise, secret-free summary of the active profile.
     Status,
+    /// Create and verify secret-free profile backup bundles.
+    #[command(subcommand)]
+    Backup(BackupCommand),
     /// Initialize the profile layout, default configuration, and database.
     Setup,
     /// List, select, and preview TUI themes.
@@ -252,6 +255,24 @@ pub(crate) enum PairingCommand {
         platform: String,
         /// Platform-scoped sender identifier.
         sender_id: String,
+    },
+}
+
+/// Secret-free profile backup bundle commands.
+///
+/// Backups never include `.env`, private keys, or `state.db`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum BackupCommand {
+    /// Create a SHA-256-verified JSON backup bundle without `.env` or `state.db`.
+    Create {
+        /// Destination file path written atomically with owner-only permissions.
+        #[arg(long, value_name = "PATH")]
+        output: PathBuf,
+    },
+    /// Verify schema, allowlist, sizes, and SHA-256 digests of a backup bundle.
+    Verify {
+        /// Path to the JSON backup bundle to verify.
+        path: PathBuf,
     },
 }
 

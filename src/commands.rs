@@ -25,11 +25,11 @@ use hermes_gateway::{
     TelegramPollerConfig, TurnControls,
 };
 use hermes_providers::{ModelCatalog, ModelInfo};
-use hermes_security::{PairingGate, SsrfPolicy};
+use hermes_security::{PairingGate, Redactor, SsrfPolicy};
 use hermes_skills::SkillFrontmatter;
 use hermes_storage::{MemoryEntry, StateStore};
 use hermes_tui::Palette;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -39,12 +39,15 @@ use crate::app::{
     initial_tui_state, resolve_home, resolve_web_dist_dir, selected_theme,
 };
 use crate::driver::{AgentTuiDriver, InteractiveApprovalHandler};
-use crate::output::{Printer, redact_display_text, redact_value, redacted_config_value};
+use crate::output::{
+    Printer, is_sensitive_key, redact_display_text, redact_url_userinfo, redact_value,
+    redacted_config_value,
+};
 use crate::{
-    ChatArguments, CheckpointsCommand, Cli, Command, ConfigCommand, CronCommand, GatewayCommand,
-    McpAddArguments, McpCommand, MemoryCommand, ModelCommand, PairingCommand, ProfileCommand,
-    SessionExportFormat, SessionsCommand, SkillsCommand, ThemeCommand, ToolsCommand,
-    commands_extra, doctor,
+    BackupCommand, ChatArguments, CheckpointsCommand, Cli, Command, ConfigCommand, CronCommand,
+    GatewayCommand, McpAddArguments, McpCommand, MemoryCommand, ModelCommand, PairingCommand,
+    ProfileCommand, SessionExportFormat, SessionsCommand, SkillsCommand, ThemeCommand,
+    ToolsCommand, commands_extra, doctor,
 };
 
 /// Maximum Unicode scalar values accepted for `sessions fork --title`.
@@ -75,6 +78,31 @@ const MAX_MCP_ARG_BYTES: usize = 1_024;
 const MAX_MCP_URL_BYTES: usize = 2_048;
 /// Maximum pinned tool digests per MCP server inserted via `hermes mcp pin`.
 const MAX_MCP_SERVER_PINS: usize = 256;
+/// Current schema version written and accepted by `hermes backup`.
+const BACKUP_SCHEMA_VERSION: u32 = 1;
+/// Maximum byte length accepted for each individual file inside a backup bundle (2 MiB).
+const MAX_BACKUP_FILE_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum byte length accepted for a serialized JSON backup bundle (8 MiB).
+const MAX_BACKUP_BUNDLE_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum number of entries allowed in `BackupBundle::excluded_files`.
+const MAX_BACKUP_EXCLUDED_FILES: usize = 16;
+/// Exact, lexicographically sorted profile-root filenames eligible for backup.
+///
+/// Never includes `.env`, `.env.*`, private keys, `state.db`, `state.db-wal`, `state.db-shm`,
+/// or subdirectories (`profiles/`, `trajectories/`, `checkpoints/`, `logs/`, `plugins/`).
+/// `config.yaml` is parsed and secret-scanned before bundling, while `.env` is excluded.
+const BACKUP_ALLOWED_FILES: &[&str] = &[
+    "config.yaml",
+    "delivery-ledger.json",
+    "kanban.json",
+    "skills.lock.json",
+];
+/// Sensitive or database files explicitly excluded from every backup bundle.
+const BACKUP_EXCLUDED_FILES: &[&str] = &[".env", "state.db"];
+/// Maximum YAML nesting depth accepted while scanning a backup `config.yaml`.
+const MAX_BACKUP_YAML_DEPTH: usize = 64;
+/// Maximum YAML values visited while scanning a backup `config.yaml`.
+const MAX_BACKUP_YAML_NODES: usize = 100_000;
 
 /// Execute parsed CLI arguments using `output` for all normal command output.
 pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<()> {
@@ -110,6 +138,7 @@ pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<(
         Some(Command::Web(command)) => commands_extra::run_web(cli, command, &mut printer).await,
         Some(Command::Doctor) => doctor::execute(cli, &mut printer),
         Some(Command::Status) => run_status(cli, &mut printer),
+        Some(Command::Backup(command)) => run_backup(cli, command, &mut printer),
         Some(Command::Setup) => run_setup(cli, &mut printer),
         Some(Command::Theme(command)) => run_theme(cli, command, &mut printer),
         Some(Command::Version) => run_version(&mut printer),
@@ -2194,6 +2223,568 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> HermesResult<()> {
     })?;
     guard.disarm();
     Ok(())
+}
+
+/// Portable, strictly secret-free profile backup bundle.
+///
+/// Always excludes `.env` (and `.env.*`), private keys, and `state.db`, and
+/// secret-scans every allowlisted entry before writing or accepting it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupBundle {
+    schema_version: u32,
+    profile: String,
+    created_at: String,
+    excludes_secrets: bool,
+    excluded_files: Vec<String>,
+    files: Vec<BackupFileEntry>,
+}
+
+/// One allowlisted UTF-8 profile-root file stored inside a [`BackupBundle`].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupFileEntry {
+    name: String,
+    size_bytes: u64,
+    sha256: String,
+    content: String,
+}
+
+#[derive(Debug, Serialize)]
+struct BackupFileSummary<'a> {
+    name: &'a str,
+    size_bytes: u64,
+    sha256: &'a str,
+}
+
+fn run_backup(cli: &Cli, command: &BackupCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+    match command {
+        BackupCommand::Create { output } => run_backup_create(cli, output, printer),
+        BackupCommand::Verify { path } => run_backup_verify(cli, path, printer),
+    }
+}
+
+fn validate_backup_path(path: &Path, label: &str) -> HermesResult<()> {
+    if path.as_os_str().is_empty() {
+        return Err(HermesError::Validation(format!(
+            "{label} path must not be empty"
+        )));
+    }
+    if path
+        .to_str()
+        .is_some_and(|text| text.chars().any(|ch| ch.is_control() || is_bidi_char(ch)))
+    {
+        return Err(HermesError::Validation(format!(
+            "{label} path must not contain control or bidi characters"
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        if path
+            .as_os_str()
+            .as_bytes()
+            .iter()
+            .any(|&byte| byte < 0x20 || byte == 0x7f)
+        {
+            return Err(HermesError::Validation(format!(
+                "{label} path must not contain control characters"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_dir_chain_nofollow(dir: &Path, label: &str) -> HermesResult<DirProbe> {
+    use std::path::Component;
+
+    let normalized = normalize_parent_for_lstat(dir);
+    let (mut cursor, tail) = hermes_core::paths::split_trusted_os_prefix(&normalized);
+    for component in tail.components() {
+        match component {
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => continue,
+            Component::Normal(part) => cursor.push(part),
+            Component::ParentDir => cursor.push(".."),
+        }
+        match probe_dir_nofollow(&cursor)? {
+            DirProbe::Dir => {}
+            DirProbe::Missing => return Ok(DirProbe::Missing),
+            DirProbe::Symlink => {
+                return Err(HermesError::Security(format!("refusing symlink {label}")));
+            }
+            DirProbe::NotDir => {
+                return Err(HermesError::Validation(format!(
+                    "{label} is not a directory"
+                )));
+            }
+        }
+    }
+    match probe_dir_nofollow(&cursor)? {
+        DirProbe::Dir => Ok(DirProbe::Dir),
+        DirProbe::Missing => Ok(DirProbe::Missing),
+        DirProbe::Symlink => Err(HermesError::Security(format!("refusing symlink {label}"))),
+        DirProbe::NotDir => Err(HermesError::Validation(format!(
+            "{label} is not a directory"
+        ))),
+    }
+}
+
+fn validate_backup_file_path(path: &Path, label: &str) -> HermesResult<()> {
+    validate_backup_path(path, label)?;
+    let (trimmed_target, has_trailing_sep) = trim_trailing_seps(path);
+    if has_trailing_sep || strip_trailing_dot_segment(path).is_some() {
+        let check_target = normalize_parent_for_lstat(&trimmed_target);
+        if let Ok(meta) = fs::symlink_metadata(&check_target)
+            && meta.file_type().is_symlink()
+        {
+            return Err(HermesError::Security(format!("refusing symlink {label}")));
+        }
+        return Err(HermesError::Validation(format!(
+            "{label} must be a regular file"
+        )));
+    }
+    if path.file_name().is_none() {
+        return Err(HermesError::Validation(format!("{label} must name a file")));
+    }
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let parent_label = format!("{label} parent directory");
+    if check_dir_chain_nofollow(parent, &parent_label)? == DirProbe::Missing {
+        return Err(HermesError::NotFound(format!(
+            "{parent_label} does not exist"
+        )));
+    }
+    Ok(())
+}
+
+fn read_backup_bytes(path: &Path, label: &str, max_bytes: usize) -> HermesResult<Option<Vec<u8>>> {
+    let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    match commands_extra::read_regular_bytes_bounded(path, label, limit) {
+        Ok(bytes) => Ok(bytes),
+        Err(HermesError::Security(_)) => Err(HermesError::Security(format!(
+            "refusing symlink or non-regular {label}"
+        ))),
+        Err(HermesError::Validation(_)) => Err(HermesError::Validation(format!(
+            "{label} exceeds maximum size of {max_bytes} bytes"
+        ))),
+        Err(HermesError::Io(error)) => Err(HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("read {label}: {}", error.kind()),
+        ))),
+        Err(other) => Err(redact_cli_error(other, &SecretScope::in_memory())),
+    }
+}
+
+fn resolve_backup_root(cli: &Cli, active: &str) -> HermesResult<Option<PathBuf>> {
+    if let Some(home) = cli.home.as_deref() {
+        validate_backup_path(home, "home")?;
+    }
+    let base_home = HermesHome::resolve(cli.home.as_deref(), Some(DEFAULT_PROFILE))
+        .map_err(|error| redact_cli_error(error, &SecretScope::in_memory()))?;
+    if check_dir_chain_nofollow(base_home.root(), "profile home directory")? == DirProbe::Missing {
+        return Ok(None);
+    }
+    if active == DEFAULT_PROFILE {
+        return Ok(Some(base_home.root().to_path_buf()));
+    }
+    let profiles_dir = base_home.root().join("profiles");
+    match probe_dir_nofollow(&profiles_dir)? {
+        DirProbe::Dir => {}
+        DirProbe::Missing => return Ok(None),
+        DirProbe::Symlink => {
+            return Err(HermesError::Security(
+                "refusing symlink profiles directory".to_owned(),
+            ));
+        }
+        DirProbe::NotDir => {
+            return Err(HermesError::Validation(
+                "profiles path is not a directory".to_owned(),
+            ));
+        }
+    }
+    let profile_root = profiles_dir.join(active);
+    match probe_dir_nofollow(&profile_root)? {
+        DirProbe::Dir => Ok(Some(profile_root)),
+        DirProbe::Missing => Ok(None),
+        DirProbe::Symlink => Err(HermesError::Security(
+            "refusing symlink profile directory".to_owned(),
+        )),
+        DirProbe::NotDir => Err(HermesError::Validation(
+            "profile path is not a directory".to_owned(),
+        )),
+    }
+}
+
+/// Load the active profile's `.env` secrets without mutating or disclosing them.
+fn load_backup_secret_scope(cli: &Cli, active: &str) -> HermesResult<SecretScope> {
+    let home = HermesHome::resolve(cli.home.as_deref(), Some(active))
+        .map_err(|_| HermesError::Security("failed to resolve backup secret scope".to_owned()))?;
+    SecretScope::load(&home.env_file(), active == DEFAULT_PROFILE)
+        .map_err(|_| HermesError::Security("failed to load backup secret scope".to_owned()))
+}
+
+/// Reject an allowlisted backup entry that carries credential material.
+fn ensure_backup_entry_secret_free(
+    name: &str,
+    content: &str,
+    secrets: &SecretScope,
+) -> HermesResult<()> {
+    if name == "config.yaml" {
+        ensure_backup_config_secret_free(content, secrets)?;
+    }
+    ensure_backup_text_secret_free(content, secrets)
+}
+
+/// Reject backup text changed by either the profile or URL secret-redaction pass.
+fn ensure_backup_text_secret_free(text: &str, secrets: &SecretScope) -> HermesResult<()> {
+    if backup_text_carries_secret(text, secrets) {
+        return Err(HermesError::Security(
+            "backup contains credential-shaped content".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `text` is altered by pattern, profile-value, or URL credential redaction.
+fn backup_text_carries_secret(text: &str, secrets: &SecretScope) -> bool {
+    Redactor::redact_text(text, Some(secrets)) != text || redact_url_userinfo(text) != text
+}
+
+/// Reject YAML aliases and credential-bearing keys, headers, or scalars in `config.yaml`.
+fn ensure_backup_config_secret_free(content: &str, secrets: &SecretScope) -> HermesResult<()> {
+    hermes_core::reject_yaml_aliases(content).map_err(|_| {
+        HermesError::Security("backup config contains forbidden YAML aliases".to_owned())
+    })?;
+    let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(content)
+        .map_err(|_| HermesError::Security("backup config is not valid YAML".to_owned()))?;
+    reject_backup_yaml_secrets(&value, secrets)
+}
+
+/// Static fail-closed error for a non-empty value inside a sensitive header container.
+fn backup_sensitive_header_error() -> HermesError {
+    HermesError::Security("backup config contains non-empty sensitive headers".to_owned())
+}
+
+/// Whether a YAML key names a container of outbound HTTP request headers.
+fn is_sensitive_header_container(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "extra_headers" | "default_headers" | "headers"
+    )
+}
+
+/// Push one depth- and node-bounded value onto the iterative config scan stack.
+fn push_backup_yaml_node<'a>(
+    stack: &mut Vec<(&'a serde_yaml_ng::Value, usize, bool)>,
+    scheduled: &mut usize,
+    value: &'a serde_yaml_ng::Value,
+    depth: usize,
+    in_headers: bool,
+) -> HermesResult<()> {
+    if depth > MAX_BACKUP_YAML_DEPTH {
+        return Err(HermesError::Security(
+            "backup config exceeds maximum YAML nesting depth".to_owned(),
+        ));
+    }
+    *scheduled = (*scheduled).saturating_add(1);
+    if *scheduled > MAX_BACKUP_YAML_NODES {
+        return Err(HermesError::Security(
+            "backup config exceeds maximum YAML node count".to_owned(),
+        ));
+    }
+    stack.push((value, depth, in_headers));
+    Ok(())
+}
+
+/// Walk parsed `config.yaml` iteratively and reject credential-bearing YAML.
+#[allow(unreachable_patterns, clippy::match_wildcard_for_single_variants)]
+fn reject_backup_yaml_secrets(
+    value: &serde_yaml_ng::Value,
+    secrets: &SecretScope,
+) -> HermesResult<()> {
+    let mut stack = vec![(value, 0_usize, false)];
+    let mut scheduled = 1_usize;
+    while let Some((node, depth, in_headers)) = stack.pop() {
+        match node {
+            serde_yaml_ng::Value::Null => {}
+            serde_yaml_ng::Value::Bool(_) | serde_yaml_ng::Value::Number(_) => {
+                if in_headers {
+                    return Err(backup_sensitive_header_error());
+                }
+            }
+            serde_yaml_ng::Value::String(text) => {
+                if in_headers && !text.is_empty() {
+                    return Err(backup_sensitive_header_error());
+                }
+                if backup_text_carries_secret(text, secrets) {
+                    return Err(HermesError::Security(
+                        "backup config contains credential-shaped content".to_owned(),
+                    ));
+                }
+            }
+            serde_yaml_ng::Value::Sequence(items) => {
+                for item in items {
+                    push_backup_yaml_node(
+                        &mut stack,
+                        &mut scheduled,
+                        item,
+                        depth.saturating_add(1),
+                        in_headers,
+                    )?;
+                }
+            }
+            serde_yaml_ng::Value::Mapping(map) => {
+                for (key, child) in map {
+                    if let Some(key_text) = key.as_str() {
+                        if is_sensitive_key(key_text) {
+                            return Err(HermesError::Security(
+                                "backup config contains a credential-bearing key".to_owned(),
+                            ));
+                        }
+                        if backup_text_carries_secret(key_text, secrets) {
+                            return Err(HermesError::Security(
+                                "backup config contains credential-shaped content".to_owned(),
+                            ));
+                        }
+                    } else {
+                        push_backup_yaml_node(
+                            &mut stack,
+                            &mut scheduled,
+                            key,
+                            depth.saturating_add(1),
+                            in_headers,
+                        )?;
+                    }
+                    let header_container = key.as_str().is_some_and(is_sensitive_header_container);
+                    push_backup_yaml_node(
+                        &mut stack,
+                        &mut scheduled,
+                        child,
+                        depth.saturating_add(1),
+                        in_headers || header_container,
+                    )?;
+                }
+            }
+            _ => {
+                return Err(HermesError::Security(
+                    "backup config contains an unsupported YAML value".to_owned(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_backup_create(cli: &Cli, output: &Path, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let active = validate_active_profile_arg(cli)?;
+    validate_backup_file_path(output, "backup output")?;
+    reject_symlink_or_nonregular_target(output)?;
+    let secrets = load_backup_secret_scope(cli, &active)?;
+
+    let mut entries = Vec::new();
+    let mut total_bytes: u64 = 0;
+    if let Some(root) = resolve_backup_root(cli, &active)? {
+        for &name in BACKUP_ALLOWED_FILES {
+            let file_path = root.join(name);
+            let Some(bytes) = read_backup_bytes(&file_path, name, MAX_BACKUP_FILE_BYTES)? else {
+                continue;
+            };
+            let content = String::from_utf8(bytes).map_err(|_| {
+                HermesError::Validation(format!("backup file '{name}' is not valid UTF-8"))
+            })?;
+            ensure_backup_entry_secret_free(name, &content, &secrets)?;
+            let size_bytes = u64::try_from(content.len()).map_err(|_| {
+                HermesError::Validation(format!("backup file '{name}' size overflow"))
+            })?;
+            let sha256 = Redactor::sha256_hex(content.as_bytes());
+            total_bytes = total_bytes.saturating_add(size_bytes);
+            entries.push(BackupFileEntry {
+                name: name.to_owned(),
+                size_bytes,
+                sha256,
+                content,
+            });
+        }
+    }
+
+    let bundle = BackupBundle {
+        schema_version: BACKUP_SCHEMA_VERSION,
+        profile: active.clone(),
+        created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        excludes_secrets: true,
+        excluded_files: BACKUP_EXCLUDED_FILES
+            .iter()
+            .map(|&item| item.to_owned())
+            .collect(),
+        files: entries,
+    };
+    let serialized = serde_json::to_vec(&bundle)
+        .map_err(|_| HermesError::Validation("failed to serialize backup bundle".to_owned()))?;
+    if serialized.len() > MAX_BACKUP_BUNDLE_BYTES {
+        return Err(HermesError::Validation(format!(
+            "backup bundle exceeds maximum size of {MAX_BACKUP_BUNDLE_BYTES} bytes"
+        )));
+    }
+    write_private_atomic(output, &serialized)?;
+
+    let summaries: Vec<BackupFileSummary<'_>> = bundle
+        .files
+        .iter()
+        .map(|entry| BackupFileSummary {
+            name: &entry.name,
+            size_bytes: entry.size_bytes,
+            sha256: &entry.sha256,
+        })
+        .collect();
+    if printer.json {
+        printer.value(&json!({
+            "action": "created",
+            "schema_version": BACKUP_SCHEMA_VERSION,
+            "profile": active,
+            "file_count": summaries.len(),
+            "total_bytes": total_bytes,
+            "excludes_secrets": true,
+            "excluded_files": BACKUP_EXCLUDED_FILES,
+            "files": summaries,
+        }))
+    } else {
+        printer.line(&format!(
+            "Created backup bundle for profile '{active}' (schema v{BACKUP_SCHEMA_VERSION}, {} file(s), {total_bytes} byte(s); excludes secrets: {}).",
+            summaries.len(),
+            BACKUP_EXCLUDED_FILES.join(", "),
+        ))
+    }
+}
+
+fn validate_backup_bundle<'a>(
+    bundle: &'a BackupBundle,
+    secrets: &SecretScope,
+) -> HermesResult<(Vec<BackupFileSummary<'a>>, u64)> {
+    if bundle.schema_version != BACKUP_SCHEMA_VERSION {
+        return Err(HermesError::Validation(
+            "unsupported backup bundle schema version".to_owned(),
+        ));
+    }
+    if !bundle.excludes_secrets {
+        return Err(HermesError::Validation(
+            "backup bundle must declare excludes_secrets: true".to_owned(),
+        ));
+    }
+    if bundle.profile != DEFAULT_PROFILE && validate_profile_name(&bundle.profile).is_err() {
+        return Err(HermesError::Validation(
+            "invalid backup bundle profile name".to_owned(),
+        ));
+    }
+    if chrono::DateTime::parse_from_rfc3339(&bundle.created_at).is_err() {
+        return Err(HermesError::Validation(
+            "backup bundle created_at is not valid RFC 3339".to_owned(),
+        ));
+    }
+    if bundle.excluded_files.len() > MAX_BACKUP_EXCLUDED_FILES {
+        return Err(HermesError::Validation(
+            "backup bundle declares too many excluded files".to_owned(),
+        ));
+    }
+    let canonical_excluded = bundle.excluded_files.len() == BACKUP_EXCLUDED_FILES.len()
+        && BACKUP_EXCLUDED_FILES
+            .iter()
+            .copied()
+            .eq(bundle.excluded_files.iter().map(String::as_str));
+    if !canonical_excluded {
+        return Err(HermesError::Validation(
+            "backup bundle excluded_files must contain canonical exclusions".to_owned(),
+        ));
+    }
+    if bundle.files.len() > BACKUP_ALLOWED_FILES.len() {
+        return Err(HermesError::Validation(
+            "backup bundle contains too many file entries".to_owned(),
+        ));
+    }
+
+    let mut seen = BTreeSet::new();
+    let mut summaries = Vec::with_capacity(bundle.files.len());
+    let mut total_bytes: u64 = 0;
+    for entry in &bundle.files {
+        let name = entry.name.as_str();
+        if !BACKUP_ALLOWED_FILES.contains(&name) {
+            return Err(HermesError::Validation(
+                "backup bundle contains disallowed file entry".to_owned(),
+            ));
+        }
+        if !seen.insert(name) {
+            return Err(HermesError::Validation(format!(
+                "backup bundle contains duplicate entry '{name}'"
+            )));
+        }
+        if entry.content.len() > MAX_BACKUP_FILE_BYTES {
+            return Err(HermesError::Validation(format!(
+                "backup entry '{name}' exceeds maximum size of {MAX_BACKUP_FILE_BYTES} bytes"
+            )));
+        }
+        if u64::try_from(entry.content.len()) != Ok(entry.size_bytes) {
+            return Err(HermesError::Validation(format!(
+                "size mismatch for backup entry '{name}'"
+            )));
+        }
+        ensure_backup_entry_secret_free(name, &entry.content, secrets)?;
+        let is_lower_hex = entry.sha256.len() == 64
+            && entry
+                .sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'));
+        if !is_lower_hex {
+            return Err(HermesError::Validation(format!(
+                "invalid sha256 digest for backup entry '{name}'"
+            )));
+        }
+        let actual = Redactor::sha256_hex(entry.content.as_bytes());
+        if !Redactor::constant_time_eq(actual.as_bytes(), entry.sha256.as_bytes()) {
+            return Err(HermesError::Validation(format!(
+                "checksum mismatch for backup entry '{name}'"
+            )));
+        }
+        total_bytes = total_bytes.saturating_add(entry.size_bytes);
+        summaries.push(BackupFileSummary {
+            name,
+            size_bytes: entry.size_bytes,
+            sha256: &entry.sha256,
+        });
+    }
+    Ok((summaries, total_bytes))
+}
+
+fn run_backup_verify(cli: &Cli, path: &Path, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let active = validate_active_profile_arg(cli)?;
+    let secrets = load_backup_secret_scope(cli, &active)?;
+    validate_backup_file_path(path, "backup bundle")?;
+    let Some(bytes) = read_backup_bytes(path, "backup bundle", MAX_BACKUP_BUNDLE_BYTES)? else {
+        return Err(HermesError::NotFound("backup bundle not found".to_owned()));
+    };
+    let bundle: BackupBundle = serde_json::from_slice(&bytes)
+        .map_err(|_| HermesError::Validation("invalid backup bundle JSON".to_owned()))?;
+    let (summaries, total_bytes) = validate_backup_bundle(&bundle, &secrets)?;
+    if printer.json {
+        printer.value(&json!({
+            "action": "verified",
+            "valid": true,
+            "schema_version": bundle.schema_version,
+            "profile": bundle.profile,
+            "file_count": summaries.len(),
+            "total_bytes": total_bytes,
+            "excludes_secrets": true,
+            "files": summaries,
+        }))
+    } else {
+        printer.line(&format!(
+            "Verified backup bundle for profile '{}' (schema v{}, {} file(s), {total_bytes} byte(s), valid).",
+            bundle.profile,
+            bundle.schema_version,
+            summaries.len(),
+        ))
+    }
 }
 
 async fn run_gateway(
@@ -5445,6 +6036,606 @@ mod cli_parity_tests {
                 run_profile_list(base.path(), DEFAULT_PROFILE, 10, &mut printer).unwrap_err(),
                 HermesError::Security(_)
             ));
+        }
+    }
+
+    #[test]
+    fn cli_parses_backup_create_and_verify() {
+        let create = Cli::try_parse_from([
+            "hermes", "--json", "backup", "create", "--output", "out.json",
+        ])
+        .unwrap();
+        assert!(create.json);
+        assert!(matches!(
+            create.command,
+            Some(Command::Backup(BackupCommand::Create { ref output }))
+                if output == Path::new("out.json")
+        ));
+        assert!(Cli::try_parse_from(["hermes", "backup", "create"]).is_err());
+
+        let verify = Cli::try_parse_from(["hermes", "backup", "verify", "in.json"]).unwrap();
+        assert!(matches!(
+            verify.command,
+            Some(Command::Backup(BackupCommand::Verify { ref path }))
+                if path == Path::new("in.json")
+        ));
+    }
+
+    #[tokio::test]
+    async fn backup_create_and_verify_round_trip_excludes_secrets_and_sets_0600() {
+        let (dir, home, _store) = seed_test_profile();
+        let cfg = "model: gpt-5\n# safe config comment\n";
+        let kanban = r#"{"columns":[]}"#;
+        let skills_lock = r#"{"version":1,"skills":[]}"#;
+        fs::write(home.root().join("config.yaml"), cfg).unwrap();
+        fs::write(home.root().join("kanban.json"), kanban).unwrap();
+        fs::write(home.root().join("skills.lock.json"), skills_lock).unwrap();
+        fs::write(home.root().join(".env.local"), OPAQUE_SECRET).unwrap();
+        fs::create_dir_all(home.root().join("plugins")).unwrap();
+        fs::write(home.root().join("plugins/plugins.lock.json"), "{}").unwrap();
+        fs::write(home.root().join("notes.txt"), "not allowlisted").unwrap();
+
+        let out_dir = tempfile::tempdir().unwrap();
+        let bundle_path = out_dir.path().join("backup.json");
+        let bundle_str = bundle_path.to_str().unwrap();
+
+        let mut create_buf = Vec::new();
+        execute(
+            &test_cli(
+                &dir,
+                &["--json", "backup", "create", "--output", bundle_str],
+            ),
+            &mut create_buf,
+        )
+        .await
+        .unwrap();
+        let create_text = String::from_utf8(create_buf).unwrap();
+        assert!(!create_text.contains(OPAQUE_SECRET));
+        assert!(!create_text.contains("safe config comment"));
+        let created: Value = serde_json::from_str(&create_text).unwrap();
+        assert_eq!(created["action"], "created");
+        assert_eq!(created["schema_version"], 1);
+        assert_eq!(created["profile"], PROFILE_NAME);
+        assert_eq!(created["file_count"], 3);
+        assert_eq!(created["excludes_secrets"], true);
+        assert_eq!(created["excluded_files"], json!([".env", "state.db"]));
+        let names: Vec<&str> = created["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["config.yaml", "kanban.json", "skills.lock.json"]
+        );
+        assert!(created["files"][0].get("content").is_none());
+        assert_eq!(
+            created["files"][0]["sha256"],
+            Redactor::sha256_hex(cfg.as_bytes())
+        );
+
+        let raw_bundle = fs::read_to_string(&bundle_path).unwrap();
+        assert!(!raw_bundle.contains(OPAQUE_SECRET));
+        assert!(!raw_bundle.contains("not allowlisted"));
+        assert!(!raw_bundle.contains("delivery-ledger.json"));
+        assert!(!raw_bundle.contains("plugins.lock.json"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&bundle_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let mut verify_buf = Vec::new();
+        execute(
+            &test_cli(&dir, &["--json", "backup", "verify", bundle_str]),
+            &mut verify_buf,
+        )
+        .await
+        .unwrap();
+        let verify_text = String::from_utf8(verify_buf).unwrap();
+        assert!(!verify_text.contains("safe config comment"));
+        let verified: Value = serde_json::from_str(&verify_text).unwrap();
+        assert_eq!(verified["action"], "verified");
+        assert_eq!(verified["valid"], true);
+        assert_eq!(verified["file_count"], 3);
+
+        let mut text_buf = Vec::new();
+        execute(
+            &test_cli(&dir, &["backup", "verify", bundle_str]),
+            &mut text_buf,
+        )
+        .await
+        .unwrap();
+        assert!(String::from_utf8(text_buf).unwrap().contains("valid"));
+
+        let missing_home = out_dir.path().join("absent-home");
+        let empty_bundle = out_dir.path().join("empty.json");
+        let cli = Cli::try_parse_from([
+            "hermes",
+            "--json",
+            "--home",
+            missing_home.to_str().unwrap(),
+            "backup",
+            "create",
+            "--output",
+            empty_bundle.to_str().unwrap(),
+        ])
+        .unwrap();
+        let mut empty_buf = Vec::new();
+        execute(&cli, &mut empty_buf).await.unwrap();
+        let empty_val: Value = serde_json::from_slice(&empty_buf).unwrap();
+        assert_eq!(empty_val["file_count"], 0);
+        assert!(!missing_home.exists());
+    }
+
+    #[tokio::test]
+    async fn backup_create_rejects_embedded_credentials_without_writing_bundle() {
+        let (dir, home, _store) = seed_test_profile();
+        let out_dir = tempfile::tempdir().unwrap();
+        let cases = vec![
+            (
+                "api-key",
+                "model: gpt-5\napi_key: \"short-value\"\n".to_owned(),
+            ),
+            (
+                "headers",
+                "model: gpt-5\nextra_headers:\n  Authorization: \"Bearer secret\"\n".to_owned(),
+            ),
+            (
+                "header-value",
+                "model: gpt-5\nextra_headers:\n  X-Trace: \"trace-value\"\n".to_owned(),
+            ),
+            (
+                "url-userinfo",
+                "model: gpt-5\nbase_url: \"https://user:pass@example.com/v1\"\n".to_owned(),
+            ),
+            (
+                "profile-secret",
+                format!("model: gpt-5\nnote: \"{OPAQUE_SECRET}\"\n"),
+            ),
+            (
+                "yaml-alias",
+                "model: &base gpt-5\nother: *base\n".to_owned(),
+            ),
+            ("invalid-yaml", "model: [unterminated\n".to_owned()),
+        ];
+        for (label, config) in cases {
+            fs::write(home.root().join("config.yaml"), &config).unwrap();
+            let bundle_path = out_dir.path().join(format!("{label}.json"));
+            let bundle_str = bundle_path.to_str().unwrap();
+            let mut buf = Vec::new();
+            let err = execute(
+                &test_cli(&dir, &["backup", "create", "--output", bundle_str]),
+                &mut buf,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, HermesError::Security(_)), "{label}: {err}");
+            assert!(!bundle_path.exists(), "{label}");
+            assert!(!err.to_string().contains(OPAQUE_SECRET), "{label}: {err}");
+            assert!(!err.to_string().contains("trace-value"), "{label}: {err}");
+        }
+    }
+
+    fn valid_backup_json() -> Value {
+        let content = "model: gpt-5\n";
+        json!({
+            "schema_version": 1,
+            "profile": "default",
+            "created_at": "2026-01-01T00:00:00Z",
+            "excludes_secrets": true,
+            "excluded_files": [".env", "state.db"],
+            "files": [{
+                "name": "config.yaml",
+                "size_bytes": content.len(),
+                "sha256": Redactor::sha256_hex(content.as_bytes()),
+                "content": content,
+            }]
+        })
+    }
+
+    fn backup_verify_cli(home: &Path) -> Cli {
+        Cli::try_parse_from([
+            "hermes",
+            "--home",
+            home.to_str().unwrap(),
+            "--profile",
+            "default",
+            "backup",
+            "verify",
+            "bundle.json",
+        ])
+        .unwrap()
+    }
+
+    fn set_backup_entry(value: &mut Value, name: &str, content: &str) {
+        value["files"][0]["name"] = json!(name);
+        value["files"][0]["content"] = json!(content);
+        value["files"][0]["size_bytes"] = json!(content.len());
+        value["files"][0]["sha256"] = json!(Redactor::sha256_hex(content.as_bytes()));
+    }
+
+    #[test]
+    fn backup_verify_rejects_tampered_schema_and_policy_violations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bundle.json");
+        let cli = backup_verify_cli(dir.path());
+        let check_invalid = |value: &Value, forbidden: &str| {
+            fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+            let mut buf = Vec::new();
+            let mut printer = Printer::new(&mut buf, false);
+            let err = run_backup_verify(&cli, &path, &mut printer).unwrap_err();
+            assert!(matches!(err, HermesError::Validation(_)));
+            if !forbidden.is_empty() {
+                assert!(!err.to_string().contains(forbidden));
+            }
+        };
+
+        let mut tampered = valid_backup_json();
+        tampered["files"][0]["content"] = json!("model: gpt-6\n");
+        check_invalid(&tampered, "gpt-6");
+
+        let mut bad_size = valid_backup_json();
+        bad_size["files"][0]["size_bytes"] = json!(99);
+        check_invalid(&bad_size, "");
+
+        let mut upper_hex = valid_backup_json();
+        let up = upper_hex["files"][0]["sha256"]
+            .as_str()
+            .unwrap()
+            .to_ascii_uppercase();
+        upper_hex["files"][0]["sha256"] = json!(up);
+        check_invalid(&upper_hex, "");
+
+        let mut bad_ver = valid_backup_json();
+        bad_ver["schema_version"] = json!(2);
+        check_invalid(&bad_ver, "");
+
+        let mut unknown_field = valid_backup_json();
+        unknown_field["extra_token"] = json!("LEAK_ME_NOT");
+        check_invalid(&unknown_field, "LEAK_ME_NOT");
+
+        for bad_name in ["../.env", ".env", "state.db", "plugins.lock.json"] {
+            let mut disallowed = valid_backup_json();
+            disallowed["files"][0]["name"] = json!(bad_name);
+            check_invalid(&disallowed, bad_name);
+        }
+
+        let mut duplicate = valid_backup_json();
+        let first = duplicate["files"][0].clone();
+        duplicate["files"].as_array_mut().unwrap().push(first);
+        check_invalid(&duplicate, "");
+
+        let mut has_secrets = valid_backup_json();
+        has_secrets["excludes_secrets"] = json!(false);
+        check_invalid(&has_secrets, "");
+
+        let mut bad_profile = valid_backup_json();
+        bad_profile["profile"] = json!("../escape");
+        check_invalid(&bad_profile, "escape");
+
+        let mut too_many_excluded = valid_backup_json();
+        too_many_excluded["excluded_files"] = json!(vec![".env"; MAX_BACKUP_EXCLUDED_FILES + 1]);
+        check_invalid(&too_many_excluded, "");
+
+        fs::write(&path, b"{not json LEAK_BODY").unwrap();
+        let mut buf = Vec::new();
+        let err = run_backup_verify(&cli, &path, &mut Printer::new(&mut buf, false)).unwrap_err();
+        assert!(matches!(err, HermesError::Validation(_)));
+        assert!(!err.to_string().contains("LEAK_BODY"));
+
+        let huge = dir.path().join("huge.json");
+        let file = fs::File::create(&huge).unwrap();
+        file.set_len(u64::try_from(MAX_BACKUP_BUNDLE_BYTES + 1).unwrap())
+            .unwrap();
+        drop(file);
+        assert!(matches!(
+            run_backup_verify(&cli, &huge, &mut Printer::new(&mut buf, false)).unwrap_err(),
+            HermesError::Validation(_)
+        ));
+
+        let missing = dir.path().join("missing.json");
+        assert!(matches!(
+            run_backup_verify(&cli, &missing, &mut Printer::new(&mut buf, false)).unwrap_err(),
+            HermesError::NotFound(_)
+        ));
+    }
+
+    #[test]
+    fn backup_verify_rejects_embedded_credentials_and_bad_metadata() {
+        let (dir, _home, _store) = seed_test_profile();
+        let cli = test_cli(&dir, &["backup", "verify", "bundle.json"]);
+        let path = dir.path().join("bundle.json");
+        let check_security = |value: &Value, forbidden: &str| {
+            fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+            let mut buf = Vec::new();
+            let err =
+                run_backup_verify(&cli, &path, &mut Printer::new(&mut buf, false)).unwrap_err();
+            assert!(matches!(err, HermesError::Security(_)), "{err}");
+            if !forbidden.is_empty() {
+                assert!(!err.to_string().contains(forbidden), "{err}");
+            }
+        };
+        let check_validation = |value: &Value, forbidden: &str| {
+            fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+            let mut buf = Vec::new();
+            let err =
+                run_backup_verify(&cli, &path, &mut Printer::new(&mut buf, false)).unwrap_err();
+            assert!(matches!(err, HermesError::Validation(_)), "{err}");
+            if !forbidden.is_empty() {
+                assert!(!err.to_string().contains(forbidden), "{err}");
+            }
+        };
+
+        let mut api_key = valid_backup_json();
+        set_backup_entry(
+            &mut api_key,
+            "config.yaml",
+            "model: gpt-5\napi_key: \"short-value\"\n",
+        );
+        check_security(&api_key, "short-value");
+
+        let mut headers = valid_backup_json();
+        set_backup_entry(
+            &mut headers,
+            "config.yaml",
+            "model: gpt-5\nextra_headers:\n  Authorization: \"Bearer secret\"\n",
+        );
+        check_security(&headers, "Bearer secret");
+
+        let mut userinfo = valid_backup_json();
+        set_backup_entry(
+            &mut userinfo,
+            "config.yaml",
+            "model: gpt-5\nbase_url: \"https://user:pass@example.com/v1\"\n",
+        );
+        check_security(&userinfo, "user:pass");
+
+        let mut profile_secret = valid_backup_json();
+        set_backup_entry(
+            &mut profile_secret,
+            "config.yaml",
+            &format!("model: gpt-5\nnote: \"{OPAQUE_SECRET}\"\n"),
+        );
+        check_security(&profile_secret, OPAQUE_SECRET);
+
+        let mut kanban_secret = valid_backup_json();
+        set_backup_entry(
+            &mut kanban_secret,
+            "kanban.json",
+            &format!("{{\"note\":\"{OPAQUE_SECRET}\"}}"),
+        );
+        check_security(&kanban_secret, OPAQUE_SECRET);
+
+        let mut pattern_secret = valid_backup_json();
+        set_backup_entry(
+            &mut pattern_secret,
+            "skills.lock.json",
+            &format!("{{\"token\":\"{PATTERN_SECRET}\"}}"),
+        );
+        check_security(&pattern_secret, PATTERN_SECRET);
+
+        let mut aliased = valid_backup_json();
+        set_backup_entry(
+            &mut aliased,
+            "config.yaml",
+            "model: &base gpt-5\nother: *base\n",
+        );
+        check_security(&aliased, "");
+
+        let mut invalid_yaml = valid_backup_json();
+        set_backup_entry(&mut invalid_yaml, "config.yaml", "model: [unterminated\n");
+        check_security(&invalid_yaml, "");
+
+        let mut missing_excluded = valid_backup_json();
+        missing_excluded["excluded_files"] = json!([]);
+        check_validation(&missing_excluded, "");
+
+        let mut extra_excluded = valid_backup_json();
+        extra_excluded["excluded_files"] = json!([".env", "state.db", "notes.txt"]);
+        check_validation(&extra_excluded, "");
+
+        let mut bad_created_at = valid_backup_json();
+        bad_created_at["created_at"] = json!("not-an-rfc3339-timestamp");
+        check_validation(&bad_created_at, "");
+    }
+
+    #[test]
+    fn backup_verify_rejects_symlinks_fifo_and_invalid_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = backup_verify_cli(dir.path());
+        let real = dir.path().join("real.json");
+        fs::write(&real, serde_json::to_vec(&valid_backup_json()).unwrap()).unwrap();
+        let mut buf = Vec::new();
+
+        let ctrl = dir.path().join("bad\n.json");
+        assert!(matches!(
+            run_backup_verify(&cli, &ctrl, &mut Printer::new(&mut buf, false)).unwrap_err(),
+            HermesError::Validation(_)
+        ));
+
+        let trailing = PathBuf::from(format!("{}/", real.display()));
+        assert!(matches!(
+            run_backup_verify(&cli, &trailing, &mut Printer::new(&mut buf, false)).unwrap_err(),
+            HermesError::Validation(_)
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let file_link = dir.path().join("link.json");
+            symlink(&real, &file_link).unwrap();
+            assert!(matches!(
+                run_backup_verify(&cli, &file_link, &mut Printer::new(&mut buf, false))
+                    .unwrap_err(),
+                HermesError::Security(_)
+            ));
+
+            let real_dir = dir.path().join("sub");
+            fs::create_dir_all(real_dir.join("nested")).unwrap();
+            fs::write(
+                real_dir.join("nested/b.json"),
+                serde_json::to_vec(&valid_backup_json()).unwrap(),
+            )
+            .unwrap();
+            let dir_link = dir.path().join("dir-link");
+            symlink(&real_dir, &dir_link).unwrap();
+            assert!(matches!(
+                run_backup_verify(
+                    &cli,
+                    &dir_link.join("nested/b.json"),
+                    &mut Printer::new(&mut buf, false)
+                )
+                .unwrap_err(),
+                HermesError::Security(_)
+            ));
+
+            let fifo = dir.path().join("bundle.fifo");
+            if std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .is_ok_and(|status| status.success())
+            {
+                assert!(matches!(
+                    run_backup_verify(&cli, &fifo, &mut Printer::new(&mut buf, false)).unwrap_err(),
+                    HermesError::Security(_)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn backup_create_refuses_symlinks_and_invalid_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_dir = tempfile::tempdir().unwrap();
+        let valid_out = out_dir.path().join("out.json");
+        let make_cli = |home: &Path, profile: &str| {
+            Cli::try_parse_from([
+                "hermes",
+                "--home",
+                home.to_str().unwrap(),
+                "--profile",
+                profile,
+                "backup",
+                "create",
+                "--output",
+                valid_out.to_str().unwrap(),
+            ])
+            .unwrap()
+        };
+        let mut buf = Vec::new();
+
+        let trailing = PathBuf::from(format!("{}/", out_dir.path().join("out").display()));
+        assert!(matches!(
+            run_backup_create(
+                &make_cli(dir.path(), "default"),
+                &trailing,
+                &mut Printer::new(&mut buf, false)
+            )
+            .unwrap_err(),
+            HermesError::Validation(_)
+        ));
+        let ctrl = out_dir.path().join("bad\r.json");
+        assert!(matches!(
+            run_backup_create(
+                &make_cli(dir.path(), "default"),
+                &ctrl,
+                &mut Printer::new(&mut buf, false)
+            )
+            .unwrap_err(),
+            HermesError::Validation(_)
+        ));
+
+        fs::write(dir.path().join("config.yaml"), [0xff, 0xfe]).unwrap();
+        assert!(matches!(
+            run_backup_create(
+                &make_cli(dir.path(), "default"),
+                &valid_out,
+                &mut Printer::new(&mut buf, false)
+            )
+            .unwrap_err(),
+            HermesError::Validation(_)
+        ));
+        let cfg_file = fs::File::create(dir.path().join("config.yaml")).unwrap();
+        cfg_file
+            .set_len(u64::try_from(MAX_BACKUP_FILE_BYTES + 1).unwrap())
+            .unwrap();
+        drop(cfg_file);
+        assert!(matches!(
+            run_backup_create(
+                &make_cli(dir.path(), "default"),
+                &valid_out,
+                &mut Printer::new(&mut buf, false)
+            )
+            .unwrap_err(),
+            HermesError::Validation(_)
+        ));
+        fs::remove_file(dir.path().join("config.yaml")).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let outside = tempfile::tempdir().unwrap();
+            let home_link = dir.path().join("home-link");
+            symlink(outside.path(), &home_link).unwrap();
+            assert!(matches!(
+                run_backup_create(
+                    &make_cli(&home_link, "default"),
+                    &valid_out,
+                    &mut Printer::new(&mut buf, false)
+                )
+                .unwrap_err(),
+                HermesError::Security(_)
+            ));
+
+            let cfg_home = dir.path().join("cfg-home");
+            fs::create_dir_all(&cfg_home).unwrap();
+            symlink(outside.path().join("secret"), cfg_home.join("config.yaml")).unwrap();
+            assert!(matches!(
+                run_backup_create(
+                    &make_cli(&cfg_home, "default"),
+                    &valid_out,
+                    &mut Printer::new(&mut buf, false)
+                )
+                .unwrap_err(),
+                HermesError::Security(_)
+            ));
+
+            let prof_home = dir.path().join("prof-home");
+            fs::create_dir_all(&prof_home).unwrap();
+            symlink(outside.path(), prof_home.join("profiles")).unwrap();
+            assert!(matches!(
+                run_backup_create(
+                    &make_cli(&prof_home, "work"),
+                    &valid_out,
+                    &mut Printer::new(&mut buf, false)
+                )
+                .unwrap_err(),
+                HermesError::Security(_)
+            ));
+
+            let clean_home = dir.path().join("clean-home");
+            fs::create_dir_all(&clean_home).unwrap();
+            let out_link = out_dir.path().join("out-link.json");
+            symlink(outside.path().join("victim.json"), &out_link).unwrap();
+            assert!(matches!(
+                run_backup_create(
+                    &make_cli(&clean_home, "default"),
+                    &out_link,
+                    &mut Printer::new(&mut buf, false)
+                )
+                .unwrap_err(),
+                HermesError::Security(_)
+            ));
+            assert!(!outside.path().join("victim.json").exists());
         }
     }
 }

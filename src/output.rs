@@ -85,7 +85,7 @@ pub(crate) fn redact_display_text(text: &str, secrets: &SecretScope) -> String {
 }
 
 /// Determine whether a configuration key conventionally contains a secret.
-fn is_sensitive_key(key: &str) -> bool {
+pub(crate) fn is_sensitive_key(key: &str) -> bool {
     key.to_ascii_lowercase()
         .split('.')
         .any(is_sensitive_segment)
@@ -120,7 +120,7 @@ fn is_sensitive_segment(segment: &str) -> bool {
 }
 
 /// Remove URL userinfo and sensitive query values without requiring a URL dependency.
-fn redact_url_userinfo(text: &str) -> String {
+pub(crate) fn redact_url_userinfo(text: &str) -> String {
     let mut redacted = String::with_capacity(text.len());
     let mut cursor = 0;
     while let Some(offset) = text[cursor..].find("://") {

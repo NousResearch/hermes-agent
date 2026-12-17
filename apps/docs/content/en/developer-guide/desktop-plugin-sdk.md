@@ -1339,8 +1339,8 @@ follows the content live, and a theme prelude hands
 the document the app's resolved tokens (`--foreground`, `--muted-foreground`,
 `--accent`, `--border`, `--card`), the app font, and a transparent
 background — so widget-shaped HTML reads as native while a full page keeps
-its own design. Non-HTML targets, remote machines and files outside the
-session's working directory fall back to the classic preview card, which
+its own design. Non-HTML targets and files outside the session's working
+directory fall back to the classic preview card, which
 opens the file only when the user clicks it. Tell the agent about your directive in a skill (that's
 how it learns to emit it).
 

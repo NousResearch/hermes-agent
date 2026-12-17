@@ -11,8 +11,8 @@ from persistence.sqlite.conversation._store.rules import (
     AUTO_LOAD_SCAFFOLD_SQL_LIKE, EPOCH_MAX, EPOCH_MIN, SKILL_SCAFFOLD_SQL_LIKE,
 )
 from session_rules.turns import (
-    LEGACY_SUMMARY_PREFIX, SKILL_EXCERPT_JOINT, SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER,
-    _SUMMARY_END_MARKER,
+    CHANNEL_CONTEXT_BLANK_CHARS, CHANNEL_CONTEXT_MESSAGE_MARKER, LEGACY_SUMMARY_PREFIX, SKILL_EXCERPT_JOINT,
+    SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
 )
 
 
@@ -31,15 +31,25 @@ def escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-_PREVIEW_CONTENT_SQL = "REPLACE(REPLACE(m.content, X'0A', ' '), X'0D', ' ')"
+# A turn stored behind an adapter's channel context previews as what the user typed: the text after the first
+# marker (mirrors ``strip_channel_context``, including the fallback to the whole content for an empty remainder).
+_PREVIEW_TYPED_SQL = (
+    f"SUBSTR(m.content, INSTR(m.content, {_sql_literal(CHANNEL_CONTEXT_MESSAGE_MARKER)})"
+    f" + {len(CHANNEL_CONTEXT_MESSAGE_MARKER)})")
+_PREVIEW_SOURCE_SQL = (
+    f"(CASE WHEN INSTR(m.content, {_sql_literal(CHANNEL_CONTEXT_MESSAGE_MARKER)}) > 0"
+    f" AND TRIM({_PREVIEW_TYPED_SQL}, {_sql_literal(CHANNEL_CONTEXT_BLANK_CHARS)}) <> ''"
+    f" THEN {_PREVIEW_TYPED_SQL} ELSE m.content END)")
+_PREVIEW_CONTENT_SQL = f"REPLACE(REPLACE({_PREVIEW_SOURCE_SQL}, X'0A', ' '), X'0D', ' ')"
 
 
 # User-invoked and gateway auto-load scaffolds both get the head+tail excerpt window:
 # the typed request sits at the tail (auto-load) or behind the instruction marker.
+# A channel-bound auto-load scaffold sits behind the channel context, so both read the preview source.
 # No LIKE wildcards in either prefix, so no ESCAPE clause is needed.
 _PREVIEW_SCAFFOLDED_SQL = (
-    f"(m.content LIKE '{SKILL_SCAFFOLD_SQL_LIKE}'"
-    f" OR m.content LIKE '{AUTO_LOAD_SCAFFOLD_SQL_LIKE}')")
+    f"({_PREVIEW_SOURCE_SQL} LIKE '{SKILL_SCAFFOLD_SQL_LIKE}'"
+    f" OR {_PREVIEW_SOURCE_SQL} LIKE '{AUTO_LOAD_SCAFFOLD_SQL_LIKE}')")
 
 
 _SQL_WHITESPACE = "CHAR(9) || CHAR(10) || CHAR(13) || CHAR(32)"
@@ -111,7 +121,7 @@ _PREVIEW_ELIGIBLE_SQL = (f"(COALESCE(m.display_kind, '') <> 'hidden'"
 _PREVIEW_RAW_SELECT = (
     f"CASE WHEN {_PREVIEW_STANDALONE_SUMMARY_SQL} THEN {_PREVIEW_FORCE_USER_REMAINDER_SQL}"
     f" WHEN {_PREVIEW_MERGED_SUMMARY_SQL} THEN {_PREVIEW_MERGED_PRIOR_UNWRAPPED_SQL}"
-    f" WHEN {_PREVIEW_SCAFFOLDED_SQL} AND LENGTH(m.content) > {_PREVIEW_SCAFFOLD_WINDOW * 2}"
+    f" WHEN {_PREVIEW_SCAFFOLDED_SQL} AND LENGTH({_PREVIEW_SOURCE_SQL}) > {_PREVIEW_SCAFFOLD_WINDOW * 2}"
     f" THEN SUBSTR({_PREVIEW_CONTENT_SQL}, 1, {_PREVIEW_SCAFFOLD_WINDOW}) || '{SKILL_EXCERPT_JOINT}'"
     f" || SUBSTR({_PREVIEW_CONTENT_SQL}, -{_PREVIEW_SCAFFOLD_WINDOW})"
     f" WHEN {_PREVIEW_SCAFFOLDED_SQL} THEN SUBSTR({_PREVIEW_CONTENT_SQL}, 1, {_PREVIEW_SCAFFOLD_WINDOW * 2})"

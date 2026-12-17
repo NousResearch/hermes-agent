@@ -77,12 +77,12 @@ def activity_or_start(row: Mapping[str, Any]) -> float:
 
 def _shape_preview(raw: Any) -> str:
     """The short first-turn preview a listing shows."""
-    from ._turn_policy import skill_preview_text
+    from ._turn_policy import channel_preview_source, skill_preview_text
 
     text = str(raw or "").strip()
     if not text:
         return ""
-    text = skill_preview_text(text.replace("\n", " ").replace("\r", " "))
+    text = skill_preview_text(channel_preview_source(text).replace("\n", " ").replace("\r", " "))
     return text[:_PREVIEW_MAX_CHARS] + "..." if len(text) > _PREVIEW_MAX_CHARS else text
 
 

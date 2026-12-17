@@ -38,6 +38,7 @@ from gateway.run_inbound_unauthorized import (
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
 from gateway.turn_lease import TurnLeaseTimeoutError
+from session_rules.turns import CHANNEL_CONTEXT_MESSAGE_MARKER
 from hermes_cli.observability.shared_metrics_busy import (
     note_busy_admitting, note_busy_outcome, settle_busy_arrival, stamp_busy_arrival)
 from typing import Any, Dict, List, Optional, Tuple
@@ -1527,7 +1528,7 @@ class GatewayInboundMixin(
             thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
         # After the sender-prefix so the prefix applies only to the trigger message, not the backfill.
         if getattr(event, "channel_context", None):
-            message_text = f"{event.channel_context}\n\n[New message]\n{message_text}"
+            message_text = f"{event.channel_context}{CHANNEL_CONTEXT_MESSAGE_MARKER}{message_text}"
         return message_text
 
     @staticmethod

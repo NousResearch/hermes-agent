@@ -1358,6 +1358,11 @@ def _run_review_fork(
         return
     if skip_skills:
         prompt = getattr(agent, "_MEMORY_REVIEW_PROMPT", _MEMORY_REVIEW_PROMPT)
+        if destination_tools:
+            # The veto made this review memory-only: its memory destinations stay, skills ones go.
+            prompt, kept = _with_review_destinations(
+                agent, prompt, _configured_destination_ids(task_cfg), True, False)
+            destination_tools = kept.get("destination_tools", frozenset())
     _track_review_fork(agent, st.review_agent, register=True)
     from hermes_cli.plugins import set_thread_tool_whitelist, clear_thread_tool_whitelist
     review_whitelist, configured_extra_tools = _review_tool_whitelist(st.review_agent, task_cfg, review_memory)

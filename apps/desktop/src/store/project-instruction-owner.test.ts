@@ -5,7 +5,7 @@ import { $apiRequestLocalMode, $apiRequestScope } from '@/api/client'
 import type * as GatewayStore from './gateway'
 import { $primaryGatewayRoute } from './gateway-primary-route'
 import { gatewayState } from './gateway-registry-state'
-import { $profileRemoteOverrides, $profileRouteFacts } from './profile-remote-override'
+import { $profileRemoteOverrides } from './profile-remote-override'
 import {
   forgetRouteInstructionDrafts,
   instructionDraftSlot,
@@ -13,6 +13,7 @@ import {
   readInstructionDraft
 } from './project-instruction-drafts'
 import { concreteInstructionsConnection } from './project-instruction-owner'
+import { setRouteFacts } from './project-instruction-route.fixture'
 import { loadProjectInstructions, projectInstructionsOwner } from './project-instructions'
 
 const { requestGatewayForAgent } = vi.hoisted(() => ({ requestGatewayForAgent: vi.fn() }))
@@ -25,7 +26,7 @@ vi.mock('./gateway', async importOriginal => ({
 const override = { host: 'box.example', url: 'https://box.example' }
 
 function setup({
-  globalRemote = false,
+  globalRemote,
   localEntries = {},
   overrides = {},
   primary
@@ -39,7 +40,7 @@ function setup({
   $apiRequestLocalMode.set(primary === 'local')
   $primaryGatewayRoute.set({ connectionId: null, mode: primary })
   $profileRemoteOverrides.set(overrides as never)
-  $profileRouteFacts.set({ globalRemote, localEntries, sshOverrides: {} })
+  setRouteFacts({ globalRemote, localEntries })
   gatewayState().primaryProfile = 'default'
 }
 

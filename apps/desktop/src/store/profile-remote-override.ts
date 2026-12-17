@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import type { DesktopInstructionsRoute, DesktopInstructionsRouteTarget } from '@/global'
 import { translateNow } from '@/i18n'
 import { notify } from '@/store/notifications'
 
@@ -26,26 +27,17 @@ export interface ProfileRemoteOverride {
 /** profile key → its remote override, refreshed from Electron on demand. */
 export const $profileRemoteOverrides = atom<Record<string, ProfileRemoteOverride>>({})
 
-/** The rest of what Electron routes a profile by (resolveProfileBackendRoute), read on the same
- *  refresh: whether one remote host serves every profile, which profiles keep a stored local entry
- *  of their own (pinned to this computer while the primary's own override is remote), and which
- *  carry an SSH override (Electron's profileHasRemoteConnection counts it like a URL one; the
- *  badge map above lists URL overrides only). */
+/** Where Electron routes each profile's project instructions requests, read on the same refresh
+ *  from its own route decisions (electron/project-instructions-route.ts): the renderer keeps no
+ *  copy of that ladder. `unprofiledLocal` is profile-independent; the newest successful read wins. */
 export interface ProfileRouteFacts {
-  globalRemote: boolean
-  localEntries: Record<string, true>
-  sshOverrides: Record<string, true>
+  routes: Record<string, DesktopInstructionsRoute>
+  unprofiledLocal?: DesktopInstructionsRouteTarget
   /** Profiles whose last read failed: Electron may route them anywhere, so nothing above holds. */
   unknown?: Record<string, true>
 }
 
-export const $profileRouteFacts = atom<ProfileRouteFacts>({ globalRemote: false, localEntries: {}, sshOverrides: {} })
-
-/** True when *profile* has a per-profile override of its own (URL, cloud, launcher or SSH), the
- *  route Electron gives it before any primary or global one. */
-export function profileHasOwnOverride(profile: string): boolean {
-  return Boolean($profileRemoteOverrides.get()[profile] || $profileRouteFacts.get().sshOverrides[profile])
-}
+export const $profileRouteFacts = atom<ProfileRouteFacts>({ routes: {} })
 
 // Refreshes overlap (a route-change push, then the apply's own): only the newest one publishes.
 let refreshGeneration = 0
@@ -94,10 +86,9 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
 
   const generation = ++refreshGeneration
   const next: Record<string, ProfileRemoteOverride> = {}
-  const localEntries: Record<string, true> = {}
-  const sshOverrides: Record<string, true> = {}
+  const routes: Record<string, DesktopInstructionsRoute> = {}
   const unread: Record<string, true> = {}
-  let globalRemote: boolean | undefined
+  let unprofiledLocal: DesktopInstructionsRouteTarget | undefined
 
   await Promise.all(
     names.map(async name => {
@@ -110,14 +101,11 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
       try {
         const config = await getConnectionConfig(key)
 
-        globalRemote ??= typeof config.globalRemote === 'boolean' ? config.globalRemote : undefined
-
-        if (config.ownEntry && config.mode === 'local') {
-          localEntries[key] = true
-        }
-
-        if (config.mode === 'ssh' && config.sshHost) {
-          sshOverrides[key] = true
+        if (config.instructionsRoute) {
+          routes[key] = config.instructionsRoute
+          unprofiledLocal ??= config.instructionsRoute.unprofiledLocal
+        } else {
+          unread[key] = true
         }
 
         if ((config.mode === 'remote' || config.mode === 'cloud') && config.remoteUrl) {
@@ -141,9 +129,8 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
 
   $profileRemoteOverrides.set(next)
   $profileRouteFacts.set({
-    globalRemote: globalRemote ?? $profileRouteFacts.get().globalRemote,
-    localEntries,
-    sshOverrides,
+    routes,
+    ...(unprofiledLocal ? { unprofiledLocal } : {}),
     ...(Object.keys(unread).length ? { unknown: unread } : {})
   })
 }

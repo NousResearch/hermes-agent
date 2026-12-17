@@ -1363,10 +1363,19 @@ export interface DesktopConnectionConfig {
   sshRemoteProfile: string
   // Per-profile scope only: the plugin that runs this profile's backend, or null.
   launcher?: null | { plugin: string }
-  // Per-profile scope only: the profile has a stored entry of its own (local or remote).
-  ownEntry?: boolean
-  // One remote host serves every profile (global remote/cloud/ssh, env, or a remote registry primary).
-  globalRemote?: boolean
+  // Per-profile scope only: where this profile's project instructions requests land, as Electron's
+  // own route decisions resolve them (electron/project-instructions-route.ts).
+  instructionsRoute?: DesktopInstructionsRoute
+}
+
+/** `local`: this machine; `override`: the profile's own override; `primary`: the window's primary. */
+export type DesktopInstructionsRouteTarget = 'local' | 'override' | 'primary'
+
+export interface DesktopInstructionsRoute {
+  local: DesktopInstructionsRouteTarget
+  localFollows?: 'mode' | 'primary'
+  missing: DesktopInstructionsRouteTarget
+  unprofiledLocal: DesktopInstructionsRouteTarget
 }
 
 export interface DesktopProfileBackendTarget {

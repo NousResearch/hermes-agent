@@ -7,13 +7,14 @@ import { $agentTransfers, startTransfer, transferKey, undoAgentTransfer } from '
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $profileRemoteOverrides, $profileRouteFacts } from '@/store/profile-remote-override'
+import { $profileRemoteOverrides } from '@/store/profile-remote-override'
 import {
   forgetInstructionDrafts,
   instructionDraftSlot,
   keepInstructionDraft,
   readInstructionDraft
 } from '@/store/project-instruction-drafts'
+import { setRouteFacts } from '@/store/project-instruction-route.fixture'
 import { activeProjectInstructionsOwner, projectInstructionsOwner } from '@/store/project-instructions'
 
 import { $apiRequestScope, setApiRequestConnection, setApiRequestLocalMode } from './client'
@@ -216,6 +217,7 @@ describe('profile lifecycle and unsaved project instructions', () => {
     $apiRequestScope.setKey('profile', 'work')
     $activeGatewayProfile.set('work')
     $profileRemoteOverrides.set(override ? { work: { host: 'box', url: 'https://box.example' } } : {})
+    setRouteFacts({ globalRemote: !localMode })
     try {
       const owner = activeProjectInstructionsOwner()
       const windowSlot = instructionDraftSlot(owner, 'p', '/f')
@@ -244,6 +246,7 @@ describe('profile lifecycle and unsaved project instructions', () => {
       $apiRequestScope.setKey('profile', null)
       $activeGatewayProfile.set('default')
       $profileRemoteOverrides.set({})
+      setRouteFacts({ globalRemote: false })
     }
   })
 
@@ -253,6 +256,7 @@ describe('profile lifecycle and unsaved project instructions', () => {
     // The window is on `work`, whose untagged route is its override: the rename still is not.
     $apiRequestScope.setKey('profile', 'work')
     $profileRemoteOverrides.set({ work: { host: 'box', url: 'https://box.example' } })
+    setRouteFacts({ globalRemote: false })
     try {
       const overrideSlot = instructionDraftSlot(projectInstructionsOwner(null, 'work'), 'p', '/f')
       keepInstructionDraft(overrideSlot, { ...draft, content: 'override' })
@@ -268,6 +272,7 @@ describe('profile lifecycle and unsaved project instructions', () => {
       $apiRequestScope.setKey('profile', null)
       forgetInstructionDrafts('@override:work')
       $profileRemoteOverrides.set({})
+      setRouteFacts({ globalRemote: false })
     }
   })
 
@@ -292,7 +297,7 @@ describe('profile lifecycle and unsaved project instructions', () => {
     $primaryGatewayRoute.set({ connectionId: null, mode: primary })
     gatewayState().primaryProfile = 'default'
     $profileRemoteOverrides.set({ [override]: { host: 'box', url: 'https://box.example' } })
-    $profileRouteFacts.set({ globalRemote: false, localEntries, sshOverrides: {} })
+    setRouteFacts({ localEntries })
     try {
       keepInstructionDraft(slot(ends, 'work'), { ...draft, content: 'deleted' })
       keepInstructionDraft(slot(keeps, 'work'), { ...draft, content: 'kept' })
@@ -305,7 +310,7 @@ describe('profile lifecycle and unsaved project instructions', () => {
       setApiRequestLocalMode(false)
       $primaryGatewayRoute.set({ connectionId: null, mode: null })
       $profileRemoteOverrides.set({})
-      $profileRouteFacts.set({ globalRemote: false, localEntries: {}, sshOverrides: {} })
+      setRouteFacts()
       forgetInstructionDrafts(ends)
       forgetInstructionDrafts(keeps)
     }

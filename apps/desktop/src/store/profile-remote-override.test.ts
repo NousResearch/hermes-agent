@@ -18,9 +18,22 @@ import {
   keepInstructionDraft,
   readInstructionDraft
 } from './project-instruction-drafts'
+import { resolveInstructionsRoute } from './project-instruction-route.fixture'
 import { projectInstructionsOwner } from './project-instructions'
 
 const getConnectionConfig = vi.fn()
+
+// What main reports (Electron's own route decisions) for a plain local profile, and for one with
+// its own override, with no global remote and a local primary `default`.
+const routeFor = (profile: string, profileRemoteOverride: boolean) =>
+  resolveInstructionsRoute(profile, {
+    defaultRemoteOverride: false,
+    globalRemote: false,
+    routeOptions: { ownEntry: profileRemoteOverride, primaryProfile: 'default', profileRemoteOverride }
+  })
+
+const LOCAL_ROUTE = routeFor('ops', false)
+const OVERRIDE_ROUTE = routeFor('box', true)
 
 beforeEach(() => {
   Object.defineProperty(window, 'hermesDesktop', {
@@ -60,7 +73,7 @@ describe('refreshProfileRemoteOverrides', () => {
         return { mode: 'cloud', remoteUrl: 'https://cloud.example.com:8443' }
       }
 
-      return { mode: 'local', remoteUrl: '' }
+      return { instructionsRoute: LOCAL_ROUTE, mode: 'local', remoteUrl: '' }
     })
 
     await refreshProfileRemoteOverrides(['work', 'cloudy', 'home'])
@@ -71,23 +84,30 @@ describe('refreshProfileRemoteOverrides', () => {
     })
   })
 
-  it('publishes the route facts main reports: stored local entries and the global remote', async () => {
+  it("publishes each profile's instructions route as main reports it, and a read without one as unknown", async () => {
     getConnectionConfig.mockImplementation(async (profile: string) => ({
-      globalRemote: false,
       mode: profile === 'work' ? 'remote' : 'local',
-      ownEntry: profile !== 'home',
-      remoteUrl: profile === 'work' ? 'https://work.example.com' : ''
+      remoteUrl: profile === 'work' ? 'https://work.example.com' : '',
+      ...(profile === 'home' ? {} : { instructionsRoute: profile === 'work' ? OVERRIDE_ROUTE : LOCAL_ROUTE })
     }))
 
     await refreshProfileRemoteOverrides(['work', 'notes', 'home'])
 
-    // A remote entry is an override, not a local entry; no entry at all is neither.
-    expect($profileRouteFacts.get()).toEqual({ globalRemote: false, localEntries: { notes: true }, sshOverrides: {} })
+    expect($profileRouteFacts.get()).toEqual({
+      routes: { notes: LOCAL_ROUTE, work: OVERRIDE_ROUTE },
+      unknown: { home: true },
+      unprofiledLocal: 'primary'
+    })
   })
 
   it("an SSH override owns its profile's instruction drafts, so moving it from host A to B ends them", async () => {
     let host = 'a.example'
-    getConnectionConfig.mockImplementation(async () => ({ mode: 'ssh', remoteUrl: '', sshHost: host }))
+    getConnectionConfig.mockImplementation(async () => ({
+      instructionsRoute: OVERRIDE_ROUTE,
+      mode: 'ssh',
+      remoteUrl: '',
+      sshHost: host
+    }))
     const reopen = () => readInstructionDraft(instructionDraftSlot(projectInstructionsOwner(null, 'box'), 'p', '/x'))
 
     try {
@@ -107,13 +127,13 @@ describe('refreshProfileRemoteOverrides', () => {
       expect(reopen()).toBeUndefined()
     } finally {
       forgetInstructionDrafts('local')
-      $profileRouteFacts.set({ globalRemote: false, localEntries: {}, sshOverrides: {} })
+      $profileRouteFacts.set({ routes: {} })
     }
   })
 
   it("a failed route read leaves the agent's drafts owner unknown, keeping this machine's text for later", async () => {
     const slot = () => instructionDraftSlot(projectInstructionsOwner('local', 'ops'), 'p', '/x')
-    getConnectionConfig.mockResolvedValue({ mode: 'local', remoteUrl: '' })
+    getConnectionConfig.mockResolvedValue({ instructionsRoute: LOCAL_ROUTE, mode: 'local', remoteUrl: '' })
 
     try {
       await refreshProfileRemoteOverrides(['default', 'ops'])
@@ -125,7 +145,7 @@ describe('refreshProfileRemoteOverrides', () => {
           throw new Error('IPC hiccup')
         }
 
-        return { mode: 'local', remoteUrl: '' }
+        return { instructionsRoute: LOCAL_ROUTE, mode: 'local', remoteUrl: '' }
       })
       await refreshProfileRemoteOverrides(['default', 'ops'])
 
@@ -133,12 +153,12 @@ describe('refreshProfileRemoteOverrides', () => {
       expect(projectInstructionsOwner(null, 'ops').connectionId).toBeNull()
       expect(readInstructionDraft(slot())).toBeUndefined()
 
-      getConnectionConfig.mockResolvedValue({ mode: 'local', remoteUrl: '' })
+      getConnectionConfig.mockResolvedValue({ instructionsRoute: LOCAL_ROUTE, mode: 'local', remoteUrl: '' })
       await refreshProfileRemoteOverrides(['default', 'ops'])
       expect(readInstructionDraft(slot())?.content).toBe('this machine')
     } finally {
       forgetInstructionDrafts('local')
-      $profileRouteFacts.set({ globalRemote: false, localEntries: {}, sshOverrides: {} })
+      $profileRouteFacts.set({ routes: {} })
     }
   })
 
@@ -157,12 +177,16 @@ describe('refreshProfileRemoteOverrides', () => {
         onConnectionRouteChanged: listen('routeChanged')
       }
     })
-    getConnectionConfig.mockResolvedValue({ mode: 'local', remoteUrl: '' })
+    getConnectionConfig.mockResolvedValue({ instructionsRoute: LOCAL_ROUTE, mode: 'local', remoteUrl: '' })
     await refreshProfileRemoteOverrides(['other'])
     const stop = watchProfileRouteMoves(['other'])
 
     // Settings in another window saved a URL override for `other`; only route-changed reaches here.
-    getConnectionConfig.mockResolvedValue({ mode: 'remote', remoteUrl: 'https://a.example' })
+    getConnectionConfig.mockResolvedValue({
+      instructionsRoute: OVERRIDE_ROUTE,
+      mode: 'remote',
+      remoteUrl: 'https://a.example'
+    })
     pushes.routeChanged?.()
     await vi.waitFor(() => expect(Object.keys($profileRemoteOverrides.get())).toEqual(['other']))
     expect(projectInstructionsOwner(null, 'other').connectionId).toBe('@override:other')
@@ -173,7 +197,7 @@ describe('refreshProfileRemoteOverrides', () => {
 
   it('drops a stale override entry when the profile went back to local', async () => {
     $profileRemoteOverrides.set({ work: { host: 'old.example.com', url: 'https://old.example.com' } })
-    getConnectionConfig.mockResolvedValue({ mode: 'local', remoteUrl: '' })
+    getConnectionConfig.mockResolvedValue({ instructionsRoute: LOCAL_ROUTE, mode: 'local', remoteUrl: '' })
 
     await refreshProfileRemoteOverrides(['work'])
 

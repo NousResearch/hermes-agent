@@ -509,6 +509,7 @@ import {
   tagRemoteSessionRows,
   uncoveredRegistryConnections, withUncoveredConnections
 } from './profile-session-routing'
+import { resolveInstructionsRoute } from './project-instructions-route'
 import {
   createQuickEntryShortcut,
   createQuickEntrySubmitRelay,
@@ -8321,9 +8322,9 @@ async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionCon
     // scope is never overridden by HERMES_DESKTOP_REMOTE_URL.
     envOverride,
     launcher: profileLauncher(config, key),
-    // Draft owners distinguish stored local entries from profiles inheriting the primary route.
-    ownEntry: Boolean(scoped),
-    globalRemote: globalRemoteActive()
+    // Where this profile's project instructions requests land, from the same route decisions the
+    // requests take, so draft owners in the renderer never rebuild that ladder.
+    ...(key ? { instructionsRoute: instructionsRouteFor(key) } : {})
   }
 }
 
@@ -9701,6 +9702,16 @@ function profileRouteOptions(
     isolatedBackend: ISOLATED_BACKEND,
     requestMethod: request?.method,
     requestPath: request?.path
+  })
+}
+
+// The routes project instruction drafts are owned by: resolveRegistryLocalRoute and
+// resolveProfileBackendRoute as ensureRegistryBackend / ensureBackend call them for *profile*.
+function instructionsRouteFor(profile: string) {
+  return resolveInstructionsRoute(profile, {
+    defaultRemoteOverride: Boolean(profileHasRemoteOverride('default')),
+    globalRemote: globalRemoteActive(),
+    routeOptions: profileRouteOptions(profile)
   })
 }
 

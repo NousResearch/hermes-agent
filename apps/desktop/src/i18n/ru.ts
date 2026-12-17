@@ -4302,8 +4302,8 @@ export const ruOverrides = {
     promptFailed: 'Промпт не удался',
     providerCredentialRequired: 'Добавьте учётные данные провайдера перед отправкой первого сообщения.',
     emptySlashCommand: 'пустая слэш-команда',
-    steerAttachmentsIgnoredBody:
-      'Направление не может содержать вложения; используйте /queue или отправьте после завершения хода.',
+    slashCommandIgnoredTitle: 'Вложения не отправлены',
+    slashCommandIgnoredBody: 'Эта команда не отправила вложения. Они остались в черновике.',
     desktopCommands: 'Команды desktop',
     skillCommandsAvailable: count =>
       `${count} ${RU_NOUN(count, 'команда навыка', 'команды навыка', 'команд навыка')} доступно.`,

@@ -22,8 +22,10 @@ def _local_session(runner, source):
     return local_authority_live(runner, source)
 
 
-async def refine_local_session(runner, source, focus):
-    """The ``/refine`` reply for a local session, or None when ``source`` is not one."""
+async def refine_local_session(runner, source, focus, *, focus_text=None, on_start=None):
+    """The ``/refine`` reply for a local session, or None when ``source`` is not one. ``focus`` is the
+    focus as typed (the reply's); ``focus_text`` what the fork reads (its expanded references and media
+    notes), default ``focus``. ``on_start()`` runs once a new review started (not a joined one)."""
     authority, live = _local_session(runner, source)
     if live is None:
         return None
@@ -90,7 +92,7 @@ async def refine_local_session(runner, source, focus):
                 review, _prompt = spawn_background_review_thread(
                     agent, _clone_background_review_messages(history), review_memory=True,
                     review_skills='skill_manage' in getattr(agent, 'valid_tool_names', set()),
-                    focus=focus or None, review_run=run, explicit=True)
+                    focus=(focus if focus_text is None else focus_text) or None, review_run=run, explicit=True)
                 review()
             finally:
                 with contextlib.suppress(Exception):
@@ -101,4 +103,6 @@ async def refine_local_session(runner, source, focus):
     except RuntimeError as exc:  # the review thread could not start
         finish_background_review_run(live.review, run)
         return t('gateway.refine.start_failed', error=exc)
+    if on_start is not None:
+        on_start()
     return t('gateway.refine.started', focus_suffix=tail)

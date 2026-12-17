@@ -4,7 +4,7 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
-import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
+import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { type ComposerAttachment, freezeComposerTransportPayload, isFreshDraftScope } from '@/store/composer'
@@ -40,6 +40,8 @@ import { cloneAttachments, type QueueEditState } from '../composer-utils'
 import { replaceQueuedPrompt } from '../discard-lost-prompt'
 import { useComposerScope } from '../scope'
 import type { ChatBarProps } from '../types'
+
+import { returnSlashFiles } from './return-slash-files'
 
 /** Freeze terminal chips for queue persistence. Persists the chip/display
  *  form; fenced selection CONTENTS stay in the runtime map. Returns null when
@@ -304,14 +306,12 @@ export function useComposerQueue({
         return false
       }
 
-      // Editing a queued entry into a slash-command + attachment combo would
-      // produce an undrainable entry (submitText rejects it on every attempt).
-      // Refuse the save so the queue can never hold an entry that livelocks.
-      if (isSlashCommandText(text) && next.length) {
+      // Reject controls that cannot consume files before they can block the queue.
+      if (isSlashCommandText(text) && next.length && rejectsSlashAttachments(text)) {
         notify({
           kind: 'warning',
           title: t.desktop.slashCommandIgnoredTitle,
-          message: slashWithAttachmentsRefusal(text, t.desktop)
+          message: t.desktop.slashCommandIgnoredBody
         })
 
         return false
@@ -438,14 +438,12 @@ export function useComposerQueue({
       return false
     }
 
-    // Slash commands cannot ride alongside attachments — the drain path would
-    // reject the entry on every attempt (submitText warns + returns false) and
-    // the queue would livelock. Refuse to enqueue it in the first place.
-    if (isSlashCommandText(text) && attachments.length) {
+    // A control without a prompt cannot drain with files.
+    if (isSlashCommandText(text) && attachments.length && rejectsSlashAttachments(text)) {
       notify({
         kind: 'warning',
         title: t.desktop.slashCommandIgnoredTitle,
-        message: slashWithAttachmentsRefusal(text, t.desktop)
+        message: t.desktop.slashCommandIgnoredBody
       })
 
       return false
@@ -572,6 +570,16 @@ export function useComposerQueue({
           const accepted = await Promise.resolve(
             onSubmit(sent.transportText, {
               attachments: sent.attachments,
+              ...(sent.attachments.length && isSlashCommandText(sent.transportText)
+                ? {
+                    onAttachmentsUnconsumed: returnSlashFiles(
+                      scope.attachments,
+                      () => drainQueueSessionKey,
+                      () => currentQueueKeyRef.current,
+                      t.desktop
+                    )
+                  }
+                : {}),
               ...(sent.displayText ? { displayText: sent.displayText } : {}),
               ...(sent.displayKind ? { displayKind: sent.displayKind } : {}),
               fromQueue: true,
@@ -606,7 +614,7 @@ export function useComposerQueue({
         drainingQueueRef.current = false
       }
     },
-    [activeQueueSessionKey, backendSwitching, onSubmit, queueEditRef, sessionId, sessionLoading, t.composer]
+    [activeQueueSessionKey, backendSwitching, onSubmit, queueEditRef, scope.attachments, sessionId, sessionLoading, t.composer, t.desktop]
   )
 
   const pickDrainHead = useCallback(

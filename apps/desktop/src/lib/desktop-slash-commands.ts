@@ -788,12 +788,24 @@ export function queueSlashPrompt(text: string): null | string {
   return typedAction(text) === 'queue' ? text.trim().replace(/^\S+\s*/, '') || null : null
 }
 
-/** Why a slash command with attachments was not sent: a steer enters the running turn, which takes no files. */
-export function slashWithAttachmentsRefusal(
-  text: string,
-  copy: { slashCommandIgnoredBody: string; steerAttachmentsIgnoredBody: string }
-): string {
-  return typedAction(text) === 'steer' ? copy.steerAttachmentsIgnoredBody : copy.slashCommandIgnoredBody
+/** An exec (including a skill or plugin) declares whether it sends a prompt only at dispatch. */
+export function rejectsSlashAttachments(text: string): boolean {
+  const surface = resolveDesktopCommand(text.trim())?.surface
+
+  if (!surface || surface.kind === 'exec') {
+    return false
+  }
+  if (surface.kind !== 'action') {
+    return true
+  }
+  if (surface.action === 'retry') {
+    return false
+  }
+
+  return (
+    !(SIDE_TASK_ACTIONS.has(surface.action) || surface.action === 'steer' || surface.action === 'queue') ||
+    !text.trim().replace(/^\S+\s*/, '')
+  )
 }
 
 function isKnownHermesSlashCommand(command: string): boolean {

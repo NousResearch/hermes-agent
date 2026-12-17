@@ -29,7 +29,7 @@ import { applyReasoningSlashResult, reasoningSlashParams } from '@/lib/reasoning
 import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
-import { $composerAttachments, setComposerDraft } from '@/store/composer'
+import { type ComposerAttachment, setComposerDraft } from '@/store/composer'
 import { beginProfilePick } from '@/store/default-profile'
 import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
@@ -78,6 +78,7 @@ import type {
   SessionTitleResponse,
   SlashExecResponse
 } from '../../../types'
+import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
 import type { BranchTarget } from '../use-session-actions/options'
 
 import { remoteBrowserManageRefusal } from './browser-manage-refusal'
@@ -85,6 +86,7 @@ import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submi
 import { queueKickoffIfSessionBusy } from './queue-if-busy'
 import { resolveTargetSessionId } from './resolve-target-session'
 import { desktopReadCommandHandlers } from './slash-desktop-commands'
+import { createSlashMessage, type SlashAttachmentSync } from './slash-message'
 import { sessionCommandHandlers } from './slash-session-commands'
 import { captureSubmissionDestination } from './submission-destination'
 import {
@@ -149,6 +151,8 @@ const renderWakeStatus = (status: WakeStatusResponse): string => {
 /** Everything a slash handler needs about the invocation it's serving. */
 interface SlashActionCtx {
   arg: string
+  /** The explicit attachments riding this invocation (aliases re-dispatch with them). */
+  attachments?: ComposerAttachment[]
   command: string
   name: string
   recordInput: boolean
@@ -167,7 +171,7 @@ interface SlashCommandDeps {
   branchCurrentSession: (target?: BranchTarget) => Promise<boolean>
   busyRef: MutableRefObject<boolean>
   copy: Translations['desktop']
-  createBackendSessionForSend: (preview?: string | null) => Promise<string | null>
+  createBackendSessionForSend: CreateBackendSessionForSend
   getRoutedStoredSessionId: () => null | string
   getRuntimeIdForStoredSession: (storedSessionId: string) => null | string
   handleSkinCommand: (arg: string) => string
@@ -182,6 +186,9 @@ interface SlashCommandDeps {
   selectedStoredSessionIdRef: MutableRefObject<string | null>
   startFreshSessionDraft: (options?: { title?: string }) => void
   submitPromptText: (rawText: string, options?: SubmitTextOptions) => Promise<boolean>
+  /** Stages a side RPC's (/btw, /background, /steer) attachments on the target session.
+   *  Optional for attachment-free harnesses: staging without one refuses loudly. */
+  syncAttachmentsForSubmit?: SlashAttachmentSync
   updateSessionState: (
     sessionId: string,
     updater: (state: ClientSessionState) => ClientSessionState,
@@ -213,6 +220,44 @@ function dispatchDisplayText(dispatch: CommandDispatch, message: string): string
   return projected || skillInvocationText(message) || undefined
 }
 
+export interface SlashCommandOptions extends SubmitTextOptions {
+  recordInput?: boolean
+  typed?: boolean
+  // onAttachmentsUnconsumed (SubmitTextOptions): once per dispatch, only the unconsumed
+  // attachments — never the command text — so a restore cannot re-run the command.
+}
+
+/** Options forwarded to a submit: the slash-only seams never reach the submit pipeline. */
+function forwardableOptions(options: SlashCommandOptions | undefined): SubmitTextOptions {
+  if (!options) {
+    return {}
+  }
+
+  const {
+    onAttachmentsUnconsumed: _unconsumed,
+    recordInput: _recordInput,
+    submitSlashPrompt: _submitSlashPrompt,
+    syncSlashAttachments: _syncSlashAttachments,
+    typed: _typed,
+    ...rest
+  } = options
+
+  return rest
+}
+
+type PreparedSlashMessage = Awaited<ReturnType<ReturnType<typeof createSlashMessage>>>
+
+/** A side RPC's (prompt.btw / prompt.background) params from its prepared message. */
+const sideRpcParams = ({ attachments, session_id, text }: PreparedSlashMessage) => ({
+  session_id,
+  text,
+  ...(attachments?.length ? { attachments } : {})
+})
+
+const missingAttachmentSync = (async () => {
+  throw new Error('slash attachments cannot be staged: no attachment sync was provided')
+}) as unknown as SlashAttachmentSync
+
 const BUSY_KICKOFF_TEXT = {
   queued: 'session busy — message queued to send when the current turn finishes',
   busy: 'session busy — stop the current reply first (Stop button or Esc), then send this command'
@@ -236,14 +281,33 @@ export function useSlashCommand(deps: SlashCommandDeps) {
     resumeStoredSession,
     selectedStoredSessionIdRef,
     startFreshSessionDraft,
-    submitPromptText,
+    submitPromptText: ambientSubmitPromptText,
+    syncAttachmentsForSubmit,
     updateSessionState
   } = deps
 
   const compressInFlightRef = useRef(new Set<string>())
 
   return useCallback(
-    async (rawCommand: string, options?: SubmitTextOptions & { recordInput?: boolean; typed?: boolean }) => {
+    async (rawCommand: string, options?: SlashCommandOptions) => {
+      // A tile submits through its own pipeline (its scope, its runtime); the main chat uses ours.
+      const submitPromptText = options?.submitSlashPrompt ?? ambientSubmitPromptText
+      const invocationAttachments = options?.attachments?.length ? options.attachments : undefined
+
+      // One invocation's attachment bookkeeping, shared with alias re-entry through this
+      // closure. `consumed`: a kickoff submit/queue or a side RPC took them. `rejected`: a
+      // kickoff submit refused, so the caller's rejected-send restore owns them.
+      const attachmentState = { consumed: !invocationAttachments, prefill: false, rejected: false }
+
+      const markAttachmentsConsumed = () => {
+        attachmentState.consumed = true
+      }
+
+      const prepareSlashMessage = createSlashMessage(
+        invocationAttachments,
+        options?.syncSlashAttachments ?? syncAttachmentsForSubmit ?? missingAttachmentSync
+      )
+
       const initialRuntimeId = options?.sessionId ?? activeSessionIdRef.current
       const initialSelectedId = selectedStoredSessionIdRef.current
       const initialRoutedId = getRoutedStoredSessionId()
@@ -261,7 +325,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
       const requestGateway = destination.requestGateway
 
-      const retryOptions = { ...options, retryText: rawCommand }
+      const retryOptions: SubmitTextOptions = { ...forwardableOptions(options), retryText: rawCommand }
 
       try {
         // An explicit retry of this exact invocation reuses its retained expansion; the same
@@ -273,7 +337,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
                   resolveComposerSessionKey(initialStoredId ?? initialRuntimeId, $sessions.get()),
                   destination,
                   rawCommand,
-                  options?.attachments ?? $composerAttachments.get(),
+                  // Same explicit list the kickoff submit keyed its retained expansion by:
+                  // a composer chip staged since must not turn the retry into a new invocation.
+                  options?.attachments ?? [],
                   retryOptions
                 ),
                 options.submission_id
@@ -284,6 +350,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         if (prepared) {
           return await submitPromptText(prepared.text, {
             ...retryOptions,
+            attachments: options?.attachments ?? [],
             sessionId: initialRuntimeId ?? undefined,
             storedSessionId: initialStoredId,
             displayText: prepared.displayText,
@@ -311,7 +378,14 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       const ensureSessionId = async (sessionHint?: string, preview?: null | string) =>
         resolveTargetSessionId({
           activeRuntimeId: initialRuntimeId,
-          createSession: () => createBackendSessionForSend(preview),
+          // A command on a fresh draft mints the chat: hand the composer its new scope, so a
+          // restore (unconsumed attachments, a rejected kickoff) and its exact-invocation retry
+          // land on that chat instead of the abandoned draft bucket, which would re-run the command.
+          createSession: () =>
+            createBackendSessionForSend(
+              preview,
+              options?.onComposerScopeAssigned ? { onComposerScopeAssigned: options.onComposerScopeAssigned } : undefined
+            ),
           explicitRuntimeId: sessionHint,
           getRuntimeIdForStoredSession,
           requestGateway,
@@ -450,7 +524,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }
 
           if (dispatch.type === 'alias') {
-            await runSlash(`/${dispatch.target}${arg ? ` ${arg}` : ''}`, sessionId, false)
+            await runSlash(`/${dispatch.target}${arg ? ` ${arg}` : ''}`, sessionId, false, ctx.attachments)
 
             return
           }
@@ -485,6 +559,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               setComposerDraft(message)
             }
 
+            // Nothing was sent: the attachments go back to the caller beside the draft.
+            attachmentState.prefill = true
+
             return
           }
 
@@ -516,6 +593,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             : queueKickoffIfSessionBusy({
                 displayText,
                 foregroundBusy: busyRef.current,
+                attachments: ctx.attachments,
                 id: submissionId,
                 sessionId,
                 storedSessionId,
@@ -523,6 +601,12 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               })
 
           if (queued !== 'idle') {
+            // A parked kickoff carries the attachments on its queue entry and sends them on
+            // drain; a 'busy' refusal sent nothing, so they stay with the caller.
+            if (queued === 'queued') {
+              markAttachmentsConsumed()
+            }
+
             renderSlashOutput(BUSY_KICKOFF_TEXT[queued])
 
             return
@@ -536,19 +620,41 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           // its kickoff as a user message into whatever conversation was on
           // screen. Every other target the dispatcher serves (tile, background
           // queue drain, a session created by this very call) had the same leak.
-          submitted = await submitPromptText(message, {
+          // Attachments are always explicit here: an absent list would let submit read the
+          // composer's staged chips, silently consuming files the user never attached to this
+          // command (a /goal kickoff fired from a queue drain or a tile).
+          const accepted = await submitPromptText(message, {
             ...retryOptions,
+            attachments: ctx.attachments ?? [],
             sessionId,
             storedSessionId,
             displayText,
             submission_id: submissionId,
             destination
           })
+
+          submitted = accepted
+
+          if (accepted) {
+            markAttachmentsConsumed()
+          } else {
+            attachmentState.rejected = true
+          }
         }
 
+        // These forks run inside slash.exec, rather than returning a prompt for the client to submit.
+        const attachedFork = ctx.attachments?.length && (name === 'review' || name === 'refine')
+
         try {
-          const execParams = { session_id: sessionId, command: command.replace(/^\/+/, '') }
+          const fork = attachedFork ? await prepareSlashMessage(arg, sessionId, storedSessionId, requestGateway) : null
+          const execParams = fork
+            ? { session_id: fork.session_id, command: `${name} ${fork.text}`.trim(), ...('attachments' in fork && { attachments: fork.attachments }) }
+            : { session_id: sessionId, command: command.replace(/^\/+/, '') }
           const result = await requestGateway<unknown>('slash.exec', execParams)
+
+          if (fork && result && typeof result === 'object' && 'attachments_used' in result && result.attachments_used === true) {
+            markAttachmentsConsumed()
+          }
 
           if (confirmGuardedModelExec(name, result, execParams, renderSlashOutput)) {
             return
@@ -577,6 +683,13 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
           return
         } catch (error) {
+          if (attachedFork) {
+            // Do not retry a failed upload or a lost fork receipt as a text-only command.
+            renderSlashOutput(`error: ${error instanceof Error ? error.message : String(error)}`)
+
+            return
+          }
+
           // Fall back to command.dispatch for skill/send/alias directives, but
           // keep the worker error: a slash.exec worker timeout/crash is the real
           // failure, not the "not a quick/plugin/skill command" routing noise.
@@ -667,7 +780,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         ...sessionCommandHandlers<SlashActionCtx>({
           activeSessionIdRef,
           busyRef,
+          attachments: invocationAttachments,
           destination,
+          onMessageAccepted: markAttachmentsConsumed,
+          prepareSlashMessage,
           requestGateway,
           runExec,
           submitPromptText,
@@ -777,10 +893,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }
 
           try {
-            const result = await requestGateway<{ task_id?: string }>('prompt.btw', {
-              session_id: sessionId,
-              text: question
-            })
+            const prepared = await prepareSlashMessage(question, sessionId, resolved.storedSessionId, requestGateway)
+            const result = await requestGateway<{ task_id?: string }>('prompt.btw', sideRpcParams(prepared))
+
+            markAttachmentsConsumed()
 
             renderSlashOutput(
               result.task_id
@@ -789,8 +905,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             )
           } catch (err) {
             // Older gateways without the dedicated RPC still have the
-            // slash-worker route — same compatibility fallback as runRpc.
-            if (isMissingRpcMethod(err)) {
+            // slash-worker route — same compatibility fallback as runRpc. Not with
+            // attachments: the worker takes text only, so they would silently vanish.
+            if (isMissingRpcMethod(err) && !ctx.attachments?.length) {
               await runExec(ctx)
 
               return
@@ -829,10 +946,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }
 
           try {
-            const result = await requestGateway<{ task_id?: string }>('prompt.background', {
-              session_id: sessionId,
-              text
-            })
+            const prepared = await prepareSlashMessage(text, sessionId, resolved.storedSessionId, requestGateway)
+            const result = await requestGateway<{ task_id?: string }>('prompt.background', sideRpcParams(prepared))
+
+            markAttachmentsConsumed()
 
             renderSlashOutput(
               result.task_id
@@ -841,8 +958,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             )
           } catch (err) {
             // Older gateways without the dedicated RPC still have the
-            // slash-worker route — same compatibility fallback as runRpc.
-            if (isMissingRpcMethod(err)) {
+            // slash-worker route — same compatibility fallback as runRpc. Not with
+            // attachments: the worker takes text only, so they would silently vanish.
+            if (isMissingRpcMethod(err) && !ctx.attachments?.length) {
               await runExec(ctx)
 
               return
@@ -1510,7 +1628,12 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
       // The whole dispatcher: resolve the command's desktop surface, then act on
       // its kind. No per-command ladder — behavior lives in the registry.
-      async function runSlash(commandText: string, sessionHint?: string, recordInput = true): Promise<void> {
+      async function runSlash(
+        commandText: string,
+        sessionHint?: string,
+        recordInput = true,
+        attachments: ComposerAttachment[] | undefined = invocationAttachments
+      ): Promise<void> {
         const typedCommand = commandText.trim()
         const { name: typedName, arg } = parseSlashCommand(typedCommand)
 
@@ -1521,6 +1644,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           // slash (`/ text`, `/` + newline) is lost forever. Hand it back.
           if (typedCommand.replace(/^\/+/, '').trim()) {
             setComposerDraft(typedCommand)
+            attachmentState.prefill = true
           }
 
           const sessionId = await ensureSessionId(sessionHint)
@@ -1537,7 +1661,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         const submittingSession = sessionHint || initialRuntimeId
         const name = submittedDesktopSlashName(`/${typedName}`, submittingSession).slice(1)
         const command = name === typedName ? typedCommand : `/${name}${typedCommand.replace(/^\/+\S+/, '')}`
-        const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
+        const ctx: SlashActionCtx = { arg, attachments, command, name, recordInput, sessionHint }
         // A retired name answers with the catalog's notice and runs nothing: no alias rewrite, no
         // skill routing. Without a catalog, slash.exec answers it the same way.
         const retiredNotice = desktopRetiredSlashNotice(`/${name}`, submittingSession)
@@ -1593,7 +1717,19 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         }
       }
 
+      // A throw propagates to the caller's error path untouched (no callback, so no double restore).
       await runSlash(rawCommand, options?.sessionId ?? undefined, options?.recordInput ?? true)
+
+      // The command already ran: only the attachments go back, never the text, so a restore
+      // can't re-run its side effects. A rejected kickoff send returns false instead and the
+      // caller's rejected-send restore owns them — never both.
+      if (invocationAttachments && !attachmentState.consumed && !attachmentState.rejected) {
+        if (options?.onAttachmentsUnconsumed) {
+          options.onAttachmentsUnconsumed(invocationAttachments, { prefill: attachmentState.prefill })
+        } else {
+          notify({ kind: 'warning', title: copy.slashCommandIgnoredTitle, message: copy.slashCommandIgnoredBody })
+        }
+      }
 
       return submitted
     },
@@ -1614,7 +1750,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       resumeStoredSession,
       selectedStoredSessionIdRef,
       startFreshSessionDraft,
-      submitPromptText,
+      ambientSubmitPromptText,
+      syncAttachmentsForSubmit,
       updateSessionState
     ]
   )

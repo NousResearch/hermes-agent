@@ -10,6 +10,7 @@ import { $sessionStates } from '@/store/session-states'
 import { flushStreamDeltas } from '@/store/stream-delta-flush'
 
 import { sealLiveStream } from './rewind'
+import type { createSlashMessage } from './slash-message'
 import type { SubmissionDestination } from './submission-destination'
 import {
   type GatewayRequest,
@@ -55,6 +56,9 @@ export interface SessionCommandEnv<C extends { arg: string }> {
   activeSessionIdRef: MutableRefObject<null | string>
   busyRef: MutableRefObject<boolean>
   destination: SubmissionDestination
+  attachments?: SubmitTextOptions['attachments']
+  prepareSlashMessage?: ReturnType<typeof createSlashMessage>
+  onMessageAccepted?: () => void
   requestGateway: GatewayRequest
   /** Legacy (non-owner) gateways still serve these through the slash worker. */
   runExec: (ctx: C) => Promise<void>
@@ -275,11 +279,21 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
   async function enqueue(out: SlashOutput, text: string): Promise<boolean> {
     const { sessionId, storedSessionId } = out
 
-    if (serverOwnsComposerQueue(storedSessionId ?? sessionId)) {
-      return submitPromptText(text, { destination, fromQueue: true, sessionId, storedSessionId })
+    const accepted = serverOwnsComposerQueue(storedSessionId ?? sessionId)
+      ? await submitPromptText(text, {
+          destination,
+          fromQueue: true,
+          sessionId,
+          storedSessionId,
+          ...(env.attachments?.length ? { attachments: env.attachments } : {})
+        })
+      : Boolean(enqueueQueuedPrompt(queueKeyFor(out), { attachments: env.attachments ?? [], text }))
+
+    if (accepted) {
+      env.onMessageAccepted?.()
     }
 
-    return Boolean(enqueueQueuedPrompt(queueKeyFor(out), { attachments: [], text }))
+    return accepted
   }
 
   const canonical = (out: SlashOutput) => serverOwnsComposerQueue(out.storedSessionId ?? out.sessionId)
@@ -348,7 +362,16 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
           return out.render(copy().retryNothing)
         }
 
-        await submitPromptText(text, { destination, sessionId: out.sessionId, storedSessionId: out.storedSessionId })
+        const accepted = await submitPromptText(text, {
+          destination,
+          sessionId: out.sessionId,
+          storedSessionId: out.storedSessionId,
+          ...(env.attachments?.length ? { attachments: env.attachments } : {})
+        })
+
+        if (accepted) {
+          env.onMessageAccepted?.()
+        }
       } catch (err) {
         out.render(rewindErrorText(err, 'retry'))
       }
@@ -374,17 +397,21 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       let accepted = false
 
       try {
-        const result = await requestGateway<SessionRedirectResponse>('session.steer', {
-          session_id: out.sessionId,
-          text
-        })
+        const params = env.prepareSlashMessage
+          ? await env.prepareSlashMessage(text, out.sessionId, out.storedSessionId, requestGateway)
+          : { session_id: out.sessionId, text }
+        const result = await requestGateway<SessionRedirectResponse>('session.steer', params)
 
         accepted = result?.status === 'queued'
-      } catch {
-        accepted = false
+      } catch (err) {
+        // An upload error or ambiguous receipt is not a rejected steer. Never send the files twice.
+        if (env.attachments?.length) {
+          return out.render(errorText(err))
+        }
       }
 
       if (accepted) {
+        env.onMessageAccepted?.()
         // The notice marks where the steer arrived: seal the live reply above it so the
         // output the model writes after reading the steer streams below, not above it.
         flushStreamDeltas(out.sessionId)

@@ -38,7 +38,7 @@ def test_device_guidance_does_not_infer_the_chat_client_from_the_computer():
     agent, _ = _agent(DEVICE)
     prompt = agent_user_device_block(agent)
     description = _props(agent.tools, "terminal")["device"]["description"]
-    assert DEVICE["hostname"] in prompt and DEVICE["os_version"] in description
+    assert "DESK" in prompt and "Windows 11 Pro 23H2" in description
     assert "Hermes Desktop" not in prompt and "Hermes Desktop" not in description
 
 

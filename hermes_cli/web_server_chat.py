@@ -409,10 +409,10 @@ def _consume_ws_ticket(ws: WebSocket, reject, socket: Optional[str] = None, *,
     if refusal is not None:
         reject(refusal)
         return "ticket_invalid", "ticket"
-    if info.get("provider") == "bot-desktop":
-        # A display ticket admits one RFB bridge on /api/display/ws (a watch-only capability handed
-        # to a screen viewer); it must not double as a login here.
-        reject("display ticket presented as a gateway login")
+    if info.get("provider") in ("bot-desktop", "browser-screen"):
+        # Viewer tickets admit one display/browser stream (/api/display/ws or /api/browser/ws);
+        # they must never double as a gateway operator login.
+        reject("viewer ticket presented as a gateway login")
         return "ticket_invalid", "ticket"
     # Only identity fields are carried; bookkeeping such as ``minted_at`` is not part of it.
     ws._hermes_auth_identity = {"user_id": info.get("user_id"), "provider": info.get("provider")}

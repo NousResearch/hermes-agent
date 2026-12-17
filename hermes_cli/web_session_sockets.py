@@ -50,8 +50,10 @@ AUDIO_SOCKETS = frozenset({SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET})
 RELAY_SOCKET = "relay"
 #: A browser plugin WebSocket under ``/api/plugins/<name>/...`` (``PluginApiWebSocketGate``).
 PLUGIN_SOCKET = "plugin"
+#: Live CDP browser screen viewer stream (``/api/browser/ws``).
+BROWSER_SCREEN_SOCKET = "browser-screen"
 #: Sockets that open only with a ticket minted for them, never with a standing credential.
-OWN_TICKET_SOCKETS = frozenset({HOST_TERMINAL_SOCKET, RELAY_SOCKET, PLUGIN_SOCKET})
+OWN_TICKET_SOCKETS = frozenset({HOST_TERMINAL_SOCKET, RELAY_SOCKET, PLUGIN_SOCKET, BROWSER_SCREEN_SOCKET})
 #: Maximum tickets one batched ``POST /api/webapp/socket-ticket`` request may mint.
 MAX_BATCH_TICKETS = 64
 #: Upper bound on the JSON body for a batched ``POST /api/webapp/socket-ticket`` request.
@@ -116,6 +118,7 @@ def parse_socket_ticket_batch(raw: bytes, default_socket: str = "") -> list[str]
 
 _lock = threading.Lock()
 _live: dict[int, tuple[weakref.ref, asyncio.AbstractEventLoop, str]] = {}
+_admitted_history: weakref.WeakKeyDictionary[object, str] = weakref.WeakKeyDictionary()
 
 
 def ticket_refusal(info: dict[str, Any], socket: Optional[str], *, auth_required: bool) -> Optional[str]:
@@ -140,7 +143,7 @@ def ticket_refusal(info: dict[str, Any], socket: Optional[str], *, auth_required
 def admitted_with(info: dict[str, Any]) -> Optional[str]:
     """The browser credential generation a redeemed ticket was minted under, which its socket is
     tracked under; None when it was minted with another credential."""
-    return info.get("session_token") or info.get("sign_in")
+    return info.get("session_token") or info.get("sign_in") or info.get("admitted_with")
 
 
 def track(ws, admitted_with: str) -> None:
@@ -159,6 +162,11 @@ def track(ws, admitted_with: str) -> None:
         for key in [key for key, (ref, *_rest) in _live.items() if ref() is None]:
             del _live[key]
         _live[id(ws)] = (weakref.ref(ws), loop, admitted_with)
+        try:
+            _admitted_history[ws] = admitted_with
+        except TypeError:
+            with contextlib.suppress(AttributeError, TypeError):
+                ws._hermes_admitted_with = admitted_with
     if not browser_credential.is_current(admitted_with):
         _close_on(ws, loop)
 
@@ -170,6 +178,24 @@ def admission_of(ws) -> Optional[str]:
     with _lock:
         entry = _live.get(id(ws))
     return entry[2] if entry is not None and entry[0]() is ws else None
+
+
+def original_admission_of(ws) -> Optional[str]:
+    """The browser credential generation *ws* was admitted under, preserved even after ``close_all``
+    clears ``_live`` during credential rotation so in-flight RPCs cannot mint untagged tickets."""
+    if ws is None:
+        return None
+    if (live := admission_of(ws)) is not None:
+        return live
+    with _lock:
+        try:
+            recorded = _admitted_history.get(ws)
+        except TypeError:
+            recorded = None
+    if recorded is not None:
+        return recorded
+    fallback = getattr(ws, "_hermes_admitted_with", None)
+    return fallback if isinstance(fallback, str) else None
 
 
 async def _close(ws) -> None:
@@ -286,8 +312,8 @@ def redeem_plugin_ws_ticket(ws, plugin_name: str, *, auth_required: bool) -> tup
     refusal = ticket_refusal(info, PLUGIN_SOCKET, auth_required=auth_required)
     if refusal is not None:
         return _reject(refusal)
-    if info.get("provider") == "bot-desktop":
-        return _reject("display ticket presented as a plugin socket")
+    if info.get("provider") in ("bot-desktop", "browser-screen"):
+        return _reject("viewer ticket presented as a plugin socket")
     if info.get("plugin") != plugin_name:
         return _reject(f"plugin ticket for {info.get('plugin')!r} presented to {plugin_name!r}",
                        close_reason="auth: plugin_scope_mismatch")

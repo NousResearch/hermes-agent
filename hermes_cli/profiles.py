@@ -59,7 +59,7 @@ _CLONE_ALL_STRIP: list[str] = [
     # lease. Copied verbatim, `screen stop` on the clone would kill the source's X server. Browser user data
     # stays, but Chromium's process markers must not let the clone attach to the source's live browser.
     "bot-desktop/launcher.pid", "bot-desktop/env", "bot-desktop/rfb.sock",
-    "bot-desktop/lease.json", "bot-desktop/lease.lock",
+    "bot-desktop/lease.json", "bot-desktop/lease.lock", "cache/browser/control-lease.json", "cache/browser/control-lease.lock",
     "bot-desktop/browser-profile/DevToolsActivePort",
     "bot-desktop/browser-profile/SingletonLock",
     "bot-desktop/browser-profile/SingletonCookie",

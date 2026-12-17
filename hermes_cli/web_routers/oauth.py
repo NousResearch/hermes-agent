@@ -288,7 +288,10 @@ def _codex_full_login_worker(session_id: str) -> None:
         with _profile_scope(session_profile), _oauth_sessions_lock:
             if _codex_cancelled(sess, session_id, " before token save"):
                 return
-            _save_codex_tokens(tokens, set_active=False)
+            if sess.get("add_account"):
+                _add_codex_account(tokens)
+            else:
+                _save_codex_tokens(tokens, set_active=False)
             mark_provider_active_if_unset("openai-codex")
             sess["status"] = "approved"
         _log.info("oauth/device: openai-codex login completed (session=%s)", session_id)
@@ -464,11 +467,26 @@ async def _start_nous_device_code(profile: Optional[str]) -> dict[str, Any]:
     }
 
 
-async def _start_codex_device_code(profile: Optional[str]) -> dict[str, Any]:
+def _add_codex_account(tokens: dict[str, str]) -> None:
+    from uuid import uuid4
+    from agent.credential_pool import PooledCredential, load_pool
+    from hermes_cli.auth import DEFAULT_CODEX_BASE_URL
+
+    pool = load_pool("openai-codex")
+    row_id = uuid4().hex[:6]
+    pool.add_entry(PooledCredential(
+        provider="openai-codex", id=row_id, label=f"Codex {row_id}", auth_type="oauth",
+        priority=0, source="manual:device_code", access_token=tokens["access_token"],
+        refresh_token=tokens.get("refresh_token"), base_url=DEFAULT_CODEX_BASE_URL,
+    ))
+
+
+async def _start_codex_device_code(profile: Optional[str], *, add_account: bool = False) -> dict[str, Any]:
     # The full Codex helper polls inline, so it runs in a worker thread and
     # proxies user_code + verification_url back via the session dict; block
     # briefly until the worker has populated the user_code, OR errored.
-    sid, _ = _new_oauth_session("openai-codex", "device_code", profile=profile)
+    sid, session = _new_oauth_session("openai-codex", "device_code", profile=profile)
+    session["add_account"] = add_account
     _start_poller(_codex_full_login_worker, sid, prefix="oauth-codex")
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
@@ -855,6 +873,8 @@ async def start_oauth_login(
     try:
         if catalog_entry["flow"] == "pkce":
             started = await oauth_pkce.start(provider_id, profile)
+        elif provider_id == "openai-codex" and body and body.account == "new":
+            started = await _start_codex_device_code(profile, add_account=True)
         else:
             started = await _start_device_code_flow(provider_id, profile=profile)
     except Exception as e:

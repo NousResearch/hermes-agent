@@ -29,7 +29,7 @@ from hermes_cli.web_server_gateway import _restart_gateway_after
 from hermes_cli.web_server_memory import _normalize_memory_provider_name, _require_memory_provider_ready
 from hermes_cli.web_models import (
     BackupRequest, CredentialPoolAdd, HookCreate, HookDelete, ImportRequest, MemoryProviderSelect,
-    MemoryReset, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle,
+    MemoryReset, ModelAccountChange, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle,
 )
 from hermes_cli.web_routers._common import (
     config_scoped_to_thread, config_write_allowed_or_409, config_write_scope, destructive_profile,
@@ -364,6 +364,39 @@ def _pool_entry_summary(entry: Any, index: int) -> dict[str, Any]:
         "token_preview": redact_key(token) if token else "",
         "has_refresh": bool(entry.refresh_token),
     }
+
+
+@router.get("/api/credentials/accounts/{provider}")
+async def model_accounts(provider: str, profile: Optional[str] = None):
+    from hermes_cli.named_accounts import AccountError, default_id, list_accounts
+
+    def _run():
+        try:
+            from hermes_cli.auth import PROVIDER_REGISTRY
+            config = PROVIDER_REGISTRY.get(provider)
+            return {"accounts": list_accounts(provider), "pinned": bool(default_id(provider)),
+                    "keys": provider.startswith("custom:") or getattr(config, "auth_type", None) == "api_key"}
+        except AccountError as exc:
+            raise HTTPException(400, "Cannot list accounts for this provider") from exc
+
+    return await config_scoped_to_thread(profile, _run)
+
+
+@router.post("/api/credentials/accounts/{provider}")
+async def change_model_account(provider: str, body: ModelAccountChange, profile: Optional[str] = None):
+    from hermes_cli.named_accounts import AccountError, rename_account, set_default
+
+    def _run():
+        try:
+            if body.label is None:
+                set_default(provider, body.account)
+            else:
+                rename_account(provider, body.account, body.label)
+        except AccountError as exc:
+            raise HTTPException(400, "Check the account and choose a unique name") from exc
+        return {"ok": True}
+
+    return await config_scoped_to_thread(profile, _run)
 
 
 @router.get("/api/credentials/pool")

@@ -1172,7 +1172,10 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
   setFlow({ status: 'starting', provider })
 
   try {
-    const start = await startOAuthLogin(provider.id, ctx.scope)
+    const start =
+      provider.id === 'openai-codex' && account === 'new'
+        ? await startOAuthLogin(provider.id, ctx.scope, 'new')
+        : await startOAuthLogin(provider.id, ctx.scope)
 
     if (generation !== flowGeneration) {
       void cancelOAuthSession(start.session_id, ctx.scope).catch(() => undefined)

@@ -478,6 +478,11 @@ class WebhookCreate(BaseModel):
 class WebhookEnabledToggle(BaseModel):
     enabled: bool
 
+class ModelAccountChange(BaseModel):
+    account: str
+    label: Optional[str] = None
+
+
 class CredentialPoolAdd(BaseModel):
     provider: str
     api_key: str  # OAuth pooling stays CLI-only (needs an interactive browser flow)

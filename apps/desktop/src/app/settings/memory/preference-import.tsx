@@ -336,6 +336,13 @@ function PreferenceImportDialog({ onClose, profile: requested }: { onClose: () =
         importPicks(pick.preview.candidates, pick.choices)
       )
 
+      if (!result.ok) {
+        if (mine === ticket.current) {
+          setError(result.error || p.failedTitle)
+        }
+        return
+      }
+
       // The write happened whatever the dialog shows now; memory views re-read either way.
       $memoryStatusRevision.set($memoryStatusRevision.get() + 1)
 
@@ -615,22 +622,16 @@ function DoneStep({
   p: PreferenceImportTranslations
   result: PreferenceImportApplyResponse
 }) {
-  const title = !result.ok ? p.failedTitle : result.staged ? p.stagedTitle : p.savedTitle
-
   return (
-    <div
-      className="grid gap-3"
-      data-slot="preference-import-result"
-      data-state={!result.ok ? 'failed' : result.staged ? 'staged' : 'saved'}
-    >
-      <p className="text-sm font-medium">{title}</p>
-      {!result.ok ? <p className="text-sm text-(--ui-text-secondary)">{result.error}</p> : null}
-      {result.ok && result.staged ? <p className="text-sm text-(--ui-text-secondary)">{p.staged(agent)}</p> : null}
-      {result.ok && !result.staged ? (
+    <div className="grid gap-3" data-slot="preference-import-result" data-state={result.staged ? 'staged' : 'saved'}>
+      <p className="text-sm font-medium">{result.staged ? p.stagedTitle : p.savedTitle}</p>
+      {result.staged ? (
+        <p className="text-sm text-(--ui-text-secondary)">{p.staged(agent)}</p>
+      ) : (
         <p className="text-sm text-(--ui-text-secondary)">
           {p.saved(result.added, result.replaced, agent)} {result.added + result.replaced > 0 ? p.newChatsNote : null}
         </p>
-      ) : null}
+      )}
       {result.skipped.duplicate.length > 0 ? (
         <p className="text-xs text-(--ui-text-tertiary)">{p.skippedDuplicates(result.skipped.duplicate.length)}</p>
       ) : null}

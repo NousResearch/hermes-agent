@@ -458,6 +458,26 @@ describe('import from another assistant', () => {
     )
   })
 
+  it('keeps the preview editable when the selected facts exceed the budget', async () => {
+    $profiles.set([profile('default')])
+    vi.mocked(previewPreferenceImport).mockResolvedValue(previewOf('tok-budget'))
+    vi.mocked(applyPreferenceImport).mockResolvedValue({
+      added: 0,
+      error: 'Too many characters',
+      ok: false,
+      replaced: 0,
+      skipped: { duplicate: [], refused: [] },
+      staged: false,
+      usage: { limit: 1375, used: 1370 }
+    })
+
+    openAndPaste('default')
+    fireEvent.click(screen.getByText('Preview'))
+    fireEvent.click(await screen.findByText('Save 1 fact'))
+    expect(await screen.findByText('Too many characters')).toBeTruthy()
+    expect(screen.getByText('Save 1 fact')).toBeTruthy()
+  })
+
   it('keeps the picks on screen when the server refuses them as conflicting over Electron', async () => {
     $profiles.set([profile('default')])
     vi.mocked(previewPreferenceImport).mockResolvedValue(previewOf('tok-picks'))

@@ -61,6 +61,7 @@ export function PreviewAttachment({ target }: { target: string }) {
   const [downloaded, setDownloaded] = useState(false)
   const [localTarget, setLocalTarget] = useState<LocalTargetState>(null)
   const cwdRef = useRef(cwd)
+  const ownerRef = useRef(storedId)
   const mountedRef = useRef(false)
   const requestTokenRef = useRef(0)
   const targetRef = useRef(target)
@@ -68,6 +69,7 @@ export function PreviewAttachment({ target }: { target: string }) {
   const isActive = openSources.includes(target)
 
   cwdRef.current = cwd
+  ownerRef.current = storedId
   targetRef.current = target
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
@@ -157,18 +159,23 @@ export function PreviewAttachment({ target }: { target: string }) {
     const requestToken = ++requestTokenRef.current
     const requestTarget = target
     const requestCwd = cwd
+    // The chat this link lives in owns the tab, decided NOW: the resolve is async, and by the time
+    // it lands focus may sit on another chat (the default owner would then take it).
+    const requestOwner = storedId
+    const requestRuntime = runtimeId
+    const stale = () =>
+      !mountedRef.current ||
+      requestTokenRef.current !== requestToken ||
+      targetRef.current !== requestTarget ||
+      cwdRef.current !== requestCwd ||
+      ownerRef.current !== requestOwner
 
     setOpening(true)
 
     try {
       const preview = await normalizeOrLocalPreviewTarget(requestTarget, requestCwd || undefined, { sessionId })
 
-      if (
-        !mountedRef.current ||
-        requestTokenRef.current !== requestToken ||
-        targetRef.current !== requestTarget ||
-        cwdRef.current !== requestCwd
-      ) {
+      if (stale()) {
         return
       }
 
@@ -176,14 +183,9 @@ export function PreviewAttachment({ target }: { target: string }) {
         throw new Error(`Could not open preview target: ${requestTarget}`)
       }
 
-      openPreview(preview)
+      openPreview(preview, requestOwner, requestRuntime ?? undefined)
     } catch (error) {
-      if (
-        !mountedRef.current ||
-        requestTokenRef.current !== requestToken ||
-        targetRef.current !== requestTarget ||
-        cwdRef.current !== requestCwd
-      ) {
+      if (stale()) {
         return
       }
 

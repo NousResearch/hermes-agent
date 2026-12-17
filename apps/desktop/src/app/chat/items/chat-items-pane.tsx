@@ -291,7 +291,11 @@ function ChatItemsPaneBody({ sessionId }: { sessionId: null | string }) {
           {copy.allItems}
         </button>
         <div className="chat-items-preview">
-          <ArtifactPreview onClose={() => setOpened(null)} target={artifactPreviewTarget(opened)} />
+          <ArtifactPreview
+            onClose={() => setOpened(null)}
+            sessionId={sessionId}
+            target={artifactPreviewTarget(opened)}
+          />
         </div>
       </aside>
     )

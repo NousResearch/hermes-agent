@@ -2,8 +2,12 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { StoredSessionViewProvider } from '@/app/chat/session-view'
+import type { ClientSessionState } from '@/app/types'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import type * as PreviewStore from '@/store/preview'
+import { setSelectedStoredSessionId } from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
 
 // #101683 regression coverage: the delivered-file card must branch on the
 // target's LOCAL filesystem state — an existing directory opens natively with
@@ -137,6 +141,44 @@ describe('PreviewAttachment local target classification (#101683)', () => {
     // The remote path is not on this machine: no native folder action fires.
     expect(openDir).not.toHaveBeenCalled()
     expect(revealPath).not.toHaveBeenCalled()
+  })
+
+  it('gives a delayed open to the chat the link lives in, not the one focused when it resolves', async () => {
+    let release: (value: unknown) => void = () => undefined
+    const { revealPath } = mountDesktopStub(() => fileTarget('/repo/b/src/app.ts'))
+    $sessionStates.set({ 'rt-b': { cwd: '/repo/b', storedSessionId: 'chat-b' } as ClientSessionState })
+    setSelectedStoredSessionId('chat-a')
+
+    try {
+      render(
+        <StoredSessionViewProvider storedSessionId="chat-b">
+          <PreviewAttachment target="src/app.ts" />
+        </StoredSessionViewProvider>
+      )
+      await screen.findByRole('button', { name: 'Open containing folder' })
+      expect(window.hermesDesktop!.normalizePreviewTarget).toHaveBeenCalledWith('src/app.ts', '/repo/b')
+
+      vi.mocked(window.hermesDesktop!.normalizePreviewTarget!).mockImplementationOnce(
+        () => new Promise(resolve => (release = resolve)) as never
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Open preview' }))
+      // Focus moves to another chat while the open is in flight.
+      setSelectedStoredSessionId('chat-c')
+
+      await act(async () => {
+        release(fileTarget('/repo/b/src/app.ts'))
+      })
+
+      expect(openPreview).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(openPreview).mock.calls[0]!.slice(1, 3)).toEqual(['chat-b', 'rt-b'])
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open containing folder' }))
+      await act(async () => undefined)
+      expect(revealPath).toHaveBeenCalledWith('/repo/b/src/app.ts')
+    } finally {
+      $sessionStates.set({})
+      setSelectedStoredSessionId(null)
+    }
   })
 
   it('reports a missing path instead of opening a broken preview tab', async () => {

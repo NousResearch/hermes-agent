@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import DOMPurify from 'dompurify'
 import { useEffect, useMemo, useState } from 'react'
 
+import { StoredSessionViewProvider } from '@/app/chat/session-view'
 import { CodeExplainer } from '@/components/assistant-ui/embeds/explainer-embed'
 import { CopyButton } from '@/components/ui/copy-button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
@@ -196,7 +197,17 @@ function VersionStepper({
  * The target only carries the artifact id — content is read live from the
  * registry, so an open tab picks up new versions as the model iterates.
  */
-export function ArtifactPreview({ onClose, target }: { onClose?: () => void; target: PreviewTarget }) {
+export function ArtifactPreview({
+  onClose,
+  sessionId,
+  target
+}: {
+  onClose?: () => void
+  /** The chat that owns this view: an explainer's relative sources open, reveal and download in
+   *  ITS workspace. Omitted = the surrounding session view. */
+  sessionId?: null | string
+  target: PreviewTarget
+}) {
   const { t } = useI18n()
   const copy = t.artifactPreview
   const artifactId = target.url
@@ -286,7 +297,9 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
       />
       <div className="min-h-0 flex-1 overflow-hidden">
         {mode === 'rendered' && renderable ? (
-          <ArtifactLiveView content={content} kind={record.kind} title={record.title} />
+          <StoredSessionViewProvider storedSessionId={sessionId}>
+            <ArtifactLiveView content={content} kind={record.kind} title={record.title} />
+          </StoredSessionViewProvider>
         ) : (
           <SourceView language={SOURCE_LANGUAGE_BY_KIND[record.kind] ?? record.language} text={content} />
         )}

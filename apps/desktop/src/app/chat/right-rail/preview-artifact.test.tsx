@@ -1,7 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { ClientSessionState } from '@/app/types'
 import { $artifactRegistry, $artifactVersionSelection, artifactPreviewTarget, upsertArtifact } from '@/store/artifacts'
+import { $currentCwd } from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
 
 import { ArtifactPreview } from './preview-artifact'
 
@@ -112,6 +115,35 @@ describe('ArtifactPreview', () => {
     })
 
     expect((screen.getByTitle('Dashboard') as HTMLIFrameElement).srcdoc).toContain('v2')
+  })
+
+  it('resolves an explainer source in the owning chat’s folder, never the primary’s, and survives a missing owner', async () => {
+    const normalizePreviewTarget = vi.fn(async (_target: string, _cwd?: string) => null)
+    window.hermesDesktop = { normalizePreviewTarget } as never
+    $currentCwd.set('/repo/primary')
+    $sessionStates.set({ 'rt-b': { cwd: '/repo/b', storedSessionId: 'chat-b' } as ClientSessionState })
+    const spec = JSON.stringify({ steps: [{ label: 'Handle' }], sources: [{ path: 'src/app.ts' }] })
+    const result = upsertArtifact('chat-b', { kind: 'explainer', language: 'json', title: 'Trace' }, spec)!
+    const target = artifactPreviewTarget($artifactRegistry.get()['chat-b']!.find(r => r.id === result.artifactId)!)
+
+    try {
+      await act(async () => {
+        render(<ArtifactPreview sessionId="chat-b" target={target} />)
+      })
+      await waitFor(() => expect(normalizePreviewTarget).toHaveBeenCalledWith('src/app.ts', '/repo/b'))
+      cleanup()
+      normalizePreviewTarget.mockClear()
+
+      // An owner the renderer knows nothing about: no folder, no crash, no primary folder either.
+      await act(async () => {
+        render(<ArtifactPreview sessionId="chat-gone" target={target} />)
+      })
+      await waitFor(() => expect(normalizePreviewTarget).toHaveBeenCalledWith('src/app.ts', undefined))
+      expect(normalizePreviewTarget).not.toHaveBeenCalledWith('src/app.ts', '/repo/primary')
+    } finally {
+      $sessionStates.set({})
+      $currentCwd.set('')
+    }
   })
 
   it('falls back to an empty state when the registry no longer has the artifact', async () => {

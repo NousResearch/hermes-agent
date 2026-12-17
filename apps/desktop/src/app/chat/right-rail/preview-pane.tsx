@@ -348,7 +348,7 @@ function RemoteHtmlBody({ html, title }: { html: ReturnType<typeof useRemoteHtml
 /** The body of a tab that is not a web page: a generated artifact or a file. */
 function PreviewDocumentBody(props: ComponentProps<typeof LocalFilePreview>) {
   return props.target.kind === 'artifact' ? (
-    <ArtifactPreview onClose={props.onClose} target={props.target} />
+    <ArtifactPreview onClose={props.onClose} sessionId={props.sessionId} target={props.target} />
   ) : (
     <LocalFilePreview {...props} />
   )

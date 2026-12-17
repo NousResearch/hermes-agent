@@ -1,8 +1,9 @@
-import { computed, type ReadableAtom } from 'nanostores'
-import { createContext, useContext } from 'react'
+import { atom, computed, type ReadableAtom } from 'nanostores'
+import { createContext, type ReactNode, useContext, useMemo } from 'react'
 
 import type { ClientSessionState } from '@/app/types'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { $projectTree } from '@/store/project-tree'
 import {
   $activeSessionId,
   $awaitingResponse,
@@ -16,9 +17,11 @@ import {
   $currentServiceTier,
   $messages,
   $selectedStoredSessionId,
-  $turnStartedAt
+  $sessions,
+  $turnStartedAt,
+  $workspaceCwdOwner
 } from '@/store/session'
-import { $sessionStates } from '@/store/session-states'
+import { $sessionStates, $sessionTiles, storedSessionCwd } from '@/store/session-states'
 
 import { lastVisibleMessageIsUser } from './thread-loading'
 
@@ -146,3 +149,80 @@ const SessionViewContext = createContext<SessionView>(PRIMARY_SESSION_VIEW)
 export const SessionViewProvider = SessionViewContext.Provider
 
 export const useSessionView = (): SessionView => useContext(SessionViewContext)
+
+const NO_MESSAGES: ChatMessage[] = []
+
+/** The runtime driving `storedSessionId`: its open tile's, else a slice bound to it, else the
+ *  primary's when it is the selected chat; null while none has one. */
+function storedSessionRuntimeId(
+  storedSessionId: string,
+  tiles: readonly { runtimeId?: null | string; storedSessionId: string }[],
+  states: Record<string, ClientSessionState>,
+  selected: null | string,
+  active: null | string
+): null | string {
+  const tile = tiles.find(t => t.storedSessionId === storedSessionId)?.runtimeId
+
+  if (tile) {
+    return tile
+  }
+
+  const bound = Object.keys(states).find(id => states[id]?.storedSessionId === storedSessionId)
+
+  return bound ?? (selected === storedSessionId ? active : null)
+}
+
+/** A view of one stored chat for surfaces rendered OUTSIDE its tile (a preview tab it owns, the
+ *  Chat Items pane): its own runtime and workspace folder, never the primary chat's or the
+ *  focused one's. Read-only consumers (links, files) are what mount under it. */
+export function buildStoredSessionView(storedSessionId: string): SessionView {
+  const $runtimeId = computed(
+    [$sessionTiles, $sessionStates, $selectedStoredSessionId, $activeSessionId],
+    (tiles, states, selected, active) => storedSessionRuntimeId(storedSessionId, tiles, states, selected, active)
+  )
+
+  const $state = computed([$runtimeId, $sessionStates], (runtimeId, states) =>
+    runtimeId ? states[runtimeId] : undefined
+  )
+
+  const $messages = computed($state, state => state?.messages ?? NO_MESSAGES)
+
+  return {
+    kind: 'tile',
+    $awaitingResponse: computed($state, state => Boolean(state?.awaitingResponse)),
+    $busy: computed($state, state => Boolean(state?.busy)),
+    // Live slice first; the primary's confirmed folder when this chat owns it; else its row's.
+    $cwd: computed(
+      [$state, $currentCwd, $workspaceCwdOwner, $sessions, $projectTree],
+      (state, currentCwd, cwdOwner) =>
+        storedSessionCwd(storedSessionId, state?.cwd || (cwdOwner === storedSessionId ? currentCwd : undefined))
+    ),
+    $fast: computed($state, state => Boolean(state?.fast)),
+    $serviceTier: computed($state, state => state?.serviceTier ?? ''),
+    $lastVisibleIsUser: computed($messages, lastVisibleMessageIsUser),
+    $messages,
+    $messagesEmpty: computed($messages, messages => messages.length === 0),
+    $model: computed($state, state => state?.model ?? ''),
+    $provider: computed($state, state => state?.provider ?? ''),
+    $reasoningEffort: computed($state, state => state?.reasoningEffort ?? ''),
+    $reasoningEffortPending: computed($state, state => (state ? reasoningEffortPending(state) : true)),
+    $reasoningEffortWire: computed($state, state => state?.reasoningEffortWire ?? ''),
+    $runtimeId,
+    $storedId: atom(storedSessionId),
+    $transcriptStoredId: atom(storedSessionId),
+    $turnStartedAt: computed($state, state => state?.turnStartedAt ?? null)
+  }
+}
+
+/** Renders `children` as `storedSessionId`'s surface; with no owner it keeps the inherited view. */
+export function StoredSessionViewProvider({
+  children,
+  storedSessionId
+}: {
+  children: ReactNode
+  storedSessionId?: null | string
+}) {
+  const view = useMemo(() => (storedSessionId ? buildStoredSessionView(storedSessionId) : null), [storedSessionId])
+
+  return view ? <SessionViewProvider value={view}>{children}</SessionViewProvider> : <>{children}</>
+}

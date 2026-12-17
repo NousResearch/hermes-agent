@@ -71,6 +71,10 @@ impl Tool for TerminalTool {
                     "type": "string",
                     "description": "Optional workspace-confined working directory."
                 },
+                "workdir": {
+                    "type": "string",
+                    "description": "Alias for 'cwd': optional workspace-confined working directory."
+                },
                 "timeout_secs": {
                     "type": "integer",
                     "minimum": 1,
@@ -484,9 +488,10 @@ const fn process_state_name(state: ProcessState) -> &'static str {
     }
 }
 
-/// Reject command/environment arguments that have no meaning for job management.
+/// Reject command/environment/working-directory arguments that have no meaning
+/// for job management.
 fn reject_unused_execution_arguments(args: &Value, action: &str) -> HermesResult<()> {
-    for key in ["command", "env"] {
+    for key in ["command", "env", "cwd", "workdir"] {
         if args.get(key).is_some_and(|value| !value.is_null()) {
             return Err(ToolError::InvalidArguments(format!(
                 "'{key}' is not valid for terminal action '{action}'"
@@ -653,18 +658,44 @@ fn build_request(
     })
 }
 
+/// Extract the optional working directory from `cwd` or its `workdir` alias.
+///
+/// Supplying both keys is rejected. Explicit `null` counts as omitted, and a
+/// non-string value is rejected under whichever key supplied it.
+fn resolve_optional_cwd(args: &Value) -> Result<Option<String>, ToolError> {
+    let cwd = args.get("cwd").filter(|value| !value.is_null());
+    let workdir = args.get("workdir").filter(|value| !value.is_null());
+    if let (Some(_), Some(_)) = (cwd, workdir) {
+        return Err(ToolError::InvalidArguments(
+            "specify only one of 'cwd' or 'workdir'".to_owned(),
+        ));
+    }
+    let (key, value) = match (cwd, workdir) {
+        (Some(value), None) => ("cwd", value),
+        (None, Some(value)) => ("workdir", value),
+        // Supplying both is rejected above; both absent means no directory.
+        _ => return Ok(None),
+    };
+    value
+        .as_str()
+        .map(str::to_owned)
+        .map(Some)
+        .ok_or_else(|| ToolError::InvalidArguments(format!("'{key}' must be a string")))
+}
+
 /// Resolve and validate the command working directory.
 ///
 /// Remote isolation backends never receive a host working directory (explicit
-/// `cwd` arguments are rejected, and omitted `cwd` is dropped to `None`). On
-/// Unix local backends, the directory is opened descriptor-relative via
-/// [`hermes_security::PathPolicy::open_dir`] with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`
-/// so a concurrent symlink swap before `spawn()` cannot escape the workspace.
+/// `cwd`/`workdir` arguments are rejected, and an omitted directory is dropped
+/// to `None`). On Unix local backends, the directory is opened
+/// descriptor-relative via [`hermes_security::PathPolicy::open_dir`] with
+/// `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` so a concurrent symlink swap before
+/// `spawn()` cannot escape the workspace.
 fn resolve_cwd(
     args: &Value,
     ctx: &ToolContext,
 ) -> HermesResult<(Option<PathBuf>, Option<PinnedCwd>)> {
-    let requested = optional_string(args, "cwd", "")?;
+    let requested = resolve_optional_cwd(args)?.unwrap_or_default();
     let trimmed = requested.trim();
     if ctx.terminal.kind() != TerminalBackendKind::Local {
         if !trimmed.is_empty() {
@@ -1135,6 +1166,112 @@ mod tests {
                     .await
                     .is_err(),
                 "accepted bad cwd {bad_cwd}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn workdir_aliases_cwd_and_null_counts_as_omitted() {
+        let workspace = TempDir::new().unwrap();
+        let sub = workspace.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let terminal: Arc<dyn TerminalBackend> =
+            Arc::new(LocalTerminal::new(workspace.path().to_path_buf()));
+        let ctx = make_context(workspace.path(), terminal);
+
+        let ok = TerminalTool::new()
+            .execute(json!({"command": "pwd", "workdir": "sub"}), &ctx)
+            .await
+            .unwrap();
+        assert!(!ok.is_error);
+        assert_eq!(
+            std::fs::canonicalize(ok.output.trim()).unwrap(),
+            std::fs::canonicalize(&sub).unwrap()
+        );
+
+        // Explicit null is treated the same as an omitted directory.
+        let ok = TerminalTool::new()
+            .execute(
+                json!({"command": "pwd", "workdir": null, "cwd": null}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(!ok.is_error);
+        assert_eq!(
+            std::fs::canonicalize(ok.output.trim()).unwrap(),
+            std::fs::canonicalize(workspace.path()).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn supplying_both_cwd_and_workdir_is_rejected() {
+        let workspace = TempDir::new().unwrap();
+        std::fs::create_dir(workspace.path().join("sub")).unwrap();
+        let terminal: Arc<dyn TerminalBackend> =
+            Arc::new(LocalTerminal::new(workspace.path().to_path_buf()));
+        let ctx = make_context(workspace.path(), terminal);
+
+        let error = TerminalTool::new()
+            .execute(
+                json!({"command": "pwd", "cwd": "sub", "workdir": "sub"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("specify only one of 'cwd' or 'workdir'"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_string_workdir_is_rejected() {
+        let workspace = TempDir::new().unwrap();
+        let terminal: Arc<dyn TerminalBackend> =
+            Arc::new(LocalTerminal::new(workspace.path().to_path_buf()));
+        let ctx = make_context(workspace.path(), terminal);
+
+        for bad_workdir in [json!(42), json!(true), json!(["sub"])] {
+            let error = TerminalTool::new()
+                .execute(json!({"command": "pwd", "workdir": bad_workdir}), &ctx)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("'workdir' must be a string"),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bg_list_and_bg_kill_reject_cwd_and_workdir_arguments() {
+        let workspace = TempDir::new().unwrap();
+        let terminal: Arc<dyn TerminalBackend> =
+            Arc::new(LocalTerminal::new(workspace.path().to_path_buf()));
+        let ctx = make_context(workspace.path(), terminal);
+
+        // Plain job management still works.
+        TerminalTool::new()
+            .execute(json!({"action": "bg_list"}), &ctx)
+            .await
+            .unwrap();
+
+        for (action, args) in [
+            ("bg_list", json!({"action": "bg_list", "cwd": "sub"})),
+            ("bg_list", json!({"action": "bg_list", "workdir": "sub"})),
+            ("bg_kill", json!({"action": "bg_kill", "cwd": "sub"})),
+            ("bg_kill", json!({"action": "bg_kill", "workdir": "sub"})),
+        ] {
+            let error = TerminalTool::new().execute(args, &ctx).await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("is not valid for terminal action '{action}'")),
+                "action={action}: {error}"
             );
         }
     }

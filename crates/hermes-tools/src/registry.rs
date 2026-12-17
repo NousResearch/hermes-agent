@@ -14,6 +14,44 @@ use hermes_security::{ApprovalDecision, Redactor};
 
 use crate::trait_def::{Tool, ToolContext, ToolError, ToolResult};
 
+/// Canonical upstream tool-name aliases mapped to Rust builtin names.
+///
+/// Upstream providers and prompts sometimes refer to builtin tools by
+/// translated names (for example `execute_code` for `code_execution`). Every
+/// lookup path resolves these aliases to the registered Rust builtin name so
+/// approval policy, session approvals, and interceptors always evaluate the
+/// same canonical tool. Aliases never shadow a directly registered tool.
+pub const CANONICAL_TOOL_ALIASES: &[(&str, &str)] = &[
+    ("patch", "patch_file"),
+    ("web_extract", "web_fetch"),
+    ("execute_code", "code_execution"),
+    ("image_generate", "image_generation"),
+    ("video_generate", "video_generation"),
+    ("text_to_speech", "speak"),
+    ("todo_list", "todo"),
+    ("cronjob_manage", "cronjob"),
+    ("skills_list", "skills"),
+    ("skill_manage", "skills"),
+];
+
+/// Return the canonical builtin name for `name`, or `name` itself when it is
+/// not a known upstream alias.
+#[must_use]
+pub fn canonical_tool_name(name: &str) -> &str {
+    CANONICAL_TOOL_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == name)
+        .map_or(name, |(_, canonical)| *canonical)
+}
+
+/// Return `true` when `name` exactly matches a canonical upstream alias.
+#[must_use]
+pub fn is_tool_alias(name: &str) -> bool {
+    CANONICAL_TOOL_ALIASES
+        .iter()
+        .any(|(alias, _)| *alias == name)
+}
+
 /// A name-indexed collection of object-safe tools.
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
@@ -27,24 +65,60 @@ impl ToolRegistry {
     }
 
     /// Insert or replace `tool`, keyed by its stable name.
+    ///
+    /// Callers must not bind untrusted or custom tools to names listed in
+    /// [`CANONICAL_TOOL_ALIASES`]: interceptors without a registry reference
+    /// (such as `PlanModeInterceptor`) map aliases unconditionally, and
+    /// `try_register` rejects alias names to prevent shadowing.
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
         self.tools.insert(tool.name().to_owned(), tool);
     }
 
-    /// Insert `tool` only when its stable name is not already registered.
+    /// Insert `tool` only when its stable name is not already registered and is
+    /// not a reserved upstream alias.
     ///
-    /// Returns `true` when inserted. Existing entries are never overwritten.
+    /// Returns `true` when inserted. Existing entries are never overwritten,
+    /// and any name in [`CANONICAL_TOOL_ALIASES`] (for example `patch`) is
+    /// refused unconditionally — even before its canonical builtin
+    /// (`patch_file`) is registered — so callers cannot shadow alias
+    /// resolution.
     pub fn try_register(&mut self, tool: Arc<dyn Tool>) -> bool {
-        if self.tools.contains_key(tool.name()) {
+        if self.tools.contains_key(tool.name()) || is_tool_alias(tool.name()) {
             return false;
         }
         self.tools.insert(tool.name().to_owned(), tool);
         true
     }
 
+    /// Return the name that policy, approval, and interceptors should evaluate
+    /// for a call to `name` against this registry.
+    ///
+    /// A tool registered directly under `name` retains its registered name;
+    /// otherwise known upstream aliases resolve via [`canonical_tool_name`].
+    #[must_use]
+    pub fn policy_name<'a>(&self, name: &'a str) -> &'a str {
+        if self.tools.contains_key(name) {
+            name
+        } else {
+            canonical_tool_name(name)
+        }
+    }
+
     /// Return the tool registered under `name`, if any.
+    ///
+    /// When `name` is not itself registered but is a canonical upstream alias
+    /// (for example `patch`), the tool registered under the alias's canonical
+    /// target (`patch_file`) is returned instead. A tool registered directly
+    /// under the alias name always wins.
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.tools.get(name).cloned()
+        let canonical = canonical_tool_name(name);
+        if canonical == name {
+            return self.tools.get(name).cloned();
+        }
+        self.tools
+            .get(name)
+            .or_else(|| self.tools.get(canonical))
+            .cloned()
     }
 
     /// List registered tool names in deterministic sorted order.
@@ -99,6 +173,11 @@ impl ToolRegistry {
     /// [`ApprovalDecision::RequireApproval`] is left for the interactive caller
     /// to resolve before invoking the registry; the registry itself has no
     /// prompt channel and therefore proceeds only for non-denied decisions.
+    ///
+    /// Approval policy always sees the registered builtin name: a call made
+    /// through an upstream alias (for example `execute_code`) is evaluated,
+    /// logged, and denied under its canonical target (`code_execution`),
+    /// while a tool registered directly under the called name keeps that name.
     pub async fn execute(
         &self,
         name: &str,
@@ -108,16 +187,24 @@ impl ToolRegistry {
         let tool = self
             .get(name)
             .ok_or_else(|| ToolError::UnknownTool(name.to_owned()))?;
+        let policy_name = self.policy_name(name);
 
-        if let ApprovalDecision::Deny { reason, risk } = ctx.approval.evaluate_tool(name, &args) {
+        if let ApprovalDecision::Deny { reason, risk } =
+            ctx.approval.evaluate_tool(policy_name, &args)
+        {
             tracing::warn!(
-                tool = name,
+                tool = policy_name,
                 ?risk,
                 reason = %reason,
                 "tool execution denied by approval policy"
             );
+            let denied_name = if policy_name == name {
+                name.to_owned()
+            } else {
+                format!("{policy_name} (called as '{name}')")
+            };
             return Err(ToolError::Denied(format!(
-                "tool '{name}' denied at {risk:?} risk: {reason}"
+                "tool '{denied_name}' denied at {risk:?} risk: {reason}"
             ))
             .into());
         }
@@ -371,5 +458,196 @@ mod error_redaction_tests {
             assert!(!error.to_string().contains(TEST_SECRET));
             assert!(error.to_string().contains("[REDACTED]"));
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod canonical_alias_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hermes_core::ApprovalMode;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    struct ProbeTool {
+        tool_name: &'static str,
+        invocations: AtomicUsize,
+    }
+
+    impl ProbeTool {
+        fn new(tool_name: &'static str) -> Arc<Self> {
+            Arc::new(Self {
+                tool_name,
+                invocations: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for ProbeTool {
+        fn name(&self) -> &str {
+            self.tool_name
+        }
+
+        fn description(&self) -> &str {
+            "Counts invocations for canonical alias tests."
+        }
+
+        fn toolset(&self) -> &str {
+            "test"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        async fn execute(&self, _args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
+            self.invocations.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolResult::ok("probe"))
+        }
+    }
+
+    fn context(root: &Path, mode: ApprovalMode) -> ToolContext {
+        let home = hermes_core::HermesHome::new(root, "default").unwrap();
+        let terminal: Arc<dyn hermes_terminal::TerminalBackend> =
+            Arc::new(hermes_terminal::LocalTerminal::new(root.to_path_buf()));
+        ToolContext {
+            workspace_root: root.to_path_buf(),
+            path_policy: hermes_security::PathPolicy::new(root).unwrap(),
+            approval: hermes_security::ApprovalEngine::new(hermes_core::ApprovalConfig {
+                mode,
+                ..hermes_core::ApprovalConfig::default()
+            })
+            .unwrap(),
+            store: Arc::new(hermes_storage::StateStore::open_in_memory().unwrap()),
+            skills: Arc::new(hermes_skills::SkillManager::new(&home, Vec::new())),
+            terminal,
+            bg_processes: Arc::new(hermes_terminal::BackgroundProcessRegistry::new(
+                root.to_path_buf(),
+            )),
+            session_id: hermes_core::SessionId::generate(),
+            secrets: Arc::new(SecretScope::in_memory()),
+            delegation_depth: 0,
+            max_delegation_depth: 2,
+            subagent_runner: None,
+        }
+    }
+
+    #[test]
+    fn canonical_helpers_map_aliases_and_pass_through_unknown_names() {
+        assert_eq!(canonical_tool_name("patch"), "patch_file");
+        assert_eq!(canonical_tool_name("execute_code"), "code_execution");
+        assert_eq!(canonical_tool_name("skill_manage"), "skills");
+        assert_eq!(canonical_tool_name("read_file"), "read_file");
+        assert_eq!(canonical_tool_name("patch_file"), "patch_file");
+        assert_eq!(canonical_tool_name("custom_tool"), "custom_tool");
+        assert_eq!(canonical_tool_name(""), "");
+        assert!(is_tool_alias("patch"));
+        assert!(is_tool_alias("skill_manage"));
+        assert!(!is_tool_alias("patch_file"));
+        assert!(!is_tool_alias("Patch"));
+        assert!(!is_tool_alias("custom_tool"));
+    }
+
+    #[test]
+    fn canonical_aliases_are_unique_acyclic_and_never_self_referential() {
+        let mut aliases = Vec::new();
+        for (alias, target) in CANONICAL_TOOL_ALIASES {
+            assert_ne!(alias, target, "self-alias '{alias}'");
+            assert!(!is_tool_alias(target), "alias chain via '{target}'");
+            aliases.push(*alias);
+        }
+        aliases.sort_unstable();
+        let mut unique = aliases.clone();
+        unique.dedup();
+        assert_eq!(aliases.len(), unique.len(), "duplicate alias names");
+    }
+
+    #[test]
+    fn get_resolves_aliases_to_registered_builtins() {
+        let mut registry = ToolRegistry::new();
+        registry.register(ProbeTool::new("patch_file"));
+        assert_eq!(
+            registry.get("patch").as_ref().map(|tool| tool.name()),
+            Some("patch_file")
+        );
+        assert_eq!(
+            registry.get("patch_file").as_ref().map(|tool| tool.name()),
+            Some("patch_file")
+        );
+        assert!(registry.get("web_extract").is_none());
+        assert!(registry.get("custom_tool").is_none());
+
+        // A tool registered directly under the alias name wins over the
+        // canonical fallback.
+        registry.register(ProbeTool::new("patch"));
+        assert_eq!(
+            registry.get("patch").as_ref().map(|tool| tool.name()),
+            Some("patch")
+        );
+    }
+
+    #[test]
+    fn try_register_refuses_alias_unconditionally() {
+        let mut registry = ToolRegistry::new();
+        // Even on an empty registry (before `patch_file` is registered), an
+        // upstream alias name must be rejected by `try_register`.
+        assert!(!registry.try_register(ProbeTool::new("patch")));
+        assert_eq!(registry.len(), 0);
+        assert_eq!(registry.policy_name("patch"), "patch_file");
+
+        registry.register(ProbeTool::new("patch_file"));
+        assert!(!registry.try_register(ProbeTool::new("patch")));
+        assert_eq!(registry.len(), 1);
+        assert!(!registry.names().iter().any(|name| name == "patch"));
+        assert_eq!(registry.policy_name("patch"), "patch_file");
+        assert_eq!(
+            registry.get("patch").as_ref().map(|tool| tool.name()),
+            Some("patch_file")
+        );
+
+        // A tool bound directly via `register` keeps its own policy name.
+        registry.register(ProbeTool::new("patch"));
+        assert_eq!(registry.policy_name("patch"), "patch");
+    }
+
+    #[tokio::test]
+    async fn execute_screens_aliases_under_their_canonical_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::new();
+        let probe = ProbeTool::new("code_execution");
+        registry.register(Arc::clone(&probe) as Arc<dyn Tool>);
+
+        // Safe mode denies the canonical `code_execution` screening of a
+        // malformed high-risk call; the raw alias name would only be an
+        // unrecognized medium-risk tool and fall through to execution.
+        let ctx = context(directory.path(), ApprovalMode::Safe);
+        let error = registry
+            .execute("execute_code", json!({}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("code_execution"), "{error}");
+        assert!(error.to_string().contains("execute_code"), "{error}");
+        assert_eq!(probe.invocations.load(Ordering::SeqCst), 0);
+
+        let error = registry
+            .execute("code_execution", json!({}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("code_execution"), "{error}");
+        assert_eq!(probe.invocations.load(Ordering::SeqCst), 0);
+
+        // Yolo mode allows the call and the alias resolves to the builtin.
+        let yolo = context(directory.path(), ApprovalMode::Yolo);
+        let result = registry
+            .execute("execute_code", json!({}), &yolo)
+            .await
+            .unwrap();
+        assert_eq!(result.output, "probe");
+        assert_eq!(probe.invocations.load(Ordering::SeqCst), 1);
     }
 }

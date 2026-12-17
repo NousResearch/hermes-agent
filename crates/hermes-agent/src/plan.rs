@@ -81,7 +81,11 @@ impl ToolInterceptor for PlanModeInterceptor {
         if !self.mode.enabled {
             return Ok(());
         }
-        if !self.mode.allowed_read_only_tools.contains(&call.name) {
+        // Screen upstream aliases under their canonical builtin name so the
+        // read-only allowlist is neither bypassed (`patch` -> `patch_file`)
+        // nor widened (the alias itself is never added to the allowlist).
+        let canonical = hermes_tools::canonical_tool_name(&call.name);
+        if !self.mode.allowed_read_only_tools.contains(canonical) {
             return Err(HermesError::Security(
                 "tool is blocked in read-only plan mode".to_owned(),
             ));
@@ -189,6 +193,55 @@ mod tests {
             );
         }
         assert_eq!(interceptor.tool_calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn enabled_mode_evaluates_upstream_aliases_by_canonical_name() {
+        let interceptor = enabled_interceptor();
+        let session_id = SessionId::generate();
+        // `web_extract` is read-only through its canonical `web_fetch` target,
+        // and the allowlist itself is never expanded with alias names.
+        interceptor
+            .before_tool_call(&call("web_extract"), &session_id)
+            .await
+            .unwrap();
+        assert!(
+            !interceptor
+                .mode
+                .allowed_read_only_tools
+                .contains("web_extract")
+        );
+        assert!(
+            interceptor
+                .mode
+                .allowed_read_only_tools
+                .contains("web_fetch")
+        );
+        for name in [
+            "patch",
+            "execute_code",
+            "skill_manage",
+            "skills_list",
+            "cronjob_manage",
+            "todo_list",
+            "image_generate",
+            "video_generate",
+            "text_to_speech",
+        ] {
+            let error = interceptor
+                .before_tool_call(&call(name), &session_id)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    HermesError::Security(message)
+                        if message == "tool is blocked in read-only plan mode"
+                ),
+                "tool={name}"
+            );
+        }
+        assert_eq!(interceptor.tool_calls(), 1);
     }
 
     #[tokio::test]

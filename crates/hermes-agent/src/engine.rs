@@ -1707,38 +1707,46 @@ impl AIAgent {
     }
 
     /// Return whether a tool name has a blanket approval recorded for this session.
+    ///
+    /// Upstream aliases resolve via [`ToolRegistry::policy_name`] so approving
+    /// `patch` and calling `patch_file` share one entry unless `patch` is
+    /// directly registered.
     fn tool_is_session_approved(&self, session_id: &SessionId, tool_name: &str) -> bool {
+        let policy = self.tools.policy_name(tool_name);
         let mut sessions = match self.session_approved_tools.lock() {
             Ok(sessions) => sessions,
             Err(poisoned) => poisoned.into_inner(),
         };
         sessions
             .get_mut(session_id)
-            .is_some_and(|names| names.contains(tool_name))
+            .is_some_and(|names| names.contains(policy))
     }
 
     /// Remember a blanket tool approval for the remainder of one session.
     ///
     /// Fails closed when [`MAX_APPROVED_TOOLS_PER_SESSION`] is reached: the extra
-    /// tool is skipped so future calls continue prompting.
+    /// tool is skipped so future calls continue prompting. The name is stored
+    /// under [`ToolRegistry::policy_name`] so aliases cannot duplicate entries
+    /// without conflating a directly registered tool with a builtin.
     fn approve_tool_for_session(&self, session_id: &SessionId, tool_name: &str) {
+        let policy = self.tools.policy_name(tool_name);
         let mut sessions = match self.session_approved_tools.lock() {
             Ok(sessions) => sessions,
             Err(poisoned) => poisoned.into_inner(),
         };
         if let Some(names) = sessions.get_mut(session_id) {
-            if !names.contains(tool_name) && names.len() >= MAX_APPROVED_TOOLS_PER_SESSION {
+            if !names.contains(policy) && names.len() >= MAX_APPROVED_TOOLS_PER_SESSION {
                 tracing::warn!(
                     limit = MAX_APPROVED_TOOLS_PER_SESSION,
                     "session approved-tool cache reached capacity; skipping additional approval"
                 );
                 return;
             }
-            names.insert(tool_name.to_owned());
+            names.insert(policy.to_owned());
             return;
         }
         let mut names = HashSet::new();
-        names.insert(tool_name.to_owned());
+        names.insert(policy.to_owned());
         sessions.insert(session_id.clone(), names);
     }
 
@@ -1750,6 +1758,10 @@ impl AIAgent {
     }
 
     /// Evaluate a tool against the approval engine scoped to one session.
+    ///
+    /// Non-MCP tools are evaluated under [`ToolRegistry::policy_name`] so a
+    /// call made as `execute_code` is screened like `code_execution` when
+    /// aliased, while directly registered tools keep their own policy name.
     fn evaluate_tool_for_session(
         &self,
         session_id: &SessionId,
@@ -1759,7 +1771,7 @@ impl AIAgent {
         let evaluation_name = if is_mcp_tool {
             format!("mcp::{}", call.name)
         } else {
-            call.name.clone()
+            self.tools.policy_name(&call.name).to_owned()
         };
         let mut engines = match self.session_approvals.lock() {
             Ok(engines) => engines,
@@ -2069,10 +2081,26 @@ impl AIAgent {
             },
         );
 
+        // Interceptors observe the registry policy name so allow/deny lists
+        // (for example read-only plan mode) evaluate upstream aliases such as
+        // `execute_code` under their canonical target while avoiding a clone
+        // when no interceptors are installed or the name is unchanged.
+        let policy = self.tools.policy_name(&call.name);
+        let owned_interceptor_call =
+            (!self.interceptors.is_empty() && policy != call.name).then(|| ToolCall {
+                id: call.id.clone(),
+                name: policy.to_owned(),
+                arguments: call.arguments.clone(),
+            });
+        let interceptor_call = owned_interceptor_call.as_ref().unwrap_or(call);
+
         let mut outcome: HermesResult<ToolResult> = Ok(ToolResult::ok(String::new()));
         let mut blocked_by_interceptor = false;
         for interceptor in &self.interceptors {
-            if let Err(error) = interceptor.before_tool_call(call, session_id).await {
+            if let Err(error) = interceptor
+                .before_tool_call(interceptor_call, session_id)
+                .await
+            {
                 outcome = Err(error);
                 blocked_by_interceptor = true;
                 break;
@@ -2112,7 +2140,7 @@ impl AIAgent {
             };
             for interceptor in &self.interceptors {
                 interceptor
-                    .after_tool_call(call, &redacted_result, session_id)
+                    .after_tool_call(interceptor_call, &redacted_result, session_id)
                     .await;
             }
         }
@@ -2141,6 +2169,7 @@ impl AIAgent {
         cancel: &watch::Receiver<bool>,
         checkpoint_state: &mut TurnCheckpointState<'_>,
     ) -> HermesResult<ToolResult> {
+        let policy = self.tools.policy_name(&call.name);
         let is_mcp_tool = self.is_mcp_tool_name(&call.name);
         let requires_per_call_approval = is_mcp_tool
             || tool_name_requires_per_call_approval(&call.name)
@@ -2177,9 +2206,11 @@ impl AIAgent {
                 call.name
             ))),
             ApprovalDecision::RequireApproval { reason, risk } => {
+                // The operator approves the resolved policy name so an upstream
+                // alias like `skills_list` is presented as `skills`.
                 let request = ApprovalRequest::new(
                     session_id.clone(),
-                    call.name.clone(),
+                    policy.to_owned(),
                     call.arguments.clone(),
                     reason.clone(),
                     risk,
@@ -2190,7 +2221,7 @@ impl AIAgent {
                     session_id,
                     AgentEvent::ApprovalRequested {
                         call_id: call.id.clone(),
-                        tool: call.name.clone(),
+                        tool: policy.to_owned(),
                         command_preview: summary,
                         risk: match request.risk {
                             RiskLevel::Low => "low",
@@ -2219,7 +2250,7 @@ impl AIAgent {
                             || is_browser_evaluate_call(call)
                             || is_commandless_terminal_call(call)
                             || matches!(
-                                call.name.as_str(),
+                                policy,
                                 "code_execution"
                                     | "cronjob"
                                     | "memory"
@@ -2345,13 +2376,16 @@ impl AIAgent {
         call: &ToolCall,
         state: &mut TurnCheckpointState<'_>,
     ) {
-        if *state.attempted || !is_mutating_tool(&call.name) || self.tools.get(&call.name).is_none()
-        {
+        if *state.attempted || !is_mutating_tool(&call.name) {
             return;
         }
+        if self.tools.get(&call.name).is_none() {
+            return;
+        }
+        // Screen under the registry's policy name (matching `ToolRegistry::execute`).
+        let policy = self.tools.policy_name(&call.name);
         if matches!(
-            self.yolo_approval
-                .evaluate_tool(&call.name, &call.arguments),
+            self.yolo_approval.evaluate_tool(policy, &call.arguments),
             ApprovalDecision::Deny { .. }
         ) {
             return;
@@ -2513,9 +2547,11 @@ fn hermes_error_kind(error: &HermesError) -> &'static str {
 }
 
 /// Whether executing this tool can mutate the workspace or its running processes.
+///
+/// Upstream aliases are normalized first so `patch` counts as `patch_file`.
 fn is_mutating_tool(name: &str) -> bool {
     matches!(
-        name,
+        hermes_tools::canonical_tool_name(name),
         "write_file"
             | "patch_file"
             | "terminal"
@@ -2529,9 +2565,12 @@ fn is_mutating_tool(name: &str) -> bool {
 }
 
 /// Whether blanket session approval must never bypass a fresh policy evaluation.
+///
+/// Upstream aliases are normalized first so `execute_code`, `cronjob_manage`,
+/// `skills_list`, and `skill_manage` all require per-call approval.
 fn tool_name_requires_per_call_approval(tool_name: &str) -> bool {
     matches!(
-        tool_name,
+        hermes_tools::canonical_tool_name(tool_name),
         "terminal"
             | "process_manage"
             | "code_execution"
@@ -3006,5 +3045,235 @@ mod tests {
             "process_manage"
         ));
         assert!(super::tool_name_requires_per_call_approval("terminal"));
+    }
+
+    #[test]
+    fn upstream_aliases_require_per_call_approval_and_canonicalize() {
+        for alias in [
+            "execute_code",
+            "cronjob_manage",
+            "skills_list",
+            "skill_manage",
+        ] {
+            assert!(
+                super::tool_name_requires_per_call_approval(alias),
+                "alias={alias}"
+            );
+        }
+        assert!(!super::tool_name_requires_per_call_approval("read_file"));
+        assert!(!super::tool_name_requires_per_call_approval("web_fetch"));
+
+        // Checkpointing treats alias calls as mutations of their canonical tool.
+        assert!(super::is_mutating_tool("patch"));
+        assert!(super::is_mutating_tool("execute_code"));
+        assert!(super::is_mutating_tool("image_generate"));
+        assert!(!super::is_mutating_tool("todo_list"));
+        assert!(!super::is_mutating_tool("web_extract"));
+    }
+
+    fn scripted_agent(config: HermesConfig) -> AIAgent {
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        AIAgent::new_scripted(
+            AgentConfig {
+                config,
+                context_window: 32_768,
+                workspace_root: workspace,
+                home,
+            },
+            Arc::new(StateStore::open_in_memory().unwrap()),
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn session_tool_approvals_share_one_canonical_entry_for_aliases() {
+        let agent = scripted_agent(HermesConfig::default());
+        let session = SessionId("alias-session".to_owned());
+        agent.approve_tool_for_session(&session, "patch");
+        assert!(agent.tool_is_session_approved(&session, "patch"));
+        assert!(agent.tool_is_session_approved(&session, "patch_file"));
+        agent.approve_tool_for_session(&session, "patch_file");
+        {
+            let tools = agent.session_approved_tools.lock().unwrap();
+            let names = tools.entries.get(&session).unwrap();
+            assert_eq!(names.len(), 1);
+            assert!(names.contains("patch_file"));
+        }
+    }
+
+    #[test]
+    fn evaluate_tool_for_session_screens_aliases_under_canonical_names() {
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Safe;
+        let agent = scripted_agent(config);
+
+        // A malformed `code_execution` call is high risk and denied in Safe
+        // mode; the raw alias name would be unrecognized (medium risk) and
+        // only prompt for approval.
+        let call = ToolCall {
+            id: "call-1".to_owned(),
+            name: "execute_code".to_owned(),
+            arguments: serde_json::json!({}),
+        };
+        let session = SessionId("alias-eval".to_owned());
+        assert!(matches!(
+            agent.evaluate_tool_for_session(&session, &call),
+            ApprovalDecision::Deny { .. }
+        ));
+    }
+
+    struct NamedStubTool(&'static str);
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    #[async_trait::async_trait]
+    impl Tool for NamedStubTool {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn description(&self) -> &str {
+            "Named stub tool."
+        }
+
+        fn toolset(&self) -> &str {
+            "test"
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "additionalProperties": true})
+        }
+
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> HermesResult<ToolResult> {
+            Ok(ToolResult::ok("ok"))
+        }
+    }
+
+    fn agent_with_tools(
+        config: HermesConfig,
+        registry: super::ToolRegistry,
+        responses: Vec<ChatResponse>,
+    ) -> (AIAgent, tempfile::TempDir) {
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let background = Arc::new(super::BackgroundProcessRegistry::new(&workspace));
+        let skills = Arc::new(super::SkillManager::new(&home, Vec::new()));
+        let agent = AIAgent::new(
+            AgentConfig {
+                config,
+                context_window: 32_768,
+                workspace_root: workspace,
+                home,
+            },
+            Arc::new(MockProvider::new(responses)),
+            Arc::new(registry),
+            Arc::new(StateStore::open_in_memory().unwrap()),
+            skills,
+            Arc::new(super::SecretScope::in_memory()),
+            Arc::new(AllowAllApprovalHandler),
+            Arc::new(NullTerminal),
+            background,
+            Vec::new(),
+        )
+        .unwrap();
+        (agent, dir)
+    }
+
+    #[tokio::test]
+    async fn direct_alias_registration_uses_registry_policy_name() {
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Safe;
+
+        // Direct registration of `todo_list` must stay Medium risk (not downgraded
+        // to builtin `todo` Low risk), and direct `patch` must not grant session
+        // approval to `patch_file`.
+        let mut direct_registry = super::ToolRegistry::new();
+        direct_registry.register(Arc::new(NamedStubTool("todo_list")));
+        direct_registry.register(Arc::new(NamedStubTool("patch")));
+        direct_registry.register(Arc::new(NamedStubTool("patch_file")));
+        let (direct_agent, _dir_direct) = agent_with_tools(config.clone(), direct_registry, vec![]);
+        let session = SessionId("direct-alias".to_owned());
+        assert_eq!(direct_agent.tools.policy_name("todo_list"), "todo_list");
+        let todo_call = ToolCall {
+            id: "c1".to_owned(),
+            name: "todo_list".to_owned(),
+            arguments: serde_json::json!({}),
+        };
+        assert!(matches!(
+            direct_agent.evaluate_tool_for_session(&session, &todo_call),
+            ApprovalDecision::RequireApproval {
+                risk: super::RiskLevel::Medium,
+                ..
+            }
+        ));
+        direct_agent.approve_tool_for_session(&session, "patch");
+        assert!(direct_agent.tool_is_session_approved(&session, "patch"));
+        assert!(!direct_agent.tool_is_session_approved(&session, "patch_file"));
+
+        // When only `patch_file` and `todo` are registered, aliases map to them,
+        // and `ApprovalRequested.tool` displays the resolved canonical name.
+        let mut alias_registry = super::ToolRegistry::new();
+        alias_registry.register(Arc::new(NamedStubTool("patch_file")));
+        alias_registry.register(Arc::new(NamedStubTool("todo")));
+        alias_registry.register(Arc::new(NamedStubTool("skills")));
+        let (alias_agent, _dir_alias) = agent_with_tools(
+            config,
+            alias_registry,
+            vec![
+                ChatResponse {
+                    message: Message::assistant(
+                        "",
+                        None,
+                        vec![ToolCall {
+                            id: "call-alias".to_owned(),
+                            name: "skills_list".to_owned(),
+                            arguments: serde_json::json!({}),
+                        }],
+                    ),
+                    usage: TokenUsage::default(),
+                    finish_reason: "tool_calls".to_owned(),
+                    model: "mock-model".to_owned(),
+                },
+                ChatResponse {
+                    message: Message::assistant("done", None, Vec::new()),
+                    usage: TokenUsage::default(),
+                    finish_reason: "stop".to_owned(),
+                    model: "mock-model".to_owned(),
+                },
+            ],
+        );
+        let alias_session = SessionId("canonical-alias".to_owned());
+        assert_eq!(alias_agent.tools.policy_name("patch"), "patch_file");
+        alias_agent.approve_tool_for_session(&alias_session, "patch");
+        assert!(alias_agent.tool_is_session_approved(&alias_session, "patch_file"));
+
+        let live_session = alias_agent.new_session("alias-event", "cli").unwrap();
+        let mut receiver = alias_agent.subscribe_session(live_session.id.clone());
+        let _ = alias_agent
+            .run_turn(&live_session.id, "list skills", watch::channel(false).1)
+            .await
+            .unwrap();
+        let mut requested_tool = None;
+        let mut started_name = None;
+        while let Ok(event) = receiver.try_recv() {
+            match event {
+                super::AgentEvent::ApprovalRequested { tool, .. } => requested_tool = Some(tool),
+                super::AgentEvent::ToolStarted { name, .. } => started_name = Some(name),
+                _ => {}
+            }
+        }
+        assert_eq!(requested_tool.as_deref(), Some("skills"));
+        assert_eq!(started_name.as_deref(), Some("skills_list"));
     }
 }

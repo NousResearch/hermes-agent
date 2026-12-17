@@ -2209,9 +2209,10 @@ mod tests {
         for (tool_name, should_checkpoint) in [
             ("code_execution", true),
             ("delegate_task", true),
-            ("patch", false),
-            ("execute_code", false),
-            ("skill_manage", false),
+            ("patch", true),
+            ("execute_code", true),
+            ("skill_manage", true),
+            ("unknown_tool", false),
             ("read_file", false),
         ] {
             let (tool, _) = counting_tool(tool_name, "test", false);

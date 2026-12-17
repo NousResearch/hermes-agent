@@ -43,7 +43,7 @@ _COMMIT_CONTEXT_UNTRACKED_MAX = 80
 _TRUNK_BRANCHES = ("main", "master")
 
 
-def _run(argv: list[str], cwd: str, timeout: int, env: dict) -> subprocess.CompletedProcess | None:
+def _run(argv: list[str], cwd: str, timeout: int, env: dict, *, input_text: str | None = None) -> subprocess.CompletedProcess | None:
     """Non-interactive subprocess (stdin nulled, prompts disabled): a credential prompt from
     ``fetch``/``push`` could never be answered from a REST request, so fail fast and surface
     the real auth error in the toast. None when the process could not run at all, including a
@@ -53,7 +53,7 @@ def _run(argv: list[str], cwd: str, timeout: int, env: dict) -> subprocess.Compl
     try:
         return subprocess.run(
             argv, cwd=cwd, capture_output=True, text=True, encoding='utf-8',
-            errors='replace', timeout=timeout, stdin=subprocess.DEVNULL, env=env,
+            errors='replace', timeout=timeout, stdin=subprocess.DEVNULL if input_text is None else None, input=input_text, env=env,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -341,8 +341,9 @@ _RANGE_FAILED = "Review range read failed"
 def _range_state(cwd: str, base: str, head: str, *, blobs: bool, store: bool = True) -> str:
     """``present``, ``gone`` or ``unknown``. ``gone`` only when git itself answered that an object
     of the range is absent: a quiet ``rev-parse --verify`` exit 1 for an end's tree, or (``blobs``)
-    a ``?`` line from ``rev-list --missing=print`` over the objects the two trees do not share.
+    a missing object reported by ``cat-file`` for a changed path, even across a rename.
     A timeout, a spawn failure, an unreadable store or any other git error is ``unknown``."""
+    env = {}
     if store:
         env = _store_env(cwd)
         if env is None:
@@ -358,14 +359,35 @@ def _range_state(cwd: str, base: str, head: str, *, blobs: bool, store: bool = T
         if code != 0 or not _OBJECT_ID.fullmatch(out.strip()):
             return "unknown"
         trees.append(out.strip())
-    if blobs:
-        for new, old in ((trees[1], trees[0]), (trees[0], trees[1])):
-            code, out, _ = run(cwd, ["rev-list", "--objects", "--missing=print", new, "--not", old])
-            if code != 0:
-                return "unknown"
-            if any(line.startswith("?") for line in out.splitlines()):
-                return "gone"
-    return "present"
+    if not blobs:
+        return "present"
+    # Only metadata: asking for similarity would itself require the missing blob. With
+    # renames disabled each NUL-delimited raw header has exactly one path after it.
+    code, out, _ = run(cwd, ["diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames", "-z", *trees, "--"])
+    if code:
+        return "unknown"
+    return _changed_blob_state(cwd, out, env)
+
+
+def _changed_blob_state(cwd: str, raw: str, extra: dict) -> str:
+    ids = set()
+    for header in raw.split("\0")[:-1:2]:
+        modes = header.removeprefix(":").split()
+        if len(modes) != 5:
+            return "unknown"
+        for mode, oid in zip(modes[:2], modes[2:4]):
+            if mode not in ("000000", "160000") and _OBJECT_ID.fullmatch(oid):
+                ids.add(oid)
+    if not ids:
+        return "present"
+    guarded = workspace_git(cwd)
+    if guarded is None:
+        return "unknown"
+    proc = _run([guarded[0], *harden_git_argv(["cat-file", "--batch-check"])], cwd, _GIT_TIMEOUT,
+                {**guarded[1], **extra}, input_text="".join(f"{oid}\n" for oid in ids))
+    if proc is None or proc.returncode or proc.stderr:
+        return "unknown"
+    return "gone" if any(line == f"{oid} missing" for line, oid in zip(proc.stdout.splitlines(), ids)) else "present"
 
 
 def review_range_access(cwd: str, spec: str | None) -> dict:
@@ -452,12 +474,17 @@ def _private_dir(path: Path, *, create: bool) -> bool:
         if create:
             path.mkdir(mode=0o700, exist_ok=True)
         info = os.lstat(path)
-    except OSError:
+    except FileNotFoundError:
         return False
-    if not stat.S_ISDIR(info.st_mode):
+    except OSError:
+        if not create:
+            raise
         return False
     getuid = getattr(os, "getuid", None)
-    return getuid is None or (info.st_uid == getuid() and not info.st_mode & 0o077)
+    private = stat.S_ISDIR(info.st_mode) and (getuid is None or (info.st_uid == getuid() and not info.st_mode & 0o077))
+    if not create and not private:
+        raise PermissionError("Snapshot store is not private")
+    return private
 
 
 def _repo_objects(root: str) -> str | None:
@@ -476,7 +503,17 @@ def _review_store(objects: str, *, create: bool) -> Path | None:
         return None
     if create and not _private_dir(store / "objects", create=True):
         return None
-    return store if (store / "objects").is_dir() else None
+    try:
+        info = (store / "objects").lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode):
+        if not create:
+            raise PermissionError("Invalid snapshot object directory")
+        return None
+    if not create and not os.access(store / "objects", os.R_OK | os.X_OK):
+        raise PermissionError("Cannot read snapshot store")
+    return store
 
 
 def _tree_bytes(path: Path) -> int:
@@ -523,8 +560,11 @@ def _store_env(cwd: str) -> dict | None:
     objects = out.strip()
     # One entry in GIT_ALTERNATE_OBJECT_DIRECTORIES; a separator inside it would split it.
     if not objects or os.pathsep in objects or not os.path.isdir(objects):
-        return {}
-    store = _review_store(objects, create=False)
+        return None
+    try:
+        store = _review_store(objects, create=False)
+    except OSError:
+        return None
     return {"GIT_ALTERNATE_OBJECT_DIRECTORIES": str(store / "objects")} if store else {}
 
 

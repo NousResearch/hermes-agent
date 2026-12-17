@@ -161,6 +161,43 @@ def test_a_snapshot_keeps_its_objects_out_of_the_repository_store_and_never_stag
     assert web_git.review_snapshot(str(repo)) is None
 
 
+def test_renamed_draft_with_a_missing_shared_blob_is_unavailable(repo):
+    draft = repo / "draft.py"
+    draft.write_text("shared draft\n", encoding="utf-8")
+    start = web_git.review_snapshot(str(repo))
+    draft.rename(repo / "renamed.py")
+    end = web_git.review_snapshot(str(repo))
+    spec = f"{start['tree']}..{end['tree']}"
+    objects = Path(web_git.review_range_access(str(repo), spec)["objects"])
+    blob = _git(repo, "hash-object", "renamed.py")
+    (objects / blob[:2] / blob[2:]).unlink()
+    with pytest.raises(RuntimeError, match="unavailable"):
+        web_git.review_diff(str(repo), "renamed.py", "range", spec, False)
+
+
+def test_store_permission_failure_is_retryable(repo, monkeypatch):
+    start = web_git.review_snapshot(str(repo))
+    (repo / "draft.py").write_text("recoverable\n", encoding="utf-8")
+    spec = f"{start['tree']}..{web_git.review_snapshot(str(repo))['tree']}"
+    objects = Path(web_git.review_range_access(str(repo), spec)["objects"])
+    real = web_git.os.lstat
+
+    def denied(path, *args, **kwargs):
+        if path == objects.parent:
+            raise PermissionError("temporary")
+        return real(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(web_git.os, "lstat", denied)
+        with pytest.raises(RuntimeError, match="read failed"):
+            web_git.review_list(str(repo), "range", spec)
+        with pytest.raises(RuntimeError, match="read failed"):
+            web_git.review_diff(str(repo), "draft.py", "range", spec, False)
+        with pytest.raises(RuntimeError, match="read failed"):
+            web_git.review_range_access(str(repo), spec)
+    assert "+recoverable" in web_git.review_diff(str(repo), "draft.py", "range", spec, False)
+
+
 def test_a_turn_whose_draft_blob_was_pruned_reads_as_missing_not_empty(repo):
     """Both snapshot trees survive but the draft's blob is gone from the private store: the
     range says so instead of listing nothing or opening an empty diff; other scopes are untouched."""

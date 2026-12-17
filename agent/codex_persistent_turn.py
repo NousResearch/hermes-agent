@@ -169,13 +169,13 @@ def _persistent_requested(kwargs: dict[str, Any]) -> bool:
     return isinstance(reasoning, dict) and reasoning.get("effort") == "disabled"
 
 
-def ordinary_reasoning(agent: Any) -> Optional[dict]:
-    """The ordinary effort of the chat this agent serves (``ordinary_reasoning_config`` of the profile's
-    config); unset, the route's own default, when that config cannot be read."""
+def ordinary_reasoning(model: Any) -> Optional[dict]:
+    """The ordinary effort of a chat on ``model`` (``ordinary_reasoning_config`` of the profile's config);
+    unset, the route's own default, when that config cannot be read."""
     try:
         from hermes_cli.config import load_config_readonly
         from hermes_cli.reasoning_persistent import ordinary_reasoning_config
-        return ordinary_reasoning_config(load_config_readonly(), getattr(agent, "model", ""))
+        return ordinary_reasoning_config(load_config_readonly(), model)
     except Exception:  # an unreadable config must not keep the level
         logging.getLogger(__name__).debug("Could not resolve the ordinary reasoning effort", exc_info=True)
         return None
@@ -202,16 +202,23 @@ def iteration_summary_request(agent: Any):
         setattr(agent, SUMMARY_ATTR, False)
 
 
-def request_reasoning(agent: Any) -> tuple[Any, bool]:
-    """``(reasoning config to send, set aside)`` for the request this agent builds. A side request never
-    runs Persistent: with the level selected it goes out at the chat's ordinary effort (``set aside`` is
-    True; the caller keeps it on ``agent._persistent_set_aside``, and :func:`apply_codex_persistent_turn`
-    then adds no Persistent items). Every other request sends the agent's own config."""
+def request_reasoning(agent: Any, model: Any = None) -> tuple[Any, bool]:
+    """``(reasoning config to send, set aside)`` for the request this agent builds for ``model`` (default:
+    its own). With Persistent selected, a side request and a request to a model or route that does not
+    offer the level go out at the chat's ordinary effort, never at the route's strongest level
+    (``set aside`` is True; the caller keeps it on ``agent._persistent_set_aside``, and
+    :func:`apply_codex_persistent_turn` then adds no Persistent items). The selection itself stays: back
+    on a route that offers it, the chat's own turns are Persistent again. Every other request sends the
+    agent's own config."""
     config = getattr(agent, "reasoning_config", None)
-    if (isinstance(config, dict) and config.get("enabled") is not False
-            and str(config.get("effort") or "").strip().lower() == "persistent" and _side_request(agent)):
-        return ordinary_reasoning(agent), True
-    return config, False
+    if not (isinstance(config, dict) and config.get("enabled") is not False
+            and str(config.get("effort") or "").strip().lower() == "persistent"):
+        return config, False
+    model = model or getattr(agent, "model", "")
+    from agent.reasoning_effort import route_effort
+    offered = route_effort("persistent", getattr(agent, "provider", None), model, getattr(agent, "api_mode", None),
+                           getattr(agent, "base_url", None)) == "persistent"
+    return (config, False) if offered and not _side_request(agent) else (ordinary_reasoning(model), True)
 
 
 def _resolve_catalog(agent: Any, model: str, state: PersistentTurnState) -> tuple[Optional[str], Optional[dict]]:
@@ -498,7 +505,7 @@ def leave_refused_persistent(agent: Any, error: Any, api_kwargs: Any) -> Optiona
     if not _persistent_request(api_kwargs) or not _refuses_reasoning_setting(error):
         return None
     _take_back_unsent(agent)
-    agent.reasoning_config = ordinary_reasoning(agent)
+    agent.reasoning_config = ordinary_reasoning(getattr(agent, "model", ""))
     summarize = getattr(agent, "_summarize_api_error", None)
     detail = str(summarize(error) if callable(summarize) else error)[:300]
     # The route snapshot a fallback turn returns to keeps a level of its own: not the refused one.

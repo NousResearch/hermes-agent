@@ -470,7 +470,31 @@ def effort_display_label(
     ``ultra`` (#61634) is never presented as a distinct wire level the route does not have."""
     requested = str(effort or "").strip().lower()
     clamped = route_effort(requested, provider, model, api_mode, base_url)
+    if requested == "persistent" and clamped != requested:
+        clamped = _ordinary_effort_sent(provider, model, api_mode, base_url) or "the default effort"
     return requested if not requested or clamped == requested else f"{requested} (sends {clamped} on this route)"
+
+
+def _ordinary_effort_sent(
+    provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None, base_url: Optional[str] = None,
+) -> str:
+    """What a route that does not offer ``persistent`` is sent for a chat that selected it: the chat's
+    ordinary effort (:func:`hermes_cli.reasoning_persistent.ordinary_reasoning_config`) as the route
+    takes it, ``none`` with thinking off. When that effort is unset (the profile names none, or names
+    ``persistent`` itself): the provider profile's default, else ``medium`` on a Responses route, which
+    is what such a request carries for an unset effort; ``""`` only where the route's own default is not
+    known here (the Codex app-server runtime, a chat-completions provider). Never the route's strongest
+    level."""
+    from agent.codex_persistent_turn import ordinary_reasoning
+    ordinary = ordinary_reasoning(model)
+    if isinstance(ordinary, dict) and ordinary.get("enabled") is False:
+        return "none"
+    level = requested_effort(ordinary) or _profile_default_effort(provider, model)
+    mode = (api_mode or "").strip().lower()
+    if not level and (mode == "codex_responses" or (
+            mode in {"", "auto", "hermes", "default"} and (provider or "").strip().lower() == "openai-codex")):
+        level = "medium"  # ``transports.codex._resolve_reasoning`` for an unset effort
+    return str(route_effort(level, provider, model, api_mode, base_url) or "") if level else ""
 
 
 def session_effort_wire(
@@ -483,6 +507,8 @@ def session_effort_wire(
     the pill never claims Medium for it. Unset and verbatim stays ``""``, and Thinking off sends none."""
     if effort == "none":
         return ""
+    if effort == "persistent" and route_effort(effort, provider, model, api_mode, base_url) != effort:
+        return _ordinary_effort_sent(provider, model, api_mode, base_url)
     if effort:
         return str(route_effort(effort, provider, model, api_mode, base_url) or "")
     default = _profile_default_effort(provider, model)

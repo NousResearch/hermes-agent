@@ -56,15 +56,22 @@ def _runtime_fields(cli) -> dict:
     return {key: getattr(cli, key, None) for key in _RUNTIME_FIELDS}
 
 
-def _resolve_cli_reasoning(cli) -> None:
+def _resolve_cli_reasoning(cli, keep_persistent: bool = False) -> None:
     """Re-resolve the CLI-level ``reasoning_config`` for ``cli.model`` through the shared chokepoint
     (per-model ``reasoning_overrides`` > global ``agent.reasoning_effort``). Startup resolves it once
     for the launch model; every path that moves ``cli.model`` must call this BEFORE the agent branch,
     because a lazily built agent inherits this field — an always-thinking model then goes out with
     the launch model's effort and 400s (#112921, #96012). ``agent.switch_model`` re-resolves its own
-    copy for the live-agent path."""
+    copy for the live-agent path. ``keep_persistent``: a model pick inside the chat. The session keeps
+    a committed Persistent selection across it, so this window keeps showing it: ``/reasoning`` names
+    the effort the new model is sent, and Persistent again back on a model that offers it."""
     from cli import CLI_CONFIG
+    from hermes_cli.reasoning_persistent import is_persistent
     from hermes_constants import resolve_reasoning_config
+    held = getattr(cli, "reasoning_config", None)
+    if (keep_persistent and not getattr(cli, "_reasoning_user_set", False) and isinstance(held, dict)
+            and held.get("enabled") is not False and is_persistent(held.get("effort"))):
+        return
     # getattr: tests drive /new unbound on a SimpleNamespace without ``model`` (blank -> config default).
     cli.reasoning_config = resolve_reasoning_config(CLI_CONFIG, getattr(cli, "model", None) or "")
     cli._reasoning_user_set = False
@@ -911,7 +918,7 @@ class CLIModelSwitchMixin:
         if result.api_mode:
             self.api_mode = result.api_mode
         try:
-            _resolve_cli_reasoning(self)
+            _resolve_cli_reasoning(self, keep_persistent=True)
             if cold_init:
                 # An explicit pick must not initialize a different fallback and then commit this pick.
                 if not self._init_agent(allow_fallback=False):

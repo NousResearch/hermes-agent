@@ -168,7 +168,7 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@babel/core": "8.0.7",
+    "@babel/core": "8.1.5",
     "@electron/asar": "4.1.1",
     "@electron/osx-sign": "2.4.0",
     "@electron/rebuild": "4.2.1",

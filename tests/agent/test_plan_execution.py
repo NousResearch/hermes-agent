@@ -1,6 +1,7 @@
 """/execute contract: the reviewed plan gates the executor, claims bind to requirement text, the chosen route is final."""
 
 import json
+from dataclasses import replace
 
 from agent.plan_execution import ExecuteContext, load_record, run_execute_command
 from agent.subagents.config import _resolve_child_fallback_chain
@@ -28,6 +29,18 @@ def _write_plan(tmp_path, text=PLAN):
     plans.mkdir(parents=True, exist_ok=True)
     (plans / "2026-12-14_120000-greet.md").write_text(text, encoding="utf-8")
     return plans / "2026-12-14_120000-greet.md"
+
+
+def test_changed_executor_destination_requires_a_new_proposal(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    _write_plan(tmp_path)
+    ctx, calls = _ctx(tmp_path)
+    assert "Nothing has started" in run_execute_command(ctx, "greet --with fast")
+    for override in ({"model": "another-model"}, {"provider": "other"}, {"base_url": "https://other.invalid/v1"}):
+        changed = {**CONFIG["delegation"]["executors"]["fast"], **override}
+        updated = replace(ctx, config={"delegation": {"executors": {"fast": changed}}})
+        assert "changed" in run_execute_command(updated, "accept")
+        assert not calls
 
 
 def test_rejected_or_changed_plan_starts_no_executor(tmp_path, monkeypatch):

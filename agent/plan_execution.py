@@ -254,6 +254,9 @@ def _accept(ctx: ExecuteContext, _arg: str) -> str:
     route = executor_presets(ctx.config).get(record.executor)
     if route is None:
         raise ValueError(f"Executor '{record.executor}' is no longer configured. Propose again with another one.")
+    if {k: v for k, v in route.items() if k != "api_key"} != record.executor_route:
+        raise ValueError(f"Executor '{record.executor}' changed after the proposal. Review its configuration "
+                         "and propose again. Nothing was sent.")
     # fallback_providers=[]: the chosen route or nothing. A failure is reported, never re-run elsewhere.
     credentials = {**route, "fallback_providers": []}
     # delegate_task reports an unusable route as a tool error, never by raising.

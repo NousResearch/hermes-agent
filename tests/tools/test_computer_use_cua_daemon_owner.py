@@ -13,7 +13,7 @@ import pytest
 
 from tools.computer_use import cua_backend_daemon as daemon
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX socket/flock ownership")
+pytestmark = pytest.mark.platforms("posix")
 
 _HOLD = "import sys,time;from tools.computer_use.cua_backend_daemon import _owner_lock;" \
         "fd=_owner_lock(sys.argv[1],create=True);print('held' if fd is not None else 'none',flush=True);time.sleep(60)"

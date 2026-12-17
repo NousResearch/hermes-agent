@@ -319,7 +319,7 @@ async def read(connection, ref, params, *, kind):
                 return _read_tail_file(params['subagent_id'], path)
             lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
             stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
-            finished = _finished_delegations(target) if kind == 'subagents' else None
+            finished = _finished_delegations(target, stored) if kind == 'subagents' else None
             return locked_projection(authority, live, ref,
                                      partial(_project, authority, ref, params, kind, lineage, stored, target, finished))
 
@@ -572,15 +572,18 @@ def _interrupt_delegations(authority, ref):
                                         parent_session_id=physical_target(authority, ref), reason='/stop')
 
 
-def _finished_delegations(target):
+def _finished_delegations(target, lineage=frozenset()):
     """``(failed, outcomes)`` of the async delegations this conversation dispatched, from the durable
     store (``delegation_outcomes_for_session``, tui_gateway's ``subagent.list`` reader): the live roster
     forgets ended children and dies with a process reload. A gateway turn stamps no UI session id, so the
-    one selector is the stored id its agent ran under (*target*). Read in the dispatch's owner scope (this
-    worker inherits it), so only the owning profile's store; a store error degrades to no rows."""
+    selectors are the stored ids its agent ran under: *target* and its compression *lineage*
+    (``_compression_lineage``, walked from *target* in state.db), since a rotating compression moves the
+    conversation to a new id while calls dispatched before it stay stamped with the old one. Read in the
+    dispatch's owner scope (this worker inherits it), so only the owning profile's store; a store error
+    degrades to no rows."""
     from agent.subagents.background import delegation_outcomes_for_session
     try:
-        return delegation_outcomes_for_session(parent_session_id=target)
+        return delegation_outcomes_for_session(parent_session_id=target, parent_session_ids=lineage or ())
     except Exception:
         logging.getLogger(__name__).debug('subagent.list: finished-delegation read failed', exc_info=True)
         return [], []

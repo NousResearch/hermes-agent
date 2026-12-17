@@ -19,6 +19,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from collections.abc import Collection
 from typing import Any, Callable, Dict, List, Optional
 
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -719,15 +720,17 @@ _OUTCOME_ROW_LIMIT = 512
 
 def delegation_outcomes_for_session(
     origin_ui_session_id: str = "", parent_session_id: str = "", *, failed_limit: int = 20,
-    now: Optional[float] = None,
+    now: Optional[float] = None, parent_session_ids: Collection[str] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """``(failed, outcomes)`` from ONE durable read. ``failed`` is exactly ``failed_delegations_for_session``.
     ``outcomes`` is every finished task of the session's recent calls as ``{delegation_id, task_index, status}``,
     so a fan-out card can settle after a process reload emptied the live roster. Oldest finished unit first,
     the order a client's history appends live completions in, so a client bounding it by recency drops the
     oldest calls. A call is never cut (``_uncut_calls``): no per-task cap, and a call whose unit was pruned or
-    finished outside the read is left out whole; one whose other units still run keeps its finished tasks."""
-    rows = _finished_rows(origin_ui_session_id, parent_session_id, _OUTCOME_ROW_LIMIT, now)
+    finished outside the read is left out whole; one whose other units still run keeps its finished tasks.
+    *parent_session_ids*: more stored ids of the same conversation (a caller's trusted compression lineage),
+    read in that one newest-first bounded read, so calls dispatched before a rotating compression still settle."""
+    rows = _finished_rows(origin_ui_session_id, parent_session_id, _OUTCOME_ROW_LIMIT, now, parent_session_ids)
     failed = _failed_tasks(rows[:failed_limit], failed_limit)
     rows = _uncut_calls(rows)
     outcomes = [{"delegation_id": row.delegation_id, "task_index": index, "status": status}
@@ -778,12 +781,14 @@ def _call_key(delegation_id: str) -> str:
     return re.sub(r"-\d+$", "", str(delegation_id))
 
 
-def _finished_rows(origin_ui_session_id: str, parent_session_id: str, limit: int, now: Optional[float]):
-    if not (origin_ui_session_id or parent_session_id):
+def _finished_rows(origin_ui_session_id: str, parent_session_id: str, limit: int, now: Optional[float],
+                   parent_session_ids: Collection[str] = ()):
+    if not (origin_ui_session_id or parent_session_id or any(parent_session_ids)):
         return ()
     with _DB_LOCK, _ledger() as store:
         return store.coordination.list_finished_delegations(
-            origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id, limit=limit, now=now)
+            origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id, limit=limit, now=now,
+            parent_session_ids=tuple(parent_session_ids))
 
 
 def _finished_tasks(row) -> list[tuple[int, str, dict[str, Any], dict[str, Any]]]:

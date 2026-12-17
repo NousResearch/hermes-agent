@@ -16,7 +16,7 @@ import logging
 import random
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Callable, Literal, Optional, Protocol, runtime_checkable
@@ -677,8 +677,8 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """The ledger row, or None."""
         ...
 
-    def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '', limit: int = 20, now: Optional[float] = None) -> tuple[FinishedDelegationRow, ...]:
-        """Terminal rows matching either selector completed within :data:`DELEGATION_FAILURE_WINDOW_SECONDS`, newest first, at most ``limit``; no selector returns () without a read."""
+    def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '', limit: int = 20, now: Optional[float] = None, parent_session_ids: Collection[str] = ()) -> tuple[FinishedDelegationRow, ...]:
+        """Terminal rows matching any selector (``parent_session_ids``: each id is a ``parent_session_id`` selector, e.g. a conversation's compression lineage) completed within :data:`DELEGATION_FAILURE_WINDOW_SECONDS`, newest first across every selector, at most ``limit``; no selector returns () without a read."""
         ...
 
     def list_owned_failed_obligations(self, *, owner: OwnerStamp) -> tuple[FailedObligationRow, ...]:

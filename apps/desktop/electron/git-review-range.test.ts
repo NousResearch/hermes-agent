@@ -223,3 +223,46 @@ test.skipIf(process.platform === 'win32')(
     assert.deepEqual(await reviewRangeAccess(root, `${'0'.repeat(40)}..${end.tree}`, 'git'), { unavailable: 'missing' })
   }
 )
+
+test('rows listed from a nested folder open their own diff, glob characters literal', async () => {
+  const { git, root, write } = makeRepo()
+  const nested = path.join(root, 'apps', 'desktop')
+  fs.mkdirSync(nested, { recursive: true })
+  write('apps/desktop/keep.ts', 'k\n')
+  git('add', '-A')
+  git('commit', '-qm', 'nested folder')
+  const start = await reviewSnapshot(nested, 'git')
+  write('apps/desktop/w[1]*.ts', 'pinned\n')
+  write('apps/desktop/w1x.ts', 'glob sibling\n')
+  write('app.py', 'edited at the top\n')
+  const end = await reviewSnapshot(nested, 'git')
+
+  assert.ok(start && end)
+  const spec = `${start.tree}..${end.tree}`
+  const rows = paths(await reviewList(nested, 'range', spec, 'git'))
+
+  assert.deepEqual([...rows].sort(), ['app.py', 'apps/desktop/w1x.ts', 'apps/desktop/w[1]*.ts'])
+  const pinned = await reviewDiff(nested, 'apps/desktop/w[1]*.ts', 'range', spec, false, 'git')
+
+  assert.match(pinned, /\+pinned/)
+  assert.doesNotMatch(pinned, /glob sibling/)
+  assert.match(await reviewDiff(nested, 'app.py', 'range', spec, false, 'git'), /\+edited at the top/)
+
+  const untracked = (await reviewList(nested, 'uncommitted', null, 'git')).files.filter(file => file.status === '?')
+
+  assert.deepEqual(
+    untracked.map((file: { added: number; path: string }) => [file.path, file.added]).sort(),
+    [
+      ['apps/desktop/w1x.ts', 1],
+      ['apps/desktop/w[1]*.ts', 1]
+    ]
+  )
+  assert.match(await reviewDiff(nested, 'apps/desktop/w[1]*.ts', 'uncommitted', null, false, 'git'), /\+pinned/)
+
+  fs.writeFileSync(path.join(path.dirname(root), `${path.basename(root)}-outside.txt`), 'secret\n')
+  await assert.rejects(
+    reviewDiff(nested, `../${path.basename(root)}-outside.txt`, 'uncommitted', null, false, 'git'),
+    /Invalid review path/
+  )
+  await assert.rejects(reviewDiff(nested, path.join(root, 'app.py'), 'range', spec, false, 'git'), /Invalid review path/)
+})

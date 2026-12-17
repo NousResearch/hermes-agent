@@ -221,13 +221,63 @@ function countsByPath(summary) {
   return map
 }
 
+// Review rows are repository-root-relative: git status and diff print them that
+// way from any subfolder. A row is only ever addressed inside that root: absolute,
+// drive-qualified, `..` or NUL-bearing names are refused rather than resolved.
+function rowPath(filePath: unknown): string {
+  const rel = String(filePath ?? '')
+
+  if (
+    !rel ||
+    rel.includes('\0') ||
+    path.posix.isAbsolute(rel) ||
+    path.win32.isAbsolute(rel) ||
+    rel.split(/[\\/]/).includes('..')
+  ) {
+    throw new Error('Invalid review path')
+  }
+
+  return rel
+}
+
+// One row as a root-anchored literal pathspec, so a nested working folder and
+// glob or magic characters in the name (`*`, `?`, `[`, a leading `:`) select
+// exactly that file.
+const rowPathspec = (filePath: unknown) => `:(top,literal)${rowPath(filePath)}`
+
+async function repoTop(git): Promise<null | string> {
+  return git.revparse(['--show-toplevel']).then(
+    out => String(out).trim() || null,
+    () => null
+  )
+}
+
+// A row's file on disk, only when it really lives under the repository root (a
+// symlinked row or parent pointing elsewhere is not read). Null otherwise.
+async function rowFile(root: string, relPath: unknown): Promise<null | string> {
+  try {
+    const [realRoot, real] = await Promise.all([fs.realpath(root), fs.realpath(path.join(root, rowPath(relPath)))])
+    const inside = path.relative(realRoot, real)
+
+    return inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? real : null
+  } catch {
+    return null
+  }
+}
+
 // Untracked files don't appear in diffSummary(); count insertions from disk so
 // the review tree can show +N for new files (matches an all-add diff view).
 // Insertions = line count: newline bytes, plus one for a final unterminated
-// line. Binary (NUL byte) → 0, mirroring git numstat's "-".
-async function untrackedInsertions(cwd, relPath) {
+// line. Binary (NUL byte) → 0, mirroring git numstat's "-". `root` is the
+// repository top: row paths are relative to it, not to the working folder.
+async function untrackedInsertions(root, relPath) {
   try {
-    const fullPath = path.join(cwd, relPath)
+    const fullPath = await rowFile(root, relPath)
+
+    if (!fullPath) {
+      return 0
+    }
+
     const stat = await fs.stat(fullPath)
 
     if (!stat.isFile() || stat.size > UNTRACKED_LINE_COUNT_MAX_BYTES) {
@@ -264,13 +314,18 @@ function capText(text, maxChars, label = 'truncated') {
   return `${value.slice(0, maxChars)}\n# ${label}: ${value.length - maxChars} chars omitted\n`
 }
 
-async function fillUntrackedCounts(cwd, files) {
+async function fillUntrackedCounts(git, files) {
   const pending = files.filter(file => file.status === '?' && file.added === 0 && file.removed === 0)
+  const root = pending.length > 0 ? await repoTop(git) : null
+
+  if (!root) {
+    return
+  }
 
   for (let i = 0; i < pending.length; i += UNTRACKED_LINE_COUNT_CONCURRENCY) {
     await Promise.all(
       pending.slice(i, i + UNTRACKED_LINE_COUNT_CONCURRENCY).map(async file => {
-        file.added = await untrackedInsertions(cwd, file.path)
+        file.added = await untrackedInsertions(root, file.path)
       })
     )
   }
@@ -384,7 +439,7 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
 
   try {
     if (ends) {
-      return await rangeList((await rangeReadGit(cwd, gitBin, read)).git, cwd, ends)
+      return await rangeList((await rangeReadGit(cwd, gitBin, read)).git, ends)
     }
 
     if (scope === 'branch' || scope === 'lastTurn') {
@@ -427,7 +482,7 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
       }
 
       files.sort((a, b) => a.path.localeCompare(b.path))
-      await fillUntrackedCounts(cwd, files)
+      await fillUntrackedCounts(git, files)
 
       return { files, base }
     }
@@ -460,7 +515,7 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
     })
 
     files.sort((a, b) => a.path.localeCompare(b.path))
-    await fillUntrackedCounts(cwd, files)
+    await fillUntrackedCounts(git, files)
 
     return { files, base: null }
   } catch {
@@ -488,30 +543,32 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   }
 
   const { env, git } = read
+  // `filePath` is a review row: repository-root-relative whatever folder is open.
+  const spec = rowPathspec(filePath)
   const safe = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
 
   if (scope === 'branch') {
     const base = await branchBase(git)
 
-    return base ? safe([`${base}...HEAD`, '--', filePath]) : ''
+    return base ? safe([`${base}...HEAD`, '--', spec]) : ''
   }
 
   if (scope === 'lastTurn') {
-    return baseRef ? safe([baseRef, '--', filePath]) : ''
+    return baseRef ? safe([baseRef, '--', spec]) : ''
   }
 
   if (scope === 'range') {
     const ends = rangeEnds(baseRef)
     const ranged = await rangeReadGit(cwd, gitBin, read)
 
-    return ranged.git.diff([...NO_DRIVER_DIFF_FLAGS, ...ends, '--', filePath]).catch(() => '')
+    return ranged.git.diff([...NO_DRIVER_DIFF_FLAGS, ...ends, '--', spec]).catch(() => '')
   }
 
   if (staged) {
-    return safe(['--cached', '--', filePath])
+    return safe(['--cached', '--', spec])
   }
 
-  const worktree = await safe(['--', filePath])
+  const worktree = await safe(['--', spec])
 
   if (worktree.trim()) {
     return worktree
@@ -519,12 +576,24 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
 
   // Untracked file: no worktree diff exists, so synthesize an all-add diff via
   // --no-index (exits non-zero by design when files differ, so go around
-  // simple-git's reject-on-nonzero with a raw execFile).
-  return execGit(gitBin || 'git', readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
-    cwd,
-    env,
-    timeoutMs: 30_000
-  }).then(
+  // simple-git's reject-on-nonzero with a raw execFile). It reads the file from
+  // disk, so only one that really lives under the repository root.
+  const root = await repoTop(git)
+  const file = root ? await rowFile(root, filePath) : null
+
+  if (!root || !file) {
+    return ''
+  }
+
+  return execGit(
+    gitBin || 'git',
+    readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', rowPath(filePath)]),
+    {
+      cwd: root,
+      env,
+      timeoutMs: 30_000
+    }
+  ).then(
     result => result.stdout,
     () => ''
   )
@@ -679,7 +748,7 @@ async function objectsPresent(git, ids: string[]): Promise<boolean> {
   return true
 }
 
-async function rangeList(git, cwd, [base, head]: [string, string]) {
+async function rangeList(git, [base, head]: [string, string]) {
   if (!(await objectsPresent(git, [base, head]))) {
     return { files: [], base: null, unavailable: 'missing' as const }
   }
@@ -695,7 +764,7 @@ async function rangeList(git, cwd, [base, head]: [string, string]) {
   }))
 
   files.sort((a, b) => a.path.localeCompare(b.path))
-  await fillUntrackedCounts(cwd, files)
+  await fillUntrackedCounts(git, files)
 
   return { files, base }
 }
@@ -1230,17 +1299,19 @@ async function repoStatus(repoPath, gitBin) {
     // No commits yet.
   }
 
+  const top = await repoTop(git)
+
   // `git diff HEAD` ignores untracked files, so a turn that only creates new
   // files (the common case — a fresh module) showed +0 in the rail while the
   // review pane counted them. Fold top-level untracked file insertions into
   // `added`; directories reported by the compact `normal` scan intentionally
   // remain at zero rather than recursively walking their contents.
   try {
-    const untracked = status.not_added.slice(0, 500)
+    const untracked = top ? status.not_added.slice(0, 500) : []
 
     for (let i = 0; i < untracked.length; i += UNTRACKED_LINE_COUNT_CONCURRENCY) {
       const batch = await Promise.all(
-        untracked.slice(i, i + UNTRACKED_LINE_COUNT_CONCURRENCY).map(path => untrackedInsertions(cwd, path))
+        untracked.slice(i, i + UNTRACKED_LINE_COUNT_CONCURRENCY).map(path => untrackedInsertions(top, path))
       )
 
       result.added += batch.reduce((sum, n) => sum + n, 0)

@@ -186,20 +186,25 @@ def _within(target: Path, root: Path) -> bool:
     return Path(os.path.normcase(target)).is_relative_to(os.path.normcase(root))
 
 
-def _diff_target(file: str, cwd: str, request: Request) -> str:
+def _diff_target(file: str, cwd: str, request: Request, *, row: bool = False) -> str:
     """A diff reads the file, so it follows the /api/fs read policy for credential paths and
     stays inside the repository holding ``cwd`` (``cwd`` itself off a repo). ``_fs_path``
     resolves symlinks, so an in-repo link to a file outside the repository is refused too, and a
     credential store relocated into the repository (``~/.ssh -> <repo>/keys``) is refused by where
-    it resolves, not only by name."""
-    target = _fs_path(file, cwd=cwd)
+    it resolves, not only by name. A review ``row`` is repository-root-relative (what the review
+    list returns from any subfolder); it is checked where it resolves and then passed on as the
+    row itself, so the diff names the same file the list did."""
+    top = _web_git.repo_root(cwd)
+    root = Path(top or cwd).resolve()
+    if row and (not file or os.path.isabs(file) or ".." in file.replace("\\", "/").split("/")):
+        raise HTTPException(status_code=403, detail="Path is outside the repository")
+    target = _fs_path(file, cwd=str(root) if row else cwd)
     _hosted_fs_read_guard(target, request)
     if _is_local_sensitive_path(target):
         raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
-    root = Path(_web_git.repo_root(cwd) or cwd).resolve()
     if not _within(target, root):
         raise HTTPException(status_code=403, detail="Path is outside the repository")
-    return str(target)
+    return file if row else str(target)
 
 
 @router.get("/api/git/review/diff")
@@ -208,7 +213,7 @@ async def git_review_diff_route(
     scope: str = "uncommitted", base: Optional[str] = None, staged: bool = False
 ):
     cwd = _git_path(path)
-    target = await asyncio.to_thread(_diff_target, file, cwd, request)
+    target = await asyncio.to_thread(partial(_diff_target, file, cwd, request, row=True))
     return {"diff": await _git_op(_web_git.review_diff, cwd, target, scope, base, staged)}
 
 

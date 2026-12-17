@@ -172,3 +172,41 @@ def test_the_review_request_reads_a_turn_from_a_plain_shell_and_names_commits_as
     assert web_git.review_range_access(str(repo), f"{'0' * 40}..{end['tree']}") == {"unavailable": "missing"}
     with pytest.raises(RuntimeError):
         web_git.review_range_access(str(repo), "--output=x..HEAD")
+
+
+def test_rows_listed_from_a_nested_folder_open_their_own_diff(repo):
+    """The pane opened in a subfolder lists root-relative rows; each row's diff is that exact
+    file (glob characters taken literally), and a row leaving the repository is refused."""
+    from fastapi import HTTPException
+
+    from hermes_cli.web_routers.git import _diff_target
+
+    nested = repo / "apps" / "desktop"
+    nested.mkdir(parents=True)
+    (nested / "keep.ts").write_text("k\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "nested folder")
+    start = web_git.review_snapshot(str(nested))
+    (nested / "w[1]*.ts").write_text("pinned\n", encoding="utf-8")
+    (nested / "w1x.ts").write_text("glob sibling\n", encoding="utf-8")
+    (repo / "app.py").write_text("edited at the top\n", encoding="utf-8")
+    spec = f"{start['tree']}..{web_git.review_snapshot(str(nested))['tree']}"
+
+    rows = _paths(web_git.review_list(str(nested), "range", spec))
+    assert rows == ["app.py", "apps/desktop/w1x.ts", "apps/desktop/w[1]*.ts"]
+    diffs = {row: web_git.review_diff(str(nested), _diff_target(row, str(nested), None, row=True), "range", spec, False)
+             for row in rows}
+    assert "+edited at the top" in diffs["app.py"]
+    assert "+pinned" in diffs["apps/desktop/w[1]*.ts"] and "glob sibling" not in diffs["apps/desktop/w[1]*.ts"]
+    assert "+glob sibling" in diffs["apps/desktop/w1x.ts"]
+    uncommitted = web_git.review_list(str(nested), "uncommitted", None)["files"]
+    assert {r["path"]: r["added"] for r in uncommitted if r["status"] == "?"} == {
+        "apps/desktop/w1x.ts": 1, "apps/desktop/w[1]*.ts": 1}
+    assert "+pinned" in web_git.review_diff(str(nested), "apps/desktop/w[1]*.ts", "uncommitted", None, False)
+
+    (repo.parent / "outside.txt").write_text("secret\n", encoding="utf-8")
+    for escape in ("../outside.txt", str(repo.parent / "outside.txt")):
+        with pytest.raises(HTTPException):
+            _diff_target(escape, str(nested), None, row=True)
+    with pytest.raises(RuntimeError):
+        web_git.review_diff(str(nested), "../outside.txt", "range", spec, False)

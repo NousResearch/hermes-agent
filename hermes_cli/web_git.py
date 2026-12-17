@@ -163,11 +163,25 @@ def _numstat(cwd: str, args: list[str], *, run: _GitRunner = _git) -> dict[str, 
     return counts
 
 
-def _untracked_insertions(cwd: str, rel: str) -> int:
+def _row_file(root: str, rel: str) -> Path | None:
+    """A review row's file on disk: rows are repository-root-relative (git status and diff print
+    them that way from any subfolder), and only a file that really lives under that root is read
+    (an absolute or ``..`` row, or a symlink pointing elsewhere, is not)."""
+    if not rel or "\0" in rel or os.path.isabs(rel) or ".." in re.split(r"[\\/]", rel):
+        return None
+    try:
+        real_root = Path(root).resolve(strict=True)
+        target = (real_root / rel).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    return target if target != real_root and target.is_relative_to(real_root) else None
+
+
+def _untracked_insertions(root: str, rel: str) -> int:
     """Line count of an untracked file (+N for new files in the review tree). Binary/oversized → 0."""
     try:
-        target = Path(cwd) / rel
-        if not os.path.isfile(target) or target.stat().st_size > _UNTRACKED_LINE_MAX_BYTES:
+        target = _row_file(root, rel)
+        if target is None or not os.path.isfile(target) or target.stat().st_size > _UNTRACKED_LINE_MAX_BYTES:
             return 0
         data = target.read_bytes()
         if b"\0" in data:
@@ -289,9 +303,10 @@ def repo_status(cwd: str) -> dict | None:
 def _review_result(cwd: str, files: list[dict], base: str | None) -> dict:
     """Sorted rows; untracked rows with no counts get their insertion count filled in."""
     files.sort(key=lambda f: f["path"])
+    root = repo_root(cwd) if any(f["status"] == "?" for f in files) else None
     for file in files:
-        if file["status"] == "?" and file["added"] == 0 and file["removed"] == 0:
-            file["added"] = _untracked_insertions(cwd, file["path"])
+        if root and file["status"] == "?" and file["added"] == 0 and file["removed"] == 0:
+            file["added"] = _untracked_insertions(root, file["path"])
     return {"files": files, "base": base}
 
 
@@ -619,24 +634,42 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
     return _review_result(cwd, files, None)
 
 
+def _row_rel(cwd: str, file_path: str) -> tuple[str, str] | None:
+    """(repository root, root-relative row) for ``file_path``: a review row (root-relative, whatever
+    folder is open) or an absolute path under the root. None when it would leave the root."""
+    root = repo_root(cwd)
+    if not root or not file_path or "\0" in file_path:
+        return None
+    rel = os.path.relpath(os.path.join(root, file_path), root).replace(os.sep, "/")
+    return None if rel == "." or rel == ".." or rel.startswith("../") or os.path.isabs(rel) else (root, rel)
+
+
 def _all_add_diff(cwd: str, file_path: str) -> str:
     """Synthesized all-add diff for an untracked file (``--no-index`` exits non-zero by design)."""
-    if not (Path(cwd) / file_path).is_file():
+    row = _row_rel(cwd, file_path)
+    on_disk = _row_file(*row) if row else None
+    if row is None or on_disk is None or not on_disk.is_file():
         return ""
-    return _git(cwd, ["diff", "--no-index", "--", os.devnull, file_path])[1]
+    root, rel = row
+    return _git(root, ["diff", "--no-index", "--", os.devnull, rel])[1]
 
 
 def _single_file_diff(cwd: str, args: list[str], file_path: str, *, run: _GitRunner = _git) -> str:
-    """Literal Git pathspecs still expand directories, including deleted ones."""
-    literal = f":(literal){file_path}"
-    names = _git_out(cwd, ["diff", "--no-renames", "--name-only", "-z", *args, "--", literal], run=run)
+    """One row's diff. The pathspec is root-anchored and literal, so a nested working folder and
+    glob or magic characters in a name select exactly that file; literal pathspecs still expand
+    directories, including deleted ones, which is refused."""
+    row = _row_rel(cwd, file_path)
+    if row is None:
+        raise RuntimeError("Path is outside the repository")
+    rel = row[1]
+    literal = f":(top,literal){rel}"
+    names = _git_out(cwd, ["diff", "--no-renames", "--no-relative", "--name-only", "-z", *args, "--", literal],
+                     run=run)
     if not names:
         return ""
-    root = Path(_git_line(cwd, ["rev-parse", "--show-toplevel"]))
-    target = (Path(cwd) / file_path).resolve()
-    if any((root / name).resolve() != target for name in names.split("\0") if name):
+    if any(name != rel for name in names.split("\0") if name):
         raise RuntimeError("Expected a single file, not a directory")
-    return _git_out(cwd, ["diff", "--no-renames", *args, "--", literal], run=run)
+    return _git_out(cwd, ["diff", "--no-renames", "--no-relative", *args, "--", literal], run=run)
 
 
 def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, staged: bool) -> str:
@@ -661,11 +694,11 @@ def file_diff_vs_head(cwd: str, file_path: str) -> str:
     review_diff, never all-adds a clean tracked file; only a genuinely untracked one."""
     if not _is_dir(cwd):
         return ""
-    literal = f":(literal){file_path}"
     head = _single_file_diff(cwd, ["HEAD"], file_path)
     if head.strip():
         return head
-    status = _git_out(cwd, ["status", "--porcelain", "--", literal])
+    row = _row_rel(cwd, file_path)
+    status = _git_out(row[0], ["status", "--porcelain", "--", f":(top,literal){row[1]}"]) if row else ""
     return _all_add_diff(cwd, file_path) if status.strip().startswith("??") else ""
 
 

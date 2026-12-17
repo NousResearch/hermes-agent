@@ -229,7 +229,7 @@ def _lock_holder_provably_dead(record) -> bool:
     except (OSError, OverflowError):  # PermissionError: PID exists; OverflowError: malformed record — closed
         return False
     recorded_ticks = record.get("start_ticks")
-    if recorded_ticks is None:
+    if type(recorded_ticks) is not int:  # absent (legacy) or malformed: a mismatch would prove nothing
         return False
     current_ticks = _proc_start_ticks(pid)
     return current_ticks is not None and current_ticks != recorded_ticks  # different start time: PID recycled

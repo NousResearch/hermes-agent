@@ -1,13 +1,14 @@
 """The ``delegate_task`` model tool: its schema, the description built for each session, the shaping of a
 model-sent call and the registration. ``agent.subagents.spawn.delegate_task`` does the work."""
 
-from typing import Any
+from typing import Any, Optional
 
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.spawn import delegate_task
+from agent.subagents.delegation_mode import spawn_refusal
 from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth, _get_orchestrator_enabled
 from tools.delegate_tool_tasks import _MAX_TASK_IMAGES
-from tools.registry import registry
+from tools.registry import registry, tool_error
 
 
 def check_delegate_requirements() -> bool:
@@ -259,6 +260,11 @@ def _model_background_value(args: dict, parent_agent=None) -> bool:
     the intercept is bypassed. Direct Python callers keep the synchronous default."""
     return not getattr(parent_agent, "_delegate_depth", 0) > 0
 
+def _explicit_mode_refusal(args: dict, parent_agent: Any) -> Optional[str]:
+    """Model-facing gate for /delegation explicit (mirrors ``run_agent._dispatch_delegate_task``)."""
+    refusal = spawn_refusal(parent_agent, args.get("action")) if parent_agent is not None else None
+    return tool_error(refusal) if refusal else None
+
 _MODEL_HIDDEN_TASK_FIELDS = {"acp_command", "acp_args"}
 
 def _strip_model_hidden_task_fields(tasks: Any) -> Any:
@@ -272,7 +278,7 @@ registry.register(
     name="delegate_task",
     toolset="delegation",
     schema=DELEGATE_TASK_SCHEMA,
-    handler=lambda args, **kw: delegate_task(
+    handler=lambda args, **kw: _explicit_mode_refusal(args, kw.get("parent_agent")) or delegate_task(
         goal=args.get("goal"), context=args.get("context"), tasks=_strip_model_hidden_task_fields(args.get("tasks")),
         max_iterations=args.get("max_iterations"), role=args.get("role"),
         background=_model_background_value(args, kw.get("parent_agent")), output_schema=args.get("output_schema"),

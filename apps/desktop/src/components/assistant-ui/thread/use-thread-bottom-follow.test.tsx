@@ -46,16 +46,15 @@ const scroll = (element: HTMLElement) => {
   element.dispatchEvent(new Event('scroll'))
 }
 
-const resize = (index = observers.length - 1) => {
-  const observer = observers[index]
-
-  observer.callback(
-    observer.targets.map(target => ({ target }) as ResizeObserverEntry),
-    observer as unknown as ResizeObserver
-  )
+const resizeTarget = (target: Element) => {
+  for (const observer of observers) {
+    if (observer.targets.includes(target)) {
+      observer.callback([{ target } as ResizeObserverEntry], observer as unknown as ResizeObserver)
+    }
+  }
 }
 
-function mountFollow(initial: { isAtBottom: boolean; isHistorical?: boolean }) {
+function mountFollow(initial: { isAtBottom: boolean; isHistorical?: boolean; paneVisible?: boolean }) {
   const scrollElement = window.document.createElement('div')
   const contentElement = window.document.createElement('div')
   const scrollRef = { current: scrollElement }
@@ -63,12 +62,12 @@ function mountFollow(initial: { isAtBottom: boolean; isHistorical?: boolean }) {
   const requestToLatest = vi.fn()
 
   const view = renderHook(
-    ({ isAtBottom, isHistorical = false }: { isAtBottom: boolean; isHistorical?: boolean }) =>
+    ({ isAtBottom, isHistorical = false, paneVisible = true }: { isAtBottom: boolean; isHistorical?: boolean; paneVisible?: boolean }) =>
       useThreadBottomFollow({
         contentRef,
         isAtBottom,
         isHistorical,
-        paneVisible: true,
+        paneVisible,
         requestToLatest,
         scrollRef,
         scrollSessionId: SESSION,
@@ -139,7 +138,7 @@ describe('threadScrollDistanceFromElement', () => {
 
 describe('useThreadBottomFollow', () => {
   it('never publishes a flash for trackpad bounce, jitter, or sub-threshold offsets', () => {
-    const { rerender, scrollElement } = mountFollow({ isAtBottom: true })
+    const { contentElement, rerender, scrollElement } = mountFollow({ isAtBottom: true })
     const visibility = vi.fn()
     const dim = vi.fn()
 
@@ -170,7 +169,7 @@ describe('useThreadBottomFollow', () => {
     scroll(scrollElement)
     setMetrics(scrollElement, 30)
     scroll(scrollElement)
-    resize()
+    resizeTarget(contentElement)
 
     expect(visibility).not.toHaveBeenCalled()
     expect(dim).not.toHaveBeenCalled()
@@ -241,16 +240,16 @@ describe('useThreadBottomFollow', () => {
   })
 
   it('reveals the pill when content growth pushes an escaped reader past the threshold', () => {
-    const { scrollElement } = mountFollow({ isAtBottom: false })
+    const { contentElement, scrollElement } = mountFollow({ isAtBottom: false })
 
     setMetrics(scrollElement, 24, 1024, 500)
     scroll(scrollElement)
 
     expect(jumpVisible()).toBe(false)
 
-    // Streaming growth without any scroll event.
+    // Streaming growth without any scroll event: only observers watching content fire.
     setMetrics(scrollElement, 220, 1220, 500)
-    act(() => resize())
+    act(() => resizeTarget(contentElement))
 
     expect(jumpVisible()).toBe(true)
     expect(composerDimmed()).toBe(true)
@@ -273,5 +272,25 @@ describe('useThreadBottomFollow', () => {
 
     expect(jumpVisible()).toBe(false)
     expect(composerDimmed()).toBe(false)
+  })
+
+  it('clamps top-edge elastic overscroll (negative scrollTop) on short threads', () => {
+    const { scrollElement } = mountFollow({ isAtBottom: false })
+
+    Object.defineProperty(scrollElement, 'scrollHeight', { configurable: true, value: 510 })
+    Object.defineProperty(scrollElement, 'clientHeight', { configurable: true, value: 500 })
+    scrollElement.scrollTop = -45
+    scroll(scrollElement)
+
+    expect(threadScrollDistanceFromElement(scrollElement)).toBe(10)
+    expect(jumpVisible()).toBe(false)
+  })
+
+  it('attaches no ResizeObserver on the live-bottom fast path or while hidden', () => {
+    mountFollow({ isAtBottom: true, isHistorical: false, paneVisible: true })
+    expect(observers).toHaveLength(0)
+
+    mountFollow({ isAtBottom: false, isHistorical: false, paneVisible: false })
+    expect(observers).toHaveLength(0)
   })
 })

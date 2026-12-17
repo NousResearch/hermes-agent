@@ -23,11 +23,11 @@ export const JUMP_BUTTON_HIDE_THRESHOLD_PX = 16
 /** A reader parked this long has stopped scrolling past the composer; bring it back. */
 export const COMPOSER_UNDIM_AFTER_STALL_MS = 5000
 
-/** Live distance from the bottom edge, clamped for elastic overscroll. */
+/** Live distance from the bottom edge, clamped for both bottom and top-edge elastic overscroll. */
 export function threadScrollDistanceFromElement(
   element: Pick<HTMLElement, 'clientHeight' | 'scrollHeight' | 'scrollTop'>
 ): number {
-  return Math.max(0, element.scrollHeight - element.clientHeight - element.scrollTop)
+  return Math.max(0, element.scrollHeight - element.clientHeight - Math.max(0, element.scrollTop))
 }
 
 export interface ThreadJumpButtonVisibilityInput {
@@ -154,13 +154,23 @@ export function useThreadBottomFollow({
   scrollToBottomUnlessSelecting
 }: ThreadBottomFollowOptions) {
   useEffect(() => {
+    if (!paneVisible) {
+      return
+    }
+
     const publisher = { paneVisible, sessionId: scrollSessionId }
+
+    // Live-tail fast path: zero scroll/ResizeObserver listeners or layout reads while parked at bottom.
+    if (isAtBottom && !isHistorical) {
+      publishThreadAtBottom(true, publisher)
+      return
+    }
+
     const element = scrollRef.current
     const content = contentRef.current
     // Mirrors the last value published below, not the store: hidden panes never
     // publish, and a silent pane must not skip its first write on unhide.
     let visible = false
-    let scrolledUp = false
     let published: { scrolledUp: boolean; visible: boolean } | null = null
     let undimTimer = 0
 
@@ -189,7 +199,6 @@ export function useThreadBottomFollow({
         undimTimer = 0
 
         if (visible) {
-          scrolledUp = false
           publish(true, false)
         }
       }, COMPOSER_UNDIM_AFTER_STALL_MS)
@@ -214,14 +223,12 @@ export function useThreadBottomFollow({
       visible = nextVisible
 
       if (!nextVisible) {
-        scrolledUp = false
         clearUndim()
         publish(false, false)
         return
       }
 
       if (revealed || restartUndim) {
-        scrolledUp = true
         publish(true, true)
         armUndim()
       }

@@ -460,8 +460,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         return
                     marker_prefix = ""
                     if text is None and candidate and not is_intentional_silence_response(candidate):
-                        segment_has_deltas = True  # the held start was a reply after all: flush it
-                        stream_delta_cb(candidate)
+                        # The held start was a reply after all: flush it before the boundary.
+                        self._publish_execution("message.delta", {"text": candidate})
+                        for sink in delta_sinks:
+                            sink.on_delta(candidate)
+                        segment_has_deltas = True
                     elif text is not None:
                         text = candidate
                 delivered = bool(delta_sinks)

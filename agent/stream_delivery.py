@@ -56,6 +56,16 @@ def publish_held_final_row(agent: Any, final_msg: dict[str, Any], final_response
         final_msg["content"] = final_response
 
 
+def hide_permitted_silence_row(agent: Any, final_msg: dict[str, Any], final_response: Any) -> None:
+    """A bare silence marker on a turn the host lets stay silent is delivered as nothing, so its
+    stored row is model-facing only (``_silence_marker_hides_reply`` is set by the gateway)."""
+    if getattr(agent, "_silence_marker_hides_reply", False) is not True:
+        return
+    from gateway.response_filters import is_intentional_silence_response
+    if is_intentional_silence_response(agent._strip_think_blocks(final_response or "").strip()):
+        final_msg["display_kind"] = "hidden"
+
+
 class HandoffStreamHold:
     """Hold a response's visible text while it may be a compaction frame the model echoed: the
     handoff (#132934) or the merged carrier's prior-context header (#131104).

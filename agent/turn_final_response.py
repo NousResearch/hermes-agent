@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, Literal, Optional
 from agent.message_metadata import append_message
 from agent.reasoning_promotion import answer_in_reasoning_capability
 from agent.repetition_guard import STOP_PATH_MIN_CHARS, is_runaway_repetition
-from agent.stream_delivery import publish_held_final_row, settle_handoff_hold
+from agent.stream_delivery import hide_permitted_silence_row, publish_held_final_row, settle_handoff_hold
 from agent.turn_failure_copy import stamp_failure
 from agent.turn_empty_response import (
     housekeeping_reply_line, recover_empty_response, take_housekeeping_reply_line,
@@ -440,10 +440,7 @@ def finish_text_response(
         else:
             final_msg["content"] = final_response
     publish_held_final_row(agent, final_msg, final_response, _joined)
-    if getattr(agent, "_silence_marker_hides_reply", False) is True:
-        from gateway.response_filters import is_intentional_silence_response
-        if is_intentional_silence_response(agent._strip_think_blocks(final_response or "").strip()):
-            final_msg["display_kind"] = "hidden"  # the gateway delivers nothing; history shows nothing
+    hide_permitted_silence_row(agent, final_msg, final_response)
 
     append_message(messages, final_msg)
     # Make the answer durable before leaving the loop (_DB_PERSISTED_MARKER keeps

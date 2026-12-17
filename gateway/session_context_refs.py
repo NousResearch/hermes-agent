@@ -125,6 +125,11 @@ async def turn_references(runner, event, source, session_key, text):
     (``TurnRunner``): a turn refused after this step never changes the session's accounts."""
     from gateway.session_cli_turn import cli_turn, rebind_api_text
     event._gateway_app_pins = None
+    # Process output, proactive payloads and synthetic goal continuations are context,
+    # not instructions to read files or change the user’s connector account.
+    if (getattr(event, "internal", False) or not getattr(event, "allow_gateway_control", True)
+            or getattr(event, "inherit_channel_pin", False)):
+        return text
     api_text = cli_turn(event.message_id).get('api_text')
     target = text if api_text is None else api_text
     if "@" not in target:

@@ -73,6 +73,18 @@ async def test_proxy_never_forwards_a_new_or_carried_account_choice_as_plain_tex
     assert forwarded == ["ordinary"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flags", [{"internal": True}, {"allow_gateway_control": False}, {"inherit_channel_pin": True}])
+async def test_generated_notices_cannot_expand_context_or_clear_a_pin(directory, flags):
+    source = SessionSource(platform=Platform.WHATSAPP, chat_id="c1")
+    event = SimpleNamespace(message_id=None, text="Example: @app:googledrive/* @file:big", **flags)
+    with scoped_current_session_id(SID):
+        attached = await refs.authored_reference_context(_runner(), event, source, "key")
+    assert event._gateway_app_pins is None
+    assert attached == ""
+    assert _alias() == "work"
+
+
 async def _turn(runner, platform, text):
     event = SimpleNamespace(message_id=None, text=text)
     source = SessionSource(platform=platform, chat_id="c1")

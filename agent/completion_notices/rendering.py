@@ -566,6 +566,15 @@ def format_process_notification(evt: dict) -> str | None:
             f"{_format_age(float(evt.get('elapsed') or 0))} (next in {evt.get('interval', '?')}s when there "
             f"is new output; you will also be told when it exits).\n"
             f"{attribution}Command: {_cmd}\nOutput since last heartbeat:\n{heartbeat_output_text(evt)}]")
+    if evt_type == "watch_match" and evt.get("input_wait"):
+        _asked = f" at the prompt \"{evt['prompt']}\"" if evt.get("prompt") else ""
+        return (
+            f"[IMPORTANT: Background process {_sid} has printed nothing for "
+            f"{_format_age(float(evt.get('quiet_seconds') or 0))} and may be waiting for input{_asked}.\n"
+            f"{attribution}Command: {_cmd}\nLast output:\n{evt.get('output', '')}\n"
+            f"If it is waiting, answer with process_manage(action=\"submit\", session_id=\"{_sid}\", data=...) "
+            f"or kill it; if it is just busy, leave it. You will not be told again until it prints more, "
+            f"and you will still be told when it exits.]")
     if evt_type == "watch_match":
         _sup = evt.get("suppressed", 0)
         return (

@@ -293,7 +293,10 @@ def test_pool_display_rows_name_the_pair() -> None:
     entries whose names reach the pool's log and status lines; a tree without pool rows for this
     provider has nothing to name, and that is asserted rather than assumed (the row list is empty).
     """
-    src = (REPO / "agent/credential_pool.py").read_text(encoding="utf-8")
+    pool_file = REPO / "agent/credential_pool/pool.py"
+    if not pool_file.exists():  # pre-package layout: the monolithic module
+        pool_file = REPO / "agent/credential_pool.py"
+    src = pool_file.read_text(encoding="utf-8") if pool_file.exists() else ""
     rows = []
     for match in re.finditer(r'"qwen-subscription":\s*[("]', src):
         line = src.splitlines()[src[: match.start()].count("\n")]

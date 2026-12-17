@@ -137,14 +137,12 @@ def test_an_install_that_succeeded_elsewhere_ends_the_backoff(monkeypatch):
 
 
 def test_autodetect_names_the_credential_it_bills_and_an_off_state(monkeypatch):
-    """Unset + OpenAI: the user's own key comes first, the managed gateway only without one, so
-    the report says which; with speech-to-text off there is nothing to autodetect."""
-    for key in ("OPENAI_API_KEY", "VOICE_TOOLS_OPENAI_KEY"):
-        monkeypatch.delenv(key, raising=False)
+    """Unset + OpenAI only ever rides the managed gateway (a direct key is never billed by
+    default), so the report names Nous; with speech-to-text off there is nothing to autodetect."""
     monkeypatch.setattr(transcription_tools, "_action_provider", lambda _cfg: "openai")
 
     assert transcription_tools.auto_stt_provider({"enabled": True}) == "nous"
     monkeypatch.setenv("OPENAI_API_KEY", "sk-direct")
-    assert transcription_tools.auto_stt_provider({"enabled": True}) == "openai"
+    assert transcription_tools.auto_stt_provider({"enabled": True}) == "nous"
     assert transcription_tools.auto_stt_provider({"enabled": False}) == "disabled"
     assert transcription_tools.auto_stt_provider({"enabled": True, "provider": "groq"}) is None

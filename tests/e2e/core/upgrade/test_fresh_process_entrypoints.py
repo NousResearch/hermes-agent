@@ -47,6 +47,7 @@ from pathlib import Path
 import pytest
 
 from hermes_agent.compat.paths import current_module
+from hermes_cli.version_info import VersionInfo, get_version_info
 from tests.e2e.core.upgrade._helpers import (
     WORKTREE,
     describe,
@@ -652,6 +653,17 @@ _ENTRIES = {
     "hermes-agent-help": Entry("hermes-agent", ("--help",), frozenset({0})),
 }
 
+
+def _matches_version(entry: Entry, stdout: str, info: VersionInfo) -> bool:
+    if not info.commit:
+        return False
+    has_commit = info.commit[:7] in stdout
+    if entry.via == "hermes-acp":
+        # Unlike the CLI banners, ACP prints only the derived version, which omits the SHA at a tag.
+        return stdout == f"{info.derived_version}\n" and (info.distance == 0 or has_commit)
+    return has_commit
+
+
 _SYSTEMCTL_LEADING_FLAGS = frozenset({
     "--user", "--system", "--no-pager", "--no-legend", "--plain", "--quiet", "-q",
 })
@@ -741,6 +753,21 @@ def _run_on_tty(argv: list[str], *, env: dict[str, str], cwd: Path, writable: li
 
 def test_every_console_script_is_in_the_entrypoint_matrix():
     assert set(PYPROJECT["project"]["scripts"]) <= {e.via for e in _ENTRIES.values()}
+
+
+def test_only_acp_accepts_a_bare_version_at_the_release_tag():
+    release = VersionInfo("1.2.3", "1.2.3", 0, "abcdef0", None, "git")
+    assert {
+        case for case, entry in _ENTRIES.items()
+        if entry.prints_version and _matches_version(entry, "1.2.3\n", release)
+    } == {"hermes-acp-version"}
+
+    acp = _ENTRIES["hermes-acp-version"]
+    assert not _matches_version(acp, "1.2.30\n", release)
+    ahead = VersionInfo("1.2.3", "1.2.3+1.gfedcba0", 1, "fedcba0", None, "git")
+    assert _matches_version(acp, "1.2.3+1.gfedcba0\n", ahead)
+    assert not _matches_version(acp, "1.2.3\n", ahead)
+    assert not _matches_version(acp, "1.2.3+1.gabcdef0\n", ahead)
 
 
 def test_only_doctor_entrypoint_allows_readonly_service_probes():
@@ -837,9 +864,7 @@ def test_entrypoint_in_a_fresh_process(case, tmp_path):
     )
     assert not unexpected_calls, f"{case} called a service manager:\n" + "\n".join(unexpected_calls)
     if entry.prints_version:
-        from hermes_cli.version_info import get_version_info
-        commit = get_version_info().commit
-        assert commit and commit[:7] in cp.stdout, describe(cp)
+        assert _matches_version(entry, cp.stdout, get_version_info()), describe(cp)
     db = hermes_home / "state.db"
     if db.exists():
         assert _db_rows(db, "PRAGMA integrity_check") == [("ok",)], f"{case} left a corrupt state.db"

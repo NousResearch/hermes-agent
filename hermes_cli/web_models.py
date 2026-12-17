@@ -211,6 +211,14 @@ class FsWriteText(BaseModel):
     session_id: Optional[str] = None
 
 
+class ReportExportBody(BaseModel):
+    """A previewed Markdown report to export: *content* is the exact text the user approved."""
+    path: str
+    content: str
+    formats: list[str] = ["md", "docx", "pdf"]
+    session_id: Optional[str] = None
+
+
 class FsRename(BaseModel):
     path: str
     name: str
@@ -242,6 +250,7 @@ class GitWorktreeAddBody(BaseModel):
     branch: Optional[str] = None
     base: Optional[str] = None
     existingBranch: Optional[str] = None
+    ignoreDiskSpace: bool = False  # create it even when the disk is below worktree_min_free_gb
 
 class GitWorktreeRemoveBody(BaseModel):
     path: str
@@ -290,6 +299,12 @@ class VoiceLiveSessionRequest(BaseModel):
     resume_handle: str = ""
     no_search: bool = False
 
+class VoiceLiveReleaseRequest(BaseModel):
+    """POST /api/audio/voice-live/release: the call on ``engine`` hung up; end the session the
+    backend opened for it (``release_id`` from the session answer: GPT-Live on Nous credits)."""
+    engine: str = "gpt-live"
+    release_id: str = ""
+
 class TTSLeaseRequest(BaseModel):
     """POST /api/audio/tts-lease: ``lease`` names the toggle/surface holding the lease
     (``desktop:read-aloud``, ``desktop:conversation``); ``active`` True acquires + warms, False releases."""
@@ -306,6 +321,11 @@ class STTLeaseRequest(BaseModel):
 class OAuthSubmitBody(BaseModel):
     session_id: str
     code: str
+
+class OAuthStartBody(BaseModel):
+    # An external CLI's sign-in only: "primary" (the profile's own login, the default), "new" (another
+    # account joining the pool) or a pool row id (sign that account in again).
+    account: Optional[str] = None
 
 class BulkDeleteSessions(BaseModel):
     ids: list[str]
@@ -481,6 +501,8 @@ class ImportRequest(BaseModel):
     force: bool = False
     # --keep-host: replace the agent but keep what its host provisioned (Hermes Cloud transfer/undo).
     keep_host: bool = False
+    # The same key again answers with the import it started (web_routers/import_ops.py).
+    request_key: Optional[str] = None
 
 class HookCreate(BaseModel):
     event: str

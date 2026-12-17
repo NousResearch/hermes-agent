@@ -480,6 +480,52 @@ describe('useComposerActions native image drops', () => {
   })
 })
 
+describe('useComposerActions audio and video clips', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    vi.clearAllMocks()
+  })
+
+  it('keeps a local clip drop on the attach pipeline instead of an inline @file: ref', () => {
+    const song = osDrop('/Users/me/Music/beeps.wav')
+    const movie = osDrop('/Users/me/Movies/clip.mp4')
+
+    const { inAppRefs, osDrops } = partitionDroppedFiles([song, movie], {
+      backendCwd: '/Users/me/project',
+      remote: false,
+      terminalBackend: 'local'
+    })
+
+    expect(inAppRefs).toEqual([])
+    expect(osDrops).toEqual([song, movie])
+  })
+
+  it('turns a dropped audio file and video into clip chips, not file references', async () => {
+    const add = vi.fn<(attachment: ComposerAttachment) => void>()
+
+    const { result } = renderHook(() =>
+      useComposerActions({
+        activeSessionId: null,
+        currentCwd: '/Users/me/project',
+        requestGateway: vi.fn(),
+        scope: { add, remove: vi.fn(() => null), target: 'main', update: vi.fn(() => true), updateIfCurrent: vi.fn(() => true) }
+      })
+    )
+
+    await act(async () => {
+      await result.current.attachDroppedItems([
+        osDrop('/Users/me/Music/beeps.wav'),
+        { file: new File(['x'], 'clip.mp4', { type: 'video/mp4' }), path: '/Users/me/Movies/clip.mp4' }
+      ])
+    })
+
+    expect(add.mock.calls.map(([attachment]) => [attachment.kind, attachment.path, attachment.refText])).toEqual([
+      ['audio', '/Users/me/Music/beeps.wav', undefined],
+      ['video', '/Users/me/Movies/clip.mp4', undefined]
+    ])
+  })
+})
+
 describe('useComposerActions generated paste title metadata', () => {
   afterEach(() => {
     Reflect.deleteProperty(window, 'hermesDesktop')

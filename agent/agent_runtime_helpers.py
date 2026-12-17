@@ -529,7 +529,7 @@ def _recover_auth_failure(agent, pool, **kwargs):
     return recover_auth_failure(agent, pool, **kwargs)
 
 
-def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, credential_id, rotate_and_swap, model):
+def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, credential_id, rotate_and_swap, model, base_url):
     # Already-exhausted credential: rotate immediately. Avoids the "cancel-between-429s" trap where
     # the local has_retried_429 resets per prompt and retries forever.
     current_entry = None
@@ -548,7 +548,7 @@ def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, c
             current_last_status,
         )
         return (True, False) if rotate_and_swap(429, "rate limit, pre-exhausted") else (False, True)
-    if not has_retried_429 and not first_429_rotates(error_context, pool, current_entry, model):
+    if not has_retried_429 and not first_429_rotates(error_context, pool, current_entry, model, base_url):
         return False, True
     return (True, False) if rotate_and_swap(429, "rate limit") else (False, True)
 
@@ -663,7 +663,7 @@ def recover_with_credential_pool(
     if effective_reason == FailoverReason.rate_limit:
         return _recover_rate_limit(
             pool, has_retried_429=has_retried_429, error_context=error_context, model=getattr(agent, "model", None),
-            api_key_hint=api_key_hint, credential_id=credential_id, rotate_and_swap=_rotate_and_swap,
+            api_key_hint=api_key_hint, credential_id=credential_id, rotate_and_swap=_rotate_and_swap, base_url=getattr(agent, "base_url", None),
         )
     if effective_reason == FailoverReason.model_entitlement:
         # The pool benches (credential, model) only and hands back the next entry that is not
@@ -817,11 +817,11 @@ def drop_thinking_only_and_merge_users(
         if prev is not None and prev.get("role") == "user" and m.get("role") == "user":
             content = _merge_user_content(prev.get("content", ""), m.get("content", ""))
         if content is _UNMERGEABLE:
-            # Not a user pair, or an unknown content shape: append separately (the latter violates
-            # alternation, but is safer than raising in a hot path).
-            merged.append(m)
+            merged.append(m)  # Keep unknown shapes separate rather than failing the send.
         else:
             merged[-1] = {**prev, "content": content}  # copy so caller dicts are never mutated
+            if m.get("_delegated_brief"):  # prefill can end on a user row
+                merged[-1]["_delegated_brief"] = True
             merges += 1
     if dropped == 0 and merges == 0:
         return messages

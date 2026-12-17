@@ -207,3 +207,38 @@ def test_a_query_selector_that_names_no_served_profile_keeps_the_launch_authorit
 
     assert reply["result"]["logged_in"] is True, reply
     assert hits and set(hits) == {"launch-portal.invalid"}, hits
+
+
+def _socket_identity(gateway, monkeypatch, *, ticket_home=None, query_params=None):
+    from hermes_cli.web_routers import chat_ws
+    import tui_gateway.ws as ws_module
+
+    captured = {}
+
+    async def fake_handle_ws(ws, **kwargs):
+        captured.update(kwargs.get("auth_identity") or {})
+
+    monkeypatch.setattr(ws_module, "handle_ws", fake_handle_ws)
+    ws = _Socket(gateway.authority, [], ticket_home, query_params=query_params)
+    asyncio.run(chat_ws.gateway_ws(ws))  # ty: ignore[invalid-argument-type]
+    assert ws.closed is None, ws.closed
+    return captured
+
+
+def test_a_remote_socket_without_a_profile_binding_is_marked_unbound(gateway, monkeypatch):
+    identity = _socket_identity(gateway, monkeypatch, query_params={"ticket": "fixture"})
+
+    assert identity.get("unbound_remote_socket") is True, identity
+
+
+@pytest.mark.parametrize("query_params", [{"native_dial": "browser"}, {"profile": "b"}])
+def test_a_browser_dial_or_profile_bound_socket_is_not_marked_unbound(gateway, monkeypatch, query_params):
+    identity = _socket_identity(gateway, monkeypatch, query_params=query_params)
+
+    assert identity.get("unbound_remote_socket") is not True, identity
+
+
+def test_a_profile_ticket_socket_is_not_marked_unbound(gateway, monkeypatch):
+    identity = _socket_identity(gateway, monkeypatch, ticket_home=gateway.b)
+
+    assert identity.get("unbound_remote_socket") is not True, identity

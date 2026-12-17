@@ -224,6 +224,14 @@ class AuthorityConnection:
         return self._identity.get('profile_scope') == 'host'
 
     @property
+    def unbound_remote_socket(self):
+        """An authenticated remote socket with no profile binding of its own (no ticket profile
+        home, no ``?profile=`` selector, not a browser ``native_dial=browser`` tab): the Desktop's
+        single-remote ``/api/ws`` dial names its profile per session RPC, while its 45 s silence
+        probe (``session.active_list``) names none."""
+        return self.host_scoped and self._identity.get('unbound_remote_socket') is True
+
+    @property
     def client(self):
         """The label this connection announced (``client.capabilities``), or ``None``. A sibling
         profile's connection shares the transport, so it carries the same label."""

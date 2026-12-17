@@ -37,6 +37,7 @@ from .._backend import SQLiteStore, register_repository, translated
 from ..conversation._store.compression import _session_turn_lease_key_on_conn
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._delivery_ledger import LEDGER_PATIENCE_S, DeliveryObligationVerbs
+from ..gateway._hosted_rooms_common import table_exists
 from .subagents import KEEP_PROTECTED_ROUTES_SQL, SubagentLedgerVerbs, recover_subagents
 
 __all__ = ["SQLiteCoordinationRepository", "reserve_report_slot"]
@@ -388,6 +389,15 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         except Exception:
             logger.warning("list_active_turn_lease_ids failed; returning empty set", exc_info=True)
             return ()
+
+    def list_unexpired_turn_lease_holders(self, *, now: float) -> Optional[tuple[str, ...]]:
+        def _read(conn):
+            if not table_exists(conn, "session_turn_leases"):
+                return None
+            return conn.execute("SELECT holder FROM session_turn_leases WHERE expires_at > ?", (now,)).fetchall()
+        with translated():
+            rows = self._ledger_probe_read(_read)
+        return None if rows is None else tuple(holder for (holder,) in rows)
 
     # ── hygiene streak ──────────────────────────────────────────────────────
 
@@ -807,6 +817,16 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             result=json.loads(result_json) if result_json else None, state=last_state, updated_at=updated_at)
             for (delegation_id, session_key, origin_ui, parent_id, dispatched_at, pid, started, task_json, origin_sid,
                  result_json, last_state, updated_at) in rows)
+
+    def list_active_delegation_owners(self) -> Optional[tuple[RecordedOwner, ...]]:
+        def _read(conn):
+            if not table_exists(conn, "async_delegations"):
+                return None
+            return conn.execute("""SELECT owner_pid, owner_started_at FROM async_delegations
+                   WHERE state IN ('running', 'stalling', 'finalizing')""").fetchall()
+        with translated():
+            rows = self._ledger_probe_read(_read)
+        return None if rows is None else tuple(RecordedOwner(pid=pid, started_at=started) for pid, started in rows)
 
     def has_replayable_completions(self) -> bool:
         def _read(conn):

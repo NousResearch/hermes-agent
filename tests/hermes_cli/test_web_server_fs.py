@@ -963,6 +963,47 @@ def test_ssh_profile_host_media_cache_symlink_escape_is_not_host_owned(client, m
         assert client.get("/api/fs/download", params={"path": str(cache / "link.bin")}).status_code == 404
 
 
+@pytest.mark.require_symlinks
+def test_a_file_attach_upload_reads_back_from_the_host_for_an_ssh_profile(client, monkeypatch):
+    """``file.attach`` stages a client's bytes in the profile's ``attachments/`` on this host and puts
+    that host path in the message's ``@file:`` ref, so the client previews it by that path. Only a
+    regular file directly in the folder is this host's; every other path is the SSH machine's."""
+    from hermes_constants import get_hermes_home
+    from tui_gateway.server import _stage_session_file_attachment
+
+    class FakeSshFs:
+        def normalize(self, path):
+            return path
+
+        def inspect_file(self, path):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+    photo = base64.b64decode("iVBORw0KGgo=")
+    home = get_hermes_home()
+    staged, _uploaded = _stage_session_file_attachment(
+        {"profile_home": str(home)}, raw_path="photo.png", name="photo.png",
+        data_url="data:image/png;base64,iVBORw0KGgo=",
+    )
+    assert staged.parent == (home / "attachments").resolve()
+
+    saved = client.get("/api/fs/download", params={"path": str(staged)})
+    assert (saved.status_code, saved.content) == (200, photo)
+    preview = client.get("/api/fs/read-data-url", params={"path": str(staged)})
+    assert preview.status_code == 200, preview.text
+    assert base64.b64decode(preview.json()["dataUrl"].split(",", 1)[1]) == photo
+
+    outside = home / "outside.png"
+    nested = staged.parent / "nested" / "photo.png"
+    nested.parent.mkdir()
+    for stray in (outside, nested):
+        stray.write_bytes(photo)
+    link = staged.parent / "link.png"
+    link.symlink_to(outside)
+    for stray in (outside, nested, link):
+        assert client.get("/api/fs/download", params={"path": str(stray)}).status_code == 404, stray
+
+
 def test_a_browser_paste_reads_back_while_the_ssh_machine_is_unreachable(client, monkeypatch):
     """A paste in the host image cache is read on this host before anything dials the SSH machine,
     so it still sends while that machine is down. A path only the SSH machine has answers 503."""

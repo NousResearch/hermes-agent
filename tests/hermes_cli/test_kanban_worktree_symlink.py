@@ -18,6 +18,7 @@ import pytest
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_workspace as kbw
 
 
 @pytest.fixture
@@ -75,6 +76,9 @@ def test_symlinked_worktrees_dir_outside_any_repo_dispatches(kanban_home, tmp_pa
     common = _git(target, "rev-parse", "--path-format=absolute", "--git-common-dir")
     assert Path(common).resolve() == (repo / ".git").resolve()
     assert _git(target, "branch", "--show-current") == "feature-x"
+    # A respawn re-resolves the existing worktree: it keeps the path as written, never the link
+    # target, so the card stays ``<repo>/.worktrees/<id>``.
+    assert kbw.resolve_workspace(task) == target
 
 
 @pytest.mark.platforms("posix")

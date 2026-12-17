@@ -859,7 +859,12 @@ export interface SubmitTextOptions {
   /** A split pane stages and submits through its own session, never the foreground composer. */
   submitSlashPrompt?: (text: string, options?: SubmitTextOptions) => Promise<boolean>
   syncSlashAttachments?: SlashAttachmentSync
-  onAttachmentsUnconsumed?: (attachments: ComposerAttachment[], info: { prefill: boolean }) => void
+  /** Hands the invocation's unconsumed files back to the draft it came from. `text`: an
+   *  ambiguous side send (a /steer whose receipt was lost) also returns its words, never re-sent. */
+  onAttachmentsUnconsumed?: (attachments: ComposerAttachment[], info: { prefill: boolean; text?: string }) => void
+  /** Atomic rewind+resend (`prompt.submit` truncate_before_row_id): the owner drops that user row
+   *  and everything after it only when it admits this send, so a refused upload loses no turn. */
+  truncateBeforeRowId?: number
   /** Original slash invocation: retries must not re-expand a prepared prompt. */
   retryText?: string
   /** Captured by slash dispatch before asynchronous expansion. */

@@ -182,6 +182,9 @@ export function useComposerSubmit({
 
     let restoreScope = submittedScope
     const submittedAttachments = attachments ?? []
+    // The exact draft key this send left: a fresh chat's own `__new__:<id>`, which a later new chat
+    // never shares (draftKey(null) would resolve to whichever fresh chat is open by then).
+    const freshOrigin = isFreshDraftScope(draftScopeRef.current) ? draftScopeRef.current : null
 
     let outgoing: OutgoingSend | undefined
 
@@ -237,13 +240,17 @@ export function useComposerSubmit({
           ...(attachments ? { attachments } : {}),
           composerScope: submittedScope,
           ...assignment,
-          ...(submittedAttachments.length && isSlashCommandText(text)
+          ...(isSlashCommandText(text)
             ? {
                 onAttachmentsUnconsumed: returnSlashFiles(
                   scope.attachments,
-                  () => restoreScope,
-                  () => (isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current),
-                  t.desktop
+                  () => restoreScope ?? freshOrigin,
+                  () => draftScopeRef.current,
+                  t.desktop,
+                  {
+                    get: () => draftRef.current,
+                    set: next => loadIntoComposer(next, scope.attachments.$attachments.get())
+                  }
                 )
               }
             : {}),

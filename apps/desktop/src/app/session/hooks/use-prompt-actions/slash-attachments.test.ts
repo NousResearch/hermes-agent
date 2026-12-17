@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -328,4 +328,117 @@ it('hands a fresh draft its new scope before restoring when the command mints th
   expect(create).toHaveBeenCalledTimes(1)
   expect(assigned).toHaveBeenCalledWith('stored-new')
   expect(assigned.mock.invocationCallOrder[0]).toBeLessThan(unconsumed.mock.invocationCallOrder[0])
+})
+
+describe('attached session commands on a canonical session', () => {
+  const SNAPSHOT = {
+    messages: [
+      { role: 'user', content: 'first question', row_id: 11 },
+      { role: 'assistant', content: 'first answer', row_id: 12 },
+      { role: 'user', content: 'second question', row_id: 14 },
+      { role: 'assistant', content: 'second answer', row_id: 15 }
+    ]
+  }
+
+  const owner =
+    (extra: Responder = () => undefined): Responder =>
+    (method, params) => {
+      if (method === 'session.rewind' && params.replay_only) {
+        return { status: 'nothing', rewound_count: 0 }
+      }
+
+      if (method === 'session.resume') {
+        return SNAPSHOT
+      }
+
+      return extra(method, params)
+    }
+
+  const rewinds = (h: ReturnType<typeof harness>) =>
+    h.calls.filter(([method, params]) => method === 'session.rewind' && !params.replay_only)
+
+  beforeEach(() => {
+    $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as never)
+  })
+
+  it('/retry with files resends through one atomic truncating submit, never a separate rewind', async () => {
+    const h = harness(owner())
+
+    await h.run('/retry', { attachments: [IMAGE], onAttachmentsUnconsumed: vi.fn() })
+
+    expect(rewinds(h)).toEqual([])
+    expect(h.submitPromptText).toHaveBeenCalledTimes(1)
+    expect(h.submitPromptText.mock.calls[0][0]).toBe('second question')
+    expect(h.submitPromptText.mock.calls[0][1]).toEqual(
+      expect.objectContaining({ attachments: [IMAGE], truncateBeforeRowId: 14 })
+    )
+  })
+
+  it('/retry with files whose send is refused rewinds nothing and returns the files', async () => {
+    const unconsumed = vi.fn()
+    const h = harness(owner(), { submit: async () => false })
+
+    await h.run('/retry', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed })
+
+    expect(rewinds(h)).toEqual([])
+    expect(unconsumed).toHaveBeenCalledWith([IMAGE], { prefill: false })
+  })
+
+  it('/retry without files keeps the rewind-then-submit protocol', async () => {
+    const h = harness(
+      owner(method =>
+        method === 'session.rewind' ? { rewound_count: 2, target_message: { content: 'second question', id: 14 } } : undefined
+      )
+    )
+
+    await h.run('/retry')
+
+    expect(rewinds(h).map(([, params]) => params.target_message_id)).toEqual([14])
+    expect(h.submitPromptText.mock.calls[0][1]).not.toHaveProperty('truncateBeforeRowId')
+  })
+
+  const busy = () =>
+    $sessionStates.set({ 'runtime-a': { ...createClientSessionState(), busy: true, storedSessionId: 'stored-a' } })
+
+  it('/steer whose receipt is lost returns its words and files to the draft and queues nothing', async () => {
+    busy()
+    const unconsumed = vi.fn()
+    const h = harness(owner(method => (method === 'session.steer' ? new Error('request timed out') : undefined)))
+
+    await h.run('/steer use the other file', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed })
+
+    expect(h.submitPromptText).not.toHaveBeenCalled()
+    expect(unconsumed).toHaveBeenCalledWith([IMAGE], { prefill: true, text: '/steer use the other file' })
+  })
+
+  it('/steer without files whose receipt is lost is not queued as a second copy', async () => {
+    busy()
+    const unconsumed = vi.fn()
+    const h = harness(owner(method => (method === 'session.steer' ? new Error('request timed out') : undefined)))
+
+    await h.run('/steer late words', { onAttachmentsUnconsumed: unconsumed })
+
+    expect(h.submitPromptText).not.toHaveBeenCalled()
+    expect(unconsumed).toHaveBeenCalledWith([], { prefill: true, text: '/steer late words' })
+  })
+
+  it('/steer the owner definitively refused becomes the next turn with its files', async () => {
+    busy()
+    const unconsumed = vi.fn()
+    const h = harness(owner(method => (method === 'session.steer' ? { status: 'rejected' } : undefined)))
+
+    await h.run('/steer late words', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed })
+
+    expect(h.submitPromptText).toHaveBeenCalledWith('late words', expect.objectContaining({ attachments: [IMAGE], fromQueue: true }))
+    expect(unconsumed).not.toHaveBeenCalled()
+  })
+
+  it('/steer whose queue admission is refused hands the words and files back', async () => {
+    const unconsumed = vi.fn()
+    const h = harness(owner(), { submit: async () => false })
+
+    await h.run('/steer next thing', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed })
+
+    expect(unconsumed).toHaveBeenCalledWith([IMAGE], { prefill: true, text: '/steer next thing' })
+  })
 })

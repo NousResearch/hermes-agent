@@ -13,7 +13,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
+from agent import redact
 from terminal_backends.credential_files import to_agent_visible_cache_path
+from tools.terminal_hints import first_failure_line
 from tools.user_device.routes import current_machine_shell
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -188,33 +190,58 @@ def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Opti
     return None
 
 
-def _redact_spill_file(path, total_chars, command) -> list[tuple[str, Any]]:
+# Terminal redaction intentionally preserves some mid-sentence assignments as
+# source text. Don't promote those lines from the omitted part of a log.
+_CREDENTIAL_ASSIGNMENT = re.compile(
+    r"""(?:password|passwd|passphrase|secret|token|api[_-]?key|credential|auth)['"]?\s*[:=]""",
+    re.IGNORECASE,
+)
+
+
+def _hidden_failure(redacted: str, preview: str) -> str | None:
+    """Only promote a missing diagnostic. Scrub assignments and URLs before clipping."""
+    if not redact._redact_enabled():
+        return None
+    line = first_failure_line(redacted)
+    if not line or line in preview or _CREDENTIAL_ASSIGNMENT.search(line):
+        return None
+    excerpt = redact.redact_sensitive_text(
+        line, force=True, redact_url_credentials=True
+    )[:480]
+    return excerpt if excerpt and excerpt not in preview else None
+
+
+def _redact_spill_file(path, total_chars, command) -> tuple[list[tuple[str, Any]], str]:
     """Spill handle so the model can read the omitted middle instead of
     re-running. The collector wrote it raw; redact it with the same pass so no
     secret persists unmasked on disk. On failure drop the handle (and file)."""
     if not path:
-        return []
+        return [], ""
     try:
-        from agent.redact import redact_terminal_output
         from utils.text import strip_ansi
         from utils.spill_safety import write_text_exclusive
+
         raw_spill = Path(path).read_text(encoding="utf-8-sig", errors="replace")
         # lstat-checked unlink + exclusive create: the redacted copy can't
         # be diverted through a symlink planted since the collector's write.
-        write_text_exclusive(Path(path), redact_terminal_output(strip_ansi(raw_spill), command),
-                             private=True, overwrite=True, errors="replace")
+        redacted = redact.redact_terminal_output(strip_ansi(raw_spill), command)
+        write_text_exclusive(
+            Path(path), redacted, private=True, overwrite=True, errors="replace"
+        )
     except Exception:
         logger.debug("spill redaction failed; dropping spill handle", exc_info=True)
         with _quiet("spill unlink"):
             Path(path).unlink()
-        return []
+        return [], ""
     if not to_agent_visible_cache_path(path, host_spill=True):
         return [("output_total_chars", total_chars), ("truncation_note",
-                "Output exceeded the capture window (head+tail shown). Full output unavailable in this sandbox.")]
-    note = ("Output exceeded the capture window (head+tail shown). "
-            f"Full output ({total_chars:,} chars) saved to {path} — search it with "
-            "search_files or page it with read_file instead of re-running the command.")
-    return [("output_total_chars", total_chars), ("full_output_path", path), ("truncation_note", note)]
+                "Output exceeded the capture window (head+tail shown). Full output unavailable in this sandbox.")], redacted
+    note = (
+        "Output exceeded the capture window (head+tail shown). "
+        f"Full output ({total_chars:,} chars) saved to {path} — search it with "
+        "search_files or page it with read_file instead of re-running the command."
+    )
+    return [("output_total_chars", total_chars), ("full_output_path", path), ("truncation_note", note)], redacted
 
 
 def _verification_evidence(command, cwd, session_id, returncode, output, pipeline_status=None) -> Optional[dict]:
@@ -255,12 +282,13 @@ def finalize_foreground_result(
     output = result.get("output", "")
     returncode = result.get("returncode", 0)
     output, sudo_auth_failed, sudo_cache_cleared = _sudo_annotations(command, output, env_type, result.get("raw_signals", ()))
-    output = _apply_output_transform_hook(command, output, returncode, effective_task_id, env_type)
-    output = _truncate_head_tail(output)
+    transformed = _apply_output_transform_hook(command, output, returncode, effective_task_id, env_type)
+    use_spill = transformed == output and bool(result.get("full_output_path"))
+    output = _truncate_head_tail(transformed)
+    clipped = output != transformed
     # Strip ANSI so the model never copies escapes into file writes, then
     # redact secrets; redact_terminal_output is command-aware (env-dump
     # commands get the KEY=value pass, source/config dumps skip it).
-    from agent.redact import redact_terminal_output
     from utils.text import strip_ansi
     output = strip_ansi(output)
     # For source/config dumps (MAX_TOKENS=100, "apiKey": "x" fixtures, postgresql:// f-string templates) the
@@ -268,9 +296,26 @@ def finalize_foreground_result(
     # commands (env/printenv/set/export/declare) the output IS a KEY=value credential dump, so
     # redact_terminal_output runs the ENV pass (code_file=False) to mask opaque tokens with no vendor
     # prefix. Real prefixes, auth headers, JWTs, private keys are masked in both modes. See issue #43025.
-    output = redact_terminal_output(output.strip(), command) if output else ""
+    output = redact.redact_terminal_output(output.strip(), command) if output else ""
 
     exit_note = _interpret_exit_code(command, returncode)
+    spill_fields, spill = _redact_spill_file(
+        result.get("full_output_path"),
+        result.get("output_total_chars"),
+        command,
+    )
+    first_failure = None
+    if returncode and not exit_note:
+        # A plugin can replace the collector's preview. Never undo that substitution
+        # by surfacing a line from the original spill.
+        with _quiet("hidden terminal failure"):
+            if use_spill:
+                first_failure = _hidden_failure(spill, output)
+            elif clipped and len(transformed) <= 1_000_000:
+                # Bound the extra full-text redaction for unbounded plugin results.
+                full = redact.redact_terminal_output(strip_ansi(transformed), command)
+                first_failure = _hidden_failure(full, output)
+
     failure_hint = _failure_hint(command, returncode, output, exit_note)
     # cwd echo when the command changed directory (gated on the observation
     # flag so an interrupted command can't echo another session's cwd).
@@ -291,7 +336,8 @@ def finalize_foreground_result(
         ("cwd", changed_cwd),
         ("environment_recreated", _ENV_RECREATED_NOTE if result.get("environment_recreated") else None),
         ("cwd_fallback", _cwd_fallback_note(result.get("cwd_fallback"))),
-        *_redact_spill_file(result.get("full_output_path"), result.get("output_total_chars"), command),
+        *spill_fields,
+        ("first_failure", first_failure),
         ("verification_evidence", _verification_evidence(
             command, command_cwd, session_id or task_id or effective_task_id or "default",
             returncode, output, result.get("pipeline_status"))),

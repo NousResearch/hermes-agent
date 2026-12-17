@@ -39,6 +39,8 @@ interface SnapshotRow {
 }
 
 interface RewindReceipt {
+  /** Client-side: the target was derived but not rewound; the resend truncates it atomically. */
+  deferred?: boolean
   /** Client-side: the snapshot row a freshly derived rewind named (a replayed receipt has none). */
   derivedRowId?: number
   rewound_count?: number
@@ -59,6 +61,8 @@ export interface SessionCommandEnv<C extends { arg: string }> {
   attachments?: SubmitTextOptions['attachments']
   prepareSlashMessage?: ReturnType<typeof createSlashMessage>
   onMessageAccepted?: () => void
+  /** A side send whose delivery is unknown: its command text (and unconsumed files) return to the draft. */
+  returnUnsent?: (text: string) => void
   requestGateway: GatewayRequest
   /** Legacy (non-owner) gateways still serve these through the slash worker. */
   runExec: (ctx: C) => Promise<void>
@@ -169,8 +173,11 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
   async function rewind(
     out: SlashOutput,
     turnsBack: number,
-    intent: 'retry' | 'undo'
-  ): Promise<undefined | { count: number; content: unknown; id?: unknown; timestamp?: unknown }> {
+    intent: 'retry' | 'undo',
+    // An attached /retry: derive the target but leave the cut to the resend's own atomic
+    // `prompt.submit` truncation, so a refused upload or admission rewinds nothing.
+    atomicResend = false
+  ): Promise<undefined | { count: number; content: unknown; deferred?: boolean; id?: unknown; timestamp?: unknown }> {
     const { render, sessionId, storedSessionId } = out
     const nothing = intent === 'retry' ? copy().retryNothing : copy().undoNothing
 
@@ -185,12 +192,16 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
     })
 
     const replay = Number(replayed?.rewound_count ?? 0) > 0
-    const receipt = replay ? replayed : await deriveAndRewind(out, turnsBack, intent)
+    const receipt = replay ? replayed : await deriveAndRewind(out, turnsBack, intent, atomicResend)
     const cut = replay ? (pendingRewindCuts.get(sessionId) ?? turnsBack) : turnsBack
     pendingRewindCuts.delete(sessionId)
 
     if (!receipt) {
       return
+    }
+
+    if (receipt.deferred) {
+      return { count: 1, content: receipt.target_message?.content, deferred: true, id: receipt.derivedRowId }
     }
 
     const count = Number(receipt?.rewound_count ?? 0)
@@ -221,7 +232,8 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
   async function deriveAndRewind(
     out: SlashOutput,
     turnsBack: number,
-    intent: 'retry' | 'undo'
+    intent: 'retry' | 'undo',
+    deferred = false
   ): Promise<RewindReceipt | undefined> {
     const { render, sessionId } = out
     const nothing = intent === 'retry' ? copy().retryNothing : copy().undoNothing
@@ -244,6 +256,10 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       if (!text) {
         return void render(nothing)
       }
+    }
+
+    if (deferred) {
+      return { deferred: true, derivedRowId: target.row_id as number, target_message: { content: target.content } }
     }
 
     // A derived target: retained by operation alone, so a repeat after a lost reply re-sends it.
@@ -294,6 +310,13 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
     }
 
     return accepted
+  }
+
+  // Nothing took the words: hand the command back to its draft, then show why.
+  const unsent = (command: string, notice: string) => {
+    env.returnUnsent?.(command)
+
+    return notice
   }
 
   const canonical = (out: SlashOutput) => serverOwnsComposerQueue(out.storedSessionId ?? out.sessionId)
@@ -349,7 +372,8 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       }
 
       try {
-        const rewound = await rewind(out, 1, 'retry')
+        const attached = Boolean(env.attachments?.length)
+        const rewound = await rewind(out, 1, 'retry', attached)
 
         if (!rewound) {
           return
@@ -362,11 +386,34 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
           return out.render(copy().retryNothing)
         }
 
+        // Attached: one `prompt.submit` both cuts the old turn and admits the new one. The rendered
+        // rows it cuts go only once the owner admitted the send; a refusal leaves both transcripts whole.
+        const rowId = rewound.deferred && typeof rewound.id === 'number' ? rewound.id : undefined
+        const cutIds =
+          rowId === undefined
+            ? null
+            : (() => {
+                const messages = $sessionStates.get()[out.sessionId]?.messages ?? []
+                const kept = new Set(truncateRewoundMessages(messages, rowId, 1))
+
+                return new Set(messages.filter(message => !kept.has(message)).map(message => message.id))
+              })()
+
         const accepted = await submitPromptText(text, {
           destination,
           sessionId: out.sessionId,
           storedSessionId: out.storedSessionId,
-          ...(env.attachments?.length ? { attachments: env.attachments } : {})
+          ...(env.attachments?.length ? { attachments: env.attachments } : {}),
+          ...(rowId !== undefined && {
+            truncateBeforeRowId: rowId,
+            onAccepted: ({ runtimeSessionId, storedSessionId }) =>
+              cutIds?.size &&
+              updateSessionState(
+                runtimeSessionId,
+                state => ({ ...state, messages: state.messages.filter(message => !cutIds.has(message.id)) }),
+                storedSessionId
+              )
+          })
         })
 
         if (accepted) {
@@ -391,7 +438,9 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
 
       // No running turn: queue the words as the next turn so they are not lost (Ink, gateway).
       if (!isTargetSessionBusy($sessionStates.get(), out.sessionId, busyRef.current)) {
-        return out.render((await enqueue(out, text)) ? copy().steerNoActiveTurn(previewOf(text)) : copy().queueFailed)
+        return out.render(
+          (await enqueue(out, text)) ? copy().steerNoActiveTurn(previewOf(text)) : unsent(`/steer ${text}`, copy().queueFailed)
+        )
       }
 
       let accepted = false
@@ -404,10 +453,12 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
 
         accepted = result?.status === 'queued'
       } catch (err) {
-        // An upload error or ambiguous receipt is not a rejected steer. Never send the files twice.
-        if (env.attachments?.length) {
-          return out.render(errorText(err))
-        }
+        // A failed upload or a lost receipt is not a refused steer: the words may already be in the
+        // live turn, so they are never queued as a second copy. The command and its files go back
+        // to the draft they were typed in for the user to resend or drop.
+        env.returnUnsent?.(`/steer ${text}`)
+
+        return out.render(errorText(err))
       }
 
       if (accepted) {
@@ -420,8 +471,9 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         return out.render(copy().steerQueued(previewOf(text)))
       }
 
-      // The turn ended before the steer landed (#64578): keep the words as the next turn.
-      out.render((await enqueue(out, text)) ? copy().steerRejected : copy().queueFailed)
+      // The owner answered that it did not take the steer: the turn ended before it landed
+      // (#64578). Definitively undelivered, so the words and files become the next turn.
+      out.render((await enqueue(out, text)) ? copy().steerRejected : unsent(`/steer ${text}`, copy().queueFailed))
     },
     queue: async (ctx: C) => {
       const out = await env.withSlashOutput(ctx)
@@ -438,7 +490,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         return out.render(count === 1 ? copy().countOne('1') : copy().countOther(String(count)))
       }
 
-      out.render((await enqueue(out, text)) ? copy().queued(previewOf(text)) : copy().queueFailed)
+      out.render((await enqueue(out, text)) ? copy().queued(previewOf(text)) : unsent(`/queue ${text}`, copy().queueFailed))
     }
   }
 }

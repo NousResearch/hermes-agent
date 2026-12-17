@@ -550,7 +550,9 @@ describe('useComposerSubmit busy-turn routing', () => {
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith('/compress preserve context', {
         submission_id: expect.any(String),
-        composerScope: 'stored-session'
+        composerScope: 'stored-session',
+        // A slash command can hand back an unsent side send's words, not only files.
+        onAttachmentsUnconsumed: expect.any(Function)
       })
     )
     expect(clearDraft).toHaveBeenCalledTimes(1)
@@ -1237,7 +1239,9 @@ describe('useComposerSubmit with a blocking prompt parked on the session', () =>
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith('/status', {
         submission_id: expect.any(String),
-        composerScope: 'stored-session'
+        composerScope: 'stored-session',
+        // A slash command can hand back an unsent side send's words, not only files.
+        onAttachmentsUnconsumed: expect.any(Function)
       })
     )
     expect(queueCurrentDraft).not.toHaveBeenCalled()

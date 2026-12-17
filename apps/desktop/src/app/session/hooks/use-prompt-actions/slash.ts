@@ -271,10 +271,20 @@ function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmen
   // One invocation's attachment bookkeeping, shared with alias re-entry through this
   // closure. `consumed`: a kickoff submit/queue or a side RPC took them. `rejected`: a
   // kickoff submit refused, so the caller's rejected-send restore owns them.
-  const attachmentState = { consumed: !invocationAttachments, prefill: false, rejected: false }
+  // `returnText`: an unsent side command's own words (see SessionCommandEnv.returnUnsent).
+  const attachmentState: { consumed: boolean; prefill: boolean; rejected: boolean; returnText?: string } = {
+    consumed: !invocationAttachments,
+    prefill: false,
+    rejected: false
+  }
 
   const markAttachmentsConsumed = () => {
     attachmentState.consumed = true
+  }
+
+  const returnUnsent = (text: string) => {
+    attachmentState.returnText = text
+    attachmentState.prefill = true
   }
 
   const prepareSlashMessage = createSlashMessage(
@@ -286,9 +296,14 @@ function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmen
     // The command already ran: only the attachments go back, never the text, so a restore
     // can't re-run its side effects. A rejected kickoff send returns false instead and the
     // caller's rejected-send restore owns them — never both.
-    if (invocationAttachments && !attachmentState.consumed && !attachmentState.rejected) {
+    const files = invocationAttachments && !attachmentState.consumed && !attachmentState.rejected ? invocationAttachments : []
+    const text = attachmentState.returnText
+
+    if (files.length || text) {
       if (options?.onAttachmentsUnconsumed) {
-        options.onAttachmentsUnconsumed(invocationAttachments, { prefill: attachmentState.prefill })
+        options.onAttachmentsUnconsumed(files, { prefill: attachmentState.prefill, ...(text && { text }) })
+      } else if (text && !files.length) {
+        notify({ kind: 'warning', title: copy.slashCommandIgnoredTitle, message: text })
       } else {
         notify({ kind: 'warning', title: copy.slashCommandIgnoredTitle, message: copy.slashCommandIgnoredBody })
       }
@@ -296,7 +311,7 @@ function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmen
 
   }
 
-  return { invocationAttachments, attachmentState, markAttachmentsConsumed, prepareSlashMessage, finish }
+  return { invocationAttachments, attachmentState, markAttachmentsConsumed, prepareSlashMessage, finish, returnUnsent }
 }
 
 export function useSlashCommand(deps: SlashCommandDeps) {
@@ -328,7 +343,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
     async (rawCommand: string, options?: SlashCommandOptions) => {
       // A tile submits through its own pipeline (its scope, its runtime); the main chat uses ours.
       const submitPromptText = options?.submitSlashPrompt ?? ambientSubmitPromptText
-      const { invocationAttachments, attachmentState, markAttachmentsConsumed, prepareSlashMessage, finish } =
+      const { invocationAttachments, attachmentState, markAttachmentsConsumed, prepareSlashMessage, finish, returnUnsent } =
         invocationFiles(options, syncAttachmentsForSubmit, copy)
 
       const initialRuntimeId = options?.sessionId ?? activeSessionIdRef.current
@@ -812,6 +827,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           destination,
           onMessageAccepted: markAttachmentsConsumed,
           prepareSlashMessage,
+          returnUnsent,
           requestGateway,
           runExec,
           submitPromptText,

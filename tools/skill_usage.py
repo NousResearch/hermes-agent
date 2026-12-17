@@ -568,6 +568,8 @@ def set_state(skill_name: str, state: str, *, restored: bool = False) -> None:
 
     def _apply(rec: dict[str, Any]) -> dict[str, Any]:
         previous = rec.get("state")
+        # tools/skills_sync_bundled_ops.py::ensure_bundled_skill also transitions ARCHIVED -> ACTIVE
+        # via set_state(STATE_ACTIVE) on bundled re-seed, intentionally stamping restored_at to re-anchor the clock.
         is_restore = state == STATE_ACTIVE and (previous == STATE_ARCHIVED or restored)
         if previous != state:
             rec["state"] = state

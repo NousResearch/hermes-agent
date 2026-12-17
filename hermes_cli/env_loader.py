@@ -10,7 +10,7 @@ import logging
 import os
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 # Kept at module level on purpose: importing this module must fail when the dotenv install is
@@ -603,10 +603,14 @@ def resolve_home_dotenv(home: Path, *, include_managed: bool = True, process_hom
 def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, process_home: bool | None = None,
                                lookup_env: dict[str, str] | None = None,
                                live_names: Callable[[str], bool] | None = None,
+                               source_fill: Mapping[str, str] | None = None,
+                               source_overrides: Mapping[str, str] | None = None,
                                ) -> tuple[dict[str, str], dict[str, str]]:
     """*home*'s ``.env`` and the administrator-managed ``.env`` as ``load_hermes_dotenv`` would publish them,
     read-only and each on its own: both with override and ``${VAR}`` expanded by the same rules, the managed
-    layer seeing the home's. External secret sources and the project ``.env`` are not included.
+    layer seeing the home's. Before managed expansion, *source_fill* fills missing or empty profile values
+    and *source_overrides* replaces existing ones. Neither mapping is returned as file content. The project
+    ``.env`` is not included.
 
     A home whose profile a plugin runs elsewhere has no layer of its own (its ``.env`` is that backend's), as in
     the load. *include_managed=False* leaves the managed layer out, for a check about the profile's own file.
@@ -660,6 +664,12 @@ def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, proc
         return values
 
     own = layer(own_path)
+    if source_fill:
+        for name, value in source_fill.items():
+            if not cleaned_credential(name, own.get(name, "")):
+                lookup_env[name] = value
+    if source_overrides:
+        lookup_env.update(source_overrides)
     return own, layer(managed_path)
 
 

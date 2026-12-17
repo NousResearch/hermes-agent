@@ -32,7 +32,7 @@ from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
-from agent.conversation_compression_deadline import resolve_context_compression_timeouts
+from agent.conversation_compression_deadline import CompressionClock, resolve_context_compression_timeouts
 from agent.conversation_compression_scaffolding import (
     _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
@@ -427,6 +427,7 @@ class CompressionCommitFence:
         self._cancelled_lock_release: Optional[Callable[[], None]] = None
         self._cancelled_lock_release_requested = False
         # Touched per streamed token so waiters tell SLOW-but-alive from HUNG (no fixed wall-clock kill).
+        self.clock = CompressionClock(time.monotonic)
         self._last_progress = time.monotonic()
         self._progress_observed = False
         self._deadline: float | None = None
@@ -457,7 +458,7 @@ class CompressionCommitFence:
         if seconds <= 0 or not self._lock.acquire(blocking=False):
             return False
         try:
-            alive = self._deadline is not None and self._deadline > time.monotonic() and not self.is_cancelled
+            alive = self._deadline is not None and not self.deadline_exceeded and not self.is_cancelled
             if alive:
                 self._deadline += seconds
             return alive
@@ -466,7 +467,7 @@ class CompressionCommitFence:
 
     def touch_progress(self) -> None:
         """Record forward progress (a streamed token); a bare float store is atomic, so no lock."""
-        self._last_progress = time.monotonic()
+        self._last_progress = time.monotonic() - self.clock.credit()
         self._progress_observed = True
 
     @property
@@ -476,24 +477,17 @@ class CompressionCommitFence:
 
     @property
     def deadline_exceeded(self) -> bool:
-        deadline = self._deadline
+        deadline = self.deadline_monotonic
         return deadline is not None and time.monotonic() >= deadline
 
     @property
     def deadline_monotonic(self) -> float | None:
-        """Armed deadline (absolute monotonic); the worker's stream consumer stops when the host stops waiting.
-
-        :meth:`set_total_ceiling_seconds` documents this deadline as "shared by the host and worker", but
-        until #99692 only the host could read it — ``deadline_exceeded`` answers "is it past?" for a caller
-        that is already polling, which is useless to a worker blocked inside a provider stream. Publishing
-        the instant itself lets the worker's stream consumer stop at exactly the moment the host stops
-        waiting (see ``auxiliary_client.aux_stream_deadline``).
-        """
-        return self._deadline
+        """Live absolute deadline, including prompt reading and loopback suspend credit."""
+        return None if self._deadline is None else self._deadline + self.clock.credit()
 
     def seconds_since_progress(self) -> float:
         """Seconds since the worker last reported forward progress."""
-        return max(0.0, time.monotonic() - self._last_progress)
+        return max(0.0, time.monotonic() - self.clock.credit() - self._last_progress)
 
     def cancel_before_commit(self, cancel_event: Any = None) -> bool:
         """Cancel a pending commit (``True``), or block until an active commit finishes (``False``)."""

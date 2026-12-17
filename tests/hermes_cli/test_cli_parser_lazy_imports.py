@@ -11,6 +11,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEFERRED_MODULES = (
     "hermes_cli.kanban",
+    "hermes_cli.kanban_db",
+    "hermes_cli.kanban_db_dispatch",
+    "hermes_cli.kanban_db_notify",
+    "tools.toolsets",
     "hermes_cli.bundles",
     "hermes_cli.moa_cmd",
     "hermes_cli.connectors_cmd",
@@ -20,9 +24,23 @@ DEFERRED_MODULES = (
 )
 
 
+def _run_probe(code: str) -> None:
+    env = dict(os.environ, PYTHONPATH=str(REPO_ROOT))
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+
+
 def test_build_cli_parser_defers_heavy_subcommand_modules():
-    """Building the top-level CLI parser must not eagerly import heavy handler modules
-    or run bundle directory scans on every CLI invocation."""
+    """Building the top-level CLI parser must not eagerly import heavy handler modules,
+    the Kanban DB stack, or run bundle directory scans on every CLI invocation."""
     probe = "\n".join([
         "import sys",
         "from hermes_cli.main import _build_cli_parser",
@@ -34,17 +52,104 @@ def test_build_cli_parser_defers_heavy_subcommand_modules():
         "    ns = parser.parse_args(argv)",
         "    assert callable(getattr(ns, 'func', None)), argv",
     ])
-    env = dict(os.environ, PYTHONPATH=str(REPO_ROOT))
-    result = subprocess.run(
-        [sys.executable, "-c", probe],
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+    _run_probe(probe)
+
+
+def test_single_subcommand_parser_only_imports_target_subcommand():
+    """Importing ``hermes_cli.main`` and building a single-subcommand parser must
+    only load that subcommand's module — never unrelated subcommand builders."""
+    probe = "\n".join([
+        "import sys",
+        "from hermes_cli.main import _build_cli_parser, cmd_status",
+        "eager = [m for m in sys.modules if m.startswith('hermes_cli.subcommands.') and m != 'hermes_cli.subcommands._registry']",
+        "assert not eager, f'importing main eagerly loaded subcommands: {eager}'",
+        "parser, subparsers = _build_cli_parser(only_command='status')",
+        "loaded_sub = sorted(m for m in sys.modules if m.startswith('hermes_cli.subcommands.') and m != 'hermes_cli.subcommands._registry')",
+        "assert loaded_sub == ['hermes_cli.subcommands.status'], loaded_sub",
+        "assert 'hermes_cli.kanban_parser' not in sys.modules",
+        "assert 'agent.lsp.cli' not in sys.modules",
+        "ns = parser.parse_args(['status'])",
+        "assert ns.command == 'status' and ns.func is cmd_status",
+    ])
+    _run_probe(probe)
+
+
+def test_single_subcommand_target_routing_rules(monkeypatch):
+    """Verify unambiguous built-in routing and safe fallbacks to full parser."""
+    from hermes_cli.main import _BUILTIN_SUBCOMMANDS, _build_cli_parser, _single_subcommand_target
+
+    monkeypatch.setattr(sys, "argv", ["hermes", "--help"])
+
+    assert _single_subcommand_target(["status"]) == "status"
+    assert _single_subcommand_target(["status", "--help"]) == "status"
+    assert _single_subcommand_target(["-m", "gpt-4", "gateway", "status"]) == "gateway"
+    assert _single_subcommand_target(["-p", "coder", "kanban", "list"]) == "kanban"
+    assert _single_subcommand_target(["gui"]) == "gui"
+    assert _single_subcommand_target(["desktop"]) == "desktop"
+    assert _single_subcommand_target(["learning"]) == "learning"
+    assert _single_subcommand_target(["chat", "-q", "hi"]) == "chat"
+
+    # Must fall back to full parser (None)
+    for argv in (
+        [],
+        ["-h"],
+        ["--help"],
+        ["--he", "status"],
+        ["-wh", "status"],
+        ["-m", "gpt-4", "--help"],
+        ["-V"],
+        ["--version"],
+        ["-c", "model"],
+        ["--continue", "status"],
+        ["--continue=foo", "status"],
+        ["-r", "name", "kanban", "status"],
+        ["--res", "model", "sessions", "list"],
+        ["--toolset", "status", "gateway", "status"],
+        ["-wm", "status", "gateway", "status"],
+        ["completion", "bash"],
+        ["help"],
+        ["--", "status"],
+        ["-z", "status"],
+        ["unknown-plugin-cmd"],
+    ):
+        assert _single_subcommand_target(argv) is None, argv
+
+    # Single source of truth: every registered subparser key is in _BUILTIN_SUBCOMMANDS.
+    _, subparsers = _build_cli_parser()
+    registered = set(subparsers.choices.keys())
+    assert registered == (_BUILTIN_SUBCOMMANDS - {"help"})
+
+
+def test_lazy_dispatch_preserves_ambiguous_option_values(monkeypatch):
+    """Abbreviated options, short flag clusters, and multi-word --resume names
+    must fall back to the full parser and select the real subcommand."""
+    from hermes_cli.main import _build_cli_parser, _parse_cli_args, _single_subcommand_target
+
+    monkeypatch.setattr(sys, "argv", ["hermes", "--help"])
+    for argv, expected in (
+        (["--toolset", "status", "gateway", "status"], "gateway"),
+        (["-wm", "status", "gateway", "status"], "gateway"),
+        (["-r", "name", "kanban", "status"], "status"),
+        (["--res", "model", "sessions", "list"], "sessions"),
+    ):
+        parser, subs = _build_cli_parser(only_command=_single_subcommand_target(argv))
+        assert _parse_cli_args(parser, subs, argv).command == expected
+
+
+def test_kanban_constants_match_db_reexports():
+    """``kanban_db*`` re-exports must be the exact same objects as ``kanban_constants``."""
+    from hermes_cli import kanban_constants as kc
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_dispatch as kbd
+    from hermes_cli import kanban_db_notify as kbn
+
+    assert kb.VALID_STATUSES is kc.VALID_STATUSES
+    assert kb.VALID_INITIAL_STATUSES is kc.VALID_INITIAL_STATUSES
+    assert kb.VALID_BLOCK_KINDS is kc.VALID_BLOCK_KINDS
+    assert kb.VALID_SORT_ORDERS is kc.VALID_SORT_ORDERS
+    assert kb.DEFAULT_CLAIM_TTL_SECONDS == kc.DEFAULT_CLAIM_TTL_SECONDS
+    assert kbd.DEFAULT_FAILURE_LIMIT == kc.DEFAULT_FAILURE_LIMIT
+    assert kbn._NOTIFY_DELIVERY_MODES is kc.NOTIFY_DELIVERY_MODES
 
 
 def test_agent_lsp_lazy_lsp_service_export():

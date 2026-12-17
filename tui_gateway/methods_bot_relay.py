@@ -64,10 +64,11 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
 
 @method("bot_relay.outbox.drain")
 def _(rid, params: dict, _root=_relay_root) -> dict:
-    """Claim the pending cross-connection envelopes addressed through THIS Desktop (``desktop``,
-    its relay identity) → ``{envelopes}``; claimed envelopes move to ``claimed/`` atomically so
-    concurrent drains can't double-deliver, and an envelope another Desktop addressed stays queued
-    for it — its connection id names a machine only that Desktop's registry can resolve."""
+    """Claim the pending cross-connection envelopes the calling Desktop may carry (``desktop``, its
+    relay identity): unstamped ones and those addressed through it → ``{envelopes}``. Claimed
+    envelopes move to ``claimed/`` atomically so concurrent drains can't double-deliver; an envelope
+    another Desktop addressed stays queued for it until it expires — its connection id names a
+    machine only that Desktop's registry can resolve."""
     try:
         from bots.relay import claim_pending_envelopes
         return _ok(rid, {"envelopes": claim_pending_envelopes(_root(), params.get("desktop"))})

@@ -224,7 +224,7 @@
     },
     {
       "name": "bot_relay.outbox.drain",
-      "summary": "Atomically claim every pending cross-connection envelope queued on this gateway.",
+      "summary": "Atomically claim the pending cross-connection envelopes the calling Desktop may carry: unstamped ones and its own.",
       "params": [
         {
           "name": "params",

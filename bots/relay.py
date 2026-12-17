@@ -72,7 +72,27 @@ STALE_AFTER_SECONDS = 6 * 3600
 # ('never conflates a transient fetch failure with an empty connection') runs that loop on fake
 # timers and expects the next roster.sync 60 s after the first.
 ROSTER_FRESH_SECONDS = 600
-ROSTER_LOCK_SECONDS = 2.0
+MAILBOX_LOCK_SECONDS = 2.0  # a stuck holder fails the call; the Desktop repeats every sync and drain
+
+
+class MailboxBusyError(RuntimeError):
+    """The roster or outbox lock could not be taken within ``MAILBOX_LOCK_SECONDS``; the message
+    carries the lock's own error, so a lock that can never be taken is told from a held one."""
+
+
+@contextlib.contextmanager
+def _mailbox_lock(path: Path):
+    lock = _FileLock(path, timeout=MAILBOX_LOCK_SECONDS)
+    try:
+        lock.__enter__()
+    except (RuntimeError, OSError) as exc:  # ``_FileLock`` opens the file before its own wrapper
+        cause = exc.__cause__ or exc
+        # Cause first and no directory: the session door keeps 160 characters of this.
+        raise MailboxBusyError(f"{type(cause).__name__} taking {path.name}: {cause}") from exc
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 class EnvelopeRefusedError(RuntimeError):
@@ -178,9 +198,8 @@ def write_remote_roster(root: Path | str, rows: Any, owner: Optional[str] = "") 
     own: dict[tuple[str, str], dict] = {}
     for norm in filter(None, (_normalize_roster_row(row, mine) for row in (rows if isinstance(rows, list) else []))):
         own.setdefault((norm["connection_id"], norm["profile"]), norm)
-    # Beside the roster, not under locks/: that folder holds one turn lock per profile name. Bounded,
-    # so a stuck holder fails this sync (the Desktop pushes again within a minute) instead of the caller.
-    with _FileLock(base / f"{ROSTER_FILE}.lock", timeout=ROSTER_LOCK_SECONDS):
+    # A read-modify-write of one file. locks/ holds one turn lock per profile name, so not there.
+    with _mailbox_lock(base / f"{ROSTER_FILE}.lock"):
         stored, synced = _stored_roster(root)
         kept = [row for row in stored
                 if row["desktop"] != mine and now - synced.get(row["desktop"], 0) <= ROSTER_FRESH_SECONDS]
@@ -222,17 +241,19 @@ def read_remote_roster(root: Path | str) -> list[dict]:
     Rows several publishers store for one (connection, profile) are folded where they name one
     agent: an identified Desktop's row replaces the unowned copy (the same Desktop before its
     update, or a client that cannot name itself), and identified Desktops whose rows carry the same
-    ``install`` reach the same machine, so they become one row any of them may deliver
-    (``desktops``). What is left twice is two machines under one name, which resolves ``ambiguous``."""
+    ``install`` reach the same machine, so each such set becomes one row any of them may deliver
+    (``desktops``). What is left twice is two machines under one name, told apart by title only."""
     groups: dict[tuple[str, str], list[dict]] = {}
     for row in _stored_roster(root)[0]:
         groups.setdefault((row["connection_id"], row["profile"]), []).append(row)
     out: list[dict] = []
     for group in groups.values():
-        rows = [row for row in group if row["desktop"]] or group
-        if len(rows) > 1 and len({row.get("install", "") for row in rows}) == 1 and rows[0].get("install"):
-            rows = [{**rows[0], "desktops": [row["desktop"] for row in rows]}]
-        out.extend(rows)
+        machines: dict[str, list[dict]] = {}
+        for row in [row for row in group if row["desktop"]] or group:
+            # Rows with no machine hash are never known to be one machine: each stays its own.
+            machines.setdefault(row.get("install") or f"desktop:{row['desktop']}", []).append(row)
+        out.extend(rows[0] if len(rows) == 1 else {**rows[0], "desktops": [row["desktop"] for row in rows]}
+                   for rows in machines.values())
     return out
 
 
@@ -248,17 +269,21 @@ def _target_aliases(row: dict) -> set[str]:
     return _target_ids(row) | alias_forms(row.get("title") or "")
 
 
-def resolve_remote_target(raw_target: str, roster: list[dict]) -> Any:
-    """Matched row for a bare handle/profile/title slug (unique across connections) or
-    ``<handle|profile|title-slug>@<connection-id>``; ``"ambiguous"`` for a bare form on several
-    connections; None otherwise. An exact handle/profile match beats a title slug, so a title
-    colliding with another row's handle never steals it."""
+def remote_target_matches(raw_target: str, roster: list[dict]) -> list[dict]:
+    """Every row a bare handle/profile/title slug, or ``<that>@<connection-id>``, names. An exact
+    handle/profile match beats a title slug, so a title colliding with another row's handle never
+    steals it."""
     want, at, conn = (p.strip() for p in str(raw_target or "").strip().lstrip("@").partition("@"))
     if not want or (at and not conn):
-        return None
+        return []
     want = want.lower()
     rows = [row for row in roster if not conn or row["connection_id"].lower() == conn.lower()]
-    matches = [row for row in rows if want in _target_ids(row)] or [row for row in rows if want in _target_aliases(row)]
+    return [row for row in rows if want in _target_ids(row)] or [row for row in rows if want in _target_aliases(row)]
+
+
+def resolve_remote_target(raw_target: str, roster: list[dict]) -> Any:
+    """The one row ``remote_target_matches`` finds; ``"ambiguous"`` for several; None for none."""
+    matches = remote_target_matches(raw_target, roster)
     if not matches:
         return None
     return matches[0] if len(matches) == 1 else "ambiguous"
@@ -311,8 +336,12 @@ def qualify_sender_stamp(message: str, from_handle: Any, from_connection: Any, r
     match = _SENDER_STAMP_RE.match(str(message or ""))
     if not match or not conn or not _HANDLE_RE.match(handle) or not _HANDLE_RE.match(conn):
         return message
-    forms = dict(zip(((r["connection_id"].lower(), r["handle"].lower()) for r in roster), remote_target_forms(roster, local_taken)))
-    form = forms.get((conn.lower(), handle.lower())) or f"{handle}@{conn}"
+    # Two Desktops can each publish this (connection, handle) for a different machine. Which one
+    # relayed the DM is not known here, so the stamp stays ``handle@connection``: a reply to it is
+    # refused as ambiguous instead of reaching the other Desktop's bot.
+    forms = [form for row, form in zip(roster, remote_target_forms(roster, local_taken))
+             if (row["connection_id"].lower(), row["handle"].lower()) == (conn.lower(), handle.lower())]
+    form = forms[0] if len(forms) == 1 else f"{handle}@{conn}"
     return f"{match.group(1)}{form}{match.group(3)}{message[match.end():]}"
 
 
@@ -403,26 +432,27 @@ def _expire_if_stale(root: Path | str, path: Path, ttl: float, now: float) -> bo
     return True
 
 
-def _addressed_elsewhere(envelope: Any, mine: str) -> bool:
-    """True when the envelope is stamped for other Desktops only: its connection id means something
+def _may_carry(envelope: Any, mine: str) -> bool:
+    """False when the envelope is stamped for other Desktops only: its connection id means something
     only inside their registries, so delivering it here would run the turn on whatever machine
     happens to share the name. An unstamped envelope (no identified publisher) is anyone's."""
     owners = envelope.get("target_desktops") if isinstance(envelope, dict) else None
-    return isinstance(owners, list) and bool(owners) and mine not in owners
+    return not (isinstance(owners, list) and owners) or mine in owners
 
 
 def _sole_courier(claimed: Path, envelope: dict, mine: str) -> dict:
     """An envelope several Desktops may deliver belongs, once claimed, to its claimer alone. Each
     Desktop names the sender's connection its own way, so a second courier's delivery of the same
     id is a different admission, which the target refuses and could report before the first one's
-    reply. The stamp is narrowed on disk, keeping the enqueue mtime the claim order reads."""
+    reply. The stamp is narrowed on disk, keeping the enqueue mtime the claim order reads. A claim
+    cut short before this write is finished by the next of its Desktops to drain."""
     owners = envelope.get("target_desktops")
     if not isinstance(owners, list) or len(owners) < 2:
         return envelope
     queued_at = claimed.stat()
     envelope = {**envelope, "target_desktops": [mine]}
     _atomic_write_json(claimed, envelope)
-    os.utime(claimed, (queued_at.st_atime, queued_at.st_mtime))
+    os.utime(claimed, ns=(queued_at.st_atime_ns, queued_at.st_mtime_ns))
     return envelope
 
 
@@ -436,17 +466,24 @@ def _queued_at(path: Path) -> tuple[float, str]:
 
 
 def claim_pending_envelopes(root: Path | str, owner: Optional[str] = "") -> list[dict]:
-    """Drain the envelopes THIS Desktop addressed (rename → claimed/ so a second drain can't
-    double-deliver). TTL-expired envelopes get a 'queued_expired' reply and are removed instead.
+    """Drain the envelopes the calling Desktop may carry: unstamped ones and those addressed through
+    it (rename → claimed/ so a second drain can't double-deliver). TTL-expired envelopes get a
+    'queued_expired' reply and are removed instead. One drain at a time: picking the one courier of
+    an envelope several Desktops may carry is a rename and then a write.
 
-    An envelope stamped for other Desktops is left queued for them (``_addressed_elsewhere``) and
-    still expires here, so its sender hears back when its Desktop never returns.
+    An envelope stamped for other Desktops is left queued for them (``_may_carry``) and still
+    expires here, so its sender hears back when its Desktop never returns.
 
     Envelopes older than ``bot_mode.envelope_ttl_seconds`` are NOT delivered: each gets an error reply
     (reason ``'queued_expired'``) so the sender's waiter resolves, and its outbox file is removed (#93091
     item 2).
     """
     base = _ensure_dirs(root)
+    with _mailbox_lock(base / f"{OUTBOX_DIR}.lock"):
+        return _claim(root, base, relay_owner(owner))
+
+
+def _claim(root: Path | str, base: Path, mine: str) -> list[dict]:
     _sweep_stale(base)
     ttl = _envelope_ttl_seconds()
     now = time.time()
@@ -454,7 +491,6 @@ def claim_pending_envelopes(root: Path | str, owner: Optional[str] = "") -> list
     # Oldest first: the Desktop delivers each target's claimed envelopes in the order this list
     # gives them, so a sender's two DMs to one agent arrive in the order they were sent. Sorting
     # by filename ordered them by ``uuid4().hex`` — at random.
-    mine = relay_owner(owner)
     for path in sorted((base / OUTBOX_DIR).glob("*.json"), key=_queued_at):
         if ttl > 0 and _expire_if_stale(root, path, ttl, now):
             with contextlib.suppress(OSError):
@@ -468,7 +504,7 @@ def claim_pending_envelopes(root: Path | str, owner: Optional[str] = "") -> list
             continue  # gone mid-drain (a concurrent claim)
         except (OSError, ValueError):
             queued = None  # unreadable: never a Desktop's, quarantined below (as is a non-object)
-        if _addressed_elsewhere(queued, mine):
+        if not _may_carry(queued, mine):
             continue
         claimed = base / CLAIMED_DIR / path.name
         order = _queued_at(path)
@@ -484,7 +520,7 @@ def claim_pending_envelopes(root: Path | str, owner: Optional[str] = "") -> list
 
 
 def _replay_unanswered(root: Path | str, base: Path, seen: set, now: float,
-                        mine: str = "") -> list[tuple[tuple[float, str], dict]]:
+                        mine: str) -> list[tuple[tuple[float, str], dict]]:
     """``claimed/`` canonical envelopes whose reply has not landed yet, replayed on EVERY drain.
 
     A drained envelope is not "delivered": its stable id is handed out again until the target's
@@ -519,10 +555,11 @@ def _replay_unanswered(root: Path | str, base: Path, seen: set, now: float,
                     "the message up but never reported a delivery. It will not be retried; resend if it matters."))
                 continue
             # Settled above by whoever drains, so the sender hears back even when the Desktop that
-            # claimed it is gone; handed out again only to its courier (``_sole_courier``; a stamp
-            # still naming several is a claim in progress).
-            if envelope.get("target_desktops") in (None, [mine]):
-                out.append((_queued_at(path), envelope))
+            # claimed it is gone; handed out again only to a Desktop it names, or to anyone when it
+            # names none. A stamp still naming several is a claim cut short before
+            # ``_sole_courier`` wrote.
+            if _may_carry(envelope, mine):
+                out.append((_queued_at(path), _sole_courier(path, envelope, mine)))
     return out
 
 

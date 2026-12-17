@@ -366,7 +366,8 @@ async function relayOwnerId(): Promise<string> {
 }
 
 /** Routes whose gateway refused `desktop` — a backend older than the field. They are asked
- *  without it until the relay restarts, which is the single-Desktop behaviour they implement. */
+ *  without it, the single-Desktop behaviour they implement, until the route leaves the relay set
+ *  or the relay restarts. */
 const relayRoutesWithoutOwner = new Set<string>()
 
 /** `bot_relay.roster.sync` / `bot_relay.outbox.drain`, naming this Desktop. Every call that
@@ -510,7 +511,7 @@ async function syncRelayRosters() {
 
     const labels = await connectionLabels()
 
-    // Fetched on this side of the fence: the pushes below then read it without an IPC round trip.
+    // Fetched on this side of the fence, before the pushes fan out.
     await relayOwnerId()
 
     if (!isCurrent()) {

@@ -59,21 +59,31 @@ _SPACE_SQL = ("char(9,10,11,12,13,28,29,30,31,32,133,160,5760,8192,8193,8194,819
               "8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)")
 
 
-def not_a_later_copy_sql(alias: str, *, users_only: bool = False) -> str:
+def not_a_later_copy_sql(alias: str, *, users_only: bool = False, indexed: bool = True) -> str:
     """Drop split generations before LIMIT, even when the original is on another page."""
     # Prompt-only timeline queries must not touch tool payload columns.
     plain = "" if users_only else f"AND original.tool_calls IS NULL AND {alias}.tool_calls IS NULL "
-    return (f" AND NOT ({alias}.role IN ('tool', 'user', 'assistant') AND {alias}.message_uid IS NOT NULL "
+    order = "display_order" if indexed else "id"
+    roles = "'tool', 'user', 'assistant'" if indexed else "'user', 'assistant'"
+    return (f" AND NOT ({alias}.role IN ({roles}) AND {alias}.message_uid IS NOT NULL "
             f"AND {alias}.message_uid != '' AND EXISTS ("
             f"SELECT 1 FROM messages AS original WHERE original.session_id = {alias}.session_id "
             f"AND original.timestamp = {alias}.timestamp AND original.message_uid = {alias}.message_uid "
             f"AND original.role = {alias}.role AND original.active = 0 AND original.compacted = 1 "
-            f"AND +original.display_order < {alias}.display_order AND {_ORIGINAL_VISIBLE_SQL} "
+            f"AND +original.{order} < {alias}.{order} AND {_ORIGINAL_VISIBLE_SQL} "
             f"AND (original.role = 'tool' OR (original.display_kind IS {alias}.display_kind "
             f"AND original.display_kind IS NOT '{STEER_DISPLAY_KIND}' "
             f"AND original._compressed_summary = 0 AND {alias}._compressed_summary = 0 "
             f"{plain}AND original.content != {alias}.content "
             f"AND trim(original.content, {_SPACE_SQL}) = {alias}.content))))")
+
+
+def legacy_copy_filter(conn, *, users_only: bool = False) -> str:
+    """Pre-slot readers can use physical order, but older schemas have no durable uid."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
+    if not {"message_uid", "_compressed_summary", "compacted"} <= columns:
+        return ""
+    return not_a_later_copy_sql("messages", users_only=users_only, indexed=False)
 
 
 def _text_copy_ids(db: Any, rows: list[Any]) -> set[int]:
@@ -98,11 +108,14 @@ def _text_copy_ids(db: Any, rows: list[Any]) -> set[int]:
     return later
 
 
-def later_copy_ids(db: Any, rows: list[Any]) -> set[int]:
+def later_copy_ids(db: Any, rows: list[Any], *, display: bool) -> set[int]:
     """Python counterpart of :func:`not_a_later_copy_sql` for lineage reads."""
     if not rows or "compacted" not in rows[0].keys():
         return set()
-    return _text_copy_ids(db, rows) | _later_tool_copy_ids(db, rows)
+    skipped = _later_tool_copy_ids(db, rows)
+    if display:
+        skipped.update(_text_copy_ids(db, rows))
+    return skipped
 
 
 def _later_tool_copy_ids(db: Any, rows: Iterable[Any]) -> set[int]:

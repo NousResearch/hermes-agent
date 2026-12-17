@@ -189,7 +189,7 @@ def test_reattach_preserves_child_controls_including_late_registration(runtime, 
     server, owner, old, call = runtime
     new = type("Transport", (), {"write": lambda self, frame: True})()
     transcript = tmp_path / "child.txt"
-    transcript.write_text("live child output")
+    transcript.write_text("live child output", encoding="utf-8")
     steered, stopped = [], []
 
     def register(sid):
@@ -357,3 +357,42 @@ def test_list_surfaces_failed_delegations_that_outlived_the_live_roster(runtime)
     assert snapshot["outcomes"] == [{"delegation_id": "d-mine", "task_index": 0, "status": "error"}] + [
         {"delegation_id": "d-fan", "task_index": i, "status": "failed" if i == 24 else "completed"}
         for i in range(25)]
+
+
+def test_idle_reloaded_chat_reads_its_finished_fanout_by_stored_key(runtime):
+    """#171421: a Desktop reload remounts an idle chat with no agent built yet. The gateway-run fan-out
+    stored its row under the conversation's key (no UI sid), so the card must still settle from it;
+    another conversation's row never leaks in."""
+    import time
+
+    from agent.subagents import background as bg
+
+    _server, owner, _transport, call = runtime
+    assert owner.get("agent") is None
+    for did, parent in (("d-fan", "parent"), ("d-other", "someone-else")):
+        bg._persist_dispatch({"delegation_id": did, "session_key": f"agent:main:local:dm:{parent}",
+                              "origin_ui_session_id": "", "parent_session_id": parent,
+                              "dispatched_at": time.time(), "is_batch": True, "goals": ["a", "b", "c"]})
+        bg._persist_completion({"delegation_id": did, "status": "completed", "completed_at": time.time()},
+                               {"results": [{"task_index": i, "status": "completed"} for i in range(3)]})
+
+    assert call("subagent.list")["result"]["outcomes"] == [
+        {"delegation_id": "d-fan", "task_index": i, "status": "completed"} for i in range(3)]
+
+
+def test_idle_reloaded_chat_still_lists_its_running_children(runtime):
+    """Same reload mid-run: children spawned under an earlier UI sid stay listed by the stored key alone."""
+    from agent.subagents.child_run import _register_child
+    from agent.subagents.registry import _unregister_subagent
+
+    server, owner, transport, call = runtime
+    parent = SimpleNamespace(session_id="parent")
+    child = SimpleNamespace(_subagent_id="kid", _delegate_depth=1, model="test", hard_interrupt=lambda m: None)
+    _register_child(child, parent, "task", owner_session_id="ui-before-reload", owner_transport=transport,
+                    owner_session_record={"session_key": "parent"})
+    try:
+        assert [r["subagent_id"] for r in call("subagent.list")["result"]["subagents"]] == ["kid"]
+        server._sessions = {"ui-owner": {**owner, "session_key": "unrelated"}}
+        assert call("subagent.list")["result"]["subagents"] == []
+    finally:
+        _unregister_subagent("kid")

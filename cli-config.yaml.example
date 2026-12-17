@@ -1421,6 +1421,16 @@ agent:
   #     style: "terse"
 
 # =============================================================================
+# ACP (editor clients: `hermes acp`)
+# =============================================================================
+acp:
+  # Creating surfaces whose chats session/list offers an editor. The default
+  # lists only editor threads; add "tui", "cli" or "desktop" to continue those
+  # chats from an editor. A loaded chat keeps its own tools and policy; loading
+  # it from another folder moves it there, as for any ACP session.
+  session_list_surfaces: [acp]
+
+# =============================================================================
 # Gateway Lifecycle
 # =============================================================================
 gateway:

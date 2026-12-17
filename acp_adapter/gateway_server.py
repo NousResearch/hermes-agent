@@ -643,8 +643,10 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
 
     async def list_sessions(self, cursor=None, cwd=None, **kwargs):
         from acp.schema import ListSessionsResponse, SessionInfo
-        from acp_adapter.catalog import catalog_sessions
-        rows = await asyncio.to_thread(catalog_sessions, self._home, cwd)
+        from acp_adapter.catalog import catalog_sessions, listed_surfaces
+        from hermes_cli.config import load_config_readonly
+        rows = await asyncio.to_thread(
+            lambda: catalog_sessions(self._home, cwd, listed_surfaces(load_config_readonly())))
         if cursor:
             index = next((i for i, row in enumerate(rows) if row["session_id"] == cursor), None)
             rows = [] if index is None else rows[index + 1:]

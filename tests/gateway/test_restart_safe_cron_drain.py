@@ -149,6 +149,8 @@ def test_restart_when_idle_waits_for_a_cron_fire_still_being_claimed(tmp_path, m
         assert release is not None
         assert runner._awaitable_work_count() == baseline + 1
         assert restart_when_idle._idle(runner) is False
+        assert "cron_admission(" in restart_when_idle._log_view(runner._describe_active_work())
     finally:
         release()
+    assert "cron_admission(" not in restart_when_idle._log_view(runner._describe_active_work())
     assert runner._awaitable_work_count() == baseline

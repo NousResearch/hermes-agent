@@ -252,6 +252,31 @@ test('non-identity connection DELETE tears down the logical pool and deletes the
   ])
 })
 
+test('This device DELETE dispatches pinned to this machine; a remote source keeps its own route', async () => {
+  const scopes: Record<string, unknown> = {}
+
+  for (const kind of ['local', 'ssh']) {
+    await dispatchConnectionScopedProfileDelete(
+      { connectionId: kind === 'local' ? 'local' : 'build-host', method: 'DELETE', path: '/api/profiles/worker' },
+      {
+        ...deps,
+        acquire: () => () => undefined,
+        connectionKind: () => kind,
+        dispatch: async (routeProfile, scope) => {
+          assert.equal(routeProfile, null)
+          scopes[kind] = scope
+
+          return 'deleted'
+        },
+        prepareLocal: async () => undefined,
+        teardownConnection: async () => undefined
+      }
+    )
+  }
+
+  assert.deepEqual(scopes, { local: { thisDeviceOnly: true }, ssh: { thisDeviceOnly: false } })
+})
+
 test('connection-scoped default DELETE rejects before gate, preparation, teardown, or dispatch', async () => {
   const events: string[] = []
 

@@ -618,12 +618,23 @@ export function resolveRegistryLocalRoute(
     authHost?: boolean
     globalRemote?: boolean
     localProfileExists?: boolean
+    /** The primary backend (what an unprofiled delegation dials) resolves remote. */
+    primaryRemote?: boolean
     profileRemoteOverride?: boolean
+    /** The caller mutates THIS machine (an explicit This device profile delete). */
+    thisDeviceOnly?: boolean
   } = {}
 ): RegistryLocalRoute {
   const raw = String(profile ?? '').trim()
   const profileKey = raw || 'default'
   const concrete = raw.length > 0
+
+  // A This device mutation must reach this machine's runtime. Delegating follows the v1 route, which
+  // for an override or (unprofiled) a remote primary is another host: an explicit local profile
+  // DELETE would then remove that host's same-named profile.
+  if (opts.thisDeviceOnly && (opts.profileRemoteOverride || (!concrete && opts.primaryRemote))) {
+    return { delegate: false, poolKey: `${backendScopePrefix(LOCAL_CONNECTION_ID)}${profileKey}` }
+  }
 
   // The Nous auth host (the local gateway that mints Hermes Cloud passes) is THIS machine's default
   // profile, always: a remote override saved for it, or a remote primary, must not route it there.

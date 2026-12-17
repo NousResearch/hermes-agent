@@ -785,6 +785,18 @@ test('registry local route: v1 REMOTE global mode forces a genuinely-local backe
   assert.notEqual(route.poolKey, backendScopeKey(LOCAL_CONNECTION_ID, 'default'))
 })
 
+test('registry local route: a This device mutation never delegates to a remote primary or override', () => {
+  // An explicit This device profile DELETE dispatches unprofiled. Delegating would follow the primary's
+  // route (a remote override on the active profile) and delete the remote host's same-named profile.
+  const local = { delegate: false, poolKey: 'conn:local::default' }
+
+  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true, primaryRemote: true }), local)
+  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true, profileRemoteOverride: true }), local)
+  // Control: a genuinely local primary keeps the byte-identical delegation, and only the mutation opts in.
+  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true }), { delegate: true, poolKey: 'default' })
+  assert.deepEqual(resolveRegistryLocalRoute(null, { primaryRemote: true }), { delegate: true, poolKey: 'default' })
+})
+
 test('registry local route: a per-profile remote override delegates to the override (#90477)', () => {
   // The per-profile SSH/remote override is the authoritative route for that
   // profile. Forcing local here made the roster list the profile via its

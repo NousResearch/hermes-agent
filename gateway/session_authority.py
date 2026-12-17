@@ -61,6 +61,7 @@ def admission_row(record):
         return None
     row = asdict(record)
     row.pop('queued_owner_epoch', None)
+    row.pop('batch', None)
     return row
 
 
@@ -1529,6 +1530,10 @@ class SessionAuthority:
             if first is not None and live.source.platform == Platform.LOCAL:
                 from gateway.session_local_recovery import restore_local_session
                 restore_local_session(self, ref.session_id)
+            from gateway.session_queue_batch import claim_ready, compile_claim, ready_batch
+            batch = await ready_batch(self, ref, live, pending)
+            prepared = compile_claim(first, batch)
+            if first is not None and live.source.platform == Platform.LOCAL:
                 if first['request_id'].startswith('hosted:'):
                     from gateway.session_hosted_transport import check_remote_hosted_admission
                     if not await asyncio.to_thread(check_remote_hosted_admission, self, ref, first):
@@ -1562,7 +1567,7 @@ class SessionAuthority:
                 # job's session is about to refuse: reopening for it would leave a finished run looking
                 # unfinished, and its Inbox item no longer continuable. Decided on the owner loop (only
                 # reads owner-owned maps, and skips the off-loop write entirely when refused).
-                if not noted_completion(first) and not refuses_input(self, ref, first):
+                if not noted_completion(prepared) and not refuses_input(self, ref, prepared):
                     await tracked_write(self, partial(reopen_local_session, self, ref), runner=store.aio.call)
             if first is not None and 'native_text_v1' in first['payload']:
                 from gateway.session_envelope import check_native_route
@@ -1591,30 +1596,7 @@ class SessionAuthority:
                 # waits queued, as main's pending slot did; /stop and /new still cancel it.
                 return 'classic_busy', first
             self._require_admission_open()
-            from gateway.session_runtime_workers import tracked_write
-            live.rescan = False  # a _schedule from here on may not be visible to this claim's read
-            # The row these checks validated, never whichever is first when the write runs: a
-            # cancellation commits from a worker thread and can advance the FIFO at any point.
-            head = first['admission_id'] if first is not None else None
-
-            async def stamp(claimed):
-                # A claim that commits after a drain or retirement began, or whose row a person's Stop
-                # held while this write ran (``session_queue_hold``), goes back to the queue unstarted.
-                if claimed:
-                    try:
-                        self._require_admission_open()
-                    except AuthorityRefusal:
-                        await self._return_claim(store, claimed)
-                        raise
-                    if claimed.request_id in live.held_requests:
-                        await self._return_claim(store, claimed)
-                        # The Stop's hold may have published this row as started: show it queued (held).
-                        self._publish_pending(ref)
-                        return 'held'
-                return self._stamp_claim(ref, live, admission_row(claimed) if claimed else claimed)
-            row = await tracked_write(self, lambda: store.admissions.claim(
-                epoch=self.epoch, session_id=ref.session_id, gate=self.gate_refusal(), head=head),
-                then=stamp, runner=store.aio.call)
+            row = await claim_ready(self, store, ref, live, prepared, batch)
             # Input scheduled while this claim's transaction ran may postdate its read: re-read
             # instead of letting the drain exit idle over a committed admission.
             return (False if row is None and live.rescan else row), first
@@ -1623,7 +1605,9 @@ class SessionAuthority:
         """Undo a committed claim whose turn never started, retried every second for as long as the
         handover's join waits for this task."""
         returned = partial(store.admissions.return_claim, epoch=self.epoch, admission_id=claimed.admission_id,
-                           generation=claimed.generation, queued_owner_epoch=claimed.queued_owner_epoch)
+                           generation=claimed.generation, queued_owner_epoch=claimed.queued_owner_epoch,
+                           **({'batch': {r.admission_id: r.queued_owner_epoch for r in claimed.batch}}
+                              if claimed.batch else {}))
         while True:
             try:
                 await store.aio.call(returned)

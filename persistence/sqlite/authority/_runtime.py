@@ -145,6 +145,17 @@ def _admission(conn, admission_id):
     return row
 
 
+def _execution_rows(conn, row):
+    """Every live member of ``row``'s execution in FIFO order: the started or unknown rows on its target at its
+    ``(owner_epoch, generation)``. A grouped claim starts its head and siblings at one generation, and every verb
+    moves them together, so the shared generation is the durable group key. ``[row]`` for a row with no generation."""
+    if row['generation'] is None:
+        return [row]
+    return conn.execute("SELECT * FROM session_admissions WHERE target_session_id=? AND status IN ('started','unknown') "
+                        "AND owner_epoch IS ? AND generation=? ORDER BY seq",
+                        (row['target_session_id'], row['owner_epoch'], row['generation'])).fetchall() or [row]
+
+
 def _retire_admission_workers(conn, row, owner_epoch):
     """Retire the worker rows this admission's generation owns on BOTH the logical
     FIFO owner and its current physical transcript (reset/compression move the private

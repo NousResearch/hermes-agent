@@ -314,6 +314,8 @@ def row_turn_author(policy, row):
 
 async def execute_admission(authority, ref, row):
     busy_turn_started(row['admission_id'])
+    for sibling in row.get('batch_ids', ()):
+        busy_turn_started(sibling)
     # The admission's latency trace covers every path below (no-viewer, cron, managed included) and
     # leaves the drain task's context when the row ends, however it ends.
     with claimed_turn_trace(row['admission_id'], ref.session_id):

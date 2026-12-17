@@ -57,6 +57,49 @@ def _process_event(authority, ref, target, name='proc_busy'):
 
 
 @pytest.mark.asyncio
+async def test_one_claim_drains_the_ready_snapshot_in_order(tmp_path, monkeypatch):
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        authority.sessions[ref.session_id].subscribers['watching'] = actor
+        for i in range(10):
+            if i in (3, 7):
+                _human(authority, ref, f'human-{i}', f'item-{i}')
+            else:
+                kind = 'async_delegation' if i % 2 else 'completion'
+                await _deliver(runner, authority, ref, (kind, f'item-{i}', i))
+        live = authority.sessions[ref.session_id]
+        claimed, _ = await authority._claim_next(ref, live)
+        text = claimed['payload']['text']
+        assert [text.count(f'item-{i}') for i in range(10)] == [1] * 10
+        assert [text.index(f'item-{i}') for i in range(10)] == sorted(text.index(f'item-{i}') for i in range(10))
+        _human(authority, ref, 'late', 'next turn')
+        rows = authority.persistence.admissions.list(session_id=ref.session_id)
+        assert [r.request_id for r in rows if r.status == 'queued'] == ['late']
+        authority.persistence.admissions.settle(epoch=authority.epoch, admission_id=claimed['admission_id'],
+                                               generation=claimed['generation'], outcome='completed')
+        assert [r.request_id for r in authority.persistence.admissions.list(session_id=ref.session_id)] == ['late']
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_separately_admitted_results_run_as_one_turn(tmp_path, monkeypatch):
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        authority.sessions[ref.session_id].subscribers['watching'] = actor
+        target = _target(runner, authority, ref)
+        seen = _turns(runner, authority, target)
+        for i in range(10):
+            kind = 'async_delegation' if i % 2 else 'completion'
+            await _deliver(runner, authority, ref, (kind, f'job-{i}', i))
+        await authority._drain(ref)
+        assert seen == [('\n\n'.join(f'[finished] RESULT_job-{i}' for i in range(10)), 0)]
+        assert [r['outcome'] for r in _admissions(authority, ref)] == ['completed'] * 10
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
 async def test_busy_session_keeps_the_completion_durably_until_its_turn(tmp_path, monkeypatch):
     """No ``session_busy`` refusal (so no delivery-failure budget): the completion is committed behind
     the running input and runs when it reaches the head, as the turn a process exit resumes."""

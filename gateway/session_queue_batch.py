@@ -1,0 +1,171 @@
+"""Compile the authorized FIFO prefix at a turn boundary, never when a viewer edits the queue.
+
+Only the execution copy changes. Each receipt retains its input, fingerprint and queue position
+until the store claims the exact prefix together. Independent executions (commands, hosted tasks,
+API requests, etc.) and changes of sender or reply destination are FIFO boundaries.
+"""
+from copy import deepcopy
+
+from gateway.config import Platform
+from gateway.session_completion_notes import _NOTED_PRODUCERS, _producer
+from gateway.session_operator import check_local_input, is_viewer_input
+from persistence.core.errors import AuthorityRefusal
+from session_rules.automation import automation_descriptor
+
+
+def _viewer_key(row):
+    payload = row['payload']
+    if (not is_viewer_input(row) or payload.get('finite') or payload.get('unattended')
+            or payload.get('hermes_launched') or 'kanban_card_v1' in payload
+            or payload['text'].lstrip().startswith('/') or payload.get('display_v1', {}).get('kind')):
+        return None
+    cli = payload.get('cli_turn_v1', {})
+    if 'model_override' in cli:
+        return None
+    return (row['principal_id'], payload.get('local_operator_v1'), payload.get('surface_v1'),
+            cli.get('turn_author'), cli.get('clarify_batch'))
+
+
+def _native_key(row):
+    native = row['payload'].get('native_text_v1', {})
+    if (not native or 'webhook_delivery' in native or 'media' in native or 'message_type' in native
+            or row['payload']['text'].lstrip().startswith('/')):
+        return None
+    # A provider id and timestamp identify a message, not its author or reply anchor.
+    context = {k: v for k, v in native.items() if k not in ('timestamp', 'event')}
+    event = {k: v for k, v in native['event'].items() if k not in ('message_id', 'platform_update_id')}
+    return row['principal_id'], context, event
+
+
+def _kind(live, row):
+    descriptor = automation_descriptor(row['payload'])
+    if descriptor:
+        if _producer(descriptor['identity']) not in _NOTED_PRODUCERS:
+            return None
+        # A transcript-only note has no turn to batch. Keep its own identity and never
+        # let an unrelated process exit turn a watch notice into an unattended wake.
+        if (live.source.platform == Platform.LOCAL and not live.subscribers
+                and not (descriptor.get('resumes_parent') or descriptor.get('wakes_parent'))):
+            return None
+        return 'result', (row['principal_id'], descriptor.get('turn_author'),
+                          row['payload'].get('native_text_v1', {}).get('source'))
+    key = _native_key(row) if 'native_text_v1' in row['payload'] else _viewer_key(row)
+    return ('prompt', key) if key is not None else None
+
+
+async def _validate(authority, ref, live, row):
+    if 'native_text_v1' in row['payload']:
+        from gateway.session_envelope import check_native_route
+        await check_native_route(authority.runner, row['payload'], authority.physical_target(ref), live.source,
+                                 authority.runner._adapter_for_source(live.source))
+    elif 'local_automation_v1' in row['payload']:
+        from gateway.session_automation import check_local_automation
+        check_local_automation(authority, ref, row)
+    else:
+        check_local_input(authority, ref, row)
+
+
+async def ready_batch(authority, ref, live, pending):
+    """Preflight every follower. A refusal is the follower's, never the head's."""
+    queued = [r for r in pending if r['status'] == 'queued']
+    if len(queued) < 2 or live.source.platform == Platform.API_SERVER:
+        return []
+    keys, batch = {}, []
+    size = 0
+    for row in queued:
+        kind = _kind(live, row)
+        if not kind or row['request_id'] in live.held_requests:
+            break
+        name, key = kind
+        if keys.setdefault(name, key) != key:
+            break
+        # A native reply needs its own delivery envelope. An unviewed result may be a
+        # transcript-only note; never turn one into user input to force a wake.
+        if len(keys) > 1 and (live.source.platform != Platform.LOCAL or not live.subscribers):
+            break
+        try:
+            if batch:
+                await _validate(authority, ref, live, row)
+            if media := row['payload'].get('attachments_v1'):
+                from gateway.session_ingress_media import validate_media_batch_size
+                size += sum(item['size'] for item in media['media'])
+                validate_media_batch_size([size])
+        except AuthorityRefusal:
+            break
+        batch.append(row)
+    return batch if len(batch) > 1 else []
+
+
+def _join(rows, *, api=False):
+    mixed = len({bool(automation_descriptor(r['payload'])) for r in rows}) > 1
+    parts = []
+    for row in rows:
+        payload = row['payload']
+        text = payload.get('cli_turn_v1', {}).get('api_text', payload['text']) if api else payload['text']
+        if mixed:
+            label = 'Internal notification, not user input' if automation_descriptor(payload) else 'User message'
+            text = f'[{label}]\n{text}'
+        parts.append(text)
+    return '\n\n'.join(parts)
+
+
+def compile_claim(claim, batch):
+    if not claim or not batch:
+        return claim
+    prompts = [r for r in batch if not automation_descriptor(r['payload'])]
+    payload = deepcopy((prompts or batch)[0]['payload'])
+    payload['text'] = _join(batch)
+    if prompts:
+        if any('api_text' in r['payload'].get('cli_turn_v1', {}) for r in prompts):
+            payload.setdefault('cli_turn_v1', {})['api_text'] = _join(batch, api=True)
+        attachments = [r['payload']['attachments_v1'] for r in prompts if 'attachments_v1' in r['payload']]
+        if attachments:
+            payload['attachments_v1'] = {key: [part for item in attachments for part in item[key]]
+                                         for key in ('media', 'media_types')}
+    else:
+        descriptors = [automation_descriptor(r['payload']) for r in batch]
+        merged = automation_descriptor(payload)
+        merged['identities'] = sorted({i for d in descriptors for i in d.get('identities', [d['identity']])})
+        if 'display_kind' in merged:
+            merged['display_text'] = f"{len(merged['identities'])} background results"
+        if any(d.get('notification_category') != 'diagnostic' for d in descriptors):
+            merged.pop('notification_category', None)
+        for flag in ('resumes_parent', 'wakes_parent'):
+            if any(d.get(flag) for d in descriptors):
+                merged[flag] = True
+    return dict(claim, payload=payload, batch_ids=tuple(r['admission_id'] for r in batch[1:]))
+
+
+async def claim_ready(authority, store, ref, live, prepared, batch):
+    """Claim precisely the validated snapshot, or ask the pump to retry."""
+    from gateway.session_authority import admission_row
+    from gateway.session_runtime_workers import tracked_write
+    live.rescan = False  # a _schedule from here on may not be visible to this claim's read
+    # The row these checks validated, never whichever is first when the write runs: a
+    # cancellation commits from a worker thread and can advance the FIFO at any point.
+    head = prepared['admission_id'] if prepared is not None else None
+
+    async def stamp(claimed):
+        # A claim that commits after a drain or retirement began, or whose row a person's Stop
+        # held while this write ran (``session_queue_hold``), goes back to the queue unstarted.
+        if claimed:
+            try:
+                authority._require_admission_open()
+            except AuthorityRefusal:
+                await authority._return_claim(store, claimed)
+                raise
+            if claimed.request_id in live.held_requests or any(
+                    r['request_id'] in live.held_requests for r in batch):
+                await authority._return_claim(store, claimed)
+                # The Stop's hold may have published this row as started: show it queued (held).
+                authority._publish_pending(ref)
+                return 'held'
+        row = admission_row(claimed) if claimed else claimed
+        if row and batch:
+            row.update(payload=prepared['payload'], batch_ids=followers)
+        return authority._stamp_claim(ref, live, row)
+    followers = (prepared or {}).get('batch_ids', ())
+    return await tracked_write(authority, lambda: store.admissions.claim(
+        epoch=authority.epoch, session_id=ref.session_id, gate=authority.gate_refusal(), head=head,
+        **({'batch': followers} if followers else {})),
+        then=stamp, runner=store.aio.call)

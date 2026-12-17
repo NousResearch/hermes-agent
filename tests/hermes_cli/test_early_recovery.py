@@ -46,7 +46,10 @@ def test_marker_requests_pm_repair_then_clears(tmp_path, monkeypatch, capsys, ma
     assert capsys.readouterr().out == ""
 
 
-@pytest.mark.parametrize("body", ["", "not json", '{"attempts": 1}', "started=1\npid=0\n"])
+@pytest.mark.parametrize("body", [
+    "", "not json", '{"attempts": 1}', "started=1\npid=0\n",
+    '{"attempts": ' + "[" * 100_000 + "0" + "]" * 100_000 + "}",  # nesting past the JSON decoder's recursion
+], ids=["empty", "not-json", "json", "key-value", "deep-nesting"])
 def test_failed_repair_keeps_marker_and_stops_at_retry_limit(tmp_path, monkeypatch, capsys, body):
     root = _project(tmp_path)
     marker = root / ".update-incomplete"

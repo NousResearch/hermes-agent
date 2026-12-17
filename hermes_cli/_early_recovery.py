@@ -100,7 +100,7 @@ def _read_marker_attempts(marker_path: Path) -> int:
         if type(attempts) is not int:  # only our writers' ints count: Infinity/NaN/true never reach int()
             raise TypeError(attempts)
         return max(0, attempts)
-    except (ValueError, AttributeError, TypeError):
+    except (ValueError, AttributeError, TypeError, RecursionError):  # RecursionError: a deeply nested marker
         for line in reversed(raw.splitlines()):
             key, separator, value = line.partition("=")
             if separator and key.strip() == "attempts":

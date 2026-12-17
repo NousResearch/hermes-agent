@@ -267,7 +267,9 @@ const draftKey = (versionHash: string, pick: ArtifactNotePick) =>
     pick.rect.x,
     pick.rect.y,
     pick.rect.width,
-    pick.rect.height
+    pick.rect.height,
+    pick.scroll?.x,
+    pick.scroll?.y
   ])
 
 const draftStateFor = (artifactId: string): ArtifactNoteDraftState =>

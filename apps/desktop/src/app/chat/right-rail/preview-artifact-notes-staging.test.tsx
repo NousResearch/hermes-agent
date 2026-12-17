@@ -186,6 +186,34 @@ describe('artifact notes staging', () => {
     expect($artifactNotes.get()[artifactId]).toHaveLength(1)
   })
 
+  it('never carries the previous draft or its notes into a reused session id during a read', async () => {
+    const { wipeSessionListsForGatewaySwitch } = await import('@/store/gateway-switch')
+    const writes: string[] = []
+    const stop = onComposerDraftRequests(
+      { getIds: () => ['session-src'], isActive: () => false },
+      {
+        read: () => {
+          wipeSessionListsForGatewaySwitch()
+
+          return 'private original draft'
+        },
+        write: text => writes.push(text) > 0
+      }
+    )
+    offs.push(stop, showVisibleSurface('main'))
+    await stageOneNote('session-src', 'Switch', 'Old note')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add 1 to composer' }))
+    })
+    expect(writes).toEqual([])
+  })
+
+  it('separates area drafts at the same viewport position on different parts of a page', () => {
+    const pick = { kind: 'area' as const, label: '', quote: '', rect: { height: 20, width: 80, x: 10, y: 30 } }
+    const at = (y: number) => openArtifactNoteDraft('a', 'hash', 1, { ...pick, scroll: { x: 0, y } })
+    expect(at(0).key).not.toBe(at(640).key)
+  })
+
   it('a gateway switch wipes notes and drafts, and a stage acknowledged after it edits nothing', async () => {
     const { wipeSessionListsForGatewaySwitch } = await import('@/store/gateway-switch')
     const source = mountComposer(['session-src'])

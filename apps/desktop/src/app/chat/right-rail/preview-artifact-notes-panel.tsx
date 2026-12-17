@@ -191,13 +191,16 @@ export function ArtifactNotesPanel({
     setBusy(true)
 
     try {
-      if (!(await stageComposerReview([sessionId], formatArtifactNotesPrompt(title, batch)))) {
-        notifyError(new Error(copy.notesNoComposer), copy.notesNoComposer)
+      const stillCurrent = () => epoch === artifactNotesEpoch()
+      const staged = await stageComposerReview([sessionId], formatArtifactNotesPrompt(title, batch), stillCurrent)
 
+      if (!stillCurrent()) {
         return
       }
 
-      if (epoch !== artifactNotesEpoch()) {
+      if (!staged) {
+        notifyError(new Error(copy.notesNoComposer), copy.notesNoComposer)
+
         return
       }
 

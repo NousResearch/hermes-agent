@@ -540,6 +540,8 @@ export interface DraftRequestDetail {
   token: number
   ids: string[]
   active?: boolean
+  /** Append on the owning surface only while the source gateway still owns the notes. */
+  appendReviewIf?: () => boolean
   /** Set-draft payload; absent on read requests. */
   text?: string
   /** Stamped by the first owning surface so a second owner of the same id
@@ -661,9 +663,13 @@ export const requestComposerSetDraft = (ids: string[], text: string, opts?: { ac
  *  `sessionIds` claims each request (see {@link onComposerDraftRequests}).
  *  Resolves true only after that surface acknowledged the write; false — the
  *  caller keeps its notes — when no mounted composer owns the session, the
- *  write was refused, or no reply came within the settle window. The read and
- *  the write settle in one microtask chain, so no input event lands between. */
-export const stageComposerReview = async (sessionIds: readonly string[], text: string): Promise<boolean> => {
+ *  write was refused, or no reply came within the settle window. Read and append on one
+ *  surface in the same event: another composer may reuse the session id. */
+export const stageComposerReview = async (
+  sessionIds: readonly string[],
+  text: string,
+  appendReviewIf: () => boolean
+): Promise<boolean> => {
   const block = text.trim()
   const ids = [...new Set(sessionIds.map(id => id?.trim()).filter(Boolean))] as string[]
 
@@ -671,15 +677,9 @@ export const stageComposerReview = async (sessionIds: readonly string[], text: s
     return false
   }
 
-  const current = await requestComposerGetDraft(ids)
+  const reply = await requestDraftOnce('set', SET_DRAFT_EVENT, { appendReviewIf, ids, text: block, token: ++draftToken })
 
-  if (!current) {
-    return false
-  }
-
-  const existing = (current.text ?? '').replace(/\s+$/, '')
-
-  return requestComposerSetDraft(ids, existing ? `${existing}\n\n${block}` : block)
+  return reply?.ok === true
 }
 
 /** Subscribe one mounted composer to draft read/write requests. `getIds` is
@@ -736,7 +736,9 @@ export const onComposerDraftRequests = (
         })
       )
     } else if (e.type === SET_DRAFT_EVENT) {
-      const ok = handlers.write(e.detail.text ?? '')
+      const { appendReviewIf, text = '' } = e.detail
+      const existing = appendReviewIf ? handlers.read()?.replace(/\s+$/, '') : ''
+      const ok = (!appendReviewIf || appendReviewIf()) && handlers.write(existing ? `${existing}\n\n${text}` : text)
 
       window.dispatchEvent(
         new CustomEvent<DraftReplyDetail>(DRAFT_REPLY_EVENT, { detail: { ok, token: e.detail.token } })

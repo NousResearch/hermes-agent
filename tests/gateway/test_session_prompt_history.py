@@ -178,3 +178,19 @@ async def test_narrowing_neither_creates_a_file_nor_serves_a_peer(connect):
     for method, params in (('prompt.history.list', {}), ('prompt.history.add', {'text': 'x'})):
         assert (await peer(method, params))['error']['data']['reason'] == 'permission_denied'
     assert stat.S_IMODE(path.stat().st_mode) == 0o644
+
+
+@pytest.mark.asyncio
+async def test_desktop_and_tui_read_one_fact_about_the_filter(tmp_path, monkeypatch):
+    """Desktop reads the filter from `client.capabilities` and the TUI from `runtime.describe`. They are two
+    clients of one owner, so the two answers must agree: a client that recalls prompts asks only on a yes."""
+    from tests.tui_gateway.test_client_identity_hello import _hello_connection, _request
+
+    conn, connection, peer = await _hello_connection(tmp_path, monkeypatch)
+    try:
+        desktop = (await _request(connection, peer, 1, {'server_requests': True}))['result']
+        tui = 'prompt-history-filter-v1' in (await connection.describe(None, {}))['capabilities']
+        assert desktop['canonical_prompt_history_filter'] is tui is True
+    finally:
+        await connection.close()
+        await conn.connection.close()

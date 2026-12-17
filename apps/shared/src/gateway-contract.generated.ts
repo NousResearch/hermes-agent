@@ -2167,6 +2167,7 @@ export interface ClientCapabilitiesResult {
   server_requests: string[]
   declines_not_shown?: boolean
   canonical_clarify_batch?: boolean
+  canonical_prompt_history_filter?: boolean
   client_activity?: boolean
   client_activity_connection?: boolean
   project_sessions_paging?: boolean
@@ -7790,7 +7791,7 @@ export interface CanonicalRpcMethods {
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
   /** Append one prompt the owner sent from Desktop or the TUI to the profile's prompt history (skipped when it repeats the newest entry or has a credential shape). */
   'prompt.history.add': { params: PromptHistoryAddParams; result: PromptHistoryAddResult }
-  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI writes), for the composer suggestions of Desktop and the Up arrow of the TUI. A prompt with a credential shape is left out. An owner that does this advertises `prompt-history-filter-v1` in `runtime.describe`; an older owner serves the whole file, so a client that recalls prompts waits for the capability. */
+  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI writes), for the composer suggestions of Desktop and the Up arrow of the TUI. A prompt with a credential shape is left out. An owner that does this advertises `prompt-history-filter-v1` in `runtime.describe` (and `canonical_prompt_history_filter` in `client.capabilities`, which Desktop reads); an older owner serves the whole file, so a client that recalls prompts waits for the capability. */
   'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
   /** Current receipt of one admission the caller submitted (or controls). */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }

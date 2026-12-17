@@ -17,6 +17,9 @@ import { completionOwnerKey, requestCompletion } from './hooks/completion-route'
  * minute while the user types, so prompts typed in a terminal meanwhile show
  * up. A backend that predates the method answers with an error: the cache
  * stays empty and the composer still completes from this chat's own messages.
+ * An owner that has the methods but did not say it filters credential-shaped
+ * prompts (`client.capabilities`) is never asked, and the cache stays empty the
+ * same way: the gateway client refuses both methods before anything is written.
  */
 const REFRESH_MS = 60_000
 const MAX_ENTRIES = 1000

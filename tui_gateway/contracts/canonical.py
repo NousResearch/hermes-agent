@@ -161,7 +161,8 @@ canonical_method("prompt.history.list", params=ProfileParams, result=PromptHisto
                  doc="The machine owner's prompt history (`<profile home>/.hermes_history`, the file the "
                      "classic CLI writes), for the composer suggestions of Desktop and the Up arrow of the TUI. "
                      "A prompt with a credential shape is left out. An owner that does this advertises "
-                     "`prompt-history-filter-v1` in `runtime.describe`; an older owner serves the whole file, "
+                     "`prompt-history-filter-v1` in `runtime.describe` (and `canonical_prompt_history_filter` in "
+                     "`client.capabilities`, which Desktop reads); an older owner serves the whole file, "
                      "so a client that recalls prompts waits for the capability.")
 canonical_method("prompt.history.add", params=PromptHistoryAddParams, result=PromptHistoryAddResult,
                  doc="Append one prompt the owner sent from Desktop or the TUI to the profile's prompt history "

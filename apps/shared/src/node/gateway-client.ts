@@ -18,6 +18,7 @@ import {
   JsonRpcGatewayError,
   JsonRpcRequestChannel,
   type JsonRpcRequestChannelOptions,
+  PROMPT_HISTORY_METHODS,
   type ServerRequest,
   wireFrameText
 } from '../json-rpc-channel.js'
@@ -33,14 +34,6 @@ const WS_CLOSING = 2
 const WS_CLOSED = 3
 
 const PROMPT_HISTORY_FILTER = 'prompt-history-filter-v1'
-
-// Methods that only an owner advertising the capability may receive. An older owner has these methods and
-// no filter: `prompt.history.add` stores whatever it is sent and `.list` serves the whole file. A Map, not an
-// object: a method name is looked up as data and must not find `constructor` or `toString`.
-const CAPABILITY_GATED_METHODS: ReadonlyMap<string, string> = new Map([
-  ['prompt.history.add', PROMPT_HISTORY_FILTER],
-  ['prompt.history.list', PROMPT_HISTORY_FILTER]
-])
 
 // Keepalive + dead-connection detection (issue #32997) lives in
 // @hermes/shared's JsonRpcRequestChannel; these re-exports keep the TUI's
@@ -964,10 +957,9 @@ export class GatewayClient extends EventEmitter {
       // (`channel.request` sends before it returns): a caller's earlier look at `promptHistoryFilter` cannot
       // see that the transport was replaced since (a heartbeat drop, a redial that `ensureAttachedWebSocket`
       // or `request` made), so a method that needs a capability is checked here, on the socket that it leaves on.
-      const needs = CAPABILITY_GATED_METHODS.get(method)
-
-      if (needs && !this.holds(needs)) {
-        return Promise.reject(new Error(`owner not known to advertise ${needs}: ${method}`))
+      // The methods are the channel's shared set (`PROMPT_HISTORY_METHODS`), which Desktop gates too.
+      if (PROMPT_HISTORY_METHODS.has(method) && !this.holds(PROMPT_HISTORY_FILTER)) {
+        return Promise.reject(new Error(`owner not known to advertise ${PROMPT_HISTORY_FILTER}: ${method}`))
       }
 
       return this.channel.request<T>(method, params, timeoutMs, undefined, () => this.notConnected(method))

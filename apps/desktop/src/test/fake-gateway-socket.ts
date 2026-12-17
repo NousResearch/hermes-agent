@@ -19,6 +19,10 @@ export class FakeWebSocket {
   static openDelayMs = 0
   // The next socket's gateway.ready payload (e.g. a `replay_epoch` naming the server process).
   static readyPayload: Record<string, unknown> = {}
+  // What a current owner's `client.capabilities` answer carries besides `server_requests`. null = the fake
+  // never answers it (a peer older than the handshake). A test that needs an owner that filters prompt
+  // history sets `{ canonical_prompt_history_filter: true }` and restores null when it ends.
+  static capabilities: Record<string, unknown> | null = null
 
   readyState = 0
   private listeners: Record<string, Set<Listener>> = {}
@@ -70,6 +74,18 @@ export class FakeWebSocket {
     try {
       frame = JSON.parse(data) as { id?: unknown; method?: string }
     } catch {
+      return
+    }
+
+    if (frame.method === 'client.capabilities' && FakeWebSocket.capabilities) {
+      this.emit('message', {
+        data: JSON.stringify({
+          jsonrpc: '2.0',
+          id: frame.id,
+          result: { server_requests: [], ...FakeWebSocket.capabilities }
+        })
+      })
+
       return
     }
 

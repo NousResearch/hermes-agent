@@ -172,6 +172,8 @@ beforeEach(() => {
   FakeWebSocket.mode = 'open'
   FakeWebSocket.instances = []
   FakeWebSocket.pingMode = 'pong'
+  // The owners here are current ones: they answer `client.capabilities` and filter prompt history.
+  FakeWebSocket.capabilities = { canonical_prompt_history_filter: true }
   connectionApplied = null
   clearNotifications()
   ;(globalThis as { WebSocket: unknown }).WebSocket = FakeWebSocket
@@ -203,6 +205,7 @@ afterEach(() => {
   endGatewaySwitch()
   vi.useRealTimers()
   vi.restoreAllMocks()
+  FakeWebSocket.capabilities = null
   ;(globalThis as { WebSocket: unknown }).WebSocket = originalWebSocket
   delete (window as { hermesDesktop?: unknown }).hermesDesktop
 })

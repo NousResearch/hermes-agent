@@ -186,12 +186,14 @@ def export_board(
 def _available_slug(preferred: str) -> str:
     """``preferred`` or the first free ``<preferred>-N``. ``default`` always
     exists, so a default-board export lands as ``default-2``."""
-    if not kb.board_exists(preferred):
+    # Discovery ignores directories without board.json, but init_db would
+    # reopen a kanban.db left there by an interrupted import.
+    if preferred != kb.DEFAULT_BOARD and not kb.board_dir(preferred).exists():
         return preferred
     # Leave headroom for the suffix inside the 64-char slug limit.
     stem = preferred[:58].rstrip("-_") or "board"
     n = 2
-    while kb.board_exists(f"{stem}-{n}"):
+    while kb.board_dir(f"{stem}-{n}").exists():
         n += 1
     return f"{stem}-{n}"
 

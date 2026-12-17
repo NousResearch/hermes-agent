@@ -276,6 +276,25 @@ def test_slug_collision_creates_a_new_board(kanban_root, tmp_path):
     assert len(_tasks_by_title(first["board"])) == 2
 
 
+def test_import_skips_db_only_directories(kanban_root, tmp_path):
+    _seed_board()
+    archive = kt.export_board("alpha", str(tmp_path / "alpha"))["archive"]
+    kanban_root("target")
+    for slug in ("alpha", "alpha-2"):
+        folder = kb.board_dir(slug)
+        folder.mkdir(parents=True)
+        with kbc.connect_closing(db_path=folder / "kanban.db") as conn:
+            kb.create_task(conn, title="prior task")
+
+    result = kt.import_board(archive)
+
+    assert result["board"] == "alpha-3"
+    assert set(_tasks_by_title(result["board"])) == {"scratch task", "worktree task"}
+    for slug in ("alpha", "alpha-2"):
+        assert not kb.board_exists(slug)
+        assert set(_tasks_by_title(slug)) == {"prior task"}
+
+
 def test_import_never_targets_the_default_board(kanban_root, tmp_path):
     with kbc.connect_closing(board="default") as conn:
         kb.create_task(conn, title="exported default task")

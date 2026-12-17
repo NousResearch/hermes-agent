@@ -20,7 +20,7 @@ import hermes_constants
 
 from persistence.sqlite._state.dbfile import _connect_tracked_db
 from persistence.core.admin import BROWSE_RECONCILE_BUDGET_S, BROWSE_RECONCILE_PURPOSE
-from persistence.core.errors import CorruptStoreError, DeclarativeDrift
+from persistence.core.errors import CorruptStoreError, DeclarativeDrift, PersistenceError
 
 from .._schema import apply_declared_schema, declared_schema_drift, schema_read_probe_statements
 
@@ -305,25 +305,29 @@ class _LaggingStoreDamaged(CorruptStoreError):
         super().__init__(f'database disk image is malformed (integrity_check: {detail})')
 
 
-def _integrity_problem(path: Path, budget: _Budget):
-    """``PRAGMA integrity_check`` on a read-only connection under *budget*: None when ``ok``, else the
-    first problems. Full integrity_check, not quick_check: quick_check skips index-vs-table content,
-    so an index with the right entry count but the wrong keys passes it. Raises
+def _integrity_problem(path: Path, budget: _Budget | None):
+    """``PRAGMA integrity_check`` on a read-only connection under *budget* (None: no time limit): None
+    when ``ok``, else the first problems. Full integrity_check, not quick_check: quick_check skips
+    index-vs-table content, so an index with the right entry count but the wrong keys passes it. Raises
     :class:`BrowseBudgetExceeded` when the scan cannot finish in time (fail closed: no write)."""
-    budget.check()
+    if budget is not None:
+        budget.check()
+    timeout = {} if budget is None else {'timeout': budget.busy_timeout()}
     try:
         with closing(_connect_tracked_db(path.resolve().as_uri() + '?mode=ro', uri=True, tracking_path=path,
-                                         timeout=budget.busy_timeout())) as conn:
-            budget.arm(conn)
+                                         **timeout)) as conn:
+            if budget is not None:
+                budget.arm(conn)
             rows = conn.execute('PRAGMA integrity_check(3)').fetchall()
     except sqlite3.DatabaseError as exc:
-        if budget.expired:
+        if budget is not None and budget.expired:
             raise BrowseBudgetExceeded('integrity check exceeded the browse time budget') from exc
         from storage_errors import is_malformed_db_error
         if is_malformed_db_error(exc):
             return str(exc)
         raise
-    budget.check()
+    if budget is not None:
+        budget.check()
     problems = [str(r[0]) for r in rows if r and str(r[0]).lower() != 'ok']
     return '; '.join(problems[:3]) or None
 
@@ -401,21 +405,22 @@ def _reserve_for_ddl(home: Path, path: Path, owned):
         yield schema_drift_reason(path) is None
 
 
-def _verify_clean_before_lock(path: Path, too_slow):
+def _verify_clean_before_lock(path: Path, too_slow, *, unbudgeted: bool = False):
     """The pre-lock phase of the browse catch-up: a full read-only integrity scan OUTSIDE gateway.lock
     (it may be slow on a large store and must never block a gateway boot). Returns the file signature
     the scan vouches for. Raises :class:`CorruptStoreError` for a damaged store (latched, so polls do
     not rescan it) and ``too_slow()`` when the scan cannot finish in its budget (remembered for the
-    same signature, so a polling sidebar does not rescan a multi-GB file every few seconds)."""
+    same signature, so a polling sidebar does not rescan a multi-GB file every few seconds).
+    ``unbudgeted`` scans with no time limit, so ``too_slow`` is never called."""
     from persistence.sqlite._state.health import STORAGE_CORRUPT, mark_storage_corrupt, storage_corrupt_reason, storage_state
     if storage_state(path) == STORAGE_CORRUPT:
         raise _LaggingStoreDamaged(storage_corrupt_reason(path) or 'latched corrupt')
     key = str(path.resolve())
     signature = _store_signature(path)
-    if _scan_too_slow.get(key) == signature:
+    if not unbudgeted and _scan_too_slow.get(key) == signature:
         raise too_slow()
     try:
-        problem = _integrity_problem(path, _Budget(BROWSE_INTEGRITY_BUDGET_S))
+        problem = _integrity_problem(path, None if unbudgeted else _Budget(BROWSE_INTEGRITY_BUDGET_S))
     except BrowseBudgetExceeded as exc:
         _scan_too_slow[key] = signature
         raise too_slow() from exc
@@ -529,6 +534,107 @@ def reconcile_drift_for_browse(path: Path) -> bool:
             f'caught up ({after}). Run `hermes sessions repair` for that profile.')
     logger.warning(
         'state.db at %s lagged SCHEMA_SQL (%s); added the missing tables/columns for browsing', path, reason)
+    return True
+
+
+# The idle-store upgrade retries its locked phase: a sibling holding the lock, a DDL cut off by its budget, another
+# connection holding SQLite's write lock or a commit landing after the scan are transient. Each attempt releases the
+# lock, so a booting gateway never waits longer than for one browse.
+_UPGRADE_ATTEMPTS = 3
+_UPGRADE_RETRY_PAUSE_S = 0.5
+
+
+class _ChangedAfterScan(RuntimeError):
+    """The store's bytes moved between its integrity scan and the lock; the scan no longer vouches for them."""
+
+
+def upgrade_declarative_schema(path: Path) -> dict[str, Any]:
+    """Bring an idle store's declared tables and columns up to date: ``{'upgraded': bool, 'error': str | None}``.
+
+    The browse catch-up's two phases for a caller that can wait (backend startup, ``hermes update``). The full
+    integrity scan runs outside every lock with no time limit, and a damaged store is reported, never written. Then,
+    under the profile's gateway runtime lock with the browse purpose, the drift re-check and the additive DDL run
+    inside BROWSE_RECONCILE_BUDGET_S, so a gateway booting meanwhile waits no longer than it waits for a browse. That
+    locked phase is tried up to _UPGRADE_ATTEMPTS times, releasing the lock in between, and a store written since its
+    scan is scanned again first. Nothing is written when a running or lockless legacy gateway owns the store, when the
+    store lacks its history tables, or when every attempt fails; ``error`` names why. No backup copy and no
+    schema_version stamp: the DDL is additive and rolls back whole."""
+    report: dict[str, Any] = {'upgraded': False, 'error': None}
+    try:
+        report['upgraded'] = _upgrade_idle_store(path)
+    except (PersistenceError, RuntimeError, OSError, sqlite3.Error) as exc:
+        report['error'] = str(exc)
+    return report
+
+
+def _upgrade_idle_store(path: Path) -> bool:
+    import time
+    from gateway.runtime_ownership import OwnershipConflict, live_runtime_owner
+    from storage_errors import is_sqlite_lock_error
+
+    reason = schema_drift_reason(path)
+    if reason is None:
+        return False
+    with closing(_connect_tracked_db(path.resolve().as_uri() + '?mode=ro', uri=True, tracking_path=path)) as conn:
+        _require_history_tables(conn)
+    home = path.parent
+
+    def owned(drift, holder=None):
+        who = f' ({holder})' if holder else ''
+        return DeclarativeDrift(f'a running gateway owns the store{who}; it brings the schema up to date ({drift})',
+                                owned=True)
+
+    try:
+        with _reserving(home):
+            pass
+    except OwnershipConflict as exc:
+        if live_runtime_owner(home) is not None:
+            raise owned(reason) from exc
+    signature = None
+    for attempt in range(1, _UPGRADE_ATTEMPTS + 1):
+        if signature is None or _store_signature(path) != signature:
+            if schema_drift_reason(path) is None:
+                return False  # a sibling or this process's own catch-up got there first
+            signature = _verify_clean_before_lock(path, None, unbudgeted=True)
+        # Outside the lock: the holder scan reads every process's open files, and the lock adds nothing to it.
+        if holder := _lockless_gateway_holder(path):
+            raise owned(reason, holder)
+        try:
+            with _reserve_for_ddl(home, path, owned) as current:
+                if current:
+                    return False
+                budget = _Budget(BROWSE_RECONCILE_BUDGET_S)
+                if _store_signature(path) != signature:
+                    raise _ChangedAfterScan()
+                for target in (path, path.parent):  # SQLite creates its journal beside the file
+                    if not os.access(target, os.W_OK):
+                        raise DeclarativeDrift(f'{target} is not writable by this user, so the missing tables/columns '
+                                               'cannot be added; nothing was changed. Fix the permissions, then retry')
+                _apply_additive_schema(path, budget)
+            break
+        except (BrowseBudgetExceeded, _SiblingStillBusy, _ChangedAfterScan, sqlite3.OperationalError) as exc:
+            if isinstance(exc, sqlite3.OperationalError) and not is_sqlite_lock_error(exc):
+                raise
+            if attempt < _UPGRADE_ATTEMPTS:
+                time.sleep(_UPGRADE_RETRY_PAUSE_S)
+                continue
+            if isinstance(exc, _SiblingStillBusy):
+                raise DeclarativeDrift(f'another Hermes process is bringing the store up to date ({exc})') from exc
+            if isinstance(exc, sqlite3.OperationalError):
+                raise DeclarativeDrift(f'another connection kept the store busy ({exc}); nothing was changed') from exc
+            if isinstance(exc, _ChangedAfterScan):
+                changed = f'the store changed after its integrity scan ({reason}); nothing was changed'
+                raise DeclarativeDrift(changed) from exc
+            # Always `-p <profile>`: a sticky active profile retargets a bare `hermes sessions repair`.
+            label = _profile_label_for_home(home)
+            repair = f'hermes -p {label} sessions repair' if label else f'HERMES_HOME={home} hermes sessions repair'
+            raise DeclarativeDrift(
+                f'the additive schema upgrade did not finish within {BROWSE_RECONCILE_BUDGET_S:.0f}s in '
+                f'{_UPGRADE_ATTEMPTS} attempts ({reason}); nothing was changed. Run `{repair}` (it has no time '
+                'limit)') from exc
+    if after := schema_drift_reason(path):
+        raise DeclarativeDrift(f'the store is still behind after the upgrade ({after})')
+    logger.info('state.db at %s lagged SCHEMA_SQL (%s); added the missing tables/columns', path, reason)
     return True
 
 

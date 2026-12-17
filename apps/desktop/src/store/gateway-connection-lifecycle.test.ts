@@ -123,9 +123,9 @@ it('logs the dial scope and profile as data and rethrows the original error', as
   try {
     await expect(requestGatewayForAgent('cloud', 'bot-%s', 'session.list')).rejects.toBe(error)
     expect(log).toHaveBeenCalledWith(
-      '[gateway] dial failed for scope="%s" profile="%s":',
-      'conn:cloud::bot-%s',
-      'bot-%s',
+      '[gateway] dial failed for',
+      'scope="conn:cloud::bot-%s"',
+      'profile="bot-%s":',
       error
     )
   } finally {

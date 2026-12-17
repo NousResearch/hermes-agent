@@ -192,11 +192,9 @@ PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9
 
 
 def _image_seen(requests, marker):
-    """The side request carrying ``marker`` saw the image: a native part, or a path note naming
-    the retained copy (``native-inputs``), never the mutable staging file."""
-    side = [r for r in requests if marker in json.dumps(r['messages'])]
-    sent = json.dumps(side)
-    return bool(side) and ('image_url' in sent or 'native-inputs' in sent) and 'cache/images' not in sent
+    """Check the actual PNG bytes in the model request, not a mention of a path or tool."""
+    return any(marker in json.dumps(r['messages']) and f'data:image/png;base64,{PNG_B64}' in json.dumps(r['messages'])
+               for r in requests)
 
 
 @pytest.mark.platforms("linux")
@@ -206,7 +204,9 @@ def test_side_verbs_deliver_explicit_attachments_and_never_take_the_staged_queue
     unstaged path, a bad shape or a missing file is refused, and nothing joins the parent FIFO."""
     import base64
     from pathlib import Path
-    with owner(tmp_path) as (home, peer, desc):
+    config = {'agent': {'image_input_mode': 'native'},
+              'providers': {'custom': {'models': {'controls-fixture': {'supports_vision': True}}}}}
+    with owner(tmp_path, config=config) as (home, peer, desc):
         async def probe():
             async with websocket(home, desc) as ws:
                 sid = (await rpc(ws, 'session.create', request_id='att', source='tui', toolsets=[]))['result']['session_id']

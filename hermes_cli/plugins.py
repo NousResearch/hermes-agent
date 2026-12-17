@@ -141,7 +141,8 @@ VALID_HOOKS: set[str] = {
     "on_session_open",
     # pre_compression: once before a compaction summary is written (agent loop and gateway /compress;
     # agent/context_engine.py). Kwargs: messages (snapshot), session_id, platform, compression_count,
-    # in_place. Return {"context": str} (or a str): material the summary must keep, sanitized like memory context.
+    # in_place, trigger, deferrable. Return {"context": str} (or a str): material the summary must keep, sanitized
+    # like memory context; {"defer": True} postpones a deferrable (threshold) compaction, once per turn.
     "pre_compression",
     # on_skill_lifecycle: successful skill lifecycle facts (local skill name visible to plugins).
     "on_skill_lifecycle", "subagent_start", "subagent_stop",

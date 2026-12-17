@@ -3701,7 +3701,14 @@ def _run_summary_phase(
                 # Adopted list is fully durable: re-anchor persist idx at the end so the post-
                 # compression flush skips it; run_agent marker sync realigns _session_messages.
                 agent._persist_user_message_idx = len(messages)
-        memory_context = fire_pre_compression(_pre_compress_memory_context(agent, messages, checkpoint_required), messages, agent, in_place=in_place)
+        memory_context = fire_pre_compression(
+            _pre_compress_memory_context(agent, messages, checkpoint_required), messages, agent, in_place=in_place,
+            trigger=attempt.seed.get("trigger_source"), approx_tokens=approx_tokens, forced=force or bypass_cooldown)
+        if memory_context is None:  # a hook deferred this elective pass: nothing was rewritten, hand it back
+            lease.release()
+            agent._compression_blocked_transient = "hook_deferred"  # turn loops read it as a defer, not exhaustion
+            _emit_blocked_attempt_telemetry(agent, attempt.started_at, approx_tokens, attempt.seed, "hook_deferred")
+            return _SummaryPhase(messages=messages, abort_prompt=_existing_system_prompt(agent, system_message))
         compress_fn, compress_kwargs = _resolve_compress_call(
             agent, approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, memory_context=memory_context,
             bypass_cooldown=bypass_cooldown, fresh_summary=fresh_summary,
@@ -3806,13 +3813,8 @@ def _begin_compression_attempt(
     agent._last_compression_attempt_recorded = True
     agent._last_compression_attempt_in_place = None
     agent._compression_skipped_due_to_lock = None
-    # Clear the lock-skip signal at the VERY TOP, before the codex route and the breaker gates below can
-    # early-return (per-attempt state rule, #58630/#69853). A stale ``True``/holder value from a prior
-    # lock-skip must never make a later breaker/codex no-op look like lock contention to the automatic-path
-    # consumers (compression_deferred, #49874) — the second clear before lock acquisition below stays for
-    # the same reason it was added in #69870 and is simply idempotent now.
-    # Transient-block signal (#97488): cleared with the same per-attempt rule; set by the breaker gates
-    # below when a TRANSIENT guard (cooldown / structural backoff) no-ops this pass.
+    # Lock-skip and transient-block signals clear before any early return (#58630/#69853/#97488): a stale value must
+    # not make a later no-op read as lock contention. Transient = a timed guard or a hook's elective defer.
     agent._compression_blocked_transient = None
     started_at = time.monotonic()
     attempt_id = uuid.uuid4().hex
@@ -4015,13 +4017,8 @@ def compress_context(
         _emit_blocked_attempt_telemetry(agent, attempt.started_at, approx_tokens, attempt.seed, block_reason)
         return messages, _existing_system_prompt(agent, system_message)
 
-    # Interrupts/redirects must not tear a summary in half. Use the explicit stop
-    # Event (message fields race) + fence timeout so pool slots free promptly.
-    # Explicit stop surfaces set a separate Event atomically; never infer cause from the racy message
-    # fields. A host timeout also cancels the attempt's commit fence. Feed BOTH into the protected
-    # auxiliary-call seam so the compression owner unwinds promptly while an isolated provider stream
-    # finishes or closes in its daemon worker. Otherwise four timed-out streams retain all four shared
-    # compression-pool slots until the auxiliary stream's longer absolute ceiling expires. See #23975.
+    # Interrupts must not tear a summary in half: feed the explicit stop Event (never the racy message fields) and
+    # the fence's host timeout into the auxiliary-call seam so timed-out streams free their pool slots (#23975).
     _hard_cancel_event = getattr(agent, "_hard_interrupt_requested", None)
     phase = _run_summary_phase(
         agent, messages, lease=lease, in_place=in_place, checkpoint_required=checkpoint_required,

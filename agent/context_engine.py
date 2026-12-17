@@ -10,12 +10,15 @@ should_compress() / compress() -> on_session_end() at real session boundaries on
 
 import copy
 import json
+import logging
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 
 from agent.compression_marker import elide_middle
 from agent.redact import redact_sensitive_text
 
+
+logger = logging.getLogger(__name__)
 
 MEMORY_CONTEXT_MAX_CHARS = 6_000
 _MEMORY_CONTEXT_HEAD_CHARS = 4_000
@@ -30,20 +33,49 @@ def sanitize_memory_context(memory_context: str) -> str:
     return elide_middle(sanitized, _MEMORY_CONTEXT_HEAD_CHARS, _MEMORY_CONTEXT_TAIL_CHARS)
 
 
-def fire_pre_compression(memory_context: str, messages: list, agent: Any, *, in_place: bool, session_id: str = "") -> str:
+# Automatic, threshold-driven triggers: below the model window, so waiting one more step costs nothing but
+# context. ``overflow`` (provider-proven), ``manual`` and ``gateway_hygiene`` (oversized-session safety net) never wait.
+_ELECTIVE_TRIGGERS = frozenset({"turn_start_threshold", "pre_api", "post_tool", "idle", "engine_preflight", "cache_expiry"})
+
+
+def _claim_elective_defer(agent: Any, trigger: Any, approx_tokens: Any, forced: bool) -> bool:
+    """Whether this attempt may still be deferred by a hook: an elective trigger whose request is known to fit
+    the model window, and no deferral yet in this turn (``agent._current_turn_id``)."""
+    from agent.conversation_compression import request_exceeds_model_window
+
+    if forced or trigger not in _ELECTIVE_TRIGGERS or request_exceeds_model_window(agent, approx_tokens) is not False:
+        return False
+    return getattr(agent, "_compaction_deferred_turn", None) != (getattr(agent, "_current_turn_id", None) or "")
+
+
+def fire_pre_compression(
+    memory_context: str, messages: list, agent: Any, *, in_place: bool, session_id: str = "", trigger: Any = "manual",
+    approx_tokens: Any = None, forced: bool = True,
+) -> Optional[str]:
     """The ``pre_compression`` hook, before a summary is written: plugins and shell hooks see a snapshot of the
     transcript and may return ``{"context": str}`` (or a bare string) of material the summary must keep. That text
     joins ``memory_context``, so it rides the same sanitized, data-not-instructions summarizer block and also
-    bypasses a background-prepared summary written without it. Returns ``memory_context`` unchanged with no listener."""
+    bypasses a background-prepared summary written without it. Returns ``memory_context`` unchanged with no listener.
+
+    A ``{"defer": true}`` return defers an elective compaction (payload ``deferrable``): ``None`` is returned and the
+    caller leaves the transcript untouched. One deferral per turn; the next elective attempt and every overflow,
+    manual or ``forced`` attempt compact whatever the hook says."""
     from hermes_cli.lifecycle import has_hook, invoke_hook
 
     if not has_hook("pre_compression"):
         return memory_context
+    deferrable = _claim_elective_defer(agent, trigger, approx_tokens, forced)
     results = invoke_hook(
         "pre_compression", messages=copy.deepcopy(messages), session_id=session_id or getattr(agent, "session_id", ""),
-        platform=getattr(agent, "platform", "") or "", in_place=in_place,
+        platform=getattr(agent, "platform", "") or "", in_place=in_place, trigger=trigger, deferrable=deferrable,
         compression_count=getattr(getattr(agent, "context_compressor", None), "compression_count", 0),
     )
+    defer = next((r for r in results if isinstance(r, dict) and r.get("defer") is True), None)
+    if defer is not None and deferrable:
+        agent._compaction_deferred_turn = getattr(agent, "_current_turn_id", None) or ""
+        logger.info("Compaction deferred by a pre_compression hook (trigger=%s, session=%s): %s", trigger,
+                    getattr(agent, "session_id", None) or "none", str(defer.get("reason") or "no reason given")[:200])
+        return None
     texts = [r.get("context") if isinstance(r, dict) else r for r in results]
     texts = [sanitize_memory_context(t) for t in texts if isinstance(t, str) and t.strip()]
     return "\n\n".join(t for t in (memory_context, *texts) if t)

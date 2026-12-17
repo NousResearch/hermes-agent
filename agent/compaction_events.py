@@ -55,7 +55,7 @@ _TOKEN_COUNT_METHODS = frozenset({"estimate_rough"})
 # Attempt classes beyond the shared-metrics closed set: guards, Codex route exits, lease races, an engine's
 # empty transcript, and the micro-compaction pass outcomes.
 _EXTRA_FAILURE_CLASSES = frozenset({
-    "blocked:cooldown", "blocked:structural_backoff", "blocked:ineffective", "blocked:unknown",
+    "blocked:cooldown", "blocked:structural_backoff", "blocked:ineffective", "blocked:unknown", "blocked:hook_deferred",
     "codex_auto_native", "codex_auto_off", "codex_no_thread", "codex_compaction_failed",
     "session_ownership_lost", "session_ownership_unreadable", "cooldown_state_unreadable", "empty_transcript",
     "summary_model_benched", "summary_server_failure",

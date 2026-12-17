@@ -93,7 +93,7 @@ async def prepare_compress(authority, live, payload, prepared):
             from agent.conversation_compression import _pre_compress_memory_context
             memory_context = fire_pre_compression(
                 _pre_compress_memory_context(resident, head, False) if resident is not None else '', head,
-                resident or owner, in_place=False, session_id=snapshot['target'])
+                resident or owner, in_place=False, session_id=snapshot['target']) or ''  # /compress never defers
             engine = _plugin_engine(authority, policy, config, model, runtime, resident, snapshot['target'], owner)
             if engine is not None:
                 try:

@@ -1392,11 +1392,13 @@ describe('useDesktopIntegrations', () => {
     const unsubscribe = onComposerInsertRequest(({ text }) => inserts.push(text))
 
     try {
-      const params = { path: 'My Docs\\', tag: 'a\\"b', owner: "O'Neil", time: '08:00' }
+      const params = { path: 'My Docs\\', tag: 'a\\"b', dir: 'C:\\Docs', label: 'a"b', owner: "O'Neil", time: '08:00' }
 
       act(() => deepLink({ kind: 'blueprint', name: 'daily', params }))
       await waitFor(() => expect(inserts).toHaveLength(1))
-      expect(inserts[0]).toBe(String.raw`/blueprint daily path="My Docs\\" tag="a\\\"b" owner="O'Neil" time=08:00`)
+      expect(inserts[0]).toBe(
+        String.raw`/blueprint daily path="My Docs\\" tag="a\\\"b" dir="C:\\Docs" label="a\"b" owner="O'Neil" time=08:00`
+      )
     } finally {
       unsubscribe()
     }

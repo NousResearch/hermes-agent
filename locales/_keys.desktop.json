@@ -24,6 +24,7 @@
     "agents.moreFiles",
     "agents.queued",
     "agents.requestRejected",
+    "agents.requestUnconfirmed",
     "agents.running",
     "agents.steer",
     "agents.steerPlaceholder",

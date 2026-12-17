@@ -59,7 +59,11 @@ def classify_attempt(error: Exception, provider: Optional[str], client: Any = No
 
 
 def same_provider_retry(verdict: ClassifiedError) -> bool:
-    return verdict.reason in TRANSIENT_REASONS and verdict.retryable
+    # An explicit classifier fallback recommendation (e.g. an aggregator gateway reporting ITS
+    # upstream hung: a retry re-hangs on the same lane) overrides the generic transient
+    # same-lane retry - the ladder switches provider straight away.
+    return (verdict.reason in TRANSIENT_REASONS and verdict.retryable
+            and not verdict.should_fallback)
 
 
 def auth_refresh(verdict: ClassifiedError) -> bool:

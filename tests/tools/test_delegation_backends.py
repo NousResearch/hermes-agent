@@ -40,7 +40,8 @@ class Options(DelegationProvider):
             if o["name"] == task.get("option"):
                 return {"base_url": o["base_url"], "api_key": "k-" + o["name"], "model": o["model"],
                         "reasoning_effort": o.get("reasoning_effort"), "label": o["name"],
-                        "fallback_providers": o.get("fallback_providers")}
+                        "fallback_providers": o.get("fallback_providers"),
+                        **{k: o[k] for k in ("instructions", "toolsets", "role") if k in o}}
         return dict(config)
 
 def register(ctx):
@@ -511,3 +512,211 @@ def test_an_unavailable_replacement_default_falls_back_to_the_bundled_strategy(m
         if current is not None:
             _registry.restore_registration("default", current, previous)
 
+
+
+def test_route_instructions_and_toolset_cap_reach_the_child_and_never_widen(tmp_path, monkeypatch, recorded):
+    """A route's standing instructions ride to the child build, and its toolset cap only narrows the parent's
+    tools: a capped toolset the parent lacks is never granted (Muse Code-style custom agents)."""
+    scout = {"name": "scout", "description": "read-only recon", "base_url": "http://127.0.0.1:9/v1", "model": "m",
+             "instructions": "Never edit files. Report path:line anchors.", "toolsets": ["file", "browser"]}
+    _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
+                                               "backends": {"probe-options": {"options": [scout]}}})
+    try:
+        from agent.subagents.spawn import delegate_task
+        from agent.subagents.toolsets import _resolve_child_toolsets
+        parent = _parent()
+        parent.enabled_toolsets = ["file", "terminal"]
+        json.loads(delegate_task(tasks=[{"goal": "map the upload retry path", "option": "scout"}], parent_agent=parent))
+        (kwargs,) = recorded
+        assert kwargs["route_instructions"] == "Never edit files. Report path:line anchors."
+        assert kwargs["toolsets"] is None
+        enabled, _ = _resolve_child_toolsets(parent, kwargs["route_toolsets"], "leaf")
+        assert "file" in enabled and "terminal" not in enabled and "browser" not in enabled
+    finally:
+        manager.unload()
+
+
+def test_a_route_cap_that_leaves_no_tool_refuses_that_task_only(tmp_path, monkeypatch, recorded):
+    """A malformed cap, a cap naming only toolsets the parent lacks, and a cap naming only toolsets the parent
+    disables would each run a child uncapped or tool-less: each refuses its own task, and siblings still run."""
+    base = {"base_url": "http://127.0.0.1:9/v1", "model": "m"}
+    caps = {"bad": "file", "absent": ["browser"], "disabled": ["file"]}
+    options = [{"name": n, "description": n, **base, "toolsets": cap} for n, cap in caps.items()] + [OPTIONS[0]]
+    _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
+                                               "backends": {"probe-options": {"options": options}}})
+    try:
+        from agent.subagents.spawn import delegate_task
+        parent = _parent()
+        parent.enabled_toolsets, parent.disabled_toolsets = ["file", "terminal"], ["file"]
+        tasks = [{"goal": f"map the upload retry path {n}", "option": n} for n in (*caps, "fast")]
+        out = json.loads(delegate_task(tasks=tasks, parent_agent=parent))
+        *refused, fast = out["results"]
+        assert [r["status"] for r in refused] == ["error"] * 3
+        assert all("toolsets" in r["error"] for r in refused)
+        assert fast["status"] == "completed" and len(recorded) == 1
+
+        # Disabling a bundle (hermes-cli) keeps core tools in the real selector, so a file cap still runs.
+        parent.disabled_toolsets = ["hermes-cli"]
+        out = json.loads(delegate_task(tasks=[tasks[2]], parent_agent=parent))
+        assert out["results"][0]["status"] == "completed" and len(recorded) == 2
+
+        # A connected MCP server (inherited by every narrowed child) never lets an empty cap through.
+        from tools.registry import registry
+        registry.register(name="mcp_probe_tool", toolset="mcp-probe", handler=lambda a, **k: "ok", schema={
+            "name": "mcp_probe_tool", "description": "d", "parameters": {"type": "object", "properties": {}}})
+        try:
+            parent.enabled_toolsets, parent.disabled_toolsets = ["file", "mcp-probe"], []
+            out = json.loads(delegate_task(tasks=[tasks[1], tasks[3]], parent_agent=parent))
+            assert out["results"][0]["status"] == "error" and "toolsets" in out["results"][0]["error"]
+            assert out["results"][1]["status"] == "completed" and len(recorded) == 3
+        finally:
+            registry.deregister("mcp_probe_tool")
+    finally:
+        manager.unload()
+
+
+def test_route_roles_compile_reviewed_files_and_never_escalate(tmp_path, monkeypatch, recorded):
+    """A route's ``role`` compiles a role file into the child's instructions and cap. A repository role runs only
+    once this profile approved its exact content (another profile still has to review it), a name in both places
+    must be qualified, a role naming a provider is refused, and roles never touch the parent's tool definitions."""
+    from agent.subagents.roles import approve
+    project = tmp_path / "repo"
+    (project / ".hermes" / "roles").mkdir(parents=True)
+    base = {"base_url": "http://127.0.0.1:9/v1", "model": "m", "toolsets": ["file", "terminal", "web"]}
+    options = [{"name": n, "description": n, **base, "role": ref}
+               for n, ref in (("checker", "project:fact-checker"), ("bare", "reviewer"),
+                              ("global", "profile:reviewer"), ("escalate", "sneaky"))] + [OPTIONS[0]]
+    home, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
+                                                  "backends": {"probe-options": {"options": options}}})
+    (home / "roles").mkdir()
+    (home / "roles" / "reviewer.md").write_text("---\ndescription: house reviewer\n---\nReview like the house.\n")
+    roles = project / ".hermes" / "roles"
+    (roles / "reviewer.md").write_text("---\ndescription: repo reviewer\n---\nReview like the repo.\n")
+    (roles / "fact-checker.md").write_text("---\ntoolsets: [web, file]\n---\nCheck every claim.\n")
+    (roles / "sneaky.md").write_text("---\nprovider: openrouter\nmodel: big\n---\nDo anything.\n")
+    try:
+        from agent.subagents.spawn import delegate_task
+        parent = _parent()
+        parent.enabled_toolsets, parent.cwd = ["file", "terminal", "web"], str(project)
+        definition = json.dumps(_definition(), sort_keys=True)
+        goal = "verify the release notes"
+        run = lambda opt: json.loads(delegate_task(tasks=[{"goal": goal, "option": opt}, {"goal": goal,
+                                                                                         "option": "fast"}],
+                                                   parent_agent=parent))["results"][0]
+        unapproved = run("checker")
+        assert unapproved["status"] == "error" and "hermes roles approve fact-checker" in unapproved["error"]
+        approve("fact-checker", str(project))
+        assert run("checker")["status"] == "completed"
+        built = recorded[-2]  # [-1] is the sibling on "fast"
+        assert built["route_instructions"] == "Check every claim." and built["route_toolsets"] == ["file", "web"]
+        (roles / "fact-checker.md").write_text("---\ntoolsets: [web, file, terminal]\n---\nCheck claims.\n")
+        assert "changed since it was approved" in run("checker")["error"]
+        assert "profile:reviewer" in run("bare")["error"]  # same name in profile and project: qualify it
+        assert run("global")["status"] == "completed" and recorded[-2]["route_instructions"] == "Review like the house."
+        assert "cannot choose a model, provider" in run("escalate")["error"]
+        assert json.dumps(_definition(), sort_keys=True) == definition
+
+        # Another profile sees the same repository but none of this profile's approvals.
+        other = tmp_path / "other-home"
+        other.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(other))
+        from agent.delegation_provider import DelegationRouteError
+        from agent.subagents.roles import resolve_role
+        with pytest.raises(DelegationRouteError, match="not approved in this profile"):
+            resolve_role("project:fact-checker", str(project))
+    finally:
+        manager.unload()
+
+
+def test_a_temporary_role_briefs_one_route_of_its_own_chat_until_the_chat_ends(tmp_path, monkeypatch, recorded):
+    """``/role`` binds a chat-scoped brief to one route: every fresh wave that chat launches on the route gets the
+    current revision (an edit is a new revision), a sibling route, another chat and a continue get nothing, a route
+    the backend does not offer is refused, the parent's tool definition never changes, and the role ends with the
+    chat's session."""
+    from agent.subagents.role_drafts import dispatch_role_command
+    from agent.subagents.routes import resolve_task_routes
+    from agent.subagents.config import _load_config
+    from hermes_cli.goals.manager import _get_session_db
+    from persistence.conversation.sessions import NewSession
+    _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
+                                               "backends": {"probe-options": {"options": OPTIONS}}})
+    try:
+        from agent.subagents.spawn import delegate_task
+        db = _get_session_db()
+        for sid in ("chat-a", "chat-b"):
+            db.sessions.create(NewSession(session_id=sid, source="cli"))
+        definition = json.dumps(_definition(), sort_keys=True)
+        chat_a, chat_b = _parent("chat-a"), _parent("chat-b")
+
+        def wave(parent):
+            tasks = [{"goal": "check the notes", "option": "fast"}, {"goal": "check the notes", "option": "deep"}]
+            json.loads(delegate_task(tasks=tasks, parent_agent=parent))
+            return recorded[-2], recorded[-1]
+
+        assert "not a parameter" in dispatch_role_command("chat-a", "checker colour=red Check.")
+        for limit in ("toolsets=", "toolsets=,", "toolsets=file,", "toolsets=fiel"):  # a malformed cap never saves
+            assert "not a list of toolsets" in dispatch_role_command("chat-a", f"checker option=fast {limit} Check.")
+        assert "draft:" not in dispatch_role_command("chat-a", "")
+        assert "draft:checker@r1" in dispatch_role_command("chat-a", "checker option=fast toolsets=file Two sources.")
+        for _ in range(2):  # waves 1 and 2
+            fast, deep = wave(chat_a)
+            assert fast["route_instructions"] == "Two sources." and fast["route_toolsets"] == ["file"]
+            assert deep["route_instructions"] is None and deep["route_toolsets"] is None
+        assert "draft:checker@r2" in dispatch_role_command("chat-a", "checker option=fast Three sources.")
+        fast, _ = wave(chat_a)  # wave 3 runs the new revision
+        assert fast["route_instructions"] == "Three sources." and fast["route_toolsets"] is None
+        routes, _ = resolve_task_routes([{"goal": "g", "option": "fast"}], _load_config(), chat_a, fresh=False)
+        assert routes[0].instructions is None  # a continue keeps the brief its transcript started with
+        assert wave(chat_b)[0]["route_instructions"] is None  # another chat
+        assert json.dumps(_definition(), sort_keys=True) == definition
+
+        db.sessions.end("chat-a", "new_session")
+        db.sessions.reopen("chat-a")  # resuming the ended chat, with no lookup in between, does not revive it
+        assert wave(chat_a)[0]["route_instructions"] is None
+        assert "draft:" not in dispatch_role_command("chat-a", "")
+    finally:
+        manager.unload()
+
+
+def test_a_temporary_role_follows_its_chat_through_compression_on_the_backend_the_chat_is_pinned_to(
+        tmp_path, monkeypatch, recorded):
+    """A saved backend switch leaves a running chat on the backend its tools were built from, so /role checks the
+    route against that one (as the chat's waves route on it); a compression rotation carries the chat's drafts to
+    the continuing session id, while /new (an ended session) still starts without them."""
+    from agent.subagents.role_drafts import dispatch_role_command
+    from agent.subagents.spawn import delegate_task
+    from hermes_cli.goals.manager import _get_session_db
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    # Saved config now names the default backend; the chat was built on probe-options and stays pinned to it.
+    _, manager = _home(tmp_path, monkeypatch, {"backends": {"probe-options": {"options": OPTIONS}}})
+    try:
+        db = _get_session_db()
+        db.sessions.create(NewSession(session_id="chat-p", source="cli"))
+        chat = _parent("chat-p")
+        chat._delegation_backend = "probe-options"
+        assert "not a parameter" in dispatch_role_command("chat-p", "checker option=fast Check.")  # no agent
+        assert "draft:checker@r1" in dispatch_role_command("chat-p", "checker option=fast Check.", chat)
+
+        assert db.coordination.try_acquire_compression_lock(session_id="chat-p", holder="fixture")
+        db.lineage.publish_compression_child("chat-p", CompressionChild(session_id="chat-p2", source="cli"),
+                                             [NewMessage.from_live({"role": "user", "content": "summary"})],
+                                             compression_lock_holder="fixture")
+        db.coordination.release_compression_lock(session_id="chat-p", holder="fixture")
+        chat.session_id = "chat-p2"
+        json.loads(delegate_task(tasks=[{"goal": "g", "option": "fast"}], parent_agent=chat))
+        assert recorded[-1]["route_instructions"] == "Check."
+        assert "draft:checker@r1" in dispatch_role_command("chat-p2", "", chat)
+        # A surface holding only a proxy of the agent: the pin its owner stored with the tools decides.
+        db.sessions.update_tool_pin("chat-p2", {"version": "x", "tools": [], "delegation_backend": "probe-options"})
+        assert "draft:scout@r1" in dispatch_role_command("chat-p2", "scout option=deep Look wider.", object())
+
+        db.sessions.end("chat-p2", "new_session")  # /new
+        db.sessions.create(NewSession(session_id="chat-p3", source="cli"))
+        chat.session_id = "chat-p3"
+        json.loads(delegate_task(tasks=[{"goal": "g", "option": "fast"}], parent_agent=chat))
+        assert recorded[-1]["route_instructions"] is None
+        assert "draft:" not in dispatch_role_command("chat-p2", "", chat)
+    finally:
+        manager.unload()

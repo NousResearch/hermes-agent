@@ -27,6 +27,22 @@ Route vocabulary (:meth:`DelegationProvider.route_task` returns a dict with any 
   scope helpers a multiplexed gateway uses for a routed turn. A profile route ignores the other
   route keys; the profile's own config decides them.
 * ``label`` - short text shown with the child's progress and result (e.g. the option title).
+* ``instructions`` - the route's standing instructions (a string), added to the child's system
+  prompt for every task on the route: what to focus on, what to produce, how to report back. The
+  task's own goal and context still arrive as its first user turn.
+* ``toolsets`` - a list of toolset names that NARROWS the child's tools: core intersects it with
+  the parent's toolsets, so a route can take tools away but never add one. A route whose list
+  leaves the child no tool (the parent lacks or disables them) refuses that task alone. Parent MCP toolsets follow
+  ``delegation.inherit_mcp_toolsets`` like any narrowed child.
+
+* ``role`` - a reviewed worker role (``agent/subagents/roles.py``): ``<name>``, ``profile:<name>`` or
+  ``project:<name>``. Its text is added after the route's ``instructions`` and its ``toolsets`` narrow the
+  route's cap further. A role never sets a model, provider, key or profile; a project role runs only after
+  ``hermes roles approve`` recorded its exact content in this profile, and a missing, ambiguous, unapproved or
+  edited role refuses that task alone.
+
+A profile route ignores ``instructions`` and ``toolsets`` too: the profile's ``SOUL.md`` and
+toolset config decide them. A profile route that also names a ``role`` is refused.
 
 A backend's own settings live under ``delegation.backends.<backend name>`` (:meth:`DelegationProvider.settings`),
 never beside the core ``delegation`` keys.
@@ -50,7 +66,7 @@ RESERVED_TASK_PARAMETERS = frozenset({
 #: Keys a route may carry; anything else in a provider's answer is ignored.
 ROUTE_KEYS = frozenset({
     "model", "provider", "base_url", "api_key", "api_mode", "request_overrides",
-    "reasoning_effort", "service_tier", "fallback_providers", "profile", "label",
+    "reasoning_effort", "service_tier", "fallback_providers", "profile", "label", "instructions", "toolsets", "role",
 })
 
 

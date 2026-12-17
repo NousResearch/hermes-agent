@@ -74,6 +74,7 @@
   "/retry": false,
   "/review": true,
   "/rewind": false,
+  "/role": true,
   "/rollback": false,
   "/s": false,
   "/save": false,

@@ -74,6 +74,7 @@
   "/retry": null,
   "/review": null,
   "/rewind": "terminal",
+  "/role": null,
   "/rollback": null,
   "/s": null,
   "/save": null,

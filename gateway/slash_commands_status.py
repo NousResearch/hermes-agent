@@ -300,7 +300,10 @@ class GatewayStatusCommandsMixin:
     """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
 
     if TYPE_CHECKING:
+        async_session_store: Any
+
         def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
+        async def _warm_goals_session_db(self, label: str) -> None: ...
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
         """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the
@@ -570,6 +573,16 @@ class GatewayStatusCommandsMixin:
                     return _resolve_gateway_model_context(model_name or None, route)
             return _resolve_gateway_model_context(model_name or None, route)
         return await _quiet(lambda: asyncio.to_thread(_resolve))
+
+    async def _handle_role_command(self, event: MessageEvent) -> str:
+        """Handle /role - this chat's temporary subagent roles (agent/subagents/role_drafts.py)."""
+        from agent.subagents.role_drafts import dispatch_role_command
+        await self._warm_goals_session_db("role drafts")
+        session_entry = await self.async_session_store.get_or_create_session(event.source)
+        session_key = self._session_key_for_source(event.source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        agent = self._resident_agent_for(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return await asyncio.to_thread(dispatch_role_command, getattr(session_entry, "session_id", "") or "",
+                                       event.get_command_args(), agent)
 
     async def _handle_agents_command(self, event: MessageEvent) -> str:
         """Handle /agents command - list active agents and running tasks."""

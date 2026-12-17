@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -112,10 +113,15 @@ def _durable_spec(sid: str, record: dict[str, Any], parent_agent: Any) -> tuple[
     if not isinstance(request, dict) or not record.get("session_id"):
         return None, (f"Subagent '{sid}' ran on a route that cannot be rebuilt after a restart. "
                       "Spawn a new task instead.")
-    routes, err = resolve_task_routes([{"goal": record.get("goal"), **request}], delegate_tool_config._load_config(), parent_agent)
+    routes, err = resolve_task_routes([{"goal": record.get("goal"), **request}], delegate_tool_config._load_config(),
+                                      parent_agent, fresh=False)
     if err or not routes or routes[0].error:
         return None, err or (routes[0].error if routes else "no route")
-    return {**record, "route": routes[0], "endpoint": tuple(record.get("endpoint") or ()) or None}, None
+    # The child's standing brief and cap are the ones its transcript was built with: an edited (and re-approved)
+    # role or route must not rewrite a running conversation's system prompt. A record without them (written before
+    # routes carried a brief) had neither.
+    route = replace(routes[0], instructions=record.get("instructions"), toolsets=record.get("route_toolsets"))
+    return {**record, "route": route, "endpoint": tuple(record.get("endpoint") or ()) or None}, None
 
 
 def _claim(sid: str, parent_agent: Any, auto: bool = False,

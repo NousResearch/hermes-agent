@@ -329,12 +329,71 @@ delegation:
           model: claude-opus-5
           reasoning_effort: high
           service_tier: fast            # optional; refused at spawn if this route has no fast tier
+        - name: scout
+          description: Read-only reconnaissance; give it one question about the repo.
+          provider: openrouter
+          model: google/gemini-3-flash-preview
+          instructions: |               # optional: standing instructions for every task on this route
+            Never create, edit or delete files. Answer with path:line anchors, not whole files.
+          toolsets: [file, web]         # optional: narrows the child's tools (never adds one)
       default: fast                     # optional: option for tasks that set none
     profile_routes:                     # read when backend: profile_routes
       profiles:
         - name: coder
           description: Writes and refactors code; runs tests.
 ```
+
+A route's `instructions` go into the system prompt of every subagent on that route, so you write a specialist once (a scout, a test writer, a reviewer) instead of repeating its brief in every task. Its `toolsets` cap is intersected with the parent's tools: a route can take tools away, never add them, and a cap that leaves the subagent no tool refuses the task. The cap is the subagent's whole tool list, so the parent's MCP servers reach it only when the cap names them (`mcp-<server>`).
+
+#### Worker roles (`role` on a route)
+
+A route can also name a **role**: a markdown file holding a specialist's brief, kept beside your other files instead of inside `config.yaml`. The route still decides the model, provider and key; the role adds instructions and can narrow the tools further.
+
+```markdown
+---
+description: Checks every factual claim against a source
+toolsets: [web, file]     # optional; intersected with the route's toolsets
+---
+Check every claim. Answer with claim, verdict, source URL.
+```
+
+A strategy plugin passes the role with the route it answers, for example a model-map option (the `default` strategy never does: roles belong to named routes):
+
+```yaml
+        - name: checker
+          description: Fact-checks one claim per task.
+          provider: openrouter
+          model: google/gemini-3-flash-preview
+          role: project:fact-checker      # or profile:<name>, or a bare <name>
+```
+
+Roles come from two places:
+
+| Where | Trust |
+|---|---|
+| `~/.hermes/roles/<name>.md` (this agent's home) | Yours: used as soon as a route names it. |
+| `<project>/.hermes/roles/<name>.md` (ships with a repository) | Untrusted until you run `hermes roles approve <name>` in that project. The approval records the file's exact content in this agent's home, never in the repository. Editing the file revokes it until you approve again, and another agent opening the same repository has to approve it separately. |
+
+`hermes roles list` shows every role, its tools and whether it is approved, changed or invalid; `hermes roles show <name>` prints it in full; `hermes roles revoke <name>` withdraws an approval.
+
+A role never chooses where or as whom a subagent runs. A role file that sets `model`, `provider`, `base_url`, `api_key`, `profile`, `reasoning_effort` or any key other than `name`, `description` and `toolsets` is refused (a repository cannot ask for a bigger model, a key or hooks). A name that exists in both places must be written `profile:<name>` or `project:<name>` on the route. A route that runs as an agent (`profile`) and names a role is refused. Every refusal applies to that task alone; its siblings still run. Roles are read when a subagent starts, so adding, approving or editing one never changes the running chat's prompt or tool list.
+
+#### Temporary roles for one chat (`/role`)
+
+For a specialist you need only in the current chat, `/role` writes the brief once instead of saving a file:
+
+```text
+/role checker option=checker toolsets=web,file Check every claim against two sources. Answer claim, verdict, URL.
+/role checker option=checker Check every claim against three sources.     # an edit: a new revision
+/role                                                                     # list this chat's temporary roles
+/role checker off                                                         # remove it
+```
+
+The `<param>=<value>` words pick the route the role applies to, using the parameters your delegation strategy offers (`option=checker` for a model-map option). With none, it applies to the default route, so every new subagent of the chat gets it. `toolsets=` narrows the route's tools like a role file (an empty or unknown toolset name refuses the line, so a typo never leaves the role uncapped); the role cannot pick a model, provider, key or agent, and a route that runs as an agent refuses it.
+
+Every subagent the chat starts on that route afterwards gets the current revision (`route.role` in its result says which, for example `draft:checker@r2`). A subagent already running, or one you continue later, keeps the brief it started with. Another chat never sees the role, the chat's own prompt and tools never change, and the role ends with the chat: `/new`, a reset, closing the chat or deleting it removes it, and resuming that chat later does not bring it back. Use a role file when the brief should outlive the chat or be shared.
+
+Roles keep a specialist's brief separate from everything that belongs to an agent: credentials, connectors, memory, sessions and `SOUL.md` stay with the agent (profile) running the chat. Two agents can share one repository's roles (for example two companies on one playbook) without sharing anything else; give each its own agent when the work needs its own keys, connectors, memory or history, and a role when it only needs its own instructions and tools.
 
 The model only ever sees the names and descriptions you configured, never raw provider, model or key fields. Each result of a backend-routed task carries `route`: the backend, the option or agent name, and the provider, model, reasoning effort and speed tier the child actually ran on (`fallback_activated: true` when a fallback provider took over). Writing your own: [Delegation Provider Plugins](../../developer-guide/delegation-provider-plugin.md).
 

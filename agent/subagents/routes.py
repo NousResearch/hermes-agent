@@ -43,12 +43,19 @@ class TaskRoute:
     # The task's provider-declared parameters this route came from (no secrets): what a continue after a restart
     # re-routes with. None for an internal caller's explicit route (``route_for_config``), which cannot be rebuilt.
     request: Optional[dict[str, Any]] = None
+    # A route's standing instructions (appended to the child's system prompt) and its toolset cap (intersected
+    # with the parent's: narrowing only).
+    instructions: Optional[str] = None
+    toolsets: Optional[list[str]] = None
+    # The chat's temporary role revision folded into this route (agent/subagents/role_drafts.py), e.g. draft:x@r2.
+    role: Optional[str] = None
 
     def report(self) -> Optional[dict[str, Any]]:
         """The ``route`` a backend-routed task's result carries (None for the default backend's unlabelled route)."""
-        if self.backend == "default" and not self.label:
+        if self.backend == "default" and not self.label and not self.role:
             return None
-        return {"backend": self.backend, **({"label": self.label} if self.label else {})}
+        return {"backend": self.backend, **({"label": self.label} if self.label else {}),
+                **({"role": self.role} if self.role else {})}
 
     def refused_entry(self, index: int) -> dict[str, Any]:
         """Result entry for a task this route refused: no child was built for it."""
@@ -242,12 +249,49 @@ def _with_inherited_fallback(route: dict[str, Any], config: Mapping[str, Any]) -
 
 def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> TaskRoute:
     if route.get("profile"):
+        if route.get("role"):
+            raise DelegationRouteError(
+                f"this route runs as the agent {route['profile']!r}, whose own SOUL.md and toolsets decide its "
+                f"behaviour, and also names role {route['role']!r}. Drop one of them from the route.")
         return replace(_profile_route(_profile_home(route["profile"])), backend=backend)
+    instructions, toolsets = _with_role(*_route_persona(route), route.get("role"), parent_agent)
     creds = _resolve_delegation_credentials(route, parent_agent)
     if route.get("service_tier") not in (None, ""):
         from agent.subagents.tuning import task_service_tier
         creds = {**creds, **task_service_tier(str(route["service_tier"]), creds, parent_agent)}
-    return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend)
+    return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend,
+                     instructions=instructions, toolsets=toolsets)
+
+
+def _route_persona(route: Mapping[str, Any]) -> tuple[Optional[str], Optional[list[str]]]:
+    """A route's ``instructions`` and ``toolsets``, shape-checked. A malformed value refuses the task: silently
+    dropping a toolset cap would run the child with every parent tool."""
+    instructions, toolsets = route.get("instructions"), route.get("toolsets")
+    if instructions is not None and not isinstance(instructions, str):
+        raise DelegationRouteError("this route's 'instructions' must be a string.")
+    if toolsets is not None and (not isinstance(toolsets, list) or not toolsets
+                                 or not all(isinstance(t, str) and t.strip() for t in toolsets)):
+        raise DelegationRouteError("this route's 'toolsets' must be a non-empty list of toolset names.")
+    return (instructions.strip() or None) if instructions else None, \
+        ([t.strip() for t in toolsets] if toolsets else None)
+
+
+def _with_role(instructions: Optional[str], toolsets: Optional[list[str]], role_ref: Any, parent_agent: Any,
+               ) -> tuple[Optional[str], Optional[list[str]]]:
+    """Fold the route's ``role`` (agent/subagents/roles.py) into its instructions and cap. Both caps narrow: a child
+    keeps only toolsets the route AND the role allow, so a role can never widen its route."""
+    if role_ref is None:
+        return instructions, toolsets
+    from agent.subagents.progress import _resolve_workspace_hint
+    from agent.subagents.roles import resolve_role
+    role = resolve_role(role_ref, _resolve_workspace_hint(parent_agent))
+    from agent.subagents.toolsets import narrow_caps
+    merged = "\n\n".join(filter(None, (instructions, role.instructions)))
+    both = narrow_caps(toolsets, list(role.toolsets) if role.toolsets else None)
+    if both is not None and not both:
+        raise DelegationRouteError(f"role '{role.name}' allows {', '.join(role.toolsets or ())}, none of which this "
+                                   f"route's toolsets ({', '.join(toolsets or ())}) allow.")
+    return merged, both
 
 
 def _route_to_task_route(route: dict[str, Any], parent_agent: Any, cache: dict[str, TaskRoute],
@@ -315,15 +359,23 @@ def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]]
         raise DelegationRouteError(f"Task {index}: delegation backend '{provider.name}' failed: {exc}") from exc
 
 
+def session_routing_config(config: Mapping[str, Any], pinned: str) -> Mapping[str, Any]:
+    """``config`` routed on ``pinned``, the backend a chat's ``delegate_task`` was built from: a saved backend switch
+    reaches a running chat only once its tools are rebuilt, so its tasks (and the routes ``/role`` binds) keep that
+    backend; ``""`` (no agent, or one never built) routes on ``delegation.backend``."""
+    return {**config, "backend": pinned} if pinned else config
+
+
 def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, Any], parent_agent: Any,
-                        ) -> tuple[list[TaskRoute], Optional[str]]:
+                        fresh: bool = True) -> tuple[list[TaskRoute], Optional[str]]:
     """One :class:`TaskRoute` per task from the backend the session's ``delegate_task`` was built from (else
     ``delegation.backend``), or ``([], error)`` when that backend cannot run (fails closed, never another backend).
     A task the backend cannot route gets a route with ``error`` set; its siblings are unaffected. Identical routes
-    resolve credentials once per call (the default backend resolves exactly once)."""
+    resolve credentials once per call (the default backend resolves exactly once). A ``fresh`` launch also folds in
+    the temporary role the chat bound to the route (``/role``); a continue keeps the brief it was built with."""
+    from agent.subagents.role_drafts import apply_draft, bound_draft
     from agent.delegation_backends import pinned_backend
-    if pinned := pinned_backend(parent_agent):
-        config = {**config, "backend": pinned}
+    config = session_routing_config(config, pinned_backend(parent_agent))
     try:
         provider = _active_provider(config)
     except DelegationRouteError as exc:
@@ -336,8 +388,14 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
             route = _route_one(provider, declared, i, task, config)
             _check_backend_effort(i, route, config)
             request = {name: task[name] for name in declared if task.get(name) is not None}
-            routes.append(replace(_route_to_task_route(route, parent_agent, cache, config, provider.name),
-                                  request=request))
+            task_route = _route_to_task_route(route, parent_agent, cache, config, provider.name)
+            if fresh and (draft := bound_draft(parent_agent, request)) is not None:
+                task_route = apply_draft(task_route, draft)
+            if task_route.toolsets:
+                from agent.subagents.toolsets import route_cap_error
+                if cap_error := route_cap_error(parent_agent, task_route.toolsets):
+                    raise DelegationRouteError(f"Task {i}: {cap_error}")
+            routes.append(replace(task_route, request=request))
         except ValueError as exc:  # DelegationRouteError, the credential resolver's and the tier check's refusals
             routes.append(TaskRoute({}, {}, backend=provider.name, error=str(exc)))
     return routes, None

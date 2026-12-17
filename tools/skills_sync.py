@@ -189,6 +189,14 @@ def _compute_relative_dest(skill_dir: Path, bundled_dir: Path) -> Path:
     return _skills_dir() / skill_dir.relative_to(bundled_dir)
 
 
+def _strict_tree(directory: Path) -> list[Path]:
+    """Every entry under ``directory``; raises OSError instead of skipping an unreadable directory."""
+    def _raise(error: OSError) -> None:
+        raise error
+    return [Path(root) / name for root, dirs, files in os.walk(directory, onerror=_raise)
+            for name in (*dirs, *files)]
+
+
 def dir_hash(directory: Path, *, include_runtime_cache: bool = False,
               excluded: Optional[set[Path]] = None) -> str:
     """MD5 of package paths/content, excluding generated runtime state.
@@ -199,7 +207,8 @@ def dir_hash(directory: Path, *, include_runtime_cache: bool = False,
     """
     hasher = hashlib.md5(usedforsecurity=False)
     try:
-        for fpath in sorted(directory.rglob("*")):
+        # rglob silently skips unreadable directories; an ownership proof must see every entry.
+        for fpath in sorted(_strict_tree(directory) if excluded is not None else directory.rglob("*")):
             if excluded and fpath.relative_to(directory) in excluded:
                 continue
             if (include_runtime_cache or not _is_runtime_cache(fpath, directory)) and fpath.is_file():
@@ -279,6 +288,8 @@ def local_reference_additions(directory: Path, source: Path, origin_hash: str,
             if target.exists() or target.is_symlink() or any(
                     (source / parent).is_file() or (source / parent).is_symlink() for parent in rel.parents):
                 return None  # file/file or file/directory collision: never overwrite local content
+            if rel.suffix in {".pyc", ".pyo"} and (source / rel.with_suffix(".py")).exists():
+                return None  # upstream's .py would reclassify this local file as disposable cache
         if not _matches_origin_hash(directory, origin_hash, excluded=additions):
             return None
         return additions
@@ -414,8 +425,8 @@ def _install_new_skill(st: _SyncState, skill_name: str, skill_src: Path, dest: P
 def _replace_skill_dir(skill_src: Path, dest: Path, local_references=()) -> None:
     """Replace ``dest`` with a fresh copy of ``skill_src`` via a .bak sibling; restore on failure."""
     backup = dest.with_suffix(".bak")
-    if backup.exists():  # a stale .bak would make shutil.move() nest dest INSIDE it
-        _rmtree_writable(backup)
+    if backup.exists() or backup.is_symlink():  # may hold the user's only copy of something: never delete it
+        raise OSError(f"{backup} already exists; move it aside to resume updates")
     shutil.move(str(dest), str(backup))
     try:
         # Copy additions first, before copytree installs read-only package directory modes.

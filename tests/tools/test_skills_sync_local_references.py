@@ -95,6 +95,7 @@ def test_local_references_survive_repeated_updates(installed, monkeypatch, tmp_p
     "edit-skill", "edit-reference", "delete-reference", "extra-script", "removed-owned-reference",
     "file-collision", "directory-collision", "ancestor-collision", "copy-failure", "unreadable-entry", "unreadable-reference",
     "ambiguous-legacy", pytest.param("symlink", marks=pytest.mark.platforms("linux")),
+    "occupied-backup", "pyc-reclassified", pytest.param("unreadable-dir", marks=pytest.mark.platforms("linux")),
 ])
 def test_unsafe_updates_preserve_local_bytes_and_origin(installed, monkeypatch, case, tmp_path):
     home, src, dest = installed
@@ -127,6 +128,17 @@ def test_unsafe_updates_preserve_local_bytes_and_origin(installed, monkeypatch, 
         outside = tmp_path / "outside.md"
         outside.write_text("Do not touch.")
         (dest / "references/link.md").symlink_to(outside)
+    if case == "occupied-backup":  # may be the user's only copy of something
+        (dest.with_suffix(".bak") / "unique.md").parent.mkdir()
+        (dest.with_suffix(".bak") / "unique.md").write_text("Only copy.")
+    if case == "pyc-reclassified":  # upstream's sibling .py would turn this into disposable cache
+        (dest / "references/local.pyc").write_bytes(b"Source-less local bytecode.")
+        (src / "references/local.py").write_text("print('upstream')\n")
+    private = dest / "references/private"
+    if case == "unreadable-dir":  # rglob silently skips it; the proof must not
+        private.mkdir()
+        (private / "secret.md").write_text("Private note.")
+        private.chmod(0)
     before = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
     origin = ss._read_manifest()
     inventory = (home / "skills/.bundled_references.json").read_bytes() if case != "ambiguous-legacy" else None
@@ -149,11 +161,13 @@ def test_unsafe_updates_preserve_local_bytes_and_origin(installed, monkeypatch, 
             return real_copy(source, target, *args, **kwargs)
         monkeypatch.setattr(shutil, "copy2", fail_addition)
     result = ss.sync_skills(quiet=True)
+    if case == "occupied-backup":
+        assert (dest.with_suffix(".bak") / "unique.md").read_text() == "Only copy."
     if case in {"unreadable-entry", "unreadable-reference"}:
         assert [item["name"] for item in list_user_modified_bundled_skills()] == ["example"]
         monkeypatch.setattr(Path, "is_file", real_is_file)
     assert not result["updated"]
-    if case != "copy-failure":
+    if case not in {"copy-failure", "occupied-backup"}:
         assert result["user_modified"] == ["example"]
         assert [item["name"] for item in list_user_modified_bundled_skills()] == ["example"]
     assert {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()} == before
@@ -163,3 +177,7 @@ def test_unsafe_updates_preserve_local_bytes_and_origin(installed, monkeypatch, 
     if case == "symlink":
         assert (dest / "references/link.md").is_symlink()
         assert outside.read_text() == "Do not touch."
+    if case == "unreadable-dir":
+        private.chmod(0o755)
+        assert (private / "secret.md").read_text() == "Private note."
+        assert not dest.with_suffix(".bak").exists()

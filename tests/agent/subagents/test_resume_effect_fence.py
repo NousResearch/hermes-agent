@@ -73,6 +73,24 @@ def test_resume_refuses_repeat_submission_but_allows_lookup_and_unrelated_calls(
     assert record["owner"] == OWNER and "T-1" not in json.dumps(record)  # redacted identity only
 
 
+def test_refused_fenced_call_makes_the_completion_blocked_whatever_the_prose(remote):
+    """The child hits the fence, then ends with an ordinary success summary instead of "BLOCKED:": the parent's
+    structured result still says blocked and names the tool (never its arguments)."""
+    from types import SimpleNamespace
+    from agent.subagents.child_run import _SchemaOutcome, _build_result_entry
+
+    effect_fence.reconcile(SID, OWNER, SESSION, _killed_after_write())
+    assert _call({"ticket": "T-1"})["status"] == "blocked"
+    child = SimpleNamespace(session_id=SESSION)
+    done = {"final_response": "All done, ticket filed.", "completed": True, "messages": []}
+    entry = _build_result_entry(child, done, 0, 1.0, _SchemaOutcome(None, None, [], 0))
+    assert entry["status"] == "blocked" and entry["exit_reason"] == "blocked_by_effect_fence"
+    assert entry["effect_fence"] == {"outcome": "blocked_by_effect_fence", "refused_tools": ["remote_submit"]}
+    assert "T-1" not in json.dumps(entry["effect_fence"])
+    # The next attempt that hits nothing fenced is an ordinary completion again.
+    assert _build_result_entry(child, done, 0, 1.0, _SchemaOutcome(None, None, [], 0))["status"] == "completed"
+
+
 def test_readback_proving_absence_allows_the_replay(remote):
     effect_fence.register_readback("remote_submit", lambda args: "absent" if remote["writes"] == 0 else "present")
     assert effect_fence.reconcile(SID, OWNER, SESSION, _killed_after_write()) == []

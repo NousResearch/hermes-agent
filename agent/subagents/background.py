@@ -985,6 +985,7 @@ def _dispatch_admitted(
     task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None, unit_limit: Optional[int] = None,
     task_keys: Optional[dict[str, str]] = None,
+    never_started: Optional[Callable[[str], dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Shared dispatch core for single (``goals is None``) and batch units. Capacity check +
     record insert happen under ONE lock hold so concurrent dispatches can't both pass the check
@@ -992,7 +993,9 @@ def _dispatch_admitted(
     can't pile up unbounded background work. ``slot_key`` names the pool slot the unit occupies
     (default: its own id); the units of one delegate_task call share the first unit's id so
     splitting a call into per-group completions never consumes more capacity than the call did.
-    ``unit_limit``: at most this many of the slot's units hold a worker thread; the rest wait in its lane."""
+    ``unit_limit``: at most this many of the slot's units hold a worker thread; the rest wait in its lane.
+    ``never_started(why)``: the result of a unit that was handed out but whose runner never ran (its waited
+    submit failed, or its future was cancelled); it releases what the runner would have and reports each task."""
     worker_ledger()  # refuse unbound workers before publishing a live record
     is_batch = goals is not None
     label = " batch" if is_batch else ""
@@ -1064,11 +1067,19 @@ def _dispatch_admitted(
     retirement.acquire()
     job = propagate_context_to_thread(_worker)  # the dispatcher's context, even when a lane starts it later
 
+    def never_ran(why: str) -> dict[str, Any]:
+        if never_started is not None:
+            try:
+                return never_started(why)
+            except Exception:  # health: allow BLE001 -- the unit must still settle and emit its completion
+                logger.warning("Async delegation%s %s: never-started cleanup failed", label, delegation_id, exc_info=True)
+        return crash_result(why, 0)
+
     def worker_done(completed):
         try:
             lease.release()
             if completed.cancelled():
-                _finalize(delegation_id, crash_result("Worker cancelled before start", 0), "interrupted")
+                _finalize(delegation_id, never_ran("Worker cancelled before start"), "interrupted")
         finally:
             _uncount()
             retirement.release()
@@ -1083,7 +1094,7 @@ def _dispatch_admitted(
             # A unit that waited in its call's lane was already handed out: settle it instead of dropping it.
             retirement.release()
             lease.release()
-            _finalize(delegation_id, crash_result(f"Failed to schedule async delegation{label}: {exc}", 0), "error")
+            _finalize(delegation_id, never_ran(f"Failed to schedule async delegation{label}: {exc}"), "error")
             raise
         future.add_done_callback(worker_done)
 
@@ -1136,6 +1147,7 @@ def dispatch_async_delegation_batch(
     task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None, unit_limit: Optional[int] = None,
     task_keys: Optional[dict[str, str]] = None,
+    never_started: Optional[Callable[[str], dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
@@ -1154,7 +1166,7 @@ def dispatch_async_delegation_batch(
         origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
         interrupt_fn=interrupt_fn, max_async_children=max_async_children, progress_fn=progress_fn, slot_key=slot_key,
         task_indexes=task_indexes, task_transcripts=task_transcripts, unit_limit=unit_limit, task_keys=task_keys,
-        capacity_error=(
+        never_started=never_started, capacity_error=(
             f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
             "(its result will re-enter the chat), or raise delegation.max_concurrent_children in "
             "config.yaml to allow more concurrent background units."))

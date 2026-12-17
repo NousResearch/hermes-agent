@@ -329,6 +329,27 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
         combined["fail_fast"] = trigger
     return combined
 
+def _never_started_unit(batch: _Batch, why: str) -> dict:
+    """A detached unit handed out whose runner never ran (its scheduler refused the delayed start): its children
+    get the unstarted teardown, and each task a keyed, not-started error so the unit's completion still reports it."""
+    from agent.subagents.live_log import update_manifest_statuses
+    results = []
+    for i, _, child in batch.children:
+        _release_unstarted_child(batch.parent_agent, child, why)
+        entry = {**_fabricated_entry(i, "error", why, child), "not_started": True}
+        _stamp_key(batch, entry)
+        results.append(entry)
+    with _quiet("Manifest update for a never-started unit failed", exc_info=True):
+        update_manifest_statuses(batch.live_deleg_id, results, home=batch.live_home)
+    finish_delegation_unit(batch.task_list, results, background=True)
+    combined: dict[str, Any] = {"results": results, "error": why,
+                                "total_duration_seconds": round(time.monotonic() - batch.overall_start, 2)}
+    if batch.live_deleg_id:
+        combined["delegation_id"] = batch.live_deleg_id
+    if batch.group is not None:
+        combined["group"] = batch.group
+    return combined
+
 _SYNC_FALLBACK_NOTES = {
     "no_async": (
         "Background delegation is not available in this session — it cannot "
@@ -539,6 +560,7 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
             (getattr(c, "model", None) for c in child_agents if getattr(c, "model", None)), None),
         runner=lambda: _execute_and_aggregate(unit, honor_parent_interrupt=False),
         interrupt_fn=_interrupt, delegation_id=unit_id, slot_key=slot_key,
+        never_started=partial(_never_started_unit, unit),  # a waited start the scheduler refused
         # A call queued behind its window holds no more worker threads than it can run children; ungated calls
         # never have more units than children that may run at once.
         unit_limit=unit.waves.limit if unit.waves is not None else None,

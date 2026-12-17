@@ -1,4 +1,10 @@
-import { type ComposerFeature, type ComposerInsertMode, OVERLAY_SURFACE_SELECTOR, useActiveComposerClaim, useSurfaceDictation } from '@hermes/plugin-sdk'
+import {
+  type ComposerFeature,
+  type ComposerInsertMode,
+  OVERLAY_SURFACE_SELECTOR,
+  useActiveComposerClaim,
+  useSurfaceDictation
+} from '@hermes/plugin-sdk'
 import { type Dispatch, type RefObject, type SetStateAction, useEffect, useRef } from 'react'
 
 import { focusComposerEnd } from './group-chat-parts'
@@ -134,9 +140,12 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
   })
 
   claim.current = useActiveComposerClaim(surface, {
-    attachImages: uploads ? (blobs => upload(blobs.map(blob => new File([blob], 'pasted-image', { type: blob.type })))) : undefined,
+    attachImages: uploads
+      ? blobs => upload(blobs.map(blob => new File([blob], 'pasted-image', { type: blob.type })))
+      : undefined,
     // A take in progress keeps the dictation key, so the same key stops it.
-    available: feature => !locked || !NEEDS_UNLOCKED.has(feature) || (feature === 'dictation' && dictation.status !== 'idle'),
+    available: feature =>
+      !locked || !NEEDS_UNLOCKED.has(feature) || (feature === 'dictation' && dictation.status !== 'idle'),
     dictate: dictation.dictate,
     draft: {
       read: () => draft.current,

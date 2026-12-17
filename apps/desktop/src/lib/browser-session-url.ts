@@ -89,11 +89,7 @@ export function sessionRouteOwnerForWindow(
 
   const searchOwner = windowSearchOwner(search)
 
-  if (
-    searchOwner &&
-    searchOwner.connectionId === target.connectionId &&
-    searchOwner.profile === target.profile
-  ) {
+  if (searchOwner && searchOwner.connectionId === target.connectionId && searchOwner.profile === target.profile) {
     return undefined
   }
 

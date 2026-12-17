@@ -174,6 +174,7 @@ def _notif_claim_turn(session: dict) -> bool:
         if not admitted or session.get("running") or session.get("_turn_cancel_requested"):
             return False
         session["running"] = True
+        session["_run_turn"] = session.get("_run_turn", 0) + 1
         session["_notif_turn_claim"] = object()  # this claim's identity; every release of it pops the token
         return True
 
@@ -412,7 +413,6 @@ def _maybe_fire_tui_loop_tick(sid: str, session: dict) -> None:
         if wakeup.lstrip().startswith("/"):
             _notif_slash_loop_tick(rid, sid, session, mgr, wakeup)
         else:
-            _emit("message.start", sid)
             if not _run_prompt_submit(rid, sid, session, wakeup):
                 # Refused at admission (another surface owns the chat): no turn will settle this tick. Admission
                 # already released ``running``; only the loop state rolls back here.

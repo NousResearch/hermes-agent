@@ -252,6 +252,7 @@ class ComputeHost:
                     self._reply("turn.error", sid, request_id, message="session busy")
                     return
                 session.update(running=True, _turn_cancel_requested=False, last_active=time.time())
+                session["_run_turn"] = session.get("_run_turn", 0) + 1
                 session.pop("_notif_turn_claim", None)
                 server._start_inflight_turn(session, inflight)
                 turn_started_at = time.time()

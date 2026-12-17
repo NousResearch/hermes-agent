@@ -440,7 +440,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
         const closing = closePrevious && previousSid !== result.session_id
 
         // Only /new is a reset; a resume switch or the switcher's close ends the row without one.
-        detachCanonical(previousSid, previousSubscription, closing ? 'tui_close' : undefined, {
+        void detachCanonical(previousSid, previousSubscription, closing ? 'tui_close' : undefined, {
           resetTo: closing && resetPrevious ? result.session_id : undefined
         })
       }

@@ -18,7 +18,8 @@
 import {
   dropPageFoldsCutByTheBoundary,
   dropPageRowsOfStoppedTurns,
-  dropReceiptTurnsThePageHolds
+  dropReceiptTurnsThePageHolds,
+  swapPageRowsCutByTheBoundaryForLiveCopy
 } from '@/app/chat/transcript-receipt-turns'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
@@ -94,7 +95,9 @@ export function transcriptBackfillAvailable(
  */
 function retiredOptimisticUserIndices(existing: ChatMessage[], olderPage: ChatMessage[]): Set<number> {
   const storedSubmissions = new Set(
-    olderPage.flatMap(message => (message.role === 'user' && message.submissionId ? [`user-${message.submissionId}`] : []))
+    olderPage.flatMap(message =>
+      message.role === 'user' && message.submissionId ? [`user-${message.submissionId}`] : []
+    )
   )
   const retired = new Set<number>()
 
@@ -476,9 +479,12 @@ function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessag
  * stored id after the last stored row stay at the end (page first, then live).
  */
 function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessage[]): ChatMessage[] {
-  // Compaction, rewind, or a different session arrives as new stored ids.
-  // This function is the path that puts that page on screen.
-  if (!sharesDurableRow(previous, refreshedTail)) {
+  // A folded reply can be the only shared row. Restore its own address before
+  // checking for overlap; compaction, rewind or a different session still wins.
+  const receiptDrop = dropReceiptTurnsThePageHolds(previous, refreshedTail)
+  const cut = swapPageRowsCutByTheBoundaryForLiveCopy(receiptDrop.window, refreshedTail)
+
+  if (!sharesDurableRow(previous, cut.page)) {
     return refreshedTail
   }
 
@@ -492,9 +498,6 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   }
 
   const byRowId = new Map<number, StoredRowSlot>()
-  // A turn the page holds whole is the page's to draw, whatever stored ids
-  // its live rows managed to bind (see transcript-receipt-turns).
-  const receiptDrop = dropReceiptTurnsThePageHolds(previous, refreshedTail)
   // Local notices of a dropped turn, keyed by the page row they precede.
   const anchored = new Map<number, ChatMessage[]>()
 
@@ -562,11 +565,11 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   }
 
   const rawPreviousTrailing = place(
-    receiptDrop.window.filter(message => !anchorNotice(message)),
+    cut.window.filter(message => !anchorNotice(message)),
     false
   )
 
-  const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, refreshedTail))
+  const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, cut.page))
   const refreshedTrailing = place(freshRows, true)
 
   const stored = [...byRowId.entries()]

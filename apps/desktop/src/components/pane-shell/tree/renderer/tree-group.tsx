@@ -49,7 +49,7 @@ import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-st
 import { usePortalShell } from '@/store/shell-variant'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
-import { useWindowControlsOverlap } from '../../geometry'
+import { useWindowControlsOverlap, windowControlsDragOverlap } from '../../geometry'
 import { emptyPaneLifecycleState, reconcilePaneLifecycle } from '../../pane-lifecycle'
 import {
   hiddenPaneProps,
@@ -105,13 +105,13 @@ import {
 } from '../tab-selection'
 
 import { CompactTabPicker } from './compact-tab-picker'
-import { startPaneDrag } from './drag-session'
+import { movingPanes, startPaneDrag, zoneAcceptsDrop } from './drag-session'
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { PaneBody } from './pane-body'
 import { usePanelTitlebar } from './panel-titlebar'
 import { resolveDisplayedGroupPanes } from './strip-visibility'
 import { useActiveTabVisible } from './tab-strip-scroll'
-import { paneChrome } from './track-model'
+import { dragFoldOf, paneChrome, type TrackContext } from './track-model'
 import { useZoneFrameAttrs, zoneFrameStyle } from './zone-frame'
 import { useZoneHeaderLayout } from './zone-header-layout'
 import { useZoneHeader } from './zone-header-provider'
@@ -130,6 +130,7 @@ function ZoneMenu({
   minimizeLabel,
   minimized,
   nodeId,
+  onMinimize,
   onStripGap,
   stripVisible,
   tabMenuPrefix,
@@ -148,6 +149,9 @@ function ZoneMenu({
   minimizeLabel?: string
   minimized?: boolean
   nodeId: string
+  /** What Minimize does: fold the zone the way a full divider drag does when it folds on one,
+   *  else collapse it to its restore rail. */
+  onMinimize: () => void
   /** The right-click landed on the strip's empty space, not on a tab: the menu
    *  is the zone's own, so no tab's verbs (its domain rows, Reload, Close,
    *  Close others / to the right) ride along. */
@@ -287,7 +291,7 @@ function ZoneMenu({
             // icon points where the zone will GO (restore opens upward).
             icon: minimized ? 'chevron-up' : 'chevron-down',
             label: minimized ? t.zones.restore : (minimizeLabel ?? t.zones.minimize),
-            onSelect: () => setTreeGroupMinimized(nodeId, !minimized)
+            onSelect: () => (minimized ? setTreeGroupMinimized(nodeId, false) : onMinimize())
           })}
         {includeAppActions && (
           <>
@@ -466,6 +470,12 @@ function computeTopHeaderHeight(opts: {
   return opts.titlebarHeight + (opts.tabsBelowControls && opts.headerVisible ? opts.tabStripHeight : 0)
 }
 
+/** The top zone header's height: the redesign's chat-bar token (rem, so it scales with the root
+ *  font like the caption cluster it hosts), classic's px band. */
+function topHeaderHeightCss(portal: boolean, topHeaderHeight: number): number | string {
+  return portal ? 'var(--portal-chat-bar-height)' : topHeaderHeight
+}
+
 /** The redesign's zone header is its window-drag band; classic's band is only
  *  the tab strip plus the trailing handle, so its header must not claim a
  *  region. styles.css carves the controls of a marked header out. */
@@ -612,6 +622,52 @@ function beginOrTapTabDrag(params: {
 
   if (!chrome.tabDrag?.(e, onTap)) {
     startPaneDrag(paneId, e, onTap, strip ? { groupId, strip } : undefined, title)
+  }
+}
+
+function WindowControlsDragSpacer({ overlap }: { overlap: ReturnType<typeof useWindowControlsOverlap> }) {
+  const drag = windowControlsDragOverlap(overlap)
+
+  return drag ? (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute z-10 [-webkit-app-region:drag]"
+      data-window-controls-drag=""
+      style={{ height: drag.height, left: drag.x, top: drag.y, width: drag.width }}
+    />
+  ) : null
+}
+
+/** The zone's two collapse gestures. A zone that folds on a deep divider drag (the redesign's chat
+ *  sidebar) minimizes to that same fold, not to a rail: hidden whole, and back from the sidebar's own
+ *  toggles (its rail button, the chat bar's Show chats, ⌘B). Every other zone keeps its restore rail.
+ *  `toggleCollapse` is the header chevron: it collapses/restores a tool panel (or plain-minimizes
+ *  elsewhere), routed so ⌃`/the titlebar toggle stay truthful. The strip itself does not collapse: a
+ *  tap on the header of a lone docked tile used to fold the zone and take the tab with it. */
+function zoneCollapse(opts: {
+  activeId: string
+  node: GroupNode
+  parentAxis?: 'column' | 'row'
+  paneFor: TrackContext['paneFor']
+  shown: readonly string[]
+  zone: RefObject<HTMLDivElement | null>
+}) {
+  const { activeId, node, parentAxis, paneFor, shown, zone } = opts
+
+  const foldOrRail = (rail: () => void) => {
+    const fold = zone.current ? dragFoldOf(shown, paneFor, zone.current, parentAxis === 'row') : null
+
+    if (fold) {
+      fold.collapse()
+    } else {
+      rail()
+    }
+  }
+
+  return {
+    minimizeZone: () => foldOrRail(() => setTreeGroupMinimized(node.id, true)),
+    toggleCollapse: () =>
+      node.minimized ? restoreTreePane(activeId) : foldOrRail(() => collapseTreePane(activeId))
   }
 }
 
@@ -856,11 +912,7 @@ export function TreeGroup({
   // drag start, so a locale-following pane reads its LOADED-locale label.
   const tabText = (paneId: string) => paneChrome(paneFor(paneId)).tabTitleText?.() ?? paneFor(paneId)?.title ?? paneId
 
-  // Collapse/restore a tool panel (or plain minimize elsewhere) — the header
-  // chevron, routed so ⌃`/the titlebar toggle stay truthful. The strip itself
-  // does not collapse: a tap on the header of a lone docked tile used to fold
-  // the zone and take the tab with it.
-  const toggleCollapse = () => (node.minimized ? restoreTreePane(activeId) : collapseTreePane(activeId))
+  const { minimizeZone, toggleCollapse } = zoneCollapse({ activeId, node, parentAxis, paneFor, shown, zone: ref })
 
   // Same menu on the header strip and the edit veil — one prop bag.
   const minimizeLabel = paneChrome(active).lifecycleKeepAlive ? t.preview.hide : t.zones.minimize
@@ -871,6 +923,7 @@ export function TreeGroup({
     minimizeLabel,
     minimized: node.minimized,
     nodeId: node.id,
+    onMinimize: minimizeZone,
     onStripGap: () => menuHitRef.current.stripGap,
     stripless: zoneStripless(portal, zoneHeader.stripless, paneChrome(active).headerVeto),
     stripVisible,
@@ -893,13 +946,7 @@ export function TreeGroup({
       ref={ref}
       style={zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
     >
-      {wcOverlap && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute z-10 [-webkit-app-region:drag]"
-          style={{ height: wcOverlap.height, left: wcOverlap.x, top: wcOverlap.y, width: wcOverlap.width }}
-        />
-      )}
+      <WindowControlsDragSpacer overlap={wcOverlap} />
 
       {/* Minimized in a ROW: a narrow vertical rail — same PaneTab shell as
           the horizontal strip, just `vertical`. Click a tab to restore +
@@ -945,7 +992,7 @@ export function TreeGroup({
           )}
           data-panel-header="" {...portalDragRegion(portal)}
           data-window-drag-handle={topEdge && portal ? '' : undefined}
-          style={topEdge ? { height: topHeaderHeight } : undefined}
+          style={topEdge ? { height: topHeaderHeightCss(portal, topHeaderHeight) } : undefined}
         >
           {topEdge && !portal && (
             <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-left, 100%)' }} />
@@ -1343,6 +1390,11 @@ const REGION: Record<DropPosition, CSSProperties> = {
  * ONE dashed sheet per zone (DROP_SHEET_CLASS — the composer drop and the zone
  * targets speak identically): a quiet outline over every eligible zone,
  * accent-lit over the target, morphing to the hovered half for an edge split.
+ *
+ * A pane drag's SOURCE zone paints an idle outline only while it can still
+ * receive the block: a zone holding nothing but the dragged panes is skipped
+ * on BOTH sides of the drag via the one shared `zoneAcceptsDrop` predicate
+ * (drag-session), so a lit zone and a committed drop cannot disagree.
  */
 function ZoneDropOverlay({ node }: { node: GroupNode }) {
   const dragging = useStore($treeDragging)
@@ -1372,10 +1424,9 @@ function ZoneDropOverlay({ node }: { node: GroupNode }) {
     return null
   }
 
-  const isDragSource = node.panes.includes(dragging)
-
-  // The source zone, when it holds only the dragged pane, has nothing to drop.
-  if (isDragSource && node.panes.length === 1) {
+  // A zone holding only the moving block has nothing to receive it: the
+  // resolver never targets it, so its sheet must not paint either.
+  if (!sessionDrag && !zoneAcceptsDrop(node.panes, movingPanes(node.id, node.panes, dragging))) {
     return null
   }
 

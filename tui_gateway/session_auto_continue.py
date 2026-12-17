@@ -415,9 +415,15 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
             return None  # turn ended since prompt.submit's busy check; caller retries on the idle session
         # Typed while the turn ran, in any busy mode: the running turn no longer counts as unattended.
         session["_turn_user_input"] = True
-        image_paths = list(session.get("attached_images", []))
-        if image_paths:
-            session["attached_images"] = []  # claim now so a later paste isn't consumed when the turn yields
+        # Claim images AND staged audio/video together so a later paste isn't consumed when the turn yields
+        # and a clip never stays pending for the next, unrelated prompt.
+        claimed_images = list(session.get("attached_images") or [])
+        claimed_media = list(session.get("attached_media") or [])
+        image_paths = claimed_images + claimed_media
+        if claimed_images:
+            session["attached_images"] = []
+        if claimed_media:
+            session["attached_media"] = []
     plain_text = _coerce_message_text(text).strip() if not image_paths and _is_text_only_busy_payload(text) else ""
     # Text-only corrections steer/redirect in place when supported; media payloads and older agents fall through to
     # the proven interrupt + queue path.
@@ -433,8 +439,10 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
     # interrupt can wait behind the op it cancels.
     with session["history_lock"]:
         if not session.get("running"):
-            if image_paths:
-                session["attached_images"] = image_paths + list(session.get("attached_images", []))
+            if claimed_images:
+                session["attached_images"] = claimed_images + list(session.get("attached_images") or [])
+            if claimed_media:
+                session["attached_media"] = claimed_media + list(session.get("attached_media") or [])
             return None
         envelope = _enqueue_prompt(session, text, transport, image_paths=image_paths, turn_author=turn_author)
         # Durable AT ACCEPT (not when the turn runs): a cold resume sees the queued message and a

@@ -11,6 +11,7 @@ export const zhCatalog = {
   newest: '最新发布',
   recentlyUpdated: '最近更新',
   mostUsed: '最常使用',
+  relevance: '相关性',
   updateAvailable: '可更新',
   updatesAvailable: (count: number) => `更新 · ${count}`,
   alphabetical: '名称',

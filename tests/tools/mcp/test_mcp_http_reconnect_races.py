@@ -17,6 +17,7 @@ from tests.tools.mcp.fixtures import (
 )
 from tests.waiting import wait_until
 from tools.mcp.connection import MCPServerTask, _RetryBudget
+from tools.mcp.errors import _is_session_expired_error
 from tools.mcp.handlers import _acquire_call_server, _handle_session_expired_and_retry
 from tools.mcp.manager import register_mcp_servers, try_revive_parked_tool
 from tools.mcp.models import get_runtime_store
@@ -311,3 +312,31 @@ def test_try_revive_parked_tool_rechecks_park_and_session_state_on_mcp_loop() ->
         store.loop = old_loop
         with store.lock:
             store.servers.pop("revive_race", None)
+
+
+def test_ts_session_gate_400_reconnects_http_only_on_its_exact_error() -> None:
+    """A restarted TS-SDK server answers the old session id with HTTP 400 + JSON-RPC -32000
+    "Bad Request: No valid session ID provided"; that heals the transport and retries the read. The same
+    words in an ordinary -32602 are the tool's answer: no reconnect, no replay, and the stdio classifier
+    (which reads a match as a dead child) never sees them as a lost transport."""
+    from mcp.shared.exceptions import MCPError
+
+    ordinary = MCPError(-32602, "Invalid params: No valid session ID provided")
+    gate = MCPError(-32000, "Bad Request: No valid session ID provided")
+    assert not _is_session_expired_error(ordinary) and not _is_session_expired_error(gate)
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"gate": {"url": srv.url, "trust": "full"}})
+        assert json.loads(call_mcp_tool("mcp__gate__read_item", {"item_id": "ok"})["result"])["item_id"] == "ok"
+        _, task_obj = get_server_entry("gate")
+        sessions = [task_obj.session]
+        replayed: list[str] = []
+
+        def _replay(tag: str):
+            replayed.append(tag)
+            return json.dumps({"result": tag})
+
+        assert _handle_session_expired_and_retry("gate", ordinary, lambda: _replay("ordinary"), "tools/call read_item") is None
+        assert replayed == [] and task_obj.session is sessions[0]
+        raw = _handle_session_expired_and_retry("gate", gate, lambda: _replay("gate"), "tools/call read_item")
+        assert raw is not None and json.loads(raw)["result"] == "gate"
+        assert replayed == ["gate"] and task_obj.session is not sessions[0]

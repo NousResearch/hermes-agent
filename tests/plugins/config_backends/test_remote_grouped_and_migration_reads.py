@@ -292,7 +292,7 @@ def test_poll_installing_a_newer_doc_mid_read_is_migrated_before_it_is_returned(
 
 
 def test_migration_recursion_still_sees_its_private_copy(plane, monkeypatch):
-    """Control: a migration step's own reads get its private copy without starting another pass."""
+    """A config read inside a migration gets the private copy without starting another read pass."""
     from hermes_cli import config as config_mod
     from hermes_cli import config_migrations
     latest = backend_mod._latest_config_version()
@@ -300,11 +300,13 @@ def test_migration_recursion_still_sees_its_private_copy(plane, monkeypatch):
     seen = []
 
     def step(current, results, quiet, **kwargs):
-        doc = config_mod.read_raw_config()
-        seen.append(doc.get("_config_version"))
+        nested = config_mod.read_raw_config()
+        assert nested == kwargs["config"]
+        doc = kwargs["config"].copy()
+        seen.append(nested.get("_config_version"))
         doc.pop("old_key", None)
         doc["new_key"] = 2
-        config_mod._persist_migration(doc)
+        return doc
 
     monkeypatch.setattr(config_migrations, "run_migrations", step)
     doc = config_mod.read_raw_config()

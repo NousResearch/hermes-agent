@@ -166,7 +166,8 @@ async def test_replace_queued_retires_the_old_admission_and_admits_the_edit_at_t
         first = await _submit(authority, 'first')
         await _submit(authority, 'second')
         conn = _connection(authority)
-        edit = {'admission_id': first.admission_id, 'submission_id': 'first-edited', 'text': 'first, edited'}
+        edit = {'admission_id': first.admission_id, 'submission_id': 'first-edited', 'text': 'first, edited',
+                'surface': 'tui'}
 
         reply = await _call(conn, 'prompt.replace_queued', **edit)
         assert 'error' not in reply, reply
@@ -176,9 +177,10 @@ async def test_replace_queued_retires_the_old_admission_and_admits_the_edit_at_t
         queued = [r for r in authority.persistence.admissions.list(session_id='s') if r.status == 'queued']
         assert [(r.request_id, r.payload['text']) for r in queued] == [
             ('second', 'second'), ('first-edited', 'first, edited')], 'the edit must join the back of the FIFO'
+        assert queued[-1].payload['surface_v1']['surface'] == 'tui'
 
         # Exact retry: the same new admission, nothing admitted twice; the old id stays cancelled.
-        again = await _call(conn, 'prompt.replace_queued', **edit)
+        again = await _call(conn, 'prompt.replace_queued', **(edit | {'surface': 'cli'}))
         assert again.get('result', {}).get('admission_id') == new_id, again
         old = await _call(conn, 'prompt.cancel', admission_id=first.admission_id)
         assert (old['result']['status'], old['result']['outcome']) == ('terminal', 'cancelled')

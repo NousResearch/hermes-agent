@@ -342,6 +342,7 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
         declines_not_shown: true,
         canonical_clarify_batch: true,
         client_activity: true,
+        client_activity_connection: true,
         project_sessions_paging: true
       },
       skin_etag: '',
@@ -351,6 +352,7 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
 
     await vi.waitFor(() => expect(settled).toBe(true))
     expect(client.clientActivity).toBe(true)
+    expect(client.clientActivityConnection).toBe(true)
     expect(client.projectSessionsPaging).toBe(true)
     expect(client.backendCapabilitiesForTest()).toEqual({ clarifyBatch: true })
     client.close()
@@ -373,8 +375,11 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
     socket.answer(probe, { server_requests: [], client_activity: true, project_sessions_paging: true })
     await client.waitForCapabilities()
     expect(client.clientActivity).toBe(true)
+    // A session-only backend never advertises a connection-level record.
+    expect(client.clientActivityConnection).toBe(false)
     expect(client.projectSessionsPaging).toBe(true)
     client.close()
+    expect(client.clientActivityConnection).toBe(false)
   })
 
   it('sends no watermarks in the hello when the open-time fan-out already asked for them', async () => {

@@ -34,7 +34,7 @@ HERMES_OVERLAYS: dict[str, HermesOverlay] = {
     "openai-api": HermesOverlay(transport="codex_responses", base_url_override="https://api.openai.com/v1",
                                 base_url_env_var="OPENAI_BASE_URL"),
     "xai-oauth": HermesOverlay(transport="codex_responses", auth_type="oauth_external",
-                               base_url_override="https://api.x.ai/v1", base_url_env_var="XAI_BASE_URL"),
+                               base_url_override="https://cli-chat-proxy.grok.com/v1", base_url_env_var="XAI_BASE_URL"),
     "qwen-oauth": HermesOverlay(auth_type="oauth_external", base_url_override="https://portal.qwen.ai/v1",
                                 base_url_env_var="HERMES_QWEN_BASE_URL"),
     "lmstudio": HermesOverlay(extra_env_vars=("LM_API_KEY",), base_url_override="http://127.0.0.1:1234/v1",
@@ -230,6 +230,15 @@ def normalize_host_provider(name: str) -> str:
     its own identity, so api.openai.com never reads as OpenRouter's endpoint."""
     key = name.strip().lower()
     return key if key in _HOST_IDENTITY_ALIAS_EXCEPTIONS else normalize_provider(key)
+
+
+def overlay_profile_id(canonical: str) -> str:
+    """The provider id of the overlay profile *canonical* names (``github-copilot`` -> ``copilot``), else
+    *canonical*. ``normalize_provider`` keys an overlay by its models.dev id for catalog lookups, while
+    config, auth and the picker rows know the provider by its profile id (#157658)."""
+    key = canonical.strip().lower()
+    prof = None if _is_static_canonical(key) else _overlay_profile(key)
+    return prof.name if prof is not None else canonical
 
 
 def _get_overlay(canonical: str) -> tuple[Optional[HermesOverlay], str]:

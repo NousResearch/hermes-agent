@@ -17,7 +17,7 @@ from hermes_cli.subcommands import dashboard as dashboard_cmd
 from hermes_cli.subcommands.dashboard import DASHBOARD_DEPRECATION, SERVE_DEPRECATION, build_serve_parser
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-_DRY_RUN = "`hermes gateway migrate --backends --apply --dry-run`"
+_DRY_RUN = "`hermes gateway migrate --backends`"
 
 
 class _Tty(io.StringIO):
@@ -68,7 +68,7 @@ def test_nothing_is_printed_before_the_server_starts(monkeypatch, capsys):
 
 def test_no_docs_copy_of_the_dashboard_wording_promises_a_move():
     # The web banner's copy is checked by web/src/components/DashboardDeprecatedBanner.test.tsx.
-    copies = ["website/docs/reference/cli-commands.md", "website/docs/user-guide/features/web-dashboard.md"]
+    copies = ["apps/docs/content/en/reference/cli-commands.md", "apps/docs/content/en/user-guide/features/web-dashboard.md"]
     for rel in copies:
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert "`hermes update` moves" not in text, rel

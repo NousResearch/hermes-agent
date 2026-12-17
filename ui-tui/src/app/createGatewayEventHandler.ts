@@ -71,7 +71,9 @@ import {
   stderrLooksLikeProblem,
   stderrProblemActivity
 } from './userMessages.js'
+import { writeActiveSessionFile } from './useSessionLifecycle.js'
 import { handleVoiceCapture } from './voicePartialStore.js'
+import { readReplyAloud } from './voiceReadAloud.js'
 import { isWakeUserDisabled } from './wakeState.js'
 
 const NO_PROVIDER_RE = /\bNo (?:LLM|inference) provider configured\b/i
@@ -121,6 +123,19 @@ export const mergeUsageStable = (prev: Usage, patch: Partial<Usage> | undefined)
 // review: …"). plugin.card: a plugin posted a card (ctx.post_card, no model
 // turn); the terminal shows its text.
 const SYSTEM_LINE_EVENTS: ReadonlySet<string> = new Set(['review.summary', 'plugin.card'])
+
+// The turn's warning line; a reply the store did not take also marks the session for the shell
+// epilogue (no resume command). Sticky: the next turn reloads history from the store, so a lost
+// reply never comes back.
+const noteCompletionWarning = (payload?: { unsaved?: null | string; warning?: null | string } | null) => {
+  if (payload?.warning) {
+    turnController.pushActivity(payload.warning, 'warn')
+  }
+
+  if (payload?.unsaved) {
+    writeActiveSessionFile(getUiState().storedSid, undefined, payload.unsaved)
+  }
+}
 
 const statusFromBusy = () => (getUiState().busy ? 'running…' : 'ready')
 
@@ -603,6 +618,12 @@ function applyUsageTick(payload: Extract<AnyGatewayEvent, { type: 'session.usage
   }
 }
 
+function reportDeferredEffort(update: Record<string, unknown> | undefined, sys: (text: string) => void) {
+  if (update?.operation === 'reasoning' && update.status === 'refused') {
+    sys(`error: ${String(update.detail ?? update.reason ?? 'refused')}`)
+  }
+}
+
 /** A model pick made during a turn resolves at the next turn boundary. The owner announces a pick
  *  that did not apply on `session.updated`: a refusal is named and the committed model shown again;
  *  a guarded target asks with the same dialog as `/model`. Applied picks arrive as session.info. */
@@ -613,6 +634,8 @@ function applyDeferredPickOutcome(
   sys: (text: string) => void
 ): void {
   if (update?.operation !== 'model' || !sid) {
+    reportDeferredEffort(update, sys)
+
     return
   }
 
@@ -642,7 +665,7 @@ function applyDeferredPickOutcome(
             sys(t('slashCmd.session.model.confirmStale'))
           }
         },
-        (error: unknown) => sys(`error: ${error instanceof Error ? error.message : String(error)}`)
+        (error: unknown) => sys(`error: ${rpcErrorMessage(error)}`)
       )
     )
   }
@@ -825,6 +848,14 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
   // display.bell_on_prompt — BEL whenever a blocking prompt modal opens
   // (same mechanism as bell_on_complete; works over SSH, triggers tmux bell-action).
+  const ringCompleteBell = () => {
+    if (bellOnComplete && stdout?.isTTY) {
+      stdout.write('\x07')
+    }
+  }
+
+  const onVoiceError = (e: unknown) => sys(t('session.input.voiceError', rpcErrorMessage(e)))
+
   const ringPromptBell = () => {
     if (bellOnPrompt && stdout?.isTTY) {
       stdout.write('\x07')
@@ -1838,9 +1869,8 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         // `/usage` on the shared gateway reads this admission's committed result.
         noteCanonicalCompletion(ev.session_id, (ev.payload as { admission_id?: unknown } | undefined)?.admission_id)
 
-        const { finalMessages, finalText, interruptedReply, wasInterrupted } = turnController.recordMessageComplete(
-          ev.payload ?? {}
-        )
+        const { finalMessages, finalText, interruptedReply, spokenText, wasInterrupted } =
+          turnController.recordMessageComplete(ev.payload ?? {})
 
         // Ctrl+C sealed the reply before the agent stopped streaming: take the
         // persisted partial so the screen shows what state.db (and the next
@@ -1885,19 +1915,17 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
           msgs.forEach(appendMessage)
 
+          readReplyAloud(gw, rpc, failed ? '' : spokenText, onVoiceError)
+
           // Pet beat: celebrate a finished plan, otherwise a clean-finish wave.
           flashPet(isTodoDone(getTurnState().todos) ? 'jump' : 'wave')
 
-          if (bellOnComplete && stdout?.isTTY) {
-            stdout.write('\x07')
-          }
+          ringCompleteBell()
         }
 
         setStatus('ready')
 
-        if (ev.payload?.warning) {
-          turnController.pushActivity(ev.payload.warning, 'warn')
-        }
+        noteCompletionWarning(ev.payload)
 
         if (ev.payload?.usage) {
           patchUiState(state => ({ ...state, usage: mergeUsageStable(state.usage, ev.payload!.usage ?? undefined) }))

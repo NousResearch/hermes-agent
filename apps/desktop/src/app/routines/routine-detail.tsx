@@ -66,6 +66,7 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
     <div className="routines-detail">
       <PageHeader
         actions={<RoutineHeaderActions actions={actions} job={job} />}
+        badge={<StatusChip status={routineStatus(job, live)} />}
         breadcrumb={
           <PageBreadcrumb
             items={[
@@ -76,12 +77,7 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
           />
         }
         className="routines-detail-header"
-        title={
-          <>
-            <span className="routines-title">{title}</span>
-            <StatusChip status={routineStatus(job, live)} />
-          </>
-        }
+        title={title}
       />
       <div className="routines-detail-body">
         <RoutineBanner busy={actions.isBusy(job) || live} job={job} onRetry={() => void actions.runNow(job)} />
@@ -178,7 +174,7 @@ function RoutineSummary({ job }: { job: CronJob }) {
         <h2>{copy.instruction}</h2>
         <p data-folded={long && !expanded ? '' : undefined}>{instruction}</p>
         {long && (
-          <Button onClick={() => setExpanded(!expanded)} size="inline" variant="textStrong">
+          <Button aria-expanded={expanded} onClick={() => setExpanded(!expanded)} size="inline" variant="textStrong">
             {expanded ? t.common.collapse : t.common.expand}
           </Button>
         )}

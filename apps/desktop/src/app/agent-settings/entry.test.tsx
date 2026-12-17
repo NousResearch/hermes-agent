@@ -320,6 +320,96 @@ it('reaches the intercepted destination when Discard changes is chosen', async (
   window.history.replaceState(null, '', '/')
 })
 
+it("a page's Discard opens its own destination, never a closed page's blocked one", async () => {
+  const first = mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  fireEvent.change(await within(first.container).findByRole('textbox', { name: 'Instructions editor' }), {
+    target: { value: 'First draft' }
+  })
+
+  // A second dirty page asks about a blocked navigation, then closes without answering.
+  const second = mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  fireEvent.change(await within(second.container).findByRole('textbox', { name: 'Instructions editor' }), {
+    target: { value: 'Second draft' }
+  })
+  await act(async () => {
+    window.history.pushState(null, '', '#/sessions')
+  })
+  await screen.findByRole('dialog')
+  second.unmount()
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  const breadcrumb = within(first.container).getByRole('navigation', { name: en.simplifiedAgents.agents })
+  fireEvent.click(within(breadcrumb).getByRole('button', { name: en.simplifiedAgents.agents }))
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard changes' }))
+
+  await waitFor(() => expect(within(first.container).getByTestId('location').textContent).toBe('/profiles'))
+  expect(window.location.hash).not.toBe('#/sessions')
+  window.history.replaceState(null, '', '/')
+})
+
+it('keeps asking for a dirty draft while a second agent page mounts and unmounts (HADESK-474)', async () => {
+  mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {
+    target: { value: 'Draft under a docked page' }
+  })
+
+  // A docked Settings tile renders its own agent page beside the dirty one.
+  const docked = mount('/settings?agentProfile=default&connection=beta')
+  await waitFor(() => expect(screen.getAllByRole('navigation', { name: en.simplifiedAgents.agents })).toHaveLength(2))
+  docked.unmount()
+
+  const before = window.location.href
+  await act(async () => {
+    window.history.pushState(null, '', '#/profiles')
+  })
+
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByText('Leave without saving?')).toBeTruthy()
+  expect(window.location.href).toBe(before)
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }))
+  expect(((await screen.findByRole('textbox', { name: 'Instructions editor' })) as HTMLTextAreaElement).value).toBe(
+    'Draft under a docked page'
+  )
+  window.history.replaceState(null, '', '/')
+})
+
+it('leaves without asking once the draft is typed back to the saved instructions', async () => {
+  mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  const editor = await screen.findByRole('textbox', { name: 'Instructions editor' })
+  fireEvent.change(editor, { target: { value: 'Owner instructions, edited' } })
+  fireEvent.change(editor, { target: { value: 'Owner instructions' } })
+
+  expect((screen.getByRole('button', { name: en.profiles.saveSoul }) as HTMLButtonElement).disabled).toBe(true)
+  const breadcrumb = screen.getByRole('navigation', { name: en.simplifiedAgents.agents })
+  fireEvent.click(within(breadcrumb).getByRole('button', { name: en.simplifiedAgents.agents }))
+
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/profiles'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it.each([
+  ['a native window lets Reload and close through', 'native', false],
+  ['a browser tab keeps its leave prompt', 'browser', true]
+])('with a dirty draft, %s', async (_label, host, prompts) => {
+  if (host === 'browser') {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  }
+
+  try {
+    mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {
+      target: { value: 'Unsaved before unload' }
+    })
+
+    const unload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(unload)
+    // Electron shows nothing for a refused unload: it would silently swallow Reload and close.
+    expect(unload.defaultPrevented).toBe(prompts)
+  } finally {
+    delete window.document.documentElement.dataset.hermesDesktopHost
+  }
+})
+
 it('discards Instructions only after the destructive confirmation', async () => {
   mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
   fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {
@@ -492,4 +582,26 @@ it('opens the Routines page from the Overview and from an old routines link, wit
 
   mount('/settings?agentProfile=default&panel=settings&tab=agent:schedules')
   await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cron'))
+})
+
+it('redirects legacy ?plugin=<key> agent plugin links to ?agent=<key> and renders the form with a Plugins breadcrumb (HADESK-622)', async () => {
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  const route = mountWithRoute('/settings?agentProfile=default&tab=plugins&plugin=image_gen%2Ffal')
+
+  const input = await screen.findByLabelText('Region')
+  expect((input as HTMLInputElement).value).toBe('us')
+
+  const params = new URLSearchParams(route().split('?')[1])
+  expect(params.get('agent')).toBe('image_gen/fal')
+  expect(params.get('plugin')).toBeNull()
+  expect(screen.getByRole('heading', { level: 1, name: 'Fal' })).toBeTruthy()
+
+  const nav = screen.getByRole('navigation', { name: en.simplifiedAgents.agents })
+  fireEvent.click(within(nav).getByRole('button', { name: 'Plugins' }))
+  await waitFor(() => {
+    const next = new URLSearchParams(route().split('?')[1])
+    expect(next.get('panel')).toBe('capabilities')
+    expect(next.get('tab')).toBe('plugins')
+    expect(next.get('agent')).toBeNull()
+  })
 })

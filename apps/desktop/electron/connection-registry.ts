@@ -83,6 +83,7 @@ export interface RegistryConnection {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  agentExec?: boolean
   /** ssh: adopted served-token envelopes keyed by SSH ownership id. Each
    * Desktop profile on one SSH connection owns its own remote serve and lock
    * fingerprint, so one shared `token` made every reconnect reap the other
@@ -111,10 +112,16 @@ export function normalizeSshOwnerTokens(value: unknown): Record<string, unknown>
   return entries.length > 0 ? Object.fromEntries(entries) : undefined
 }
 
-function sshStoredTokens(entry: { ownerTokens?: unknown; token?: unknown }): Partial<RegistryConnection> {
+function sshStoredTokens(
+  entry: { agentExec?: unknown; ownerTokens?: unknown; token?: unknown },
+  reservedId?: string
+): Partial<RegistryConnection> {
+  if (entry.agentExec === true && (reservedId === 'agent' || reservedId === 'user')) {
+    throw new Error(`The machine id "${reservedId}" is reserved; pick another label.`)
+  }
   const ownerTokens = normalizeSshOwnerTokens(entry.ownerTokens)
-
   return {
+    ...(entry.agentExec === true ? { agentExec: true } : {}),
     ...(entry.token !== undefined ? { token: entry.token } : {}),
     ...(ownerTokens ? { ownerTokens } : {})
   }
@@ -607,11 +614,24 @@ function normalizedSshTarget(route: { host?: unknown; port?: unknown; user?: unk
  */
 export function resolveRegistryLocalRoute(
   profile: null | string | undefined,
-  opts: { globalRemote?: boolean; localProfileExists?: boolean; profileRemoteOverride?: boolean } = {}
+  opts: {
+    authHost?: boolean
+    globalRemote?: boolean
+    localProfileExists?: boolean
+    profileRemoteOverride?: boolean
+  } = {}
 ): RegistryLocalRoute {
   const raw = String(profile ?? '').trim()
   const profileKey = raw || 'default'
   const concrete = raw.length > 0
+
+  // The Nous auth host (the local gateway that mints Hermes Cloud passes) is THIS machine's default
+  // profile, always: a remote override saved for it, or a remote primary, must not route it there.
+  // Delegating would follow the primary's route, which for a Cloud primary is the very boot waiting
+  // on this pass.
+  if (opts.authHost && (opts.profileRemoteOverride || opts.globalRemote)) {
+    return { delegate: false, poolKey: `${backendScopePrefix(LOCAL_CONNECTION_ID)}default` }
+  }
 
   // A per-profile SSH/remote override is an explicit per-profile routing
   // decision: the override owns this profile's backend, so the 'local' entry
@@ -1068,6 +1088,7 @@ export interface ConnectionInput {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  agentExec?: boolean
 }
 
 /**
@@ -1157,15 +1178,13 @@ export function normalizeConnectionInput(input: ConnectionInput, registry: Conne
       throw new Error(`A connection to this SSH host already exists ("${sshDupe.label}").`)
     }
 
-    const entry: RegistryConnection = { id, kind: 'ssh', label, ...sshFields }
-
-    // Carry the adopted session-token envelope across edits (mirrors the remote
-    // branch): dropping it made a label rename wipe the backend's reuse
-    // credential and force the reap-and-respawn loop of #103795.
-    if (input.token !== undefined) {
-      entry.token = input.token
+    const entry: RegistryConnection = {
+      id,
+      kind: 'ssh',
+      label,
+      ...sshFields,
+      ...sshStoredTokens({ agentExec: input.agentExec, token: input.token }, id)
     }
-
     return entry
   }
 
@@ -1265,6 +1284,7 @@ export function mergeConnectionInput(input: ConnectionInput, existing?: null | R
   inherit('keyPath')
   inherit('remoteHermesPath')
   inherit('remoteProfile')
+  inherit('agentExec')
   // Headers inherit like other dial fields: an edit payload that omits the
   // field keeps the stored set; an explicit payload (even {}) is
   // authoritative so the editor can clear them.

@@ -30,7 +30,7 @@ interface HarnessProps {
   busy?: boolean
   changeSessionCwd?: (cwd: string, sessionId?: string) => Promise<void>
   currentCwd: string
-  focusedRowConnectionId?: string
+  focusedOnOtherGateway?: boolean
   focusedRuntimeId?: null | string
   portal?: boolean
   primaryFocused?: boolean
@@ -40,7 +40,7 @@ function WorkspaceBarHarness({
   busy = false,
   changeSessionCwd = async () => {},
   currentCwd,
-  focusedRowConnectionId = '',
+  focusedOnOtherGateway = false,
   focusedRuntimeId = null,
   portal = false,
   primaryFocused = true
@@ -49,7 +49,7 @@ function WorkspaceBarHarness({
     busy,
     changeSessionCwd,
     currentCwd,
-    focusedRowConnectionId,
+    focusedOnOtherGateway,
     focusedRuntimeId,
     focusedWorkspaceRemote: false,
     offerLocalReveal: true,
@@ -65,6 +65,15 @@ function WorkspaceBarHarness({
       )}
     </MemoryRouter>
   )
+}
+
+/** A whole press, down then up, as a real pointer sends it. On the Portal bar a menu chip opens when
+ *  the press is let go, since a press there may turn into a drag; the classic bar opens at the press. */
+function pressAndRelease(target: Element) {
+  const pointer = { button: 0, ctrlKey: false, isPrimary: true, pointerId: 1, pointerType: 'mouse' }
+
+  fireEvent.pointerDown(target, pointer)
+  fireEvent.pointerUp(target, pointer)
 }
 
 describe('useWorkspaceStatusbarItem', () => {
@@ -109,7 +118,7 @@ describe('useWorkspaceStatusbarItem', () => {
     render(<WorkspaceBarHarness changeSessionCwd={changeSessionCwd} currentCwd="" portal={portal} />)
 
     const trigger = screen.getByRole('button', { name: 'Home' })
-    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    pressAndRelease(trigger)
 
     const homeItem = await screen.findByRole('menuitem', { name: 'Home' })
     expect(screen.queryByRole('menuitem', { name: 'Copy path' })).toBeNull()
@@ -120,7 +129,7 @@ describe('useWorkspaceStatusbarItem', () => {
     fireEvent.click(homeItem)
     expect($startWorkSessionRequest.get()).toBeNull()
 
-    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    pressAndRelease(trigger)
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Docs Site' }))
 
     await waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/work/docs-site', undefined))
@@ -131,7 +140,7 @@ describe('useWorkspaceStatusbarItem', () => {
     render(<WorkspaceBarHarness currentCwd="/work/hermes-desktop" portal />)
 
     const trigger = screen.getByRole('button', { name: 'Hermes Desktop' })
-    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    pressAndRelease(trigger)
 
     expect(await screen.findByRole('menuitem', { name: 'Copy path' })).toBeTruthy()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Home' }))
@@ -166,14 +175,41 @@ describe('useWorkspaceStatusbarItem', () => {
       <WorkspaceBarHarness changeSessionCwd={changeSessionCwd} currentCwd="/work/hermes-desktop-retry" portal />
     )
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Hermes Desktop' }), { button: 0, ctrlKey: false })
+    pressAndRelease(screen.getByRole('button', { name: 'Hermes Desktop' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Hermes Desktop' }))
     await waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/work/hermes-desktop', undefined))
 
     rerender(<WorkspaceBarHarness changeSessionCwd={changeSessionCwd} currentCwd="/work/hermes-desktop/" portal />)
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Hermes Desktop' }), { button: 0, ctrlKey: false })
+    pressAndRelease(screen.getByRole('button', { name: 'Hermes Desktop' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Hermes Desktop' }))
     expect(changeSessionCwd).toHaveBeenCalledTimes(1)
+  })
+
+  it('lists the chat’s own project with its checkmark past the first eight, and the rest under More projects', async () => {
+    $projectTree.set(
+      Array.from({ length: 11 }, (_, index) => ({
+        id: `proj-${index + 1}`,
+        label: `Project ${index + 1}`,
+        path: `/work/project-${index + 1}`,
+        repos: [],
+        sessionCount: 1
+      }))
+    )
+    const changeSessionCwd = vi.fn(async () => {})
+
+    render(<WorkspaceBarHarness changeSessionCwd={changeSessionCwd} currentCwd="/work/project-11" portal />)
+
+    pressAndRelease(screen.getByRole('button', { name: 'Project 11' }))
+
+    expect(await screen.findByRole('menuitem', { current: true, name: 'Project 11' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Project 8' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Project 9' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'More projects' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Project 10' }))
+
+    await waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/work/project-10', undefined))
+    expect(setActiveProject).toHaveBeenCalledWith('proj-10')
   })
 
   it('opens the directory picker without a stale defaultPath from a Home chat', async () => {
@@ -182,7 +218,7 @@ describe('useWorkspaceStatusbarItem', () => {
 
     render(<WorkspaceBarHarness changeSessionCwd={changeSessionCwd} currentCwd="" portal />)
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Home' }), { button: 0, ctrlKey: false })
+    pressAndRelease(screen.getByRole('button', { name: 'Home' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Change working directory' }))
 
     await waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/work/new-folder', undefined))
@@ -195,7 +231,7 @@ describe('useWorkspaceStatusbarItem', () => {
     $projectTree.set([])
     render(<WorkspaceBarHarness currentCwd="" portal />)
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Home' }), { button: 0, ctrlKey: false })
+    pressAndRelease(screen.getByRole('button', { name: 'Home' }))
     expect(refreshProjectTree).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(scanAndRecordRepos).toHaveBeenCalledTimes(1))
   })
@@ -205,7 +241,7 @@ describe('useWorkspaceStatusbarItem', () => {
       <WorkspaceBarHarness currentCwd="/work/hermes-desktop" focusedRuntimeId={null} portal primaryFocused={false} />
     )
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Hermes Desktop' }), { button: 0, ctrlKey: false })
+    pressAndRelease(screen.getByRole('button', { name: 'Hermes Desktop' }))
     expect(await screen.findByRole('menuitem', { name: 'Home' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: 'Docs Site' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Change working directory' })).toBeNull()

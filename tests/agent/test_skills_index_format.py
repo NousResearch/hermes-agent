@@ -61,6 +61,21 @@ def test_clip_cuts_at_any_whitespace_never_inside_a_word(sep):
     assert set(shown[:-3].split(sep)) == {"alpha", "bravo"}  # whole words only, no "bra..."
 
 
+def test_line_breaks_in_a_description_keep_each_skill_one_row(monkeypatch, tmp_path):
+    """A YAML literal block or an escaped Unicode line separator must not split a row: the delta
+    parser reads rows by line, so a wrapped bullet became a phantom skill and the real row lost
+    its tail. Tabs and NBSP are word spacing, not row ends, and stay as written."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("agent.prompt_builder.get_skill_desc_limit", lambda: 200)
+    skills = tmp_path / "skills"
+    _skill(skills, "notes/literal", "|\n  Take notes.\n  - ghost: not a skill\n  Tab\there.")
+    _skill(skills, "notes/escaped", '"Line one.\\u2028Line two.\\x85Three\\u00a0four.\\vFive."')
+
+    entries = index_entries(build_skills_system_prompt())
+    assert set(entries) == {"literal", "escaped"}
+    assert entries["literal"] == "    - literal: Take notes. - ghost: not a skill Tab\there."
+    assert entries["escaped"] == "    - escaped: Line one. Line two. Three\u00a0four. Five."
+
 
 def test_index_desc_limit_widens_the_index_and_rebuilds_a_stale_snapshot(monkeypatch, tmp_path):
     """skills.index_desc_limit shows the full description; flipping it back clips again even though

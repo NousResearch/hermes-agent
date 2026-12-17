@@ -257,10 +257,11 @@ def advance_stable(env: dict, release: dict, root: Path) -> dict:
     return publish_release("stable-release", scoped_env, root)
 
 
-def promote_stable_feeds(candidate: dict, root: Path, public_base: str) -> None:
+def promote_stable_feeds(candidate: dict, root: Path, public_base: str,
+                         *, verified_root: Path | None = None) -> None:
     from scripts.bundles.release_artifacts import promote
 
-    promote(candidate, root, public_base)
+    promote(candidate, root, public_base, verified_root=verified_root)
 
 
 def verify_bootstrap(request: dict, manifest: dict, base: str, repository: str) -> bool:
@@ -340,7 +341,7 @@ def verify_canary_outputs(request: dict, manifest: dict, reader) -> None:
                                   ranged=True)
 
 
-def publish_release(policy: str, env: dict, root: Path) -> dict:
+def publish_release(policy: str, env: dict, root: Path, *, verified_root: Path | None = None) -> dict:
     tag, commit = admit_transaction(policy, env)
     # Stable's tag is the attempt ref: native receipts, product identity and the
     # channel record bind the plain payload tag, while the archive is attempt-scoped.
@@ -446,7 +447,10 @@ def publish_release(policy: str, env: dict, root: Path) -> dict:
     # pointer, so the head's own ordering check runs before the first feed write.
     publisher.require_protected_successor(request, policy=policy)
     log(f"Promoting the {channel} feeds")
-    promote_stable_feeds(accepted, root, publisher.public_base)
+    if verified_root is not None:
+        promote_stable_feeds(accepted, root, publisher.public_base, verified_root=verified_root)
+    else:
+        promote_stable_feeds(accepted, root, publisher.public_base)
     log(f"Promoting build {request['buildId']} to the {name} head")
     result = publisher.promote_protected(request["buildId"], policy=policy, release_gate=release_gate)
     log(f"Channel {name} head is build {request['buildId']}")
@@ -473,12 +477,15 @@ def main(argv: list[str] | None = None) -> None:
                              "stable-release lock and checks the final release receipt")
 
     parser.add_argument("--root", type=Path)
+    parser.add_argument("--verified-root", type=Path,
+                        help="Optional directory of already-materialized candidate files to verify and reuse locally")
     args = parser.parse_args(argv)
+    kwargs = {"verified_root": args.verified_root} if args.verified_root is not None else {}
     if args.root:
-        result = publish_release("canary-release", dict(os.environ), args.root)
+        result = publish_release("canary-release", dict(os.environ), args.root, **kwargs)
     else:
         with tempfile.TemporaryDirectory() as directory:
-            result = publish_release("canary-release", dict(os.environ), Path(directory))
+            result = publish_release("canary-release", dict(os.environ), Path(directory), **kwargs)
     print(json.dumps(result, sort_keys=True))
 
 

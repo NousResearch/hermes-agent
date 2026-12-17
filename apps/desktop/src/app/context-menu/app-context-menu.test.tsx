@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FileEntryContextMenu, InlineRenameInput } from '@/app/right-sidebar/file-actions'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { $workspaceIsPage } from '@/app/routes'
-import { DirectiveContent } from '@/components/assistant-ui/directive-text'
+import { DirectiveContent } from '@/components/assistant-ui/directive-content'
 import { $layoutEditMode } from '@/components/pane-shell/edit-mode'
 import { group, type GroupNode } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $hiddenTreePanes, $hoveredTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
@@ -788,6 +788,7 @@ describe('AppContextMenu', () => {
     fireEvent.contextMenu(host.querySelector('p')!)
 
     expect(await screen.findByText('Settings')).toBeTruthy()
+    expect(screen.queryByText('Update Hermes')).toBeNull()
   })
 
   it('skips plain right-clicks inside a skip-marked surface, but not links in it', async () => {

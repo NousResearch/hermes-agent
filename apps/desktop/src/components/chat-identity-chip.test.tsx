@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,16 +7,23 @@ import {
   CHAT_HEADER_IDENTITY_AREA,
   type ChatHeaderIdentityContribution
 } from '@/lib/chat-header-identity'
-import { simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
+import { publishSimpleChatChipHost, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $profiles } from '@/store/profile'
 import { $sessions } from '@/store/session'
-import { $botChatScopes } from '@/store/session-states'
+import { $botChatScopes, $sessionTiles } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 
 import { ChatIdentityChip } from './chat-identity-chip'
+
+const compactTabsState = vi.hoisted(() => ({ value: false }))
+
+vi.mock('@/components/pane-shell/tree/renderer/compact-chat-tabs', () => ({
+  compactChatTabsNow: () => compactTabsState.value,
+  useCompactChatTabs: () => compactTabsState.value
+}))
 
 const RESEARCH = {
   has_env: false,
@@ -44,10 +51,27 @@ function renderChip(props: { enabled?: boolean; sessionId: string; title?: strin
   )
 }
 
+const botIdentityContribution: ChatHeaderIdentityContribution = {
+  resolve: ({ sessionId }) =>
+    sessionId === 'hidden-bot-chat'
+      ? {
+          badge: <span data-testid="bot-badge" />,
+          connectionId: 'beta',
+          profile: 'ada',
+          title: 'Ada Lovelace'
+        }
+      : null
+}
+
 describe('ChatIdentityChip', () => {
   let dispose: (() => void) | undefined
 
+  const registerIdentity = (contribution: ChatHeaderIdentityContribution) => {
+    dispose = registry.register({ area: CHAT_HEADER_IDENTITY_AREA, data: contribution, id: 'test:chip-identity' })
+  }
+
   beforeEach(() => {
+    compactTabsState.value = false
     setPortalPreferred(true)
     $chatAgentChipCompact.set(false)
     $fleetRoster.set(null)
@@ -63,6 +87,7 @@ describe('ChatIdentityChip', () => {
     dispose = undefined
     cleanup()
     setPortalPreferred(false)
+    compactTabsState.value = false
     $chatAgentChipCompact.set(false)
     $fleetRoster.set(null)
     $profiles.set([])
@@ -177,11 +202,19 @@ describe('ChatIdentityChip', () => {
     expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull()
   })
 
+  it('marks the floating chip apart from the Simple-mode band placement', () => {
+    renderChip()
+
+    const anchor = screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')
+    expect(anchor?.getAttribute('data-placement')).toBe('floating')
+  })
+
   it('mounts into the Simple-mode band host on the left of the panel toggle', () => {
     const host = window.document.createElement('div')
     host.id = simpleChatChipHostId('window')
     host.dataset.slot = 'portal-simple-chip-host'
     window.document.body.append(host)
+    const unpublish = publishSimpleChatChipHost(host.id, host)
     previewInterfaceMode('simple')
 
     try {
@@ -193,7 +226,75 @@ describe('ChatIdentityChip', () => {
       )
     } finally {
       previewInterfaceMode(null)
+      unpublish()
       host.remove()
+    }
+  })
+
+  it('docks into a Simple-mode band that mounts after the chip, and leaves it when the band goes (#168433)', async () => {
+    previewInterfaceMode('simple')
+    const host = window.document.createElement('div')
+    host.id = simpleChatChipHostId('window')
+    host.dataset.slot = 'portal-simple-chip-host'
+
+    try {
+      renderChip()
+      expect(screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe(
+        'floating'
+      )
+
+      // The band comes back with the chat after a full page (Library, Market) stood it down.
+      window.document.body.append(host)
+      const unpublish = publishSimpleChatChipHost(host.id, host)
+      expect(await within(host).findByTestId('chat-agent-chip')).toBeTruthy()
+
+      unpublish()
+      host.remove()
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe(
+          'floating'
+        )
+      )
+    } finally {
+      previewInterfaceMode(null)
+      host.remove()
+    }
+  })
+
+  it('leaves unrelated DOM changes unobserved while it waits on its Simple-mode band', async () => {
+    const delivered = vi.fn()
+    const Native = window.MutationObserver
+    const noise: HTMLElement[] = []
+
+    vi.stubGlobal(
+      'MutationObserver',
+      class extends Native {
+        constructor(callback: MutationCallback) {
+          super((records, observer) => {
+            delivered()
+            callback(records, observer)
+          })
+        }
+      }
+    )
+    previewInterfaceMode('simple')
+
+    try {
+      renderChip()
+
+      // A streamed block, a sidebar row, a toast: nothing to do with the band.
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          noise.push(window.document.body.appendChild(window.document.createElement('p')))
+          await Promise.resolve()
+        })
+      }
+
+      expect(delivered).toHaveBeenCalledTimes(0)
+    } finally {
+      previewInterfaceMode(null)
+      vi.unstubAllGlobals()
+      noise.forEach(node => node.remove())
     }
   })
 
@@ -217,11 +318,10 @@ describe('ChatIdentityChip', () => {
     expect((await screen.findByRole('menuitem')).textContent).toBe('Hide agent name')
   })
 
-  it('shows a populated canonical Bot Chat on a single-agent gateway through the contribution', () => {
+  it('keeps the floating chip when the chat is not a bot-mode canonical tab', () => {
     $profiles.set([DEFAULT])
     // Canonical Bot Chats are hidden and never listed.
     $sessions.set([])
-    $botChatScopes.set({ 'hidden-bot-chat': { workspaceMode: 'bots', workspaceTabTitle: 'Bot Chat' } as never })
 
     const contribution: ChatHeaderIdentityContribution = {
       resolve: ({ sessionId }) =>
@@ -235,7 +335,7 @@ describe('ChatIdentityChip', () => {
           : null
     }
 
-    dispose = registry.register({ area: CHAT_HEADER_IDENTITY_AREA, data: contribution, id: 'test:chip-identity' })
+    registerIdentity(contribution)
 
     renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
 
@@ -245,6 +345,90 @@ describe('ChatIdentityChip', () => {
     fireEvent.click(screen.getByTestId('chat-agent-chip'))
 
     expect(screen.getByTestId('route').textContent).toBe('/settings?agentProfile=ada&connection=beta')
+  })
+
+  it('drops the floating chip for a bot-mode agent chat in Advanced mode', () => {
+    $profiles.set([DEFAULT])
+    $sessions.set([])
+    $botChatScopes.set({
+      'hidden-bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' } as never
+    })
+    registerIdentity(botIdentityContribution)
+    previewInterfaceMode('advanced')
+
+    try {
+      renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
+
+      expect(screen.queryByTestId('chat-agent-chip')).toBeNull()
+    } finally {
+      previewInterfaceMode(null)
+    }
+  })
+
+  it('drops the chip for a restored bot chat whose scope lives only on the tile', () => {
+    $profiles.set([DEFAULT])
+    $sessions.set([])
+    $sessionTiles.set([
+      { storedSessionId: 'hidden-bot-chat', workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
+    ])
+    registerIdentity(botIdentityContribution)
+    previewInterfaceMode('advanced')
+
+    try {
+      renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
+
+      expect(screen.queryByTestId('chat-agent-chip')).toBeNull()
+    } finally {
+      previewInterfaceMode(null)
+      $sessionTiles.set([])
+    }
+  })
+
+  it('keeps the floating chip when a narrow touch window uses the compact picker', () => {
+    $profiles.set([DEFAULT])
+    $sessions.set([])
+    $botChatScopes.set({
+      'hidden-bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' } as never
+    })
+    registerIdentity(botIdentityContribution)
+    previewInterfaceMode('advanced')
+    compactTabsState.value = true
+
+    try {
+      renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
+
+      expect(screen.getByTestId('chat-agent-chip')).toBeTruthy()
+    } finally {
+      compactTabsState.value = false
+      previewInterfaceMode(null)
+    }
+  })
+
+  it('keeps the Simple-mode band chip for a bot-mode agent chat', () => {
+    $profiles.set([DEFAULT])
+    $sessions.set([])
+    $botChatScopes.set({
+      'hidden-bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' } as never
+    })
+    registerIdentity(botIdentityContribution)
+
+    const host = window.document.createElement('div')
+    host.id = simpleChatChipHostId('window')
+    host.dataset.slot = 'portal-simple-chip-host'
+    window.document.body.append(host)
+    const unpublish = publishSimpleChatChipHost(host.id, host)
+    previewInterfaceMode('simple')
+
+    try {
+      renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
+
+      expect(within(host).getByTestId('chat-agent-chip')).toBeTruthy()
+      expect(within(host).getByText('Ada Lovelace')).toBeTruthy()
+    } finally {
+      previewInterfaceMode(null)
+      unpublish()
+      host.remove()
+    }
   })
 
   it('names a remote agent from the fleet roster', () => {

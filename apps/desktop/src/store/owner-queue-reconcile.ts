@@ -6,7 +6,7 @@ import { mapPool } from '@/lib/pool'
 import { stableArray } from '@/lib/stable-array'
 import type { SessionResumeResult } from '@/types/hermes'
 
-import { $queuedPromptsBySession, serverOwnsComposerQueue } from './composer-queue'
+import { $queuedPromptsBySession, isLostQueueEntry, serverOwnsComposerQueue } from './composer-queue'
 import { journaledPendingSessions, reconcileRuntimeInfoPending } from './pending-submissions'
 import { $connection, $gatewayState, $selectedStoredSessionId, $sessions, resolveComposerSessionKey } from './session'
 import { knownOwnerForSession, ownerConnectionMode, requestForOwnedSession } from './session-states'
@@ -124,6 +124,6 @@ export const $pausedQueueSessionIds = computed(
   queues =>
     (pausedIds = stableArray(
       pausedIds,
-      Object.keys(queues).filter(key => queues[key]?.some(entry => entry.serverStatus === 'unknown'))
+      Object.keys(queues).filter(key => queues[key]?.some(isLostQueueEntry))
     ))
 )

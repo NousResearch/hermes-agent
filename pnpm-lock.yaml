@@ -3895,8 +3895,8 @@ packages:
     resolution: {integrity: sha512-Wdy2Igu8OcBpI2pZePZ5oWjPC38tmDVx5WKUXKwlLYkA0ozo85sLsLvkBbBn/sZaSCMFOGZJ14fvW9t5/d7kdA==}
     engines: {node: '>=8'}
 
-  ci-info@4.4.0:
-    resolution: {integrity: sha512-77PSwercCZU2Fc4sX94eF8k8Pxte6JAwL4/ICZLFjJLqegs7kCuAsqqj/70NQF6TvDpgFjkubQB2FW2ZZddvQg==}
+  ci-info@4.5.0:
+    resolution: {integrity: sha512-d1uM8k5UZEyPza1n/MG3ko8nKupKN0KJpFsipgPcgaCCvV+IqIfJ+NzTjetlLM+UcXZx3+cLrNr76+eAO7G1Mw==}
     engines: {node: '>=8'}
 
   class-variance-authority@0.7.1:
@@ -10082,7 +10082,7 @@ snapshots:
 
   ci-info@4.3.1: {}
 
-  ci-info@4.4.0: {}
+  ci-info@4.5.0: {}
 
   class-variance-authority@0.7.1:
     dependencies:
@@ -10500,7 +10500,7 @@ snapshots:
       builder-util: 27.0.0-alpha.6(supports-color@11.0.0)
       builder-util-runtime: 10.0.0-alpha.5(supports-color@11.0.0)
       chalk: 4.1.2
-      ci-info: 4.4.0
+      ci-info: 4.5.0
       dmg-builder: 27.0.0-alpha.6(electron-builder-squirrel-windows@27.0.0-alpha.6)(supports-color@11.0.0)
       electron-publish: 27.0.0-alpha.6(supports-color@11.0.0)
       fs-extra: 11.4.1

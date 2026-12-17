@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $artifactRegistry, $artifactVersionSelection, artifactPreviewTarget, upsertArtifact } from '@/store/artifacts'
 
-import { onComposerInsertRequest, onComposerSubmitRequest } from '../composer/focus'
+import { onComposerDraftRequests, onComposerSubmitRequest } from '../composer/focus'
 
 import { ArtifactPreview } from './preview-artifact'
 import { $artifactNotes, ARTIFACT_NOTE_MESSAGE } from './preview-artifact-notes'
@@ -52,14 +52,20 @@ describe('artifact edit notes', () => {
     )!
 
     const record = $artifactRegistry.get()['session-1']!.find(item => item.id === artifactId)!
-    const composer = window.document.createElement('div')
-    composer.dataset.composerTarget = 'main'
-    composer.dataset.composerSurfaceId = 'surface-1'
-    window.document.body.appendChild(composer)
 
     const inserted: string[] = []
     const submitted = vi.fn()
-    const stopInsert = onComposerInsertRequest(detail => inserted.push(detail.text))
+    const stopInsert = onComposerDraftRequests(
+      { getIds: () => ['session-1'], isActive: () => true },
+      {
+        read: () => '',
+        write: text => {
+          inserted.push(text)
+
+          return true
+        }
+      }
+    )
     const stopSubmit = onComposerSubmitRequest(submitted)
 
     await act(async () => {
@@ -112,7 +118,7 @@ describe('artifact edit notes', () => {
     expect(text).not.toContain('[v1')
     expect(text).toContain('element `button`: Make it blue')
     expect(submitted).not.toHaveBeenCalled()
-    expect($artifactNotes.get()[artifactId]).toBeUndefined()
+    expect($artifactNotes.get()[artifactId] ?? []).toHaveLength(0)
 
     stopInsert()
     stopSubmit()

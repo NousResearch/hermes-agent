@@ -14,7 +14,12 @@ const gatewayMock = vi.hoisted(() => ({
   activeGateway: vi.fn(),
   activeGatewayConnectionId: vi.fn<() => null | string>(() => 'local'),
   ensureActiveGatewayOpen: vi.fn(),
-  gatewayRouteState: vi.fn<() => { gateway: { projectSessionsPaging?: boolean; waitForCapabilities?: () => Promise<void> } | null; open: boolean }>(() => ({
+  gatewayRouteState: vi.fn<
+    () => {
+      gateway: { projectSessionsPaging?: boolean; waitForCapabilities?: () => Promise<void> } | null
+      open: boolean
+    }
+  >(() => ({
     gateway: null,
     open: false
   })),
@@ -204,7 +209,13 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     expect(filtered.sessions.map(s => s.id)).toEqual([runningOld.id])
 
     // Legacy setPortalProjectSessionsLoaded (no hasMore) still uses exact loaded length.
-    setPortalProjectSessionsLoaded(owner, 'p_big', page1, page1.map(s => s.id), 25)
+    setPortalProjectSessionsLoaded(
+      owner,
+      'p_big',
+      page1,
+      page1.map(s => s.id),
+      25
+    )
     const legacyView = mergePortalProjectView({
       agentProjects: $portalAgentProjects.get()[agentSidebarKey(owner)],
       allAgentSessionsById: new Map(),
@@ -233,7 +244,9 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     gatewayMock.requestGatewayForAgent.mockImplementation(
       async (_conn: unknown, _prof: unknown, method: string, params: Record<string, unknown>) => {
         if (method === 'projects.list') {
-          return { projects: [{ archived: false, created_at: 1, folders: [{ path: '/repo' }], id: 'p_big', name: 'Big' }] }
+          return {
+            projects: [{ archived: false, created_at: 1, folders: [{ path: '/repo' }], id: 'p_big', name: 'Big' }]
+          }
         }
         if (method === 'projects.tree') {
           expect(params).toMatchObject({
@@ -463,11 +476,18 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       sessionIds: oldPage2.map(r => r.id)
     })
     const burstPage2 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${120 - i}`, 1_700_000_000 + (120 - i) * 10))
-    setPortalProjectSessionsLoaded(owner, 'p_gap', burstPage2, burstPage2.map(r => r.id), 130, {
-      hasMore: true,
-      nextCursor: 'cur-burst-2',
-      shelfSessions: []
-    })
+    setPortalProjectSessionsLoaded(
+      owner,
+      'p_gap',
+      burstPage2,
+      burstPage2.map(r => r.id),
+      130,
+      {
+        hasMore: true,
+        nextCursor: 'cur-burst-2',
+        shelfSessions: []
+      }
+    )
     const portalAfterForcedBurst = $portalProjectSessions.get()[key]
     expect(portalAfterForcedBurst?.sessions).toHaveLength(25)
     expect(portalAfterForcedBurst?.nextCursor).toBe('cur-burst-2')
@@ -486,11 +506,18 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     const olderMatch = makeSession('s-20', 1_700_000_000 + 20 * 10)
     const key = portalProjectCacheKey(owner, 'p_filter')
 
-    setPortalProjectSessionsLoaded(owner, 'p_filter', page1, page1.map(r => r.id), 60, {
-      hasMore: true,
-      nextCursor: 'cur-1',
-      shelfSessions: []
-    })
+    setPortalProjectSessionsLoaded(
+      owner,
+      'p_filter',
+      page1,
+      page1.map(r => r.id),
+      60,
+      {
+        hasMore: true,
+        nextCursor: 'cur-1',
+        shelfSessions: []
+      }
+    )
 
     const view = mergePortalProjectView({
       agentProjects: { projects: [filterProject], sessionProject: {} },
@@ -572,11 +599,18 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     const midScroll2 = makeSession('s-87', 1_700_000_000 + 87 * 10)
     const key = portalProjectCacheKey(owner, 'p_final')
 
-    setPortalProjectSessionsLoaded(owner, 'p_final', walked85, walked85.map(r => r.id), 87, {
-      hasMore: false,
-      nextCursor: null,
-      shelfSessions: []
-    })
+    setPortalProjectSessionsLoaded(
+      owner,
+      'p_final',
+      walked85,
+      walked85.map(r => r.id),
+      87,
+      {
+        hasMore: false,
+        nextCursor: null,
+        shelfSessions: []
+      }
+    )
 
     const allLive = [midScroll2, midScroll1, ...walked85]
     const view = mergePortalProjectView({
@@ -963,7 +997,15 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
         isAuto: false,
         label: 'More',
         nextCursor: null,
-        repos: [{ groups: [{ id: 'g', isMain: true, label: 'main', path: '/r', sessions: [staleRow] }], id: 'r', label: 'r', path: '/r', sessionCount: 30 }],
+        repos: [
+          {
+            groups: [{ id: 'g', isMain: true, label: 'main', path: '/r', sessions: [staleRow] }],
+            id: 'r',
+            label: 'r',
+            path: '/r',
+            sessionCount: 30
+          }
+        ],
         sessionCount: 30,
         sessionIds: ['hl-late']
       }

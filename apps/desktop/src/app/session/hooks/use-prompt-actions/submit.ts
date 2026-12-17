@@ -58,6 +58,12 @@ import type { CreateBackendSessionForSend } from '../use-session-actions/create-
 import { resolveSessionOwner, resolveSessionProfile } from '../use-session-actions/utils'
 
 import {
+  CONFIRMED_BUSY,
+  CONFIRMED_EXISTING_CHAT,
+  confirmedDeliveryRefusal,
+  confirmedReceiptRefusal
+} from './confirmed-delivery'
+import {
   adoptPreparedSubmission,
   journalPreparedSubmission,
   type PreparedSubmission,
@@ -630,6 +636,17 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const queueAdmission =
         serverQueue && admitsToOwnerQueue(options, guardSessionId, busyRef.current, selectedStoredSessionIdRef.current)
 
+      // A confirmed submit is one fresh admission or nothing: never queued behind, steered into or
+      // retried against a running turn.
+      if (
+        options?.confirmed &&
+        (options.fromQueue || queueAdmission || isTargetSessionBusy($sessionStates.get(), guardSessionId, busyRef.current))
+      ) {
+        options.confirmed.settle(CONFIRMED_BUSY)
+
+        return false
+      }
+
       if (
         !hasSendable ||
         (!serverQueue &&
@@ -779,6 +796,14 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const captured =
         options?.destination ?? captureSubmissionDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway)
 
+      // Without an explicit follow-up runtime, a confirmed submit only ever creates its chat: any
+      // runtime or stored chat it would resolve into is an existing conversation.
+      if (options?.confirmed && !options.sessionId && (sessionId || targetStoredSessionId || routedStoredSessionId)) {
+        options.confirmed.settle(CONFIRMED_EXISTING_CHAT)
+
+        return false
+      }
+
       const retryKeyForTarget = () =>
         preparedSubmissionKey(
           resolveComposerSessionKey(targetStoredSessionId ?? sessionId, $sessions.get()),
@@ -793,7 +818,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       let retainedKey: string | undefined
 
       try {
-        const adoption = adoptionForRetry(options?.submission_id, retryKeyForTarget)
+        // A confirmed send is always a new admission under its own id, never a replayed entry.
+        const adoption = options?.confirmed ? undefined : adoptionForRetry(options?.submission_id, retryKeyForTarget)
         const adopted = adoption && (await adoption)
 
         retained = adopted?.entry
@@ -1208,6 +1234,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         try {
           createdId = await createBackendSessionForSend(bubbleText, {
             onComposerScopeAssigned: options?.onComposerScopeAssigned,
+            confirmed: options?.confirmed,
             // Carry the draft's pending turn onto the new runtime before the view moves to it,
             // so the waiting row stays mounted across the handoff instead of blinking out.
             onRuntimeCreated: queueAdmission ? undefined : (sid, stored) => updateSessionState(sid, seedTurn, stored),
@@ -1308,6 +1335,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         return createdId
       }
 
+      // The runtime a confirmed send is bound to from here on: what create minted, else the follow-up's.
+      let createdHere = false
+
       if (!sessionId) {
         const createdRuntimeId = await createSessionForSubmit()
 
@@ -1316,10 +1346,12 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         sessionId = createdRuntimeId
+        createdHere = true
         destination = destinationAfterCreate(destination, targetStoredSessionId ?? sessionId, ambientRequestGateway)
         requestGateway = destination.requestGateway
       }
 
+      const confirmedRuntimeId = sessionId
       let acceptedByServer = false
       let releaseStaging: (() => void) | undefined
       try {
@@ -1415,6 +1447,23 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           return abortForSessionSwitch(liveSessionId)
         }
 
+        // The confirmed send's linearization point: nothing awaits between this and prompt.submit.
+        const confirmedRefusal =
+          options?.confirmed &&
+          confirmedDeliveryRefusal(options.confirmed, {
+            destination,
+            optimisticId,
+            pinnedRuntimeId: confirmedRuntimeId,
+            requireModel: !createdHere,
+            runtimeId: liveSessionId
+          })
+
+        if (confirmedRefusal) {
+          options?.confirmed?.settle(confirmedRefusal)
+
+          return abortForSessionSwitch(liveSessionId)
+        }
+
         // Mark ambiguous transport failures only at the prompt boundary, never during staging.
         const sendPrompt = (sent: Record<string, unknown>) =>
           requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS).catch(error => {
@@ -1423,6 +1472,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           })
         let submitErr: unknown = null
         let legacyAccepted = false
+        let confirmedNotAdmitted: ReturnType<typeof confirmedReceiptRefusal> = null
         // The identity the backend actually accepted: the live runtime id,
         // replaced below when a stale binding was recovered.
         let acceptedRuntimeSessionId = liveSessionId
@@ -1432,7 +1482,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         const recoverStoredSessionId = targetStoredSessionId
 
         try {
-          const submitted = withSessionNotFoundResume<SubmitReceipt>(
+          // A confirmed send goes out once, on the runtime it was verified for: no stale-runtime
+          // recovery, busy retry or identityless replay may move or repeat it.
+          const submitted = options?.confirmed
+            ? submitWithAgentNoteFallback<SubmitReceipt>({ ...prepared.params, session_id: liveSessionId }, sendPrompt).then(
+                result => ({ result, sessionId: liveSessionId })
+              )
+            : withSessionNotFoundResume<SubmitReceipt>(
             sessionId,
             recoverStoredSessionId,
             liveId =>
@@ -1619,6 +1675,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             return false
           }
 
+          // Settled first, so the composer's own admission callback below can no longer report it.
+          confirmedNotAdmitted = options?.confirmed ? confirmedReceiptRefusal(result) : null
+
+          if (confirmedNotAdmitted) {
+            options?.confirmed?.settle(confirmedNotAdmitted)
+          }
+
           acceptedRuntimeSessionId = receiptSessionId
           acceptedByServer = true
           noteAcceptedPromptSubmit(receiptSessionId)
@@ -1651,10 +1714,12 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // Quick Entry bridge — never guesses the foreground session. Fires
         // before the local cleanup below: acceptance is already true even if a
         // later local step throws.
-        options?.onAccepted?.({
-          runtimeSessionId: acceptedRuntimeSessionId,
-          storedSessionId: recoverStoredSessionId ?? null
-        })
+        if (!confirmedNotAdmitted) {
+          options?.onAccepted?.({
+            runtimeSessionId: acceptedRuntimeSessionId,
+            storedSessionId: recoverStoredSessionId ?? null
+          })
+        }
 
         if (usingComposerAttachments) {
           // A submit owns only the occurrences that actually reached the

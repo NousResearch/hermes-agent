@@ -1709,10 +1709,11 @@ wheels = [
 
 [[package]]
 name = "firecrawl-py"
-version = "4.53.2"
+version = "4.62.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
+    { name = "certifi" },
     { name = "httpx" },
     { name = "nest-asyncio" },
     { name = "pydantic" },
@@ -1720,9 +1721,9 @@ dependencies = [
     { name = "requests" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e3/ff/1f93bfb38ca0336f0a104bd4cabd8262495d6eaa91fba42182373f40020c/firecrawl_py-4.53.2.tar.gz", hash = "sha256:61ba929d20fa9ade80b56041eb0b30a2d52c0d72c6aec8b4b5d588174cb7776b", size = 274728, upload-time = "2026-10-19T18:07:16.927Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8b/85/e8439fa20cefca87c79c3ab2a9d01cc3e8fea44448733fb753aa8c4fdbb2/firecrawl_py-4.62.0.tar.gz", hash = "sha256:c53838b289d53bbf971080977207149ae437c13fc02b161425f76c36802a92b3", size = 168723, upload-time = "2026-12-13T20:25:18.488Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ab/32/0f3755b1adb97bc9400f3e7bbfccca31013769c947de38f1440ef1707717/firecrawl_py-4.53.2-py3-none-any.whl", hash = "sha256:7619d29408c17da45fae4a2d6b96dbc0d34304f6df37e22258e0d91f9059f9e9", size = 336815, upload-time = "2026-10-19T18:07:15.353Z" },
+    { url = "https://files.pythonhosted.org/packages/da/62/6bd8625eea1e50d1ede51ece212d38dabf076f31c7e03255be3f8a50b660/firecrawl_py-4.62.0-py3-none-any.whl", hash = "sha256:f4e908be7e1807ad6c765d31e373ad2409a2f775ad94aefb9b2f37f86fcfba5f", size = 183343, upload-time = "2026-12-13T20:25:16.607Z" },
 ]
 
 [[package]]
@@ -2427,7 +2428,7 @@ requires-dist = [
     { name = "fire", marker = "python_full_version >= '3.14'", specifier = "==0.7.1" },
     { name = "firecrawl-anydoc", marker = "python_full_version >= '3.14'", specifier = "==0.2.5" },
     { name = "firecrawl-anydoc", marker = "extra == 'doc-extract'", specifier = "==0.2.5" },
-    { name = "firecrawl-py", marker = "extra == 'firecrawl'", specifier = "==4.53.2" },
+    { name = "firecrawl-py", marker = "extra == 'firecrawl'", specifier = "==4.62.0" },
     { name = "google-api-python-client", marker = "extra == 'google'", specifier = "==2.201.0" },
     { name = "google-auth", marker = "extra == 'google'", specifier = "==2.62.0" },
     { name = "google-auth", marker = "extra == 'vertex'", specifier = "==2.62.0" },

@@ -18,9 +18,10 @@ use tokio::sync::{Mutex, Notify, RwLock, broadcast};
 use crate::bounded::try_build_clean_env;
 use crate::local::{
     ChildCleanupGuard, DEFAULT_MAX_OUTPUT_BYTES, MAX_TIMEOUT_SECS, OutputStream, RedactScopes,
-    SharedOutput, char_preview, duration_millis, resolve_spawn_cwd,
+    RedactingStream, SharedOutput, char_preview, duration_millis, resolve_spawn_cwd,
+    trim_trailing_incomplete_utf8,
 };
-use crate::process_group::kill_optional_process_group;
+use crate::process_group::{kill_optional_process_group, wait_and_cleanup_group};
 use crate::types::{
     BackgroundProcessInfo, ExecRequest, PinnedCwd, ProcessCompletionEvent, ProcessState,
     TerminalErr,
@@ -534,9 +535,12 @@ impl BackgroundProcessRegistry {
         let info = self.owned_info(session_id, job_id)?;
         let capture = self.capture(job_id)?;
         let finished = is_finished(info.state);
-        let guard = capture
+        let mut guard = capture
             .lock()
             .map_err(|_| TerminalErr::Backend("background capture lock was poisoned".to_owned()))?;
+        if finished {
+            guard.finish();
+        }
         let redacted = guard.redacted_text(finished);
         let total = redacted.len();
         let mut start = offset.min(total);
@@ -767,9 +771,12 @@ impl BackgroundProcessRegistry {
     ) -> HermesResult<ProcessWait> {
         let capture = self.capture(&info.id)?;
         let finished = !timed_out && is_finished(info.state);
-        let guard = capture
+        let mut guard = capture
             .lock()
             .map_err(|_| TerminalErr::Backend("background capture lock was poisoned".to_owned()))?;
+        if finished {
+            guard.finish();
+        }
         let output = guard.redacted_text(finished);
         let output_bytes = output.len();
         Ok(ProcessWait {
@@ -1007,7 +1014,10 @@ async fn monitor_process(
     stderr: ChildStderr,
     context: MonitorContext,
 ) {
-    let shared_output = Arc::new(Mutex::new(SharedOutput::new(context.max_output_bytes)));
+    let shared_output = Arc::new(Mutex::new(SharedOutput::with_secrets(
+        context.max_output_bytes,
+        context.secrets.clone(),
+    )));
     let stdout_task = tokio::spawn(read_stream_captured(
         stdout,
         Arc::clone(&shared_output),
@@ -1052,9 +1062,12 @@ async fn monitor_process(
     }
 
     let (stdout, stderr, _truncated) = {
-        let sink = shared_output.lock().await;
+        let mut sink = shared_output.lock().await;
         sink.finish()
     };
+    if let Ok(mut guard) = context.capture.lock() {
+        guard.finish();
+    }
     let combined = combine_output(&stdout, &stderr);
     let redacted_combined = context.secrets.redact(&combined);
     let output_preview = char_preview(&redacted_combined, 1024);
@@ -1102,7 +1115,7 @@ async fn wait_for_terminal_state(
     child: &mut Child,
     context: &MonitorContext,
 ) -> (ProcessState, bool) {
-    let outcome = wait_for_child(child, &context.control, context.timeout_secs).await;
+    let outcome = wait_for_child(child, context.pgid, &context.control, context.timeout_secs).await;
     match outcome {
         WaitOutcome::Exited(result) => match result {
             Ok(status) => {
@@ -1121,7 +1134,8 @@ async fn wait_for_terminal_state(
                     error = %context.secrets.redact(&error.to_string()),
                     "failed while waiting for background process"
                 );
-                kill_optional_process_group(context.pgid);
+                let live_pgid = child.id().filter(|&id| context.pgid == Some(id));
+                kill_optional_process_group(live_pgid);
                 if let Err(kill_error) = child.start_kill() {
                     tracing::debug!(
                         process_id = %context.id,
@@ -1129,7 +1143,8 @@ async fn wait_for_terminal_state(
                         "failed to clean up background process after wait error"
                     );
                 }
-                let reaped = reap_child(child, &context.id, &context.secrets).await;
+                let reaped =
+                    child.id().is_none() || reap_child(child, &context.id, &context.secrets).await;
                 (ProcessState::Exited { exit_code: -1 }, reaped)
             }
         },
@@ -1151,6 +1166,7 @@ async fn wait_for_terminal_state(
 
 async fn wait_for_child(
     child: &mut Child,
+    pgid: Option<u32>,
     control: &KillControl,
     timeout_secs: u64,
 ) -> WaitOutcome {
@@ -1160,7 +1176,9 @@ async fn wait_for_child(
     tokio::pin!(deadline);
 
     tokio::select! {
-        result = child.wait() => WaitOutcome::Exited(result),
+        result = wait_and_cleanup_group(child, pgid, || control.mark_reaped()) => {
+            WaitOutcome::Exited(result)
+        }
         () = &mut notified => WaitOutcome::KillRequested,
         () = &mut deadline => WaitOutcome::Deadline,
     }
@@ -1172,7 +1190,8 @@ async fn terminate_child(
     pgid: Option<u32>,
     secrets: &RedactScopes,
 ) -> bool {
-    kill_optional_process_group(pgid);
+    let live_pgid = child.id().filter(|&id| pgid == Some(id));
+    kill_optional_process_group(live_pgid);
     if let Err(error) = child.start_kill() {
         tracing::debug!(
             process_id = %process_id,
@@ -1180,7 +1199,7 @@ async fn terminate_child(
             "failed to signal background process"
         );
     }
-    reap_child(child, process_id, secrets).await
+    child.id().is_none() || reap_child(child, process_id, secrets).await
 }
 
 async fn reap_child(child: &mut Child, process_id: &str, secrets: &RedactScopes) -> bool {
@@ -1250,8 +1269,14 @@ fn prune_captures(
 }
 
 /// Bounded, redacted capture shared by the monitor and process-management APIs.
+///
+/// Each child pipe (`stdout` and `stderr`) passes through its own
+/// [`RedactingStream`] *before* bytes are copied into `bytes` up to `max_bytes`,
+/// preventing both truncation-boundary secret splits and cross-pipe interleaving
+/// of mid-line secrets.
 struct JobCapture {
-    secrets: RedactScopes,
+    stdout_redactor: RedactingStream,
+    stderr_redactor: RedactingStream,
     max_bytes: usize,
     bytes: Vec<u8>,
     total_bytes: u64,
@@ -1262,7 +1287,8 @@ struct JobCapture {
 impl JobCapture {
     fn new(secrets: RedactScopes, max_bytes: usize) -> Self {
         Self {
-            secrets,
+            stdout_redactor: RedactingStream::new(secrets.clone()),
+            stderr_redactor: RedactingStream::new(secrets),
             max_bytes,
             bytes: Vec::new(),
             total_bytes: 0,
@@ -1271,19 +1297,70 @@ impl JobCapture {
         }
     }
 
+    #[cfg(test)]
     fn push(&mut self, chunk: &[u8]) {
+        self.push_stream(OutputStream::Stdout, chunk);
+    }
+
+    fn push_stream(&mut self, stream: OutputStream, chunk: &[u8]) {
         if chunk.is_empty() {
             return;
         }
         self.total_bytes = self.total_bytes.saturating_add(chunk.len() as u64);
-        let remaining = self.max_bytes.saturating_sub(self.bytes.len());
-        if chunk.len() > remaining {
+        if self.truncated || self.max_bytes == 0 {
             self.truncated = true;
+            self.clear_redactors();
+            return;
         }
-        let take = chunk.len().min(remaining);
-        if take > 0 {
-            self.bytes.extend_from_slice(&chunk[..take]);
+        let redactor = match stream {
+            OutputStream::Stdout => &mut self.stdout_redactor,
+            OutputStream::Stderr => &mut self.stderr_redactor,
+        };
+        let max_bytes = self.max_bytes;
+        let bytes = &mut self.bytes;
+        let truncated = &mut self.truncated;
+        redactor.push(chunk, |emitted| {
+            append_redacted_bounded(bytes, truncated, max_bytes, emitted.as_bytes());
+            !*truncated
+        });
+        if self.truncated {
+            self.clear_redactors();
         }
+    }
+
+    fn finish(&mut self) {
+        if self.truncated || self.max_bytes == 0 {
+            if !self.stdout_redactor.is_empty() || !self.stderr_redactor.is_empty() {
+                self.truncated = true;
+            }
+            self.clear_redactors();
+            return;
+        }
+        let max_bytes = self.max_bytes;
+        let bytes = &mut self.bytes;
+        let truncated = &mut self.truncated;
+        self.stdout_redactor.finish(|emitted| {
+            append_redacted_bounded(bytes, truncated, max_bytes, emitted.as_bytes());
+        });
+        if *truncated {
+            self.clear_redactors();
+            return;
+        }
+        self.stderr_redactor.finish(|emitted| {
+            append_redacted_bounded(bytes, truncated, max_bytes, emitted.as_bytes());
+        });
+        if self.truncated {
+            self.clear_redactors();
+        }
+    }
+
+    fn clear_redactors(&mut self) {
+        self.stdout_redactor.clear();
+        self.stderr_redactor.clear();
+    }
+
+    fn has_buffered_pending(&self) -> bool {
+        !self.truncated && (!self.stdout_redactor.is_empty() || !self.stderr_redactor.is_empty())
     }
 
     fn captured_bytes(&self) -> usize {
@@ -1301,48 +1378,76 @@ impl JobCapture {
     }
 
     fn has_pending_output(&self) -> bool {
-        self.unread < self.bytes.len()
-    }
-
-    fn visible_end(&self, finished: bool) -> usize {
-        if finished {
-            self.bytes.len()
-        } else {
-            self.bytes
-                .iter()
-                .rposition(|byte| *byte == b'\n')
-                .map_or(0, |index| index.saturating_add(1))
-        }
+        self.unread < self.bytes.len() || self.has_buffered_pending()
     }
 
     fn has_incomplete_trailing_line(&self, finished: bool) -> bool {
-        !finished && self.visible_end(false) < self.bytes.len()
+        !finished && self.has_buffered_pending()
     }
 
     fn take_unread(&mut self, finished: bool) -> (String, usize, bool) {
-        let end = self.visible_end(finished);
-        let start = self.unread.min(end).min(self.bytes.len());
+        if finished {
+            self.finish();
+        }
+        let end = self.bytes.len();
+        let start = self.unread.min(end);
         if end <= start {
-            if finished {
-                self.unread = self.bytes.len();
-            }
             return (String::new(), 0, self.truncated);
         }
-        let raw = String::from_utf8_lossy(&self.bytes[start..end]).into_owned();
-        let output = self.secrets.redact(&raw);
+        let output = String::from_utf8_lossy(&self.bytes[start..end]).into_owned();
         let consumed = end.saturating_sub(start);
         self.unread = end;
         (output, consumed, self.truncated)
     }
 
     fn redacted_text(&self, finished: bool) -> String {
-        let end = self.visible_end(finished);
-        if end == 0 {
-            return String::new();
+        if !finished || !self.has_buffered_pending() {
+            if self.bytes.is_empty() {
+                return String::new();
+            }
+            return String::from_utf8_lossy(&self.bytes).into_owned();
         }
-        let raw = String::from_utf8_lossy(&self.bytes[..end]);
-        self.secrets.redact(&raw)
+        let mut combined = self.bytes.clone();
+        let mut truncated = self.truncated;
+        let stdout_tail = self.stdout_redactor.finish_preview();
+        append_redacted_bounded(
+            &mut combined,
+            &mut truncated,
+            self.max_bytes,
+            stdout_tail.as_bytes(),
+        );
+        if !truncated {
+            let stderr_tail = self.stderr_redactor.finish_preview();
+            append_redacted_bounded(
+                &mut combined,
+                &mut truncated,
+                self.max_bytes,
+                stderr_tail.as_bytes(),
+            );
+        }
+        String::from_utf8_lossy(&combined).into_owned()
     }
+}
+
+fn append_redacted_bounded(
+    bytes: &mut Vec<u8>,
+    truncated: &mut bool,
+    max_bytes: usize,
+    redacted: &[u8],
+) {
+    if redacted.is_empty() || *truncated {
+        return;
+    }
+    let remaining = max_bytes.saturating_sub(bytes.len());
+    if redacted.len() <= remaining {
+        bytes.extend_from_slice(redacted);
+        return;
+    }
+    if remaining > 0 {
+        let prefix = trim_trailing_incomplete_utf8(&redacted[..remaining]);
+        bytes.extend_from_slice(prefix);
+    }
+    *truncated = true;
 }
 
 /// Read a child pipe into the shared preview capture and the pollable capture.
@@ -1367,7 +1472,7 @@ where
                 let mut capture = job
                     .lock()
                     .map_err(|_| std::io::Error::other("background capture lock was poisoned"))?;
-                capture.push(&buffer[..read]);
+                capture.push_stream(stream, &buffer[..read]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -1590,5 +1695,117 @@ mod tests {
         assert!(matches!(err, HermesError::Validation(_)), "{err}");
         assert!(err.to_string().contains("not piped"), "{err}");
         let _ = registry.close("eof-session", &sleep_id);
+    }
+
+    #[tokio::test]
+    async fn background_redacts_secret_straddling_capture_and_preview_cap() {
+        use std::sync::Arc;
+
+        use hermes_core::SecretScope;
+
+        use super::JobCapture;
+        use crate::local::{OutputStream, RedactScopes};
+
+        let secret = "P4v-bg-boundary-secret-6021";
+        let mut scope = SecretScope::in_memory();
+        scope.set("BG_SECRET", secret).unwrap();
+        let scopes = RedactScopes::new(Some(Arc::new(scope)), None);
+
+        // JobCapture: secret straddles max_bytes (20), split across chunks with interleaved stderr.
+        let mut capture = JobCapture::new(scopes, 20);
+        capture.push_stream(OutputStream::Stdout, b"012345678901234P4v-");
+        capture.push_stream(OutputStream::Stderr, b"note\n");
+        capture.push_stream(OutputStream::Stdout, b"bg-boundary-secret-6021\n");
+        let text = capture.redacted_text(false);
+        assert!(capture.truncated);
+        assert!(text.len() <= 20);
+        assert!(!text.contains("P4v"));
+        assert!(!text.contains("6021"));
+        assert!(text.contains("note\n"));
+
+        // End-to-end registry: preview, completion event, log, and wait redact before truncating.
+        let directory = tempdir().unwrap();
+        let mut reg_scope = SecretScope::in_memory();
+        reg_scope.set("BG_SECRET", secret).unwrap();
+        let registry = BackgroundProcessRegistry::with_limits(directory.path().to_path_buf(), 24)
+            .with_secrets(Arc::new(reg_scope));
+        let mut receiver = registry.subscribe();
+        let id = registry
+            .spawn_for_session(
+                ExecRequest {
+                    command: format!("printf '01234567890123456789{secret}'"),
+                    ..ExecRequest::default()
+                },
+                "redact-session",
+            )
+            .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("completion timed out")
+            .expect("channel closed");
+        assert_eq!(event.id, id);
+        let polled = registry.poll("redact-session", &id).unwrap();
+        for surface in [
+            event.output_tail.as_str(),
+            registry.get(&id).unwrap().output_preview.as_str(),
+            polled.output.as_str(),
+            registry
+                .log("redact-session", &id, 0, 1024)
+                .unwrap()
+                .output
+                .as_str(),
+            registry
+                .wait("redact-session", &id, 5_000)
+                .await
+                .unwrap()
+                .output
+                .as_str(),
+        ] {
+            assert!(!surface.contains("P4v"), "leaked prefix in {surface:?}");
+            assert!(!surface.contains("6021"), "leaked suffix in {surface:?}");
+            assert!(!surface.contains("boundary"), "leaked body in {surface:?}");
+        }
+        assert!(event.output_tail.contains("[REDACTED]"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_normal_exit_kills_orphaned_grandchildren() {
+        let directory = tempdir().unwrap();
+        let registry = BackgroundProcessRegistry::new(directory.path().to_path_buf());
+        let id = registry
+            .spawn_for_session(
+                ExecRequest {
+                    command: "sleep 30 & echo $!; sleep 0.05; exit 0".to_owned(),
+                    ..ExecRequest::default()
+                },
+                "orphan-session",
+            )
+            .unwrap();
+        let waited = registry.wait("orphan-session", &id, 5_000).await.unwrap();
+        assert!(!waited.timed_out);
+        assert_eq!(waited.exit_code, Some(0));
+        let pid = waited.output.trim().parse::<u32>().unwrap();
+        let target = rustix::process::Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+        for _ in 0..50 {
+            if matches!(
+                rustix::process::test_kill_process(target),
+                Err(rustix::io::Errno::SRCH)
+            ) {
+                return;
+            }
+            let zombie = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .is_ok_and(|out| {
+                    !out.status.success()
+                        || String::from_utf8_lossy(&out.stdout).trim().starts_with('Z')
+                });
+            if zombie {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("background grandchild process {pid} survived leader exit");
     }
 }

@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest import mock
@@ -108,8 +109,54 @@ def test_fetch_happy_path(monkeypatch, tmp_path):
     assert warnings == []
 
 
+def test_fetch_resolves_references_concurrently(monkeypatch, tmp_path):
+    """Each `op read` is a ~1s round trip, so reads must overlap. The barrier only releases once
+    every read is in flight; serial reads break it."""
+    names = ["A", "B", "C"]
+    barrier = threading.Barrier(len(names), timeout=5)
+
+    def fake_run(cmd, **kwargs):
+        barrier.wait()
+        return _ok(cmd[cmd.index("--") + 1])
+
+    monkeypatch.setattr(op.subprocess, "run", fake_run)
+    fake_op = tmp_path / "op"
+    fake_op.write_text("")
+
+    secrets, warnings = op.fetch_onepassword_secrets(
+        references={name: f"op://V/I/{name}" for name in names},
+        binary=fake_op,
+        use_cache=False,
+    )
+    assert warnings == []
+    assert secrets == {name: f"op://V/I/{name}" for name in names}
 
 
+def test_fetch_reads_use_the_per_fetch_source_environment(monkeypatch, tmp_path):
+    """Concurrent reads must still see the fetch's environment view, not ``os.environ``;
+    under multiplex that view is the only thing keeping one profile's op session out of another's."""
+    from agent.secret_sources.base import reset_source_environment, set_source_environment
+
+    fake_op = tmp_path / "op"
+    fake_op.write_text("")
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(kwargs["env"].get("OP_SESSION_acct"))
+        return _ok("v")
+
+    monkeypatch.setattr(op.subprocess, "run", fake_run)
+
+    token = set_source_environment({"OP_SESSION_acct": "profile-b"})
+    try:
+        op.fetch_onepassword_secrets(
+            references={"A": "op://V/I/a", "B": "op://V/I/b"},
+            binary=fake_op,
+            use_cache=False,
+        )
+    finally:
+        reset_source_environment(token)
+    assert seen == ["profile-b", "profile-b"]
 
 
 def test_fetch_read_failure_becomes_warning(monkeypatch, tmp_path):

@@ -19,7 +19,7 @@ import {
   REPO_PROGRAM_GIT_CONFIG_UNSAFE,
   repoProgramEnv
 } from './git-repo-programs'
-import { boundStores, type GitRun, repoObjects, reviewStore, snapshotPaths, storeReadEnv } from './git-review-store'
+import { boundStores, type GitRun, pathBatches, repoObjects, reviewStore, snapshotPaths, storeReadEnv } from './git-review-store'
 import { resolveRequestedPathForIpc } from './hardening'
 import { execGit, noConsoleGitEnv, simpleGitBinary, windowsGitHost } from './no-console-git'
 
@@ -847,11 +847,10 @@ async function reviewSnapshot(repoPath, gitBin): Promise<null | { head: null | s
       return null
     }
 
-    await boundStores(store)
-
     const tag = `${process.pid}-${(snapshotSeq += 1)}`
     const scratch = path.join(store, `index-${tag}`)
-    const spec = path.join(store, `paths-${tag}`)
+    let snapshot: null | { head: null | string; tree: string } = null
+    let retained = false
 
     const env = {
       GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
@@ -870,10 +869,9 @@ async function reviewSnapshot(repoPath, gitBin): Promise<null | { head: null | s
         }
       })
 
-      if (paths.length > 0) {
-        await fs.writeFile(spec, paths.map(rel => `:(top,literal)${rel}\0`).join(''), { mode: 0o600 })
-
-        const added = await run([...pins, 'add', '-A', `--pathspec-from-file=${spec}`, '--pathspec-file-nul'], root, env)
+      // update-index takes exact file names, never recursive directory pathspecs.
+      for (const batch of pathBatches(paths)) {
+        const added = await run([...pins, 'update-index', '--add', '--remove', '--', ...batch], root, env)
 
         if (added.code !== 0) {
           return null
@@ -889,11 +887,14 @@ async function reviewSnapshot(repoPath, gitBin): Promise<null | { head: null | s
 
       const head = await run(['rev-parse', '--verify', '--quiet', 'HEAD'], root)
 
-      return { head: head.code === 0 ? head.stdout.trim() || null : null, tree }
+      snapshot = { head: head.code === 0 ? head.stdout.trim() || null : null, tree }
     } finally {
       await fs.rm(scratch, { force: true }).catch(() => undefined)
-      await fs.rm(spec, { force: true }).catch(() => undefined)
+
+      retained = await boundStores(store)
     }
+
+    return retained ? snapshot : null
   } catch {
     return null
   }

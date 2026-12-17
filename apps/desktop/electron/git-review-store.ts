@@ -137,7 +137,7 @@ async function treeBytes(dir: string): Promise<number> {
 
 /** Keep the root to the most recently used repositories and each store under its cap; an
  *  evicted snapshot reads as unavailable, exactly like one git pruned. */
-export async function boundStores(store: string): Promise<void> {
+export async function boundStores(store: string): Promise<boolean> {
   const now = new Date()
   await fs.utimes(store, now, now).catch(() => undefined)
 
@@ -171,7 +171,11 @@ export async function boundStores(store: string): Promise<void> {
   if ((await treeBytes(objects)) > STORE_MAX_BYTES) {
     await fs.rm(objects, { force: true, recursive: true }).catch(() => undefined)
     await fs.mkdir(objects, { mode: 0o700 }).catch(() => undefined)
+
+    return false
   }
+
+  return true
 }
 
 /** Env that lets a read also see this repository's private snapshot store (never writes it). */
@@ -193,20 +197,38 @@ export function isSensitivePath(rel: string): boolean {
   return CREDENTIAL_DIRS.some(dir => `/${folded}/`.includes(`/${dir}/`))
 }
 
+export function* pathBatches(paths: string[]) {
+  let batch: string[] = []
+  let size = 0
+
+  for (const rel of paths) {
+    batch.push(rel)
+    size += Buffer.byteLength(rel) + 1
+
+    if (size >= ATTR_BATCH_BYTES) {
+      yield batch
+      batch = []
+      size = 0
+    }
+  }
+
+  if (batch.length) {
+    yield batch
+  }
+}
+
 /** Paths whose `filter` attribute is set (git-crypt, LFS, any clean/smudge driver). A snapshot
  *  runs with drivers neutralised, so staging one would store its raw working copy (plaintext of
  *  an encrypted file). Null when the attributes cannot be read: fail closed. */
 async function filteredPaths(run: GitRun, root: string, paths: string[]): Promise<null | Set<string>> {
   const filtered = new Set<string>()
-  let batch: string[] = []
-  let size = 0
 
-  const flush = async () => {
+  for (const batch of pathBatches(paths)) {
     const res = await run(['check-attr', '-z', 'filter', '--', ...batch], root)
     const fields = res.stdout.split('\0')
 
     if (res.code !== 0 || fields.length < 3 * batch.length) {
-      return false
+      return null
     }
 
     for (let i = 0; i < 3 * batch.length; i += 3) {
@@ -214,24 +236,6 @@ async function filteredPaths(run: GitRun, root: string, paths: string[]): Promis
         filtered.add(fields[i])
       }
     }
-
-    batch = []
-    size = 0
-
-    return true
-  }
-
-  for (const rel of paths) {
-    batch.push(rel)
-    size += Buffer.byteLength(rel) + 1
-
-    if (size >= ATTR_BATCH_BYTES && !(await flush())) {
-      return null
-    }
-  }
-
-  if (batch.length > 0 && !(await flush())) {
-    return null
   }
 
   return filtered
@@ -271,10 +275,14 @@ export async function snapshotPaths(run: GitRun, root: string): Promise<null | s
     }
 
     const size = await fs.lstat(path.join(root, rel)).then(
-      info => info.size,
+      info => (info.isFile() || info.isSymbolicLink() ? info.size : -1),
       // A deletion stores nothing; any other unreadable path is left out.
       error => (error?.code === 'ENOENT' ? 0 : null)
     )
+
+    if (size === -1) {
+      return null
+    }
 
     if (size === null || size > SNAPSHOT_FILE_MAX_BYTES) {
       continue

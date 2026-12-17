@@ -114,6 +114,24 @@ def _stored_objects(repo: Path) -> list[str]:
     return sorted(_git(repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split())
 
 
+def test_snapshot_never_expands_a_tracked_path_into_a_directory(repo, monkeypatch):
+    path = repo / "app.py"
+    path.unlink()
+    path.mkdir()
+    (path / ".env").write_text("private fixture", encoding="utf-8")
+    assert web_git.review_snapshot(str(repo)) is None
+    (path / ".env").unlink()
+    path.rmdir()
+    path.write_text("new draft", encoding="utf-8")
+    monkeypatch.setattr(web_git, "_STORE_MAX_BYTES", 1)
+    assert web_git.review_snapshot(str(repo)) is None
+    objects = web_git._repo_objects(str(repo))
+    assert objects
+    store = web_git._review_store(objects, create=False)
+    assert store
+    assert web_git._tree_bytes(store / "objects") == 0
+
+
 def test_a_snapshot_keeps_its_objects_out_of_the_repository_store_and_never_stages_secrets(repo, monkeypatch):
     # A clean/smudge filter stands in for git-crypt: the repository stores the reversed text.
     _git(repo, "config", "filter.crypt.clean", "rev")

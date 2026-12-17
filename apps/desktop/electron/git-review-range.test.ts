@@ -153,6 +153,17 @@ test('a chosen base resolves to its real merge base, discloses a move, and never
 const storedObjects = (git: (...args: string[]) => string) =>
   git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)').split('\n').sort()
 
+test('a tracked file replaced by a directory never expands into unchecked descendants', async () => {
+  const { git, root, write } = makeRepo()
+  write('changed', 'tracked')
+  git('add', 'changed')
+  git('commit', '-qm', 'tracked file')
+  fs.unlinkSync(path.join(root, 'changed'))
+  fs.mkdirSync(path.join(root, 'changed'))
+  write('changed/.env', 'private fixture')
+  assert.equal(await reviewSnapshot(root, 'git'), null)
+})
+
 test('a snapshot keeps its objects out of the repository store and never stages secrets or filtered files', async () => {
   const { git, root, write } = makeRepo()
 

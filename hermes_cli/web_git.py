@@ -17,7 +17,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, is_credential_name
@@ -428,7 +428,7 @@ def _tree_bytes(path: Path) -> int:
     return total
 
 
-def _bound_stores(store: Path) -> None:
+def _bound_stores(store: Path) -> bool:
     """Keep the root to the most recently used repositories and each store under its cap; an
     evicted snapshot reads as unavailable, exactly like one git pruned."""
     def used(path: Path) -> float:
@@ -448,6 +448,8 @@ def _bound_stores(store: Path) -> None:
     if _tree_bytes(store / "objects") > _STORE_MAX_BYTES:
         shutil.rmtree(store / "objects", ignore_errors=True)
         (store / "objects").mkdir(mode=0o700, exist_ok=True)
+        return False
+    return True
 
 
 def _git_review_store(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
@@ -471,21 +473,25 @@ def _is_sensitive_path(rel: str) -> bool:
     return any(f"/{d}/" in folded for d in HOME_CREDENTIAL_DIRS)
 
 
+def _path_batches(paths: list[str]) -> Iterator[list[str]]:
+    batch: list[str] = []
+    size = 0
+    for rel in paths:
+        batch.append(rel)
+        size += len(os.fsencode(rel)) + 1
+        if size >= _ATTR_BATCH_BYTES:
+            yield batch
+            batch, size = [], 0
+    if batch:
+        yield batch
+
+
 def _filtered_paths(root: str, paths: list[str]) -> set[str] | None:
     """Paths whose ``filter`` attribute is set (git-crypt, LFS, any clean/smudge driver). A
     snapshot runs with drivers neutralised, so staging one would store its raw working copy
     (plaintext of an encrypted file). None when the attributes cannot be read: fail closed."""
     filtered: set[str] = set()
-    batch: list[str] = []
-    size = 0
-    for rel in [*paths, None]:
-        if rel is not None:
-            batch.append(rel)
-            size += len(rel) + 1
-            if size < _ATTR_BATCH_BYTES:
-                continue
-        if not batch:
-            break
+    for batch in _path_batches(paths):
         code, out, _ = _git(root, ["check-attr", "-z", "filter", "--", *batch])
         fields = out.split("\0")
         if code != 0 or len(fields) < 3 * len(batch):
@@ -493,7 +499,6 @@ def _filtered_paths(root: str, paths: list[str]) -> set[str] | None:
         for i in range(0, 3 * len(batch), 3):
             if fields[i + 2] not in ("unspecified", "unset"):
                 filtered.add(fields[i])
-        batch, size = [], 0
     return filtered
 
 
@@ -520,7 +525,10 @@ def _snapshot_paths(root: str) -> list[str] | None:
         if rel in filtered or _is_sensitive_path(rel):
             continue
         try:
-            size = os.lstat(Path(root) / rel).st_size
+            info = os.lstat(Path(root) / rel)
+            if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+                return None
+            size = info.st_size
         except FileNotFoundError:
             size = 0  # a deletion stores nothing
         except OSError:
@@ -550,10 +558,9 @@ def review_snapshot(cwd: str) -> dict | None:
     store = _review_store(objects, create=True) if paths is not None else None
     if store is None:
         return None
-    _bound_stores(store)
     git, env = guarded
     tag = f"{os.getpid()}-{next(_SNAPSHOT_SEQ)}"
-    scratch, spec = store / f"index-{tag}", store / f"paths-{tag}"
+    scratch = store / f"index-{tag}"
     env = {**env, "GIT_INDEX_FILE": str(scratch), "GIT_OBJECT_DIRECTORY": str(store / "objects"),
            "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
     # A split or untracked-cache index would write its side files into the real git dir.
@@ -561,9 +568,9 @@ def review_snapshot(cwd: str) -> dict | None:
     try:
         if os.path.isfile(index):
             shutil.copyfile(index, scratch)
-        if paths:
-            spec.write_bytes(b"".join(os.fsencode(f":(top,literal){p}") + b"\0" for p in paths))
-            add = [*pins, "add", "-A", f"--pathspec-from-file={spec}", "--pathspec-file-nul"]
+        # Unlike git add, update-index never expands a file that turned into a directory.
+        for batch in _path_batches(paths):
+            add = [*pins, "update-index", "--add", "--remove", "--", *batch]
             if _git_in(root, add, _GIT_TIMEOUT, env, git)[0] != 0:
                 return None
         code, tree, _ = _git_in(root, [*pins, "write-tree"], _GIT_TIMEOUT, env, git)
@@ -571,7 +578,9 @@ def review_snapshot(cwd: str) -> dict | None:
         return None
     finally:
         scratch.unlink(missing_ok=True)
-        spec.unlink(missing_ok=True)
+        retained = _bound_stores(store)  # also evict partial writes on failure
+    if not retained:
+        return None
     head = _git_line(root, ["rev-parse", "--verify", "--quiet", "HEAD"]) or None
     return {"tree": tree.strip(), "head": head} if code == 0 and _OBJECT_ID.fullmatch(tree.strip()) else None
 

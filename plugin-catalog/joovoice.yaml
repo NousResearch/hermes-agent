@@ -4,12 +4,17 @@ repo: https://github.com/JooCorp/joovoice-hermes-plugin
 sha: d3e895f6363b70b896d1b7f1df1ca80574e72343
 version: "0.1.0"
 description: >-
-  Ask Hermes to call a business, change a booking or check an appointment
-  and report the outcome. Two skills and a fixed turn reminder guide setup,
-  call approval and credit warnings. Requires a JooVoice account and a
-  separate OAuth connection through Hermes MCP. Requests send call details
-  to JooVoice. Calls reach real people and can spend credits. Results can
-  include recordings and transcripts. JooVoice serves the remote tools at
+  JooVoice gives Hermes Agent outbound phone calling across 68 countries
+  and territories in 80+ languages. Ask Hermes to book a restaurant in
+  Japan, change a hotel reservation or call a business abroad in its local
+  language. No Twilio account or phone number rental required. JooVoice
+  handles phone menus, waits on hold and can transfer the call to you when
+  needed. It identifies itself as an AI assistant and returns the outcome,
+  recording and transcript. Pay per call, with no subscription. Two skills
+  and a fixed turn reminder guide setup, call approval and credit warnings.
+  Requires a JooVoice account and a separate OAuth connection through
+  Hermes MCP. Requests send call details to JooVoice. Calls reach real
+  people and can spend credits. JooVoice serves the remote tools at
   runtime, outside this plugin's pinned commit.
 maintainer: JooCorp
 tier: community

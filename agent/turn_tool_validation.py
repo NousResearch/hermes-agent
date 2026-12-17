@@ -102,6 +102,91 @@ def _partial_exit(agent, messages, conversation_history, api_call_count, final_r
     }, reason, retryable)
 
 
+def _recover_invalid_json_args(
+    agent: Any, assistant_message: Any, finish_reason: str, invalid_json_args: list, undecodable_names: set, *,
+    messages: list[dict[str, Any]], conversation_history: Any, api_call_count: int, effective_task_id: Any,
+) -> tuple[str, Optional[dict[str, Any]]]:
+    """``(action, result)`` for a batch with invalid arguments: refuse cut-off args, retry silently,
+    answer with error results, or end the turn once the recovery rounds are spent."""
+    tool_calls = assistant_message.tool_calls
+    invalid_names = {n for n, _ in invalid_json_args}
+    # Routers may rewrite finish_reason "length" → "tool_calls", hiding
+    # truncation; undecodable args not ending in } or ] (stripped) were cut off
+    # mid-stream.
+    _truncated = any(
+        not (tc.function.arguments or "").rstrip().endswith(("}", "]"))
+        for tc in tool_calls if tc.function.name in undecodable_names
+    )
+    if _truncated:
+        agent._vprint(
+            f"{agent.log_prefix}⚠️  Truncated tool call arguments detected "
+            f"(finish_reason={finish_reason!r}) — refusing to execute.",
+            force=True, diagnostic=True,
+        )
+        agent._invalid_json_retries = 0
+        agent._cleanup_task_resources(effective_task_id)
+        # Blame the output cap only when the model reported one; otherwise the args
+        # were cut by a stream break or a router rewriting finish_reason (#91717).
+        _copy = (
+            site_copy("truncated") if finish_reason == FINISH_REASON_LENGTH
+            else site_copy("truncated_unreported")
+        )
+        return "return", _partial_exit(
+            agent, messages, conversation_history, api_call_count, _copy,
+        )
+
+    agent._invalid_json_retries += 1
+    tool_name, error_msg = invalid_json_args[0]
+    # A silent retry throws this response away; the error-results round keeps it.
+    turn_retry_receipt.note_attempt(
+        agent, "invalid_tool_args", response_text=getattr(assistant_message, "content", None),
+        discarded=agent._invalid_json_retries < 3,
+    )
+    agent._buffer_vprint(f"⚠️  Invalid JSON in tool call arguments for '{tool_name}': {error_msg}")
+
+    if agent._invalid_json_retries < 3:
+        agent._buffer_vprint(f"🔄 Retrying API call ({agent._invalid_json_retries}/3)...")
+        # Don't add anything to messages, just retry the API call
+        return "continue", None
+    agent._invalid_json_retries = 0  # Reset for next attempt
+    if getattr(agent, "_malformed_args_recoveries", 0) >= _MAX_MALFORMED_ARGS_RECOVERIES:
+        # The model had its error results twice and still cannot produce a JSON object:
+        # end the turn with a typed failure, not a loop until the iteration budget is gone.
+        agent._flush_status_buffer()
+        agent._vprint(
+            f"{agent.log_prefix}❌ Tool arguments for '{tool_name}' still invalid after "
+            f"{_MAX_MALFORMED_ARGS_RECOVERIES} recovery rounds. Stopping.",
+            force=True, diagnostic=True,
+        )
+        agent._malformed_args_recoveries = 0
+        agent._cleanup_task_resources(effective_task_id)
+        turn_retry_receipt.resolve(agent, "invalid_tool_args", turn_retry_receipt.EXHAUSTED)
+        return "return", _partial_exit(
+            agent, messages, conversation_history, api_call_count,
+            site_copy("malformed_tool_call", model=agent.model), "malformed_tool_call", False,
+        )
+    agent._malformed_args_recoveries = getattr(agent, "_malformed_args_recoveries", 0) + 1
+    # Instead of returning partial, inject tool error results so the model can recover.
+    # Using tool results (not user messages) preserves role alternation.
+    agent._buffer_vprint("⚠️  Injecting recovery tool results for invalid JSON...")
+    # Append the assistant message with its (broken) tool_calls, then one
+    # error result per call.
+    append_message(messages, agent._build_assistant_message(assistant_message, finish_reason))
+
+    def _json_error_result(tc) -> str:
+        if tc.function.name not in invalid_names:
+            return "Skipped: other tool call in this response had invalid JSON."
+        err = next(e for n, e in invalid_json_args if n == tc.function.name)
+        return (
+            f"Error: Invalid JSON arguments. {err}. "
+            f"For tools with no required parameters, use an empty object: {{}}. "
+            f"Please retry with valid JSON."
+        )
+
+    _append_tool_error_results(messages, tool_calls, _json_error_result)
+    return "continue", None
+
+
 def validate_tool_calls(
     agent: Any, assistant_message: Any, finish_reason: str, *, messages: list[dict[str, Any]],
     conversation_history: Any, api_call_count: int, effective_task_id: Any,
@@ -238,82 +323,11 @@ def validate_tool_calls(
             invalid_json_args.append((tc.function.name, f"arguments must be a JSON object, got {type(parsed).__name__}"))
 
     if invalid_json_args:
-        invalid_names = {n for n, _ in invalid_json_args}
-        # Routers may rewrite finish_reason "length" → "tool_calls", hiding
-        # truncation; undecodable args not ending in } or ] (stripped) were cut off
-        # mid-stream.
-        _truncated = any(
-            not (tc.function.arguments or "").rstrip().endswith(("}", "]"))
-            for tc in tool_calls if tc.function.name in undecodable_names
-        )
-        if _truncated:
-            agent._vprint(
-                f"{agent.log_prefix}⚠️  Truncated tool call arguments detected "
-                f"(finish_reason={finish_reason!r}) — refusing to execute.",
-                force=True, diagnostic=True,
-            )
-            agent._invalid_json_retries = 0
-            agent._cleanup_task_resources(effective_task_id)
-            # Blame the output cap only when the model reported one; otherwise the args
-            # were cut by a stream break or a router rewriting finish_reason (#91717).
-            _copy = (
-                site_copy("truncated") if finish_reason == FINISH_REASON_LENGTH
-                else site_copy("truncated_unreported")
-            )
-            return _verdict("return", _partial_exit(
-                agent, messages, conversation_history, api_call_count, _copy,
-            ))
-
-        agent._invalid_json_retries += 1
-        tool_name, error_msg = invalid_json_args[0]
-        # A silent retry throws this response away; the error-results round keeps it.
-        turn_retry_receipt.note_attempt(
-            agent, "invalid_tool_args", response_text=getattr(assistant_message, "content", None),
-            discarded=agent._invalid_json_retries < 3,
-        )
-        agent._buffer_vprint(f"⚠️  Invalid JSON in tool call arguments for '{tool_name}': {error_msg}")
-
-        if agent._invalid_json_retries < 3:
-            agent._buffer_vprint(f"🔄 Retrying API call ({agent._invalid_json_retries}/3)...")
-            # Don't add anything to messages, just retry the API call
-            return _verdict("continue")
-        agent._invalid_json_retries = 0  # Reset for next attempt
-        if getattr(agent, "_malformed_args_recoveries", 0) >= _MAX_MALFORMED_ARGS_RECOVERIES:
-            # The model had its error results twice and still cannot produce a JSON object:
-            # end the turn with a typed failure, not a loop until the iteration budget is gone.
-            agent._flush_status_buffer()
-            agent._vprint(
-                f"{agent.log_prefix}❌ Tool arguments for '{tool_name}' still invalid after "
-                f"{_MAX_MALFORMED_ARGS_RECOVERIES} recovery rounds. Stopping.",
-                force=True, diagnostic=True,
-            )
-            agent._malformed_args_recoveries = 0
-            agent._cleanup_task_resources(effective_task_id)
-            turn_retry_receipt.resolve(agent, "invalid_tool_args", turn_retry_receipt.EXHAUSTED)
-            return _verdict("return", _partial_exit(
-                agent, messages, conversation_history, api_call_count,
-                site_copy("malformed_tool_call", model=agent.model), "malformed_tool_call", False,
-            ))
-        agent._malformed_args_recoveries = getattr(agent, "_malformed_args_recoveries", 0) + 1
-        # Instead of returning partial, inject tool error results so the model can recover.
-        # Using tool results (not user messages) preserves role alternation.
-        agent._buffer_vprint("⚠️  Injecting recovery tool results for invalid JSON...")
-        # Append the assistant message with its (broken) tool_calls, then one
-        # error result per call.
-        append_message(messages, agent._build_assistant_message(assistant_message, finish_reason))
-
-        def _json_error_result(tc) -> str:
-            if tc.function.name not in invalid_names:
-                return "Skipped: other tool call in this response had invalid JSON."
-            err = next(e for n, e in invalid_json_args if n == tc.function.name)
-            return (
-                f"Error: Invalid JSON arguments. {err}. "
-                f"For tools with no required parameters, use an empty object: {{}}. "
-                f"Please retry with valid JSON."
-            )
-
-        _append_tool_error_results(messages, tool_calls, _json_error_result)
-        return _verdict("continue")
+        return _verdict(*_recover_invalid_json_args(
+            agent, assistant_message, finish_reason, invalid_json_args, undecodable_names,
+            messages=messages, conversation_history=conversation_history, api_call_count=api_call_count,
+            effective_task_id=effective_task_id,
+        ))
 
     # Reset retry counters on successful JSON validation
     agent._invalid_json_retries = 0

@@ -165,6 +165,9 @@ def main():
             tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=tdir, delete=False)
             try:
                 with tmp:
+                    # A restrictive umask can remove owner access even from a private file.
+                    if hasattr(os, "fchmod"):
+                        os.fchmod(tmp.fileno(), 0o600)
                     json.dump(new, tmp, indent=2)
                 os.replace(tmp.name, tpath)
             except BaseException:

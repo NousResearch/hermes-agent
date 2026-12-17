@@ -23,6 +23,14 @@ from agent.prompt_suggestion import note_published, predict, take_capture
 logger = logging.getLogger(__name__)
 
 
+def retire_or_offer_at_idle(authority, ref, live) -> None:
+    """The drain's idle exit: retire the session when it is due, else offer its last turn's
+    next-prompt suggestion off-loop."""
+    from gateway.session_retirement import retire_at_idle
+    if not retire_at_idle(authority, ref, live) and live.closed_stamp is None:
+        offer_after_idle(authority, ref, live)
+
+
 def offer_after_idle(authority, ref, live) -> None:
     """Start the idle session's prediction for its last turn, if that turn left a capture. Never
     blocks the drain and never raises into it."""

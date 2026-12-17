@@ -425,12 +425,16 @@ export const arChrome = {
       allowanceRemaining: (percent: string) => `${percent}٪ متبقٍ`,
       modelShares: 'نسبة الاستخدام حسب النموذج',
       usageUnavailable: 'الاستخدام غير متاح مؤقتًا',
+      usageLastKnown: (percent: number, ago: string) => `متبقٍ ${percent}% حسب قراءة ${ago}`,
       usageLeft: (percent: number, time: null | string) =>
         time ? `متبقٍ ${percent}% · يُعاد الضبط ${time}` : `متبقٍ ${percent}%`,
       poolAccounts: (count: number) => `عدد الحسابات: ${count}`,
       poolLimited: (limited: number, total: number) => `${limited}/${total} من الحسابات محدودة`,
       poolAccount: (number: number) => `الحساب ${number}`,
       poolUnknown: 'بيانات الاستخدام غير متاحة',
+      sessionExpired: 'انتهت صلاحية الجلسة',
+      sessionExpiredDetail: 'انتهت صلاحية جلستك. أعِد الاتصال للمتابعة.',
+      signInExpired: (provider: string) => (provider ? `انتهت صلاحية تسجيل الدخول إلى ${provider}` : 'انتهت صلاحية تسجيل الدخول'),
       poolUnavailable: 'سجّل الدخول مجددًا',
       usageTip: (provider: string) => `${provider} يقترب من حد الاستخدام.`,
       usageWindow: (label: string, percent: number, time: null | string) =>
@@ -449,6 +453,7 @@ export const arChrome = {
       medium: 'متوسط',
       high: 'عالٍ',
       max: 'أقصى',
+      persistent: 'مستمر',
       sendsOnRoute: (level: string) => `يُرسل ${level} على هذا المسار`,
       updateFailed: 'فشل تحديث خيار النموذج',
       fastFailed: 'فشل تحديث الوضع السريع',
@@ -476,6 +481,7 @@ export const arChrome = {
       machineStatus: (machine, status) => `حالة ${machine}: ${status}`,
 
       address: 'العنوان',
+      cloudMachine: 'جهاز Hermes Cloud',
       deviceActions: device => `تفاصيل الجهاز وإجراءاته: ${device}`,
       expandAgentsFor: device => `توسيع وكلاء ${device}`,
       collapseAgentsFor: device => `طي وكلاء ${device}`,
@@ -544,6 +550,16 @@ export const arChrome = {
       contextUsage: 'استخدام السياق',
       compressions: count => `مرات الضغط: ${count}`,
       contextUsagePanel: {
+        allowance: {
+          failed: when => `تعذر تحديث الاستخدام (المحاولة التالية ${when})`,
+          freshChat: 'تشترك فيها كل المحادثات على هذه الخطة. المحادثة الجديدة تُفرغ السياق، لا الحصة.',
+          lastRead: ago => `آخر قراءة ${ago}، ليست مباشرة.`,
+          resetsIn: when => `تُعاد بعد ${when}`,
+          throttled: when => `قراءات الاستخدام محدودة المعدل (المحاولة التالية ${when})`,
+          title: 'حصة الخطة',
+          unavailable: 'الاستخدام غير متاح حاليًا',
+          used: percent => `${percent} مستخدم`
+        },
         compact: {
           action: 'ضغط المحادثة',
           busyHint: 'أكمل الرد الحالي أو أوقفه أولًا',

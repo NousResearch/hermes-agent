@@ -664,3 +664,15 @@ def test_cached_only_dynamic_pricing_is_profile_scoped(tmp_path, monkeypatch):
     assert in_profile(tmp_path / "b", endpoint_b, cached_only=False) == expected_b
     assert in_profile(tmp_path / "a", endpoint_b, cached_only=True) == expected_a
     assert in_profile(tmp_path / "b", endpoint_a, cached_only=True) == expected_b
+
+def test_cache_only_window_plan_keeps_shape_not_expired_account_numbers(monkeypatch):
+    from hermes_cli import inventory, nous_account
+
+    info = {"logged_in": True, "subscription": {"plan": "Window Plan"},
+            "usage_window": usage_window(day_used_bp=2300, week_used_bp=4500)}
+    monkeypatch.setattr(nous_account, "cached_nous_portal_account_info",
+                        lambda *, any_age=False: info if any_age else None)
+    row: dict = {"slug": "nous", "models": ["a/m"]}
+    inventory._attach_nous_plan_usage(row, warm=False)
+    assert row["plan_usage"]["plan"] == "Window Plan"
+    assert row["plan_usage"]["gauges"] == [] and "usage" not in row

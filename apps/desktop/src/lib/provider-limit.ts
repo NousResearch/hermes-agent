@@ -66,6 +66,37 @@ export function usageWindows(provider: ModelOptionProvider, nowMs = Date.now()):
   return windows.length > 0 ? windows : null
 }
 
+export interface LastKnownUsageView {
+  asOfMs: number
+  expiresAtMs: number
+  reason: 'failed' | 'throttled'
+  retryAtMs: null | number
+  windows: UsageWindowView[]
+}
+
+/** The provider's last good reading after a failed or throttled refresh (rolled-over windows
+ *  dropped), tightest first, or null once it expired. A dated reference only: never a live gauge. */
+export function lastKnownUsage(provider: ModelOptionProvider, nowMs = Date.now()): LastKnownUsageView | null {
+  const last = provider.usage?.accounts?.length ? null : provider.usage?.last_known
+  const asOfMs = parseMs(last?.as_of)
+  const expiresAtMs = parseMs(last?.expires_at)
+  const windows = last ? liveUsageWindows(last.windows, nowMs) : []
+
+  return last && asOfMs !== null && expiresAtMs !== null && expiresAtMs > nowMs && windows.length
+    ? { asOfMs, expiresAtMs, reason: last.reason, retryAtMs: parseMs(last.retry_at), windows }
+    : null
+}
+
+/** When a last reading changes on its own: its earliest window reset (that window drops out) or
+ *  its expiry, whichever comes first. */
+export function lastKnownChangeMs(last: LastKnownUsageView | null): null | number {
+  if (!last) {
+    return null
+  }
+
+  return Math.min(last.expiresAtMs, ...last.windows.flatMap(w => (w.resetMs === null ? [] : [w.resetMs])))
+}
+
 function liveUsageWindows(windows: ProviderUsageWindow[], nowMs: number): UsageWindowView[] {
   return windows
     .filter(w => Number.isFinite(w.used_percent))

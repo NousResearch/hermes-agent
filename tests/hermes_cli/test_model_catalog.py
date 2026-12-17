@@ -252,18 +252,17 @@ class TestFetchFailure:
 
 class TestFallbackChain:
     """``_fetch_manifest_with_fallback`` walks ``DEFAULT_CATALOG_FALLBACK_URLS``
-    when the primary URL fails. Regression: the docs site behind Vercel
-    occasionally returns HTTP 403 + x-vercel-mitigated: challenge for urllib;
-    without a fallback URL the user's disk cache freezes and new model
-    releases (opus 4.8, etc.) never reach the picker.
+    when the primary URL fails, so one dead or bot-gated host never freezes the
+    user's disk cache and new model releases still reach the picker.
 
-    The manifest lives at ``apps/docs/public/api/model-catalog.json``; the raw
-    fallback prefers that path, while the legacy ``website/static/api`` raw URL
-    stays in the chain — released clients fetch it, and a web redirect cannot
-    repair a GitHub raw path.
+    The primary is the hermes-assets CDN mirror; the docs URL it mirrors comes
+    next, then the raw copy of ``apps/docs/public/api/model-catalog.json``, then
+    the legacy ``website/static/api`` raw URL — released clients fetch it, and a
+    web redirect cannot repair a GitHub raw path.
     """
 
-    PRIMARY = "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json"
+    PRIMARY = "https://hermes-assets.nousresearch.com/api/model-catalog.json"
+    DOCS = "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json"
     NEW_RAW = (
         "https://raw.githubusercontent.com/NousResearch/hermes-agent"
         "/main/apps/docs/public/api/model-catalog.json"
@@ -287,22 +286,22 @@ class TestFallbackChain:
         assert isinstance(result, model_catalog.Changed)
         assert calls == [self.PRIMARY], "fallback URLs must not be touched on primary success"
 
-    def test_falls_through_to_raw_github_on_primary_failure(self, isolated_home):
+    def test_falls_through_to_the_docs_url_then_raw_github(self, isolated_home):
         from hermes_cli import model_catalog
         calls: list[str] = []
 
         def fake_fetch(url, timeout):
             calls.append(url)
-            if url == self.PRIMARY:
-                return None  # simulate Vercel 403
+            if url in (self.PRIMARY, self.DOCS):
+                return None  # CDN down, then a Vercel 403
             return _valid_manifest()
 
         with patch.object(model_catalog, "_fetch_manifest", side_effect=_outcome_of(fake_fetch)):
             result = model_catalog._fetch_manifest_with_fallback(self.PRIMARY, 5.0)
 
         assert isinstance(result, model_catalog.Changed)
-        assert calls == [self.PRIMARY, self.NEW_RAW], (
-            "the relocated manifest's raw copy must be the first fallback tried"
+        assert calls == [self.PRIMARY, self.DOCS, self.NEW_RAW], (
+            "the docs URL, then the relocated manifest's raw copy, must be the fallbacks tried"
         )
 
     def test_keeps_the_legacy_raw_url_as_a_surviving_secondary(self, isolated_home):
@@ -314,7 +313,7 @@ class TestFallbackChain:
 
         def fake_fetch(url, timeout):
             calls.append(url)
-            if url in (self.PRIMARY, self.NEW_RAW):
+            if url in (self.PRIMARY, self.DOCS, self.NEW_RAW):
                 return None
             return _valid_manifest()
 
@@ -322,14 +321,14 @@ class TestFallbackChain:
             result = model_catalog._fetch_manifest_with_fallback(self.PRIMARY, 5.0)
 
         assert isinstance(result, model_catalog.Changed)
-        assert calls == [self.PRIMARY, self.NEW_RAW, self.LEGACY_RAW], (
+        assert calls == [self.PRIMARY, self.DOCS, self.NEW_RAW, self.LEGACY_RAW], (
             "the legacy raw fallback URL was removed from the chain"
         )
 
 
-    def test_get_catalog_uses_fallback_chain(self, isolated_home):
-        """End-to-end: ``get_catalog`` routes through the fallback helper so
-        a primary URL failure transparently produces a working catalog."""
+    def test_get_catalog_asks_the_cdn_first_and_falls_back_to_the_docs_url(self, isolated_home):
+        """End-to-end with the shipped default URL: the CDN mirror is asked first,
+        and when it is down the docs URL answers."""
         from hermes_cli import model_catalog
         manifest = _valid_manifest()
         calls: list[str] = []
@@ -344,7 +343,7 @@ class TestFallbackChain:
             result = model_catalog.get_catalog(force_refresh=True)
 
         assert result == manifest
-        assert calls == [self.PRIMARY, self.NEW_RAW], (
+        assert calls == [self.PRIMARY, self.DOCS], (
             "get_catalog must serve the first working fallback, not stop at the primary failure"
         )
 

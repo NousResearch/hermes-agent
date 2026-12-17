@@ -227,14 +227,24 @@ def _live_route(agent: Any) -> tuple[str, str]:
     return str(getattr(agent, "model", "") or ""), str(getattr(agent, "base_url", "") or "")
 
 
+def advisor_sources(agent: Any, *, take: bool = False) -> dict:
+    """Track advisor facades across route changes; detach the batch at settlement."""
+    sources = getattr(agent, "_turn_advisor_sources", None)
+    if not isinstance(sources, dict):
+        sources = {}
+        if not take:
+            agent._turn_advisor_sources = sources
+    elif take:
+        agent._turn_advisor_sources = {}
+    return sources
+
+
 def begin_dispatch(agent: Any) -> None:
     """A main-loop request is about to leave on *agent*'s current route."""
     client = getattr(agent, "client", None) if getattr(agent, "provider", None) == "moa" else None
     if client is not None:
         # An outer fallback can replace the facade before the turn settles.
-        owners = getattr(agent, "_turn_advisor_sources", None)
-        if not isinstance(owners, dict):
-            agent._turn_advisor_sources = owners = {}
+        owners = advisor_sources(agent)
         model, endpoint = _live_route(agent)
         owners[id(client)] = (client, ("moa", endpoint, model, getattr(agent, "_turn_route_task", "") or ""))
     # MoA resolves the actual destination inside the call. The client replaces this

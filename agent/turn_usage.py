@@ -20,7 +20,7 @@ from agent.image_token_cost import calibrate_from_usage
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
-from agent.where_ran import note_model_call, receipt_session_id, served_aggregator_route, take_dispatch_route
+from agent.where_ran import advisor_sources, note_model_call, receipt_session_id, served_aggregator_route, take_dispatch_route
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -146,11 +146,7 @@ def settle_moa_reference_spend(agent: Any, *, closing: bool = False) -> None:
     agent, is charged when it lands instead of waiting for a turn that may never come. *closing*
     (agent close, before its store is released): later deposits are dropped, never written to a
     released store. Idempotent: the facade pops what it hands out, so a second call finds nothing."""
-    sources = getattr(agent, "_turn_advisor_sources", None)
-    if not isinstance(sources, dict):
-        sources = {}
-    else:
-        agent._turn_advisor_sources = {}
+    sources = advisor_sources(agent, take=True)
     client = _usage_client(agent)
     if isinstance(client, _ReferenceUsageSource) and id(client) not in sources:
         sources[id(client)] = (client, (agent.provider, agent.base_url, agent.model, _usage_task(agent)))

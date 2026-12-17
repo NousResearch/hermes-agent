@@ -547,8 +547,9 @@ const syncWorkspaceTitle = () => {
   // the NEW_SESSION_TITLE placeholder — a loaded gateway chat titled
   // "New session" in the tab while its sidebar row read correctly.
   const stored = selected ? ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, selected)) : null
-  // A canonical bot chat's face lives in its tab, so only that main tab gets a
-  // lead; every other Portal main tab keeps today's icon-less width.
+  // A canonical bot chat's face lives in its tab; every other chat tab gets
+  // the session status dot in both shells (the bot face is the one lead that
+  // differs between classic and Portal).
   const botChatTab = Boolean(selected && isCanonicalBotChatSession(selected))
 
   registry.register({
@@ -563,7 +564,8 @@ const syncWorkspaceTitle = () => {
       selected ? $botChatScopes.get()[selected] : undefined
     ),
     data: {
-      // Per Figma 00 · Global: Portal chat tabs carry no leading icon/dot; classic keeps the status dot.
+      // Portal and classic chat tabs both carry the session status dot, so
+      // working / finished-unread / needs-input stay visible on the tab strip.
       // A bot-mode agent chat's tab is the one exception: its face replaces
       // the floating identity pill so Advanced mode names the agent once.
       tabLead: $portalShell.get()
@@ -578,7 +580,7 @@ const syncWorkspaceTitle = () => {
                 }
               />
             )
-          : undefined
+          : () => <SessionStatusDot session={stored} storedSessionId={selected} />
         : () => <SessionStatusDot session={stored} storedSessionId={selected} />,
       // A draft's name lives in its composer, not in any session row, so the
       tabTitle: stored ? undefined : () => <SessionDraftTitle scope={selected} />,

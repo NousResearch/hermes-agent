@@ -70,7 +70,7 @@ describe('the Sessions pane tab label', () => {
 })
 
 describe('the workspace tab lead', () => {
-  it('follows the runtime shell and the bot scope', () => {
+  it('keeps the status dot in classic and Portal, and the bot face for bot chats', () => {
     const leadType = () => {
       const data = registry.getArea('panes').find(candidate => candidate.id === 'workspace')!.data as {
         tabLead?: () => ReactNode
@@ -93,7 +93,7 @@ describe('the workspace tab lead', () => {
       expect(leadType()).toBe(BotChatTabLead)
 
       $botChatScopes.set({})
-      expect(leadType()).toBeUndefined()
+      expect(leadType()).toBe(SessionStatusDot)
     } finally {
       $botChatScopes.set({})
       $selectedStoredSessionId.set(null)

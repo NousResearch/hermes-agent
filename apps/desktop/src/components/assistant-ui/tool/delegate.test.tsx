@@ -6,7 +6,13 @@ import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { I18nProvider } from '@/i18n/context'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { $activeSessionId } from '@/store/session'
-import { $subagentsBySession, clearSessionSubagents, upsertSubagent } from '@/store/subagents'
+import {
+  $settledSubagentsBySession,
+  $subagentsBySession,
+  clearSessionSubagents,
+  pruneFinishedSessionSubagents,
+  upsertSubagent
+} from '@/store/subagents'
 
 import { DelegateTool } from './delegate'
 
@@ -34,24 +40,45 @@ function view(): SessionView {
   } satisfies SessionView
 }
 
-function renderCard() {
+function renderCard(
+  args: unknown = { tasks: [{ goal: 'Inspect the delegate card' }] },
+  result?: unknown,
+  toolCallId = 'call-1'
+) {
   return render(
     <I18nProvider configClient={null} initialLocale="en">
       <SessionViewProvider value={view()}>
-        <DelegateTool
-          args={{ tasks: [{ goal: 'Inspect the delegate card' }] }}
-          result={undefined}
-          toolCallId="call-1"
-        />
+        <DelegateTool args={args} result={result} toolCallId={toolCallId} />
       </SessionViewProvider>
     </I18nProvider>
   )
 }
 
+// A background fan-out whose children all finish, then the parent's completion
+// turn prunes them from the live list.
+function settleFanOut(delegationId: string, goals: readonly string[]) {
+  goals.forEach((goal, index) => {
+    const child = {
+      delegation_id: delegationId,
+      goal,
+      subagent_id: `${delegationId}:${index}`,
+      task_count: goals.length,
+      task_index: index
+    }
+
+    upsertSubagent(SESSION, child, true, 'subagent.start')
+    upsertSubagent(SESSION, { ...child, status: 'completed', summary: `done ${index}` }, true, 'subagent.complete')
+  })
+  pruneFinishedSessionSubagents(SESSION)
+}
+
+const progressLine = (container: HTMLElement) => container.querySelector('[data-slot="delegate-progress"]')?.textContent
+
 afterEach(() => {
   cleanup()
   clearSessionSubagents(SESSION)
   $subagentsBySession.set({})
+  $settledSubagentsBySession.set({})
   $activeSessionId.set(null)
 })
 
@@ -151,5 +178,40 @@ describe('delegate card animation budget', () => {
     expect(container.querySelector('[data-tool-ticker]')?.textContent).toBe('Running checks')
     // No looping glyph: the running command owns the only spinner on screen.
     expect(container.querySelector('.glyph-spinner')).toBeNull()
+  })
+})
+
+describe('delegate card after its children are pruned', () => {
+  const goals = ['Audit the repo', 'Write notes']
+
+  // An earlier call's finished children must not settle a later call that
+  // shares its goals: neither one still being placed, nor one that was refused.
+  it('keeps a pruned call to its own card', () => {
+    settleFanOut('deleg_old', goals)
+    const tasks = { tasks: goals.map(goal => ({ goal })) }
+
+    expect(
+      progressLine(renderCard(tasks, { delegation_id: 'deleg_old', goals, status: 'dispatched' }, 'call-old').container)
+    ).toBe('2 of 2 done')
+    expect(progressLine(renderCard(tasks, undefined, 'call-new').container)).toBe('0 of 2 done · 2 running')
+    expect(progressLine(renderCard(tasks, { error: 'delegation refused' }, 'call-refused').container)).toBe(
+      '0 of 2 done · 2 waiting'
+    )
+  })
+
+  it('keeps every outcome of a large fan-out, compactly', () => {
+    const many = Array.from({ length: 501 }, (_goal, index) => `Item ${index}`)
+    settleFanOut('deleg_big', many)
+
+    const card = renderCard(
+      { tasks: many.map(goal => ({ goal })) },
+      { delegation_id: 'deleg_big', goals: many, status: 'dispatched' },
+      'call-big'
+    )
+
+    expect(progressLine(card.container)).toBe('501 of 501 done')
+
+    const settled = $settledSubagentsBySession.get()[SESSION] ?? []
+    expect(settled.every(item => !('filesRead' in item) && item.stream.length <= 1)).toBe(true)
   })
 })

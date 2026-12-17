@@ -23,7 +23,8 @@ import {
   delegateRowsFromCall,
   type DelegateRowStatus,
   isDelegateRowLive,
-  mergeDelegateRows
+  mergeDelegateRows,
+  settledOutcomesForCall
 } from './delegate-model'
 import { formatDurationSeconds, type ToolPart } from './fallback-model'
 import { ToolRunTicker } from './run-ticker'
@@ -175,10 +176,11 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
   // A finished child pruned from the live list at a turn boundary still settles its row.
   const settled = useSessionSlice($settledSubagentsBySession, sessionId)
 
-  const rows = useMemo(
-    () => mergeDelegateRows(delegateRowsFromCall(args, result, toolCallId), [...live, ...settled], toolCallId),
-    [args, live, result, settled, toolCallId]
-  )
+  const rows = useMemo(() => {
+    const called = delegateRowsFromCall(args, result, toolCallId)
+
+    return mergeDelegateRows(called, [...live, ...settledOutcomesForCall(settled, called, toolCallId)], toolCallId)
+  }, [args, live, result, settled, toolCallId])
 
   if (rows.length === 0) {
     return null

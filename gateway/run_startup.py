@@ -641,19 +641,13 @@ class GatewayStartupMixin:
         from gateway.run import (
             _AGENT_PENDING_SENTINEL, _auto_continue_freshness_window, _is_fresh_gateway_interruption,
         )
-        from gateway.run_restored_delivery import resume_interruption_token
+        from gateway.run_restored_delivery import claim_interruption, unclaimed_interruptions
         window = _auto_continue_freshness_window()
         candidates = self._resume_pending_candidates(platform)
         if candidates is None:
             return 0
         scheduled = 0
-        # One claim per interruption per process: resume_pending outlives a failed resume, so each
-        # adapter reconnect would otherwise replay it. A new interruption moves the marker.
-        claims = self.__dict__.setdefault("_resume_interruption_claims", {})
-        for entry in candidates:
-            token = resume_interruption_token(entry)
-            if claims.get(entry.session_key) == token:
-                continue
+        for entry, token in unclaimed_interruptions(self, candidates):
             # Canonical admissions own restart decisions, including unknown pauses.
             # Legacy synthetic resume must not race their restored FIFO.
             from gateway.session_authorities import all_authorities, holds_admission
@@ -683,7 +677,7 @@ class GatewayStartupMixin:
             # Claim the slot *before* spawning so an inbound message arriving before the task's first
             # await queues instead of building a duplicate AIAgent.
             _resume_state = self._session_state(entry.session_key)
-            claims[entry.session_key] = token
+            claim_interruption(self, entry, token)
             _resume_state.turn.agent = _AGENT_PENDING_SENTINEL
             _resume_state.turn.started_ts = time.time()
             note_running_chat_owner(self, entry.session_key, source)  # this loop runs in the launch scope

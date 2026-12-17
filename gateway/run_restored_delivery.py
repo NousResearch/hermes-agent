@@ -1,6 +1,6 @@
 """Candidate selection for resumed sessions, including Relay fronted platforms."""
 import logging
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from gateway.config import Platform
 
@@ -53,6 +53,22 @@ def resume_pending_candidates(runner: Any, platform: Optional[Platform] = None) 
 def resume_interruption_token(entry: Any) -> tuple:
     """Identity of one restart interruption: scheduling claims it, dispatch re-checks it."""
     return entry.session_id, entry.last_resume_marked_at or entry.updated_at
+
+
+def unclaimed_interruptions(runner: Any, candidates: list) -> Iterator[tuple]:
+    """``(entry, token)`` of each candidate whose interruption this process has not resumed yet.
+
+    ``resume_pending`` outlives a failed resume, so each adapter reconnect would otherwise replay
+    it; a new interruption moves the marker."""
+    claims = runner.__dict__.get("_resume_interruption_claims", {})
+    for entry in candidates:
+        token = resume_interruption_token(entry)
+        if claims.get(entry.session_key) != token:
+            yield entry, token
+
+
+def claim_interruption(runner: Any, entry: Any, token: tuple) -> None:
+    runner.__dict__.setdefault("_resume_interruption_claims", {})[entry.session_key] = token
 
 
 def startup_resume_superseded(runner: Any, event: Any, session_key: str) -> bool:

@@ -36,24 +36,28 @@ export interface PackageActivation {
   startMenuFolders?: string[]
 }
 
-export interface SourceShortcutRepairDeps {
-  platform: NodeJS.Platform
+/** Shortcut I/O shared by every hand-off that points a `Hermes.lnk` at the registered package. */
+export interface ShortcutHandoffIo {
   env: NodeJS.ProcessEnv
-  /** Checkout migrated by THIS launch's successful switch; null means no shortcut changes. */
-  sourceRoot: string | null
-  /** Per-user Desktop folders as resolved in-process (owned shortcuts here are retargeted). */
-  desktopFolders: string[]
-  /** Per-user Start Menu Programs folders as resolved in-process (owned shortcuts here are removed). */
-  startMenuFolders: string[]
   /** Stable icon file to point at (copied outside the versioned package); null leaves the default. */
   prepareIcon?: () => string | null
   readShortcutLink: (shortcutPath: string) => ShortcutDetails
   writeShortcutLink: (shortcutPath: string, operation: 'replace', options: ShortcutDetails) => boolean
   /** Delete one shortcut file; defaults to `fs.unlinkSync`. A missing file counts as removed. */
   removeShortcut?: (shortcutPath: string) => void
-  exists?: (candidate: string) => boolean
   /** Registered-package identity of the running executable; throws when it cannot be proven. */
   resolveActivation: () => Promise<PackageActivation>
+}
+
+export interface SourceShortcutRepairDeps extends ShortcutHandoffIo {
+  platform: NodeJS.Platform
+  /** Checkout migrated by THIS launch's successful switch; null means no shortcut changes. */
+  sourceRoot: string | null
+  /** Per-user Desktop folders as resolved in-process (owned shortcuts here are retargeted). */
+  desktopFolders: string[]
+  /** Per-user Start Menu Programs folders as resolved in-process (owned shortcuts here are removed). */
+  startMenuFolders: string[]
+  exists?: (candidate: string) => boolean
   log: (message: string) => void
 }
 
@@ -72,7 +76,7 @@ const FAMILY_NAME_RE = /^[A-Za-z0-9.-]{3,50}_[a-z0-9]{13}$/
 const APP_ID_RE = /^[A-Za-z][A-Za-z0-9.]{0,63}$/
 const WIN_ABS_RE = /^[A-Za-z]:\\/
 
-function key(value: string | undefined | null): string {
+export function key(value: string | undefined | null): string {
   const raw = String(value ?? '').trim()
 
   return raw ? win.normalize(raw).replace(/\\+$/, '').toLowerCase() : ''
@@ -131,15 +135,15 @@ function isUncShortcutFolder(folder: string): boolean {
   return [server, share].every(part => part && part.trim() && part !== '.' && part !== '..' && !/[/:*?"<>|]/.test(part))
 }
 
-type ShortcutRole = 'desktop' | 'start-menu'
+export type ShortcutRole = 'desktop' | 'start-menu'
 
-interface ShortcutCandidate {
+export interface ShortcutCandidate {
   path: string
   role: ShortcutRole
 }
 
 /** Folders by role; a path listed as Start Menu wins so a package-AUMID shortcut never lands there. */
-function shortcutCandidates(desktopFolders: readonly string[], startMenuFolders: readonly string[]): ShortcutCandidate[] {
+export function shortcutCandidates(desktopFolders: readonly string[], startMenuFolders: readonly string[]): ShortcutCandidate[] {
   const seen = new Map<string, ShortcutCandidate>()
 
   const add = (folders: readonly string[], role: ShortcutRole) => {
@@ -296,8 +300,8 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-async function resolveActivationSafely(
-  deps: SourceShortcutRepairDeps,
+export async function resolveActivationSafely(
+  deps: ShortcutHandoffIo,
   systemRoot: string
 ): Promise<PackageActivation | { error: string }> {
   try {
@@ -317,8 +321,8 @@ async function resolveActivationSafely(
   }
 }
 
-function activationShortcut(
-  deps: SourceShortcutRepairDeps,
+export function activationShortcut(
+  deps: ShortcutHandoffIo,
   activation: PackageActivation,
   systemRoot: string
 ): ShortcutDetails & { args: string } {
@@ -343,7 +347,7 @@ function activationShortcut(
 }
 
 /** Replace one owned shortcut and confirm it reads back as the activation; returns a failure or null. */
-function retargetShortcut(deps: SourceShortcutRepairDeps, shortcut: string, details: ShortcutDetails & { args: string }): string | null {
+export function retargetShortcut(deps: ShortcutHandoffIo, shortcut: string, details: ShortcutDetails & { args: string }): string | null {
   try {
     if (!deps.writeShortcutLink(shortcut, 'replace', details)) {
       return 'writeShortcutLink returned false'
@@ -366,7 +370,7 @@ function retargetShortcut(deps: SourceShortcutRepairDeps, shortcut: string, deta
 }
 
 /** Delete one owned Start Menu shortcut; a file that is already gone counts as removed. */
-function removeShortcut(deps: SourceShortcutRepairDeps, shortcut: string): string | null {
+export function removeShortcut(deps: ShortcutHandoffIo, shortcut: string): string | null {
   try {
     ;(deps.removeShortcut ?? fs.unlinkSync)(shortcut)
 

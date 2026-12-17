@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import type { App, Dialog, Shell } from 'electron'
+import type { App, Dialog, Shell, ShortcutDetails } from 'electron'
 
 import {
   gatewayUnitDirs,
@@ -64,6 +64,7 @@ import {
 } from './source-migration-guard'
 import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
 import { relaunchUpdatedAppImage } from './updater/appimage-client'
+import { packagedExecutable, repairPackageVersionShortcuts } from './windows-package-shortcuts'
 import {
   type PackageActivation,
   repairSourceDesktopShortcuts,
@@ -640,17 +641,11 @@ export function scheduleSourceShortcutRepair(
   })
 }
 
-async function runSourceShortcutRepair(
-  deps: BundleLaunchGuardsDeps,
-  sourceRoot: string,
-  userDataDir: string
-): Promise<unknown> {
-  const shortcuts = deps.shortcuts ?? (await import('electron')).shell
-
-  return repairSourceDesktopShortcuts({
+/** Electron-backed shortcut I/O shared by both Windows hand-offs. */
+function shortcutHandoffIo(deps: BundleLaunchGuardsDeps, userDataDir: string, shortcuts: NonNullable<BundleLaunchGuardsDeps['shortcuts']>) {
+  return {
     platform: process.platform,
     env: process.env,
-    sourceRoot,
     desktopFolders: [deps.app.getPath('desktop')],
     startMenuFolders: [path.win32.join(deps.app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs')],
     prepareIcon: () => {
@@ -665,8 +660,9 @@ async function runSourceShortcutRepair(
 
       return target
     },
-    readShortcutLink: shortcutPath => shortcuts.readShortcutLink(shortcutPath),
-    writeShortcutLink: (shortcutPath, operation, options) => shortcuts.writeShortcutLink(shortcutPath, operation, options),
+    readShortcutLink: (shortcutPath: string) => shortcuts.readShortcutLink(shortcutPath),
+    writeShortcutLink: (shortcutPath: string, operation: 'replace', options: ShortcutDetails) =>
+      shortcuts.writeShortcutLink(shortcutPath, operation, options),
     resolveActivation: async (): Promise<PackageActivation> => {
       const { runChannelPowerShell } = await import('./updater/channel-native')
       const result = await runChannelPowerShell(
@@ -677,7 +673,42 @@ async function runSourceShortcutRepair(
       return JSON.parse(result.stdout) as PackageActivation
     },
     log: deps.log
-  })
+  }
+}
+
+async function runSourceShortcutRepair(
+  deps: BundleLaunchGuardsDeps,
+  sourceRoot: string,
+  userDataDir: string
+): Promise<unknown> {
+  const shortcuts = deps.shortcuts ?? (await import('electron')).shell
+
+  return repairSourceDesktopShortcuts({ ...shortcutHandoffIo(deps, userDataDir, shortcuts), sourceRoot })
+}
+
+/**
+ * Windows only: a `Hermes.lnk` that names a versioned package directory dies on the next update
+ * (#170194), so every packaged launch hands such a shortcut off to the registered package. Runs
+ * after *before* (the source hand-off) so the two never write the same file at once.
+ */
+export function schedulePackageShortcutRepair(
+  deps: BundleLaunchGuardsDeps,
+  userDataDir: string,
+  before: Promise<unknown> | null = null
+): Promise<unknown> | null {
+  if (process.platform !== 'win32' || !packagedExecutable(process.execPath)) {
+    return null
+  }
+
+  return Promise.resolve(before)
+    .then(async () => {
+      const shortcuts = deps.shortcuts ?? (await import('electron')).shell
+
+      return repairPackageVersionShortcuts({ ...shortcutHandoffIo(deps, userDataDir, shortcuts), executable: process.execPath })
+    })
+    .catch(error => {
+      deps.log(`[shortcuts] version-pinned shortcut repair failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
 }
 
 /**
@@ -868,7 +899,11 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     })
   }
 
-  void scheduleSourceShortcutRepair(deps, sourceMigrationResult, userDataDir)
+  void schedulePackageShortcutRepair(
+    deps,
+    userDataDir,
+    scheduleSourceShortcutRepair(deps, sourceMigrationResult, userDataDir)
+  )
 
   return {
     macGuardResult,

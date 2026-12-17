@@ -1960,23 +1960,8 @@ def _rescope_fallback_extra_body(agent, old_model: str, old_provider: str, old_b
         logger.debug("Failed to resolve extra_body for fallback %s; keeping current: %s", agent.model, _eb_err)
 
 
-def _plugin_skips_fallback(agent, provider: str, model: str, reason: FailoverReason | None) -> bool:
-    """Return whether a plugin declines this candidate before client binding."""
-    from hermes_cli.plugins import invoke_hook
-    replies = invoke_hook(
-        "filter_fallback_candidate",
-        session_id=getattr(agent, "session_id", None),
-        provider=getattr(agent, "provider", None), model=getattr(agent, "model", None),
-        candidate_provider=provider, candidate_model=model,
-        reason=getattr(reason, "value", None),
-    )
-    return any(isinstance(r, dict) and r.get("skip") is True for r in replies)
-
-
 def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=None) -> bool:
-    """Switch to the next fallback model/provider in the chain; False when exhausted. Swaps client,
-    model slug and provider in place so the retry loop continues on the new backend; client
-    construction goes through resolve_provider_client (no duplicated provider→key mappings)."""
+    """Bind the next eligible fallback in place, returning False on exhaustion."""
     from agent.fallback_cooldown import (
         _arm_rate_limit_cooldown, _fallback_chain_exhausted, switch_deferred_by_reset,
     )
@@ -1997,11 +1982,11 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
         fb_model = (fb.get("model") or "").strip()
         if _should_skip_fallback_candidate(agent, fb, fb_key, fb_provider, fb_model, unavailable):
             continue
-        if _plugin_skips_fallback(agent, fb_provider, fb_model, reason):
-            continue
 
         try:
-            from agent.route_binding import bind_route_entry
+            from agent.route_binding import bind_route_entry, plugin_skips_fallback
+            if plugin_skips_fallback(agent, fb_provider, fb_model, reason):
+                continue
             bound = bind_route_entry(agent, fb, fb_provider, fb_model)
             if bound is None:
                 logger.warning("Fallback to %s failed: provider not configured", fb_provider)

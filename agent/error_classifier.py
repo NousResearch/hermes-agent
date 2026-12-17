@@ -904,9 +904,7 @@ class _Ctx:
 
 
 def _plugin_verdict(c: _Ctx) -> Optional[Verdict]:
-    """First valid plugin classification (runs before the built-in pipeline so a
-    provider plugin can add or correct verdicts). invoke_hook isolates callback
-    failures; this guard only covers import/dispatch failure."""
+    """Consult plugins first. Dispatch isolates callbacks, this guard handles import/dispatch errors."""
     try:
         from hermes_cli.plugins import get_plugin_error_classification
         verdict = get_plugin_error_classification(
@@ -1217,16 +1215,12 @@ _STAGES: Sequence[Callable[[_Ctx], Optional[Verdict]]] = (
 def classify_api_error(
     error: Exception, *, provider: str = "", model: str = "",
     approx_tokens: int = 0, context_length: int = 200000, num_messages: int = 0,
-    base_url: str = "",
-    api_key: Any = None,
+    base_url: str = "", api_key: Any = None,
     session_id: str = "", retry_count: int = 0, max_retries: int = 0,
 ) -> ClassifiedError:
-    """Classify an API error into the recovery recommendation.
-
-    ``base_url`` (optional) is the route the call went to; the Nous welcome tier keys its
-    dark-tier 403 on it because that refusal carries no distinguishing message.
-    ``api_key`` identifies an anonymous request; a host or fairshare reason alone does not.
-    The credential is never included in the returned context."""
+    """Classify an API error for recovery (see ``_STAGES``). ``base_url`` identifies the
+    Nous welcome tier's otherwise indistinguishable 403. ``api_key`` identifies anonymous
+    requests and is never included in the returned context."""
     from hermes_cli.anon_auth import is_anonymous_request
     status_code = _extract_status_code(error)
     # Some SDK RateLimitError / AuthenticationError classes set no .status_code; the class names it.

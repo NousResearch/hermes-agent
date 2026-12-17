@@ -15,6 +15,19 @@ from utils import base_url_host_matches
 logger = logging.getLogger(__name__)
 
 
+def plugin_skips_fallback(agent, provider: str, model: str, reason: Any) -> bool:
+    """Return whether a plugin declines this candidate before client binding."""
+    from hermes_cli.plugins import invoke_hook
+    replies = invoke_hook(
+        "filter_fallback_candidate",
+        session_id=getattr(agent, "session_id", None),
+        provider=getattr(agent, "provider", None), model=getattr(agent, "model", None),
+        candidate_provider=provider, candidate_model=model,
+        reason=getattr(reason, "value", None),
+    )
+    return any(isinstance(r, dict) and r.get("skip") is True for r in replies)
+
+
 class RouteEntryClient(NamedTuple):
     """What the fallback swap builds for an entry. ``client`` is None when the provider has no
     usable client; ``model`` is normalized for the provider (a MoA entry keeps its preset name)."""

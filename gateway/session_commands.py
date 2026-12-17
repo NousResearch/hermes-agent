@@ -161,9 +161,17 @@ def command_verdict(name, arg=''):
     return 'refused'
 
 
+# Commands whose handler runs an agent on the command's own text inside ``slash.exec`` (not a ``send``
+# the client submits): only these take ``attachments``, and their result always says whether that agent
+# took what the command carried (``attachments_used``: its files, or its expanded ``@`` references).
+# /review hands images to the reviewer natively; /refine's fork reads every file as a path note.
+_ATTACHMENT_COMMANDS = frozenset({'review', 'refine'})
+
+
 def _parse(params, dispatch):
-    allowed = {'session_id', 'profile', 'name', 'arg'} if dispatch else {'session_id', 'profile', 'command', 'ask_owner'}
-    if (set(params) - allowed or any(not isinstance(v, str) for v in params.values())):
+    allowed = {'session_id', 'profile', 'name', 'arg'} if dispatch else {'session_id', 'profile', 'command', 'ask_owner',
+                                                                       'attachments'}
+    if (set(params) - allowed or any(not isinstance(v, str) for k, v in params.items() if k != 'attachments')):
         raise AuthorityRefusal('invalid_params')
     text = params.get('name', '') if dispatch else params.get('command', '')
     parts = text.strip().lstrip('/').split(None, 1)
@@ -456,6 +464,21 @@ def _notice_only(name):
     return retired_command_notice(name)
 
 
+async def _command_files(authority, params, canonical, registered):
+    """``slash.exec attachments`` (``prompt.submit``'s ``[{path, mime}]``: image/audio/video staged
+    uploads) -> ``[(path, mime)]`` of immutable retained copies, captured under ``prompt.submit``'s
+    own validation (``session_ingress_media.admit_attachments``, as ``/steer`` does) so no later change to
+    a staging file reaches the agent. Only for a command in ``_ATTACHMENT_COMMANDS``; refused for any
+    other command, so a named file is never dropped silently. Never the session's staged queue.
+    Non-media files ride the command text as ``@file:`` refs."""
+    if not registered or canonical not in _ATTACHMENT_COMMANDS:
+        raise AuthorityRefusal('invalid_params', field='attachments',
+                               detail=f'/{canonical} does not take attachments')
+    from gateway.session_busy_controls import steer_attachments
+    paths, mimes = await steer_attachments(authority, params['attachments'])
+    return list(zip(paths, mimes))
+
+
 def _ask_owner(params):
     """The viewer's ``slash.exec ask_owner`` token, echoed on its command's clarify requests (``owner``)."""
     owner = params.get('ask_owner')
@@ -511,6 +534,9 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         raise AuthorityRefusal('permission_denied')
     if capability != 'session:read':
         authority._require_admission_open()
+    # Checked before ``pre_command`` fires: a refused attachment runs nothing.
+    files = (await _command_files(authority, params, canonical, definition is not None)
+             if params.get('attachments') is not None else [])
     if definition is not None and (canonical in _INFO_READS or canonical in _OWNER_COMMANDS
                                    or authority._handle(ref).execution_state == 'idle'):
         await before()  # mid-run the busy dispatcher fires it once it accepts the command (``BUSY_ACCEPTED``)
@@ -536,7 +562,12 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     from gateway.platforms.base import MessageEvent
     from gateway.session_command_sink import capture
     typed = '/' + canonical + (' ' + arg if arg else '')
-    event = MessageEvent(text=typed, source=live.source)
+    if files:
+        from gateway.platforms.event import MessageType
+        event = MessageEvent(text=typed, source=live.source, message_type=MessageType.DOCUMENT,
+                             media_urls=[path for path, _mime in files], media_types=[mime for _path, mime in files])
+    else:
+        event = MessageEvent(text=typed, source=live.source)
     runner = authority.runner
     prompt = None
     # Use the registry's existing busy contract, not a local approximation.
@@ -573,7 +604,8 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         notice = '\n'.join(filter(None, [*sink.notices, str(output or '')]))
         return {'type': 'send', 'message': prompt, 'display': sink.display or typed,
                 **({'notice': notice} if notice else {})}
-    return {'type': 'exec', 'output': '\n'.join(filter(None, [*sink.notices, _text(output)]))}
+    used = {'attachments_used': sink.attachments_used} if canonical in _ATTACHMENT_COMMANDS else {}
+    return {'type': 'exec', 'output': '\n'.join(filter(None, [*sink.notices, _text(output)])), **used}
 
 
 def _text(output):

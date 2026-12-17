@@ -13,6 +13,7 @@ import type { ComposerAttachment } from '@/store/composer'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
+import type { SlashAttachmentSync } from './slash-message'
 import type { SubmissionDestination } from './submission-destination'
 
 export type GatewayRequest = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
@@ -855,6 +856,10 @@ export function visibleUserIndexAtOrdinal(messages: readonly ChatMessage[], targ
 }
 
 export interface SubmitTextOptions {
+  /** A split pane stages and submits through its own session, never the foreground composer. */
+  submitSlashPrompt?: (text: string, options?: SubmitTextOptions) => Promise<boolean>
+  syncSlashAttachments?: SlashAttachmentSync
+  onAttachmentsUnconsumed?: (attachments: ComposerAttachment[], info: { prefill: boolean }) => void
   /** Original slash invocation: retries must not re-expand a prepared prompt. */
   retryText?: string
   /** Captured by slash dispatch before asynchronous expansion. */

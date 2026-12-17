@@ -9,7 +9,7 @@ the agent): a rendered transcript through :func:`agent.oneshot.run_oneshot`.
 """
 
 import logging
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Optional
 
 from agent.background_review import _msg_text
 
@@ -100,27 +100,44 @@ def _side_question_task_config() -> dict[str, Any]:
 
 
 def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[dict[str, Any]]],
-                     on_fork: Optional[Callable[[Any], None]] = None) -> str:
+                     on_fork: Optional[Callable[[Any], None]] = None,
+                     attachments: Optional[list[str]] = None) -> str:
     """Answer via a cache-parity fork of ``parent_agent`` on the calling thread.
 
     An empty thread-scoped tool whitelist denies every tool call at dispatch: ``tools[]``
     stays byte-identical for cache parity, but the side question can never mutate anything.
     ``on_fork(fork)`` publishes the built fork so an owner can interrupt it, and
     ``on_fork(None)`` follows its teardown.
+
+    ``attachments`` (verified local files) ride the side question as native content parts when
+    the fork's route takes them, else as path notes; then — and only then — ``vision_analyze``
+    is the one tool the fork may call, so a text-only route can still look at an attached image.
     """
     from agent.background_review import _digest_history, build_cache_parity_fork, release_cache_parity_fork
     from hermes_cli.plugins import clear_thread_tool_whitelist, set_thread_tool_whitelist
 
+    files = list(attachments or ())
     fork, _rt, routed = build_cache_parity_fork(parent_agent, _side_question_task_config(),
-                                                max_iterations=_FORK_MAX_ITERATIONS, write_origin="side_question")
+                                                max_iterations=_FORK_MAX_ITERATIONS + len(files),
+                                                write_origin="side_question")
     if on_fork is not None:
         on_fork(fork)
     try:
-        set_thread_tool_whitelist(set(), deny_msg_fmt=(
+        prompt = f"{_FORK_PROMPT}\n\nSide question: {question}"
+        message: Any = prompt
+        if files:
+            from tui_gateway.side_attachments import side_run_message
+            message = side_run_message(fork, prompt, files)
+        # On a text route the attachment note asks for vision_analyze. Do not contradict it.
+        if files and isinstance(message, str):
+            message = message.replace("Do NOT call any tools — they are disabled for this side question.",
+                                      "Only vision_analyze may be used to inspect the attached images.", 1)
+        allowed = {"vision_analyze"} if files and isinstance(message, str) else set()
+        set_thread_tool_whitelist(allowed, deny_msg_fmt=(
             "Side question (/btw) denied tool call: {tool_name}. "
             "Tools are disabled here — answer directly from the conversation context."))
         snapshot = trim_snapshot_for_fork(history)
-        result = fork.run_conversation(user_message=f"{_FORK_PROMPT}\n\nSide question: {question}",
+        result = fork.run_conversation(user_message=message,
                                        conversation_history=_digest_history(snapshot) if routed else snapshot)
         answer = (result or {}).get("final_response", "") or ""
         if not answer and result and result.get("error"):
@@ -148,21 +165,23 @@ def answer_side_question(
     question: str, history: Optional[list[dict[str, Any]]], *, parent_agent: Any = None,
     main_runtime: Optional[dict[str, Any]] = None, max_tokens: int = 2048, temperature: Optional[float] = 0.3,
     timeout: float = 180.0, on_fork: Optional[Callable[[Any], None]] = None,
-    should_stop: Optional[Callable[[], bool]] = None,
+    should_stop: Optional[Callable[[], bool]] = None, attachments: Optional[list[str]] = None,
 ) -> str:
     """Fork when ``parent_agent`` is live, else (or on empty answer / failure) the one-shot
     digest. Raises on failure — callers surface the error on their own UI.
 
     ``on_fork`` receives the fork once built (and ``None`` after its teardown) so the caller can
-    interrupt it; ``should_stop()`` true after the fork skips the one-shot fallback."""
+    interrupt it; ``should_stop()`` true after the fork skips the one-shot fallback.
+    ``attachments`` are verified local media paths the caller already admitted."""
     question = (question or "").strip()
     if not question:
         raise ValueError("answer_side_question requires a non-empty question")
 
     if parent_agent is not None:
         try:
-            answer = (_answer_via_fork(parent_agent, question, history, on_fork) if on_fork is not None
-                      else _answer_via_fork(parent_agent, question, history))
+            extra = {"attachments": list(attachments)} if attachments else {}
+            answer = (_answer_via_fork(parent_agent, question, history, on_fork, **extra) if on_fork is not None
+                      else _answer_via_fork(parent_agent, question, history, **extra))
             if answer:
                 return answer
             logger.warning("/btw fork returned an empty answer; falling back to one-shot")
@@ -171,5 +190,7 @@ def answer_side_question(
     if should_stop is not None and should_stop():
         raise RuntimeError("side question stopped")
 
+    if attachments:
+        raise RuntimeError("The side question could not read the attachments. Retry with a media-capable model.")
     return _answer_via_oneshot(question, history, main_runtime=main_runtime, max_tokens=max_tokens,
                                temperature=temperature, timeout=timeout)

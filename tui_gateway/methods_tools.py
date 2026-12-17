@@ -1051,6 +1051,10 @@ def _slash_worker_for(rid, sid: str, session: dict):
 
 @method("slash.exec")
 def _(rid, params: dict) -> dict:
+    if params.get("attachments") is not None:
+        # Only the shared owner runs a command's agent with explicit files (``slash-exec-attachments-v1``);
+        # refused here rather than dropped silently.
+        return _err(rid, 4000, "slash.exec attachments are not supported by this backend")
     session, err = _sess_nowait(params, rid)
     if err:
         return err

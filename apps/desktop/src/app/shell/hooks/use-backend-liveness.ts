@@ -17,12 +17,12 @@ export function useBackendLiveness(
   profile: string,
   remote: boolean
 ): DesktopBackendLiveness | null {
-  const [liveness, setLiveness] = useState<DesktopBackendLiveness | null>(null)
+  const [reading, setReading] = useState<{ profile: string; value: DesktopBackendLiveness } | null>(null)
   const shouldProbe = gatewayState !== 'open' && !remote
 
   useEffect(() => {
     if (!shouldProbe) {
-      setLiveness(null)
+      setReading(null)
 
       return
     }
@@ -37,38 +37,53 @@ export function useBackendLiveness(
 
     let cancelled = false
     let timer: number | undefined
+    let pending = false
 
     const isViewed = () => document.visibilityState === 'visible' && document.hasFocus()
 
     const schedule = () => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer)
+      }
+
       if (!cancelled) {
-        timer = window.setTimeout(() => void refresh(false), LIVENESS_POLL_MS)
+        timer = window.setTimeout(() => {
+          timer = undefined
+          void refresh(false)
+        }, LIVENESS_POLL_MS)
       }
     }
 
     const refresh = async (force: boolean) => {
+      if (pending || cancelled) {
+        return
+      }
+
       if (!force && !isViewed()) {
         schedule()
 
         return
       }
 
+      pending = true
+
       try {
         const next = await probe(profile)
 
         if (!cancelled && next && typeof next.state === 'string') {
-          setLiveness(previous =>
-            previous &&
-            previous.state === next.state &&
-            previous.pid === next.pid &&
-            previous.gatewayState === next.gatewayState
+          setReading(previous =>
+            previous?.profile === profile &&
+            previous.value.state === next.state &&
+            previous.value.pid === next.pid &&
+            previous.value.gatewayState === next.gatewayState
               ? previous
-              : next
+              : { profile, value: next }
           )
         }
       } catch {
         // Bridge unavailable or probe failed — keep the last reading.
       } finally {
+        pending = false
         schedule()
       }
     }
@@ -98,5 +113,5 @@ export function useBackendLiveness(
     }
   }, [profile, shouldProbe])
 
-  return liveness
+  return shouldProbe && reading?.profile === profile ? reading.value : null
 }

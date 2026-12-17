@@ -10,6 +10,7 @@ Drives the real ``delegate_task`` spawn path with only child construction and th
 
 import importlib
 import json
+import os
 import threading
 from unittest.mock import MagicMock
 
@@ -113,6 +114,44 @@ def test_concurrent_resend_waits_for_the_original_and_crashed_admission_is_refus
     refused = _delegate(parent, "call_C")
     assert "did not confirm" in refused["error"] and replies[0]["delegation_id"] in refused["error"]
     assert len(spawns["units"]) == 1
+
+
+def _dead_pid():
+    import subprocess
+    import sys
+    proc = subprocess.Popen([sys.executable, "-c", ""], stdin=subprocess.DEVNULL)
+    proc.wait()
+    return proc.pid
+
+
+def test_crashed_admission_consults_the_delegation_ledger(spawns):
+    """A launch that crashed mid-admission: a unit the ledger recorded replays its receipt; an owner that died
+    before any child could start lets the resend run; anything else stays refused (unknown fails closed)."""
+    import time
+    from agent.subagents import background
+    parent = _parent()
+    first = _delegate(parent, "call_D")
+    path = next(p for p in dispatch_receipts._dir().glob("*.json"))
+    crashed = {**json.loads(path.read_text()), "state": "admitting", "receipt": None, "pid": _dead_pid()}
+
+    path.write_text(json.dumps(crashed))  # started: the ledger holds its unit
+    background._persist_dispatch({"delegation_id": first["delegation_id"], "parent_session_id": "parent-sess",
+                                  "dispatched_at": time.time(), "goal": "file the report"})
+    for _ in range(2):
+        replay = _delegate(parent, "call_D")
+        assert replay["replayed"] is True and replay["delegation_id"] == first["delegation_id"]
+    assert len(spawns["units"]) == 1
+
+    never = {k: v for k, v in crashed.items() if k not in ("delegation_id", "children_may_start")}
+    path.write_text(json.dumps(never))  # never started: its owner died before the launch point
+    rerun = _delegate(parent, "call_D")
+    assert rerun["status"] == "dispatched" and "replayed" not in rerun and len(spawns["units"]) == 2
+
+    path.write_text(json.dumps({**never, "children_may_start": True}))  # past the launch point, no ledger row
+    assert "did not confirm" in _delegate(parent, "call_D")["error"]
+    path.write_text(json.dumps({**never, "pid": os.getppid(), "pid_started": None}))  # its owner is alive: may still be admitting
+    assert "did not confirm" in _delegate(parent, "call_D")["error"]
+    assert len(spawns["units"]) == 2
 
 
 def test_owner_survives_compression_and_fresh_generated_id_collision_runs(spawns):

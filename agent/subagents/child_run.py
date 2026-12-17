@@ -720,6 +720,16 @@ def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
                 tool_trace[-1].update(result_meta)  # no tool_call_id: pair with the latest call
     return tool_trace
 
+def _mark_fenced_attempt(entry: dict[str, Any], session_id: Optional[str]) -> None:
+    """A run that tried a fenced call (one that may already have run before a restart) is reported as blocked even
+    when the child then wrote an ordinary summary: the outcome comes from the refusals, never from the prose."""
+    from agent.subagents.effect_fence import take_refusals
+    if tools := take_refusals(session_id):
+        entry["effect_fence"] = {"outcome": "blocked_by_effect_fence", "refused_tools": tools}
+        if entry["status"] == "completed":
+            entry["status"], entry["exit_reason"] = "blocked", "blocked_by_effect_fence"
+
+
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
 ) -> dict[str, Any]:
@@ -792,6 +802,7 @@ def _build_result_entry(
     _route = _route_report(child)
     if _route is not None:
         entry["route"] = _route
+    _mark_fenced_attempt(entry, getattr(child, "session_id", None))
     if status == "failed":
         entry["error"] = result.get("error", "Subagent did not produce a response.")
         # Classified reason from the child loop (e.g. "rate_limit", "billing")

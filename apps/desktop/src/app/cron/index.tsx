@@ -495,12 +495,7 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
     }
   }
 
-  const settlePendingTrigger = useCallback((key: string, requestedAt: number) => {
-    if (pendingTriggersRef.current.get(key) !== requestedAt) {
-      return
-    }
-
-    pendingTriggersRef.current.delete(key)
+  const clearPendingRunId = useCallback((key: string) => {
     setPendingRunIds(current => {
       if (!current.has(key)) {
         return current
@@ -512,18 +507,30 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
 
       return next
     })
-    setPendingTriggers(current => {
-      if (current.get(key) !== requestedAt) {
-        return current
+  }, [])
+
+  const settlePendingTrigger = useCallback(
+    (key: string, requestedAt: number) => {
+      if (pendingTriggersRef.current.get(key) !== requestedAt) {
+        return
       }
 
-      const next = new Map(current)
+      pendingTriggersRef.current.delete(key)
+      clearPendingRunId(key)
+      setPendingTriggers(current => {
+        if (current.get(key) !== requestedAt) {
+          return current
+        }
 
-      next.delete(key)
+        const next = new Map(current)
 
-      return next
-    })
-  }, [])
+        next.delete(key)
+
+        return next
+      })
+    },
+    [clearPendingRunId]
+  )
 
   async function handleTrigger(job: CronJob) {
     const viewProfile = profile
@@ -541,6 +548,7 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
     // seconds); it settles when Run History observes the run or times out.
     // Ref first so the busy render and the controller guard share one instant.
     pendingTriggersRef.current.set(key, requestedAt)
+    clearPendingRunId(key)
     setPendingTriggers(current => new Map(current).set(key, requestedAt))
     setTriggerStarts(current => new Map(current).set(key, requestedAt))
 
@@ -1192,7 +1200,16 @@ function CronJobRuns({
       document.removeEventListener('visibilitychange', onVisible)
     }
     // cronChangeTick: a fired run moves jobs.json bookkeeping → reload now.
-  }, [changeEventsAvailable, cronChangeTick, jobId, onPendingRunSettled, pending, pendingJobKey, pendingRunAt, pendingRunId])
+  }, [
+    changeEventsAvailable,
+    cronChangeTick,
+    jobId,
+    onPendingRunSettled,
+    pending,
+    pendingJobKey,
+    pendingRunAt,
+    pendingRunId
+  ])
 
   // Bounded life for the queued row: even on an event-capable backend (where
   // the fast poll above may be the only prober), the feedback disappears and

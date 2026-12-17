@@ -272,11 +272,46 @@ describe('CronView queued trigger feedback (#70826)', () => {
 
     // Its own run shows up already finished: that exact row settles it.
     getCronJobRuns.mockResolvedValue([
-      { cron_execution_id: 'exec-manual', ended_at: scheduledAt + 5, id: 'cron_job-1_manual', started_at: scheduledAt + 1, title: 'Manual run' } as SessionInfo,
+      {
+        cron_execution_id: 'exec-manual',
+        ended_at: scheduledAt + 5,
+        id: 'cron_job-1_manual',
+        started_at: scheduledAt + 1,
+        title: 'Manual run'
+      } as SessionInfo,
       scheduled
     ])
     await act(async () => notifyCronChanged())
     await screen.findByText('Manual run')
+    await waitFor(() => expect(queuedRow()).toBeNull())
+  })
+
+  it('keeps a second click queued when the first execution appears during the second request', async () => {
+    await renderLoadedCron()
+    let finish!: (value: CronJob) => void
+    triggerCronJob.mockResolvedValueOnce({ ...job, manual_execution_id: 'first' } as CronJob)
+    triggerCronJob.mockReturnValueOnce(new Promise<CronJob>(resolve => (finish = resolve)))
+    const click = () => screen.getByRole('button', { name: 'Trigger now' }).click()
+
+    await act(async () => click())
+    await act(async () => click())
+    expect(triggerCronJob).toHaveBeenCalledTimes(2)
+    const first = {
+      cron_execution_id: 'first',
+      id: 'cron_job-1_first',
+      started_at: Date.now() / 1000,
+      title: 'Earlier click'
+    } as SessionInfo
+
+    getCronJobRuns.mockResolvedValue([first])
+    await act(async () => notifyCronChanged())
+    await screen.findByText('Earlier click')
+    expect(queuedRow()).toBeTruthy()
+    await act(async () => finish({ ...job, manual_execution_id: 'second' } as CronJob))
+    getCronJobRuns.mockResolvedValue([
+      { ...first, cron_execution_id: 'second', id: 'cron_job-1_second', title: 'Later click' }
+    ])
+    await act(async () => notifyCronChanged())
     await waitFor(() => expect(queuedRow()).toBeNull())
   })
 

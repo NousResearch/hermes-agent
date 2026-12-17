@@ -30,7 +30,7 @@ from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
     _sanitize_messages_non_ascii,
     _sanitize_messages_surrogates, _sanitize_structure_non_ascii, _sanitize_structure_surrogates,
-    _strip_images_from_messages, _strip_non_ascii, close_interrupted_tool_sequence, record_reasoning_field_rejection,
+    _strip_images_from_messages, _strip_non_ascii, record_reasoning_field_rejection,
 )
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
 from agent.vision_message_prep import _provider_model_key
@@ -39,7 +39,7 @@ from agent.turn_failure_copy import (
     provider_label_for, site_copy, stamp_failure,
 )
 from agent.route_verdicts import route_visit
-from agent.turn_interrupt_exit import end_turn_on_interrupt, is_interrupt_requested, restart_after_compression
+from agent.turn_interrupt_exit import end_turn_on_compression_interrupt, is_interrupt_requested, restart_after_compression
 from agent.turn_retry_state import TurnRetryState
 from agent.turn_recovery_codex import (
     _codex_soft_failure_error, _is_codex_token_expired, _is_xai_bad_credentials_403, _recover_stale_codex_reasoning,
@@ -1851,11 +1851,9 @@ def route_classified_error(
             )
             conversation_history = conversation_history_after_compression(agent, messages, conversation_history)
             if is_interrupt_requested(agent):
-                stopped = end_turn_on_interrupt(
+                stopped = end_turn_on_compression_interrupt(
                     agent, _retry, messages=messages, conversation_history=conversation_history,
                     api_call_count=api_call_count,
-                    abort_message="Interrupt detected during context compression, aborting.",
-                    interrupt_text="Operation interrupted: compressing the conversation after a context overflow.",
                 )
                 return _verdict("break") if stopped is None else _verdict("return", stopped)
             if len(messages) < original_len or old_ctx > _LONG_CONTEXT_TIER_CAP:

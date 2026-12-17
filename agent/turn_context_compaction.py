@@ -19,6 +19,7 @@ from agent.conversation_compression import (
     IDLE_COMPACTION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
     compression_skipped_due_to_lock, conversation_history_after_compression,
 )
+from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.turn_context")
 
@@ -136,10 +137,10 @@ def run_turn_start_compaction(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
     )
+    # Stop during either compaction ends the turn; the loop's first iteration reports it interrupted.
     if _idle_compaction(agent, out, system_message, user_message, effective_task_id):
         return out
     _preflight_compression(agent, out, system_message, user_message, effective_task_id)
-    from agent.turn_interrupt_exit import is_interrupt_requested
     if is_interrupt_requested(agent):
         return out
     from agent.turn_proactive_prune import turn_start_cold_prune
@@ -222,7 +223,7 @@ def _idle_compaction(
     """Idle-triggered compaction (opt-in; ``idle_compact_after_seconds``): fires on the
     wall-clock gap since the newest pre-turn transcript row (``idle_reference_timestamp``;
     ``_last_activity_ts`` only as a fallback); a cheap gap check gates the estimate.
-    Returns True iff Stop interrupted the idle pass."""
+    Returns True when a compaction pass ran and an interrupt is pending after it."""
     messages = out.messages
     _idle_after = getattr(agent, "compression_idle_compact_after_seconds", 0)
     if not (agent.compression_enabled and _idle_after > 0 and messages):
@@ -267,7 +268,6 @@ def _idle_compaction(
             agent, out.messages, out.conversation_history
         )
         out.current_turn_user_idx = _reanchor(agent, out.messages, user_message)
-    from agent.turn_interrupt_exit import is_interrupt_requested
     return is_interrupt_requested(agent)
 
 
@@ -445,10 +445,8 @@ def _run_preflight_passes(
             _preflight_input, system_message, approx_tokens=_preflight_tokens,
             task_id=effective_task_id, trigger="turn_start_threshold",
         )
-        from agent.turn_interrupt_exit import is_interrupt_requested
         if is_interrupt_requested(agent):
-            # Stop wins: a pass it cut short proves nothing, so never fail closed on it. The
-            # loop's first iteration ends the turn as interrupted.
+            # A pass Stop cut short proves nothing, so never fail closed on it.
             out.conversation_history = conversation_history_after_compression(
                 agent, out.messages, out.conversation_history
             )

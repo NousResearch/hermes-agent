@@ -70,7 +70,7 @@ def _success() -> dict:
 
 
 def _interrupted() -> dict:
-    """``agent/turn_recovery.py::abort_turn_on_interrupt`` already persisted and cleared
+    """``agent/turn_interrupt_exit.py::abort_turn_on_interrupt`` already persisted and cleared
     the interrupt — re-entering the model would resurrect cancelled work."""
     return {**_failed(), "interrupted": True, "api_calls": 4}
 

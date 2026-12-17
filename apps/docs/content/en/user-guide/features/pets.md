@@ -57,6 +57,10 @@ folder and selects it; the original is unchanged. For remote connections the
 file is sent to that profile's gateway. Ordinary WebP images are not animated
 pet spritesheets.
 
+No VRM avatar is bundled, keeping the codebase and downloads compact. You can
+find free avatars at [Shapeweld](https://shapeweld.com/free-vrm-models), then
+import the downloaded `.vrm` file with **Browse…**.
+
 Alternatively, to add a local VRM pet manually, place the `.vrm` file and a `pet.json` in a folder such
 as `<HERMES_HOME>/pets/my-avatar/` for the relevant profile:
 

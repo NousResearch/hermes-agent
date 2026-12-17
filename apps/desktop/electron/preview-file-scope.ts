@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { domainToUnicode } from 'node:url'
 
 import type { Session, WebContents } from 'electron'
 
@@ -38,6 +39,31 @@ export function previewFileVerdict(
   }
 
   return pin.fileOnly ? target === pin.file : pathIsWithin(target, pin.root, platform)
+}
+
+/**
+ * Whether a subresource names a `file://` host other than the one its document was opened from.
+ * Windows reads such a URL from a network share, and merely resolving it contacts that host (and
+ * offers the user's sign-in) before any folder check could refuse it, so it is refused unresolved.
+ * Top-level loads are judged as usual: opening a page from a share is the user's choice.
+ */
+export function fileUrlHostOutsidePin(url: string, resourceType: string, pin: PreviewFilePin | undefined): boolean {
+  if (resourceType === 'mainFrame') {
+    return false
+  }
+
+  let host: string
+
+  try {
+    host = domainToUnicode(new URL(url).hostname).toLowerCase()
+  } catch {
+    return true
+  }
+
+  // A pin root on a share is `\\host\share\...` (realpath output); any other root has no host.
+  const pinHost = pin?.root.startsWith('\\\\') ? pin.root.slice(2).split('\\', 1)[0].toLowerCase() : ''
+
+  return host !== pinHost
 }
 
 // Both sides are fs.realpathSync.native output: absolute, normalized and in the on-disk case
@@ -168,7 +194,12 @@ export function installPreviewFileScope(session: Session): Session {
     }
 
     trackPreviewGuest(guest)
-    callback({ cancel: !previewFileVerdict(realLocalPath(details.url), details.resourceType, pins.get(guest.id)) })
+    const pin = pins.get(guest.id)
+    callback({
+      cancel:
+        fileUrlHostOutsidePin(details.url, details.resourceType, pin) ||
+        !previewFileVerdict(realLocalPath(details.url), details.resourceType, pin)
+    })
   })
   session.webRequest.onHeadersReceived({ urls: ['file://*/*'] }, (details, callback) =>
     callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': ["worker-src 'none'"] } })

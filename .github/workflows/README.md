@@ -175,7 +175,11 @@ Image builds (`docker.yml` build, `sandbox-image.yml` build) pass one `cache-key
 variant and architecture for every event. Blacksmith sticky disks are repo-wide per key,
 so this relies on the org's sticky-disk **Branch Protection** (dashboard → Caching):
 only default-branch push, schedule and `workflow_dispatch` jobs commit a disk, and a pull
-request builds on a discarded clone of main's.
+request builds on a private clone that Blacksmith discards when the job ends.
+PR checks can use a key before the workflow that names it merges, so a key first used
+while protection was off may hold a PR-written snapshot: give the disk a new key (bump
+the `image-vN` segment) rather than trusting it, unless protection was on from its
+first use.
 
 ---
 

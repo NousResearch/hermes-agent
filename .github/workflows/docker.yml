@@ -229,14 +229,14 @@ jobs:
           # (Blacksmith dashboard) lets only default-branch push, schedule and dispatch jobs
           # commit it; a pull request hydrates a private clone that is discarded. So main and
           # release builds write it and PR builds start from main's layers.
-          cache-key: hermes-agent/${{ matrix.variant }}-${{ matrix.arch }}
+          cache-key: hermes-agent/image-v1-${{ matrix.variant }}-${{ matrix.arch }}
 
       - name: Set up Docker Buildx (retry)
         if: steps.buildx.outcome == 'failure'
         uses: useblacksmith/setup-docker-builder@19215110ab936351210feebdfa5b440b4493e184  # v2
         with:
           # Same disk as the first attempt (see above).
-          cache-key: hermes-agent/${{ matrix.variant }}-${{ matrix.arch }}
+          cache-key: hermes-agent/image-v1-${{ matrix.variant }}-${{ matrix.arch }}
 
       # Build once, load into the local daemon for testing.  Cached
       # per-arch; the push step below reuses every layer from this build.

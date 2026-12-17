@@ -75,7 +75,7 @@ jobs:
         uses: useblacksmith/setup-docker-builder@19215110ab936351210feebdfa5b440b4493e184  # v2
         with:
           # One disk per arch for every event; only trusted jobs commit it (see docker.yml build).
-          cache-key: hermes-sandbox/desktop-${{ matrix.arch }}
+          cache-key: hermes-sandbox/image-v1-desktop-${{ matrix.arch }}
 
       - name: Build (${{ matrix.arch }})
         uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850  # v2

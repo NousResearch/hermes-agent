@@ -198,7 +198,12 @@ def get_latest_release_tag(repo_dir: Optional[Path] = None) -> Optional[tuple]:
     """
     def _compute():
         rd = repo_dir or _resolve_repo_dir()
-        tag = source_check._git_stdout(["describe", "--tags", "--abbrev=0"], cwd=rd, timeout=3) if rd else None
+        # A published release tag is `v<digit>...` and never a `+canary` build: describe prefers
+        # the nearest tag, and this repo also carries CI-only tags (`canary.<stamp>-vX`, `rc.*`,
+        # `vX+canary.<stamp>`) that win that race and build a release URL that is not a release.
+        tag = source_check._git_stdout(
+            ["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "--exclude", "*+*"],
+            cwd=rd, timeout=3) if rd else None
         return (tag, f"{_RELEASE_URL_BASE}/{tag}") if tag else None
     return _memo("_latest_release_cache", _compute)
 

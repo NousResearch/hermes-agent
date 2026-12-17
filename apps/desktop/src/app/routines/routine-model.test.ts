@@ -83,6 +83,9 @@ describe('a fire the pre-run check refused', () => {
 
     // The shape the real refused fire lands in: a cron session, no status title, its execution failed + suppressed.
     expect(runChip(session('e3', { blocked: true, delivery_outcome: 'suppressed', status: 'failed' }), subject)).toBe('blocked')
+    const latest = { latest_execution: { error: blocked, id: 'e3', status: 'failed' } }
+    expect(runChip(session('e3', undefined), latest)).toBe('blocked')
+    expect(runChip(session('e2', undefined), latest)).toBeNull()
     // An older real failure under the same now-blocked routine stays Failed; an older success stays Succeeded.
     expect(runChip(session('e2', { delivery_outcome: 'suppressed', status: 'failed' }), subject)).toBe('failed')
     expect(runChip(session('e1', { status: 'completed' }), subject)).toBe('succeeded')

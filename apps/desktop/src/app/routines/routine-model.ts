@@ -343,7 +343,7 @@ export function runChip(run: CronRunRow, job: Pick<CronJob, 'latest_execution'>)
     return output.chip
   }
 
-  return sameExecution ? executionChip(sameExecution) : null
+  return sameExecution ? executionChip({ ...sameExecution, blocked: isBlockedRunError(sameExecution.error) }) : null
 }
 
 function executionChip(execution: { blocked?: boolean; delivery_outcome?: null | string; status: string }): null | RunChip {

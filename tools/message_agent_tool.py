@@ -19,7 +19,9 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.system_prompt import is_bot_chat
 from bots.dm_delivery import MESSAGE_MAX_CHARS, Sender, _default_home, _err
+from bots.roster_probe import BOT_CHAT_TITLE
 
 logger = logging.getLogger(__name__)
 
@@ -220,9 +222,6 @@ def _agent_home(agent: Any) -> str:
 
 
 def _session_title(agent: Any) -> str:
-    from agent.system_prompt import is_bot_chat
-    from bots.roster_probe import BOT_CHAT_TITLE
-
     with contextlib.suppress(Exception):
         return BOT_CHAT_TITLE if is_bot_chat(agent) else ""
     return ""

@@ -562,6 +562,22 @@ def test_idle_sweep_counts_a_reply_between_polls(tmp_path, monkeypatch, stub_ser
     assert sup.sweep_idle(now=960 + sup.IDLE_UNLOAD_S) == ["qwen"]
 
 
+def test_an_idle_check_between_sweeps_leaves_the_reply_for_the_sweep(tmp_path, stub_server):
+    """Window growth asks whether a model is idle between sweeps and reads the same counters. The
+    sweep after it still finds the reply the check passed over."""
+    port, handler = stub_server
+    handler.models = {"data": [{"id": "qwen", "status": {"value": "loaded"}}]}
+    handler.unloaded = []
+    sup = LlamaServerSupervisor(tmp_path / "i", tmp_path / "m", port=port)
+    for tick in range(0, 841, 120):
+        assert sup.sweep_idle(now=tick) == []
+
+    handler.generated += 20  # a short reply between the 840s and 960s sweeps
+    assert sup.is_idle("qwen")
+    assert sup.sweep_idle(now=960) == []
+    assert sup.sweep_idle(now=960 + sup.IDLE_UNLOAD_S) == ["qwen"]
+
+
 def test_idle_sweep_busy_model_resets_clock(tmp_path, monkeypatch, stub_server):
     """A model seen busy (C5: busy slot) restarts its idle clock — an
     active conversation never trips the sweep."""

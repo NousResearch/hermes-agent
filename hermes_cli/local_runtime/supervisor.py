@@ -458,7 +458,8 @@ class LlamaServerSupervisor:
 
     def sweep_idle(self, now: float | None = None) -> list[str]:
         """Unload models idle past IDLE_UNLOAD_S; returns their ids. Idle = no busy slots and no
-        queued work, tracked per model across calls; a model seen busy resets its clock. A
+        queued work, tracked per model across calls; a model seen busy, or whose token counters
+        moved since the sweep before (a reply that fit between two sweeps), restarts its clock. A
         failed telemetry probe is neither idle nor busy: the clock is kept, so a flaky probe
         cannot pin a resident model (and its VRAM) indefinitely."""
         now = time.monotonic() if now is None else now

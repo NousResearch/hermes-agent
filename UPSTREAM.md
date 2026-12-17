@@ -2,9 +2,21 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `7831137405b15f5f6fb7c86301942526538a6b2e`
+Pinned commit: `801eece6c8ddf7c6752790c945a9110a6c06b435`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `801eece6c8dd`
+
+The table below accounts for all **3 non-merge commits** (**5 commits total** including **2 merge commits**: `801eece6c8dd` PR #171539, `be7cfaf9a6ad` PR #171515) in `7831137405b15f5f6fb7c86301942526538a6b2e..801eece6c8ddf7c6752790c945a9110a6c06b435`, bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..801eece6c8ddf7c6752790c945a9110a6c06b435` to **948 non-merge commits** (**1042 total** including **94 merge commits**).
+
+`git diff 7831137405b..801eece6c8dd -- skills/ optional-skills/ locales/` is empty.
+
+| Upstream commit | Disposition | Rust accounting |
+|---|---|---|
+| `71f7d9469ecbd6cff43882543ca576403cd00508` | N/A | `chore(version)` (`pyproject.toml`, `uv.lock`): Python packaging version bump — no Rust counterpart. |
+| `9c1327b55252154827ced6f6b18a321c506d14cf` | N/A | `fix(ci)` (`.github/workflows/install-e2e.yml`, `tests/ci/test_install_e2e_trusted_inputs.py`): upstream GitHub Actions install-E2E workflow plus Python CI tests — no Rust counterpart. |
+| `03437d31dd78fa2900e84d4f9ea787d876ac8d71` | N/A | `fix(ci)` (`.github/workflows/install-e2e.yml`, `tests/ci/test_install_e2e_trusted_inputs.py`, `tests/ci/test_stable_release_commit_threading.py`): upstream GitHub Actions install-E2E workflow plus Python CI tests — no Rust counterpart. |
 
 ## Synchronization through `7831137405b`
 

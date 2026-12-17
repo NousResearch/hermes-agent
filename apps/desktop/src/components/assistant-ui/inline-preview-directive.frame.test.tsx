@@ -57,10 +57,15 @@ async function mountFrame(target?: string) {
 
   const report = (size: { height: number; width?: number }) =>
     act(() => {
-      window.dispatchEvent(new MessageEvent('message', { data: { type: 'hermes-inline-preview-size', token, ...size } }))
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: iframe.contentWindow,
+          data: { type: 'hermes-inline-preview-size', token, ...size }
+        })
+      )
     })
 
-  return { box: iframe.parentElement, report }
+  return { box: iframe.parentElement, iframe, report, token }
 }
 
 // No pixel width taken from the content: the block spans the transcript
@@ -75,14 +80,32 @@ function expectColumnWide(box: HTMLElement | null) {
 }
 
 describe('inline preview widget intents', () => {
+  it('ignores intents and size reports from another frame even with the right token', async () => {
+    const { box, token } = await mountFrame()
+    const { iframe } = await mountFrame()
+    const source = iframe.contentWindow
+    const height = box!.style.height
+
+    await act(async () => {
+      for (const data of [
+        { id: 1, prompt: 'refresh the chart', token, type: 'hermes-inline-preview-intent' },
+        { height: 437, token, type: 'hermes-inline-preview-size' }
+      ]) {
+        window.dispatchEvent(new MessageEvent('message', { data, source }))
+      }
+    })
+
+    expect.soft(submit).not.toHaveBeenCalled()
+    expect(box!.style.height).toBe(height)
+  })
+
   it("sends the widget's prompt to its own tile composer, not the active one", async () => {
-    const { box } = await mountFrame('tile:split-1')
-    const iframe = box!.querySelector('iframe')!
-    const token = /var t="([^"]+)"/.exec(iframe.getAttribute('srcdoc') ?? '')?.[1]
+    const { iframe, token } = await mountFrame('tile:split-1')
 
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent('message', {
+          source: iframe.contentWindow,
           data: { id: 1, prompt: 'refresh the chart', token, type: 'hermes-inline-preview-intent' }
         })
       )

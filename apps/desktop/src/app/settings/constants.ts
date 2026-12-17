@@ -291,6 +291,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'voice.elevenlabs_live.model': ['eleven_realtime_v1_mini', 'eleven_realtime_v1_max'],
   'voice.gemini_live.model': [
     'gemini-3.8-live',
+    'gemini-live-1',
     'gemini-4-live',
     'gemini-3.1-flash-live-preview',
     'gemini-2.5-flash-native-audio-latest'

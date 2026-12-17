@@ -2,6 +2,39 @@
 
 import sys
 
+# tickets_circuit_breaker: the Desktop fires `hermes gateway tickets` over SSH per chat open;
+# when the machine saturates those calls time out (control_timeout) and the client retries,
+# piling hundreds of full CLI boots onto 8 cores (measured load 136; session.resume blew its
+# 30s budget and chats died with "gateway connection closed"). This gate runs at package
+# import - before any heavy submodule loads, inside every launcher path (the Desktop re-pins
+# its own shims, so the gate must live here) - and bounds concurrent ticket invocations to 8
+# flock slots shared with the venv wrapper's guard, shedding entirely above 2x cores. Excess
+# calls exit 75 (EX_TEMPFAIL) in milliseconds; the machine recovers and calls succeed again.
+# Non-ticket argv (including `gateway run`) passes through untouched.
+if "gateway" in sys.argv and "tickets" in sys.argv:
+    import fcntl as _fcntl
+    import os as _os
+
+    try:
+        with open("/proc/loadavg") as _la:
+            if int(float(_la.read().split()[0])) > 16:
+                print('{"error":{"code":"busy","message":"machine busy; retry in a moment"}}',
+                      file=sys.stderr)
+                sys.exit(75)
+    except (OSError, ValueError, IndexError):
+        pass
+    for _slot in range(8):
+        _fd = _os.open(f"/tmp/.hermes-tickets-gate.{_slot}.lock", _os.O_RDWR | _os.O_CREAT, 0o666)
+        try:
+            _fcntl.flock(_fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+            break
+        except OSError:
+            _os.close(_fd)
+    else:
+        print('{"error":{"code":"busy","message":"ticket service busy; retry in a moment"}}',
+              file=sys.stderr)
+        sys.exit(75)
+
 __release_date__ = "2026.9.24"
 # Declared for type checkers and the old-updater surface audit; served lazily by __getattr__.
 __version__: str

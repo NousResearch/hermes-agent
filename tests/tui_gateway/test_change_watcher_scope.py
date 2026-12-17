@@ -478,6 +478,17 @@ def test_a_failed_fingerprint_read_keeps_the_process_store_diagnostic(tmp_path):
             set_last_init_error(None)
 
 
+def test_an_unavailable_config_backend_reads_as_unknown(tmp_path, monkeypatch):
+    """The reader loads the profile's config; a backend that cannot serve it raises a SystemExit,
+    which must read as unknown (a full refresh) rather than end the shared watcher thread."""
+    from tui_gateway.change_notice_log import read_session_fingerprints
+
+    with open_persistence(profile_scope(home=tmp_path), eager=True):
+        pass
+    monkeypatch.setenv("HERMES_CONFIG_BACKEND", "unavailable")
+    assert read_session_fingerprints(tmp_path / "state.db") is None
+
+
 def test_read_session_fingerprints_percent_encodes_hash_in_db_path(tmp_path):
     from tui_gateway import change_notice_log
 

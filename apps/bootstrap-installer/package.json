@@ -25,7 +25,7 @@
     "@nanostores/react": "1.1.0",
     "@tailwindcss/typography": "0.5.20",
     "@tailwindcss/vite": "4.3.5",
-    "@tauri-apps/api": "2.12.2",
+    "@tauri-apps/api": "2.13.0",
     "@tauri-apps/plugin-dialog": "2.8.1",
     "@tauri-apps/plugin-opener": "2.7.0",
     "@tauri-apps/plugin-process": "2.4.0",

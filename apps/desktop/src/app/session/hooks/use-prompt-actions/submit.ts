@@ -533,6 +533,31 @@ function firstTitlePreview(attachments: ComposerAttachment[]): string | undefine
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
 }
 
+function bindPromptReceiptRow(
+  updateSessionState: SubmitPromptDeps['updateSessionState'],
+  receiptSessionId: string,
+  optimisticId: string,
+  rowId: unknown
+) {
+  if (typeof rowId === 'number' && Number.isSafeInteger(rowId) && rowId > 0) {
+    // The worker may finish before this acknowledgement arrives. Bind
+    // only this send's optimistic occurrence; never reset live state or
+    // assume the newest user row still belongs to this RPC.
+    updateSessionState(receiptSessionId, state => {
+      const index = state.messages.findIndex(message => message.id === optimisticId && message.role === 'user')
+
+      if (index < 0 || state.messages[index].rowId === rowId) {
+        return state
+      }
+
+      return {
+        ...state,
+        messages: state.messages.map((message, i) => (i === index ? { ...message, rowId } : message))
+      }
+    })
+  }
+}
+
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
   const {
     activeSessionIdRef,
@@ -1619,27 +1644,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
               abortForSessionSwitch(sessionId)
             }
 
-            const rowId = result?.user_row_id
-
-            if (typeof rowId === 'number' && Number.isSafeInteger(rowId) && rowId > 0) {
-              // The worker may finish before this acknowledgement arrives. Bind
-              // only this send's optimistic occurrence; never reset live state or
-              // assume the newest user row still belongs to this RPC.
-              updateSessionState(receiptSessionId, state => {
-                const index = state.messages.findIndex(
-                  message => message.id === optimisticId && message.role === 'user'
-                )
-
-                if (index < 0 || state.messages[index].rowId === rowId) {
-                  return state
-                }
-
-                return {
-                  ...state,
-                  messages: state.messages.map((message, i) => (i === index ? { ...message, rowId } : message))
-                }
-              })
-            }
+            bindPromptReceiptRow(updateSessionState, receiptSessionId, optimisticId, result?.user_row_id)
 
             return true
           }

@@ -264,8 +264,8 @@ importers:
         specifier: 3.0.1
         version: 3.0.1
       dbus-native:
-        specifier: 0.16.1
-        version: 0.16.1
+        specifier: 0.16.3
+        version: 0.16.3
       dnd-core:
         specifier: 14.0.1
         version: 14.0.1
@@ -3987,8 +3987,8 @@ packages:
   dayjs@1.11.23:
     resolution: {integrity: sha512-QDTCU0M0MxR3hQfnlDJfwekQiaanm1ubOD231u73WBckQ/fsamwRLiE2GBz6D3a/xF1NgfiDLJjXBa1hYOYTtQ==}
 
-  dbus-native@0.16.1:
-    resolution: {integrity: sha512-SP/c0emPuNQSGGt53rvZwLMkEyFvJH7t/2ZfBOoXdU3WeX5PY9Ku8RNLyPitrbsaVUSW/ZlTEEClKrp/f9BcWQ==}
+  dbus-native@0.16.3:
+    resolution: {integrity: sha512-nw8IGF3FNRRAxM2EjUEVCbXGISX5jJ5fGxKN+9DEQhua3aZJmSPIFs1B/HpFaeECnwj4ypdoyw2JtEapYpxanA==}
     engines: {node: '>=22.12.0'}
     hasBin: true
 
@@ -10012,7 +10012,7 @@ snapshots:
 
   dayjs@1.11.23: {}
 
-  dbus-native@0.16.1:
+  dbus-native@0.16.3:
     dependencies:
       xml2js: 0.6.2
 

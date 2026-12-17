@@ -71,6 +71,9 @@ export const $globalNavCollapsed = persistentAtom<boolean>(
   Codecs.bool
 )
 
+// A hidden rail remembers both its icon/label choice and its expanded width.
+export const $globalNavHidden = persistentAtom('hermes.desktop.globalNavHidden.v1', false, Codecs.bool)
+
 /** Live width during a pointer drag or a release snap, or null when idle. */
 export const $globalNavDragWidth = atom<null | number>(null)
 

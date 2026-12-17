@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type CSSProperties, useLayoutEffect, useState } from 'react'
+import { type ComponentProps, type CSSProperties, type ReactNode, useLayoutEffect, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import { $hiddenStripTabs, $hiddenTreePanes, setTreePaneHidden } from '@/components/pane-shell/tree/store'
@@ -16,7 +16,7 @@ import { appViewForPath, isOverlayView } from '../routes'
 import { ShellSheetController } from '../shell/shell-sheet-view'
 import { useTitlebarHeight } from '../shell/use-touch-titlebar'
 
-type Props = ComponentProps<typeof SimplifiedGlobalNav>
+type Props = ComponentProps<typeof SimplifiedGlobalNav> & { statusBar?: ReactNode }
 
 export function SimplifiedNavigationSurface(props: Props) {
   // Only the shell's own window gets the rail: a popped-out chat (`?win=secondary`) and a subagent
@@ -27,7 +27,7 @@ export function SimplifiedNavigationSurface(props: Props) {
   return enabled ? <NavigationWithChatSidebar {...props} /> : null
 }
 
-function NavigationWithChatSidebar(props: Props) {
+function NavigationWithChatSidebar({ statusBar, ...props }: Props) {
   const { pathname } = useLocation()
   const focusedChat = useStore($focusedSessionIsTile)
   const hiddenTabs = useStore($hiddenStripTabs)
@@ -76,6 +76,8 @@ function NavigationWithChatSidebar(props: Props) {
   return (
     <div className="flex shrink-0" style={{ '--titlebar-height': `${titlebarHeight}px` } as CSSProperties}>
       <SimplifiedGlobalNav {...props} />
+      {/* The status readouts survive changes to the navigation host. */}
+      {statusBar}
       <ShellSheetController />
     </div>
   )

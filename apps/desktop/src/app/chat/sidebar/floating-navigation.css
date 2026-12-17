@@ -1,0 +1,115 @@
+/* Keep the rail mounted so its drag handle, current width and keyboard
+   preference survive the round trip. Compact already has a navigation sheet. */
+:root[data-shell='portal'][data-global-nav-hidden] {
+  --global-nav-width: 0px;
+  --nav-floating-clearance: max(0px, calc(var(--portal-status-bar-open-inset) - var(--portal-workspace-inset-bottom)));
+}
+
+:root[data-shell='portal'][data-global-nav-hidden] [data-slot='global-nav'][hidden] {
+  display: none;
+}
+
+/* Keep the title row clear of the native traffic lights with or without Chats. */
+:root[data-shell='portal'][data-global-nav-hidden]:not([data-sessions-docked], [data-window-controls-end]) {
+  --portal-workspace-inset-top: max(0.375rem, var(--window-native-top, 0px));
+}
+
+:root[data-shell='portal'][data-global-nav-hidden] [data-window-start] .portal-sidebar-head {
+  padding-inline-start: max(var(--portal-sidebar-head-start), var(--window-native-start, 0px));
+}
+
+:root[data-shell='portal'][data-global-nav-hidden]:not([data-window-controls-end])
+  [data-overlay-surface][data-page-surface]:not([data-in-tile]) {
+  padding-block-start: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
+}
+
+/* The rail scrolls above the toggle, even in short windows. */
+@media (min-width: 640px) {
+  :root[data-shell='portal'][data-global-nav-collapsed] [data-slot='global-nav'].portal-rail {
+    padding-block-end: calc(var(--portal-status-bar-open-inset) + var(--portal-space-tight));
+  }
+}
+
+.portal-quick-nav {
+  position: fixed;
+  z-index: var(--portal-layer-nav-resize);
+  display: flex;
+  align-items: center;
+  gap: var(--portal-status-bar-gap);
+  inset-inline-start: calc(
+    var(--nav-rail-inset) + var(--nav-row-margin) + var(--nav-row-padding) +
+      (var(--nav-glyph-size) - var(--portal-status-bar-height)) / 2
+  );
+  inset-block-end: var(--portal-status-bar-floor);
+}
+
+:root[data-butterbar] .portal-quick-nav {
+  margin-block-end: var(--portal-notice-strip-height);
+}
+
+:root[data-shell='portal'] .portal-quick-nav .portal-nav-row {
+  --nav-unread-opacity: 1;
+  padding: 0;
+  gap: 0;
+}
+
+/* Flip the right-panel glyph. The icon system applies RTL mirroring separately. */
+.portal-navigation-glyph {
+  transform: scaleX(-1);
+}
+
+.portal-quick-nav :is(.portal-nav-row-label, .portal-nav-row-count) {
+  display: none;
+}
+
+/* Keep the compact visual size while giving pointer users a full target. */
+.portal-quick-nav .portal-nav-row::before {
+  position: absolute;
+  content: '';
+  inset: min(0px, calc((var(--portal-status-bar-height) - var(--portal-target-min)) / 2 - 1px));
+}
+
+/* Reserve the left controls' space without keeping a strip of empty canvas
+   when the stats are folded. */
+:root[data-shell='portal'][data-global-nav-hidden] [data-slot='portal-status-bar'] {
+  max-width: calc(
+    100% - 5rem - 4 * (var(--portal-status-bar-height) + var(--portal-status-bar-gap)) - 2 *
+      var(--portal-workspace-inset-end)
+  );
+}
+
+:root[data-shell='portal'][data-global-nav-collapsed] [data-slot='portal-status-bar']:not([data-open]) {
+  inset-block-end: var(--portal-status-bar-floor);
+}
+
+:root[data-shell='portal'][data-global-nav-collapsed][data-butterbar] [data-slot='portal-status-bar']:not([data-open]) {
+  inset-block-end: calc(var(--portal-notice-strip-height) + var(--portal-status-bar-floor));
+}
+
+:root[data-shell='portal'][data-global-nav-hidden] .portal-sidebar {
+  padding-block-end: var(--nav-floating-clearance);
+}
+
+:root[data-shell='portal'][data-global-nav-hidden]
+  :is([data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]), [data-room-composer]) {
+  padding-block-end: max(var(--portal-composer-dock-floor), var(--nav-floating-clearance));
+}
+
+html[data-hermes-desktop-host='browser'][data-global-nav-hidden] [data-slot='layout-cover']::before,
+html[data-hermes-desktop-host='browser'][data-global-nav-hidden] [data-slot='layout-cover']::after {
+  display: none;
+}
+html[data-hermes-desktop-host='browser'][data-global-nav-hidden][data-shell='portal']
+  [data-slot='portal-status-bar'][data-open] {
+  inset-inline-end: var(--portal-space-tight);
+}
+
+/* Fit touch controls to the visible viewport, including with the keyboard up. */
+html[data-hermes-desktop-host='browser'][data-portal-safe-area][data-global-nav-collapsed]
+  #root:not([data-browser-viewport]) {
+  height: auto;
+}
+
+#root[data-browser-viewport] .portal-quick-nav {
+  position: absolute;
+}

@@ -318,7 +318,7 @@ def test_a_loop_tick_on_a_skill_is_not_the_user(tmp_path, monkeypatch, completed
     /skill. The classic CLI and the gateway complete such a tick before its turn starts, the TUI after
     it: either way that one turn is the loop's, while the user's own messages, the same /skill once
     the tick has its turn included, still count."""
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     from hermes_cli.loops import LoopManager
     monkeypatch.setattr(goals, "_DB_CACHE", {})
     script = _hook(tmp_path, 'echo "still there" >&2; exit 2')
@@ -351,7 +351,7 @@ def test_a_loop_tick_on_a_skill_is_not_the_user(tmp_path, monkeypatch, completed
 def test_a_loop_tick_from_before_this_process_is_not_waited_for(tmp_path, monkeypatch):
     """A tick's turn runs in the process that fired it: after a restart (or a session resumed from
     an earlier process) the user's own call of the looped skill counts at once."""
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     from hermes_cli.loops import LoopManager
     monkeypatch.setattr(goals, "_DB_CACHE", {})
     script = _hook(tmp_path, 'echo "still there" >&2; exit 2')
@@ -549,7 +549,7 @@ def test_the_wake_never_counts_as_words_the_user_typed():
     """Every check that tells a person's row from Hermes' own recognises the wake notice."""
     from agent.context_compressor import ContextCompressor, _synthetic_user_row
     from agent.conversation_compression_scaffolding import is_user_role_scaffolding
-    from hermes_state_timeline import _SYNTHETIC_PROMPT
+    from persistence.sqlite.conversation._store.timeline import _SYNTHETIC_PROMPT
     from agent.completion_notices.rendering import format_process_notification
     text = format_process_notification({"type": "hook_wake", "command": "agent-bus ready",
                                         "hook_event": "on_session_end", "output": "ping from lex", "elapsed": 90})

@@ -109,7 +109,7 @@ export function RoutineBanner({ busy, job, onRetry }: RoutineBannerProps) {
   const detail = raw ? plainRunError(raw, copy, agentLabel(job.profile ?? '')) : ''
 
   return (
-    <div className="routines-banner" role="status">
+    <div className="routines-banner" data-issue={issue} role="status">
       <div className="routines-banner-text">
         <p className="routines-banner-title">
           <span>{capitalized(bannerTitle(issue, job, copy, locale), locale)}</span>

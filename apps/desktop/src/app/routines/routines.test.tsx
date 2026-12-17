@@ -481,6 +481,18 @@ describe('the Routines page', () => {
     }
   })
 
+  it('explains a blocked run beside Retry without styling it as a failed attempt', () => {
+    const blocked = { ...failing, last_error: '[blocked_config] Laptop is offline.', last_status: 'blocked_config' }
+    setCronJobs([blocked])
+    api.getCronJobs.mockResolvedValue([blocked])
+    selectRoutine({ id: blocked.id, profile: 'ops' })
+    renderPage()
+
+    const banner = screen.getByText(copy.banner.blocked.yesterday('')).closest('.routines-banner')!
+    expect(banner.querySelector('.routines-banner-detail')?.textContent).toContain('Laptop is offline.')
+    expect(banner.getAttribute('data-issue')).toBe('blocked')
+  })
+
   it('says which run failed and why, and retries it', async () => {
     api.triggerCronJob.mockResolvedValue(failing)
     selectRoutine({ id: failing.id, profile: 'ops' })

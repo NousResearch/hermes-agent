@@ -260,6 +260,10 @@
   border-radius: var(--portal-radius-card);
   background: var(--portal-surface-danger);
 }
+.routines-banner[data-issue='blocked'] {
+  border-color: color-mix(in srgb, var(--portal-status-pending) 35%, transparent);
+  background: var(--portal-badge-pending-fill);
+}
 .routines-banner-text {
   display: grid;
   min-width: 0;

@@ -154,7 +154,7 @@ def _normalize_roster_row(row: Any, owner: Optional[str] = None) -> Optional[dic
     return out
 
 
-def write_remote_roster(root: Path | str, rows: Any, owner: str = "") -> int:
+def write_remote_roster(root: Path | str, rows: Any, owner: Optional[str] = "") -> int:
     """Atomically persist one Desktop's remote roster; returns the count IT published.
 
     Several Desktops may hold a line to one gateway — a shared team machine is the ordinary case —
@@ -367,7 +367,7 @@ def _queued_at(path: Path) -> tuple[float, str]:
     return (0.0, path.name)
 
 
-def claim_pending_envelopes(root: Path | str, owner: str = "") -> list[dict]:
+def claim_pending_envelopes(root: Path | str, owner: Optional[str] = "") -> list[dict]:
     """Drain the envelopes THIS Desktop addressed (rename → claimed/ so a second drain can't
     double-deliver). TTL-expired envelopes get a 'queued_expired' reply and are removed instead.
 

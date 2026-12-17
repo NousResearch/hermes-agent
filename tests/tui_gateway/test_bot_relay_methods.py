@@ -51,6 +51,22 @@ def test_roster_sync_persists_and_counts(home):
     assert [r["profile"] for r in bot_relay.read_remote_roster(home)] == ["scout"]
 
 
+def test_the_wire_carries_the_publishing_desktop(home, monkeypatch):
+    """The Desktop names itself on both calls, and params models are closed: the key must get
+    through the real dispatcher, which the handlers called directly never show."""
+    from tui_gateway.contracts import registry
+
+    monkeypatch.setattr(registry, "STRICT", True)
+    desktop, agents = "a" * 32, [{"profile": "scout", "handle": "scout", "connection_id": "cloud-1"}]
+
+    def call(method, params):
+        return srv.handle_request({"id": 1, "method": method, "params": params})
+
+    assert _result(call("bot_relay.roster.sync", {"agents": agents, "desktop": desktop})) == {"count": 1}
+    assert [r["desktop"] for r in bot_relay.read_remote_roster(home)] == [desktop]
+    assert _result(call("bot_relay.outbox.drain", {"desktop": desktop})) == {"envelopes": []}
+
+
 def test_outbox_drain_replays_canonical_envelope_until_reply_acknowledged(home):
     """A drained envelope is not "delivered" — its stable id is replayed on every
     drain until the target's terminal reply is written under that id, so a

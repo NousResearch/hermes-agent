@@ -53,9 +53,13 @@ _INTERPRETER_PREFIX_STRS = tuple(_normcase(os.fspath(p)) for p in _INTERPRETER_P
 def _checkout_probe_paths(checkout: Path) -> tuple[str, ...]:
     """Install-identity paths the checkout itself reads outside its tree: a linked worktree's
     git dirs (update markers), the payload manifest beside the tree, and the install stamps
-    PM's store lookup probes on every ancestor. A worktree under the default install's
-    .worktrees/, or the default install itself, puts them in the home."""
+    PM's store lookup probes on every ancestor, and the owning-home probe of this checkout's own
+    install facts beside it. A worktree under the default install's .worktrees/, or the default
+    install itself, puts them in the home."""
+    from pm.environments import install_key
+
     paths = [parent / name for parent in checkout.parents for name in ("manifest.json", "install-stamp.json")]
+    paths.append(checkout.parent / "installs" / install_key(checkout) / "facts.json")
     try:
         line = (checkout / ".git").read_text(encoding="utf-8").strip()
     except OSError:

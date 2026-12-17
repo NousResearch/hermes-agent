@@ -218,7 +218,9 @@ def test_checkout_inside_a_guarded_root_is_not_hermes_state():
 
 def test_linked_worktree_probes_under_a_guarded_root_are_read_only(tmp_path, monkeypatch):
     """A worktree under the default install's .worktrees/ reads its own git dirs (update
-    markers) and the payload manifest beside it; both sit in the home. Reads pass, writes don't."""
+    markers), the payload manifest beside it and its owning-home install facts; all sit in
+    the home. Reads pass, writes don't."""
+    from pm.environments import install_key
     from tests import home_io_guard
     from tests.home_io_guard import HomeIOGuard
 
@@ -233,12 +235,14 @@ def test_linked_worktree_probes_under_a_guarded_root_are_read_only(tmp_path, mon
     monkeypatch.setattr(home_io_guard, "_CHECKOUT_PROBE_STRS", home_io_guard._checkout_probe_paths(checkout))
     guard = HomeIOGuard(lambda: [home])
     for path in (gitdir / "hermes-update-pull", common / "HEAD", checkout.parent / "manifest.json",
-                 checkout.parent / "install-stamp.json", home / "install-stamp.json"):
+                 checkout.parent / "install-stamp.json", home / "install-stamp.json",
+                 checkout.parent / "installs" / install_key(checkout) / "facts.json"):
         guard.check(path, read=True)
         with pytest.raises(AssertionError, match="REAL hermes home"):
             guard.check(path, destructive=True)
-    with pytest.raises(AssertionError, match="REAL hermes home"):
-        guard.check(home / "config.yaml", read=True)
+    for other in (home / "config.yaml", checkout.parent / "installs" / "0123456789abcdef" / "facts.json"):
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            guard.check(other, read=True)
 
 
 @pytest.mark.parametrize("kind", ["environments", "test-environment"])

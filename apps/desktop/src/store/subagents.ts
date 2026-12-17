@@ -2,7 +2,7 @@ import { atom } from 'nanostores'
 
 import { capitalize } from '@/lib/text'
 
-import { clearSubagentPhases, recordSubagentPhase } from './subagent-phases'
+import { clearSubagentPhases, phaseFields, recordSubagentPhase } from './subagent-phases'
 
 export type SubagentStatus = 'completed' | 'failed' | 'interrupted' | 'queued' | 'running'
 export type SubagentStreamKind = 'progress' | 'summary' | 'thinking' | 'tool'
@@ -228,8 +228,7 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     goal: str(payload.goal) || prev?.goal || 'Subagent',
     sessionId: str(payload.child_session_id) || prev?.sessionId,
     delegationId: str(payload.delegation_id) || prev?.delegationId,
-    phase: str(payload.phase) || prev?.phase,
-    phaseCount: num(payload.phase_count) ?? prev?.phaseCount,
+    ...phaseFields(payload, prev),
     model: str(payload.model) || prev?.model,
     status,
     taskCount: num(payload.task_count) ?? prev?.taskCount ?? 1,

@@ -28,6 +28,17 @@ const MAX_PHASES_PER_SESSION = 24
 
 export const $subagentPhasesBySession = atom<Record<string, SubagentPhaseLedger[]>>({})
 
+/** A wire payload's `phase` / `phase_count`, falling back to what the row already knew. */
+export function phaseFields(
+  payload: Record<string, unknown>,
+  prev: Pick<SubagentProgress, 'phase' | 'phaseCount'> | undefined
+): Pick<SubagentProgress, 'phase' | 'phaseCount'> {
+  const phase = typeof payload.phase === 'string' && payload.phase ? payload.phase : prev?.phase
+  const count = payload.phase_count
+
+  return { phase, phaseCount: typeof count === 'number' && Number.isFinite(count) ? count : prev?.phaseCount }
+}
+
 export const phaseKeyOf = (item: Pick<SubagentProgress, 'delegationId' | 'phase'>) =>
   `${item.delegationId ?? ''}\u0000${item.phase ?? ''}`
 

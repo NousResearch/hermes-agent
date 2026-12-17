@@ -36,7 +36,7 @@ SOCKET_SHIM = """(() => { if (window.__rigSockets) return true; window.__rigSock
 
 def _configure(leg) -> None:
     path = leg.out_dir.parent / "legs" / leg.name / "home" / ".hermes" / "config.yaml"
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8-sig")
     if "\ndelegation:" not in f"\n{text}":  # the seed writes no delegation section; a re-shoot keeps the first
         path.write_text(f"{text.rstrip()}\ndelegation:\n  independent_completions: true\n  max_concurrent_children: 6\n",
                         encoding="utf-8")

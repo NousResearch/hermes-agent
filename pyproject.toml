@@ -542,7 +542,7 @@ web = [
   "fastapi==0.133.1",
   "uvicorn==0.54.0",
   "starlette==1.9.0",
-  "python-multipart==0.0.32",
+  "python-multipart==0.0.34",
 ]
 all = [
   # Policy (2026-05-12): `[all]` includes only extras that genuinely

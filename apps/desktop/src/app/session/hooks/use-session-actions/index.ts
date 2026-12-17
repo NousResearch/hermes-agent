@@ -151,6 +151,7 @@ import {
   buildSendSessionCreate,
   createGatewaySessionForSend,
   createNewSessionTile,
+  discardPendingProjectCreate,
   settlePendingProjectAfterCreate
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
@@ -583,7 +584,20 @@ export function useSessionActions({
           if (!confirmCreateRequest(createOverrides?.confirmed, capturedRoute, capturedProfile, params, pendingProject)) {
             return null
           }
-          created = await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
+          const isSettled = createOverrides?.confirmed?.isSettled
+
+          try {
+            created = await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject, isSettled)
+          } catch (error) {
+            // Settled before the wire (first send or a field resend): nothing minted, as above.
+            if (isSettled?.()) {
+              discardPendingProjectCreate(pendingProject)
+
+              return null
+            }
+
+            throw error
+          }
 
           stored = created.stored_session_id ?? null
 

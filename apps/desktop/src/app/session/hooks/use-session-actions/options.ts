@@ -18,7 +18,13 @@ export interface SessionActionsOptions {
   holdSessionTranscriptView?: (runtimeId: string) => () => void
   navigate: NavigateFunction
   onFreshDraftRouteIntent?: () => void
-  requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+  // `signal`: a dispatch guard (`@/api/dispatch-signal`), only passed by guarded requests.
+  requestGateway: <T>(
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs?: number,
+    signal?: AbortSignal
+  ) => Promise<T>
   resetViewSync: () => void
   // Live route session id from the router. Used to drop creatingSessionRef only
   // after navigate to a freshly created/forked stored id has actually landed

@@ -3,6 +3,7 @@ import type { MutableRefObject } from 'react'
 import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { checkDispatch } from '@/api/dispatch-signal'
 import type { ComposerConfirmedResult, ConfirmedSubmitGuard } from '@/app/chat/composer/confirmed-submit'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $activeGatewayProfile, $newChatProfile, $newChatRoute } from '@/store/profile'
@@ -170,6 +171,26 @@ describe('confirmed submit create barrier', () => {
 
     await expect(run({ confirmed: guard })).resolves.toBeNull()
     expect(methods()).toEqual([['alice', 'session.create'], ['alice', 'session.close']])
+    expect(navigate).not.toHaveBeenCalled()
+    expect(settled).toEqual([])
+  })
+
+  it('sends nothing when the guard settles after the socket lease but before session.create is on the wire', async () => {
+    const { methods, navigate, run } = await mountAliceDraftOverBob('m-alice')
+    const { guard, settled } = guardFor({ ...ALICE, model: 'm-alice' })
+    let expired = false
+    guard.isSettled = () => expired
+
+    // The wire's own dispatch check (the routed transport honours the 4th request argument).
+    vi.mocked(requestGatewayForAgent).mockImplementationOnce(async (_c, _p, _m, _params, _t, signal) => {
+      expired = true
+      checkDispatch(signal)
+
+      return { info: { model: 'm-alice' }, session_id: 'rt-1', stored_session_id: 's-1' }
+    })
+
+    await expect(run({ confirmed: guard })).resolves.toBeNull()
+    expect(methods()).toEqual([['alice', 'session.create']])
     expect(navigate).not.toHaveBeenCalled()
     expect(settled).toEqual([])
   })

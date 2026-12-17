@@ -101,10 +101,7 @@ describe('createGatewaySession', () => {
       code: 4001,
       data: { fields: { project_id: 'unknown create field' }, reason: 'invalid_params' }
     })
-    const gwCanonical = vi
-      .fn()
-      .mockRejectedValueOnce(canonicalUnknown)
-      .mockResolvedValueOnce({ session_id: 's5' })
+    const gwCanonical = vi.fn().mockRejectedValueOnce(canonicalUnknown).mockResolvedValueOnce({ session_id: 's5' })
     await expect(
       createGatewaySession(null, withProject, gwCanonical, { onFieldDropped: f => dropped.push(f) })
     ).resolves.toEqual({ session_id: 's5' })
@@ -121,6 +118,37 @@ describe('createGatewaySession', () => {
       createGatewaySession(null, withProject, gwCapable, { onFieldDropped: f => dropped.push(f) })
     ).rejects.toBe(invalidProjectErr)
     expect(gwCapable).toHaveBeenCalledTimes(1)
+    expect(dropped).toEqual([])
+  })
+
+  it('carries a guard as the dispatch signal on both routes and sends no field resend once it settled', async () => {
+    let settled = false
+    const isSettled = () => settled
+
+    // Unguarded ambient creates keep their two-argument request; guarded ones add the signal.
+    const plain = vi.fn().mockResolvedValue({ session_id: 's6' })
+    await createGatewaySession(null, params, plain)
+    expect(plain.mock.calls[0]).toHaveLength(2)
+
+    const ambient = vi.fn().mockResolvedValue({ session_id: 's7' })
+    await createGatewaySession(null, params, ambient, { isSettled })
+    expect(ambient.mock.calls[0][3]).toBeInstanceOf(AbortSignal)
+
+    requestGatewayForAgent.mockResolvedValueOnce({ session_id: 's8' })
+    await createGatewaySession(route, params, vi.fn(), { isSettled })
+    expect(requestGatewayForAgent.mock.calls[0][5]).toBeInstanceOf(AbortSignal)
+    expect(requestGatewayForAgent.mock.calls[0][6]).toEqual({ spawnPriority: 'foreground' })
+
+    // The refused create minted nothing; settling before the resend sends no second create.
+    const dropped: string[] = []
+    const refusing = vi.fn().mockImplementationOnce(async () => {
+      settled = true
+      throw PRE_122899_REJECTION
+    })
+    await expect(
+      createGatewaySession(null, params, refusing, { isSettled, onFieldDropped: f => dropped.push(f) })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(refusing).toHaveBeenCalledTimes(1)
     expect(dropped).toEqual([])
   })
 })

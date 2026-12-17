@@ -21,7 +21,7 @@ from tools.builtin.files import state as file_state
 from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
 from agent.subagents.progress import _quiet, _resolve_workspace_hint, _safe_progress
 from agent.subagents.registry import (
-    _capture_gateway_steer_authority, _close_subagent_steering, _mark_subagent_resumable, _register_subagent,
+    _capture_gateway_steer_authority, _close_subagent_steering, drain_report, _mark_subagent_resumable, _register_subagent,
     _unregister_subagent,
 )
 from agent.subagents.results import (
@@ -942,6 +942,8 @@ class _ChildRun:
 
     def attach_worktree(self, entry_dict: dict[str, Any]) -> dict[str, Any]:
         """Inspect + prune the child worktree, reporting into the entry (no-op without isolation)."""
+        if (drain := drain_report(self.child)) is not None:
+            entry_dict["drain"] = drain
         info = self.worktree_info
         if info is None:
             return redact_child_result(entry_dict, getattr(self.child, "_delegate_output_schema", None), force=False)

@@ -188,12 +188,13 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                 "Live control of running children: "
                 "'list' = ids/goals/status/transcripts; 'steer' = queue "
                 "course-correction text into one child without stopping it; 'stop' = end one child "
-                "early (partial result still returns); 'continue' = give a FINISHED child a follow-up: "
+                "early (partial result still returns); 'drain' = ask one child to wrap up and report done vs remaining "
+                "before a deadline, then stop; 'continue' = give a FINISHED child a follow-up: "
                 "it resumes its own conversation and returns like a spawn. "
                 "Control actions return immediately; tasks are ignored unless spawning.",
-                enum=["spawn", "list", "steer", "stop", "continue"], default="spawn",
+                enum=["spawn", "list", "steer", "stop", "drain", "continue"], default="spawn",
             ),
-            "subagent_id": _p("string", "Required for action='steer'/'stop'/'continue' (ids from the spawn response or action='list')."),
+            "subagent_id": _p("string", "Required for action='steer'/'stop'/'drain'/'continue' (ids from the spawn response or action='list')."),
             "message": _p(
                 "string",
                 "Required for action='steer': the course correction, delivered to the child as a user "

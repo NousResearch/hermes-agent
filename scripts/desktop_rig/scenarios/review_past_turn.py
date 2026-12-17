@@ -4,7 +4,7 @@ Each leg gets its own throwaway repository (main → release/1.2 → feature) as
 then runs five real agent turns whose file edits come from the fake model's script (turn two
 commits mid-turn and leaves an uncommitted edit). The scenario then opens Review and, where the
 leg has the compare menu, pins turn two after turn five, a release branch's merge base, a
-refused unknown ref, a moved ref and a pruned turn. Needs ``RIG_RUN_DIR`` (the run dir ``up``
+refused unknown ref, a moved ref and a private turn snapshot. Needs ``RIG_RUN_DIR`` (the run dir ``up``
 printed). Each leg writes its continuous recording in shots/<leg>-flow-frames/.
 
     RIG_RUN_DIR=<run dir> just desktop-rig shoot scripts/desktop_rig/scenarios/review_past_turn.py --run <id> \
@@ -141,6 +141,14 @@ def drive(leg, repo):
     links = leg.eval("document.querySelectorAll('[data-slot=review-past-turn]').length")
     leg.record("past_links", links)
     leg.shot("earlier-replies")
+    if links >= 4:
+        leg.eval("document.querySelector('[data-slot=review-past-turn]').scrollIntoView({block:'center'})")
+        leg.hold(0.8)
+        leg.eval("document.querySelector('[data-slot=review-past-turn]').click()")
+        settle_review(leg)
+        leg.record("first_files", sorted(review_files(leg)))
+        leg.shot("first-turn")
+        leg.hold(1)
     if links >= 3:
         leg.eval("document.querySelectorAll('[data-slot=review-past-turn]')[document.querySelectorAll('[data-slot=review-past-turn]').length-3].scrollIntoView({block:'center'})")
         leg.hold(1)
@@ -222,9 +230,11 @@ def compare(leg, repo):
     click_compare(leg)
     menu_item(leg, PROMPTS[2])
     settle_review(leg)
-    git(repo, "gc", "-q", "--prune=now")
-    leg.eval(STORE.format(body="await r.refreshReview(); return true"))
-    leg.wait_for("!!document.querySelector('[data-slot=\"review-pin-unavailable\"]')", 15, "the unavailable note")
-    leg.record("pruned_files", review_files(leg))
-    leg.record("pruned_note", leg.dom_text('[data-slot="review-pin-unavailable"]'))
-    leg.shot("turn-pruned")
+    # Turn three added a new, uncommitted file. Its tree must be readable in Review but
+    # absent from the checkout, not merely unreachable from the current branch.
+    tip = leg.eval(STORE.format(body="return g.$reviewPin.get().head"))
+    object_type = git(repo, "cat-file", "--batch-check", "--batch-all-objects")
+    if not tip or any(line.startswith(tip + " ") for line in object_type.splitlines()):
+        raise AssertionError("turn tree missing or present in the checkout")
+    leg.record("private_files", sorted(review_files(leg)))
+    leg.shot("turn-private")

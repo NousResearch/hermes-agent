@@ -514,7 +514,9 @@ def review_snapshot(cwd: str) -> dict | None:
         return None
     index = _git_line(root, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
     objects = _repo_objects(root)
-    paths = _snapshot_paths(root) if index and objects else None
+    if not index or not objects:
+        return None
+    paths = _snapshot_paths(root)
     store = _review_store(objects, create=True) if paths is not None else None
     if store is None:
         return None

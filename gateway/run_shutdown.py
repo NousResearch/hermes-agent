@@ -219,18 +219,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
 
     @staticmethod
     def _running_cron_job_count() -> int:
-        # The FULL work aggregate, not _running_agent_count(): cron jobs run on the scheduler's own thread
-        # pool and API-server runs live on the adapter, both outside _running_agents (the #60432 blind
-        # spot), so counting agents alone let a suspend land mid-cron-job. Fail-AWAKE: the drain counters
-        # (_active_cron_job_count/_active_api_run_count) swallow exceptions to 0, unsafe for a suspend
-        # predicate, so an unreadable source counts as work (sentinel 1); so does a socket fire being claimed.
+        # Cron runs outside the chat registry. Suspend must also count jobs being claimed;
+        # let read errors reach its fail-awake guard rather than returning zero like drain.
         from cron.scheduler import get_running_job_ids
         return GatewayShutdownMixin._with_cron_fire_admissions(lambda: len(get_running_job_ids()))
-
-    @staticmethod
-    def _cron_fire_admissions() -> int:
-        fires = sys.modules.get("gateway.cron_fire")  # not loaded = no fire admitted
-        return fires.admissions_in_flight() if fires is not None else 0
 
     @staticmethod
     def _with_cron_fire_admissions(read_runs: Callable[[], int]) -> int:
@@ -1568,7 +1560,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                               "pid": job["worker_pid"] or os.getpid(), "external": bool(job["worker_pid"]),
                               "wedged": job["job_id"] in wedged,
                               "restart_safe": bool(job.get("restart_safe"))})
-        units.extend({"kind": "cron_admission", "pid": os.getpid()} for _ in range(self._cron_fire_admissions()))
+        units.extend({"kind": "cron_admission", "pid": os.getpid()} for _ in range(self._with_cron_fire_admissions(int)))
         units.extend(uncounted_runtime_work_units(self))
         for kind, count in (("api", self._active_api_run_count()), ("deferred", self._active_deferred_agent_worker_count())):
             units.extend({"kind": kind, "pid": os.getpid()} for _ in range(count))

@@ -43,22 +43,12 @@ def register_readback(tool: str, fn: Callable[[dict[str, Any]], Optional[str]]) 
     _readbacks[tool] = fn
 
 
-def _write_file_readback(args: dict[str, Any]) -> Optional[str]:
-    """``write_file`` overwrites the whole file, so its effect is exactly "the file now holds ``content``":
-    ``present`` when it does, ``absent`` when it does not (a replay then makes the intended state, never a second
-    effect). A relative path depends on the child's cwd, so it cannot be told (None)."""
-    path, content = args.get("path"), args.get("content")
-    if not isinstance(path, str) or not isinstance(content, str):
-        return None
-    target = Path(path).expanduser()
-    if not target.is_absolute():
-        return None
-    try:
-        return PRESENT if target.read_text(encoding="utf-8") == content else ABSENT
-    except FileNotFoundError:
-        return ABSENT
-    except (OSError, UnicodeDecodeError):
-        return None
+def carry_fence(previous: str, current: str) -> None:
+    """Keep an interrupted child's unresolved operations across a compression rotation."""
+    if previous and current and previous != current:
+        with _lock:
+            if ops := _fences.pop(previous, None):
+                _fences[current] = ops
 
 
 def operation_digest(tool: str, args: Any) -> str:
@@ -210,6 +200,3 @@ def release(session_id: str) -> None:
     """Drop the in-memory fence of a finished run (its durable record stays for the next resume)."""
     with _lock:
         _fences.pop(session_id, None)
-
-
-register_readback("write_file", _write_file_readback)

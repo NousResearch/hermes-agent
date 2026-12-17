@@ -82,7 +82,7 @@ def test_readback_proving_absence_allows_the_replay(remote):
 def test_bridged_call_fenced_and_write_file_readback(remote, tmp_path):
     """The crash shape a real child leaves (probe: SIGKILL mid-tool): the deferred tool ran through the
     ``tool_call`` bridge, so the transcript names the wrapper; the fence binds the underlying call. ``write_file``
-    is read back: a file not holding the content proves absence, so that replay is allowed."""
+    may have succeeded before someone edited or deleted the file; neither case permits a replay."""
     target = tmp_path / "out.txt"
     wrapped = {"calls": [{"name": "remote_submit", "arguments": {"ticket": "A1"}}]}
     history = [{"role": "user", "content": "go"}, {"role": "assistant", "content": None, "tool_calls": [
@@ -91,9 +91,19 @@ def test_bridged_call_fenced_and_write_file_readback(remote, tmp_path):
                                                      "arguments": json.dumps({"path": str(target), "content": "v1"})}},
     ]}]
     fenced = effect_fence.reconcile(SID, OWNER, SESSION, history)
-    assert [o["tool"] for o in fenced] == ["remote_submit"]
+    assert {o["tool"] for o in fenced} == {"remote_submit", "write_file"}
     direct = json.loads(handle_function_call("remote_submit", {"ticket": "A1"}, session_id=SESSION))
     bridged = json.loads(handle_function_call("tool_call", wrapped, session_id=SESSION))
     assert direct["status"] == bridged["status"] == "blocked" and remote["writes"] == 0
-    target.write_text("v1", encoding="utf-8")
-    assert effect_fence._readback("write_file", {"path": str(target), "content": "v1"}) == effect_fence.PRESENT
+    target.write_text("newer edit", encoding="utf-8")
+    args = {"path": str(target), "content": "v1"}
+    assert effect_fence._readback("write_file", args) == effect_fence.UNRESOLVED
+    assert effect_fence.refusal(SESSION, "write_file", args)
+    assert target.read_text(encoding="utf-8") == "newer edit"
+    from agent.conversation_compression import _hand_off_session_segment
+    _hand_off_session_segment(SESSION, "rotated-child")
+    try:
+        assert effect_fence.refusal("rotated-child", "write_file", args)
+        assert not effect_fence.refusal("different-child", "write_file", args)
+    finally:
+        effect_fence.release("rotated-child")

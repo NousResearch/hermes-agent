@@ -316,8 +316,8 @@ The four options:
 
 #### Why you are being asked
 
-Every approval prompt in the CLI, the TUI and the desktop app carries one line saying why it
-asked. It names the policy that asked (Manual mode, smart review escalating or flagging the
+Every approval prompt in the CLI, the TUI, the desktop app and messaging platforms carries one
+line saying why it asked. It names the policy that asked (Manual mode, smart review escalating or flagging the
 command, or a kind of command that is approved one run at a time), the part of the command a
 saved approval already covers when only part of it is new, and the nearest saved
 `command_allowlist` rule of the same program that did not match (including the case where the
@@ -325,7 +325,8 @@ command joins several commands with shell operators, which saved command rules n
 A **session** answer covers only the chat it was given in, so the same command in another chat
 asks again; the line says so. It reads only the asking chat's and profile's own approvals:
 it never names another chat or another profile, and it never suggests a broader grant. In
-the desktop app the line links to **Settings → Safety**. Messaging approval cards do not show it yet.
+the desktop app the line links to **Settings → Safety**. On messaging platforms it follows the
+flagged reason, and a card that runs out of room shortens this line first.
 
 ### Approval Flow (Gateway/Messaging)
 

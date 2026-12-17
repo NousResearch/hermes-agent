@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     # Bound to the server namespace by method_ctx.bind_module at registration.
     _err: Callable[..., dict]
     _ok: Callable[..., dict]
+    _load_cfg: Callable[[], dict]
 
 
 _registry = HandlerRegistry()

@@ -389,6 +389,22 @@ class TestWsAuthOkGated:
             "provider": "stub",
         }
 
+    def test_deployment_session_token_accepted_on_webapp_ws_when_gated(
+            self, gated_app, monkeypatch):
+        """The gateway Webapp behind the gate admits the provisioned deployment session
+        token on the ``/api/ws?token=`` upgrade — the token-mode remote leg the
+        session-token provider documents ("bearer REST + /api/ws ?token="). The REST
+        bearer leg admits the same value, so the WS leg must not diverge from it on
+        the webapp surface (ui_surface='webapp' + gated)."""
+        monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+        from plugins.dashboard_auth.session_token import SessionTokenProvider
+        token = "test-deployment-session-token-value-0123456789abcdef"
+        register_provider(SessionTokenProvider(token=token))
+        ws = _fake_ws(query={"token": token}, path="/api/ws")
+        reason, cred = _web_server_chat._ws_auth_reason(ws, socket="gateway")
+        assert reason is None, f"webapp WS rejected the deployment token: {reason}/{cred}"
+        assert ws._hermes_auth_identity["user_id"] == "deployment-token"
+
     def test_invalid_session_token_rejected_in_gated_mode(self, gated_app):
         """A bogus ?token= fails with token_invalid (and audits), not a crash."""
         ws = _fake_ws(query={"token": "bogus-token"}, path="/api/ws")

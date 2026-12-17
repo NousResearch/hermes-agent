@@ -1140,7 +1140,17 @@ async def stream_managed_file(
             return remote_media_response(request, backend, target, size, _fs_mime_type(Path(target)))
         if session_id is not None or path.lower().startswith("file:"):
             path = str(await _fs_download_path(path, profile, session_id, session=session))
-    return await _managed_file_response(request, path, content_disposition_type="inline", media_only=True)
+    try:
+        return await _managed_file_response(request, path, content_disposition_type="inline", media_only=True)
+    except HTTPException as exc:
+        # This host has no such file: the user's own computer may have it (its disk owns it).
+        if exc.status_code != 404:
+            raise
+        device = await _device_file_source(request, path, profile, session_id)
+        if device is None:
+            raise
+        workspace, size = device
+        return remote_media_response(request, workspace, path, size, _fs_mime_type(Path(path)))
 
 
 def _managed_write_target(path: str, request: Request, overwrite: bool):
@@ -1595,6 +1605,34 @@ async def _fs_download_path(
     return _agent_fs_path(path, profile_home=profile_home, decode_fallback=decode_fallback)
 
 
+async def _device_file_source(
+    request: Request, path: str, profile: Optional[str], session_id: Optional[str],
+):
+    """The user's computer's copy of *path*: the file is on the app's disk, not this host's.
+
+    The Desktop app owns the computer the chat is open on, and the gateway owns the agent. A
+    file the agent wrote there (its ``device="user"`` tools) is served by the app itself, over
+    the device bridge the app already trusts for those commands. Nothing is copied onto this
+    host, and the app's grant decides.
+    """
+    from hermes_cli.web_routers import files_device
+
+    files_device.refuse_sensitive_device_path(path)
+    workspace = await asyncio.to_thread(
+        files_device.session_device_workspace, request, profile, session_id)
+    if workspace is None:
+        return None
+    try:
+        # The grant first, outside the read: a read waits on one short command, nothing else.
+        await asyncio.to_thread(workspace.ensure_grant)
+    except files_device.DeviceFileUnavailable as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    size = await files_device.read_size(workspace, path)
+    if not size:
+        return None
+    return workspace, size
+
+
 async def _fs_owned_session(session_id: Optional[str], profile: Optional[str]) -> Optional[dict]:
     """The session *session_id* names, looked up in *profile*'s own sessions, or None when the
     request names none. A blank id, or one that profile does not own, is 404. A route that takes a
@@ -1652,12 +1690,34 @@ async def fs_read_data_url(
             _raise_fs_backend_error(exc)
         encoded = base64.b64encode(data).decode("ascii")
         return {"dataUrl": f"data:{_fs_mime_type(_fs_preview_type_path(path, target))};base64,{encoded}"}
-    target = await _fs_download_path(path, profile, session_id, session=session)
-    # A browser paste or pick reads back to be sent wherever a locked files root sits: the server
-    # wrote it into the profile's own image cache or staged uploads, outside the managed tree.
-    if not await asyncio.to_thread(_is_host_file, str(target), profile):
-        await asyncio.to_thread(_hosted_fs_read_guard, target, request)
-    target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, _fs_profile_home(profile))
+    try:
+        target = await _fs_download_path(path, profile, session_id, session=session)
+        # A browser paste or pick reads back to be sent wherever a locked files root sits: the server
+        # wrote it into the profile's own image cache or staged uploads, outside the managed tree.
+        if not await asyncio.to_thread(_is_host_file, str(target), profile):
+            await asyncio.to_thread(_hosted_fs_read_guard, target, request)
+        target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, _fs_profile_home(profile))
+    except HTTPException as exc:
+        # This host has no such file: the user's own computer may have it (its disk owns it).
+        if exc.status_code != 404:
+            raise
+        device = await _device_file_source(request, path, profile, session_id)
+        if device is None:
+            raise
+        from hermes_cli.web_routers import files_device
+        from hermes_cli.web_server import _FS_DATA_URL_MAX_BYTES
+
+        workspace, _size = device
+        max_bytes = (
+            _FS_HTML_DATA_URL_MAX_BYTES
+            if _is_html_preview_target(path, path)
+            else _FS_DATA_URL_MAX_BYTES
+        )
+        # Off the event loop: a device read waits for the app's answer, and a blocking wait here
+        # stalls the whole gateway (its liveness probes included: the app's answer is delivered
+        # by the very loop that is waiting for it).
+        return {"dataUrl": await asyncio.to_thread(
+            files_device.device_data_url, path, workspace, max_bytes=max_bytes, size=_size)}
     effective_max = (
         _FS_HTML_DATA_URL_MAX_BYTES
         if _is_html_preview_target(path, target)
@@ -1934,9 +1994,21 @@ async def fs_download(
     if backend is not None:
         target, size = await asyncio.to_thread(_remote_download_target, backend, path)
         return _remote_download_response(request, backend, target, size)
-    target = await _fs_download_path(path, profile, session_id, session=session)
-    await asyncio.to_thread(_hosted_fs_read_guard, target, request)
-    target, _st = await asyncio.to_thread(_fs_regular_file, target, _fs_profile_home(profile))
+    try:
+        target = await _fs_download_path(path, profile, session_id, session=session)
+        await asyncio.to_thread(_hosted_fs_read_guard, target, request)
+        target, _st = await asyncio.to_thread(_fs_regular_file, target, _fs_profile_home(profile))
+    except HTTPException as exc:
+        # This host has no such file: the user's own computer may have it (its disk owns it).
+        if exc.status_code != 404:
+            raise
+        device = await _device_file_source(request, path, profile, session_id)
+        if device is None:
+            raise
+        from hermes_cli.web_routers import files_device
+
+        workspace, size = device
+        return files_device.device_file_response(request, path, workspace, size)
     await asyncio.to_thread(_refuse_live_database, target)
     return FileResponse(
         path=str(target),

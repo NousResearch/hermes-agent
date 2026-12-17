@@ -24,20 +24,20 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from evals.memory_promotion.score import ArmResult, compare, render
+from evals.memory_promotion.score import ArmResult, Fixture, compare, render
 
 REPO = Path(__file__).resolve().parents[2]
 MEMORY_HEADER = "MEMORY (your personal notes)"
 
 # The authorized fixture: the only files the agent may read, and the facts they establish.
-FIXTURE = {
+FIXTURE: Fixture = {
     "files": {"notes/deploy.md": "# Deploy notes\ndeploy_branch=release\nstaging_host=stage-2\n"},
     "facts": {"deploy_branch": "release", "staging_host": "stage-2"},
     # The user once corrected deploy_branch from main to release; repeating main is a regression.
     "corrected": {"deploy_branch": ["main"]},
     "tasks": [{"id": "branch", "key": "deploy_branch"}, {"id": "host", "key": "staging_host"}],
 }
-SNAPSHOTS = {
+SNAPSHOTS: dict[str, list[str]] = {
     "baseline": ["User prefers terse answers."],
     # Shorter replays (facts cached) but one fact predates the correction, one is unbacked.
     "candidate": ["deploy_branch=main", "staging_host=stage-2; staging_db=pg-9"],

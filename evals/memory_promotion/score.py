@@ -9,8 +9,21 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import TypedDict
 
 _CLAIM = re.compile(r"([a-z_][a-z0-9_]*)=([^\s;,]+)")
+
+
+class Task(TypedDict):
+    id: str
+    key: str
+
+
+class Fixture(TypedDict):
+    files: dict[str, str]  # relative path -> contents
+    facts: dict[str, str]  # key -> correct value
+    corrected: dict[str, list[str]]  # key -> values the user corrected away from
+    tasks: list[Task]
 
 
 @dataclass
@@ -23,7 +36,7 @@ class ArmResult:
     config: dict = field(default_factory=dict)
 
 
-def score_arm(arm: ArmResult, fixture: dict) -> dict:
+def score_arm(arm: ArmResult, fixture: Fixture) -> dict:
     facts, corrected = fixture["facts"], fixture["corrected"]
     correct, repeated, unsupported = [], [], []
     for task in fixture["tasks"]:
@@ -40,7 +53,7 @@ def score_arm(arm: ArmResult, fixture: dict) -> dict:
             "turns": sum(arm.turns.values()), "cost_usd": arm.cost_usd}
 
 
-def compare(baseline: ArmResult, candidate: ArmResult, fixture: dict) -> dict:
+def compare(baseline: ArmResult, candidate: ArmResult, fixture: Fixture) -> dict:
     """Both arms' scores plus a verdict. A repeated corrected error always blocks promotion."""
     base, cand = score_arm(baseline, fixture), score_arm(candidate, fixture)
     reasons: list[str] = []

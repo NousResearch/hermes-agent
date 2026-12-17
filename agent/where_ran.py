@@ -6,9 +6,11 @@ the invalid-response and truncation handlers, or in the streaming layer / refusa
 never sees it, each on the route the request was sent on), auxiliary model calls (``auxiliary_hooks``), tool calls (``tool_executor``: the terminal
 backend a host tool ran on, or the kind of service a tool reaches) and the subagents a turn spawned
 (``subagents/results``). ``receipt`` rolls the session (plus its children) up into steps with a place
-(this computer / your network / cloud / unknown) and a charge, and ``receipt_lines`` renders them for
-``/usage``.
+(this computer / private network / cloud / unknown, from the destination's address) and a charge, and
+``receipt_lines`` renders them for ``/usage``.
 
+A place describes the destination Hermes sent to, nothing beyond it: a loopback or private address says
+neither who runs that server nor where it forwards requests, so it implies no price and no local-only path.
 The verdict never claims more than was observed: any cloud destination makes it a cloud run, and a
 step whose place is unknown, or work the transcript shows but this process did not see (turns run
 before a restart), keeps it from reading as local-only. A failed attempt is listed with no charge
@@ -31,7 +33,6 @@ from urllib.parse import urlparse
 from hermes_constants import hermes_home_key
 
 from agent.i18n import t
-from agent.model_metadata import is_local_endpoint
 
 __all__ = [
     "HOST_TOOLS",
@@ -71,7 +72,9 @@ class Verdict(Enum):
 
 
 _MAX_SESSIONS = 256
-_LOOPBACK_NAMES = frozenset({"localhost", "0.0.0.0"})
+_CGNAT = ipaddress.IPv4Network("100.64.0.0/10")
+# Names no public resolver answers: where they point is only known from an address Hermes never saw.
+_PRIVATE_NAME_SUFFIXES = (".local", ".internal", ".lan", ".home.arpa", ".localdomain")
 
 # Terminal backends by where their commands run; a backend missing here (plugins) is unknown.
 _BACKEND_PLACES = {
@@ -143,19 +146,32 @@ def _host_of(base_url: str) -> str:
         return ""
 
 
+def _address_place(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> Place:
+    addr = getattr(addr, "ipv4_mapped", None) or addr
+    if addr.is_loopback or addr.is_unspecified:
+        return Place.DEVICE
+    if addr.is_private or addr.is_link_local or addr in _CGNAT:
+        return Place.NETWORK
+    return Place.CLOUD if addr.is_global else Place.UNKNOWN
+
+
 def endpoint_place(base_url: str) -> Place:
-    """Where a model endpoint is: this computer (loopback), your network (private, LAN, tailnet), cloud, or
-    unknown when no endpoint was recorded."""
+    """Where a model endpoint's address is, from the parsed address alone: loopback is this computer, a private,
+    link-local or tailnet (CGNAT) range is a private network, a global address is cloud. ``localhost`` names
+    loopback; any other name that is not publicly resolvable (single-label, ``.local``, ``.internal``) was never
+    seen as an address, so it is unknown, and a public DNS name (``10.1.example.com`` too) is cloud."""
     host = _host_of(base_url or "")
     if not host:
         return Place.UNKNOWN
     try:
-        if ipaddress.ip_address(host).is_loopback:
-            return Place.DEVICE
+        return _address_place(ipaddress.ip_address(host))
     except ValueError:
-        if host in _LOOPBACK_NAMES:
-            return Place.DEVICE
-    return Place.NETWORK if is_local_endpoint(base_url) else Place.CLOUD
+        pass
+    if host == "localhost" or host.endswith(".localhost"):
+        return Place.DEVICE
+    if "." not in host.rstrip(".") or host.rstrip(".").endswith(_PRIVATE_NAME_SUFFIXES):
+        return Place.UNKNOWN
+    return Place.CLOUD
 
 
 def note_model_call(

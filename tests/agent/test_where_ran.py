@@ -6,10 +6,11 @@ from __future__ import annotations
 import uuid
 from types import SimpleNamespace
 
+import pytest
 from hypothesis import given, strategies as st
 
 from agent.where_ran import (
-    Verdict, link_child, note_model_call, note_tool_call, note_unseen_failure, receipt, receipt_lines, session_receipt,
+    Place, Verdict, endpoint_place, link_child, note_model_call, note_tool_call, note_unseen_failure, receipt, receipt_lines, session_receipt,
 )
 
 _ENDPOINTS = {
@@ -90,6 +91,38 @@ def test_failed_paid_attempt_stays_visible_without_a_charge_and_unrecorded_work_
     rec = session_receipt(local, history)
     assert (rec.unrecorded_model_calls, rec.unrecorded_tool_calls, rec.verdict) == (1, 1, Verdict.UNKNOWN)
     assert session_receipt(local, history[:2]).verdict is Verdict.LOCAL
+
+
+@pytest.mark.parametrize(("base_url", "place"), [
+    ("https://10.1.example.com/v1", Place.CLOUD),  # a public DNS name, not an address in 10.0.0.0/8
+    ("https://192.168.example.com/v1", Place.CLOUD),
+    ("http://10.1.2.3:8000/v1", Place.NETWORK),
+    ("http://100.101.102.103/v1", Place.NETWORK),  # tailnet (CGNAT)
+    ("http://[fd00::1]:8080/v1", Place.NETWORK),
+    ("http://169.254.1.2/v1", Place.NETWORK),
+    ("http://127.0.0.2:11434/v1", Place.DEVICE),
+    ("http://[::1]:11434/v1", Place.DEVICE),
+    ("http://[::ffff:127.0.0.1]/v1", Place.DEVICE),
+    ("http://localhost:11434/v1", Place.DEVICE),
+    ("http://0.0.0.0:8000/v1", Place.DEVICE),
+    ("https://8.8.8.8/v1", Place.CLOUD),
+    ("http://ollama:11434/v1", Place.UNKNOWN),  # names whose address was never seen are not placed
+    ("http://gpu-box.local:8000/v1", Place.UNKNOWN),
+    ("http://host.docker.internal:11434/v1", Place.UNKNOWN),
+    ("", Place.UNKNOWN),
+])
+def test_endpoint_place_comes_from_the_parsed_address_not_a_hostname_pattern(base_url, place):
+    assert endpoint_place(base_url) is place
+
+
+def test_local_receipt_states_the_destination_without_ownership_or_upstream_claims():
+    sid = _sid()
+    note_model_call(sid, kind="planner", model="m", base_url=_ENDPOINTS["network"], ok=True)
+    note_model_call(sid, kind="auxiliary", task="title", model="m", base_url=_ENDPOINTS["device"], ok=True)
+    text = "\n".join(receipt_lines(receipt(sid))).lower()
+    assert "private network" in text and "this computer" in text
+    assert "your network" not in text and "your machines" not in text and "stayed" not in text
+    assert "forward" in text  # a local server or proxy may pass requests on; the receipt says so
 
 
 def test_observed_internal_tools_and_nested_web_calls_do_not_distort_transcript_coverage():

@@ -1235,7 +1235,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
 
         if count >= 4:
             return tool_error(
-                f"BLOCKED: You have run this exact search {count} times in a row. "
+                f"BLOCKED: You have requested this exact search {count} times in a row. "
                 "This search was not run again. "
                 "STOP re-searching and proceed with your task.",
                 pattern=pattern,
@@ -1297,8 +1297,8 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
 
         if count >= 3:
             result_dict["_warning"] = (
-                f"You have run this exact search {count} times consecutively. "
-                "Use the results returned by this search.")
+                f"You have requested this exact search {count} times consecutively. "
+                "Change the query or proceed with your task instead of repeating it.")
 
         # Structured like ``_warning`` above: text appended after the JSON
         # breaks every json.loads consumer (execute_code RPC, strict tool-message

@@ -123,8 +123,7 @@ def _parse_home_selection(config_path: Path, read_config_doc) -> Optional[dict[s
     return config
 
 
-_SELECTION_KEYS = ("plugins", "memory")  # the only sections ``enabled_selection`` reads
-_SELECTION_CACHE_VERSION = 1
+_SELECTION_CACHE_VERSION = 2
 
 
 def _selection_cache_path() -> Path:
@@ -149,10 +148,12 @@ def _store_selection_cache(homes: dict[str, Any]) -> None:
     import os
     import tempfile
 
+    from hermes_constants import mkdir_under_hermes_home
+
     path = _selection_cache_path()
     try:
         payload = json.dumps({"version": _SELECTION_CACHE_VERSION, "homes": homes})
-        path.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_under_hermes_home(path.parent)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -165,33 +166,48 @@ def _store_selection_cache(homes: dict[str, Any]) -> None:
         pass  # an unwritable or non-JSON selection just costs the parse next time
 
 
+def _selection_fields(config: dict[str, Any]) -> dict[str, Any]:
+    """The only fields :func:`enabled_selection` reads: ``plugins.enabled``, ``plugins.disabled`` and
+    ``memory.provider``. The cache sits in the root home and covers every profile, so nothing else of a
+    profile's config (a memory provider's own settings) is copied into it."""
+    fields: dict[str, Any] = {}
+    for section, keys in (("plugins", ("enabled", "disabled")), ("memory", ("provider",))):
+        values = config.get(section)
+        if isinstance(values, dict):
+            fields[section] = {key: values[key] for key in keys if key in values}
+    return fields
+
+
 def _read_selection_cached(home: Path) -> Optional[dict[str, Any]]:
     """``read_home_selection(home)``, without the YAML parse when config.yaml is byte-for-byte the file
     a previous launch already parsed.
 
     Every launch checks the venv against EVERY profile's selection, and PM's runtime parses YAML in pure
-    Python (~30 ms per config), so nine profiles cost a quarter of a second each time. The file signature
-    is ``config_backend.config_version`` (mtime, size, inode and ctime: an in-place rewrite that keeps
-    mtime and size still changes it). Only a successful read is stored, trimmed to the sections
-    this module reads; a remote config backend, an unreadable signature or any cache problem takes the
-    full read, which is also what raises for a broken config."""
+    Python (~30 ms per config), so nine profiles cost a quarter of a second each time. The key is a digest
+    of the file's bytes, as :func:`read_home_selection`'s own cache compares bytes: a stat signature can
+    stay equal across a same-size rewrite on a coarse-timestamp filesystem, and this cache outlives the
+    process. Only a read that is provably of those bytes is stored; a remote config backend, an unreadable
+    file or any cache problem takes the full read, which is also what raises for a broken config."""
+    import hashlib
     import os
 
     from hermes_cli import config_backend
 
     if os.environ.get(config_backend.BACKEND_ENV, "").strip().lower() not in ("", "file"):
         return read_home_selection(home)
-    try:
-        signature = list(config_backend.config_version(home / "config.yaml"))
-    except OSError:
-        return read_home_selection(home)  # no config.yaml, or a stat error that read_home_selection reports
+    config_path = home / "config.yaml"
+    seen = _bytes_or_none(config_path)
+    if seen is None:
+        return read_home_selection(home)  # no config.yaml, or a read error that read_home_selection reports
+    digest = hashlib.sha256(seen).hexdigest()
     homes = _load_selection_cache()
     entry = homes.get(str(home))
-    if isinstance(entry, dict) and entry.get("signature") == signature and isinstance(entry.get("selection"), dict):
+    if isinstance(entry, dict) and entry.get("digest") == digest and isinstance(entry.get("selection"), dict):
         return entry["selection"]
     config = read_home_selection(home)
-    if config is not None:
-        homes[str(home)] = {"signature": signature, "selection": {k: config[k] for k in _SELECTION_KEYS if k in config}}
+    if config is not None and _bytes_or_none(config_path) == seen:  # the parse is of *seen*
+        homes = {key: value for key, value in homes.items() if Path(key).is_dir()}  # a deleted profile drops out
+        homes[str(home)] = {"digest": digest, "selection": _selection_fields(config)}
         _store_selection_cache(homes)
     return config
 

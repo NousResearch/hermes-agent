@@ -81,3 +81,37 @@ def test_a_remote_config_backend_never_uses_the_file_cache(home, parses, monkeyp
     plugins_state._read_selection_cached(home)
     plugins_state._read_selection_cached(home)
     assert len(parses) == 2
+
+
+def test_a_rewrite_the_stat_signature_cannot_see_is_still_noticed(home, parses, monkeypatch):
+    """A filesystem with whole-second (or coarse-tick) timestamps gives two same-size in-place writes
+    one stat signature. The cache outlives the process, so content, not stat, must decide a hit."""
+    from hermes_cli import config_backend
+
+    monkeypatch.setattr(config_backend, "config_version", lambda _path: (1, 2, 3, 4))
+    _write(home, "plugins:\n  enabled: [alpha]\n")
+    plugins_state._read_selection_cached(home)
+    _write(home, "plugins:\n  enabled: [omega]\n")
+    assert plugins_state._read_selection_cached(home)["plugins"]["enabled"] == ["omega"]
+
+
+def test_the_shared_cache_keeps_only_the_selection_and_no_deleted_profile(home, tmp_path):
+    """The file lives in the root home and covers every profile: it holds the three fields the
+    selection reads, never the rest of a profile's sections, and forgets a profile once it is gone."""
+    import json
+    import shutil
+
+    other = tmp_path / "other"
+    other.mkdir()
+    _write(other, "plugins:\n  enabled: [beta]\nmemory:\n  provider: mem\n  mem:\n    api_key: sk-unique-value\n")
+    _write(home, "plugins:\n  enabled: [alpha]\n  disabled_by_update: {alpha: {enabled: true}}\n")
+    assert plugins_state._read_selection_cached(other)["memory"]["provider"] == "mem"
+    plugins_state._read_selection_cached(home)
+    cache = tmp_path / "cache" / "selection.json"
+    assert "sk-unique-value" not in cache.read_text(encoding="utf-8")
+    assert "disabled_by_update" not in cache.read_text(encoding="utf-8")
+
+    shutil.rmtree(other)
+    _write(home, "plugins:\n  enabled: [alpha, gamma]\n")
+    plugins_state._read_selection_cached(home)
+    assert set(json.loads(cache.read_text(encoding="utf-8"))["homes"]) == {str(home)}

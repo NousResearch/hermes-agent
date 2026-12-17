@@ -523,6 +523,64 @@ async def test_adapter_teardown_while_a_cron_answer_files_still_runs_the_accepte
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["cron", "direct"])
+@pytest.mark.parametrize("request_cut", [False, True])
+async def test_teardown_before_the_answer_filing_first_runs_still_files_it_once(path, request_cut):
+    """Adapter teardown cancels every task the request starts once its answer is built, before any of
+    them first runs (and the request may be cut at the same instant). The answer is still filed once,
+    the claim let go, an admitted cron job runs once and the drain count returns: nothing waits forever."""
+    import time
+    from gateway import cron_fire
+    fired, sent, handlers, armed = [], [], [], []
+    held = cron_fire.admissions_in_flight()  # fires other tests' gateways may still hold
+
+    class TornDown(set):
+        def add(self, task):  # teardown's cancel, landing before the task's first tick
+            super().add(task)
+            if armed:
+                task.cancel()
+                if request_cut:
+                    handlers[0].cancel()
+
+    gateway = _gateway(sent)
+    gateway._background_tasks = TornDown()
+    handle_webhook, process = gateway._handle_webhook, gateway._process_webhook
+
+    async def handle(request):
+        handlers.append(asyncio.current_task())
+        return await handle_webhook(request)
+
+    async def answer_built(request):
+        response = await process(request)
+        armed.append(True)
+        return response
+
+    gateway._handle_webhook, gateway._process_webhook = handle, answer_built
+    post = (lambda: _post(gateway, "d-1")) if path == "direct" else (lambda: _post_cron(gateway, "nightly"))
+    store = gateway._receipts
+    with patch("tools.cronjob_tools.admit_job_for_event", return_value={"claimed": True, "job": {"id": "count"}}), \
+            patch("tools.cronjob_tools._run_claimed_job", side_effect=lambda job, _c: fired.append(job["id"]) or
+                  {"success": True}):
+        first = (await asyncio.gather(post(), return_exceptions=True))[0]
+        started = time.monotonic()
+        await gateway.cancel_background_tasks()
+        assert time.monotonic() - started < 8
+        await async_wait_until(lambda: not gateway._cron_deliveries and not store._live and not store._running
+                               and cron_fire.admissions_in_flight() == held, timeout=5)
+        filed = _history()
+        armed.clear()
+        retried = await post()
+        await async_wait_until(lambda: not gateway._background_tasks and not gateway._cron_deliveries, timeout=10)
+    assert [row[0] for row in filed] == ["accepted"], filed
+    if path == "cron":
+        assert fired == ["count"] and retried[0] == 200 and retried[1]["receipt"]["run"] == "completed", retried
+        assert request_cut or first[0] == 202, first
+    else:
+        assert sent == ["alert 1"] and retried == (200, "duplicate"), (sent, retried)
+        assert request_cut or first == (200, "delivered"), first
+
+
+@pytest.mark.asyncio
 async def test_adapter_teardown_mid_cron_run_still_records_the_run_once_it_finishes():
     """The adapter tears down while an admitted cron job runs on its worker thread. The job finishes
     there anyway, so its receipt records it completed (fired once), never "running" forever."""

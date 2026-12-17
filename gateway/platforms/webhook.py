@@ -328,6 +328,8 @@ class WebhookAdapter(BasePlatformAdapter):
         self._max_delivery_attempts: int = int(extra.get("max_delivery_attempts", 0))
         # cron_job deliveries in flight: strong refs teardown never cancels (the gateway drain counts them).
         self._cron_deliveries: set[asyncio.Future] = set()
+        # Answer filings and claim give-backs in flight (a few ms of SQLite each): teardown never cancels them.
+        self._receipt_work: set[asyncio.Future] = set()
         self._rate_counts: dict[str, deque[float]] = {}  # per-route hit timestamps in a fixed window
         self._rate_limit: int = int(extra.get("rate_limit", 30))  # per minute
         self._max_body_bytes: int = int(extra.get("max_body_bytes", 1_048_576))  # 1MB
@@ -517,9 +519,7 @@ class WebhookAdapter(BasePlatformAdapter):
     def _abandon_claims(self, rows, why: str) -> None:
         """Give back claims whose work was dropped before any effect, off the cancelled caller. The
         store holds each until its write lands, so a repeat meanwhile is told to retry."""
-        task = asyncio.get_running_loop().create_task(self._abandon_rows(tuple(rows), why))
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
+        self._start_untorn(self._abandon_rows(tuple(rows), why), self._receipt_work)
 
     async def _abandon_rows(self, rows, why: str) -> None:
         for row in rows:
@@ -846,17 +846,11 @@ class WebhookAdapter(BasePlatformAdapter):
         requester_gone = asyncio.Event()
         release = cron_fire.hold_admission()
         handoff = {"release": release, "detached": False}
-        worker = asyncio.ensure_future(self._own_cron_delivery(
+        # Once admission claims the job, the 202 is true and the job runs exactly once.
+        worker = self._start_untorn(self._own_cron_delivery(
             job_ref, route_name, profile, receipt, delivery_id, event_context, admission, requester_gone,
-            accepted, handoff))
+            accepted, handoff), self._cron_deliveries)
         worker.add_done_callback(lambda _w: None if handoff["detached"] else release())
-        # Adapter teardown never cancels the worker: once admission claims the job, the 202 is true
-        # and the job runs exactly once. Teardown cancels only this tracker, so it stays bounded.
-        self._cron_deliveries.add(worker)
-        worker.add_done_callback(self._cron_deliveries.discard)
-        tracker = asyncio.ensure_future(self._await_cron_delivery(worker))
-        self._background_tasks.add(tracker)
-        tracker.add_done_callback(self._background_tasks.discard)
         try:
             admitted = await asyncio.shield(admission)
         except asyncio.CancelledError:
@@ -865,9 +859,22 @@ class WebhookAdapter(BasePlatformAdapter):
             raise
         return accepted if admitted else self._cron_trigger_unavailable()
 
+    def _start_untorn(self, work, owned: set) -> asyncio.Future:
+        """Run *work* where adapter teardown cannot cancel it: a task cancelled before its first tick
+        never enters its ``finally``, so a filing or claim give-back cut there would strand its claim and
+        leave a cron run waiting on ``filed`` forever. Teardown cancels only a shielded tracker, so it
+        stays bounded; *owned* keeps the strong ref."""
+        worker = asyncio.ensure_future(work)
+        owned.add(worker)
+        worker.add_done_callback(owned.discard)
+        tracker = asyncio.ensure_future(self._await_untorn(worker))
+        self._background_tasks.add(tracker)
+        tracker.add_done_callback(self._background_tasks.discard)
+        return worker
+
     @staticmethod
-    async def _await_cron_delivery(worker: asyncio.Future) -> None:
-        """The adapter's bounded view of a cron delivery: cancelling this leaves the delivery running."""
+    async def _await_untorn(worker: asyncio.Future) -> None:
+        """The adapter's bounded view of untorn work: cancelling this leaves the work running."""
         await asyncio.shield(worker)
 
     async def _own_cron_delivery(self, job_ref: str, route_name: str, profile, receipt: receipts.DeliveryReceipt,
@@ -1039,12 +1046,9 @@ class WebhookAdapter(BasePlatformAdapter):
         finally:
             receipts.CURRENT.reset(token)
         if receipt is not None and response.status != 429:  # authenticated, and not a flood-shed answer
-            filing = asyncio.get_running_loop().create_task(self._file_answer(receipt, response))
-            self._background_tasks.add(filing)
-            filing.add_done_callback(self._background_tasks.discard)
-            # Cut short here (client gone, shutdown), the request only stops waiting: the answer is
-            # still filed exactly once, and the claim is let go only after that write landed.
-            await asyncio.shield(filing)
+            # Cut short here (client gone, shutdown, both at once), the request only stops waiting: the
+            # answer is still filed exactly once, and the claim is let go only after that write landed.
+            await asyncio.shield(self._start_untorn(self._file_answer(receipt, response), self._receipt_work))
         return response
 
     async def _file_answer(self, receipt: receipts.DeliveryReceipt, response: web.Response) -> None:  # ty: ignore[missing-union-attribute]

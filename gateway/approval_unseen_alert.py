@@ -19,6 +19,17 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def _positive_seconds(value) -> float | None:
+    """*value* as a positive number of seconds, else None (missing, malformed, zero or negative)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds > 0 else None
+
+
 def alert_delay(timeout_s) -> float | None:
     """Seconds after the prompt opens to check for a screen receipt, or None when the alert is off.
 
@@ -26,12 +37,9 @@ def alert_delay(timeout_s) -> float | None:
     timeout fires at half the timeout instead, so the alert always lands while the prompt can still
     be answered."""
     from approval.context import _get_approval_config
-    try:
-        after = float(_get_approval_config().get("unseen_alert_after") or 0)
-        timeout = float(timeout_s or 0)
-    except (TypeError, ValueError):
-        return None
-    if after <= 0 or timeout <= 0:
+    after = _positive_seconds(_get_approval_config().get("unseen_alert_after"))
+    timeout = _positive_seconds(timeout_s)
+    if after is None or timeout is None:
         return None
     return after if after < timeout else timeout / 2
 
@@ -41,8 +49,8 @@ def arm(turn_runner, approval_data: dict) -> None:
     request_id = approval_data.get("request_id")
     session_key = turn_runner._ctx.session_key or ""
     owner = turn_runner._approval_owner
-    timeout_s = approval_data.get("timeout_s")
-    if not request_id or not session_key or owner is None:
+    timeout_s = _positive_seconds(approval_data.get("timeout_s"))
+    if not request_id or not session_key or owner is None or timeout_s is None:
         return
     delay = alert_delay(timeout_s)
     if delay is None:
@@ -50,7 +58,7 @@ def arm(turn_runner, approval_data: dict) -> None:
     from gateway.session_authorities import served_profile_name
     profile = served_profile_name(owner[0].profile_id)
     turn_runner._schedule(
-        _alert_if_unseen(turn_runner._runner, profile, session_key, request_id, delay, float(timeout_s)),
+        _alert_if_unseen(turn_runner._runner, profile, session_key, request_id, delay, timeout_s),
         "Unseen approval alert failed to schedule")
 
 

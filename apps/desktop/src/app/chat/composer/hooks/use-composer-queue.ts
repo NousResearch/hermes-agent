@@ -585,9 +585,7 @@ export function useComposerQueue({
           }
 
           // Submit now owns the blob: previews (optimistic bubble); do not revoke.
-          for (const member of sent.entries) {
-            removeSentQueuedPrompt(drainQueueSessionKey, member.id, { retainPreviewUrls: true })
-          }
+          removeSentQueuedPrompt(drainQueueSessionKey, sent.entries)
 
           resetBrowseState(drainRuntimeSessionId)
           // A successful drain means the queue is flowing again — lift any park

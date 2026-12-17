@@ -14,6 +14,7 @@ import {
   pinQueuedDrainBatch,
   type QueuedPromptEntry,
   removeQueuedPrompt,
+  removeSentQueuedPrompt,
   shouldAutoDrain,
   withQueueDrainClaim
 } from '@/store/composer-queue'
@@ -225,9 +226,7 @@ export function useBackgroundQueueDrain({
         drainFailuresRef.current.delete(liveEntry.id)
 
         // Submit owns blob: previews after a successful drain handoff.
-        for (const member of sent.entries) {
-          removeQueuedPrompt(sessionKey, member.id, { retainPreviewUrls: true })
-        }
+        removeSentQueuedPrompt(sessionKey, sent.entries)
 
         resetBrowseState(runtimeSessionId)
 

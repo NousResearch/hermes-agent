@@ -34,7 +34,8 @@ def _running_attempt(job_id):
 
     record = create_execution(job_id, source="test")
     mark_execution_running(record["id"])
-    time.sleep(0.05)  # distinct claimed_at, so "newest" is unambiguous
+    stamp = time.time()
+    assert _wait(lambda: time.time() > stamp + 0.01)  # distinct claimed_at: "newest" is unambiguous
     return record["id"]
 
 
@@ -72,7 +73,8 @@ def test_hold_targets_newest_owned_attempt_reads_pending_and_resumes_once(capsys
 
         rc, out = _cli(capsys, "resume-hold", job["id"], "--hold-id", "0" * 32)
         assert rc == 1 and "hold_mismatch" in out
-        time.sleep(0.2)
+        # Proving an absence: give the 0.05 s gate several polls to (wrongly) release.
+        time.sleep(0.2)  # health: allow HX013 -- the gate must stay held across several poll cycles
         assert boundary.is_alive() and hold_status(newest)["state"] == "held"
 
         rc, out = _cli(capsys, "resume-hold", job["id"])

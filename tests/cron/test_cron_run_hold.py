@@ -104,15 +104,15 @@ def test_hold_mid_tool_is_pending_then_gates_next_tool_and_resumes_once(live_run
 
     ack = request_hold(live_run.job["id"])
     assert ack["accepted"] and ack["execution_id"] == live_run.execution_id
-    # The tool in flight keeps running: the hold is only pending, never reported as paused.
-    time.sleep(0.3)
+    # The tool in flight (blocked on ``release``) keeps running: the hold is only pending.
     assert hold_status(live_run.execution_id)["state"] == "pending"
     assert live_run.dispatched == ["long"]
 
     live_run.release.set()
     assert _wait(lambda: hold_status(live_run.execution_id)["state"] == "held")
     first_beat = hold_status(live_run.execution_id)["heartbeat_at"]
-    time.sleep(2.0)
+    # The owner keeps reporting while held: wait for its next heartbeat, not a fixed delay.
+    assert _wait(lambda: hold_status(live_run.execution_id)["heartbeat_at"] > first_beat)
     held = hold_status(live_run.execution_id)
     assert held["state"] == "held" and held["heartbeat_at"] > first_beat  # owner keeps reporting
     assert live_run.dispatched == ["long"]  # the next tool did not start
@@ -155,7 +155,6 @@ def test_held_run_whose_owner_stops_reporting_reads_unknown(live_run, monkeypatc
     assert _wait(lambda: run_hold.hold_status(live_run.execution_id)["state"] == "held")
     # A wedged/killed owner stops rewriting its record: its last heartbeat ages out.
     monkeypatch.setattr(run_hold.ToolBoundaryHold, "_write_state", lambda *_a, **_k: None)
-    time.sleep(0.2)
     later = time.time() + run_hold._STALE_HEARTBEAT_SECONDS + 5
     monkeypatch.setattr(run_hold, "_now", lambda: later)
     assert run_hold.hold_status(live_run.execution_id)["state"] == "unknown"

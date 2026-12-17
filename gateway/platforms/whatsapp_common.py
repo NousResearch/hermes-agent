@@ -222,6 +222,10 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         return {nid for c in (data.get("botIds") or []) if (nid := self._normalize_whatsapp_id(c))}
 
     def _message_is_reply_to_bot(self, data: dict[str, Any]) -> bool:
+        # Set by the bridge only for stanza IDs it sent itself; participant IDs
+        # can be absent or in an alias form (phone JID vs LID) botIds lacks.
+        if data.get("quotedIsOwnMessage") is True:
+            return True
         quoted_participant = self._normalize_whatsapp_id(data.get("quotedParticipant"))
         return bool(quoted_participant) and quoted_participant in self._bot_ids_from_message(data)
 

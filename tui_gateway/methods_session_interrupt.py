@@ -173,7 +173,7 @@ def _correction_method(name: str, verb: str, accepted_status: str, supported, un
         text = (params.get("text") or "").strip()
         attachments = params.get("attachments")
         if attachments is not None and verb != "steer":
-            return _err(rid, 4002, "attachments are only accepted by session.steer")
+            return _err(rid, 4002, "attachments are only accepted by session.steer")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
         if not text and not attachments:
             return _err(rid, 4002, "text is required")
         from agent.voice_turn_route import voice_aside_mode  # bodies run on server.py's globals
@@ -208,7 +208,7 @@ def _correction_method(name: str, verb: str, accepted_status: str, supported, un
             try:
                 committed = admit_attachments(attachments)["attachments_v1"]
             except AuthorityRefusal:
-                return _err(rid, 4002, "invalid attachments")
+                return _err(rid, 4002, "invalid attachments")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
             delivered = steer_media_text(text, [ref["path"] for ref in committed["media"]], committed["media_types"])
             response = _apply_correction(rid, session, verb, delivered, accepted_status, voice)
             if isinstance(response.get("result"), dict):

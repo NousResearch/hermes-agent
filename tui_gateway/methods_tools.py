@@ -1049,17 +1049,16 @@ def _slash_worker_for(rid, sid: str, session: dict):
     return worker, None
 
 
-def _split_slash_invocation(parts):
-    return (parts[0] if parts else "").lower(), parts[1] if len(parts) > 1 else ""
+def _cmd_exec_session(params, rid):
+    # Only the shared owner runs a command's agent with explicit files.
+    if params.get("attachments") is not None:
+        return None, _err(rid, 4000, "slash.exec attachments are not supported by this backend")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+    return _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
 
 
 @method("slash.exec")
 def _(rid, params: dict) -> dict:
-    if params.get("attachments") is not None:
-        # Only the shared owner runs a command's agent with explicit files (``slash-exec-attachments-v1``);
-        # refused here rather than dropped silently.
-        return _err(rid, 4000, "slash.exec attachments are not supported by this backend")
-    session, err = _sess_nowait(params, rid)
+    session, err = _cmd_exec_session(params, rid)
     if err:
         return err
     cmd = params.get("command", "").strip()
@@ -1068,7 +1067,8 @@ def _(rid, params: dict) -> dict:
     # Skill/bundle and _PENDING_INPUT_COMMANDS must NOT reach the slash worker. Plugin
     # commands also bypass it but return normal slash.exec output (TUI keeps the pager path).
     parts = cmd.lstrip("/").split(maxsplit=1)
-    base, arg = _split_slash_invocation(parts)
+    base = (parts[0] if parts else "").lower()
+    arg = parts[1] if len(parts) > 1 else ""
     sid = params.get("session_id", "")
     if retired := _tools_mod("hermes_cli.commands").retired_command_notice(base):
         return _ok(rid, {"output": retired})  # renamed: runs nothing, no slash worker

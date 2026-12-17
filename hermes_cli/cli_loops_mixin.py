@@ -10,6 +10,7 @@ import time
 from agent.i18n import t
 from hermes_cli.gateway_client import GatewayClientError
 from rich.markup import escape as _escape
+from session_rules.automation import DEFAULT_MAX_TURNS
 
 
 def _fresh_start() -> str:
@@ -632,9 +633,9 @@ class CLILoopsMixin:
             from hermes_cli.config import load_config
             try:
                 goals_cfg = (load_config() or {}).get("goals") or {}
-                return int(goals_cfg.get("max_turns", 20) or 20)
-            except Exception:  # health: allow BLE001 -- main's fallback: an unreadable goals config is the 20-turn default
-                return 20
+                return int(goals_cfg.get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
+            except Exception:  # health: allow BLE001 -- main's fallback: an unreadable goals config is the default budget
+                return DEFAULT_MAX_TURNS
 
         def load():
             from hermes_cli.goals import GoalManager

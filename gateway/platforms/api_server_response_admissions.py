@@ -169,7 +169,7 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
     response_store = adapter._current_response_store()
     if body.get('conversation'):
         previous = await response_store.off_loop(response_store.get_conversation, body['conversation'])
-    messages, error = _parse_responses_input(body['input'])
+    messages, error = _parse_responses_input(body['input'], allow_audio=True)
     if error is not None:
         return None, error
     history = []
@@ -206,6 +206,10 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
         gateway_session_key=gateway_session_key, model_alias=body.get('model'))
     if error is not None:
         return None, error
+    from gateway.platforms.api_server_media_parts import audio_refusal
+    if (refused := await audio_refusal(adapter, messages, lambda: _parse_responses_input(body['input'])[1], route=route,
+            overrides=overrides, session_key=gateway_session_key or session_id, to_thread=gate.to_thread)) is not None:
+        return None, refused  # today's refusal: this model does not take audio
     from gateway.platforms.api_server import _request_relay_metadata
     run_kwargs = dict(user_message=user_message, conversation_history=history,
         ephemeral_system_prompt=instructions, session_id=session_id,

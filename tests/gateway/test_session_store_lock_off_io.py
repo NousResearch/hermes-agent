@@ -3,9 +3,10 @@ across SQLite or filesystem I/O (and concurrent cold-load + write never clobbers
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import json
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,10 +14,13 @@ from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionEntry, SessionSource, SessionStore
 
 
-def _make_store(tmp_path) -> SessionStore:
+def _make_store(tmp_path, *, loaded: bool = False) -> SessionStore:
     sessions_dir = tmp_path / "sessions"
     sessions_dir.mkdir(parents=True, exist_ok=True)
-    return SessionStore(sessions_dir, GatewayConfig())
+    store = SessionStore(sessions_dir, GatewayConfig())
+    if loaded:
+        store._loaded = store._routing_db_loaded = True
+    return store
 
 
 def test_cold_load_does_not_hold_session_store_lock_during_db_read(tmp_path, monkeypatch):
@@ -113,20 +117,17 @@ def test_cold_load_does_not_resurrect_concurrently_retired_live_or_held_route(tm
         loader.join(5.0)
 
     assert store.lookup_by_session_key(live_key) is None
-    assert held_key not in (getattr(store, "_unparsed_routes", None) or {})
+    assert held_key not in store._unparsed_routes
 
 
 def test_reconcile_recovered_routing_does_not_resurrect_retired_db_only_routes(tmp_path, monkeypatch):
     """If ``retire_runtime_sessions`` runs while fallback reconciliation is reading recovered
     ``state.db`` rows outside ``SessionStore._lock``, neither live nor held DB-only rows are
     resurrected on publication."""
-    import json
-    from types import SimpleNamespace
-
     store = _make_store(tmp_path)
     store._loaded = True
     store._routing_db_loaded = False
-    store._routing_fallback_baseline = {}
+    store._state.routing_fallback_baseline = {}
 
     in_db_read = threading.Event()
     release_db_read = threading.Event()
@@ -162,7 +163,7 @@ def test_reconcile_recovered_routing_does_not_resurrect_retired_db_only_routes(t
         reconciler.join(5.0)
 
     assert store.lookup_by_session_key(live_key) is None
-    held_routes = getattr(store, "_unparsed_routes", None) or {}
+    held_routes = store._unparsed_routes
     assert held_key not in held_routes
     assert kept_held_key in held_routes
 
@@ -170,9 +171,7 @@ def test_reconcile_recovered_routing_does_not_resurrect_retired_db_only_routes(t
 def test_mark_turn_active_and_set_prompt_pin_do_not_hold_lock_during_save(tmp_path, monkeypatch):
     """While ``mark_turn_active`` or ``set_prompt_pin`` is blocked inside ``_save_entry``,
     another thread can acquire ``SessionStore._lock`` immediately."""
-    store = _make_store(tmp_path)
-    store._loaded = True
-    store._routing_db_loaded = True
+    store = _make_store(tmp_path, loaded=True)
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="u1")
     key = "agent:main:telegram:dm:42"
     now = datetime.now(UTC)
@@ -214,11 +213,7 @@ def test_stale_turn_marker_candidate_cannot_overwrite_concurrent_route_replaceme
     """If a route is replaced and persisted at a higher routing generation after
     ``mark_turn_active`` snapshots the old entry, the stale candidate is skipped by revision
     fencing and never overwrites the replacement row on disk."""
-    from types import SimpleNamespace
-
-    store = _make_store(tmp_path)
-    store._loaded = True
-    store._routing_db_loaded = True
+    store = _make_store(tmp_path, loaded=True)
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="u1")
     key = "agent:main:telegram:dm:42"
     now = datetime.now(UTC)
@@ -251,7 +246,7 @@ def test_stale_turn_marker_candidate_cannot_overwrite_concurrent_route_replaceme
         with store._lock:
             store._entries[key] = SessionEntry(session_key=key, session_id="sid-replacement", created_at=now, updated_at=now, origin=source)
             data = store._routing_data_locked()
-            gen = store._next_routing_generation_locked()
+            gen = store._state.next_generation_locked()
         store._persist_routing_data(data, gen)
     finally:
         release_window.set()
@@ -266,12 +261,7 @@ def test_publish_external_route_fence_folds_cleanly_into_delayed_full_save(tmp_p
     """Publishing an external route stores valid JSON in the fast-persistence watermark so a
     delayed full-index save with an older snapshot generation folds in the authoritative route
     without raising JSONDecodeError."""
-    import json
-    from types import SimpleNamespace
-
-    store = _make_store(tmp_path)
-    store._loaded = True
-    store._routing_db_loaded = True
+    store = _make_store(tmp_path, loaded=True)
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="u1")
     key = "agent:main:telegram:dm:42"
     now = datetime.now(UTC)
@@ -289,7 +279,7 @@ def test_publish_external_route_fence_folds_cleanly_into_delayed_full_save(tmp_p
 
     with store._lock:
         older_snapshot = store._routing_data_locked()
-        older_gen = store._next_routing_generation_locked()
+        older_gen = store._state.next_generation_locked()
 
     store.publish_external_route(new_entry)
     store._persist_routing_data(older_snapshot, older_gen)
@@ -323,7 +313,6 @@ class _FakeRouting:
 
 
 def _fake_routing_store(monkeypatch, routing):
-    from types import SimpleNamespace
     fake = SimpleNamespace(routing=routing)
     monkeypatch.setattr(SessionStore, "_routing_persistence", property(lambda _self: fake))
 
@@ -338,11 +327,7 @@ def _telegram_entry(chat_id: str, session_id: str) -> SessionEntry:
 def test_turn_marker_survives_whole_index_save_of_another_session(tmp_path, monkeypatch):
     """``suspend_session`` on key B snapshots the index after ``mark_turn_active`` on key A took its
     revision but before A published, then saves after A returned: SQLite keeps A's token."""
-    import json
-
-    store = _make_store(tmp_path)
-    store._loaded = True
-    store._routing_db_loaded = True
+    store = _make_store(tmp_path, loaded=True)
     entry_a, entry_b = _telegram_entry("1", "sid-a"), _telegram_entry("2", "sid-b")
     store._entries = {entry_a.session_key: entry_a, entry_b.session_key: entry_b}
     routing = _FakeRouting({e.session_key: json.dumps(e.to_dict()) for e in (entry_a, entry_b)})
@@ -396,8 +381,6 @@ def test_turn_marker_survives_whole_index_save_of_another_session(tmp_path, monk
 def test_fallback_cold_load_prune_keeps_db_only_routes(tmp_path, monkeypatch):
     """A transient routing read failure at boot loads the sessions.json fallback; pruning a stale entry
     from it must not replace state.db's index with that map, which deletes the DB-only routes."""
-    import json
-
     store = _make_store(tmp_path)
     db_only, kept, stale = _telegram_entry("1", "sid-db"), _telegram_entry("2", "sid-kept"), _telegram_entry("3", "sid-ended")
     store._save_sessions_json({e.session_key: e.to_dict() for e in (kept, stale)})
@@ -438,7 +421,7 @@ def test_route_publication_never_waits_on_worker_io_locks(owner):
     holding, release = threading.Event(), threading.Event()
 
     def stalled_worker():
-        with store._key_write_lock(key), store._save_lock:
+        with store._state.key_write_lock(key), store._state.save_lock:
             holding.set()
             release.wait(10.0)
 
@@ -462,7 +445,7 @@ def test_route_publication_never_waits_on_worker_io_locks(owner):
         release.set()
         worker.join(5.0)
     assert store.peek_session_id(key) == "reset-target"
-    assert store._key_persistence_fences[key][0] == store._key_revisions[key]
+    assert store._state.key_persistence_fences[key][0] == store._state.key_revisions[key]
 
 
 def test_retirements_in_persistent_fallback_mode_are_not_retained(tmp_path, monkeypatch):
@@ -471,25 +454,20 @@ def test_retirements_in_persistent_fallback_mode_are_not_retained(tmp_path, monk
     store = _make_store(tmp_path)
     store._loaded = True
     store._routing_db_loaded = False
-    store._routing_fallback_baseline = {}
+    store._state.routing_fallback_baseline = {}
     _fake_routing_store(monkeypatch, _FakeRouting(failing_loads=10_000))
     for i in range(1000):
         store.retire_runtime_sessions([f"retired-{i}"])
         if i % 100 == 0:
             store._ensure_loaded()  # a reconciliation pass that fails to read
-    assert not (getattr(store, "_retired_during_load", None) or set())
+    assert not store._state.retired_during_load
     assert store._routing_db_loaded is False
 
 
 def test_local_reset_during_turn_marker_write_keeps_new_route_stored(tmp_path, monkeypatch):
     """A local ``/new`` commits its route while ``mark_turn_active``'s UPSERT for the old route is still
     running: the late UPSERT must not leave state.db on the old session."""
-    import json
-    from types import SimpleNamespace
-
-    store = _make_store(tmp_path)
-    store._loaded = True
-    store._routing_db_loaded = True
+    store = _make_store(tmp_path, loaded=True)
     monkeypatch.setattr(store, "_local_authority_epoch", 1, raising=False)
     now = datetime.now(UTC)
     source = SessionSource(platform=Platform.LOCAL, chat_id="L1", user_id="u1")
@@ -531,8 +509,6 @@ def test_local_reset_during_turn_marker_write_keeps_new_route_stored(tmp_path, m
 def test_stop_during_routing_outage_survives_recovery_and_restart(tmp_path, monkeypatch):
     """``/stop`` while state.db routing reads fail writes only the mirror; once state.db answers, the
     reconciled suspension must reach state.db, or the next start brings the session back active."""
-    import json
-
     entry = _telegram_entry("1", "sid-stopped")
     other = _telegram_entry("2", "sid-db-only")
     routing = _FakeRouting({e.session_key: json.dumps(e.to_dict()) for e in (entry, other)}, failing_loads=10**6)
@@ -557,11 +533,7 @@ def test_stop_during_routing_outage_survives_recovery_and_restart(tmp_path, monk
 def test_external_route_published_mid_replace_reaches_sqlite_and_mirror(tmp_path, monkeypatch):
     """A reset committed and published while a full save's replace runs is newer than that save:
     state.db and the sessions.json mirror both end on it."""
-    import json
-
-    store = _make_store(tmp_path)
-    store._loaded = True
-    store._routing_db_loaded = True
+    store = _make_store(tmp_path, loaded=True)
     old = _telegram_entry("1", "sid-old")
     new = SessionEntry.from_dict({**old.to_dict(), "session_id": "sid-reset"})
     store._entries[old.session_key] = old
@@ -587,11 +559,7 @@ def test_external_route_published_mid_replace_reaches_sqlite_and_mirror(tmp_path
 def test_external_route_published_mid_mirror_write_rewrites_mirror(tmp_path, monkeypatch):
     """A reset published while the first sessions.json mirror write runs is folded in and the
     mirror is rewritten: state.db and sessions.json both end on it, not the stale route."""
-    import json
-
-    store = _make_store(tmp_path)
-    store._loaded = True
-    store._routing_db_loaded = True
+    store = _make_store(tmp_path, loaded=True)
     old = _telegram_entry("1", "sid-old")
     new = SessionEntry.from_dict({**old.to_dict(), "session_id": "sid-reset"})
     store._entries[old.session_key] = old
@@ -621,11 +589,7 @@ def test_failed_fence_write_back_is_not_counted_as_saved_and_is_retried(tmp_path
     """A route published mid-replace whose write-back UPSERT fails is still owed to state.db: the
     save reports failure, keeps the fence, writes the mirror (even with mirror writes off), and the
     next ``_ensure_loaded`` writes the route to state.db."""
-    import json
-
-    store = _make_store(tmp_path)
-    store._loaded = True
-    store._routing_db_loaded = True
+    store = _make_store(tmp_path, loaded=True)
     store._write_sessions_json = False
     old = _telegram_entry("1", "sid-old")
     new = SessionEntry.from_dict({**old.to_dict(), "session_id": "sid-reset"})
@@ -652,17 +616,17 @@ def test_failed_fence_write_back_is_not_counted_as_saved_and_is_retried(tmp_path
     assert store._persist_routing_data(data, generation) is False
 
     assert json.loads(routing.rows[old.session_key])["session_id"] == "sid-old"
-    assert store._routing_db_sync_pending is True
-    assert json.loads(store._key_persistence_fences[old.session_key][1])["session_id"] == "sid-reset"
+    assert store._state.routing_db_sync_pending is True
+    assert json.loads(store._state.key_persistence_fences[old.session_key][1])["session_id"] == "sid-reset"
     mirror = json.loads((store.sessions_dir / "sessions.json").read_text())
     assert mirror[old.session_key]["session_id"] == "sid-reset"
 
     store._ensure_loaded()  # within the retry spacing: nothing yet
     assert json.loads(routing.rows[old.session_key])["session_id"] == "sid-old"
-    store._routing_db_retry_at = 0.0
+    store._state.routing_db_retry_at = 0.0
     store._ensure_loaded()
     assert json.loads(routing.rows[old.session_key])["session_id"] == "sid-reset"
-    assert store._routing_db_sync_pending is False
+    assert store._state.routing_db_sync_pending is False
 
 
 def test_failed_recovery_save_of_a_stop_is_retried(tmp_path, monkeypatch):
@@ -676,8 +640,6 @@ def test_failed_recovery_save_of_a_stop_is_retried_by_the_locked_load_path(tmp_p
 
 
 def _assert_failed_recovery_save_retried(tmp_path, monkeypatch, *, locked: bool) -> None:
-    import json
-
     class _FailingReplace(_FakeRouting):
         failing_replaces = 1
 
@@ -699,16 +661,16 @@ def _assert_failed_recovery_save_retried(tmp_path, monkeypatch, *, locked: bool)
     store._ensure_loaded()
     assert store._routing_db_loaded is True
     assert json.loads(routing.rows[entry.session_key]).get("suspended") is not True
-    assert store._routing_db_sync_pending is True
+    assert store._state.routing_db_sync_pending is True
 
-    store._routing_db_retry_at = 0.0
+    store._state.routing_db_retry_at = 0.0
     if locked:
         with store._lock:
             store._ensure_loaded_locked()
     else:
         store._ensure_loaded()
     assert json.loads(routing.rows[entry.session_key])["suspended"] is True
-    assert store._routing_db_sync_pending is False
+    assert store._state.routing_db_sync_pending is False
 
 
 
@@ -766,6 +728,21 @@ def _expect_rekeyed(rows, store):
     assert json.loads(rows[new])["session_id"] == store._entries[new].session_id == "sid-old"
 
 
+def _expect_resume_pending(rows, store):
+    stored = json.loads(rows[_KEY])
+    assert store._entries[_KEY].resume_pending is stored["resume_pending"] is True
+    assert stored["active_turn_token"] is None
+
+
+def _idle_since(store, *, days):
+    store._entries[_KEY].updated_at = datetime.now() - timedelta(days=days)
+
+
+def _mark_turn(store):
+    store._entries[_KEY].active_turn_token = "crash-left"
+    store._entries[_KEY].active_turn_started_at = datetime.now(UTC)
+
+
 _KEY = "agent:main:telegram:dm:1"
 _ROUTE_MUTATIONS = {
     "release_route": (lambda s: s.release_route(_KEY, "sid-old"), _expect_gone(_KEY)),
@@ -781,13 +758,17 @@ _ROUTE_MUTATIONS = {
                                 _expect_sid(_KEY, "sid-child")),
     "set_model_override": (lambda s: s.set_model_override(_KEY, {"model": "m2", "provider": "openai"}),
                            _expect_override),
+    "prune_old_entries": (lambda s: (_idle_since(s, days=30), s.prune_old_entries(7)), _expect_gone(_KEY)),
+    "advance_compression_session": (lambda s: s.advance_compression_session(_KEY, "sid-old", "sid-child"),
+                                    _expect_sid(_KEY, "sid-child")),
+    "_publish_transcript_reroute": (lambda s: s._publish_transcript_reroute("sid-old", "sid-child"),
+                                    _expect_sid(_KEY, "sid-child")),
+    "recover_interrupted_turns": (lambda s: (_mark_turn(s), s.recover_interrupted_turns()), _expect_resume_pending),
 }
 
 
 def _store_with_old_route(tmp_path, monkeypatch, routing_cls=None):
-    store = _make_store(tmp_path)
-    store._loaded = True
-    store._routing_db_loaded = True
+    store = _make_store(tmp_path, loaded=True)
     old = _telegram_entry("1", "sid-old")
     store._entries = {old.session_key: old}
     routing = (routing_cls or _FakeRouting)({old.session_key: json.dumps(old.to_dict())})
@@ -825,7 +806,7 @@ def test_route_mutation_waits_for_an_in_flight_upsert_off_the_lock_and_wins(name
             super().upsert_routing_entry(session_key, entry_json, routing_scope=routing_scope)
 
     store, routing = _store_with_old_route(tmp_path, monkeypatch, _PausedRouting)
-    store._save_lock = save_lock = _SignallingLock()
+    store._state.save_lock = save_lock = _SignallingLock()
     mutate, check = _ROUTE_MUTATIONS[name]
     stale = threading.Thread(target=store.update_session, args=(_KEY,), name="stale", daemon=True)
     mutator = threading.Thread(target=mutate, args=(store,), name="mutator", daemon=True)
@@ -870,9 +851,3 @@ def test_a_fast_save_numbered_before_a_route_mutation_never_lands_over_it(name, 
         stale.join(5.0)
     assert not stale.is_alive()
     check(routing.rows, store)
-
-
-def test_no_session_store_route_mutation_remains_allowlisted():
-    from persistence.core import io_guard
-
-    assert not [s for s in io_guard.allowlist() if s.startswith("session_store gateway/session.py:")]

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from agent.i18n import t
-from gateway.config import Platform
+from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS, Platform
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_SERVICE_RESTART_EXIT_CODE,
     effective_stop_drain_timeout, effective_stop_watchdog_delay, resolve_cron_drain_budget
@@ -399,7 +399,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         )
 
     def _scale_to_zero_active_messaging_platforms(self) -> list:
-        """Return every enabled or live messaging platform across served profiles.
+        """Return enabled or live messaging ingress platforms across served profiles.
 
         ``self.config`` belongs to the launch profile, while ``_profile_adapters`` holds
         live adapters for multiplexed secondary profiles. A direct secondary connection
@@ -411,11 +411,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         config.platforms is pre-seeded with disabled placeholders, and the api_server is
         force-enabled on every hosted container (counting it silently disarmed the feature).
         """
-        non_messaging = {Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK}
         active = []
 
         def add_platform(platform: Platform) -> None:
-            if platform not in non_messaging and platform not in active:
+            if platform.value not in PLATFORMS_WITHOUT_MESSAGING_INGRESS and platform not in active:
                 active.append(platform)
 
         try:
@@ -448,11 +447,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             return None
 
     def _scale_to_zero_should_arm(self) -> bool:
-        """Whether to start the idle watcher (D1/D11/§3.4(1)). An unclaimed warm-pool slot stays awake."""
+        """Whether to start the idle watcher (D1/D11/§3.4(1))."""
         from gateway.scale_to_zero import messaging_is_relay_only_or_absent, scale_to_zero_enabled, should_arm
-        from hermes_cli.pool_claim import is_pool_unclaimed
         return should_arm(
-            enabled=scale_to_zero_enabled() and not is_pool_unclaimed(),
+            enabled=scale_to_zero_enabled(),
             relay_only_or_absent=messaging_is_relay_only_or_absent(self._scale_to_zero_active_messaging_platforms()),
             wake_url=self._relay_wake_url_or_none())
 

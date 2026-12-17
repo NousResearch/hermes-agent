@@ -63,6 +63,7 @@ import { agentOverviewQueries } from './overview-queries'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import { agentCapabilityCounts } from './settings-counts'
 import { agentConnectionsHref, agentSettingsFullHref } from './settings-routes'
+import { useAgentUserDevice, UserDeviceSwitch } from './user-device-setting'
 
 interface AgentOverviewProps {
   onClose: () => void
@@ -381,6 +382,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
             description: copy.websiteLoginsDescription,
             onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'browser' }))
           })}
+          <ThisComputerRow owner={owner} />
         </Section>
 
         <Section title={copy.howItWorksOnItsOwn}>
@@ -523,6 +525,22 @@ export function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owne
   )
 }
 
+/** Whether this agent, on another machine, may run commands and use apps on this one: a switch right on
+ *  the Overview (the same setting as Safety ▸ This computer). Nothing for an agent on this computer. */
+function ThisComputerRow({ owner }: { owner: AgentRouteOwner }) {
+  const { t } = useI18n()
+  const copy = t.settings.gateway.userDevice
+  const device = useAgentUserDevice(owner)
+
+  return device ? (
+    <OverviewRow
+      control={<UserDeviceSwitch device={device} label={copy.section} />}
+      description={copy.overviewDescription}
+      title={copy.section}
+    />
+  ) : null
+}
+
 function Section({ alert, title, children }: { alert?: boolean; title: string; children: ReactNode }) {
   return (
     <PageSection className="agent-overview-section" role={alert ? 'alert' : undefined} title={title}>
@@ -533,6 +551,8 @@ function Section({ alert, title, children }: { alert?: boolean; title: string; c
 
 interface OverviewRowProps {
   title: string
+  /** A control the row holds itself (a switch): the row is then not a button. */
+  control?: ReactNode
   description?: string
   /** The machine is offline: the row is its label alone and opens nothing. */
   offline?: boolean
@@ -552,6 +572,7 @@ interface OverviewRowProps {
  *  open (machine offline, or its value failed to load) is a plain row: a Retry button cannot sit
  *  inside the row's own button. */
 function OverviewRow({
+  control,
   description,
   offline,
   onClick,
@@ -585,6 +606,7 @@ function OverviewRow({
         data-two-line={secondLine ? '' : undefined}
       >
         {text}
+        {control}
         {!offline && onRetry && (
           <>
             <span className="agent-overview-row-value">{copy.couldNotLoad}</span>

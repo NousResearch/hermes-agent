@@ -21,7 +21,8 @@
  *   replied (plus `REPLY_GRACE_MS`, the time a delegation takes to arrive behind its "On it.") or,
  *   with no reply, `UNANSWERED_HOLD_MS` after the user stopped. Words a Hermes turn took meanwhile
  *   (`delegated`: a request said in two breaths is one prompt row) are dropped; the rest become
- *   "You said" lines, each before the voice's reply to it.
+ *   "You said" lines, each before the voice's reply to it (`filedHeard`: a question the voice
+ *   answered there is never repeated in a later request).
  */
 import type { LiveTranscriptFragment } from '@/lib/voice-live'
 import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
@@ -31,6 +32,12 @@ interface LiveVoiceCaptionsOptions {
   begin: () => null | VoiceSpokenLineSink
   /** The voice is still producing audio. */
   isSpeaking: () => boolean
+  /** The user's words up to `endMs` (call clock) were filed as "You said": no hand-off took them. */
+  filedHeard?: (endMs: number) => void
+  /** What the user said that is not in the chat yet (display only, '' once it is): their words of
+   *  every utterance not yet filed as "You said" nor taken by a hand-off, then the vendor's live
+   *  hypothesis of the one still being spoken. */
+  onInterim?: (text: string) => void
 }
 
 interface Line {
@@ -91,6 +98,9 @@ export class LiveVoiceCaptions {
   private saidTimer: null | ReturnType<typeof setTimeout> = null
   /** Utterances counted here, for a transport that numbers none. */
   private utterances = 0
+  /** The vendor's running hypothesis of words not transcribed yet (`userHearing`). */
+  private hearing = ''
+  private shownInterim = ''
 
   constructor(private readonly options: LiveVoiceCaptionsOptions) {}
 
@@ -133,8 +143,17 @@ export class LiveVoiceCaptions {
     }
     this.heard.text += fragment.text
     this.heard.endMs = fragment.endMs
+    this.hearing = ''
     this.restart('heardTimer', () => this.closeHeard(), HEARD_SETTLE_MS)
     this.clearTimer('releaseTimer')
+    this.publishInterim()
+  }
+
+  /** The vendor's cumulative live hypothesis of what the user is saying, before its transcript
+   *  (Grok's `input_audio_transcription.updated`). Display only: the next `userSaid` replaces it. */
+  userHearing(text: string): void {
+    this.hearing = text
+    this.publishInterim()
   }
 
   /** A transcript fragment of the voice. */
@@ -195,16 +214,21 @@ export class LiveVoiceCaptions {
   /** A Hermes turn took what the user just said: it has its own prompt row. */
   delegated(): void {
     this.heard = null
+    this.hearing = ''
     this.clearTimer('heardTimer')
     this.queue = this.queue.filter(line => line.kind !== 'heard')
     this.release()
+    this.publishInterim()
   }
 
-  /** The call ended: file what is in progress. */
+  /** The call ended: file what is in progress. The live words go blank with it, so the next call's
+   *  first words show even when they repeat this call's last hypothesis. */
   flush(): void {
     this.closeSaid()
     this.closeHeard()
     this.release(true)
+    this.hearing = ''
+    this.publishInterim()
   }
 
   dispose(): void {
@@ -214,6 +238,18 @@ export class LiveVoiceCaptions {
     this.heard = null
     this.said = null
     this.queue = []
+    this.hearing = ''
+    this.publishInterim()
+  }
+
+  private publishInterim() {
+    const unfiled = this.queue.filter(line => line.kind === 'heard').map(line => line.text)
+    const text = [...unfiled, this.heard?.text ?? '', this.hearing].join(' ').replace(/\s+/g, ' ').trim()
+
+    if (text !== this.shownInterim) {
+      this.shownInterim = text
+      this.options.onInterim?.(text)
+    }
   }
 
   private appendSaid(text: string) {
@@ -288,7 +324,10 @@ export class LiveVoiceCaptions {
     this.queue = sorted.filter(line => line.startMs >= open)
     this.clearTimer('releaseTimer')
 
-    for (const { backchannel, kind, relayed, show, text } of lines) {
+    // Filed (or dropped) words leave the live line in the same tick their caption lands.
+    this.publishInterim()
+
+    for (const { backchannel, endMs, kind, relayed, show, text } of lines) {
       const clean = text.replace(/\s+/g, ' ').trim()
 
       if (relayed || backchannel || !WORD_RE.test(clean)) {
@@ -297,6 +336,7 @@ export class LiveVoiceCaptions {
 
       if (kind === 'heard') {
         show?.(clean, 'user')
+        this.options.filedHeard?.(endMs)
       } else {
         show?.(clean)
       }

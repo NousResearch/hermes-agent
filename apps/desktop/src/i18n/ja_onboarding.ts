@@ -80,5 +80,34 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   price: (input, output) => `${input} 入力 / ${output} 出力 per Mtok`,
   change: '変更',
   startChatting: '始める',
-  docs: provider => `${provider} ドキュメント`
+  docs: provider => `${provider} ドキュメント`,
+  cliSignIn: {
+    intro: 'ブラウザでサインインページが開きます。そこで承認すれば、残りは Hermes が行います。',
+    runYourself: 'ターミナルを使う場合は、コマンドを自分で実行',
+    starting: 'サインインページを開いています…',
+    opened:
+      'ブラウザでサインインページを開きました。そこで承認すると自動で完了します。代わりにコードが表示された場合は、下に貼り付けてください。',
+    startButton: 'サインインページを開く',
+    rowSubtitle: 'ブラウザでサインイン',
+    codeLabel: 'サインインページのコード',
+    codePlaceholder: 'コードを貼り付け',
+    reopen: 'サインインページを再度開く',
+    waiting: 'ブラウザでの完了を待っています…',
+    accountAddedTitle: 'アカウントを追加しました',
+    signedInAgainTitle: 'サインインしました',
+    accountAdded: provider =>
+      `${provider} のアカウントをもう 1 つ追加しました。プランの上限に達すると、Hermes は次のアカウントに切り替えます。`,
+    signedInAgain: provider => `${provider} のアカウントに再度サインインしました。`,
+    accountsTitle: 'アカウント',
+    accountsIntro: 'Hermes は一度に 1 つのアカウントを使い、プランの上限に達すると次に切り替えます。',
+    addAccount: provider => `${provider} のアカウントを追加`,
+    stateActive: '使用中',
+    stateReady: '待機中',
+    stateSignedOut: 'サインアウト済み',
+    stateRateLimited: time => `プランの上限に到達 · ${time} に再開`,
+    signInAgain: '再度サインイン',
+    remove: label => `${label} を削除`,
+    removeDetail:
+      'Hermes はこのアカウントの使用をやめ、このコンピューター上のサインイン情報を削除します。アカウント自体は変更されません。'
+  }
 }

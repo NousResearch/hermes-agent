@@ -183,7 +183,7 @@ class LlamaServerSupervisor:
         self._log_handle = None
         self._idle_since: dict[str, float] = {}
         # Launch budget the preset file was last planned against (bootstrap.refit_idle_presets).
-        self._refit_usable: int | None = None
+        self._refit_budget: tuple[int, int | None] | None = None
 
     # ── endpoints ────────────────────────────────────────────
 

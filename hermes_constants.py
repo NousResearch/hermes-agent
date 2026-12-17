@@ -340,11 +340,14 @@ def get_routing_process_hermes_home() -> Path:
     return _expand_hermes_home(pinned) if pinned else get_process_hermes_home()
 
 
+# The emergency disk reserve at the Hermes root (``storage_space``): random bytes, not profile data.
+DISK_RESERVE_NAME = ".disk_reserve"
+
 # Hermes-managed runtime downloads at the root of a home (GGUF models, llama.cpp runtimes,
-# managed Node): re-downloadable on demand and routinely tens to hundreds of GB. Shared by
-# ``hermes backup`` (excludes them) and ``profile create --clone-all`` (skips them from the
-# default profile) so the two lists cannot drift apart.
-LOCAL_RUNTIME_ROOT_DIRS: frozenset[str] = frozenset({"models", "runtimes", "node"})
+# managed Node): re-downloadable on demand and routinely tens to hundreds of GB, plus the disk
+# reserve. Shared by ``hermes backup`` (excludes them) and ``profile create --clone-all`` (skips
+# them from the default profile) so the two lists cannot drift apart.
+LOCAL_RUNTIME_ROOT_DIRS: frozenset[str] = frozenset({"models", "runtimes", "node", DISK_RESERVE_NAME})
 
 # Where connector tool results save the files they return, under each profile's home.
 CONNECTOR_DOWNLOADS_SUBDIR = Path("downloads", "connectors")
@@ -1405,7 +1408,7 @@ def export_scratch_tmp_env() -> bool:
     return changed
 
 
-VALID_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+VALID_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 
 
 def parse_reasoning_effort(effort) -> dict | None:

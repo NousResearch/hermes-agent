@@ -31,16 +31,13 @@ export interface WakeDetectedPayload {
 const sameConnection = (a: null | string, b: null | string) => (a || LOCAL_CONNECTION_ID) === (b || LOCAL_CONNECTION_ID)
 
 /**
- * A wake phrase fired: confirm it, open the chat it belongs to and start hands-free voice there.
- * `startFreshSessionDraft` is the chat controller's same-agent new-chat action. The phrase names a
- * profile on `connectionId`, the backend whose listener fired: two connections can both have a
- * `default`, and a bare profile match opened the other backend's agent.
+ * A wake phrase fired: confirm it and start hands-free voice. For the agent on screen that is
+ * exactly the call button — a call in the chat already open. Another agent's phrase opens that
+ * agent's chat first. The phrase names a profile on `connectionId`, the backend whose listener
+ * fired: two connections can both have a `default`, and a bare profile match opened the other
+ * backend's agent.
  */
-export function routeWakeDetection(
-  payload: undefined | WakeDetectedPayload,
-  startFreshSessionDraft: () => void,
-  connectionId: null | string = null
-): void {
+export function routeWakeDetection(payload: undefined | WakeDetectedPayload, connectionId: null | string = null): void {
   // Free the Mac mic so voice conversation can open getUserMedia.
   // Server already pauses the detector lease; this stops client PCM feed.
   stopClientCapture()
@@ -81,26 +78,23 @@ export function routeWakeDetection(
       // #81094: the voice-path switch must surface its failure too.
       notifyError(error, `Failed to switch to profile "${normalizeProfileKey(targetProfile)}"`)
     })
-  } else if (payload?.start_new_session !== false) {
-    startFreshSessionDraft()
   }
 
+  // The agent on screen: exactly what its call button does — a call in the chat already open.
+  // Opening a fresh draft first raced the composer's start (the new draft took the request a
+  // render later, half-mounted), which is the glitchy "new chat" a wake produced.
   requestVoiceConversationStart()
 }
 
 /** Route a `wake.detected` frame (true: it was one) to the armed listener's own backend first. The
  *  primary stamps events with whichever connection is active at emission, not the one whose ear fired. */
-export function routeWakeEvent(
-  event: { connectionId?: null | string; payload?: unknown; type: string },
-  startFreshSessionDraft: () => void
-): boolean {
+export function routeWakeEvent(event: { connectionId?: null | string; payload?: unknown; type: string }): boolean {
   if (event.type !== 'wake.detected') {
     return false
   }
 
   routeWakeDetection(
     event.payload as undefined | WakeDetectedPayload,
-    startFreshSessionDraft,
     wakeListenerConnectionId() ?? event.connectionId ?? null
   )
 

@@ -43,6 +43,7 @@ from tools.mcp.auth.flows import (
     _parse_redirect_query,
     _pick_cimd_port,
 )
+from tools.mcp.auth import flows as auth_flows
 from tools.mcp.auth.coordinator import get_manager
 from tools.mcp.connection import sdk_httpx
 from tools.mcp.manager import register_mcp_servers
@@ -305,7 +306,19 @@ def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) ->
         assert isinstance(cancelled, dict)
 
 
-def test_oauth_vendor_helpers_cimd_and_provider_defaults(hermes_home) -> None:
+@pytest.fixture
+def cimd_bind_probe(monkeypatch):
+    """Stub the pinned-port bind. The five CIMD ports are host-wide (the published document declares
+    exactly these) and a real pick parks the bound socket until a callback waiter adopts it, so a test
+    that picks for real depends on, and holds until exit, ports every other process on the host
+    shares: concurrent test processes exhaust the range. Returns the set of ports the fake refuses."""
+    refused: set[int] = set()
+    monkeypatch.setattr(auth_flows, "_assigned_cimd_ports", [])
+    monkeypatch.setattr(auth_flows, "_bind_reserved", lambda port: None if port in refused else port)
+    return refused
+
+
+def test_oauth_vendor_helpers_cimd_and_provider_defaults(hermes_home, cimd_bind_probe) -> None:
     assert entra_issuer_template_matches(
         SimpleNamespace(issuer="https://login.microsoftonline.com/{tenantid}/v2.0"),
         "https://login.microsoftonline.com/common/v2.0",
@@ -326,7 +339,8 @@ def test_oauth_vendor_helpers_cimd_and_provider_defaults(hermes_home) -> None:
     assert msg is None or isinstance(msg, str)
     assert _is_valid_cimd_url("https://hermes-agent.nousresearch.com/oauth/client.json") is True
     assert _is_valid_cimd_url("http://insecure.example/client.json") is False
-    assert _pick_cimd_port() is not None
+    cimd_bind_probe.add(auth_flows._CIMD_PORTS[0])  # held by another process: move down the range
+    assert _pick_cimd_port() == auth_flows._CIMD_PORTS[1]
     assert isinstance(cimd_provider_kwargs({}), dict)
     assert isinstance(apply_oauth_provider_defaults({"url": "https://mcp.figma.com/mcp"}), dict)
     prep_cfg, prep_storage = prepare_oauth_config("demo", "https://example.com/mcp", {})

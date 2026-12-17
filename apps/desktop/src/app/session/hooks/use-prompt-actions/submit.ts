@@ -533,29 +533,52 @@ function firstTitlePreview(attachments: ComposerAttachment[]): string | undefine
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
 }
 
-function bindPromptReceiptRow(
-  updateSessionState: SubmitPromptDeps['updateSessionState'],
-  receiptSessionId: string,
-  optimisticId: string,
-  rowId: unknown
+function prepareComposerSend(
+  rawText: string,
+  scope: NonNullable<SubmitPromptDeps['scope']>,
+  options?: SubmitTextOptions
 ) {
-  if (typeof rowId === 'number' && Number.isSafeInteger(rowId) && rowId > 0) {
-    // The worker may finish before this acknowledgement arrives. Bind
-    // only this send's optimistic occurrence; never reset live state or
-    // assume the newest user row still belongs to this RPC.
-    updateSessionState(receiptSessionId, state => {
-      const index = state.messages.findIndex(message => message.id === optimisticId && message.role === 'user')
+  // Drop undefined/null holes a session switch or draft restore can leave in
+  // the attachments array (same bug class as AttachmentList #49624). Without
+  // this, the sibling iterations below (a.kind / a.label / a.refText, and the
+  // sync step) throw "Cannot read properties of undefined (reading 'refText')"
+  // and break the chat surface.
+  const attachments = (options?.attachments ?? scope.readAttachments()).filter((a): a is ComposerAttachment =>
+    Boolean(a)
+  )
 
-      if (index < 0 || state.messages[index].rowId === rowId) {
-        return state
-      }
+  const titlePreview = firstTitlePreview(attachments)
 
-      return {
-        ...state,
-        messages: state.messages.map((message, i) => (i === index ? { ...message, rowId } : message))
-      }
-    })
+  // Freeze `@terminal:` chips into transport text before send. Queue drains
+  // already carry frozen transport (tokens stripped at enqueue) — never
+  // re-resolve against the live selection map, or a later Cmd+L that reused
+  // the same shell:row label silently injects unrelated output (#77078).
+  let transportRaw = rawText
+  let bubbleOverride = options?.displayText
+
+  if (!options?.fromQueue) {
+    const frozen = freezeComposerTransportPayload(rawText)
+
+    if (frozen.missingLabels.length > 0) {
+      notify({
+        kind: 'warning',
+        title: translateNow('composer.terminalSelectionMissingTitle'),
+        message: translateNow('composer.terminalSelectionMissingBody')
+      })
+
+      return null
+    }
+
+    transportRaw = frozen.transportText
+
+    if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
+      bubbleOverride = frozen.displayText
+    }
   }
+
+  const visibleText = sanitizeComposerInput(transportRaw).trim()
+
+  return { attachments, bubbleOverride, titlePreview, visibleText }
 }
 
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
@@ -583,45 +606,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const enteredAt = Date.now()
       const usingComposerAttachments = !options?.attachments
 
-      // Drop undefined/null holes a session switch or draft restore can leave in
-      // the attachments array (same bug class as AttachmentList #49624). Without
-      // this, the sibling iterations below (a.kind / a.label / a.refText, and the
-      // sync step) throw "Cannot read properties of undefined (reading 'refText')"
-      // and break the chat surface.
-      const attachments = (options?.attachments ?? scope.readAttachments()).filter((a): a is ComposerAttachment =>
-        Boolean(a)
-      )
+      const input = prepareComposerSend(rawText, scope, options)
 
-      const titlePreview = firstTitlePreview(attachments)
-
-      // Freeze `@terminal:` chips into transport text before send. Queue drains
-      // already carry frozen transport (tokens stripped at enqueue) — never
-      // re-resolve against the live selection map, or a later Cmd+L that reused
-      // the same shell:row label silently injects unrelated output (#77078).
-      let transportRaw = rawText
-      let bubbleOverride = options?.displayText
-
-      if (!options?.fromQueue) {
-        const frozen = freezeComposerTransportPayload(rawText)
-
-        if (frozen.missingLabels.length > 0) {
-          notify({
-            kind: 'warning',
-            title: translateNow('composer.terminalSelectionMissingTitle'),
-            message: translateNow('composer.terminalSelectionMissingBody')
-          })
-
-          return false
-        }
-
-        transportRaw = frozen.transportText
-
-        if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
-          bubbleOverride = frozen.displayText
-        }
+      if (!input) {
+        return false
       }
 
-      const visibleText = sanitizeComposerInput(transportRaw).trim()
+      const { attachments, bubbleOverride, titlePreview, visibleText } = input
       const hasImage = attachments.some(a => a.kind === 'image')
 
       // Refs are recomputed after sync (file.attach rewrites @file: refs to
@@ -1644,7 +1635,27 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
               abortForSessionSwitch(sessionId)
             }
 
-            bindPromptReceiptRow(updateSessionState, receiptSessionId, optimisticId, result?.user_row_id)
+            const rowId = result?.user_row_id
+
+            if (typeof rowId === 'number' && Number.isSafeInteger(rowId) && rowId > 0) {
+              // The worker may finish before this acknowledgement arrives. Bind
+              // only this send's optimistic occurrence; never reset live state or
+              // assume the newest user row still belongs to this RPC.
+              updateSessionState(receiptSessionId, state => {
+                const index = state.messages.findIndex(
+                  message => message.id === optimisticId && message.role === 'user'
+                )
+
+                if (index < 0 || state.messages[index].rowId === rowId) {
+                  return state
+                }
+
+                return {
+                  ...state,
+                  messages: state.messages.map((message, i) => (i === index ? { ...message, rowId } : message))
+                }
+              })
+            }
 
             return true
           }

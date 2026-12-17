@@ -309,6 +309,16 @@ def test_read_views_tail_directory_unicode_retry_and_dedup_loop(tmp_path, monkey
     assert all("1|v2" in r["content"] for r in loop[:3]) and "_warning" in loop[2]
     assert "BLOCKED" in (loop[3].get("error") or "") and "content" not in loop[3]
 
+    # A region whose content changes between reads (an external writer, same size) is not a loop:
+    # every read serves the new content with no "unchanged" warning and no block.
+    live = tmp_path / "colors.txt"
+    changing = []
+    for color in ("cyan", "gold", "pink", "mint"):
+        live.write_text(f"{color}\nblue\n", encoding="utf-8")
+        changing.append(_j(read_file_tool(str(live), task_id="tchange")))
+    assert [f"1|{c}" in r.get("content", "") for c, r in zip(("cyan", "gold", "pink", "mint"), changing)] == [True] * 4
+    assert not any("_warning" in r or r.get("error") for r in changing)
+
     # Negative cache: a repeated miss is served from the cache without touching the backend, per task;
     # out-of-band creation then defeats the cache immediately.
     ghost = tmp_path / "ghost.txt"

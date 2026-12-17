@@ -282,6 +282,22 @@ def test_an_unavailable_config_backend_leaves_the_vision_probe_keyless(keyed, mo
     assert image_routing._resolve_inference_api_key(cfg, "custom") == ""
 
 
+def test_keyless_probe_does_not_log_endpoint_details(monkeypatch, caplog):
+    from hermes_cli import runtime_provider
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.runtime_provider_custom import main_endpoint_probe_selection
+
+    def unavailable():
+        raise ConfigBackendUnavailable("remote config unavailable")
+
+    monkeypatch.setattr(runtime_provider, "load_config", unavailable)
+    url = "https://lab.invalid/v1?token=probe-marker"
+    with caplog.at_level("DEBUG", logger="hermes_cli.runtime_provider"):
+        assert main_endpoint_probe_selection({**MODEL_BLOCK, "base_url": url}, url) is None
+    assert "Config backend unavailable" in caplog.text
+    assert "probe-marker" not in caplog.text
+
+
 def test_probes_read_the_pool_without_rotating_it(monkeypatch):
     """A probe reads the row the pool would select; only a real request counts and rotates it."""
     import json

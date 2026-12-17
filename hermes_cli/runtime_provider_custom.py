@@ -118,7 +118,7 @@ def main_endpoint_probe_selection(model_cfg: Any, base_url: str) -> Optional[str
     try:
         return _main_endpoint_probe_key(_rp(), model_cfg, base_url)
     except ConfigBackendUnavailable:  # a SystemExit on purpose; an optional probe goes keyless instead
-        logger.debug("Config backend unavailable; probing %s without a key", base_url)
+        logger.debug("Config backend unavailable; probing the main endpoint without a key")
         return None
 
 

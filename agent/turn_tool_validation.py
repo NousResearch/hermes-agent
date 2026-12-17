@@ -115,7 +115,7 @@ def repair_turn_tool_ids(agent, assistant_message, messages, *, initial=False):
     # Normalization can turn a provider id into a digest already used by an
     # earlier turn. Repair against persisted history again in that namespace.
     agent._uniquify_tool_call_ids(tool_calls, taken=taken)
-    if original:
+    if original and isinstance(data, dict):
         from agent.tool_call_batches import sync_native_tool_ids
         sync_native_tool_ids(data, original, tool_calls)
 

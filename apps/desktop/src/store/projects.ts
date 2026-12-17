@@ -5,8 +5,10 @@ import { setSessionProjectMembershipRemote } from '@/api/sessions'
 import type { NewSessionPlacement } from '@/app/chat/new-session-drag'
 import {
   excludeProjectSessions,
+  isPathUnder,
   liveSessionProjectId,
   NO_PROJECT_ID,
+  pathDepth,
   projectOwnerBySessionId,
   type SidebarProjectTree
 } from '@/app/chat/sidebar/projects/workspace-groups'
@@ -16,7 +18,6 @@ import { translateNow } from '@/i18n'
 import { isDesktopFsRemoteMode, writeDesktopFileText } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute, scanRemoteWorkspaceRepos } from '@/lib/desktop-git'
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
-import { isUnderPath } from '@/lib/path-compare'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { revealFile } from '@/store/file-actions'
@@ -212,77 +213,99 @@ export function followEnteredProjectCwd(cwd: string): void {
   setCurrentCwd(target)
 }
 
-// The paths a tree project owns when matching a cwd: its declared folders, the repos
-// inside them, and their worktree lanes (a linked worktree lives OUTSIDE the repo root).
-// A lane that is there only because a chat filed into the project runs elsewhere owns
-// nothing: filing never moves a chat's cwd (#164194). A node without `folders` (auto
-// project, Home, or an older backend that doesn't send them) keeps every lane.
-function projectOwnedPaths(project: SidebarProjectTree): (null | string)[] {
-  const { folders } = project
-  const declared = [project.path, ...(folders ?? [])].filter(path => Boolean(path?.trim()))
-
-  const repos = folders
-    ? project.repos.filter(repo => repo.path?.trim() && declared.some(dir => isUnderPath(dir ?? '', repo.path ?? '')))
-    : project.repos
-
-  return [...declared, ...repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])]
+// The paths a tree project owns when matching a cwd, each with the depth of the root
+// it rests on: its declared folders, the repos inside them, and their worktree lanes
+// (a linked worktree lives OUTSIDE the repo root). A lane that is there only because
+// a chat filed into the project runs elsewhere owns nothing: filing never moves a
+// chat's cwd (#164194). A node without `folders` (auto project, Home, or an older
+// backend that doesn't send them) keeps every lane, each its own root.
+interface OwnedPath {
+  path: string
+  rootDepth: number
 }
 
-// The project (explicit or auto) that owns `cwd`, by longest match over the
-// paths each project owns (projectOwnedPaths). Null when no project covers it
-// (it'll surface as a fresh auto-project on the next tree refresh).
-export function projectIdForCwd(cwd: string): null | string {
-  let best: null | string = null
-  let bestLen = -1
+function projectOwnedPaths(project: SidebarProjectTree): OwnedPath[] {
+  const { folders } = project
+  const own = (path: null | string | undefined): OwnedPath[] =>
+    path?.trim() ? [{ path, rootDepth: pathDepth(path) }] : []
 
-  for (const project of $projectTree.get()) {
-    for (const path of projectOwnedPaths(project)) {
-      const p = (path || '').trim()
+  if (!folders) {
+    return [project.path, ...project.repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])].flatMap(
+      own
+    )
+  }
 
-      if (p && isUnderPath(p, cwd) && p.length > bestLen) {
-        bestLen = p.length
-        best = project.id
+  const declared = [project.path, ...folders].filter((path): path is string => Boolean(path?.trim()))
+  const owned = declared.flatMap(own)
+
+  for (const repo of project.repos) {
+    // The deepest declared folder holding the repo: a lane ranks by the folder it
+    // belongs to, so a parent project's lane never outranks a nested project's folder.
+    const rootDepth = Math.max(-1, ...declared.filter(dir => repo.path && isPathUnder(dir, repo.path)).map(pathDepth))
+
+    if (rootDepth >= 0) {
+      for (const path of [repo.path, ...repo.groups.map(group => group.path)]) {
+        if (path?.trim()) {
+          owned.push({ path, rootDepth })
+        }
       }
     }
   }
 
-  return best
+  return owned
 }
 
-// The display NAME of the explicit, named project owning `cwd` (longest path
-// match), or null when the cwd sits in no named project. The status bar reads
-// this to label the workspace by project instead of the bare cwd leaf. We skip
-// auto-projects (a repo root promoted with no projects.db row) and the synthetic
-// Home bucket on purpose: those have no human name, so their sessions keep the
-// cwd-leaf label — matching the backend `_project_info_for_cwd`, which
-// only resolves projects.db rows, so the desktop and TUI name the same session
-// identically without threading a second per-session copy through session.info.
-export function projectNameForCwd(cwd: string): null | string {
+// The project owning `cwd` among `projects`: the deepest owning root wins (the
+// sidebar's longest declared folder), then the deepest matched path. Path
+// comparison is the sidebar's (NFC, Windows-case-aware), so an NFD spelling of
+// a declared folder still matches.
+function projectForCwd(projects: SidebarProjectTree[], cwd: string): null | SidebarProjectTree {
   const target = (cwd || '').trim()
+  let best: null | SidebarProjectTree = null
+  let bestRoot = -1
+  let bestDepth = -1
 
   if (!target) {
     return null
   }
 
-  let best: null | string = null
-  let bestLen = -1
+  for (const project of projects) {
+    for (const { path, rootDepth } of projectOwnedPaths(project)) {
+      if (!isPathUnder(path, target)) {
+        continue
+      }
 
-  for (const project of $projectTree.get()) {
-    if (project.isAuto || project.isNoProject) {
-      continue
-    }
+      const depth = pathDepth(path)
 
-    for (const path of projectOwnedPaths(project)) {
-      const p = (path || '').trim()
-
-      if (p && isUnderPath(p, target) && p.length > bestLen) {
-        bestLen = p.length
-        best = project.label
+      if (rootDepth > bestRoot || (rootDepth === bestRoot && depth > bestDepth)) {
+        best = project
+        bestRoot = rootDepth
+        bestDepth = depth
       }
     }
   }
 
   return best
+}
+
+// The project (explicit or auto) that owns `cwd` (projectForCwd). Null when no
+// project covers it (it'll surface as a fresh auto-project on the next tree refresh).
+export function projectIdForCwd(cwd: string): null | string {
+  return projectForCwd($projectTree.get(), cwd)?.id ?? null
+}
+
+// The display NAME of the explicit, named project owning `cwd`, or null when the
+// cwd sits in no named project. The status bar reads this to label the workspace
+// by project instead of the bare cwd leaf. We skip auto-projects (a repo root
+// promoted with no projects.db row) and the synthetic Home bucket on purpose:
+// those have no human name, so their sessions keep the cwd-leaf label — matching
+// the backend `_project_info_for_cwd`, which only resolves projects.db rows, so
+// the desktop and TUI name the same session identically without threading a
+// second per-session copy through session.info.
+export function projectNameForCwd(cwd: string): null | string {
+  const named = $projectTree.get().filter(project => !project.isAuto && !project.isNoProject)
+
+  return projectForCwd(named, cwd)?.label ?? null
 }
 
 // The active session's agent relocated itself (created/entered another repo or

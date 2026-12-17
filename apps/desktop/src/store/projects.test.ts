@@ -543,6 +543,36 @@ describe('project ownership of a cwd (#164194)', () => {
     expect(projectIdForCwd('/srv/shared')).toBe('p_old')
     expect(projectIdForCwd('/srv/auto/src')).toBe('/srv/auto')
   })
+
+  it('matches an NFD spelling of an NFC-declared folder, and its lanes, like the sidebar', () => {
+    const nfc = '/work/caf\u00e9'
+    const nfd = '/work/cafe\u0301'
+    $projectTree.set([
+      treeNode({ folders: [nfc], id: 'p_cafe', label: 'Cafe', path: nfc, repos: [lane(`${nfd}/app`)] })
+    ])
+
+    for (const cwd of [nfd, `${nfd}/src`, `${nfd}/app/lib`]) {
+      expect(projectIdForCwd(cwd)).toBe('p_cafe')
+      expect(projectNameForCwd(cwd)).toBe('Cafe')
+    }
+  })
+
+  it('lets a nested project folder beat a parent project lane filed from inside it', () => {
+    $projectTree.set([
+      treeNode({
+        folders: ['/root'],
+        id: 'p_parent',
+        label: 'Parent',
+        path: '/root',
+        repos: [lane('/root/child/deep')]
+      }),
+      treeNode({ folders: ['/root/child'], id: 'p_child', label: 'Child', path: '/root/child' })
+    ])
+
+    expect(projectIdForCwd('/root/child/deep')).toBe('p_child')
+    expect(projectNameForCwd('/root/child/deep/x')).toBe('Child')
+    expect(projectNameForCwd('/root/other')).toBe('Parent')
+  })
 })
 
 describe('startWorkInRepo remote capability gate (#81724)', () => {

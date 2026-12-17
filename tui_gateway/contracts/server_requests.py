@@ -169,6 +169,7 @@ server_request("setup_beat", params=SetupBeatRequestParams, result=SetupBeatResu
 class ApprovalChoice(WireEnum):
     once = "once"
     session = "session"
+    project = "project"
     always = "always"
     deny = "deny"
 
@@ -204,6 +205,10 @@ class ApprovalRequestParams(ServerRequestParams):
     choices: list[ApprovalChoice] = Field(default_factory=list)
     allow_permanent: bool | None = None
     allow_session: bool | None = None
+    # ``approvals.project_scope`` on and the command's project is known: ``project`` is offered and
+    # ``project_root`` names the folder a ``project`` answer is bound to (shown on the card).
+    allow_project: bool | None = None
+    project_root: str | None = None
     smart_denied: bool | None = None
     tool_name: str | None = None
     session_id_hint: str | None = Field(default=None, alias="gateway_session_id")

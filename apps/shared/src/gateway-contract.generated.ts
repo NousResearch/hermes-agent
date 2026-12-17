@@ -1884,7 +1884,7 @@ export interface GroupsApproveParams {
   choice: ApprovalChoice
   request_id: string
 }
-export type ApprovalChoice = 'once' | 'session' | 'always' | 'deny'
+export type ApprovalChoice = 'once' | 'session' | 'project' | 'always' | 'deny'
 /** ``result`` is the local ``approval.respond`` answer or the peer's run-action receipt. */
 export interface GroupsApproveResult {
   approved?: boolean
@@ -3293,6 +3293,8 @@ export interface PendingApproval {
   pattern_keys?: string[] | null
   allow_permanent?: boolean | null
   allow_session?: boolean | null
+  allow_project?: boolean | null
+  project_root?: string | null
   smart_denied?: boolean | null
   choices?: string[] | null
   tool_name?: string | null
@@ -6147,6 +6149,8 @@ export interface ApprovalRequestParams {
   choices?: ApprovalChoice[]
   allow_permanent?: boolean | null
   allow_session?: boolean | null
+  allow_project?: boolean | null
+  project_root?: string | null
   smart_denied?: boolean | null
   tool_name?: string | null
   gateway_session_id?: string | null

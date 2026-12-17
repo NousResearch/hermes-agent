@@ -5533,6 +5533,7 @@
         "enum": [
           "once",
           "session",
+          "project",
           "always",
           "deny"
         ],
@@ -5688,6 +5689,30 @@
             ],
             "default": null,
             "title": "Allow Session"
+          },
+          "allow_project": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Allow Project"
+          },
+          "project_root": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Root"
           },
           "smart_denied": {
             "anyOf": [
@@ -28873,6 +28898,30 @@
             ],
             "default": null,
             "title": "Allow Session"
+          },
+          "allow_project": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Allow Project"
+          },
+          "project_root": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Root"
           },
           "smart_denied": {
             "anyOf": [

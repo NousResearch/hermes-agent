@@ -52,7 +52,7 @@ class _ApprovalEntry:
         # another client): the tui_gateway withdraws its open server→client request through it.
         self.settle = None
         self.observers = []
-        self.result: str | None = None  # "once"|"session"|"always"|"deny"
+        self.result: str | None = None  # "once"|"session"|"always"|"project"|"deny"
         # Free-text reason from ``/deny <reason>`` so the agent can adapt, not just hear "denied".
         self.reason: str | None = None
         # Why the prompt was withdrawn with nobody answering (interrupt cause, session teardown);
@@ -144,7 +144,7 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
     idempotent across leader and followers); ``deny`` → denial carrying the
     leader's reason; leader timeout / our own deadline → unresolved. ``once``
     returns ``None``: single-use consent covers only the leader's execution,
-    so the caller must issue a fresh prompt. Hooks fire with ``coalesced=True``
+    so the caller must issue a fresh prompt; so does ``project`` (bound to the leader's project). Hooks fire with ``coalesced=True``
     so observers see the follower's lifecycle without a duplicate prompt."""
     _ctx._fire_approval_hook("pre_approval_request", **payload, coalesced=True)
     # The leader's captured timeout (when stamped), so a config edit mid-wait can't end the follower first.
@@ -162,8 +162,9 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
     else:
         choice = leader.result
         resolved = choice is not None
-    if choice == "once":
-        # The post hook fires for the fresh prompt's own lifecycle, not here.
+    if choice in ("once", "project"):
+        # The post hook fires for the fresh prompt's own lifecycle, not here. A ``project`` answer is
+        # bound to the leader's project; an identical command may run in another one, so it re-asks.
         return None
     extra = {"cancelled": cancelled} if cancelled else {}
     return _finish(payload, resolved, choice, getattr(leader, "reason", None), coalesced=True, **extra)

@@ -140,6 +140,7 @@ def _container_profile() -> str:
 
 
 from approval.context import get_current_session_key
+from approval.project_grants import command_workspace
 from gateway.session_context import get_session_env
 from utils import is_truthy_value
 from approval.gate import (
@@ -1776,7 +1777,14 @@ def terminal_tool(
                 ))
             # Pre-exec security checks (floors + dangerous command detection);
             # force: the caller already vetted the command; the floor still runs.
-            verdict = _run_approval_guards(command, env_type, plan.config, force=force)
+            # Project-scoped approvals key on the host directory this command starts in, resolved the
+            # same way the foreground run resolves it; only the local backend has a host path to name.
+            guard_workspace = _resolve_command_cwd(
+                workdir=workdir, default_cwd=plan.cwd, session_key=cwd_key, env_type=env_type,
+                mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd, env=env,
+            ) if env_type == "local" else ""
+            with command_workspace(guard_workspace):
+                verdict = _run_approval_guards(command, env_type, plan.config, force=force)
 
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:

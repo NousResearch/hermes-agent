@@ -39,6 +39,7 @@ from approval.floors import (
     _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
+from approval.project_grants import active_project, grant_project, project_grant_covers, project_scope_enabled
 from approval.provenance import allowlisted_result, preapproved_result
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
@@ -476,7 +477,7 @@ def _session_grant_key(session_key: str) -> str | tuple[str, str]:
 
 
 def _approval_scope(session_key: str, pattern_key: str) -> str | None:
-    """``'permanent'``, ``'session'`` or None for one key, from ONE read of both stores, so the
+    """``'permanent'``, ``'session'``, ``'project'`` or None for one key, from ONE read of each store, so the
     decision and its provenance label cannot disagree when a grant is revoked concurrently.
     Accepts the canonical key and the legacy regex-derived key so existing command_allowlist
     entries survive key migrations. The scan-incomplete key is never pre-approved: only a human
@@ -491,6 +492,9 @@ def _approval_scope(session_key: str, pattern_key: str) -> str | None:
             return "permanent"
         if any(alias in session for alias in aliases):
             return "session"
+    # Read outside _lock: the project store is a file, re-read against the live workspace per check.
+    if project_grant_covers(aliases):
+        return "project"
     return None
 
 
@@ -523,8 +527,14 @@ def load_permanent(patterns: set):
         governing.update(patterns)
 
 
-def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
-    """Persist a human ``session``/``always`` choice for each pattern key. ``once`` persists nothing."""
+def _persist_choice(session_key: str, choice: str, keys: list[str], project=None) -> None:
+    """Persist a human ``session``/``always``/``project`` choice for each pattern key. ``once`` persists
+    nothing. ``project`` records the identity that was OFFERED (never one re-read at answer time) and,
+    unlike ``always``, adds no session grant: the next command is checked against its own project."""
+    if choice == "project":
+        if project is not None:
+            grant_project(project, keys, source=approval_context.gateway_approval_surface())
+        return
     for key in keys:
         if choice not in ("session", "always"):
             continue
@@ -954,7 +964,7 @@ class _GateSpec:
 # their answer straight through: the gateway round-trip (``_await_gateway_decision``) and
 # third-party approval transport plugins. Consent is now an allow-list: anything not listed here is
 # refused, so a renamed field, a truncated payload or a plugin bug fails closed instead of open.
-CONSENT_ANSWERS = frozenset({"once", "session", "always"})
+CONSENT_ANSWERS = frozenset({"once", "session", "always", "project"})
 
 # Platform adapters do not all speak the canonical vocabulary, so normalize BEFORE the allow-list
 # rather than widening it. Two things are handled:
@@ -982,7 +992,7 @@ def canonical_approval_choice(choice):
 
 _UNRECOGNIZED_ANSWER = (
     "BLOCKED: the approval response was not a recognized decision (expected one of "
-    "once/session/always to approve, or deny to refuse). An unrecognized answer is treated as "
+    "once/session/always/project to approve, or deny to refuse). An unrecognized answer is treated as "
     "NO consent. Do NOT retry this action, do NOT rephrase it, and do NOT attempt the same "
     "outcome via a different route — report the failed approval to the user instead."
 )
@@ -1125,6 +1135,12 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # A manual-only class (an osascript program that can discard unsaved work) is one run too.
     one_shot = smart_denied or manual_only or _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys
     allow_permanent = not one_shot
+    # Project scope: opt-in, terminal commands only, and only where the command's project can be
+    # named now (the local backend's workspace inside a git work tree). The identity offered is the
+    # one a ``project`` answer binds; an answer of ``project`` the gate did not offer counts as once.
+    project_offer = None
+    if spec is _COMMAND_GATE and not one_shot and project_scope_enabled():
+        project_offer = active_project()
 
     def deny(template: str, outcome: str, **fmt) -> dict:
         breaker = ""
@@ -1149,8 +1165,10 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                            description=description, outcome="unrecognized_answer", noun=spec.noun)
         # A smart-DENY owner override or a manual-only class is always one operation, even if an older
         # client returns "session" or "always".
+        if choice == "project" and project_offer is None:
+            choice = "once"
         if not one_shot:
-            _persist_choice(session_key, choice, pattern_keys)
+            _persist_choice(session_key, choice, pattern_keys, project=project_offer)
         if spec.user_approved:
             return _user_approved(session_key, description)
         return _approved()
@@ -1187,6 +1205,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 "allow_permanent": not one_shot,
                 "allow_session": not one_shot,
             }
+            if project_offer is not None:
+                data.update(allow_project=True, project_root=project_offer.root)
             if smart_denied:
                 data["smart_denied"] = True
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command)

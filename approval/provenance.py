@@ -10,7 +10,7 @@ Provenance never decides anything: callers build it only after the approval chec
 
 def preapproved_result(findings: list[tuple[str, str]], scope_of) -> dict:
     """Approved guard result for *findings* ``[(pattern_key, description)]`` that are all already
-    approved; ``scope_of(key)`` labels each one 'permanent' or 'session'."""
+    approved; ``scope_of(key)`` labels each one 'permanent', 'session' or 'project'."""
     return {
         "approved": True,
         "message": None,
@@ -33,6 +33,7 @@ _SCOPE_PHRASES = {
     # Both a 'session' and an 'always' answer session-approve their keys, so a session-only grant may
     # be what is left of an 'always' answer whose command_allowlist entry the operator removed.
     "session": "an approval the user gave earlier in this session",
+    "project": "a 'this project' approval the user saved earlier for the current project",
 }
 
 

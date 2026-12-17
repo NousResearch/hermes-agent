@@ -1624,6 +1624,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # After this many consecutive guardian DENYs in a session, the deny message escalates to a
         # hard-stop (report to user / ask for /approve). Approval resets; 0 off.
         "denial_breaker_threshold": 3,
+        # Opt-in: offer a "This project" answer on local terminal command prompts. It approves that finding only
+        # while commands start inside the same git work tree on this profile (approval/project_grants.py).
+        "project_scope": False,
         # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off.
         # Quote in YAML when starting with * or containing {}/!/: e.g. "git push --force*".
         "deny": [],

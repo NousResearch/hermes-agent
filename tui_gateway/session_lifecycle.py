@@ -828,24 +828,24 @@ def _close_session_rpc(rid, params: dict) -> dict:
     """
     replacement_id = params.get("reset_to_session_id")
     old_key = new_key = None
-    with _session_resume_lock, _sessions_lock:
-        if replacement_id and (old := _sessions.get(params.get("session_id", ""))) is not None:
-            replacement = _sessions.get(replacement_id)
-            old_key = _session_lookup_key(old)
-            new_key = _session_lookup_key(replacement) if replacement else None
+    with _session_resume_lock, _sessions_lock:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        if replacement_id and (old := _sessions.get(params.get("session_id", ""))) is not None:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            replacement = _sessions.get(replacement_id)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            old_key = _session_lookup_key(old)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            new_key = _session_lookup_key(replacement) if replacement else None  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
             if (not replacement or not old_key or not new_key or old_key == new_key
-                    or not _live_profile_matches(replacement, old.get("profile_home"))
+                    or not _live_profile_matches(replacement, old.get("profile_home"))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
                     or replacement.get("transport") is not old.get("transport")
                     or replacement.get("auth_user_id") != old.get("auth_user_id")):
-                return _err(rid, 4008, "reset replacement must be a distinct live session owned by the same client and profile")
+                return _err(rid, 4008, "reset replacement must be a distinct live session owned by the same client and profile")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         session = _pop_session_by_id(params.get("session_id", ""))
     # Slow finalization stays outside the ownership locks, before the reset hook.
     closed = _teardown_popped_session(session, end_reason="tui_close")
     if closed and replacement_id and old_key and new_key:
-        with _session_profile_runtime_scope(session):
-            _notify_session_boundary("on_session_reset", new_key, _session_source(session),
+        with _session_profile_runtime_scope(session):  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            _notify_session_boundary("on_session_reset", new_key, _session_source(session),  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
                                      old_session_id=old_key, new_session_id=new_key)
-    return _ok(rid, {"closed": closed, "messages": list((session or {}).get("_end_msgs") or [])})
+    return _ok(rid, {"closed": closed, "messages": list((session or {}).get("_end_msgs") or [])})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 def _ws_session_is_detached(session: dict | None) -> bool:

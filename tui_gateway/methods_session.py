@@ -2039,7 +2039,7 @@ def _(rid, params: dict, session: dict) -> dict:
 
 @method("session.close")
 def _(rid, params: dict) -> dict:
-    return _close_session_rpc(rid, params)
+    return _close_session_rpc(rid, params)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @_session_method("session.branch", live=True)

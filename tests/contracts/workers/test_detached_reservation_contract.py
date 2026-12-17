@@ -50,3 +50,9 @@ def test_finished_worker_declaration_lasts_until_admission_settles(backend, scop
     store.admissions.settle(epoch=epoch, admission_id=admitted.admission_id, generation=scope.generation,
                             outcome=AdmissionOutcome.COMPLETED)
     assert not executions.detached_reservations(epoch=epoch)
+    assert not executions.detached_holds(epoch=epoch)
+    assert executions.recheck_detached_hold(epoch=epoch, execution_id=scope.execution_id).status == 'missing'
+    with refused('stale_epoch'):
+        executions.detached_holds(epoch=epoch + 1)
+    with refused('stale_epoch'):
+        executions.recheck_detached_hold(epoch=epoch + 1, execution_id=scope.execution_id)

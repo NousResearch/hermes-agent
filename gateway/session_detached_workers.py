@@ -36,6 +36,8 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 HANDSHAKE_SECONDS = 15
+# Bounded automatic verification schedule (D3 Linux pilot): stops automatic checks at 30s, never releases the hold.
+UNVERIFIED_CHECK_OFFSETS_S = (0.0, 1.0, 3.0, 7.0, 15.0, 30.0)
 _MAX_UNIX_PATH = 100  # sun_path is 104 bytes on macOS/BSD, 108 on Linux
 # Last fallback root for a listener directory, as in gateway.control_socket.
 _LAST_RESORT_ROOT = '/tmp'  # no-tmp: ok — AF_UNIX path limit needs the short root; the worker's own dir is 0700
@@ -132,6 +134,88 @@ def start_reserved_resume_slots(authority):
         del authority.detached_resume_slots[sid]
         live.task.add_done_callback(_log_drain_failure)
         live.task.add_done_callback(lambda task: persist_work_count(authority, task))
+
+
+def _unverified_check_due_times(hold, offsets=UNVERIFIED_CHECK_OFFSETS_S):
+    first = float(hold['first_detected_at'])
+    deadline = float(hold['check_deadline_at'])
+    return tuple(min(first + offset, deadline) for offset in offsets if first + offset <= deadline + 1e-6)
+
+
+async def _run_unverified_check_loop(authority, hold, offsets=UNVERIFIED_CHECK_OFFSETS_S):
+    """Single-flight bounded re-verification for one unverified hold. Stops at deadline; never frees the hold."""
+    from gateway.session_authority import admission_row
+    execution_id = hold['execution_id']
+    persistence = authority_persistence(authority)
+    due_times = _unverified_check_due_times(hold, offsets=offsets)
+    try:
+        for due in due_times:
+            if authority.retiring or getattr(authority.runner, '_draining', False):
+                return
+            wait_s = due - time.time()
+            if wait_s > 0:
+                await asyncio.sleep(wait_s)
+            if authority.retiring or getattr(authority.runner, '_draining', False):
+                return
+            try:
+                verdict = await asyncio.to_thread(
+                    persistence.worker_executions.recheck_detached_hold,
+                    epoch=authority.epoch, execution_id=execution_id,
+                )
+            except AuthorityRefusal as exc:
+                logger.warning('Detached-worker hold recheck for %s refused: %s', execution_id, exc.reason)
+                return
+            if verdict.status == 'alive' and verdict.reservation is not None:
+                admission = await asyncio.to_thread(
+                    persistence.admissions.get, admission_id=verdict.reservation['admission_id'],
+                )
+                if (admission is not None and admission.status == 'started'
+                        and admission.owner_epoch == authority.epoch
+                        and admission.generation == verdict.reservation['generation']):
+                    row = admission_row(admission)
+                    authority.detached_resume_slots[row['target_session_id']] = (row, verdict.reservation)
+                    start_reserved_resume_slots(authority)
+                return
+            if verdict.status in ('dead', 'missing'):
+                return
+            if verdict.check_window_expired:
+                logger.warning(
+                    'Detached-worker hold %s verification window expired; automatic checks stopped, hold retained.',
+                    execution_id,
+                )
+                return
+    finally:
+        tasks = getattr(authority, '_detached_hold_checks', None)
+        if isinstance(tasks, dict):
+            tasks.pop(execution_id, None)
+
+
+def read_hold_slots(authority):
+    """Read durable unverified detached-worker holds off the event loop during initial startup."""
+    persistence = authority_persistence(authority)
+    return {hold['execution_id']: hold for hold in persistence.worker_executions.detached_holds(epoch=authority.epoch)}
+
+
+def schedule_unverified_checks(authority, *, offsets=UNVERIFIED_CHECK_OFFSETS_S):
+    """Start one bounded verification task per durable unverified hold (no overlap, no deadline reset)."""
+    holds = getattr(authority, 'detached_hold_slots', None)
+    if not holds:
+        return
+    tasks = getattr(authority, '_detached_hold_checks', None)
+    if tasks is None:
+        tasks = authority._detached_hold_checks = {}
+    now = time.time()
+    for execution_id, hold in tuple(holds.items()):
+        existing = tasks.get(execution_id)
+        if existing is not None and not existing.done():
+            continue
+        if now >= float(hold['check_deadline_at']):
+            holds.pop(execution_id, None)
+            continue
+        task = asyncio.create_task(_run_unverified_check_loop(authority, hold, offsets=offsets))
+        tasks[execution_id] = task
+        holds.pop(execution_id, None)
+        task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
 
 
 def kill_recorded(record):

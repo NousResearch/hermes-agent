@@ -517,7 +517,7 @@ def _call_reference(
         acct = _RefAccounting(*_price_reference_response(response, slot, runtime), messages=trimmed, output=output_text, **trace_fields)
         return label, output_text, acct
     except Exception as exc:
-        logger.warning("MoA reference model %s failed: %s", label, exc)
+        logger.warning("MoA reference model %s failed: %s", label, exc, exc_info=True)
         note = f"[failed: {exc}]"
         return label, note, _RefAccounting(CanonicalUsage(), messages=messages, output=note, **trace_fields)
 

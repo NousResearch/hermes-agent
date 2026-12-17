@@ -22,6 +22,7 @@ import {
   $reviewIsRepo,
   $reviewLoading,
   $reviewPinnedChatId,
+  $reviewRangeReadFailed,
   $reviewRevertTarget,
   $reviewScope,
   $reviewSelectedPath,
@@ -70,6 +71,7 @@ export function ReviewPane() {
   const revertTarget = useStore($reviewRevertTarget)
   const treeMode = useStore($reviewTreeMode)
   const scope = useStore($reviewScope)
+  const rangeReadFailed = useStore($reviewRangeReadFailed)
   // Stage / unstage / revert and the ship bar act on the working tree, so they
   // only apply to the uncommitted scope; branch / last-turn are read-only.
   const isUncommitted = scope === 'uncommitted'
@@ -161,6 +163,12 @@ export function ReviewPane() {
         <>
           <ReviewPinnedChat />
           <ReviewScopeRow />
+          {scope === 'range' && rangeReadFailed && !loading && (
+            <Button className="mx-2 self-start" onClick={() => void refreshReview()} size="xs" variant="ghost">
+              <Codicon name="refresh" size="0.75rem" />
+              {t.common.retry}
+            </Button>
+          )}
         </>
       )}
 
@@ -169,7 +177,7 @@ export function ReviewPane() {
           <ReviewFileTree />
         ) : showTreeSkeleton ? (
           <TreeSkeleton />
-        ) : loading ? (
+        ) : loading || (scope === 'range' && rangeReadFailed) ? (
           <div className="min-h-0 flex-1" />
         ) : (
           <PaneEmptyState label={t.rightSidebar.noDiffs} />

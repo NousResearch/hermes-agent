@@ -7,6 +7,7 @@ import {
   $reviewDiff,
   $reviewFiles,
   $reviewOpen,
+  $reviewRangeReadFailed,
   $reviewScope,
   $reviewScopeCwd,
   $reviewSelectedPath,
@@ -140,6 +141,28 @@ describe('a past turn', () => {
     clearReviewPin()
     expect($reviewScope.get()).toBe('uncommitted')
     expect($reviewPin.get()).toBeNull()
+  })
+
+  it('retains only the same snapshot on a failed refresh and retries a failed first read', async () => {
+    const row = { added: 1, path: 'old.py', removed: 0, staged: false, status: 'M' }
+    const pin = { base: tree(1), cwd: '/repo', head: tree(2), kind: 'turn', owner: null } as const
+    const review = stubReview({ list: vi.fn(async () => ({ base: tree(1), files: [row] })) })
+    pinReviewRange(pin as never)
+    await flush()
+    review.list.mockRejectedValueOnce(new Error('Review range read failed'))
+    await refreshReview()
+    expect($reviewFiles.get()).toEqual([row])
+    expect($reviewPinUnavailable.get()).toBe(false)
+
+    review.list.mockRejectedValueOnce(new Error('Review range read failed'))
+    pinReviewRange({ ...pin, head: tree(3) } as never)
+    await flush()
+    expect($reviewFiles.get()).toEqual([])
+    expect($reviewPinUnavailable.get()).toBe(false)
+    expect($reviewRangeReadFailed.get()).toBe(true)
+    await refreshReview()
+    expect($reviewRangeReadFailed.get()).toBe(false)
+    expect($reviewFiles.get()).toEqual([row])
   })
 
   it('says a pinned turn is gone when its snapshot disappears between the list and a diff', async () => {

@@ -138,6 +138,7 @@ function recordTurnBase(cwd: string, sha: string): void {
 
 export const $reviewFiles = atom<HermesReviewFile[]>([])
 export const $reviewLoading = atom(false)
+export const $reviewRangeReadFailed = atom(false)
 // False when the active session isn't in a local git repo (detached/fresh chat,
 // remote backend). Lets the pane say "not a repo" instead of stranding on a
 // skeleton or implying a clean repo with "no changes".
@@ -324,6 +325,7 @@ export async function refreshReview(): Promise<boolean> {
       return false
     }
 
+    $reviewRangeReadFailed.set(false)
     $reviewPinUnavailable.set(scope === 'range' && result.unavailable === 'missing')
 
     // Hide dep/build/cache dirs and OS noise even when the repo tracks them —
@@ -349,7 +351,12 @@ export async function refreshReview(): Promise<boolean> {
     return true
   } catch {
     if (ownsList()) {
-      $reviewFiles.set([])
+      // A pinned pair is immutable. A failed refresh says nothing about its contents.
+      if ($reviewScope.get() === 'range' && $reviewPin.get()) {
+        $reviewRangeReadFailed.set(!$reviewPinUnavailable.get())
+      } else {
+        $reviewFiles.set([])
+      }
     }
 
     return ownsList()
@@ -433,6 +440,7 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
  *  answer (read before the snapshot went) from restoring its rows. */
 function markPinnedRangeUnavailable(): void {
   reviewRefreshSeq += 1
+  $reviewRangeReadFailed.set(false)
   $reviewPinUnavailable.set(true)
   $reviewFiles.set([])
   $reviewLoading.set(false)
@@ -697,6 +705,8 @@ export function pinReviewRange(pin: ReviewPin): void {
     scopeBeforePin = scope
   }
 
+  $reviewFiles.set([])
+  $reviewRangeReadFailed.set(false)
   $reviewPin.set(pin)
   $reviewPinDrift.set(null)
   $reviewPinUnavailable.set(false)
@@ -709,6 +719,7 @@ export function pinReviewRange(pin: ReviewPin): void {
 export function clearReviewPin(): void {
   targetCheckSeq += 1
   pinIntentSeq += 1
+  $reviewRangeReadFailed.set(false)
   $reviewPin.set(null)
   $reviewPinDrift.set(null)
   $reviewPinUnavailable.set(false)

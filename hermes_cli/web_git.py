@@ -18,6 +18,7 @@ import stat
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, is_credential_name
@@ -332,46 +333,92 @@ def _range_ends(spec: str | None) -> tuple[str, str]:
     return base, head
 
 
-def _objects_present(cwd: str, *ids: str) -> bool:
-    """Every id still names a tree-ish here (a pruned snapshot or a foreign id does not)."""
-    return all(_git_review_store(cwd, ["cat-file", "-e", f"{oid}^{{tree}}"])[0] == 0 for oid in ids)
+_RANGE_MISSING = "Review range unavailable: missing"
+# A read that failed while every object is (or may be) still here: retryable, never "gone".
+_RANGE_FAILED = "Review range read failed"
+
+
+def _range_state(cwd: str, base: str, head: str, *, blobs: bool, store: bool = True) -> str:
+    """``present``, ``gone`` or ``unknown``. ``gone`` only when git itself answered that an object
+    of the range is absent: a quiet ``rev-parse --verify`` exit 1 for an end's tree, or (``blobs``)
+    a ``?`` line from ``rev-list --missing=print`` over the objects the two trees do not share.
+    A timeout, a spawn failure, an unreadable store or any other git error is ``unknown``."""
+    if store:
+        env = _store_env(cwd)
+        if env is None:
+            return "unknown"
+        run = partial(_git_env, extra=env)
+    else:
+        run = _git
+    trees = []
+    for oid in (base, head):
+        code, out, err = run(cwd, ["rev-parse", "--verify", "--quiet", f"{oid}^{{tree}}"])
+        if code == 1 and not out.strip() and not err.strip():
+            return "gone"
+        if code != 0 or not _OBJECT_ID.fullmatch(out.strip()):
+            return "unknown"
+        trees.append(out.strip())
+    if blobs:
+        for new, old in ((trees[1], trees[0]), (trees[0], trees[1])):
+            code, out, _ = run(cwd, ["rev-list", "--objects", "--missing=print", new, "--not", old])
+            if code != 0:
+                return "unknown"
+            if any(line.startswith("?") for line in out.splitlines()):
+                return "gone"
+    return "present"
 
 
 def review_range_access(cwd: str, spec: str | None) -> dict:
     """Where an agent on this machine reads a pinned range; asked for only on an explicit "Ask
     the agent to review". Ends the repository already holds (real commits) need nothing extra:
     ``objects`` is None. A snapshot tree lives only in the private store, so its objects directory
-    is named for a read-only alternate, never the contents. Absent everywhere → unavailable."""
+    is named for a read-only alternate, never the contents. Absent everywhere → unavailable; a
+    probe git could not answer raises instead."""
     base, head = _range_ends(spec)
-    if all(_git(cwd, ["cat-file", "-e", f"{oid}^{{tree}}"])[0] == 0 for oid in (base, head)):
+    plain = _range_state(cwd, base, head, blobs=False, store=False)
+    if plain == "present":
         return {"base": base, "head": head, "objects": None}
-    objects = _repo_objects(cwd)
-    store = _review_store(objects, create=False) if objects else None
-    if store is None or not _objects_present(cwd, base, head):
+    env = _store_env(cwd)
+    if plain == "unknown" or env is None:
+        raise RuntimeError(_RANGE_FAILED)
+    if not env:
         return {"unavailable": "missing"}
-    return {"base": base, "head": head, "objects": str(store / "objects")}
+    state = _range_state(cwd, base, head, blobs=False)
+    if state == "unknown":
+        raise RuntimeError(_RANGE_FAILED)
+    if state == "gone":
+        return {"unavailable": "missing"}
+    return {"base": base, "head": head, "objects": env["GIT_ALTERNATE_OBJECT_DIRECTORIES"]}
 
 
 class _RangeUnavailable(RuntimeError):
-    """A pinned range read failed with both trees present (a pruned snapshot blob)."""
+    """A pinned range whose objects git confirmed gone (a pruned or evicted snapshot)."""
 
 
-def _range_read(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
-    """``_git_review_store`` for a pinned range read: a failure is the range being gone, never an
-    empty comparison."""
-    code, out, err = _git_review_store(cwd, args, timeout=timeout)
-    if code != 0:
-        raise _RangeUnavailable("Review range unavailable: missing")
-    return code, out, err
+def _range_reader(base: str, head: str) -> _GitRunner:
+    """``_git_review_store`` for a pinned range read. A failure becomes ``_RangeUnavailable`` only
+    once git confirms an object of the range is gone; otherwise it is a retryable failure, never
+    an empty comparison and never a false "missing"."""
+    def read(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
+        code, out, err = _git_review_store(cwd, args, timeout=timeout)
+        if code == 0:
+            return code, out, err
+        if _range_state(cwd, base, head, blobs=True) == "gone":
+            raise _RangeUnavailable(_RANGE_MISSING)
+        raise RuntimeError(_RANGE_FAILED)
+    return read
 
 
 def _range_list(cwd: str, spec: str | None) -> dict:
     base, head = _range_ends(spec)
     missing = {"files": [], "base": None, "unavailable": "missing"}
-    if not _objects_present(cwd, base, head):
+    state = _range_state(cwd, base, head, blobs=False)
+    if state == "unknown":
+        raise RuntimeError(_RANGE_FAILED)
+    if state == "gone":
         return missing
     try:
-        counts = _numstat(cwd, ["--end-of-options", base, head, "--"], run=_range_read)
+        counts = _numstat(cwd, ["--end-of-options", base, head, "--"], run=_range_reader(base, head))
     except _RangeUnavailable:
         return missing
     files = [{"path": path, "added": a, "removed": r, "status": "M", "staged": False} for path, (a, r) in counts.items()]
@@ -467,17 +514,31 @@ def _bound_stores(store: Path) -> bool:
     return True
 
 
-def _git_review_store(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
-    """``_git`` that also reads this repository's private snapshot store (never writes it)."""
+def _store_env(cwd: str) -> dict | None:
+    """Env naming this repository's private snapshot store as a read alternate: ``{}`` when it has
+    none, None when git could not say where its objects live (a failed read, not an absence)."""
+    code, out, _ = _git(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])
+    if code != 0:
+        return None
+    objects = out.strip()
+    # One entry in GIT_ALTERNATE_OBJECT_DIRECTORIES; a separator inside it would split it.
+    if not objects or os.pathsep in objects or not os.path.isdir(objects):
+        return {}
+    store = _review_store(objects, create=False)
+    return {"GIT_ALTERNATE_OBJECT_DIRECTORIES": str(store / "objects")} if store else {}
+
+
+def _git_env(cwd: str, args: list[str], *, extra: dict, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
+    """``_git`` with ``extra`` added to its read env."""
     guarded = workspace_git(cwd)
     if guarded is None:
         return 1, "", FILTER_DISCOVERY_FAILED
-    git, env = guarded
-    objects = _repo_objects(cwd)
-    store = _review_store(objects, create=False) if objects else None
-    if store is not None:
-        env = {**env, "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(store / "objects")}
-    return _git_in(cwd, args, timeout, env, git)
+    return _git_in(cwd, args, timeout, {**guarded[1], **extra}, guarded[0])
+
+
+def _git_review_store(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
+    """``_git`` that also reads this repository's private snapshot store (never writes it)."""
+    return _git_env(cwd, args, extra=_store_env(cwd) or {}, timeout=timeout)
 
 
 def _is_sensitive_path(rel: str) -> bool:
@@ -710,7 +771,7 @@ def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, stag
         return _single_file_diff(cwd, ["--end-of-options", _revision_arg(base_ref)], file_path) if base_ref else ""
     if scope == "range":
         base, head = _range_ends(base_ref)
-        return _single_file_diff(cwd, ["--end-of-options", base, head], file_path, run=_range_read)
+        return _single_file_diff(cwd, ["--end-of-options", base, head], file_path, run=_range_reader(base, head))
     if staged:
         return _single_file_diff(cwd, ["--cached"], file_path)
     worktree = _single_file_diff(cwd, [], file_path)

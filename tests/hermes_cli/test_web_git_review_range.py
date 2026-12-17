@@ -179,6 +179,37 @@ def test_a_turn_whose_draft_blob_was_pruned_reads_as_missing_not_empty(repo):
     assert "+pruned draft" in web_git.review_diff(str(repo), "draft.py", "uncommitted", None, False)
 
 
+@pytest.mark.parametrize(("failing", "reads"), [
+    (("diff",), ("list", "diff")),  # the read itself
+    (("rev-parse", "--path-format=absolute"), ("list", "diff", "access")),  # the store lookup
+    (("rev-parse", "--verify"), ("list", "access")),  # the presence probe (a diff that reads needs none)
+])
+def test_a_git_call_that_could_not_run_never_reads_as_a_pruned_turn(repo, monkeypatch, failing, reads):
+    """A timeout or spawn failure (``_run`` → None) of the read, the store lookup or the presence
+    probe says nothing about retention: the range raises a retryable failure instead of
+    "missing", and reads normally once git answers again. Real git confirms every "missing"."""
+    start = web_git.review_snapshot(str(repo))
+    (repo / "draft.py").write_text("kept draft\n", encoding="utf-8")
+    end = web_git.review_snapshot(str(repo))
+    spec = f"{start['tree']}..{end['tree']}"
+    real = web_git._run
+
+    def flaky(argv, *a, **kw):
+        args = argv[argv.index(failing[0]):] if failing[0] in argv else []
+        return None if args[:len(failing)] == list(failing) else real(argv, *a, **kw)
+
+    monkeypatch.setattr(web_git, "_run", flaky)
+    calls = {"list": lambda: web_git.review_list(str(repo), "range", spec),
+             "diff": lambda: web_git.review_diff(str(repo), "draft.py", "range", spec, False),
+             "access": lambda: web_git.review_range_access(str(repo), spec)}
+    for name in reads:
+        with pytest.raises(RuntimeError, match="read failed"):
+            calls[name]()
+    monkeypatch.setattr(web_git, "_run", real)
+    assert _paths(web_git.review_list(str(repo), "range", spec)) == ["draft.py"]
+    assert "+kept draft" in web_git.review_diff(str(repo), "draft.py", "range", spec, False)
+
+
 @pytest.mark.skipif(shutil.which("sh") is None, reason="the request is a POSIX shell command")
 def test_the_review_request_reads_a_turn_from_a_plain_shell_and_names_commits_as_they_are(repo):
     """What "Ask the agent to review" hands the agent must run as-is on this machine: a turn's

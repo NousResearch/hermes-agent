@@ -38,8 +38,8 @@ def user_device_block(device: Mapping[str, Any]) -> str:
                       if windows else "- Shell for device=\"user\": none was found, so commands cannot run there.")
     return "\n".join([
         USER_DEVICE_HEADER,
-        "The user is chatting from the Hermes Desktop app on their own computer, which is connected and lets you "
-        f"act on it. Tools with a `device` parameter ({tools}) act on your "
+        "The user has linked their computer to this chat. "
+        f"Tools with a `device` parameter ({tools}) act on your "
         "machine by default; pass device=\"user\" to act on the user's computer:",
         f"- User's computer: {device_summary(device)}; hostname {device.get('hostname')}; "
         f"user {device.get('username')}; home {device.get('home')}",

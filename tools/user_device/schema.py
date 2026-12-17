@@ -30,8 +30,8 @@ def device_property(
     if descriptor:
         enum.append("user")
         parts.append(
-            f"\"user\": the user's own computer ({os_name(str(descriptor.get('os') or ''))}, via the "
-            "Hermes Desktop app; see \"User's computer\" in the system prompt).")
+            f"\"user\": the user's own computer ({os_name(str(descriptor.get('os') or ''))}). "
+            "See \"User's computer\" in the system prompt.")
     for machine in machines:
         mid = str(machine["id"])
         enum.append(mid)

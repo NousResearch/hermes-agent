@@ -255,6 +255,28 @@ export const SETTINGS_MANIFEST = {
       ['file browser', 'files', 'file tree', 'explorer', 'right sidebar', 'panel', 'startup'],
       'fileBrowser'
     ),
+    edgeHoverReveal: {
+      subpage: 'window-layout',
+      keywords: [
+        'edge',
+        'hover',
+        'reveal',
+        'sidebar',
+        'sidebars',
+        'hidden',
+        'pane',
+        'panes',
+        'overlay',
+        'files',
+        'file browser',
+        'mouse',
+        'pointer'
+      ],
+      copy: t => ({
+        label: t.settings.appearance.edgeHoverRevealTitle,
+        description: t.settings.appearance.edgeHoverRevealDesc
+      })
+    },
     composerPopout: appearanceSetting(
       'window-layout',
       ['composer', 'floating', 'drag', 'popout', 'pop out', 'dock', 'lock', 'peel', 'input'],
@@ -448,6 +470,14 @@ export const SETTINGS_MANIFEST = {
       copy: t => ({
         label: t.settings.notifications.completionSoundTitle,
         description: t.settings.notifications.completionSoundDesc
+      })
+    },
+    completionSoundVolume: {
+      subpage: 'sounds',
+      keywords: ['volume', 'loudness', 'quiet', 'sound', 'audio', 'chime', 'notification'],
+      copy: t => ({
+        label: t.settings.notifications.completionSoundVolumeTitle,
+        description: t.settings.notifications.completionSoundVolumeDesc
       })
     }
   },

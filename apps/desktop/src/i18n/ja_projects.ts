@@ -27,6 +27,7 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menuRename: '名前を変更…',
   menuAppearance: '外観',
   noColor: '色なし',
+  defaultIcon: 'デフォルトのアイコン',
   menuAddFolder: 'フォルダを追加',
   menuSetActive: 'アクティブに設定',
   menuClearActive: 'アクティブを解除',
@@ -53,6 +54,14 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'ワークツリーを作成できませんでした',
   worktreeStaleBackend:
     'このリモート接続でワークツリーを作成するには Hermes バックエンドを更新してください — git ワークツリー API 以前のバージョンです。',
+  lowDiskTitle: '新しいワークツリーに必要なディスク容量が足りません',
+  lowDiskBody: (free, need) =>
+    `新しいワークツリーにはこのディスクに ${need} の空きが必要ですが、残りは ${free} です。\`hermes worktree prune --emergency\` で空きを作るか、config.yaml に \`worktree_min_free_gb: 0\` を設定してこのチェックを無効にしてください。`,
+  lowDiskFree: '空き',
+  lowDiskNeeded: '必要',
+  lowDiskRepo: 'リポジトリ',
+  lowDiskCreateAnyway: 'それでも作成',
+  lowDiskCreating: '作成中…',
   worktreeProjectLabel: 'プロジェクト',
   worktreeProjectPlaceholder: 'プロジェクトを検索…',
   worktreeProjectNone: 'フォルダのあるプロジェクトがありません',

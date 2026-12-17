@@ -502,9 +502,15 @@ def build_tool_preview(tool_name: str, args: dict, max_len: int | None = None) -
         return None
     args = redact_tool_args_for_display(tool_name, args) or args
     builder = _PREVIEW_BUILDERS.get(tool_name)
-    if builder is not None:
-        return builder(args, max_len)
-    return _primary_arg_preview(tool_name, args, max_len)
+    preview = builder(args, max_len) if builder is not None else _primary_arg_preview(tool_name, args, max_len)
+    if not preview:
+        return None
+    from tools.user_device.descriptor import remote_device_name  # health: allow PLC0415 -- leaf descriptor helper
+    if dev := remote_device_name(args):
+        preview = f"[{dev}] {preview}"
+        if max_len > 0 and len(preview) > max_len:
+            preview = _tail_trunc(preview, max_len)
+    return preview
 
 
 def _primary_arg_preview(tool_name: str, args: dict, max_len: int) -> str | None:

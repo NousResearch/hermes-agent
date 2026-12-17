@@ -10,6 +10,7 @@ import {
   useRef
 } from 'react'
 
+import { clipboardMediaDrops } from '@/app/chat/hooks/use-composer-actions'
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
 import { ComposerSurfaceBacking } from '@/app/redesign/composer-surface-backing'
@@ -220,7 +221,7 @@ function ComposerAboveStrip({
   statusSessionId: string | null
 }) {
   return (
-    <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')}>
+    <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
       <PreparedImageRecovery
@@ -861,6 +862,16 @@ export function ChatBar({
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    const clips = onAttachDroppedItems ? clipboardMediaDrops(event.clipboardData) : []
+
+    if (clips.length > 0) {
+      event.preventDefault()
+      triggerHaptic('selection')
+      void onAttachDroppedItems?.(clips)
+
+      return
+    }
+
     const imageBlobs = extractClipboardImageBlobs(event.clipboardData)
 
     if (imageBlobs.length > 0 && onAttachImageBlob) {

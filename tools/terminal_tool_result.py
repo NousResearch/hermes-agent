@@ -13,6 +13,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
+from tools.user_device.routes import current_machine_shell
+
 logger = logging.getLogger("tools.terminal_tool")
 
 
@@ -240,7 +242,11 @@ def finalize_foreground_result(
     if (result or {}).get("cwd_observed"):
         observed_cwd = (result or {}).get("cwd") or getattr(env, "cwd", None)
     if not workdir and observed_cwd:
-        record_session_cwd(session_key, observed_cwd)
+        shell = current_machine_shell.get()
+        if shell and shell.env_task == task_id:
+            shell.record_cwd(session_key, observed_cwd)
+        else:
+            record_session_cwd(session_key, observed_cwd)
 
     output = result.get("output", "")
     returncode = result.get("returncode", 0)

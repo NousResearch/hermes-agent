@@ -16,10 +16,12 @@ import signal
 import time
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
+from functools import partial
 from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
+from gateway.inbound_reply_context import record_replayed_cron, recording_cron_delivery
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.relay.obligation_replay import (
@@ -39,6 +41,7 @@ from gateway.shutdown_watchdog import (
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 if TYPE_CHECKING:
+    from gateway.config import GatewayConfig
     from gateway.session import SessionStore
     from gateway.status_report.reporter import StatusReporter
 
@@ -98,7 +101,10 @@ def _own_policy_envs(platform) -> Optional[tuple]:
 class GatewayStartupMixin:
     """Startup sequence, resume/restore and handoff methods for GatewayRunner."""
 
+    _sdk_warmup_task: Optional[asyncio.Future] = None  # best-effort SDK warm-up, retained; the gate never awaits it
+
     if TYPE_CHECKING:
+        config: GatewayConfig
         session_store: SessionStore
 
     @staticmethod
@@ -243,6 +249,10 @@ class GatewayStartupMixin:
                 "Turn machinery warmed in %.1fs (%d tool schema(s) materialized)",
                 time.monotonic() - t0, tool_count,
             )
+        # Best effort, after the required probes and outside the inbound gate (nothing awaits it): the
+        # OpenAI SDK import + platform headers the first chat's request would otherwise pay (~2 s cold).
+        from agent.process_bootstrap import warm_openai_sdk
+        self._sdk_warmup_task = asyncio.get_running_loop().run_in_executor(None, warm_openai_sdk)
 
     async def _await_startup_warmup(self) -> None:
         """Bounded wait for the boot warm-up. On timeout the gate opens anyway (availability outranks
@@ -520,12 +530,14 @@ class GatewayStartupMixin:
                 content = row.get("marker", RECOVERED_MARKER) + content
             metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
             try:
-                if getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay":
-                    result = await send_relay_obligation(self, adapter, row, content, metadata)
-                    if result is None:
-                        continue  # deferred before sending; the claim's attempt was refunded
-                else:
-                    result = await adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata)
+                relay = getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay"
+                send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
+                        adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata))
+                if (row.get("session_key") or "").startswith("cron:"):
+                    send = recording_cron_delivery(send, partial(record_replayed_cron, row))
+                result = await send
+                if relay and result is None:
+                    continue  # deferred before sending; the claim's attempt was refunded
             except Exception as send_err:
                 logger.warning("obligation %s: redelivery send raised: %s", row["obligation_id"], send_err)
                 result = None
@@ -1631,6 +1643,13 @@ class GatewayStartupMixin:
         self._spawn_supervised(lambda: runtime_downgrade_watcher(self), "runtime_downgrade_watcher")
         from gateway.dependency_generation_exit import arm_dependency_generation_watcher
         arm_dependency_generation_watcher(self)  # s6 slots: restart when idle off a superseded dependency generation
+        from hermes_cli.pool_claim import is_pool_unclaimed
+        if not is_pool_unclaimed():
+            self._start_owner_watchers()
+        self._spawn_supervised(self._drain_control_watcher, "drain_control_watcher")
+
+    def _start_owner_watchers(self: Any) -> None:
+        """Owner-only watchers belong here: a warm claim calls this without rerunning startup."""
         # Scale-to-zero watcher ONLY when opted in, messaging is relay-only/absent, and a wakeUrl exists.
         try:
             if self._scale_to_zero_should_arm():
@@ -1645,9 +1664,6 @@ class GatewayStartupMixin:
         except Exception:
             logger.debug("scale-to-zero: arm check failed at startup", exc_info=True)
         self._start_status_report_watcher()
-        # Drain-control watcher: reconciles new-turn acceptance with the dashboard's ``.drain_request.json``
-        # marker (prior-instantiation markers are ignored via epoch).
-        self._spawn_supervised(self._drain_control_watcher, "drain_control_watcher")
 
     def _start_status_report_watcher(self) -> None:
         """Only when the launch environment carries the stamp; ``reporter`` is imported only then."""
@@ -1879,8 +1895,8 @@ class GatewayStartupMixin:
         return kind if kind in _HANDOFF_SHARED_CHAT_TYPES else "dm"
 
     def _handoff_session_key(self, dest, profile_name: Optional[str]) -> str:
-        """Destination session_key by the adapters' own rules. Thread keys omit user_id so the next
-        message shares it. Namespaced to the queuing profile (else a multiplexed gateway builds
+        """Destination session_key by the store's group and thread policy.
+        Namespaced to the queuing profile (else a multiplexed gateway builds
         ``agent:main:...`` while the profile's adapter routes on ``agent:<profile>:...``); the store
         resolver is only the root fallback. The isinstance check is load-bearing: a Mock store returns
         a truthy MagicMock."""
@@ -1903,8 +1919,9 @@ class GatewayStartupMixin:
         store = getattr(self.async_session_store, "_store", self.async_session_store)
         return build_session_key(
             dm_thread_key_source(dest.source, extra, lambda: session_db_for_source(store, dest.source)),
-            group_sessions_per_user=extra.get("group_sessions_per_user", True),
-            thread_sessions_per_user=extra.get("thread_sessions_per_user", False), profile=handoff_profile,
+            # Match SessionStore's gateway policy, not a secondary's freshly loaded platform extras.
+            group_sessions_per_user=self.config.group_sessions_per_user,
+            thread_sessions_per_user=self.config.thread_sessions_per_user, profile=handoff_profile,
         )
 
     async def _handoff_repoint(self, dest, session_key: str, cli_session_id: str):

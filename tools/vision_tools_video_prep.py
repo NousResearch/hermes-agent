@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 from agent.codex_responses_adapter import CodexUnsupportedVideoError
+from agent.media_input import frame_sampling_runs
 from hermes_platform.resolver import locate_command
 from terminal_backends.local import build_subprocess_env
 
@@ -25,7 +26,6 @@ _MAX_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MiB raw (~13.3 MiB base64, well under 
 _MIN_AUDIO_BYTES = 1024  # FFmpeg writes a 78-byte WAV header for zero samples
 _MAX_TOTAL_FRAME_BYTES = 12 * 1024 * 1024
 _FFMPEG_TIMEOUT_SECONDS = 60.0
-_SCALE_FILTER = "scale='min(768,iw)':'min(768,ih)':force_original_aspect_ratio=decrease"
 
 
 @dataclass(frozen=True)
@@ -155,32 +155,19 @@ async def prepare_video_for_responses(
         )
 
     duration, has_audio = await _probe_video(video_path)
-    fps = max(max_frames / duration, 1e-6) if (duration is not None and duration > max_frames) else 1.0
-    vf = f"fps={fps:.6g},{_SCALE_FILTER}"
 
     with tempfile.TemporaryDirectory(prefix="hermes_video_prep_") as td:
         out_dir = Path(td)
-        frame_pattern = str(out_dir / "frame_%04d.jpg")
+        # Uniform samples at ≤ 1 fps; short clips (<1s) can produce 0 frames, so then a single frame.
+        _, runs = frame_sampling_runs(ffmpeg, video_path, out_dir, duration, max_frames=max_frames, max_fps=1.0,
+                                      fallback_frames=1)
+        parts: list[dict[str, Any]] = []
         try:
-            await _run_cancellable_subprocess(
-                [
-                    ffmpeg, "-v", "error", "-y", "-i", str(video_path),
-                    "-vf", vf, "-frames:v", str(max_frames), "-q:v", "4", frame_pattern,
-                ],
-                timeout=_FFMPEG_TIMEOUT_SECONDS,
-            )
-            parts = await asyncio.to_thread(_read_extracted_frames, out_dir)
-            # Short clips (<1s) can produce 0 frames under fps=1; extract a single frame instead.
-            if not parts:
-                await _run_cancellable_subprocess(
-                    [
-                        ffmpeg, "-v", "error", "-y", "-i", str(video_path),
-                        "-vf", _SCALE_FILTER, "-frames:v", "1", "-q:v", "4",
-                        str(out_dir / "frame_0001.jpg"),
-                    ],
-                    timeout=_FFMPEG_TIMEOUT_SECONDS,
-                )
+            for argv in runs:
+                await _run_cancellable_subprocess(argv, timeout=_FFMPEG_TIMEOUT_SECONDS)
                 parts = await asyncio.to_thread(_read_extracted_frames, out_dir)
+                if parts:
+                    break
         except TimeoutError as exc:
             raise RuntimeError("FFmpeg timed out while extracting video frames.") from exc
 

@@ -229,9 +229,7 @@ export async function startPromptLiveSession({
             danger: true,
             detail: refusal.confirm_message || t('slashCmd.session.model.expensiveDetail'),
             onConfirm: () =>
-              void applyModel(refusal.confirm).catch((error: unknown) =>
-                sys(`error: ${error instanceof Error ? error.message : String(error)}`)
-              ),
+              void applyModel(refusal.confirm).catch((error: unknown) => sys(`error: ${rpcErrorMessage(error)}`)),
             title: t('slashCmd.session.model.confirmTitle', refusal.target_model ?? requestedModel)
           }
         })
@@ -919,7 +917,7 @@ export function useMainApp(gw: GatewayClient) {
             patchTurnState({ turnTrail: turnController.turnTools })
             turnController.persistedToolLabels.add(label)
             appendMessage({ kind: 'trail', role: 'system', text: '', tools: [settled.trail] })
-            appendMessage({ role: 'user', text: settled.userText })
+            appendMessage({ role: 'user', text: settled.userText, userSource: 'clarify' })
             patchUiState({ status: 'running…' })
             patchOverlayState({ clarify: null })
           }
@@ -959,7 +957,7 @@ export function useMainApp(gw: GatewayClient) {
         patchTurnState({ turnTrail: turnController.turnTools })
         turnController.persistedToolLabels.add(label)
         appendMessage({ kind: 'trail', role: 'system', text: '', tools: [settled.trail] })
-        appendMessage({ role: 'user', text: settled.userText })
+        appendMessage({ role: 'user', text: settled.userText, userSource: 'clarify' })
         patchUiState({ status: 'running…' })
         patchOverlayState({ clarify: null })
       })
@@ -1196,6 +1194,7 @@ export function useMainApp(gw: GatewayClient) {
           attachClipboardImage: composerActions.attachClipboardImage,
           attachImagePath: composerActions.attachImagePath,
           appendPaste: composerActions.appendPaste,
+          submitAfterPaste: composerActions.submitAfterPaste,
           appendText: composerActions.appendText,
           attachImagePaths: composerActions.attachImagePaths,
           enqueue: composerActions.enqueue,
@@ -1402,8 +1401,7 @@ export function useMainApp(gw: GatewayClient) {
 
         return result
       } catch (e: unknown) {
-        const message = e instanceof Error ? e.message : String(e)
-        sys(`error: ${message}`)
+        sys(`error: ${rpcErrorMessage(e)}`)
         patchUiState({ status: 'ready' })
 
         throw e

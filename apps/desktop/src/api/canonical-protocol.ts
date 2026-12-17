@@ -295,6 +295,10 @@ export class CanonicalDesktopProtocol {
   // replaces it with an unsent token, so it is never auto-confirmed.
   private modelConfirmations = new Map<string, { token: string; sent: boolean }>()
 
+  executionGeneration(sessionId: unknown, profile?: unknown): number | undefined {
+    return this.generations.get(canonicalSessionKey(sessionId, profile))
+  }
+
   failure(params: Record<string, unknown>, error: unknown) {
     const reason = (error as { data?: { reason?: string } })?.data?.reason
 
@@ -447,11 +451,7 @@ export class CanonicalDesktopProtocol {
     }
 
     if (method === 'session.interrupt' || method === 'session.redirect' || method === 'session.steer') {
-      const generation = params.execution_generation ?? this.generations.get(canonicalSessionKey(params.session_id, params.profile))
-
-      if (typeof generation !== 'number') { throw new Error('Session execution identity unavailable; reconnect before controlling this turn') }
-
-      return { ...params, session_id: params.session_id, execution_generation: generation }
+      return this.prepareFencedControl(params)
     }
 
     if (method === 'prompt.resolve_unknown') {
@@ -465,6 +465,22 @@ export class CanonicalDesktopProtocol {
     if (method === 'approval.respond' || method === 'clarify.respond') { return this.preparePromptResponse(method, params) }
 
     return canonicalProducerFrame(method, params)
+  }
+
+  private prepareFencedControl(params: Record<string, unknown>): Record<string, unknown> {
+    const explicit = params.execution_generation
+
+    if (explicit !== undefined && typeof explicit !== 'number') {
+      throw new Error('Session execution identity must be a number')
+    }
+
+    const generation = explicit ?? this.generations.get(canonicalSessionKey(params.session_id, params.profile))
+
+    if (typeof generation !== 'number') {
+      throw new Error('Session execution identity unavailable; reconnect before controlling this turn')
+    }
+
+    return { ...params, session_id: params.session_id, execution_generation: generation }
   }
 
   // Metadata, branch and typed slash directives that travel as canonical `session.mutate`; null otherwise.

@@ -30,6 +30,7 @@ import {
   splitRewindSubmit
 } from './canonical-protocol'
 import { DialReadiness, GATEWAY_NOT_CONNECTED_MESSAGE, remainingRequestBudget } from './dial-readiness'
+import { type BoundPendingStop, isTransientStopFailure, PendingStopBuffer } from './pending-stops'
 
 // Desktop startup fires a burst of read-only data calls (config, profiles,
 // model info/options, cron) the moment the backend passes readiness. On a
@@ -108,8 +109,8 @@ const LEGACY_STRIP: Record<string, string[]> = {
   'session.branch_stored': ['request_id'],
   'session.branch': ['through_message_id'],
   'prompt.submit': ['attachments'],
-  // A Stop's queue hold is an owner FIFO verb; a legacy peer's queue lives in the renderer.
-  'session.interrupt': ['hold_queue']
+  // A Stop's queue hold and execution fence are canonical owner verbs; a legacy peer rejects them.
+  'session.interrupt': ['hold_queue', 'execution_generation']
 }
 
 function legacyParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
@@ -147,6 +148,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private nativeDial = false
   private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
   private readonly protocol = new CanonicalDesktopProtocol()
+  private readonly pendingStops = new PendingStopBuffer()
   private readonly promptHandlers = new Set<ServerRequestHandler>()
   // A stored ID can exist in several profile islands (for example after import).
   private readonly deliveredPrompts = new Map<string, { sessionId: string; profile: string }>()
@@ -284,6 +286,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.parkedFrames.clear()
     this.attached.clear()
     this.resumedAs.clear()
+    this.pendingStops.clear()
     super.close()
   }
 
@@ -621,7 +624,60 @@ export class HermesGateway extends JsonRpcGatewayClient {
   ): Promise<T> {
     const generation = this.connectionGeneration
     const deadline = requestDeadline(timeoutMs)
+    // Capture the original target generation at click time — before readiness waits or re-attaches
+    // can advance cached generations — so a retried or reconnect-delivered Stop only hits that run.
+    const { boundStop, nextParams } = this.bindStopRequest(method, params)
+    params = nextParams
 
+    try {
+      const settled = await this.dispatchRequest<T>(method, params, timeoutMs, deadline, generation, signal)
+
+      this.settleBoundStop(boundStop)
+
+      return settled
+    } catch (error) {
+      this.settleBoundStop(boundStop, error)
+      throw error
+    }
+  }
+
+  private bindStopRequest(
+    method: string,
+    params: Record<string, unknown>
+  ): { boundStop: BoundPendingStop | null; nextParams: Record<string, unknown> } {
+    if (method !== 'session.interrupt') {
+      return { boundStop: null, nextParams: params }
+    }
+
+    const boundStop = this.captureStopTarget(params)
+    const nextParams =
+      boundStop && params.execution_generation === undefined
+        ? { ...params, execution_generation: boundStop.executionGeneration }
+        : params
+
+    return { boundStop, nextParams }
+  }
+
+  private settleBoundStop(boundStop: BoundPendingStop | null, error?: unknown): void {
+    if (!boundStop) {
+      return
+    }
+
+    if (error !== undefined && isTransientStopFailure(error)) {
+      this.pendingStops.remember(boundStop)
+    } else {
+      this.pendingStops.forget(boundStop.sessionId, boundStop.profile)
+    }
+  }
+
+  private async dispatchRequest<T>(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number | undefined,
+    deadline: number,
+    generation: number,
+    signal?: AbortSignal
+  ): Promise<T> {
     // Once readiness has settled (always, on a native dial) a request sends at once, as on main.
     if (!this.readiness.ready) {
       // The channel's own timeout text, which callers match (`plugins.manage`'s timedOut).
@@ -635,7 +691,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     if (!this.canonical) {
-      return super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal)
+      return super.request<T>(
+        method,
+        legacyParams(method, params),
+        remainingRequestBudget(deadline, signal),
+        signal
+      )
     }
 
     const redirected = this.canonicalRedirect<T>(method, params, timeoutMs, deadline, signal)
@@ -719,7 +780,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
       if (method === 'session.resume' || method === 'session.create' || method === 'session.activate') {
         this.adoptAttachedSnapshot(
-          settled as { session_id?: string; prompts?: Array<Record<string, unknown>> },
+          settled as {
+            session_id?: string
+            execution_generation?: unknown
+            running?: unknown
+            info?: { profile_name?: string; execution_generation?: unknown; running?: unknown }
+            prompts?: Array<Record<string, unknown>>
+          },
           prepared.profile
         )
       }
@@ -729,6 +796,74 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.protocol.failure(prepared, error)
       throw error
     }
+  }
+
+  private captureStopTarget(params: Record<string, unknown>): BoundPendingStop | null {
+    if (!this.canonical || typeof params.session_id !== 'string' || !params.session_id) {
+      return null
+    }
+
+    let routed: Record<string, unknown>
+    try {
+      routed = this.routeCanonicalParams('session.interrupt', params)
+    } catch {
+      return null
+    }
+
+    const sessionId = typeof routed.session_id === 'string' ? routed.session_id : params.session_id
+    const profile = canonicalProfile(routed.profile)
+    const executionGeneration =
+      typeof params.execution_generation === 'number'
+        ? params.execution_generation
+        : this.protocol.executionGeneration(sessionId, profile)
+
+    if (typeof executionGeneration !== 'number') {
+      return null
+    }
+
+    const wireProfile = typeof routed.profile === 'string' && routed.profile ? routed.profile : undefined
+
+    return {
+      sessionId,
+      profile,
+      ...(wireProfile !== undefined ? { wireProfile } : {}),
+      executionGeneration,
+      holdQueue: params.hold_queue === true
+    }
+  }
+
+  private deliverPendingStop(
+    sessionId: string,
+    profile: unknown,
+    snapshot: {
+      execution_generation?: unknown
+      running?: unknown
+      info?: { execution_generation?: unknown; running?: unknown }
+    }
+  ): void {
+    const stop = this.pendingStops.claimForSnapshot(sessionId, profile, snapshot)
+
+    if (!stop) {
+      return
+    }
+
+    const rawParams: Record<string, unknown> = {
+      session_id: stop.sessionId,
+      ...(stop.wireProfile !== undefined ? { profile: stop.wireProfile } : {}),
+      execution_generation: stop.executionGeneration,
+      ...(stop.holdQueue ? { hold_queue: true } : {})
+    }
+    const prepared = this.protocol.prepare('session.interrupt', rawParams)
+
+    void super
+      .request('session.interrupt', prepared, DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS)
+      .then(() => {
+        this.pendingStops.finishDelivery(stop, true)
+      })
+      .catch(error => {
+        this.protocol.failure(prepared, error)
+        this.pendingStops.finishDelivery(stop, !isTransientStopFailure(error))
+      })
   }
 
   // Requests the canonical wire answers as other requests: a truncating submit (edit / regenerate /
@@ -857,7 +992,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
     settled: {
       session_id?: string
       replay_epoch?: string
-      info?: { profile_name?: string }
+      execution_generation?: unknown
+      running?: unknown
+      info?: { profile_name?: string; execution_generation?: unknown; running?: unknown }
       prompts?: Array<Record<string, unknown>>
     },
     profile?: unknown
@@ -876,6 +1013,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
       if (typeof settled.replay_epoch === 'string') {
         this.replayProfiles.set(settled.replay_epoch, { sessionId: sid, profile: canonicalProfile(profile) })
       }
+
+      this.deliverPendingStop(sid, profile, settled)
     }
 
     for (const prompt of settled.prompts ?? []) {

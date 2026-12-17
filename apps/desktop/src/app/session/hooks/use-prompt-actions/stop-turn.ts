@@ -35,9 +35,10 @@ export function stoppedTurnState(state: ClientSessionState): ClientSessionState 
   }
 }
 
-/** One Stop of one session: the state it replaced and the state it wrote. */
+/** One Stop of one session: the state it replaced, the state it wrote, and its bound execution generation. */
 export interface StopAttempt {
   sessionId: string
+  executionGeneration?: number
   before?: ClientSessionState
   stopped?: ClientSessionState
 }
@@ -54,9 +55,10 @@ const retryableStops = new Map<string, StopAttempt>()
 /** Write the stopped state through `update` and own it until the gateway answers or the turn settles. */
 export function beginStop(
   sessionId: string,
-  update: (updater: (state: ClientSessionState) => ClientSessionState) => unknown
+  update: (updater: (state: ClientSessionState) => ClientSessionState) => unknown,
+  executionGeneration?: number
 ): StopAttempt {
-  const attempt: StopAttempt = { sessionId }
+  const attempt: StopAttempt = executionGeneration === undefined ? { sessionId } : { sessionId, executionGeneration }
 
   update(state => {
     attempt.before = state
@@ -91,12 +93,24 @@ export function offerStopRetry(attempt: StopAttempt, current: ClientSessionState
 
 /** The Retry of `attempt` was clicked: true, once, while the turn it was offered for still runs (not
  *  settled, not superseded by another Stop, and `current` is still that turn). A no-op otherwise. */
-export function claimStopRetry(attempt: StopAttempt, current: ClientSessionState | undefined): boolean {
+export function claimStopRetry(
+  attempt: StopAttempt,
+  current: ClientSessionState | undefined,
+  currentGeneration?: number
+): boolean {
   if (retryableStops.get(attempt.sessionId) !== attempt) {
     return false
   }
 
   retryableStops.delete(attempt.sessionId)
+
+  if (
+    attempt.executionGeneration !== undefined &&
+    currentGeneration !== undefined &&
+    currentGeneration !== attempt.executionGeneration
+  ) {
+    return false
+  }
 
   // A turn that ended by a path with no `message.complete` (a settling `session.info`) cleared its
   // start; the next turn stamps its own.
@@ -163,11 +177,19 @@ export function clearStoppedTurnPanels(sessionId: string): void {
  * unparks it, since that interrupt exists to reach the queue); an owner that holds its own queue is
  * asked to (`hold_queue`) so it does not run the next queued message the panel shows paused.
  */
-export function stopInterruptParams(liveId: string, queueKeys: (null | string | undefined)[]): Record<string, unknown> {
+export function stopInterruptParams(
+  liveId: string,
+  queueKeys: (null | string | undefined)[],
+  executionGeneration?: number
+): Record<string, unknown> {
   // The composer parks a queue under its lineage root: after compression the selected id is the tip.
   const sessions = $sessions.get()
   const keys = queueKeys.flatMap(key => [key, resolveComposerSessionKey(key, sessions)])
   const hold = keys.some(key => isQueueParked(key) && ownerHoldsQueueOf(key))
 
-  return hold ? { session_id: liveId, hold_queue: true } : { session_id: liveId }
+  return {
+    session_id: liveId,
+    ...(hold ? { hold_queue: true } : {}),
+    ...(typeof executionGeneration === 'number' ? { execution_generation: executionGeneration } : {})
+  }
 }

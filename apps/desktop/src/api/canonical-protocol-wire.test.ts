@@ -208,3 +208,112 @@ test('shared-socket equal-ID streams use replay owners and unknown epochs reconc
     await new Promise<void>(resolve => server.close(() => resolve()))
   }
 })
+
+test('buffered Stop delivers on verified reconnect to same running generation, drops on new generation, and never replays approvals', async () => {
+  const wsPackage = 'ws'
+  const { WebSocketServer } = await import(wsPackage)
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+  let resumeState = { execution_generation: 3, running: true }
+  let interruptMode: 'drain' | 'ok' = 'drain'
+  let approvalMode: 'close' | 'ok' = 'close'
+
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise<void>(resolve => server.once('listening', resolve))
+  server.on('connection', (ws: any) => {
+    ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: { capabilities: ['session_authority'] } } }))
+    ws.on('message', (raw: Buffer) => {
+      const frame = JSON.parse(raw.toString())
+      calls.push({ method: frame.method, params: frame.params ?? {} })
+      if (frame.method === 'hello') {
+        ws.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { ok: true } }))
+
+        return
+      }
+      if (frame.method === 'session.resume') {
+        ws.send(JSON.stringify({
+          jsonrpc: '2.0',
+          id: frame.id,
+          result: {
+            session_id: frame.params.session_id,
+            stored_session_id: frame.params.session_id,
+            revision: 1,
+            execution_generation: resumeState.execution_generation,
+            running: resumeState.running,
+            replay_epoch: 'epoch-1',
+            prompts: [{ kind: 'approval', prompt_id: 'ap-1', execution_generation: 3, command: 'echo hi' }]
+          }
+        }))
+
+        return
+      }
+      if (frame.method === 'session.interrupt') {
+        if (interruptMode === 'drain') {
+          ws.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, error: { code: 4009, message: 'draining', data: { reason: 'runtime_draining' } } }))
+
+          return
+        }
+        ws.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { ok: true } }))
+
+        return
+      }
+      if (frame.method === 'approval.respond') {
+        if (approvalMode === 'close') {
+          ws.terminate()
+
+          return
+        }
+        ws.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { ok: true } }))
+      }
+    })
+  })
+
+  const client = new HermesGateway()
+  try {
+    const address = server.address() as { port: number }
+    const wsUrl = `ws://127.0.0.1:${address.port}/api/ws?native_dial=fixture&ticket=one-use`
+    await client.connect(wsUrl)
+    await client.request('session.resume', { session_id: 'run-a', profile: 'alpha' })
+
+    // Stop during owner handoff (`runtime_draining`) is remembered against generation 3.
+    await expect(client.request('session.interrupt', { session_id: 'run-a', profile: 'alpha', hold_queue: true })).rejects.toThrow()
+
+    // Reconnecting to the SAME generation while still running delivers the bound Stop automatically.
+    interruptMode = 'ok'
+    await client.connect(wsUrl)
+    await client.request('session.resume', { session_id: 'run-a', profile: 'alpha' })
+    await vi.waitFor(() =>
+      expect(calls.filter(c => c.method === 'session.interrupt')).toHaveLength(2)
+    )
+    expect(calls.filter(c => c.method === 'session.interrupt')[1].params).toEqual({
+      session_id: 'run-a',
+      profile: 'alpha',
+      execution_generation: 3,
+      hold_queue: true
+    })
+
+    // A second Stop remembered against generation 3 is DROPPED when reconnect sees generation 4.
+    interruptMode = 'drain'
+    await expect(client.request('session.interrupt', { session_id: 'run-a', profile: 'alpha' })).rejects.toThrow()
+    interruptMode = 'ok'
+    resumeState = { execution_generation: 4, running: true }
+    await client.connect(wsUrl)
+    await client.request('session.resume', { session_id: 'run-a', profile: 'alpha' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(calls.filter(c => c.method === 'session.interrupt')).toHaveLength(3)
+
+    // Approvals failing across disconnect are NEVER auto-replayed on reconnect.
+    resumeState = { execution_generation: 3, running: true }
+    await client.connect(wsUrl)
+    await client.request('session.resume', { session_id: 'run-b', profile: 'alpha' })
+    await expect(client.request('approval.respond', { session_id: 'run-b', profile: 'alpha', request_id: 'ap-1', choice: 'once' })).rejects.toThrow()
+    approvalMode = 'ok'
+    await client.connect(wsUrl)
+    await client.request('session.resume', { session_id: 'run-b', profile: 'alpha' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(calls.filter(c => c.method === 'approval.respond')).toHaveLength(1)
+  } finally {
+    client.close()
+    for (const peer of server.clients) {peer.terminate()}
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})

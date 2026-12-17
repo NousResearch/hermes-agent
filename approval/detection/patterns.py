@@ -1313,27 +1313,42 @@ def _execution_flag_findings(command: str):
             tokens = _shell_segment_tokens(segment, start)
             executable_name = os.path.basename(executable).lower()
             family = _interpreter_family(executable)
-            if tokens is None:
-                if family is not None or executable_name in _READ_TOOL_EXEC_FLAGS:
-                    yield (_MALFORMED_EXEC_DESCRIPTION, None)
+            if tokens is not None:
+                yield from _program_findings(executable_name, family, tokens[1:])
                 continue
-            if not tokens:
+            fails_closed = family is not None or executable_name in _READ_TOOL_EXEC_FLAGS
+            if not fails_closed and executable_name not in _SHELL_NAMES:
                 continue
-            args = tokens[1:]
-            if family and _interpreter_exec_flag(family, args):
-                yield ("script execution via -e/-c flag",
-                       _powershell_command_payload(args) if family == "powershell" else None)
-            elif family and any(token.startswith("<<") for token in args):
-                yield ("script execution via heredoc", None)
-            else:
-                if executable_name in _SHELL_NAMES:
-                    found, payload = _bash_exec_payload(args)
-                    if found:
-                        yield ("shell command via -c/-lc flag", payload)
-                if executable_name in _READ_TOOL_EXEC_FLAGS:
-                    finding = _read_tool_exec_flag(executable_name, args)
-                    if finding:
-                        yield (f"arbitrary program execution via {executable_name} {finding[0]}", finding[1])
+            # In `echo "$(bash -c reboot)"` the `)"` closing the substitution is not the program's argv and leaves
+            # the lexer an unmatched quote, so read the program to its own command's end. That read also stops at
+            # the `)` of a `<(...)` or `$((...))`, and an option can follow one (`rg x <(date) --pre p`), so it
+            # counts only when it finds what the program runs. Otherwise an interpreter or read tool keeps the
+            # malformed prompt, and a shell yields nothing, as before.
+            bounded = _shell_segment_tokens(_shell_command_segment(segment, start), 0)
+            findings = list(_program_findings(executable_name, family, bounded[1:])) if bounded else []
+            if findings:
+                yield from findings
+            elif fails_closed:
+                yield (_MALFORMED_EXEC_DESCRIPTION, None)
+
+
+def _program_findings(executable_name: str, family: str | None, args: list[str]):
+    """Yield what one program's arguments make it run: an inline script, a shell's -c command or a read tool's
+    program."""
+    if family and _interpreter_exec_flag(family, args):
+        yield ("script execution via -e/-c flag",
+               _powershell_command_payload(args) if family == "powershell" else None)
+    elif family and any(token.startswith("<<") for token in args):
+        yield ("script execution via heredoc", None)
+    else:
+        if executable_name in _SHELL_NAMES:
+            found, payload = _bash_exec_payload(args)
+            if found:
+                yield ("shell command via -c/-lc flag", payload)
+        if executable_name in _READ_TOOL_EXEC_FLAGS:
+            finding = _read_tool_exec_flag(executable_name, args)
+            if finding:
+                yield (f"arbitrary program execution via {executable_name} {finding[0]}", finding[1])
 
 
 def _eval_payload(args: list[str]) -> str | None:

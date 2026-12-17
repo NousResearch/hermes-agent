@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Protocol, runtime_checkable
 
 from agent.image_token_cost import calibrate_from_usage
 from agent.stream_diag import api_timing_field
@@ -100,12 +100,25 @@ def _loop_mod():
     return _cl
 
 
+@runtime_checkable
+class _ReferenceUsageSource(Protocol):
+    def drain_reference_usage(self) -> dict[Any, tuple[Any, Any]]: ...
+
+
+def _usage_client(agent: Any) -> Any:
+    return getattr(agent, "client", None)
+
+
+def _usage_task(agent: Any) -> str:
+    return getattr(agent, "_turn_route_task", "") or ""
+
+
 def _fold_moa_usage(agent, canonical_usage):
     """MoA: fold advisor fan-out usage into REPORTED token counts (only aggregator usage is
     returned, so advisor spend would be invisible) and flush the full-turn trace when
     ``moa.save_traces`` is on. Returns ``(client, canonical_usage, advisor_cost)``."""
     _moa_ref_cost = None
-    _moa_client = getattr(agent, "client", None)
+    _moa_client = _usage_client(agent)
     if _moa_client is not None and hasattr(_moa_client, "consume_reference_usage"):
         try:
             _ref_usage, _moa_ref_cost = _moa_client.consume_reference_usage()
@@ -132,11 +145,11 @@ def settle_moa_reference_spend(agent: Any) -> None:
     after the session changed) only in state.db. A usage-only delta: ``api_call_count=0`` and no
     receipt entry, since each advisor's call is already on its own receipt line. Idempotent: the
     facade pops what it hands out, so a second call finds nothing."""
-    drain = getattr(getattr(agent, "client", None), "drain_reference_usage", None)
-    if not callable(drain):
+    client = _usage_client(agent)
+    if not isinstance(client, _ReferenceUsageSource):
         return
     try:
-        pending = drain()
+        pending = client.drain_reference_usage()
     except Exception as exc:  # pragma: no cover - accounting never breaks a turn exit
         logger.debug("MoA pending advisor spend drain failed: %s", exc, exc_info=True)
         return
@@ -163,7 +176,7 @@ def settle_moa_reference_spend(agent: Any) -> None:
                 cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
                 reasoning_tokens=usage.reasoning_tokens, estimated_cost_usd=cost,
                 billing_provider=agent.provider, billing_base_url=agent.base_url, model=agent.model,
-                api_call_count=0, task=getattr(agent, "_turn_route_task", "") or "",
+                api_call_count=0, task=_usage_task(agent) if session_id == agent.session_id else "",
             )
             queued = True
         except Exception as exc:  # silent loss here undercounts analytics
@@ -415,7 +428,7 @@ def record_response_usage(
                 if cost_result.status == "included" else None,
                 model=agent.model,
                 api_call_count=1,
-                task=getattr(agent, "_turn_route_task", "") or "",
+                task=_usage_task(agent),
                 **cache_clock_column(_cache_event),
             )
         except Exception as e:  # silent loss here undercounts analytics

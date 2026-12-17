@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gateway.platforms.base import SendResult
-from gateway.platforms.webhook_receipts import read_history, receipts_path
+from gateway.platforms.webhooks.receipts import read_history, receipts_path
 from hermes_constants import get_hermes_home
 from tests.gateway.test_webhook_coalescing import _capture_admissions, _coalesce_route, _make_adapter, _payload
 from tests.gateway.test_webhook_receipts import _gateway

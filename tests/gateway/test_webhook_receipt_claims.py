@@ -8,8 +8,8 @@ import pytest
 
 from gateway.platforms.base import SendResult
 from gateway.platforms.webhook import _WebhookDeliveryIdentity
-from gateway.platforms import webhook_receipts
-from gateway.platforms.webhook_receipts import ACCEPTED, FAILED, WebhookReceipts
+from gateway.platforms.webhooks import receipts as webhook_receipts
+from gateway.platforms.webhooks.receipts import ACCEPTED, FAILED, WebhookReceipts
 
 from tests.gateway.test_webhook_receipts import _gateway, _post
 

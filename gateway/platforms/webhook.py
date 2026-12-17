@@ -45,7 +45,7 @@ from gateway.platforms._shared import secrets_match, timestamp_fresh
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
-from gateway.platforms import webhook_receipts as receipts
+from gateway.platforms.webhooks import receipts
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
 from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
 from gateway.platforms.webhook_mcp_events import (
@@ -318,7 +318,7 @@ class WebhookAdapter(BasePlatformAdapter):
         self._delivery_info_order: deque[tuple[float, str]] = deque()
         self.gateway_runner = None  # set externally; needed for cross-platform delivery
         self._idempotency_ttl: int = 3600  # 1 hour: how long a delivery's reply destination is kept
-        # Durable receipts (webhook_receipts.py): the claim that dedupes non-ledger routes across
+        # Durable receipts (webhooks/receipts.py): the claim that dedupes non-ledger routes across
         # restarts, and the delivery history `hermes webhook history` shows.
         from hermes_constants import get_hermes_home
         self._receipts = receipts.WebhookReceipts(receipts.receipts_path(get_hermes_home()), float(

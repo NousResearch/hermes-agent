@@ -16,7 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import SendResult
 from gateway.platforms.webhook import WebhookAdapter, _INSECURE_NO_AUTH
-from gateway.platforms.webhook_receipts import read_history, receipts_path
+from gateway.platforms.webhooks.receipts import read_history, receipts_path
 from hermes_constants import get_hermes_home
 from tests.waiting import async_wait_until
 
@@ -161,7 +161,7 @@ async def test_a_delivery_that_keeps_failing_gets_a_terminal_answer_and_is_query
 
 def test_each_failure_leaves_the_retry_window_on_its_own(tmp_path):
     from gateway.platforms.webhook import _WebhookDeliveryIdentity
-    from gateway.platforms.webhook_receipts import FAILED, WebhookReceipts
+    from gateway.platforms.webhooks.receipts import FAILED, WebhookReceipts
     store = WebhookReceipts(tmp_path / "r.db", retention_days=1 / 24)  # a one-hour window
     identity = _WebhookDeliveryIdentity.from_parts(None, "alerts", "d-1")
     for minute in (0, 40, 80):
@@ -176,7 +176,7 @@ def test_history_shows_each_profile_only_its_own_deliveries(monkeypatch):
     from contextlib import redirect_stdout
     from io import StringIO
     from gateway.platforms.webhook import _WebhookDeliveryIdentity
-    from gateway.platforms.webhook_receipts import ACCEPTED, WebhookReceipts
+    from gateway.platforms.webhooks.receipts import ACCEPTED, WebhookReceipts
     from hermes_cli.webhook import webhook_command
 
     root = get_hermes_home()
@@ -209,7 +209,7 @@ async def test_a_bare_route_profile_routes_sends_to_beta_is_beta_history_not_def
     from io import StringIO
     from gateway.platforms import webhook_ingress
     from gateway.platforms.webhook import _WebhookDeliveryIdentity
-    from gateway.platforms.webhook_receipts import ACCEPTED, WebhookReceipts
+    from gateway.platforms.webhooks.receipts import ACCEPTED, WebhookReceipts
     from hermes_cli.webhook import webhook_command
 
     root = get_hermes_home()
@@ -346,7 +346,7 @@ async def test_a_cron_run_whose_start_cannot_be_recorded_never_fires_and_its_ret
 
 def test_abandoning_a_claim_counts_no_attempt_and_touches_only_its_unsettled_generation(tmp_path):
     from gateway.platforms.webhook import _WebhookDeliveryIdentity
-    from gateway.platforms.webhook_receipts import ACCEPTED, Exhausted, WebhookReceipts
+    from gateway.platforms.webhooks.receipts import ACCEPTED, Exhausted, WebhookReceipts
     store = WebhookReceipts(tmp_path / "r.db")
     identity = _WebhookDeliveryIdentity.from_parts(None, "alerts", "d-1")
     first = store.claim(identity, "push", 1_000.0, max_attempts=1)
@@ -422,7 +422,7 @@ async def test_a_request_cut_short_while_filing_its_answer_still_files_it_once(p
     """The request is cancelled as its answer starts filing. The adapter files it anyway, exactly once,
     and lets the claim go only after: a refused cron delivery's retry runs, an admitted one runs once
     and its retry is answered from the receipt, a direct send is a duplicate; none is quarantined."""
-    from gateway.platforms import webhook_receipts
+    from gateway.platforms.webhooks import receipts as webhook_receipts
     fired, sent, filings, gate = [], [], [], asyncio.Event()
     file_receipt = webhook_receipts.file_receipt
 
@@ -480,7 +480,7 @@ async def test_adapter_teardown_while_a_cron_answer_files_never_leaves_its_run_m
     is not left marked running in this process: a repeat is answered as an unfinished run, never
     "running" forever, "completed", or fired again."""
     import time
-    from gateway.platforms import webhook_receipts
+    from gateway.platforms.webhooks import receipts as webhook_receipts
     fired, filings, gate = [], [], asyncio.Event()
     file_receipt = webhook_receipts.file_receipt
 

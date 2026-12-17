@@ -497,6 +497,7 @@ export function useComposerQueue({
 
     const entry = enqueueQueuedPrompt(activeQueueSessionKey, {
       id: submissionId,
+      interruptTurn: interrupt,
       ...frozen,
       attachments
     })

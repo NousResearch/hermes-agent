@@ -417,6 +417,8 @@ class CronJobCreate(BaseModel):
     catch_up: Optional[StrictBool] = None
     # Header/footer wrapping: None inherits cron.wrap_response; a bool overrides it per job.
     wrap_response: Optional[StrictBool] = None
+    # The computer each run needs ("user" or a device id; cron/scheduler_device.py), else server-only.
+    requires_device: Optional[str] = None
 
 class CronJobUpdate(BaseModel):
     updates: dict

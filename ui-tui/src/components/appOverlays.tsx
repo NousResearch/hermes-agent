@@ -5,11 +5,12 @@ import type { ReactNode } from 'react'
 import { useGateway } from '../app/gatewayContext.js'
 import type { AppOverlaysProps } from '../app/interfaces.js'
 import { $overlayState, hasFloatingPanel, patchOverlayState } from '../app/overlayStore.js'
-import { $uiSessionId, $uiTheme } from '../app/uiStore.js'
+import { $uiSessionId, $uiTheme, sessionCwd } from '../app/uiStore.js'
 import { NATIVE_MODE } from '../config/env.js'
 
 import { ActiveSessionSwitcher } from './activeSessionSwitcher.js'
 import { FloatBox } from './appChrome.js'
+import { ArtifactsBrowser } from './artifactsBrowser.js'
 import { BillingOverlay } from './billingOverlay.js'
 import { ConnectionSetupOverlay } from './connectionSetupOverlay.js'
 import { ConnectorsOverlay } from './connectorsOverlay.js'
@@ -364,6 +365,22 @@ export function FloatingOverlays({
       render: width => (
         <FloatBox color={theme.color.border}>
           <PetPicker gw={gw} maxWidth={width} onClose={() => patchOverlayState({ petPicker: false })} t={theme} />
+        </FloatBox>
+      )
+    })
+  }
+
+  if (overlay.artifacts) {
+    widgets.push({
+      id: 'artifacts',
+      render: width => (
+        <FloatBox color={theme.color.border}>
+          <ArtifactsBrowser
+            cwd={sessionCwd()}
+            maxWidth={width}
+            onClose={() => patchOverlayState({ artifacts: false })}
+            t={theme}
+          />
         </FloatBox>
       )
     })

@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import example, given, settings, strategies as st
 import pytest
 
 from hermes_cli.update_channel import STABLE_TAG_RE
@@ -322,7 +322,25 @@ def _tagged_histories(draw) -> tuple[list[tuple[tuple[int, ...], int]], dict[str
     return commits, tags, draw(st.integers(0, size - 1))
 
 
+def test_described_name_can_point_to_an_unmerged_release(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                       cwd=tmp_path, check=True, capture_output=True,
+                       env={**os.environ, "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"})
+
+    git("init", "-q")
+    git("commit", "--allow-empty", "-qm", "release")
+    git("tag", "-a", "v2.0.0", "-m", "release")
+    git("tag", "v1.1.0", "v2.0.0")
+    git("commit", "--allow-empty", "-qm", "later")
+    git("tag", "-f", "v2.0.0")
+    git("checkout", "--detach", "HEAD~1")
+
+    assert _git_version_info(tmp_path).display_version == "1.1.0"
+
+
 @given(history=_tagged_histories())
+@example(history=([((), 2), ((0,), 1), ((0,), 3), ((1, 2), 4)], {"v1.0.0": 1}, 3))
 @settings(max_examples=40)
 def test_the_release_lookup_names_the_newest_merged_stable_tag_on_any_history(history):
     """Whatever path answers, the release is the newest stable tag merged into HEAD and the

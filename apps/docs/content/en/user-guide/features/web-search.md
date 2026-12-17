@@ -106,6 +106,26 @@ If you're researching genuinely live data (scores, prices, breaking news) and ne
 
 ---
 
+## Remembering which sources worked
+
+For a report you repeat (a monthly metrics summary, a quarterly filing check), `hermes sources` keeps a per-profile history of which source held up and which one gave wrong or obsolete material, then suggests where to start next time:
+
+```bash
+hermes sources record "quarterly sales report" https://data.example.gov/sales/2026 --outcome verified
+hermes sources record "quarterly sales report" https://mirror.example.net/sales.csv --outcome wrong --note "2024 figures"
+hermes sources record "quarterly sales report" https://data.example.gov/sales/2026 --outcome unavailable --note timeout
+hermes sources suggest "quarterly sales report"
+# Start from: https://data.example.gov/sales/2026  (verified 1x, last 2026-12-10)
+#   avoid       https://mirror.example.net/sales.csv  (verified 0, wrong 1, unavailable 0)
+```
+
+- `verified` and `wrong` are evidence; `wrong` (an explicit correction) counts twice as much. Evidence halves every 30 days, so an old success does not outrank a recent correction.
+- `unavailable` (timeouts, outages) is shown but never scored: a source is not written off because it was down once.
+- `hermes sources revoke <url-or-host>` stops a source from being suggested **and** makes `web_extract`, the browser and other URL tools refuse it (and any URL beneath it), even with `security.website_blocklist` off. `hermes sources restore` undoes it; `hermes sources revoked` lists them.
+- Tasks match by their label (case and spacing ignored). History lives in `source_history.db` in the profile directory; other profiles never see it. Add `--json` to `suggest` for scripts.
+
+The agent does not record outcomes on its own; ask it to run `hermes sources record` after you confirm a result, or record them yourself. Revocation covers URLs only; local files are still readable by file tools.
+
 ## Setup
 
 ### Quick setup via `hermes tools`

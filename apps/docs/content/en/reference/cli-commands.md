@@ -97,6 +97,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes curator` | Background skill maintenance — status, run, pause, pin. See [Curator](../user-guide/features/curator.md). |
 | `hermes journey` (aliases `learning`, `memory-graph`) | Timeline of learned skills + memories over time. |
 | `hermes memory` | Configure external memory provider. Plugin-specific subcommands (e.g. `hermes honcho`) register automatically when their provider is active. |
+| `hermes sources` | Remember which sources solved a repeated task; suggest, record, revoke. |
 | `hermes acp` | Run Hermes as an ACP server for editor integration. |
 | `hermes mcp` | Manage MCP server configurations. Running Hermes as an MCP server is the [mcp-serve plugin](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server). |
 | `hermes connectors` | List, connect, rename and disconnect hosted connector accounts, and turn apps on or off per agent. |
@@ -1740,6 +1741,22 @@ Subcommands:
 :::info[Provider-specific subcommands]
 When an external memory provider is active, it may register its own top-level `hermes <provider>` command for provider-specific management (e.g. `hermes honcho` when Honcho is active). Inactive providers do not expose their subcommands. Run `hermes --help` to see what's currently wired in.
 :::
+
+## `hermes sources`
+
+```bash
+hermes sources <subcommand>
+```
+
+Per-profile history of which sources held up for a repeated task. See [Remembering which sources worked](../user-guide/features/web-search.md#remembering-which-sources-worked).
+
+| Subcommand | Description |
+|------------|-------------|
+| `suggest <task> [--json]` | Best starting source for the task, plus sources to avoid, revoked ones and ones that only had outages. |
+| `record <task> <source> --outcome verified\|wrong\|unavailable [--note]` | Record an outcome. `unavailable` is shown but never scored. |
+| `revoke <source> [--note]` | Never suggest the source; URL tools refuse it and anything beneath it. |
+| `restore <source>` | Undo a revocation. |
+| `revoked` | List revoked sources. |
 
 ## `hermes acp`
 

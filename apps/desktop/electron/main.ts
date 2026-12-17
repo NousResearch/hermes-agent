@@ -17055,7 +17055,7 @@ function configureSpellChecker() {
 // attached, never owned).
 // A route we can't resolve counts as owned: the lost-work warning is the safe
 // side to be wrong on.
-function quitStopsBackendWork(): boolean {
+function quitBackendPicture(): { owned: boolean; place: 'local' | 'remote' } {
   let primaryRouteKind: 'cloud' | 'remote' | 'ssh' | null
 
   try {
@@ -17070,7 +17070,7 @@ function quitStopsBackendWork(): boolean {
         registry: readDesktopConnectionsRegistry()
       })?.kind ?? null
   } catch {
-    return true
+    return { owned: true, place: 'remote' }
   }
 
   // An SSH connection attached to its host's gateway owns nothing there: the turn keeps running.
@@ -17085,7 +17085,10 @@ function quitStopsBackendWork(): boolean {
   // Unknown (no SSH state yet) stays owned: the lost-work warning is the safe side.
   const primarySshAttached = sshStates.length > 0 && ownedSshCount === 0
 
-  return backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached })
+  return {
+    owned: backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached }),
+    place: primaryRouteKind === null ? 'local' : 'remote'
+  }
 }
 
 // Ask before a quit kills a turn in flight. True when the quit was intercepted
@@ -17107,7 +17110,12 @@ function heldQuitForActiveWork(event: Electron.Event): boolean {
   // before the guard runs), so merge in the last summary any renderer sent.
   const work = mergeActiveWork([...activeWorkByWebContents.values(), lastActiveWorkSeen])
 
-  const prompt = quitPromptFor(work, isQuittingForHandoff, quitStopsBackendWork())
+  const backend = quitBackendPicture()
+
+  const prompt = quitPromptFor(work, isQuittingForHandoff, backend.owned, {
+    backendPlace: backend.place,
+    terminalTabs: terminalIpc.openTerminalCount()
+  })
 
   // A tray quit with live work still needs the ordinary visible confirmation.
   if (prompt && minimizeToTray.status().available) {

@@ -88,6 +88,44 @@ export function backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primary
   return (primaryRouteKind === 'ssh' && !primarySshAttached) || ownedBackendCount > 0
 }
 
+/** What the confirmation can say about the work that outlives the app. */
+export interface QuitSurvival {
+  /** Where a backend the app does not own runs: this computer's gateway, or another machine. */
+  backendPlace?: 'local' | 'remote'
+  /** Terminal tabs open in the app; their shells are children of the app and stop with it. */
+  terminalTabs?: number
+}
+
+// Verified live on Linux: closing the last window quits the app, the attached
+// local gateway keeps running (it is not the app's child), a cron job still
+// fires afterwards, and a terminal tab's shell exits with the app. Model
+// downloads, the local model server and subagents all run inside that gateway.
+function survivalLines(backendOwned: boolean, { backendPlace, terminalTabs = 0 }: QuitSurvival): string[] {
+  const lines: string[] = []
+
+  if (backendOwned) {
+    lines.push('Quitting stops the agent mid-turn. Any work it has not finished writing is lost.')
+  } else if (backendPlace === 'local') {
+    lines.push(
+      "This computer's Hermes gateway keeps running these chats and their subagents, scheduled jobs, model downloads, and a loaded local model until it has been idle for 15 minutes."
+    )
+  } else {
+    lines.push(
+      'The connected machine keeps running these chats, their subagents and its scheduled jobs. Quitting does not cancel them; reconnect later to see the results.'
+    )
+  }
+
+  if (terminalTabs > 0) {
+    lines.push(
+      terminalTabs === 1
+        ? 'Stops with Hermes: 1 terminal tab and anything running in it.'
+        : `Stops with Hermes: ${terminalTabs} terminal tabs and anything running in them.`
+    )
+  }
+
+  return lines
+}
+
 /**
  * The confirmation to show, or null when quitting should just proceed.
  *
@@ -101,7 +139,8 @@ export function backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primary
 export function quitPromptFor(
   work: ActiveWork,
   quittingForHandoff: boolean,
-  backendOwned: boolean = true
+  backendOwned: boolean = true,
+  survival: QuitSurvival = {}
 ): null | QuitPrompt {
   if (quittingForHandoff || work.count < 1) {
     return null
@@ -117,13 +156,7 @@ export function quitPromptFor(
 
   return {
     buttons: backendOwned ? ['Keep Running', 'Quit Anyway'] : ['Cancel', 'Quit'],
-    detail: [
-      lines.join('\n'),
-      lines.length > 0 ? '' : null,
-      backendOwned
-        ? 'Quitting stops the agent mid-turn. Any work it has not finished writing is lost.'
-        : 'The agent keeps running on the gateway. Quitting only closes Hermes on this computer; reconnect later to see the results.'
-    ]
+    detail: [lines.join('\n'), lines.length > 0 ? '' : null, survivalLines(backendOwned, survival).join('\n\n')]
       .filter(line => line !== null)
       .join('\n')
       .trim(),

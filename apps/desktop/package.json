@@ -174,7 +174,7 @@
     "@electron/rebuild": "4.2.1",
     "@playwright/test": "1.65.0",
     "@rolldown/plugin-babel": "0.2.4",
-    "@tailwindcss/node": "4.3.3",
+    "@tailwindcss/node": "4.3.5",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
     "@types/babel__core": "7.20.5",

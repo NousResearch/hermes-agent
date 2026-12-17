@@ -454,6 +454,29 @@ def _is_openai_api_origin(base_url: Any) -> bool:
     return base_url_hostname(str(base_url or "")).lower() == "api.openai.com"
 
 
+# Responses models on api.openai.com that take a ``configuration_update`` input item: an effort
+# change after the replayed prefix that leaves it, and the request-level ``reasoning``, untouched.
+# Changing ``reasoning.effort`` itself rewrites hidden instructions and misses the cache.
+_CONFIGURATION_UPDATE_FAMILIES = frozenset({"gpt-6"})
+_AT_MOST_LOW = frozenset({"none", "minimal", "low"})
+
+
+def append_effort_update(api_kwargs: dict[str, Any], *, api_mode: Any, base_url: Any, effort: str) -> bool:
+    """Ask for ``effort`` on a built request without touching its cached prefix: a trailing
+    ``configuration_update`` item, where the model takes one and the request reasons harder. False
+    (``api_kwargs`` untouched) on every other route, which keeps the request's own effort."""
+    from agent.codex_responses_adapter import openai_reasoning_family
+
+    items, reasoning = api_kwargs.get("input"), api_kwargs.get("reasoning")
+    if (api_mode != "codex_responses" or not _is_openai_api_origin(base_url)
+            or openai_reasoning_family(api_kwargs.get("model")) not in _CONFIGURATION_UPDATE_FAMILIES
+            or not isinstance(items, list) or not isinstance(reasoning, dict)
+            or str(reasoning.get("effort") or "").lower() in _AT_MOST_LOW):
+        return False
+    items.append({"type": "configuration_update", "reasoning": {"effort": effort}})
+    return True
+
+
 def _is_public_openai_responses_origin(base_url: Any) -> bool:
     """Official public OpenAI Responses hosts (direct + US/EU residency), excluding ChatGPT Codex."""
     from utils import base_url_hostname

@@ -142,30 +142,6 @@ def _build_fork(parent: Any, capture: SideQuestionCapture) -> Any:
     return fork
 
 
-# Responses models on api.openai.com that take a ``configuration_update`` input item: an effort
-# change after the replayed prefix that leaves it, and the request-level ``reasoning``, untouched.
-# Changing ``reasoning.effort`` itself rewrites hidden instructions and misses the cache.
-_CONFIGURATION_UPDATE_FAMILIES = frozenset({"gpt-6"})
-_AT_MOST_LOW = frozenset({"none", "minimal", "low"})
-
-
-def _append_effort_update(fork: Any, api_kwargs: dict[str, Any], effort: str) -> bool:
-    """Ask for ``effort`` on this request without touching its cached prefix: a trailing
-    ``configuration_update`` item, where the model takes one and the turn reasoned harder. False
-    everywhere else; the request then keeps the turn's effort (the cache matters more)."""
-    from agent.codex_responses_adapter import openai_reasoning_family
-    from agent.transports.codex import _is_openai_api_origin
-
-    items, reasoning = api_kwargs.get("input"), api_kwargs.get("reasoning")
-    if (fork.api_mode != "codex_responses" or not _is_openai_api_origin(fork.base_url)
-            or openai_reasoning_family(api_kwargs.get("model")) not in _CONFIGURATION_UPDATE_FAMILIES
-            or not isinstance(items, list) or not isinstance(reasoning, dict)
-            or str(reasoning.get("effort") or "").lower() in _AT_MOST_LOW):
-        return False
-    items.append({"type": "configuration_update", "reasoning": {"effort": effort}})
-    return True
-
-
 def _strip_trailing_cache_control(api_kwargs: dict[str, Any]) -> bool:
     """Drop ``cache_control`` from the final (throwaway) user message so the provider reads the
     cached prefix without paying a cache-write surcharge on a prompt no future turn will send."""
@@ -189,6 +165,7 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
     from agent import relay_llm
     from agent.auxiliary_hooks import finish_aux_call_hooks, start_aux_call_hooks
     from agent.side_question import trim_snapshot_for_fork
+    from agent.transports.codex import append_effort_update
     from agent.turn_api_call import perform_api_call
     from agent.turn_api_request import build_request_payload
     from agent.turn_context import _PER_TURN_RESET_STATE
@@ -226,7 +203,7 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
     if skip_cache_write:
         _strip_trailing_cache_control(built.api_kwargs)
     if reasoning_effort:
-        _append_effort_update(fork, built.api_kwargs, reasoning_effort)
+        append_effort_update(built.api_kwargs, api_mode=fork.api_mode, base_url=fork.base_url, effort=reasoning_effort)
     hooks = start_aux_call_hooks(
         aux_task=audit.task, metadata={"api_request_id": api_request_id, "plugin_id": audit.plugin_id},
         client=fork.client,
@@ -301,7 +278,7 @@ def ask_text_only(
     max_tokens, tool_choice) are the parent's verbatim: changing any of them changes the cache
     key, and an inherited thinking budget 400s against a smaller max_tokens. ``reasoning_effort``
     asks for a lower effort only where that leaves the cached prefix intact
-    (:func:`_append_effort_update`); elsewhere the request keeps the turn's."""
+    (:func:`agent.transports.codex.append_effort_update`); elsewhere the request keeps the turn's."""
     from agent.background_review import release_cache_parity_fork
     from agent.turn_facade import bind_detached_fork_origin
 

@@ -579,7 +579,21 @@ async def search_sessions(
             return {"results": list(seen.values())}
 
         # FTS over a large state.db is the slowest read here; keep it off the loop (#60747).
-        return await asyncio.to_thread(_with_db, profile, _search, read_only=True)
+        # A profile whose gateway has never run yet has no state.db at all — treat that as
+        # zero matches rather than failing multi-agent sidebar search with a 503.
+        try:
+            return await asyncio.to_thread(_with_db, profile, _search, read_only=True)
+        except HTTPException as exc:
+            if exc.status_code == 503:
+                try:
+                    empty = _session_db_path_for_profile(profile).stat().st_size == 0
+                except FileNotFoundError:
+                    empty = True
+                except OSError:
+                    empty = False
+                if empty:
+                    return {"results": []}
+            raise
 
 
 @manage_router.post("/api/sessions/bulk-delete")

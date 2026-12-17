@@ -317,3 +317,15 @@ def test_deep_lineage_search_resolves_tip_from_matched_id(monkeypatch):
     assert row["session_id"] == _DeepLineageStore.TIP
     # Dedupe/lineage bookkeeping stays keyed by the root.
     assert row["lineage_root"] == "s000"
+
+
+def test_search_sessions_returns_empty_for_uninitialized_profile_store(monkeypatch, tmp_path):
+    """A profile that has never had a chat has no state.db yet; search returns [] instead of 503."""
+    from hermes_cli import web_server_sessions
+
+    missing_db = tmp_path / "fresh-profile" / "state.db"
+    monkeypatch.setattr(_rt_sessions, "_session_db_path_for_profile", lambda _profile: missing_db)
+    monkeypatch.setattr(web_server_sessions, "_session_db_path_for_profile", lambda _profile: missing_db)
+
+    response = asyncio.run(_rt_sessions.search_sessions(q="portal", profile=None))
+    assert response == {"results": []}

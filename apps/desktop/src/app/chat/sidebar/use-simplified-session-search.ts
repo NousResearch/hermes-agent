@@ -51,8 +51,16 @@ export function useSimplifiedSessionSearch(query: string) {
     addScope(owner ?? undefined, p.name)
   }
 
+  const unreachableSources = new Set(
+    (roster?.sources ?? []).filter(source => source.reachable === false).map(source => source.connectionId)
+  )
+
   for (const agent of roster?.agents ?? []) {
-    addScope(agent.connectionId, agent.profile)
+    if (agent.reachable === false || unreachableSources.has(agent.connectionId)) {
+      continue
+    }
+
+    addScope(agent.connectionId, agent.targetProfile || agent.profile)
   }
 
   const scopeKey = JSON.stringify([...scopes.values()])
@@ -122,7 +130,7 @@ export function useSimplifiedSessionSearch(query: string) {
           rows: [...rows.values()],
           reportedActivity,
           pending: false,
-          failed: results.some(result => result.status === 'rejected')
+          failed: results.length > 0 && results.every(result => result.status === 'rejected')
         })
       }
     }, 200)

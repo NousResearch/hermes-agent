@@ -13,7 +13,6 @@ import {
 } from 'react'
 
 import type { AgentSettingsOwner } from '@/app/agent-settings/data'
-import { $contextMenu } from '@/app/context-menu/store'
 import { SIDEBAR_PROFILE_GROUP_HEADER_AREA } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import { FadeScroll } from '@/components/ui/fade-scroll'
@@ -22,7 +21,6 @@ import { useContributions } from '@/contrib'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Loader2, Plus } from '@/lib/icons'
-import { isSubmitEnter } from '@/lib/ime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $botMeta, $lastRoster, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
@@ -102,7 +100,13 @@ interface PortalAgentGroupsProps {
   hideMessaging?: boolean
   pinnedKeys?: ReadonlySet<string>
   onToggle: (id: string, open: boolean) => void
-  renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
+  /** The agent's rows. A project row reports its inline rename lifetime through the third argument,
+   *  so the machine holding it can defer a fold instead of unmounting the editor. */
+  renderSessions: (
+    sessions: SessionInfo[],
+    agent: SimplifiedAgent,
+    onRenameActiveChange: (active: boolean) => void
+  ) => ReactNode
   /** Whether the backend holds older chats of the agent's that its list pages in: content to fold
    *  even while none of its chats is loaded unpinned (HADESK-268). */
   hasMore?: (agent: SimplifiedAgent) => boolean
@@ -641,7 +645,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   // A card states its chats, never its open unsent drafts: those are views of a
   // draft tab, so counting one would make an agent with no history read "1 chat".
   const storedChatsOf = (agent: SimplifiedAgent) => chatsOf(agent).filter(row => !row.provisional)
-  // A machine whose inline editor currently holds focus; see the lone-device fold below.
+  // A machine with a project rename running; see the lone-device fold below.
   const [editingMachine, setEditingMachine] = useState<string | null>(null)
   const [armedMachine, setArmedMachine] = useState<null | string>(null)
   const machineDragOrigin = useRef<MachineDragOrigin | null>(null)
@@ -774,7 +778,9 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
             {botMode && machineOrderKey(agent.connectionId) === machineOrderKey(owner) && (
               <AgentScreenRow agent={agent} />
             )}
-            {props.renderSessions(chatsOf(agent), agent)}
+            {props.renderSessions(chatsOf(agent), agent, active =>
+              setEditingMachine(current => (active ? machineKey : current === machineKey ? null : current))
+            )}
           </>
         )}
         collapsedSessions={collapsedSessions}
@@ -887,9 +893,9 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
           // A lone device's agents ARE the list: keep the SAME keyed wrapper and disclosure mounted
           // across a 1 ↔ 2 machine flip, only dropping the row that would fold it. Adding a saved
           // remote must not remount the agent cards (an unfinished project rename would be wiped).
-          // A saved-closed device would also fold here the moment a remote joins, so a machine an
-          // inline editor holds focus in stays open until that editor blurs — the saved preference
-          // itself is never rewritten, so the fold still lands on blur.
+          // A saved-closed device would also fold the moment a remote arrives, so a machine whose
+          // project row is being renamed stays open until that row reports the rename is over. The
+          // saved preference is never rewritten, so the fold happens then.
           const open =
             singleDevice || editingMachine === machineKey || Boolean(query) || (expandedOpen ?? true)
           const machine = props.newAgent.find(offer => machineOrderKey(offer.connectionId) === machineKey)!
@@ -906,24 +912,6 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
               data-slot={singleDevice ? undefined : 'gateway-group'}
               draggable={!singleDevice && armedMachine === machineKey}
               key={gatewayId}
-              onBlurCapture={event => {
-                const menu = $contextMenu.get()
-                // An edit menu pointed at one of this device's editors only borrows focus: the
-                // rename field's menu returns it when it closes. Folding now would unmount that
-                // field and throw the caret and the draft away, so hold the deferral until the
-                // editor actually goes.
-                const borrowsFocus =
-                  menu?.kind === 'dom' &&
-                  Boolean(menu.target.editable && event.currentTarget.contains(menu.target.editable))
-
-                // Only a focus that leaves the device entirely reopens the fold question; tabbing
-                // between two fields inside it must not drop the one just left.
-                if (borrowsFocus || event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                  return
-                }
-
-                setEditingMachine(current => (current === machineKey ? null : current))
-              }}
               onDragEnd={() => {
                 const origin = machineDragOrigin.current
                 const foldsRow = !singleDevice && !query && Boolean(origin?.dragging && origin.travelled <= MACHINE_CLICK_SLOP)
@@ -990,28 +978,6 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                 setDragMachine(null)
                 setDragOverMachine(null)
               }}
-              onFocusCapture={event => {
-                // On a lone device the cards are the list, so focus reaches them with no row in
-                // between: a saved fold deferred for that editor must hold until it leaves.
-                if (singleDevice && event.target instanceof HTMLInputElement) {
-                  setEditingMachine(machineKey)
-                }
-              }}
-              onKeyDownCapture={event => {
-                // Enter and Escape finish the rename from inside the field, which unmounts it
-                // without a blur. Release the deferral after the field's own handler has committed
-                // or cancelled, or a saved-closed device would stay unfolded forever.
-                if (
-                  editingMachine !== machineKey ||
-                  (!isSubmitEnter(event) && event.key !== 'Escape') ||
-                  !(event.target instanceof HTMLElement) ||
-                  !event.target.closest('.portal-project-rename-input')
-                ) {
-                  return
-                }
-
-                queueMicrotask(() => setEditingMachine(current => (current === machineKey ? null : current)))
-              }}
               // Native drag starts only from the machine's own name row: a press anywhere else (an
               // agent card, its chats) stays theirs, and a plain click on the row still folds it.
               onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
@@ -1062,9 +1028,9 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                     query
                       ? undefined
                       : () => {
-                          // An explicit fold outranks the deferral, so the header's own click works
-                          // even while focus is still inside the device it is folding.
-                          setEditingMachine(null)
+                          // An explicit fold outranks a running rename: dropping the hold lets the
+                          // saved preference answer again, and the editor folds away with it.
+                          setEditingMachine(current => (current === machineKey ? null : current))
                           props.onToggle(gatewayId, open)
                         }
                   }

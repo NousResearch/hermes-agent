@@ -769,7 +769,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
             pinnedKeys={shared.pinnedIds}
             query={query}
-            renderSessions={(sessions, agent) => {
+            renderSessions={(sessions, agent, onRenameActiveChange) => {
               const owner = agentOwner(agent)
               const key = agentSidebarKey(owner)
               const extraChats = extraChatsByAgent[key] ?? 0
@@ -857,6 +857,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                       allAgentSessionIds={allAgentSessionIds}
                       gatewayOpen={gatewayState === 'open'}
                       onNewSessionSplit={props.onNewSessionSplit}
+                      onRenameActiveChange={onRenameActiveChange}
                       owner={owner}
                       projectCounts={projectCounts}
                       projectFailed={projectFailed}

@@ -51,7 +51,11 @@ interface SimplifiedAgentListProps {
   onResumeSession: (id: string, row?: SessionInfo) => void
   /** Create a new chat as its own tab when main already holds one (HADESK-437). */
   onNewSessionSplit?: NewSessionSplitHandler
-  renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
+  renderSessions: (
+    sessions: SessionInfo[],
+    agent: SimplifiedAgent,
+    onRenameActiveChange: (active: boolean) => void
+  ) => ReactNode
   hasMore?: (agent: SimplifiedAgent) => boolean
 }
 

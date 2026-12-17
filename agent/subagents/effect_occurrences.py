@@ -128,10 +128,15 @@ def pending_calls(history: list[dict[str, Any]]) -> Iterator[tuple[dict[str, Any
     result, in transcript order. The occurrence uid is the call's durable ``_tool_call_uids`` entry when the row
     has one, else its provider call id; a base repeated among the pending occurrences gets ``#<n>`` from its
     second occurrence on, so every yielded uid is distinct within one history."""
-    repeats: Counter = Counter()
-    for occ in _collect(history or []):
+    calls = _collect(history or [])
+    # A provider or saved uid may already be spelled like a generated suffix.
+    reserved = {occ.base for occ in calls}
+    repeats: Counter[str] = Counter()
+    for occ in calls:
         if occ.state == _DONE:
             continue
-        repeats[occ.base] += 1
-        n = repeats[occ.base]
+        n = repeats[occ.base] + 1
+        while n > 1 and f"{occ.base}#{n}" in reserved:
+            n += 1
+        repeats[occ.base] = n
         yield occ.call, occ.base if n == 1 else f"{occ.base}#{n}"

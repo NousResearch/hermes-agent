@@ -12,8 +12,13 @@ Guards, each answering a way a waiting hook goes wrong:
 - Started only from a turn of a session that can be woken later (``spec.REWAKE_EVENTS``; not in a
   delegated child, not where ``async_delivery_supported()`` is false) and only when the bound session
   is the one the event names, so the route is provable.
-- One live run per hook and session: a new firing replaces the previous run, so a hook on a per-turn
-  event never piles up one waiting process per turn. A replaced run that already exited 2 still wakes.
+- One live run per hook and session (and per edited file, for a ``post_tool_call`` on a file edit): a
+  new firing replaces the previous run, so a hook on a per-turn event never piles up one waiting
+  process per turn. A replaced run that already exited 2 still wakes.
+- Each file edit that fires a hook gets a revision of that file in its session. A failure delivered
+  after a newer edit of the same file reads as stale and names the newer revision
+  (``superseded_by``, asked when the wake is rendered, so a wake waiting for the turn to end is judged
+  against the edits that turn made).
 - A checkpoint after ``max_consecutive_wakes`` wakes with no message from the user: that wake asks the
   model to summarize for the user and ask them to confirm or correct, and the hook is not started again
   until the user replies, so whatever it waits on stays at its source. A run already waiting at the
@@ -59,6 +64,7 @@ logger = logging.getLogger(__name__)
 WAKE_EXIT_CODE = 2
 WAKE_OUTPUT_LIMIT = 4000
 MAX_LIVE_RUNS = 64
+MAX_TRACKED_FILES = 4096  # file revisions kept per process; a dropped file starts again at revision 1
 # SIGTERM first, so a hook can hand back what it took from its source; SIGKILL after this.
 _STOP_GRACE_SECONDS = 2.0
 # Event payload field -> the session var that carries it (the route a background process stamps).
@@ -71,7 +77,7 @@ _ROUTE_ENV = (
 
 @dataclass(eq=False)
 class _Run:
-    key: tuple  # (hook key, route)
+    key: tuple  # (hook key, route, edited path or "")
     session_ids: set
     proc: Optional[subprocess.Popen] = None
     stopped: bool = False  # guarded by _lock: a stopped run never wakes
@@ -85,6 +91,8 @@ _stopping: set = set()  # processes in their SIGTERM grace, so an exit can still
 _closed = False  # set by a fencing stop_all: the process is exiting
 _quiet_skips: set = set()  # hook keys whose firing under another session's binding was logged at info
 _loop_ticks_taken: dict[str, int] = {}  # session id -> the last /loop tick a turn was attributed to
+# (route, edited path) -> (latest revision, the tool call that made it): hooks firing on one edit share it
+_revisions: dict[tuple, tuple[int, str]] = {}
 # A tick fired before this process started had its turn in the process that fired it.
 _STARTED_AT = time.time()
 _atexit_installed = False
@@ -100,9 +108,11 @@ def start(spec: Any, hook_key: Optional[tuple], kwargs: dict[str, Any], stdin_js
         _log_unroutable(spec, hook_key)
         return
     session_id, session_key = route
-    run = _Run(key=(hook_key or (spec.event, spec.matcher, spec.command), session_key or session_id),
+    path = _edited_path(spec, kwargs)
+    run = _Run(key=(hook_key or (spec.event, spec.matcher, spec.command), session_key or session_id, path),
                session_ids={session_id})
     with _lock:
+        revision = _next_revision(run.key[1], path, str(kwargs.get("tool_call_id") or "")) if path else 0
         previous = _runs.get(run.key)
         level, refusal = _refusal(spec, run, hook_key, previous)
         if refusal:
@@ -114,7 +124,41 @@ def start(spec: Any, hook_key: Optional[tuple], kwargs: dict[str, Any], stdin_js
         _terminate(previous.proc)
     _install_atexit()
     event = _wake_event(spec, session_id, session_key, get_session_env)
+    if path:
+        event.update(edit_path=path, edit_revision=revision)
     spawn_context_thread(_run, name=f"shell-hook-rewake[{spec.event}]", args=(spec, run, stdin_json, event)).start()
+
+
+def _edited_path(spec: Any, kwargs: dict[str, Any]) -> str:
+    """The file a ``post_tool_call`` firing edited (``write_file``, ``patch`` on one path), else ``""``."""
+    if spec.event != "post_tool_call":
+        return ""
+    from tools.results import FILE_MUTATING_TOOL_NAMES  # ~95 ms a process with no post_tool_call hook never needs
+    args = kwargs.get("args")
+    if kwargs.get("tool_name") not in FILE_MUTATING_TOOL_NAMES:
+        return ""
+    return os.path.normpath(str(args["path"])) if isinstance(args, dict) and args.get("path") else ""
+
+
+def _next_revision(route: str, path: str, call_id: str) -> int:
+    """The revision this edit made: one more than the last, unless another hook on the same tool call
+    already counted it. Caller holds _lock."""
+    last, last_call = _revisions.pop((route, path), (0, ""))
+    revision = last if call_id and call_id == last_call else last + 1
+    _revisions[(route, path)] = (revision, call_id)  # re-inserted: the oldest-edited file is dropped first
+    if len(_revisions) > MAX_TRACKED_FILES:
+        del _revisions[next(iter(_revisions))]
+    return revision
+
+
+def superseded_by(event: dict[str, Any]) -> int:
+    """The newer revision of the file a wake's edit touched, or 0 when its revision is still current."""
+    path, revision = event.get("edit_path"), int(event.get("edit_revision") or 0)
+    if not path or not revision:
+        return 0
+    with _lock:
+        latest = _revisions.get((str(event.get("session_key") or ""), path), (0, ""))[0]
+    return latest if latest > revision else 0
 
 
 def _refusal(spec: Any, run: _Run, hook_key: Optional[tuple], previous: Optional[_Run]) -> tuple[int, str]:
@@ -122,7 +166,7 @@ def _refusal(spec: Any, run: _Run, hook_key: Optional[tuple], previous: Optional
     if _closed:
         return logging.INFO, "the process is exiting"
     limit = spec.max_consecutive_wakes
-    if limit and _streaks.get(run.key, (0,))[0] >= limit:  # said once at info, when the checkpoint was reached
+    if limit and _streaks.get(run.key[:2], (0,))[0] >= limit:  # said once at info, when the checkpoint was reached
         return logging.DEBUG, "waiting at its checkpoint for the user to reply"
     home = run.key[0][0] if hook_key else ""
     if previous is None and sum(1 for r in list(_runs.values()) if r.key[0][:1] == (home,)) >= MAX_LIVE_RUNS:
@@ -195,8 +239,8 @@ def _count_wake(spec: Any, run: _Run) -> int:
     """Count one wake: its number since the user's last message. A run that was already waiting when the
     checkpoint was reached still wakes (it took what it waited on), past the limit and with the same
     checkpoint; none starts after it. Caller holds _lock."""
-    number = _streaks.get(run.key, (0, frozenset()))[0] + 1
-    _streaks[run.key] = (number, frozenset(run.session_ids))
+    number = _streaks.get(run.key[:2], (0, frozenset()))[0] + 1
+    _streaks[run.key[:2]] = (number, frozenset(run.session_ids))
     if number == spec.max_consecutive_wakes:
         logger.info("async_rewake hook %s -> %s reached its checkpoint (%d wakes with no message from the user): "
                     "not started again until the user replies", spec.event, spec.command, number)
@@ -292,7 +336,7 @@ def _stop_where(predicate, streak_ids: frozenset = frozenset()) -> int:
         for run in doomed:
             del _runs[run.key]
             run.stopped = True
-        keys = {run.key for run in doomed}
+        keys = {run.key[:2] for run in doomed}
         for key in [k for k, (_n, ids) in _streaks.items() if k in keys or ids & streak_ids]:
             del _streaks[key]
     for run in doomed:
@@ -348,6 +392,7 @@ def reset_for_tests() -> None:
     stop_all()
     with _lock:
         _streaks.clear()
+        _revisions.clear()
         _quiet_skips.clear()
         _loop_ticks_taken.clear()
         _closed = False
@@ -384,7 +429,7 @@ def _on_compaction(**kwargs: Any) -> None:
             run.session_ids.add(new)
             if run.key[1] == old:
                 _runs.pop(run.key, None)
-                run.key = (run.key[0], new)
+                run.key = (run.key[0], new, *run.key[2:])
                 if (taken := _runs.get(run.key)) is not None:  # a firing under the new id came first: it wins
                     _mark_stopped(run)
                     displaced.append(run)
@@ -394,6 +439,8 @@ def _on_compaction(**kwargs: Any) -> None:
         for key in [key for key in _streaks if old in _streaks[key][1]]:
             streak, ids = _streaks.pop(key)
             _streaks[(key[0], new) if key[1] == old else key] = (streak, ids | {new})
+        for key in [key for key in _revisions if key[0] == old]:  # edits keep counting under the new id
+            _revisions[(new, key[1])] = _revisions.pop(key)
         if old in _loop_ticks_taken:  # the loop migrates with the session, ticks counted on
             _loop_ticks_taken[new] = _loop_ticks_taken.pop(old)
     for run in displaced:

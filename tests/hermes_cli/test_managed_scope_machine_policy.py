@@ -104,6 +104,22 @@ def test_machine_policy_outranks_the_user_settable_env_var(tmp_path, monkeypatch
     assert ms.load_managed_config(strict=True) == {}
 
 
+def test_machine_policy_survives_user_environment_and_unreadable_key(monkeypatch, tmp_path):
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "not a trusted signal")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path))
+    monkeypatch.setattr(ms, "os_family", lambda: "win32")
+    monkeypatch.setattr(ms, "_POLICY_CACHE", {})
+    monkeypatch.setattr(ms, "sys", type("Runtime", (), {"modules": {}}))
+
+    def denied():
+        raise PermissionError("policy unavailable")
+
+    monkeypatch.setattr(ms, "read_windows_policy", denied)
+    assert ms.get_managed_dir() is None
+    with pytest.raises(PermissionError, match="machine policy refused"):
+        ms.load_managed_config(strict=True)
+
+
 @pytest.mark.platforms("windows")
 def test_real_windows_acls_read_without_changing_anything(tmp_path):
     """Live readers on a real Windows host, read-only: a stock admin-only system folder passes, a

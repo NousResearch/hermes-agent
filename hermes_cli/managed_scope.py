@@ -182,9 +182,11 @@ def _resolve_policy(read_policy, read_security, windows: bool) -> Optional[Manag
     problem = problem or security_problem(key_security, OBJECT_WRITE, f"registry key HKLM\\{POLICY_KEY}")
     problem = problem or _policy_path_problem(text, windows)
     path = Path(text) if not problem else None
-    if path is not None and not path.is_dir():
-        return ManagedPolicy(POLICY_SOURCE, text, None, None)
     if path is not None:
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return ManagedPolicy(POLICY_SOURCE, text, None, None)
         try:
             problem = validate_policy_dir(path, read_security)
         except OSError as exc:
@@ -202,14 +204,18 @@ _POLICY_CACHE: dict = {}
 def machine_policy() -> Optional[ManagedPolicy]:
     """The Windows machine policy naming the managed folder, or None when there is none (every
     non-Windows host; also inside the test suite, so a real policy on a CI box cannot leak in)."""
-    if os_family() != "win32" or _under_pytest():
+    # The environment alone is user-controlled, not evidence of a running test suite.
+    if os_family() != "win32" or ("pytest" in sys.modules and _under_pytest()):
         return None
     now = time.monotonic()
     with _CACHE_LOCK:
         cached = _POLICY_CACHE.get("policy")
         if cached is not None and now - cached[0] < _POLICY_TTL:
             return cached[1]
-    policy = _resolve_policy(read_windows_policy, read_windows_security, windows=True)
+    try:
+        policy = _resolve_policy(read_windows_policy, read_windows_security, windows=True)
+    except OSError as exc:
+        policy = ManagedPolicy(POLICY_SOURCE, "", None, f"cannot inspect machine policy: {exc}")
     with _CACHE_LOCK:
         _POLICY_CACHE["policy"] = (now, policy)
     return policy

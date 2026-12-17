@@ -40,10 +40,13 @@ def _report(folder: Path) -> bool:
     if not folder.is_dir():
         print("  (missing: no managed scope)")
         return True
-    print(_describe(folder, ms.OBJECT_WRITE))
-    for entry in sorted(folder.rglob("*")):
-        print(_describe(entry, ms.OBJECT_WRITE))
-    problem = ms.validate_policy_dir(folder, ms.read_windows_security)
+    def inspect(path):
+        sec = ms.read_windows_security(path)
+        if path == folder or folder in path.parents:
+            print(_describe(path, ms.OBJECT_WRITE))
+        return sec
+
+    problem = ms.validate_policy_dir(folder, inspect)
     print(f"  verdict: {'trusted' if problem is None else 'REFUSED: ' + problem}")
     return problem is None
 
@@ -62,7 +65,9 @@ def main(argv: list[str]) -> int:
     policy = ms.machine_policy()
     print(f"machine_policy(): {policy}")
     print(f"get_managed_dir(): {ms.get_managed_dir()}  (HERMES_MANAGED_DIR={os.environ.get('HERMES_MANAGED_DIR', '')!r})")
-    folders = [Path(a) for a in argv] or ([policy.path or Path(policy.value)] if policy and policy.value else [])
+    if policy and policy.problem:
+        return 1
+    folders = [Path(a) for a in argv] or ([policy.path] if policy and policy.path else [])
     return 0 if all([_report(f) for f in folders]) else 1
 
 

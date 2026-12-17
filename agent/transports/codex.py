@@ -476,7 +476,7 @@ def _codex_efforts_for_route(model: Any, base_url: Any, *, is_codex_backend: boo
     key (#76255). Only the exact OpenAI origin is judged: a relay serving those ids may translate.
     """
     if not is_codex_backend and _is_openai_api_origin(base_url):
-        from agent.model_metadata import openai_model_rejects_reasoning
+        from agent.model_metadata_reasoning import openai_model_rejects_reasoning
 
         if openai_model_rejects_reasoning(str(model or "")):
             return ()
@@ -787,7 +787,7 @@ def _reasoning_fields(
     include = ["reasoning.encrypted_content"] if replay_encrypted_reasoning else []
     fields: dict[str, Any] = {}
     if enabled and is_xai_responses:
-        from agent.model_metadata import grok_supports_reasoning_effort
+        from agent.model_metadata_reasoning import grok_supports_reasoning_effort
 
         fields["include"] = include
         if grok_supports_reasoning_effort(model):

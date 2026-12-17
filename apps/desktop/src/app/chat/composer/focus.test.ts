@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
+import { activeArtifactSource } from '@/store/artifacts'
 
 import {
   ackComposerInsert,
@@ -21,7 +23,8 @@ import {
   requestComposerInsert,
   requestComposerInsertAcked,
   requestComposerSetDraft,
-  requestModelMenuToggle
+  requestModelMenuToggle,
+  stageComposerReview
 } from './focus'
 import { caretOffsetInEditor, placeCaretEnd, RICH_INPUT_SLOT } from './rich-editor'
 
@@ -473,6 +476,24 @@ describe('composer draft requests', () => {
 
     expect(await requestComposerGetDraft(['nobody'])).toBeNull()
     expect(await requestComposerSetDraft(['nobody'], 'hi')).toBe(false)
+  })
+
+  it('refuses a review made under another gateway on a chat reusing its session id', async () => {
+    $apiRequestScope.set({ connectionId: 'homelab', profile: 'default' })
+    const source = activeArtifactSource()
+    $apiRequestScope.set({ connectionId: null, profile: null })
+
+    const local = mountDraft('sess-a', 'mine')
+    const twin = mountDraft('sess-a', 'mine too')
+
+    expect(await stageComposerReview(['sess-a'], 'notes', () => true, source)).toBe(false)
+    expect(local.wrote).toBeNull()
+    expect(twin.wrote).toBeNull()
+
+    $apiRequestScope.set({ connectionId: 'homelab', profile: 'default' })
+    expect(await stageComposerReview(['sess-a'], 'notes', () => true, source)).toBe(true)
+    expect(local.wrote).toBe('mine\n\nnotes')
+    $apiRequestScope.set({ connectionId: null, profile: null })
   })
 
   it('surfaces a write refused by the owner (a blank paint is a no-op)', async () => {

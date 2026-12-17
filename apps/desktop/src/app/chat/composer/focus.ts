@@ -14,6 +14,7 @@ import { isElementInHiddenPane, queryAllVisible, queryVisible } from '@/componen
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
 import { dataUrlToBlob } from '@/lib/preview-annotate/pack'
+import { activeArtifactSource } from '@/store/artifacts'
 import { newSessionDraftAnnouncedFor, pendingNewSessionDraftKey } from '@/store/composer'
 
 import { $floatingComposerOwner } from './floating-state'
@@ -542,6 +543,9 @@ export interface DraftRequestDetail {
   active?: boolean
   /** Append on the owning surface only while the source gateway still owns the notes. */
   appendReviewIf?: () => boolean
+  /** Gateway + profile the review was made under; the receiving surface refuses
+   *  it under any other source, where the same session id names another chat. */
+  reviewSource?: string
   /** Set-draft payload; absent on read requests. */
   text?: string
   /** Stamped by the first owning surface so a second owner of the same id
@@ -664,11 +668,14 @@ export const requestComposerSetDraft = (ids: string[], text: string, opts?: { ac
  *  Resolves true only after that surface acknowledged the write; false — the
  *  caller keeps its notes — when no mounted composer owns the session, the
  *  write was refused, or no reply came within the settle window. Read and append on one
- *  surface in the same event: another composer may reuse the session id. */
+ *  surface in the same event: another composer may reuse the session id. Pass the
+ *  artifact's `reviewSource` so a chat of the same id on another gateway or
+ *  profile refuses it. */
 export const stageComposerReview = async (
   sessionIds: readonly string[],
   text: string,
-  appendReviewIf: () => boolean
+  appendReviewIf: () => boolean,
+  reviewSource?: string
 ): Promise<boolean> => {
   const block = text.trim()
   const ids = [...new Set(sessionIds.map(id => id?.trim()).filter(Boolean))] as string[]
@@ -677,7 +684,13 @@ export const stageComposerReview = async (
     return false
   }
 
-  const reply = await requestDraftOnce('set', SET_DRAFT_EVENT, { appendReviewIf, ids, text: block, token: ++draftToken })
+  const reply = await requestDraftOnce('set', SET_DRAFT_EVENT, {
+    appendReviewIf,
+    ids,
+    reviewSource,
+    text: block,
+    token: ++draftToken
+  })
 
   return reply?.ok === true
 }
@@ -736,9 +749,13 @@ export const onComposerDraftRequests = (
         })
       )
     } else if (e.type === SET_DRAFT_EVENT) {
-      const { appendReviewIf, text = '' } = e.detail
-      const existing = appendReviewIf ? handlers.read()?.replace(/\s+$/, '') : ''
-      const ok = (!appendReviewIf || appendReviewIf()) && handlers.write(existing ? `${existing}\n\n${text}` : text)
+      const { appendReviewIf, reviewSource, text = '' } = e.detail
+      // Claimed above even when refused, so no second owner of the id writes it.
+      const sourceOk = reviewSource === undefined || reviewSource === activeArtifactSource()
+      const existing = appendReviewIf && sourceOk ? handlers.read()?.replace(/\s+$/, '') : ''
+
+      const ok =
+        sourceOk && (!appendReviewIf || appendReviewIf()) && handlers.write(existing ? `${existing}\n\n${text}` : text)
 
       window.dispatchEvent(
         new CustomEvent<DraftReplyDetail>(DRAFT_REPLY_EVENT, { detail: { ok, token: e.detail.token } })

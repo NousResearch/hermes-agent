@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import { $artifactRegistry, $artifactVersionSelection, artifactPreviewTarget, upsertArtifact } from '@/store/artifacts'
 
 import { ArtifactPreview } from './preview-artifact'
@@ -29,6 +30,21 @@ describe('ArtifactPreview', () => {
     $artifactRegistry.set({})
     $artifactVersionSelection.set({})
     Reflect.deleteProperty(window, 'hermesDesktop')
+  })
+
+  it('shows a tab opened under another gateway as missing once a different source is active', async () => {
+    const { artifactId } = register('Dashboard', 'html', '<h1>Hi</h1>')
+
+    $apiRequestScope.set({ connectionId: 'homelab', profile: 'default' })
+
+    try {
+      await renderArtifact(artifactId)
+      expect(screen.queryByTitle('Dashboard')).toBeNull()
+    } finally {
+      await act(async () => $apiRequestScope.set({ connectionId: null, profile: null }))
+    }
+
+    expect(screen.getByTitle('Dashboard')).toBeTruthy()
   })
 
   it('renders html in a scripts-only sandboxed frame the parent app is unreachable from', async () => {

@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import DOMPurify from 'dompurify'
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 
+import { $apiRequestScope } from '@/api/client'
 import { CopyButton } from '@/components/ui/copy-button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
@@ -10,7 +11,14 @@ import { useI18n } from '@/i18n'
 import { artifactDownloadName, type ArtifactKind } from '@/lib/artifact-detect'
 import { downloadTextFile } from '@/lib/download-text'
 import { ChevronLeft, ChevronRight, Download, ExternalLink, MessageSquarePlus } from '@/lib/icons'
-import { $artifactRegistry, $artifactVersionSelection, findArtifact, selectArtifactVersion } from '@/store/artifacts'
+import {
+  $artifactRegistry,
+  $artifactVersionSelection,
+  artifactSourceKey,
+  findArtifact,
+  isActiveSourceArtifact,
+  selectArtifactVersion
+} from '@/store/artifacts'
 import { notifyError } from '@/store/notifications'
 import type { PreviewTarget } from '@/store/preview'
 
@@ -280,7 +288,13 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   // Reset the explicit mode when the pane is reused for another artifact.
   useEffect(() => setUserMode(null), [artifactId])
 
-  const record = useMemo(() => findArtifact(registry, artifactId), [artifactId, registry])
+  const scope = useStore($apiRequestScope)
+  const found = useMemo(() => findArtifact(registry, artifactId), [artifactId, registry])
+  // A tab opened under another gateway or profile reads as missing here: that
+  // backend can reuse the session id, so its content and notes must not show
+  // (or stage into) this source's chat of the same id.
+  const record =
+    found && isActiveSourceArtifact(found, artifactSourceKey(scope.connectionId, scope.profile)) ? found : null
   const versionCount = record?.versions.length ?? 0
   const versionIndex = Math.min(versionSelection[artifactId] ?? versionCount - 1, versionCount - 1)
   const version = record?.versions[versionIndex]

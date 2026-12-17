@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import { getApiRequestConnection, getApiRequestProfile } from '@/api/client'
 import { artifactContentHash, type ArtifactDetection, type ArtifactKind, artifactSlug } from '@/lib/artifact-detect'
 
 import { closeArtifactPreviewTabs, openPreview, type PreviewTarget } from './preview'
@@ -36,6 +37,8 @@ export interface ArtifactRecord {
   language: string
   sessionId: string
   slug: string
+  /** Gateway + profile the transcript was rendered from ({@link activeArtifactSource}). */
+  source: string
   title: string
   updatedAt: number
   /** Oldest → newest. The last entry is the current version. */
@@ -43,6 +46,28 @@ export interface ArtifactRecord {
 }
 
 export type ArtifactRegistry = Record<string, ArtifactRecord[]>
+
+const DEFAULT_ARTIFACT_SOURCE = 'local/default'
+
+/**
+ * The (gateway, profile) the app is talking to right now. Picking another
+ * gateway or profile is a live activation with no registry wipe, and each
+ * backend mints its own session ids, so the same id can name two different
+ * chats. Records carry the source they were rendered under and ids embed it
+ * (the primary's default profile keeps the bare `<session>:<slug>` form), so
+ * versions, notes and open tabs from one source never land on another's chat.
+ */
+export function artifactSourceKey(connectionId: null | string | undefined, profile: null | string | undefined): string {
+  return `${encodeURIComponent(connectionId?.trim() || 'local')}/${encodeURIComponent(profile?.trim() || 'default')}`
+}
+
+export const activeArtifactSource = (): string => artifactSourceKey(getApiRequestConnection(), getApiRequestProfile())
+
+/** True when `record` was rendered under `source` (default: the one active now). */
+export const isActiveSourceArtifact = (
+  record: Pick<ArtifactRecord, 'source'>,
+  source: string = activeArtifactSource()
+): boolean => (record.source || DEFAULT_ARTIFACT_SOURCE) === source
 
 export const $artifactRegistry = atom<ArtifactRegistry>({})
 
@@ -258,7 +283,7 @@ export function artifactsForSession(sessionId: string | null | undefined): Artif
     return []
   }
 
-  return $artifactRegistry.get()[id] ?? []
+  return ($artifactRegistry.get()[id] ?? []).filter(record => isActiveSourceArtifact(record))
 }
 
 interface UpsertResult {
@@ -287,8 +312,18 @@ export function upsertArtifact(
 
   const slug = artifactSlug(detection)
   const hash = artifactContentHash(trimmed)
+  const source = activeArtifactSource()
   const registry = $artifactRegistry.get()
-  const records = registry[id] ?? []
+  const bucket = registry[id] ?? []
+  // A bucket holds one source's chat: another gateway/profile rendering the
+  // same session id replaces it instead of versioning onto it. The transcript
+  // stays the durable copy, so the evicted source re-registers when shown again.
+  const records = bucket.filter(record => isActiveSourceArtifact(record, source))
+
+  if (records.length !== bucket.length) {
+    dropVersionSelections(bucket.filter(record => !records.includes(record)).map(record => record.id))
+  }
+
   const existing = records.find(record => record.slug === slug)
   const now = Date.now()
 
@@ -324,11 +359,12 @@ export function upsertArtifact(
 
   const record: ArtifactRecord = {
     createdAt: now,
-    id: `${id}:${slug}`,
+    id: source === DEFAULT_ARTIFACT_SOURCE ? `${id}:${slug}` : `${id}:${slug}@${source}`,
     kind: detection.kind,
     language: detection.language,
     sessionId: id,
     slug,
+    source,
     title: detection.title,
     updatedAt: now,
     versions: [{ content: trimmed, createdAt: now, hash }]
@@ -388,6 +424,19 @@ export function selectArtifactVersion(artifactId: string, versionIndex: number) 
   }
 
   $artifactVersionSelection.set({ ...selection, [artifactId]: clamped })
+}
+
+function dropVersionSelections(artifactIds: readonly string[]) {
+  const selection = $artifactVersionSelection.get()
+  const next = { ...selection }
+
+  for (const artifactId of artifactIds) {
+    delete next[artifactId]
+  }
+
+  if (Object.keys(next).length !== Object.keys(selection).length) {
+    $artifactVersionSelection.set(next)
+  }
 }
 
 export function clearArtifactRegistry() {

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import type { ArtifactDetection } from '@/lib/artifact-detect'
 
 import {
@@ -280,5 +281,27 @@ describe('artifacts store', () => {
     expect(record.versions.some(version => version.hash === pinnedHash)).toBe(true)
     expect(selectionIndex).toBe(0)
     expect(record.versions[selectionIndex!]!.hash).toBe(pinnedHash)
+  })
+
+  it('keeps a session id reused by another gateway or profile apart from the original chat', () => {
+    const local = upsertArtifact('session-1', HTML_DETECTION, '<html>local</html>')!
+
+    $apiRequestScope.set({ connectionId: 'homelab', profile: 'research' })
+
+    try {
+      // Same session id and slug on the other backend: a new artifact, never a version of the first.
+      const remote = upsertArtifact('session-1', HTML_DETECTION, '<html>remote</html>')!
+
+      expect(remote.artifactId).not.toBe(local.artifactId)
+      expect(remote.record.versions.map(version => version.content)).toEqual(['<html>remote</html>'])
+      expect(artifactsForSession('session-1').map(record => record.id)).toEqual([remote.artifactId])
+      expect(getArtifact(local.artifactId)).toBeNull()
+    } finally {
+      $apiRequestScope.set({ connectionId: null, profile: null })
+    }
+
+    // Back on the first source the transcript re-registers under its own id.
+    expect(upsertArtifact('session-1', HTML_DETECTION, '<html>local</html>')!.artifactId).toBe(local.artifactId)
+    expect(artifactsForSession('session-1')).toHaveLength(1)
   })
 })

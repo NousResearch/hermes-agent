@@ -75,8 +75,15 @@ class WorkerDelegationLedger:
     def release(self, delegation_id, claim_id):
         return self.store._apply('delegation.release', {'delegation_id': delegation_id, 'claim_id': claim_id})['value']
 
-    def drop(self, delegation_id, claim_id):
-        return self.store._apply('delegation.drop', {'delegation_id': delegation_id, 'claim_id': claim_id})['value']
+    def drop(self, delegation_id, claim_id, reason):
+        return self.store._apply('delegation.drop', {
+            'delegation_id': delegation_id, 'claim_id': claim_id, 'reason': reason,
+        })['value']
+
+    def drops(self, parent_session_id):
+        if parent_session_id != self.store.scope['session_id']:
+            return []
+        return call_off_event_loop(self.store._apply, 'delegation.drops', {})['value']
 
     def unscheduled(self, delegation_id):
         return call_off_event_loop(self.store._apply, 'delegation.unscheduled', {'delegation_id': delegation_id})['value']

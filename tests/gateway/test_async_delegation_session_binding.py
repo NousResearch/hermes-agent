@@ -566,6 +566,20 @@ async def test_delegate_completion_preserves_real_route_ownership(
             row = ad.get_durable_delegation(event["delegation_id"])
             assert row is not None
             assert row["delivery_state"] == ("dropped" if rejected else "delivered")
+            if case in {"parent_boundary", "child_boundary", "missing"}:
+                assert row["drop_reason"] == ("owner_lost" if case == "missing" else "user_boundary")
+                assert row["dropped_at"] > 0
+            elif not rejected:
+                assert row["drop_reason"] is None and row["dropped_at"] is None
+        if case == "parent_boundary":
+            from agent.subagents.registry import _list_payload
+            original = _list_payload(SimpleNamespace(session_id=pinned))
+            assert {item["delegation_id"] for item in original["dropped_reports"]} == {
+                event["delegation_id"] for event in events
+            }
+            assert all(set(item) == {"delegation_id", "drop_reason", "dropped_at"}
+                       for item in original["dropped_reports"])
+            assert "dropped_reports" not in _list_payload(SimpleNamespace(session_id="unrelated"))
         expected = "continuation" if case == "compression" else route_before
         assert resolved == ([] if rejected else [expected])
         current = store.lookup_by_session_key(entry.session_key)

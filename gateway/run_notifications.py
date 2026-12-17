@@ -199,6 +199,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         owner_session_id: str = ""  # owning session the pre-flight proved for the completion's pin
         proven_session_id: str = ""  # session the pre-flight proved delivery reaches (a compression tip included)
         defer: bool = False  # unadmitted retry: settle without spending a delivery attempt
+        user_boundary: bool = False
 
     async def _deliver_platform_notice(self, source, content: str) -> None:
         """Deliver a setup/operational notice using platform-specific privacy rules."""
@@ -1072,7 +1073,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         rather than falsely ack), ``"retry"`` (DB unavailable / rotation mid-flight; defer the claim)."""
         return (await self._classify_completion_owner(parent_session_id, session_key))[0]
 
-    async def _classify_completion_owner(self, parent_session_id: str, session_key: str = "") -> tuple[str, str, str]:
+    async def _classify_completion_owner(
+        self, parent_session_id: str, session_key: str = "", *, claim: Optional[_CompletionClaim] = None,
+    ) -> tuple[str, str, str]:
         """``_classify_completion_target``'s verdict and, on ``"deliver"``, the owning session it proved
         (a delegate child's pin resolved through ``model_config._delegate_from``) and the session delivery
         reaches (the owner, or its compression tip)."""
@@ -1108,16 +1111,22 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     store.aio, entry, parent_session_id,
                 )
         if verdict != "deliver":
+            if claim is not None and verdict == "terminal":
+                claim.user_boundary = bool(parent and parent.ended_at and parent.end_reason in _USER_BOUNDARY_END_REASONS)
             return verdict, "", ""
         return verdict, parent_session_id, target_session_id or parent_session_id
 
     @staticmethod
     def _settle_durable_claim(kind: str, delegation_id: str, claim_id: str) -> None:
         """Best-effort ``drop``/``release`` of a durable completion claim."""
-        fn_name, fail_msg = _DURABLE_CLAIM_OPS[kind]
+        fn_name, fail_msg = _DURABLE_CLAIM_OPS["drop" if kind == "drop_boundary" else kind]
         try:
             import agent.subagents.background as _ad
-            getattr(_ad, fn_name)(delegation_id, claim_id)
+            if kind in {"drop", "drop_boundary"}:
+                _ad.drop_completion_delivery(delegation_id, claim_id,
+                                             reason="user_boundary" if kind == "drop_boundary" else "owner_lost")
+            else:
+                getattr(_ad, fn_name)(delegation_id, claim_id)
         except Exception:
             logger.log(logging.WARNING if kind == "complete" else logging.DEBUG, fail_msg, exc_info=True)
 
@@ -1210,7 +1219,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         # acknowledge the durable row as delivered. Verify the target here, before acceptance, and give
         # drops an honest durable disposition.
         verdict, claim.owner_session_id, claim.proven_session_id = await self._classify_completion_owner(
-            parent_session_id, str(evt.get("session_key") or ""))
+            parent_session_id, str(evt.get("session_key") or ""), claim=claim)
         if verdict == "terminal":
             if evt_type == "async_delegation":
                 logger.warning(
@@ -1219,7 +1228,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     claim.delegation_id or "<legacy>", parent_session_id,
                 )
                 await _ledger.settle_claims(
-                    self._settle_durable_claim, [("drop", claim.delegation_id, claim.claim_id)])
+                    self._settle_durable_claim,
+                    [("drop_boundary" if claim.user_boundary else "drop", claim.delegation_id, claim.claim_id)])
             else:
                 logger.warning(
                     "Background process %s completion targets "

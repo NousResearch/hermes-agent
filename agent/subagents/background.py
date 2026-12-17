@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional
 from hermes_constants import get_hermes_home, hermes_home_key
 from persistence.authority.coordination import (
     DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORPHAN_STALE_SECONDS,
-    DELEGATION_REPLAY_MAX_AGE_SECONDS, OwnerStamp,
+    DELEGATION_REPLAY_MAX_AGE_SECONDS, DropReason, OwnerStamp,
 )
 from agent.daemon_pool import DaemonThreadPoolExecutor
 from tools.context import propagate_context_to_thread
@@ -596,15 +596,15 @@ def defer_completion_delivery(delegation_id: str, claim_id: str) -> bool:
         return store.coordination.defer_delivery(delegation_id=delegation_id, claim_id=claim_id)
 
 
-def drop_completion_delivery(delegation_id: str, claim_id: str) -> bool:
+def drop_completion_delivery(delegation_id: str, claim_id: str, *, reason: str = "unspecified") -> bool:
     """Terminally drop a claimed completion whose target is permanently gone (the
     spawning session ended at an explicit user boundary such as /new or reset).
     ``dropped`` — not ``delivered`` — keeps the ack honest; not ``pending`` keeps
     restart recovery from replaying it into a fail-closed drop forever."""
     if remote := worker_ledger():
-        return remote.drop(delegation_id, claim_id)
+        return remote.drop(delegation_id, claim_id, DropReason(reason).value)
     with _DB_LOCK, _ledger() as store:
-        return store.coordination.drop_delivery(delegation_id=delegation_id, claim_id=claim_id)
+        return store.coordination.drop_delivery(delegation_id=delegation_id, claim_id=claim_id, reason=DropReason(reason))
 
 
 def complete_completion_delivery(delegation_id: str, claim_id: str) -> bool:
@@ -662,6 +662,20 @@ def _event_delivery(fn, evt: dict[str, Any], claim_id: str) -> None:
         fn(str(evt.get("delegation_id") or ""), claim_id)
 
 
+def dropped_reports_for_session(parent_session_id: str) -> list[dict[str, Any]]:
+    """Metadata only: never replay a child report through the control plane."""
+    if not parent_session_id:
+        return []
+    if remote := worker_ledger():
+        return remote.drops(parent_session_id)
+    if not _ledger_exists():
+        return []
+    with _DB_LOCK, _ledger() as store:
+        rows = store.coordination.list_dropped_deliveries(parent_session_id=parent_session_id)
+    return [{"delegation_id": row.delegation_id, "drop_reason": row.drop_reason.value if row.drop_reason else None,
+             "dropped_at": row.dropped_at} for row in rows]
+
+
 def get_durable_delegation(delegation_id: str) -> Optional[dict[str, Any]]:
     if remote := worker_ledger():
         saved = remote.read(delegation_id)
@@ -675,6 +689,7 @@ def get_durable_delegation(delegation_id: str) -> Optional[dict[str, Any]]:
         "dispatched_at": record.dispatched_at, "completed_at": record.completed_at,
         "result": redact_child_result(record.result) if record.result is not None else None,
         "delivery_state": record.delivery_state.value, "delivery_attempts": record.delivery_attempts,
+        "drop_reason": record.drop_reason.value if record.drop_reason else None, "dropped_at": record.dropped_at,
         "origin_session_id": record.origin_session_id}
 
 

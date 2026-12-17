@@ -42,7 +42,8 @@ def test_worker_ledger_paths_are_closed_and_process_scoped(monkeypatch):
         assert ledger.claim_completion_delivery('deleg_owned', 'token')
         assert ledger.defer_completion_delivery('deleg_owned', 'token')
         assert ledger.release_completion_delivery('deleg_owned', 'token')
-        assert ledger.drop_completion_delivery('deleg_owned', 'token')
+        assert ledger.drop_completion_delivery('deleg_owned', 'token', reason='user_boundary')
+        assert store.calls[-1][1]['reason'] == 'user_boundary'
         assert ledger.complete_completion_delivery('deleg_owned', 'token')
         assert ledger.get_durable_delegation('deleg_owned')
         assert ledger.restore_undelivered_completions(queue.Queue()) == 0

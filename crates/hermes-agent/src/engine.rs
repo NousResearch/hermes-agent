@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::ops::Deref;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
@@ -31,6 +32,7 @@ use hermes_skills::{
 };
 use hermes_storage::StateStore;
 use hermes_terminal::{BackgroundProcessRegistry, ExecOutput, ExecRequest, TerminalBackend};
+use hermes_tools::deferred::TOOL_CALL_NAME;
 use hermes_tools::registry::ToolRegistry;
 use hermes_tools::trait_def::{SubagentCallback, ToolContext, ToolResult};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -45,6 +47,7 @@ use crate::interceptor::{
     AllowAllApprovalHandler, ApprovalHandler, ApprovalRequest, ToolInterceptor,
 };
 use crate::observer::{ActiveTurnObservation, TurnExit, TurnObserver};
+use crate::plan::{PlanMode, PlanModeInterceptor};
 use crate::prompt;
 use crate::trajectory::TrajectoryWriter;
 
@@ -184,16 +187,25 @@ impl SessionRollbackGuard {
         activity: &Arc<Mutex<SessionActivity>>,
         session_id: &SessionId,
     ) -> HermesResult<Self> {
+        Self::acquire_with_reason(
+            activity,
+            session_id,
+            "cannot roll back checkpoint while a turn or delegated subagent is active for this session",
+        )
+    }
+
+    fn acquire_with_reason(
+        activity: &Arc<Mutex<SessionActivity>>,
+        session_id: &SessionId,
+        conflict_reason: &'static str,
+    ) -> HermesResult<Self> {
         let mut state = match activity.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         let active = state.active_turns.get(session_id).copied().unwrap_or(0);
         if active > 0 || state.rolling_back.contains(session_id) {
-            return Err(HermesError::Conflict(
-                "cannot roll back checkpoint while a turn or delegated subagent is active for this session"
-                    .to_owned(),
-            ));
+            return Err(HermesError::Conflict(conflict_reason.to_owned()));
         }
         state.rolling_back.insert(session_id.clone());
         drop(state);
@@ -337,6 +349,27 @@ struct TurnEntryGate {
     stop_epoch: u64,
 }
 
+/// Live-toggleable read-only plan-mode gate shared across cloned [`AIAgent`] handles.
+#[derive(Clone)]
+struct PlanModeGate {
+    mode: Arc<PlanMode>,
+    enabled: Arc<AtomicBool>,
+    interceptor: Arc<PlanModeInterceptor>,
+}
+
+impl PlanModeGate {
+    fn new(mode: Arc<PlanMode>) -> Self {
+        let initially_enabled = mode.enabled;
+        let mut enforced = (*mode).clone();
+        enforced.enabled = true;
+        Self {
+            mode,
+            enabled: Arc::new(AtomicBool::new(initially_enabled)),
+            interceptor: Arc::new(PlanModeInterceptor::new(enforced)),
+        }
+    }
+}
+
 /// Orchestrates prompt-stable agent turns over a provider, tools, and state store.
 ///
 /// Cloning an agent is cheap: all mutable runtime state lives behind an internal
@@ -350,6 +383,8 @@ pub struct AIAgent {
     compression_provider: Option<(Arc<dyn LlmProvider>, String)>,
     /// Optional shadow-git checkpoint manager for mutating turns.
     checkpoints: Option<Arc<CheckpointManager>>,
+    /// Optional read-only plan-mode gate enforced ahead of custom interceptors.
+    plan_mode: Option<PlanModeGate>,
 }
 
 impl Deref for AIAgent {
@@ -450,6 +485,7 @@ impl AIAgent {
             }),
             compression_provider: None,
             checkpoints: None,
+            plan_mode: None,
         })
     }
 
@@ -537,6 +573,150 @@ impl AIAgent {
     #[must_use]
     pub fn checkpoints(&self) -> Option<&Arc<CheckpointManager>> {
         self.checkpoints.as_ref()
+    }
+
+    /// Attach or replace the agent's read-only [`PlanMode`] gate.
+    ///
+    /// Calling this method repeatedly replaces the previous gate so duplicate
+    /// [`PlanModeInterceptor`] instances are never installed. The gate runs
+    /// before custom interceptors, shares its live toggle state across cloned
+    /// [`AIAgent`] handles (including delegated subagents), and can be toggled
+    /// at runtime via [`AIAgent::set_plan_mode_enabled`].
+    #[must_use]
+    pub fn with_plan_mode(mut self, mode: Arc<PlanMode>) -> Self {
+        self.plan_mode = Some(PlanModeGate::new(mode));
+        self
+    }
+
+    /// Borrow the initial [`PlanMode`] configuration attached to this agent.
+    ///
+    /// Because [`PlanMode::enabled`] is an immutable `bool`, this reflects the
+    /// configuration passed to [`AIAgent::with_plan_mode`]; call
+    /// [`AIAgent::plan_mode_enabled`] for the live runtime toggle state.
+    #[must_use]
+    pub fn plan_mode(&self) -> Option<&Arc<PlanMode>> {
+        self.plan_mode.as_ref().map(|gate| &gate.mode)
+    }
+
+    /// Return whether read-only plan mode is currently enforced on tool calls.
+    #[must_use]
+    pub fn plan_mode_enabled(&self) -> bool {
+        self.plan_mode
+            .as_ref()
+            .is_some_and(|gate| gate.enabled.load(Ordering::Acquire))
+    }
+
+    /// Toggle live enforcement of the attached [`PlanMode`] gate.
+    ///
+    /// Fails closed when no [`PlanMode`] was attached via
+    /// [`AIAgent::with_plan_mode`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::Validation`] if no [`PlanMode`] is attached.
+    pub fn set_plan_mode_enabled(&self, enabled: bool) -> HermesResult<()> {
+        let Some(gate) = self.plan_mode.as_ref() else {
+            return Err(HermesError::Validation(
+                "plan mode is not configured on this agent".to_owned(),
+            ));
+        };
+        gate.enabled.store(enabled, Ordering::Release);
+        Ok(())
+    }
+
+    /// Return the total number of installed tool interceptors, including an
+    /// attached [`PlanMode`] gate when configured.
+    #[must_use]
+    pub fn interceptor_count(&self) -> usize {
+        self.interceptors.len() + usize::from(self.plan_mode.is_some())
+    }
+
+    /// Compact `session_id`'s transcript on demand, bypassing automatic token
+    /// thresholds while preserving index-0 system prompts and active-turn
+    /// exclusivity.
+    ///
+    /// Reuses the optional auxiliary compression provider (with deterministic
+    /// fallback) and the configured `keep_recent_turns`. When the transcript
+    /// has no older turns to compact, returns `compressed == false` without
+    /// rewriting storage or emitting [`AgentEvent::ContextCompressed`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::Conflict`] while a turn, delegated subagent,
+    /// rollback, or another compaction is active for `session_id`, or if the
+    /// transcript changes before the compare-and-swap commit;
+    /// [`HermesError::Cancelled`] when `cancel` is signalled;
+    /// [`HermesError::NotFound`] when `session_id` does not exist; or storage
+    /// and pruning errors.
+    pub async fn compact_session(
+        &self,
+        session_id: &SessionId,
+        mut cancel: watch::Receiver<bool>,
+    ) -> HermesResult<CompressionOutcome> {
+        let _guard = SessionRollbackGuard::acquire_with_reason(
+            &self.session_activity,
+            session_id,
+            "cannot compact session while a turn, delegated subagent, rollback, or compaction is active for this session",
+        )?;
+        if *cancel.borrow() {
+            return Err(HermesError::Cancelled(
+                "compaction cancelled before start".to_owned(),
+            ));
+        }
+        if self.store.get_session(session_id)?.is_none() {
+            return Err(HermesError::NotFound(format!("session {session_id}")));
+        }
+        let snapshot = self.store.load_messages(session_id)?;
+        let mut forced = self.config.config.compression.clone();
+        forced.enabled = true;
+        forced.threshold_pct = 0;
+        let compressor = ContextCompressor::new(forced);
+        let keep_recent_messages = compressor
+            .config()
+            .keep_recent_turns
+            .max(1)
+            .saturating_mul(2);
+        let candidate = prune_old_tool_results(
+            &snapshot,
+            keep_recent_messages,
+            MAX_PRUNABLE_TOOL_RESULT_BYTES,
+            None,
+        )?
+        .messages;
+        Self::ensure_not_cancelled(&cancel)?;
+        let outcome = if candidate.len() <= 2 {
+            compressor.compress_deterministic(&candidate, compressor.config().keep_recent_turns)
+        } else {
+            Self::await_with_cancel(
+                &mut cancel,
+                self.compression_outcome(&compressor, &candidate),
+            )
+            .await??
+        };
+        let mut outcome = tag_compression_task_note(outcome);
+        if !outcome.compressed {
+            outcome.messages = snapshot;
+            return Ok(outcome);
+        }
+        Self::ensure_not_cancelled(&cancel)?;
+        if !self.store.replace_messages_compressed_if_unchanged(
+            session_id,
+            &snapshot,
+            &outcome.messages,
+            &outcome.note,
+        )? {
+            return Err(HermesError::Conflict(
+                "session transcript changed during compaction".to_owned(),
+            ));
+        }
+        self.emit_for_session(
+            session_id,
+            AgentEvent::ContextCompressed {
+                before_messages: outcome.before_messages,
+                after_messages: outcome.after_messages,
+            },
+        );
+        Ok(outcome)
     }
 
     /// Copy a session and its complete transcript into a new root session.
@@ -2086,8 +2266,13 @@ impl AIAgent {
         // `execute_code` under their canonical target while avoiding a clone
         // when no interceptors are installed or the name is unchanged.
         let policy = self.tools.policy_name(&call.name);
+        let plan_gate = self
+            .plan_mode
+            .as_ref()
+            .filter(|gate| gate.enabled.load(Ordering::Acquire));
+        let has_pre_interceptors = !self.interceptors.is_empty() || plan_gate.is_some();
         let owned_interceptor_call =
-            (!self.interceptors.is_empty() && policy != call.name).then(|| ToolCall {
+            (has_pre_interceptors && policy != call.name).then(|| ToolCall {
                 id: call.id.clone(),
                 name: policy.to_owned(),
                 arguments: call.arguments.clone(),
@@ -2096,14 +2281,25 @@ impl AIAgent {
 
         let mut outcome: HermesResult<ToolResult> = Ok(ToolResult::ok(String::new()));
         let mut blocked_by_interceptor = false;
-        for interceptor in &self.interceptors {
-            if let Err(error) = interceptor
+        if let Some(gate) = plan_gate
+            && let Err(error) = gate
+                .interceptor
                 .before_tool_call(interceptor_call, session_id)
                 .await
-            {
-                outcome = Err(error);
-                blocked_by_interceptor = true;
-                break;
+        {
+            outcome = Err(error);
+            blocked_by_interceptor = true;
+        }
+        if !blocked_by_interceptor {
+            for interceptor in &self.interceptors {
+                if let Err(error) = interceptor
+                    .before_tool_call(interceptor_call, session_id)
+                    .await
+                {
+                    outcome = Err(error);
+                    blocked_by_interceptor = true;
+                    break;
+                }
             }
         }
         if !blocked_by_interceptor {
@@ -2257,6 +2453,7 @@ impl AIAgent {
                                     | "skills"
                                     | "delegate_task"
                                     | "process_manage"
+                                    | TOOL_CALL_NAME
                             );
                         if downgrade_to_oneshot {
                             tracing::info!(
@@ -2561,6 +2758,7 @@ fn is_mutating_tool(name: &str) -> bool {
             | "speak"
             | "image_generation"
             | "delegate_task"
+            | TOOL_CALL_NAME
     )
 }
 
@@ -2578,6 +2776,7 @@ fn tool_name_requires_per_call_approval(tool_name: &str) -> bool {
             | "memory"
             | "skills"
             | "delegate_task"
+            | TOOL_CALL_NAME
     )
 }
 
@@ -2722,6 +2921,7 @@ mod tests {
     use hermes_skills::SkillManager;
     use hermes_storage::StateStore;
     use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend};
+    use hermes_tools::deferred::TOOL_CALL_NAME;
     use hermes_tools::registry::ToolRegistry;
     use hermes_tools::trait_def::{Tool, ToolContext, ToolResult};
     use tempfile::tempdir;
@@ -3275,5 +3475,403 @@ mod tests {
         }
         assert_eq!(requested_tool.as_deref(), Some("skills"));
         assert_eq!(started_name.as_deref(), Some("skills_list"));
+    }
+
+    struct SessionApprovingHandler {
+        requests: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ApprovalHandler for SessionApprovingHandler {
+        async fn request_approval(
+            &self,
+            _request: super::ApprovalRequest,
+        ) -> HermesResult<super::ApprovalChoice> {
+            self.requests.fetch_add(1, Ordering::SeqCst);
+            Ok(super::ApprovalChoice::ApproveSession)
+        }
+    }
+
+    struct NamedCountingTool {
+        name: &'static str,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    #[async_trait::async_trait]
+    impl Tool for NamedCountingTool {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn description(&self) -> &str {
+            "Count named invocations."
+        }
+
+        fn toolset(&self) -> &str {
+            "test"
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "additionalProperties": true})
+        }
+
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> HermesResult<ToolResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolResult::ok("ok"))
+        }
+    }
+
+    struct MutatingSummaryProvider {
+        store: Arc<StateStore>,
+        session_id: SessionId,
+    }
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    #[async_trait::async_trait]
+    impl LlmProvider for MutatingSummaryProvider {
+        fn name(&self) -> &str {
+            "mutating-summary"
+        }
+
+        async fn complete(
+            &self,
+            _request: &hermes_providers::types::ChatRequest,
+            _stream_tx: Option<hermes_providers::types::ChunkSender>,
+        ) -> HermesResult<ChatResponse> {
+            self.store
+                .append_message(&self.session_id, &Message::user("concurrent"))?;
+            Ok(ChatResponse {
+                message: Message::assistant("summary", None, Vec::new()),
+                usage: TokenUsage::default(),
+                finish_reason: "stop".to_owned(),
+                model: "mock-model".to_owned(),
+            })
+        }
+    }
+
+    fn tool_call_response(id: &str, name: &str) -> ChatResponse {
+        ChatResponse {
+            message: Message::assistant(
+                "",
+                None,
+                vec![ToolCall {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    arguments: serde_json::json!({}),
+                }],
+            ),
+            usage: TokenUsage::default(),
+            finish_reason: "tool_calls".to_owned(),
+            model: "mock-model".to_owned(),
+        }
+    }
+
+    fn stop_response() -> ChatResponse {
+        ChatResponse {
+            message: Message::assistant("done", None, Vec::new()),
+            usage: TokenUsage::default(),
+            finish_reason: "stop".to_owned(),
+            model: "mock-model".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_call_requires_per_call_approval_and_is_mutating() {
+        assert!(super::tool_name_requires_per_call_approval(TOOL_CALL_NAME));
+        assert!(super::is_mutating_tool(TOOL_CALL_NAME));
+
+        let dir = tempdir().unwrap();
+        let home_root = dir.path().join("home");
+        let home = HermesHome::new(home_root.clone(), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("a.txt"), "v1").unwrap();
+
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let approvals = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: TOOL_CALL_NAME,
+            calls: Arc::clone(&invocations),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let checkpoints = Arc::new(super::CheckpointManager::new(home_root, 10).unwrap());
+        let agent = AIAgent::new(
+            AgentConfig {
+                config,
+                context_window: 32_768,
+                workspace_root: workspace.clone(),
+                home,
+            },
+            Arc::new(MockProvider::new(vec![
+                tool_call_response("tc-1", TOOL_CALL_NAME),
+                stop_response(),
+                tool_call_response("tc-2", TOOL_CALL_NAME),
+                stop_response(),
+            ])),
+            Arc::new(registry),
+            Arc::new(StateStore::open_in_memory().unwrap()),
+            Arc::new(super::SkillManager::new(
+                &HermesHome::new(dir.path().join("home"), "default").unwrap(),
+                Vec::new(),
+            )),
+            Arc::new(super::SecretScope::in_memory()),
+            Arc::new(SessionApprovingHandler {
+                requests: Arc::clone(&approvals),
+            }),
+            Arc::new(NullTerminal),
+            Arc::new(super::BackgroundProcessRegistry::new(&workspace)),
+            Vec::new(),
+        )
+        .unwrap()
+        .with_checkpoints(Arc::clone(&checkpoints));
+
+        let session = agent.new_session("tool-call-guard", "cli").unwrap();
+        agent
+            .run_turn(&session.id, "first", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert!(!agent.tool_is_session_approved(&session.id, TOOL_CALL_NAME));
+        agent
+            .run_turn(&session.id, "second", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(approvals.load(Ordering::SeqCst), 2);
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+        assert!(!agent.tool_is_session_approved(&session.id, TOOL_CALL_NAME));
+
+        let git_ok = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if git_ok {
+            let listed = checkpoints
+                .list(&workspace, session.id.as_str())
+                .await
+                .unwrap();
+            assert_eq!(listed.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn with_plan_mode_enforces_read_only_and_toggles_live() {
+        let write_calls = Arc::new(AtomicUsize::new(0));
+        let tool_call_calls = Arc::new(AtomicUsize::new(0));
+        let read_calls = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "write_file",
+            calls: Arc::clone(&write_calls),
+        }));
+        registry.register(Arc::new(NamedCountingTool {
+            name: TOOL_CALL_NAME,
+            calls: Arc::clone(&tool_call_calls),
+        }));
+        registry.register(Arc::new(NamedCountingTool {
+            name: "read_file",
+            calls: Arc::clone(&read_calls),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        let (base_agent, _dir) = agent_with_tools(
+            config,
+            registry,
+            vec![
+                tool_call_response("p-1", "write_file"),
+                tool_call_response("p-2", TOOL_CALL_NAME),
+                tool_call_response("p-3", "read_file"),
+                stop_response(),
+                tool_call_response("p-4", "write_file"),
+                stop_response(),
+                tool_call_response("p-5", "write_file"),
+                stop_response(),
+            ],
+        );
+
+        assert!(base_agent.plan_mode().is_none());
+        assert!(!base_agent.plan_mode_enabled());
+        assert_eq!(base_agent.interceptor_count(), 0);
+        assert!(matches!(
+            base_agent.set_plan_mode_enabled(true),
+            Err(HermesError::Validation(_))
+        ));
+
+        let mode = Arc::new(super::PlanMode {
+            enabled: true,
+            ..super::PlanMode::default()
+        });
+        let agent = base_agent
+            .with_plan_mode(Arc::clone(&mode))
+            .with_plan_mode(Arc::clone(&mode));
+        assert!(agent.plan_mode().is_some());
+        assert!(agent.plan_mode_enabled());
+        assert_eq!(agent.interceptor_count(), 1);
+
+        let session = agent.new_session("plan-mode", "cli").unwrap();
+        agent
+            .run_turn(&session.id, "inspect", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(write_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(tool_call_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(read_calls.load(Ordering::SeqCst), 1);
+
+        let cloned = agent.clone();
+        cloned.set_plan_mode_enabled(false).unwrap();
+        assert!(!agent.plan_mode_enabled());
+        agent
+            .run_turn(&session.id, "edit", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(write_calls.load(Ordering::SeqCst), 1);
+
+        agent.set_plan_mode_enabled(true).unwrap();
+        assert!(cloned.plan_mode_enabled());
+        agent
+            .run_turn(&session.id, "blocked again", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(write_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn compact_session_rejects_active_turn_cancelled_and_missing_session_and_compacts_long_history()
+     {
+        let mut config = HermesConfig::default();
+        config.compression.enabled = false;
+        config.compression.keep_recent_turns = 1;
+        let agent = scripted_agent(config);
+
+        assert!(matches!(
+            agent
+                .compact_session(&SessionId("missing".to_owned()), watch::channel(false).1)
+                .await,
+            Err(HermesError::NotFound(_))
+        ));
+
+        let session = agent.new_session("compact-test", "cli").unwrap();
+        let system_prompt = agent.store.load_messages(&session.id).unwrap()[0].clone();
+
+        {
+            let _turn =
+                super::SessionTurnGuard::acquire(&agent.session_activity, vec![session.id.clone()])
+                    .unwrap();
+            assert!(matches!(
+                agent
+                    .compact_session(&session.id, watch::channel(false).1)
+                    .await,
+                Err(HermesError::Conflict(_))
+            ));
+        }
+        {
+            let _rollback =
+                super::SessionRollbackGuard::acquire(&agent.session_activity, &session.id).unwrap();
+            assert!(matches!(
+                agent
+                    .compact_session(&session.id, watch::channel(false).1)
+                    .await,
+                Err(HermesError::Conflict(_))
+            ));
+        }
+
+        let cancelled = agent
+            .compact_session(&session.id, watch::channel(true).1)
+            .await
+            .unwrap_err();
+        assert!(matches!(cancelled, HermesError::Cancelled(_)));
+        assert!(
+            cancelled
+                .to_string()
+                .contains("compaction cancelled before start")
+        );
+
+        let mut events = agent.subscribe_session(session.id.clone());
+        agent
+            .store
+            .append_message(&session.id, &Message::user("only one turn"))
+            .unwrap();
+        let before_short = agent.store.load_messages(&session.id).unwrap();
+        let short = agent
+            .compact_session(&session.id, watch::channel(false).1)
+            .await
+            .unwrap();
+        assert!(!short.compressed);
+        assert_eq!(
+            agent.store.load_messages(&session.id).unwrap(),
+            before_short
+        );
+        assert!(events.try_recv().is_err());
+
+        for idx in 1..=3 {
+            agent
+                .store
+                .append_message(
+                    &session.id,
+                    &Message::assistant(format!("a-{idx}"), None, Vec::new()),
+                )
+                .unwrap();
+            agent
+                .store
+                .append_message(&session.id, &Message::user(format!("u-{idx}")))
+                .unwrap();
+        }
+        let outcome = agent
+            .compact_session(&session.id, watch::channel(false).1)
+            .await
+            .unwrap();
+        assert!(outcome.compressed);
+        assert!(outcome.after_messages < outcome.before_messages);
+        assert_eq!(outcome.messages[0], system_prompt);
+        assert_eq!(
+            agent.store.load_messages(&session.id).unwrap(),
+            outcome.messages
+        );
+        assert!(matches!(
+            events.try_recv(),
+            Ok(super::AgentEvent::ContextCompressed {
+                before_messages,
+                after_messages,
+            }) if before_messages == outcome.before_messages
+                && after_messages == outcome.after_messages
+        ));
+
+        // Concurrent mutation during provider compaction fails CAS with `Conflict`.
+        for idx in 4..=6 {
+            agent
+                .store
+                .append_message(
+                    &session.id,
+                    &Message::assistant(format!("a-{idx}"), None, Vec::new()),
+                )
+                .unwrap();
+            agent
+                .store
+                .append_message(&session.id, &Message::user(format!("u-{idx}")))
+                .unwrap();
+        }
+        let racing = agent.clone().with_compression_provider(
+            Arc::new(MutatingSummaryProvider {
+                store: Arc::clone(&agent.store),
+                session_id: session.id.clone(),
+            }),
+            "mock-model",
+        );
+        let conflict = racing
+            .compact_session(&session.id, watch::channel(false).1)
+            .await
+            .unwrap_err();
+        assert!(matches!(conflict, HermesError::Conflict(_)));
+        assert!(
+            conflict
+                .to_string()
+                .contains("session transcript changed during compaction")
+        );
     }
 }

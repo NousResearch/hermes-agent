@@ -13,7 +13,7 @@
     "node": ">=24"
   },
   "dependencies": {
-    "spectrum-ts": "12.10.1"
+    "spectrum-ts": "12.16.0"
   },
   "overrides": {
     "css-what": "8.1.0",

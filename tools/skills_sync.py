@@ -231,7 +231,7 @@ _REFERENCE_INVENTORY = ".bundled_references.json"  # shipped reference paths per
 
 def read_reference_inventory(manifest_file: Path) -> dict:
     try:
-        data = json.loads(manifest_file.with_name(_REFERENCE_INVENTORY).read_text(encoding="utf-8"))
+        data = json.loads(manifest_file.with_name(_REFERENCE_INVENTORY).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     if not isinstance(data, dict):

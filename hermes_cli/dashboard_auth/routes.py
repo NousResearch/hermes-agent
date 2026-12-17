@@ -645,6 +645,9 @@ async def auth_logout(request: Request):
         # After the revoke: a refresh that starts later is refused by the provider, an earlier one
         # in flight is barred from caching, and a cached rotation of this login is dropped.
         forget_refresh(rt)
+    # This device's grant ends too: listed as signed out, and its tokens refused from now on even
+    # where the provider's revoke above is best-effort or keeps no record.
+    viewer_grants.retire(request, at, rt)
     sess = getattr(request.state, "session", None)
     _audit(request, AuditEvent.LOGOUT, provider=(sess.provider if sess else "unknown"),
            user_id=(sess.user_id if sess else ""))
@@ -774,7 +777,7 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
         raise _http(503, f"Auth provider {str(e)!r} unreachable")
     if refreshed is not None:
         session = refreshed[0]
-        if not viewer_grants.rotate(request, body.refresh_token, session):
+        if not viewer_grants.rotate(request, body.refresh_token, session, kind="native-app"):
             # The device was revoked while its refresh was in flight: the new pair is refused too.
             _audit(request, AuditEvent.REFRESH_FAILURE, reason="device_revoked")
             return JSONResponse(

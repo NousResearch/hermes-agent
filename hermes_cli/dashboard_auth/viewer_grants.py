@@ -4,7 +4,8 @@ Every sign-in this listener completes for one device (a native app's RFC 8252 si
 ``/auth/native/token``, or a browser's cookie login) becomes a *grant*: an opaque id, the device's
 own label (``X-Hermes-Device-Name``, else its User-Agent), the signed-in account and provider, its
 scope, and when and from where it last made contact. A refresh rotates the grant's tokens and keeps
-the grant.
+the grant; a refresh of a login no grant holds (made before grants were kept) enrolls it. Signing
+out (``/auth/logout``) ends the device's grant as :func:`retire`.
 
 :func:`revoke` ends one grant without touching the others: every token it ever held is refused from
 then on (bearer, cookie, socket ``?token=``, socket tickets it minted, ``/auth/native/refresh``) and
@@ -366,19 +367,24 @@ def _link_locked(store: _Store, grant: _Grant, session) -> None:
 
 # ---- the listener's calls -----------------------------------------------------------------------
 
-def issue(request, session, *, kind: str) -> Optional[str]:
-    """Record a sign-in this listener just completed for one device; returns its grant id. Shared
-    credentials are never recorded. Raises :class:`PersistenceError` when the grant cannot be
-    saved: the caller must not hand the session out, since a restart would forget the grant and
-    leave its tokens unrevocable."""
+def _new_grant(request, session, kind: str) -> Optional[_Grant]:
+    """A grant for *session*, or None for a shared credential (never one device's) or no token."""
     provider = getattr(session, "provider", "") or ""
     if provider in _SHARED_PROVIDERS or not (session.access_token or session.refresh_token):
         return None
     now = int(time.time())
-    grant = _Grant(
+    return _Grant(
         id=secrets.token_urlsafe(9), device=_label(request), kind=kind, provider=provider,
         user=session.email or session.display_name or session.user_id, created_at=now,
         last_contact=now, last_ip=_ip(request), refresh_token=session.refresh_token or "")
+
+
+def issue(request, session, *, kind: str) -> Optional[str]:
+    """Record a sign-in this listener just completed for one device; returns its grant id. Shared
+    credentials are never recorded."""
+    grant = _new_grant(request, session, kind)
+    if grant is None:
+        return None
     with _lock:
         try:
             with _changing(request) as store:
@@ -391,19 +397,30 @@ def issue(request, session, *, kind: str) -> Optional[str]:
     return grant.id
 
 
-def rotate(request, old_refresh_token: str, session) -> bool:
+def rotate(request, old_refresh_token: str, session, *, kind: str = "browser") -> bool:
     """A refresh rotated *old_refresh_token* into *session*: the grant keeps its id and gains the
     new tokens (the old ones stay linked, so a revoke refuses them as well). False when the grant
     was revoked while the refresh was in flight: the new tokens are linked to it all the same, so
     they are refused, the provider is asked to end the new refresh token, and the caller must not
-    hand them out. Raises :class:`PersistenceError` when the new tokens cannot be saved to their
-    grant (the caller must not hand them out either)."""
+    hand them out.
+
+    A refresh token no grant holds belongs to a login made before this listener kept grants (or
+    whose grant aged out while the provider still honoured it): the provider just accepted it, so
+    the device is enrolled now as a *kind* grant, and from here on it is listed and revocable like
+    one signed in today. Concurrent refreshes of one token (coalesced to one rotation) enroll it
+    once."""
     if not old_refresh_token:
         return True
     with _changing(request) as store:
-        grant = store.grants.get(store.by_digest.get(_digest(old_refresh_token), ""))
+        grant = (_grant_locked(store, old_refresh_token)
+                 or store.grants.get(store.by_digest.get(_digest(session.access_token or ""), "")))
         if grant is None:
-            return True
+            grant = _new_grant(request, session, kind)
+            if grant is None:
+                return True
+            store.grants[grant.id] = grant
+            grant.digests[_digest(old_refresh_token)] = grant.created_at + _TOKEN_LIFETIME
+            store.by_digest[_digest(old_refresh_token)] = grant.id
         _link_locked(store, grant, session)
         revoked = bool(grant.revoked_at)
         if not revoked:
@@ -631,6 +648,32 @@ def revoke(conn, grant_id: str) -> Optional[dict[str, Any]]:
     return {"id": grant_id, "closed_sockets": closed}
 
 
+def retire(conn, *tokens: Optional[str]) -> Optional[str]:
+    """The device holding *tokens* signed itself out (``/auth/logout``): end its grant as a revoke
+    does (its tokens refused from then on, here and after a restart, and its sockets closed), so
+    the list shows it signed out rather than still signed in. The caller has already asked the
+    providers to end the login, so none is asked again. Returns the grant id, or None when no grant
+    holds any of *tokens* (a shared credential, a login made before grants were kept)."""
+    from hermes_cli.dashboard_auth.refresh_singleflight import forget as forget_refresh
+
+    live: list[tuple[Any, Any]] = []
+    try:
+        with _changing(conn) as store:
+            grant = next((g for t in tokens if t and (g := _grant_locked(store, t)) is not None), None)
+            if grant is None:
+                return None
+            grant.revoked_at = grant.revoked_at or int(time.time())
+            grant.refresh_token = ""
+            live = _end_live_locked(grant)
+    finally:
+        for token in tokens:
+            if token:
+                forget_refresh(token)
+        for ws, loop in live:
+            _close_on(ws, loop)
+    return grant.id
+
+
 def _revoke_at_provider(name: str, refresh_token: str) -> None:
     from hermes_cli.dashboard_auth import get_provider
     from hermes_cli.dashboard_auth.refresh_singleflight import forget as forget_refresh
@@ -661,20 +704,20 @@ def inventory(conn) -> list[dict[str, Any]]:
 
 
 def provider_capabilities() -> list[dict[str, Any]]:
-    """Per registered auth provider: whether its sign-ins can be revoked one device at a time."""
-    from hermes_cli.dashboard_auth.registry import list_provider_entries
+    """Per auth provider a device signs in with: whether one device can be revoked alone.
+
+    ``credential`` says why: ``"device"`` (each sign-in is its own grant, revocable alone) or
+    ``"shared"`` (one secret every device holds; only rotating it signs anyone out). A machine
+    credential (``supports_session`` False, e.g. drain) signs no device in, so per-device
+    revocation means nothing for it and it is not listed: it is neither revocable nor a shared
+    device credential."""
+    from hermes_cli.dashboard_auth.registry import list_session_entries
 
     out = []
-    for entry in list_provider_entries():
-        provider = entry.provider
-        if entry.name in _SHARED_PROVIDERS:
-            out.append({"provider": entry.name, "individual_revocation": False,
-                        "reason": _SHARED_PROVIDERS[entry.name]})
-        elif not getattr(provider, "supports_session", True):
-            out.append({"provider": entry.name, "individual_revocation": False,
-                        "reason": "Machine credential with no device sign-in."})
-        else:
-            out.append({"provider": entry.name, "individual_revocation": True, "reason": ""})
+    for entry in list_session_entries():
+        shared = _SHARED_PROVIDERS.get(entry.name, "")
+        out.append({"provider": entry.name, "credential": "shared" if shared else "device",
+                    "individual_revocation": not shared, "reason": shared})
     return out
 
 

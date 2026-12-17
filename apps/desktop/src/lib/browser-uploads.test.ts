@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
+import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useComposerDrop } from '@/app/chat/composer/hooks/use-composer-drop'
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
 import { useComposerActions } from '@/app/chat/hooks/use-composer-actions'
 import { mainComposerScope } from '@/store/composer'
 import { $notifications, clearNotifications } from '@/store/notifications'
@@ -54,11 +56,11 @@ describe('browser upload routing', () => {
     return { desktop, local, uploads }
   }
 
-  it.each(['switch', 'switch back', 'refresh'])('keeps pasted clips on one gateway on %s', async change => {
+  it.each(['switch', 'switch back', 'refresh', 'other profile', 'other gateway'])('keeps pasted clips on one gateway on %s', async change => {
     const { local, uploads } = await onMini(() => {
       const mini = $connection.get()!
 
-      if (change === 'refresh') {
+      if (change === 'refresh' || change.startsWith('other')) {
         $connection.set({ ...mini, isFullscreen: !mini.isFullscreen })
 
         return
@@ -74,6 +76,11 @@ describe('browser upload routing', () => {
       useComposerActions({ activeSessionId: 'a', currentCwd: '', requestGateway: vi.fn() })
     )
     const attach = vi.fn(actions.current.attachDroppedItems)
+    const owner = {
+      ...MAIN_COMPOSER_SCOPE,
+      connectionId: change === 'other gateway' ? 'local' : 'mini',
+      profile: change === 'other profile' ? 'writing' : 'research'
+    }
     const { result } = renderHook(() =>
       useComposerDrop({
         cwd: '',
@@ -84,7 +91,8 @@ describe('browser upload routing', () => {
         recordUndoPoint: vi.fn(),
         requestMainFocus: vi.fn(),
         sessionKey: 'a'
-      })
+      }),
+      { wrapper: ({ children }) => createElement(ComposerScopeProvider, { value: owner }, children) }
     )
     const clips = ['one.mp4', 'two.mp4'].map(name => new File([name], name, { type: 'video/mp4' }))
     const clipboard = {
@@ -94,11 +102,20 @@ describe('browser upload routing', () => {
 
     await act(async () => {
       expect(result.current.handleFilePaste(clipboard)).toBe(true)
-      await attach.mock.results[0]!.value
+      await attach.mock.results[0]?.value
     })
 
     const relay = '/api/relay/mini/api/chat/media-upload'
     const labels = mainComposerScope.$attachments.get().map(item => item.label)
+
+    if (change.startsWith('other')) {
+      expect(uploads).toEqual([])
+      expect(labels).toEqual([])
+      expect($notifications.get()).toContainEqual(expect.objectContaining({ kind: 'warning' }))
+
+      return
+    }
+
     expect.soft(uploads.map(url => url.pathname)).toEqual(change === 'refresh' ? [relay, relay] : [relay])
     expect(labels).toEqual(change === 'refresh' ? ['one.mp4', 'two.mp4'] : [])
   })

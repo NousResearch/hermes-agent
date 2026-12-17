@@ -1,3 +1,4 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { type DragEvent as ReactDragEvent, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 
 import { connectionAuthorityKey } from '@/app/session/hooks/use-prompt-actions/submission-destination'
@@ -8,6 +9,7 @@ import { notify } from '@/store/notifications'
 import { $connection, $terminalBackend } from '@/store/session'
 import { isSessionRemote } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
+import { windowProfileOverride } from '@/store/windows'
 
 import {
   clipboardFileDrops,
@@ -19,7 +21,7 @@ import {
 } from '../../hooks/use-composer-actions'
 import { onComposerFilePaste } from '../focus'
 import { dragHasAttachments, droppedFileInlineRefs, type InlineRefInput } from '../inline-refs'
-import { useComposerSurfaceId } from '../scope'
+import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
 interface UseComposerDropArgs {
@@ -55,6 +57,7 @@ export function useComposerDrop({
   const [dragActive, setDragActive] = useState(false)
   const dragDepthRef = useRef(0)
   const surfaceId = useComposerSurfaceId()
+  const { connectionId, profile } = useComposerScope()
   const { t } = useI18n()
   const portal = usePortalShell()
   const generation = useRef({ pendingPastes: 0 })
@@ -77,7 +80,7 @@ export function useComposerDrop({
       offRoute()
       invalidate()
     }
-  }, [sessionKey, queueEntryId])
+  }, [sessionKey, queueEntryId, connectionId, profile])
 
   const resetDragState = () => {
     dragDepthRef.current = 0
@@ -182,6 +185,22 @@ export function useComposerDrop({
     }
 
     requestMainFocus()
+    // Webapp stages on the window's route, which can already differ from this
+    // chat's owner before the paste. Reject the whole batch before its first byte.
+    if (window.hermesDesktop?.stageFileForAttach) {
+      const active = $connection.get()
+      const uploadProfile = active?.profile?.trim() || windowProfileOverride() || 'default'
+      const switchTarget = connectionId && connectionId !== (active?.connectionId ?? LOCAL_CONNECTION_ID)
+        ? t.profiles.switchToConnection(connectionId)
+        : profile && profile !== uploadProfile && t.profiles.switchToProfile(profile)
+
+      if (switchTarget) {
+        notify({ kind: 'warning', title: t.desktop.clipboardPasteFailed, message: switchTarget })
+
+        return true
+      }
+    }
+
     // Enter can beat both the first chip and the next render. Overlapping pastes
     // own their original draft's count even if another draft replaces it.
     const draft = generation.current

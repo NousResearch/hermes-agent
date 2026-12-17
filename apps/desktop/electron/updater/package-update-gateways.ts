@@ -9,6 +9,10 @@ import { runAppInstallerChecker } from '../appinstaller-checker'
 import { packageGatewayPauseRecord } from './relaunch-waiter'
 
 export const PACKAGE_UPDATE_GATEWAYS_MODULE = 'hermes_cli.windows_package_update_gateways'
+// StoreContext runs installation while Electron is still alive, before the relaunch waiter
+// enters Wait-PackageRelease. Wait for paused package gateways to exit before Store swaps
+// the MSIX so the detached gateway does not hold the package open (0x80073D02).
+export const STORE_GATEWAY_EXIT_WAIT_SECONDS = 60
 // Cancel may also wait for a gateway whose stop had begun to exit and start it again.
 const PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS = { pause: 20_000, cancel: 90_000 } as const
 

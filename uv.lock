@@ -1599,7 +1599,7 @@ wheels = [
 
 [[package]]
 name = "exa-py"
-version = "2.26.0"
+version = "2.30.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpcore" },
@@ -1610,9 +1610,9 @@ dependencies = [
     { name = "requests" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/23/61/adb9293f0fab367b56d8b1572d279c0f338dd29e0c2e72eea01eba87190a/exa_py-2.26.0.tar.gz", hash = "sha256:906dd61d44f106a7103e12f00cb5773d62ace3d3b9ebe27298ec9766a52851ed", size = 110687, upload-time = "2026-10-19T19:07:11.261Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a3/d2/6e56f4c14078f1c29c3b4a5dc7aa8f79d87a458c7b1adebeaaf45f2d6119/exa_py-2.30.0.tar.gz", hash = "sha256:ccb46cde2acd5b8678d30548672fff4b1740a98f9ef9d55abde443a99f244164", size = 127045, upload-time = "2026-12-02T11:09:13.337Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d6/cf/6164cba916906fd0adfdcb42591a2d12a5fc187c5641a2d97ab97b88798a/exa_py-2.26.0-py3-none-any.whl", hash = "sha256:010f9774642debce0b95ef6a69f4e9a36c3e9160f024f9f3d43ac6d0c98ee58f", size = 137067, upload-time = "2026-10-19T19:07:10.095Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/d0/2209faa37c2f3e992cc69ac12cb32feb6d169e8cedc0b75d586c35e03e68/exa_py-2.30.0-py3-none-any.whl", hash = "sha256:0148bee6e97d8427f09a09aedd1731650d25f8635cec5b4cdc8050f9624792c8", size = 153330, upload-time = "2026-12-02T11:09:12.073Z" },
 ]
 
 [[package]]
@@ -2418,7 +2418,7 @@ requires-dist = [
     { name = "discord-py", extras = ["voice"], marker = "extra == 'messaging'", specifier = "==2.7.1" },
     { name = "edge-tts", marker = "extra == 'edge-tts'", specifier = "==7.4.2" },
     { name = "elevenlabs", marker = "extra == 'tts-premium'", specifier = "==1.59.0" },
-    { name = "exa-py", marker = "extra == 'exa'", specifier = "==2.26.0" },
+    { name = "exa-py", marker = "extra == 'exa'", specifier = "==2.30.0" },
     { name = "fal-client", marker = "extra == 'fal'", specifier = "==0.14.1" },
     { name = "fastapi", marker = "python_full_version >= '3.14'", specifier = ">=0.104.0,<1" },
     { name = "fastapi", marker = "extra == 'web'", specifier = "==0.133.1" },

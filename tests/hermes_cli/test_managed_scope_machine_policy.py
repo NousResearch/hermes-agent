@@ -109,7 +109,7 @@ def test_machine_policy_survives_user_environment_and_unreadable_key(monkeypatch
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path))
     monkeypatch.setattr(ms, "os_family", lambda: "win32")
     monkeypatch.setattr(ms, "_POLICY_CACHE", {})
-    monkeypatch.setattr(ms, "sys", type("Runtime", (), {"modules": {}}))
+    monkeypatch.setattr(ms, "READ_MACHINE_POLICY", True)
 
     def denied():
         raise PermissionError("policy unavailable")
@@ -126,6 +126,9 @@ def test_real_windows_acls_read_without_changing_anything(tmp_path):
     folder the test user created does not, and an unset policy reads as None."""
     windows = Path(__import__("os").environ.get("SystemRoot", r"C:\Windows"))
     assert ms.validate_policy_dir(windows / "System32" / "drivers" / "etc", ms.read_windows_security) is None
-    assert "owned by" in (ms.validate_policy_dir(tmp_path, ms.read_windows_security) or "")
+    # Refused at the first user-controlled level: the profile folder above tmp_path on a CI runner
+    # (an ACE lets the user change it), or the folder itself when the user owns it.
+    problem = ms.validate_policy_dir(tmp_path, ms.read_windows_security) or ""
+    assert "owned by S-1-5-21-" in problem or ("lets S-1-5-21-" in problem and "change it" in problem), problem
     found = ms.read_windows_policy()
     assert found is None or found[1] in (1, 2)

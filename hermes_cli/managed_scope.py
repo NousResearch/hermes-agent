@@ -199,13 +199,15 @@ def _resolve_policy(read_policy, read_security, windows: bool) -> Optional[Manag
 
 
 _POLICY_CACHE: dict = {}
+# Whether ``machine_policy`` reads the registry. Only code in this process can turn it off (the test
+# suite does, so a real policy on a dev or CI box cannot leak in); no environment variable can.
+READ_MACHINE_POLICY = True
 
 
 def machine_policy() -> Optional[ManagedPolicy]:
     """The Windows machine policy naming the managed folder, or None when there is none (every
-    non-Windows host; also inside the test suite, so a real policy on a CI box cannot leak in)."""
-    # The environment alone is user-controlled, not evidence of a running test suite.
-    if os_family() != "win32" or ("pytest" in sys.modules and _under_pytest()):
+    non-Windows host; also when ``READ_MACHINE_POLICY`` is off)."""
+    if os_family() != "win32" or not READ_MACHINE_POLICY:
         return None
     now = time.monotonic()
     with _CACHE_LOCK:

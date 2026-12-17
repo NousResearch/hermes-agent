@@ -523,6 +523,17 @@ def test_diff_route_refuses_sensitive_file_inside_repo(client, repo, route):
     assert "IN-REPO-SECRET" not in resp.text
 
 
+def test_review_list_rows_are_explicitly_root_relative(client, repo):
+    sub = repo / "pkg"
+    sub.mkdir()
+    (sub / "a.txt").write_text("nested only\n", encoding="utf-8")
+    url = "/api/git/review/diff"
+    params = {"path": str(sub), "file": "a.txt"}
+    assert "+nested only" in client.get(url, params=params).json()["diff"]
+    assert "+three" in client.get(url, params={**params, "row": True}).json()["diff"]
+    assert client.get(url, params={**params, "row": True, "file": "../a.txt"}).status_code == 403
+
+
 @pytest.mark.parametrize("route", _DIFF_ROUTES)
 def test_diff_route_serves_repo_files_from_a_subdirectory(client, repo, route):
     sub = repo / "pkg"

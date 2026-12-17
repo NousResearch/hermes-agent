@@ -205,6 +205,7 @@ function remoteGitVia(api: GitApi): GitBridge {
             base: baseRef,
             file: filePath,
             path: repoPath,
+            row: true,
             scope,
             staged
           })

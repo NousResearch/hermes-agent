@@ -73,6 +73,7 @@ describe('desktop git facade', () => {
     await expect(desktopGit()?.review.diff('/srv/work', 'a.txt', 'uncommitted', null, false)).resolves.toBe(
       'remote-diff'
     )
+    expect(api).toHaveBeenLastCalledWith({ path: expect.stringContaining('&row=true') })
 
     expect(repoStatus).not.toHaveBeenCalled()
   })

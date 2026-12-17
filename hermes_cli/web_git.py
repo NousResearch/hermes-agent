@@ -660,6 +660,8 @@ def _single_file_diff(cwd: str, args: list[str], file_path: str, *, run: _GitRun
     directories, including deleted ones, which is refused."""
     row = _row_rel(cwd, file_path)
     if row is None:
+        if not repo_root(cwd):
+            return ""  # No safe repository environment: never attempt a diff.
         raise RuntimeError("Path is outside the repository")
     rel = row[1]
     literal = f":(top,literal){rel}"

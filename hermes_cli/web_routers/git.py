@@ -210,10 +210,12 @@ def _diff_target(file: str, cwd: str, request: Request, *, row: bool = False) ->
 @router.get("/api/git/review/diff")
 async def git_review_diff_route(
     path: str, file: str, request: Request,
-    scope: str = "uncommitted", base: Optional[str] = None, staged: bool = False
+    scope: str = "uncommitted", base: Optional[str] = None, staged: bool = False, row: bool = False
 ):
     cwd = _git_path(path)
-    target = await asyncio.to_thread(partial(_diff_target, file, cwd, request, row=True))
+    # List rows are root-relative. Older clients send paths relative to the open folder
+    # and expect in-repository symlinks to resolve to their targets.
+    target = await asyncio.to_thread(partial(_diff_target, file, cwd, request, row=row))
     return {"diff": await _git_op(_web_git.review_diff, cwd, target, scope, base, staged)}
 
 

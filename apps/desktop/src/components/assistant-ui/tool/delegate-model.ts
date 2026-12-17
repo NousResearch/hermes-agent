@@ -1,5 +1,5 @@
 import { firstStringField, normalize } from '@/lib/text'
-import type { SubagentProgress, SubagentStatus } from '@/store/subagents'
+import { type SettledSubagentOutcome, subagentCallKey, type SubagentStatus } from '@/store/subagents'
 
 import { numberValue, parseMaybeObject } from './fallback-model'
 
@@ -114,7 +114,10 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
   })
 }
 
-function fromSubagent(live: SubagentProgress, fallbackId: string, fallbackGoal: string): DelegateRow {
+/** A child as the card reads it: a live store row, or a pruned child's compact outcome. */
+type DelegateChild = SettledSubagentOutcome
+
+function fromSubagent(live: DelegateChild, fallbackId: string, fallbackGoal: string): DelegateRow {
   return {
     activity: live.stream.map(entry => entry.text).filter(Boolean),
     durationSeconds: live.durationSeconds,
@@ -154,7 +157,7 @@ const sameDelegation = (childDelegationId: string | undefined, callDelegationId:
 
 export function mergeDelegateRows(
   rows: readonly DelegateRow[],
-  live: readonly SubagentProgress[],
+  live: readonly DelegateChild[],
   toolCallId = ''
 ): DelegateRow[] {
   if (live.length === 0) {
@@ -163,7 +166,7 @@ export function mergeDelegateRows(
 
   const unclaimed = [...live]
 
-  const claim = (predicate: (candidate: SubagentProgress) => boolean): SubagentProgress | undefined => {
+  const claim = (predicate: (candidate: DelegateChild) => boolean): DelegateChild | undefined => {
     const index = unclaimed.findIndex(predicate)
 
     return index >= 0 ? unclaimed.splice(index, 1)[0] : undefined
@@ -187,7 +190,7 @@ export function mergeDelegateRows(
 
   // A child stamped with another call's delegation id is never this row's. A
   // child with no id (its batch had no live-transcript id) stays fuzzy-joinable.
-  const ours = (row: DelegateRow, c: SubagentProgress): boolean =>
+  const ours = (row: DelegateRow, c: DelegateChild): boolean =>
     !row.delegationId || !c.delegationId || sameDelegation(c.delegationId, row.delegationId)
 
   const byGoal = rows.map(
@@ -202,6 +205,27 @@ export function mergeDelegateRows(
 
     return matched ? fromSubagent(matched, row.id, row.goal) : row
   })
+}
+
+/**
+ * The pruned outcomes that belong to this call, and only those: its delegation
+ * id (async units included) or the delegate fallback's rows for this tool call.
+ * A call with neither (a refused call, a foreground call whose result has not
+ * landed) gets none, so an earlier call's finished child can never settle one
+ * of its rows by sharing a goal string.
+ */
+export function settledOutcomesForCall(
+  settled: readonly SettledSubagentOutcome[],
+  rows: readonly DelegateRow[],
+  toolCallId = ''
+): SettledSubagentOutcome[] {
+  const keys = new Set(rows.map(row => row.delegationId ?? '').filter(Boolean))
+
+  if (toolCallId) {
+    keys.add(`delegate-tool:${toolCallId}:`)
+  }
+
+  return keys.size ? settled.filter(item => keys.has(subagentCallKey(item))) : []
 }
 
 export const isDelegateRowLive = (status: DelegateRowStatus): boolean => status === 'running' || status === 'queued'

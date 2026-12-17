@@ -22,7 +22,7 @@ import type { CloudBrowserSignInCopy } from './types_cloud_sign_in'
 import type { ConnectorAccountsTranslations, ConnectorCardTranslations } from './types_connectors'
 import type { CronControlCopy } from './types_cron_control'
 import type { DataPolicyErrorCopy } from './types_data_policy'
-import type { GatewayGroupOpenCopy, SkillDeepLinkCopy } from './types_deep_links'
+import type { GatewayGroupOpenCopy, LaunchDraftCopy, SkillDeepLinkCopy } from './types_deep_links'
 import type { ExternalOpenFailedCopy } from './types_external_open'
 import type { FirstRunCopy } from './types_first_run'
 import type { GatewayAutostartCopy } from './types_gateway_autostart'
@@ -2219,6 +2219,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     resetToMine: string
   }
   gatewayGroupOpen: GatewayGroupOpenCopy
+  launchDraft: LaunchDraftCopy
   agents: {
     extendedTranscript: string
     transcriptTruncated: string

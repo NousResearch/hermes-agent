@@ -50,6 +50,16 @@ export const zhHantOverrides = {
       'composer.dictate': '開始 / 停止語音聽寫'
     }
   },
+  launchDraft: {
+    openedTitle: (source: string) => `來自 ${source} 的草稿`,
+    opened: '未傳送。請檢查後再按傳送。',
+    slash: '未傳送。它以斜線指令開頭，傳送後會執行該指令。',
+    keptTitle: '已保留你未傳送的訊息',
+    kept: (source: string) => `來自 ${source} 的草稿未加入。請傳送或清除這則訊息，然後重新開啟草稿。`,
+    refusedTitle: (source: string) => `未開啟來自 ${source} 的草稿`,
+    tooLarge: (limitKb: number) => `它超過 ${limitKb} KB。請縮短後再試一次。`,
+    unreadable: '無法將其讀取為文字。'
+  },
   gatewayGroupOpen: {
     opening: '正在開啟群組聊天…',
     lookupFailed: "無法在閘道上查找此群組，請重試。",

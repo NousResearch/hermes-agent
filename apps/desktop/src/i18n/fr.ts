@@ -69,6 +69,16 @@ export const frOverrides = {
     labels: 'Étiquettes'
   },
   simplifiedAgents: simplifiedAgentsCopy['fr'],
+  launchDraft: {
+    openedTitle: (source: string) => `Brouillon de ${source}`,
+    opened: 'Non envoyé. Relisez-le, puis appuyez sur Envoyer.',
+    slash: 'Non envoyé. Il commence par une commande slash : l’envoyer exécute cette commande.',
+    keptTitle: 'Votre message non envoyé a été conservé',
+    kept: (source: string) => `Le brouillon de ${source} n’a pas été ajouté. Envoyez ou effacez ce message, puis rouvrez le brouillon.`,
+    refusedTitle: (source: string) => `Brouillon de ${source} non ouvert`,
+    tooLarge: (limitKb: number) => `Il dépasse ${limitKb} Ko. Raccourcissez-le et réessayez.`,
+    unreadable: 'Il n’a pas pu être lu comme du texte.'
+  },
   gatewayGroupOpen: {
     opening: 'Ouverture de la discussion de groupe…',
     lookupFailed: "Impossible de retrouver ce groupe sur la passerelle. Réessayez.",

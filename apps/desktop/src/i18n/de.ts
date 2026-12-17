@@ -69,6 +69,16 @@ export const deOverrides = {
     labels: 'Labels'
   },
   simplifiedAgents: simplifiedAgentsCopy['de'],
+  launchDraft: {
+    openedTitle: (source: string) => `Entwurf von ${source}`,
+    opened: 'Nicht gesendet. Prüfe ihn und drücke dann Senden.',
+    slash: 'Nicht gesendet. Er beginnt mit einem Slash-Befehl; beim Senden wird dieser Befehl ausgeführt.',
+    keptTitle: 'Deine ungesendete Nachricht wurde behalten',
+    kept: (source: string) => `Der Entwurf von ${source} wurde nicht eingefügt. Sende oder leere diese Nachricht und öffne den Entwurf dann erneut.`,
+    refusedTitle: (source: string) => `Entwurf von ${source} nicht geöffnet`,
+    tooLarge: (limitKb: number) => `Er ist größer als ${limitKb} KB. Kürze ihn und versuche es erneut.`,
+    unreadable: 'Er konnte nicht als Text gelesen werden.'
+  },
   gatewayGroupOpen: {
     opening: 'Gruppenchat wird geöffnet…',
     lookupFailed: "Diese Gruppe konnte auf dem Gateway nicht gefunden werden. Versuche es erneut.",

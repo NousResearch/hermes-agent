@@ -297,3 +297,103 @@ async def test_a_compressed_run_continues_from_its_live_tip(owner, tmp_path, mon
     assert owner.persistence.bindings.receipt(sid).policy['source'] == 'gui'
     assert owner.persistence.sessions.get(child).model_config.get(CONTINUED) is True
     assert INBOX_MARKER in owner.persistence.sessions.get(child).model_config
+
+
+@pytest.mark.asyncio
+async def test_interrupted_cron_admission_settled_at_boot_ends_run_session_and_clears_inbox_running(owner, tmp_path, monkeypatch):
+    """Boot recovery settling an interrupted cron admission must end the cron run session so
+    Inbox does not keep it badged as running and allows continuing it (#171478)."""
+    from gateway.config import GatewayConfig, Platform
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path, ended=False)
+    owner.persistence.admissions.admit(
+        epoch=owner.epoch, principal_id=CRON_PRINCIPAL_ID, session_id=sid,
+        request_id='cron:job-1:fire-1', payload={'text': 'run'})
+    claimed = owner.persistence.admissions.claim(epoch=owner.epoch, session_id=sid)
+    assert claimed is not None
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    restarted_store = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    try:
+        runner = SimpleNamespace(_session_db=restarted_store.persistence, session_store=restarted_store,
+                                 _draining=False, _handle_message=lambda _e: None,
+                                 _adapter_for_source=lambda _s: None, adapters={Platform.LOCAL: SimpleNamespace()})
+        owner2 = await initialize_session_authority(runner, profile_id=owner.profile_id, instance_id='owner-2')
+        row = restarted_store.persistence.sessions.get(sid)
+        assert row is not None and row.ended_at is not None
+        assert row.end_reason == 'cron_incomplete_no_output'
+
+        listed = await list_items(_connection(owner2), None, {})
+        assert len(listed['items']) == 1 and listed['items'][0]['running'] is False
+
+        await continue_if_inbox(_connection(owner2), SessionRef(owner2.profile_id, sid))
+        assert restarted_store.persistence.bindings.receipt(sid).policy['source'] == 'gui'
+    finally:
+        restarted_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_cron_admission_settled_on_drain_ends_run_session(owner, tmp_path):
+    """In-process unattended settlement (lost managed worker) also ends the cron run session (#171478)."""
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authority import LiveSession
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import list_items
+    from gateway.session_unattended_unknown import settle_unattended_unknown
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+
+    sid = _filed_run(owner, tmp_path, ended=False)
+    owner.sessions[sid] = LiveSession(SessionSource(platform=Platform.LOCAL, chat_id=sid), sid)
+    owner.persistence.admissions.admit(
+        epoch=owner.epoch, principal_id=CRON_PRINCIPAL_ID, session_id=sid,
+        request_id='cron:job-1:fire-1', payload={'text': 'run'})
+    claimed = owner.persistence.admissions.claim(epoch=owner.epoch, session_id=sid)
+    assert owner.persistence.admissions.mark_unknown(
+        epoch=owner.epoch, admission_id=claimed.admission_id, generation=claimed.generation) == 'unknown'
+
+    assert await settle_unattended_unknown(owner, SessionRef(owner.profile_id, sid)) is True
+    row = owner.persistence.sessions.get(sid)
+    assert row is not None and row.ended_at is not None
+    assert row.end_reason == 'cron_incomplete_no_output'
+    listed = await list_items(_connection(owner), None, {})
+    assert listed['items'][0]['running'] is False
+
+
+@pytest.mark.asyncio
+async def test_inbox_treats_terminal_cron_admission_as_not_running_even_if_ended_at_is_null(owner, tmp_path, monkeypatch):
+    """Orphaned rows with ended_at=NULL but a terminal cron admission still report running=False
+    and allow continuation, while an active started admission stays running=True."""
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path, ended=False)
+    owner.persistence.admissions.admit(
+        epoch=owner.epoch, principal_id=CRON_PRINCIPAL_ID, session_id=sid,
+        request_id='cron:job-1:fire-1', payload={'text': 'run'})
+    claimed = owner.persistence.admissions.claim(epoch=owner.epoch, session_id=sid)
+
+    listed_active = await list_items(_connection(owner), None, {})
+    assert listed_active['items'][0]['running'] is True
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    assert owner.persistence.bindings.receipt(sid).policy['source'] == 'cron'
+
+    owner.persistence.admissions.settle(
+        epoch=owner.epoch, admission_id=claimed.admission_id,
+        generation=claimed.generation, outcome='interrupted')
+    assert owner.persistence.sessions.get(sid).ended_at is None
+
+    listed_settled = await list_items(_connection(owner), None, {})
+    assert listed_settled['items'][0]['running'] is False
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    assert owner.persistence.bindings.receipt(sid).policy['source'] == 'gui'

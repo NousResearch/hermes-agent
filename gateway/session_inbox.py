@@ -22,6 +22,7 @@ import json
 from dataclasses import asdict, replace
 from functools import partial
 
+from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 from persistence.core.errors import AuthorityRefusal
 
 from cron.inbox import INBOX_MARKER
@@ -57,6 +58,18 @@ def continuing_surface(actor, transport):
     return 'gui' if not terminal and 'session:operator' in getattr(actor, 'capabilities', ()) else 'cli'
 
 
+def _cron_admission_terminal(store, session_id: str) -> bool:
+    """True when the cron run's own admission has already settled terminal (protects against
+    pre-existing or early-return rows whose ``ended_at`` remained NULL)."""
+    lineage = store.lineage.lineage(session_id)
+    owner = lineage[0] if lineage else session_id
+    cron_rows = [
+        row for row in store.admissions.list(session_id=owner, pending_only=False)
+        if row.principal_id == CRON_PRINCIPAL_ID
+    ]
+    return bool(cron_rows) and all(row.status == 'terminal' for row in cron_rows)
+
+
 def _item(store, session_id):
     record = store.sessions.get(session_id)
     if record is None or not isinstance(marker := (record.model_config or {}).get(INBOX_MARKER), dict):
@@ -67,10 +80,11 @@ def _item(store, session_id):
     # mark-unread (``set_read(False)`` writes the 0 watermark) does.
     continued = bool((record.model_config or {}).get(CONTINUED))
     unread = record.last_read_at == 0 if continued else bool(summary is not None and summary.unread)
+    running = record.ended_at is None and not continued and not _cron_admission_terminal(store, session_id)
     return {'session_id': str(session_id), 'job_id': str(marker.get('job_id') or ''),
             'job_name': str(marker.get('job_name') or marker.get('job_id') or ''),
             'delivered_at': float(marker.get('delivered_at') or 0), 'preview': str(marker.get('preview') or ''),
-            'unread': unread, 'running': record.ended_at is None and not continued}
+            'unread': unread, 'running': running}
 
 
 def _list(store, limit):
@@ -117,7 +131,8 @@ def _continuable(store, session_id):
     lineage = store.lineage.lineage(session_id)
     owner = lineage[0] if lineage else session_id
     record = store.sessions.get(store.lineage.tip(owner) or owner)
-    if record is None or record.ended_at is None or not isinstance((record.model_config or {}).get(INBOX_MARKER), dict):
+    if (record is None or (record.ended_at is None and not _cron_admission_terminal(store, owner))
+            or not isinstance((record.model_config or {}).get(INBOX_MARKER), dict)):
         return None
     stored = store.bindings.receipt(owner).policy
     if stored.get('source') != 'cron':

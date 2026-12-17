@@ -310,6 +310,72 @@ def test_background_fail_fast_keeps_keys_trigger_and_stop_cause_through_to_the_p
     assert "Not started: task 1 in this group failed" in text
 
 
+def test_queued_child_is_stoppable_by_id_from_the_dispatch_handle(monkeypatch):
+    """Concurrency 1, detached: the handle's ids for the two queued children are live in list and stop; the stopped
+    one never starts, says so in the unit's result, and leaves the registry."""
+    from agent.subagents.registry import _active_subagents
+    from tests.tools.test_async_delegation import _drain_one
+
+    first_may_finish, launched = threading.Event(), []
+
+    def run(task_index, goal, child=None, parent_agent=None, **kw):
+        launched.append(task_index)
+        assert task_index != 0 or first_may_finish.wait(30)
+        return _entry(task_index)
+
+    _install(monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 3}, run)
+    parent = _parent()
+    handle = json.loads(dt.delegate_task(tasks=_tasks(3), background=True, parent_agent=parent))
+    assert handle["status"] == "dispatched" and handle["subagent_ids"] == ["sa-0", "sa-1", "sa-2"], handle
+
+    listed = {e["subagent_id"]: e["status"] for e in json.loads(dt.delegate_task(action="list", parent_agent=parent))["subagents"]}
+    assert listed["sa-1"] == listed["sa-2"] == "queued"
+    stop = json.loads(dt.delegate_task(action="stop", subagent_id="sa-2", parent_agent=parent))
+    assert stop["status"] == "interrupt_requested" and "never start" in stop["note"], stop
+    first_may_finish.set()
+
+    done = _drain_one(timeout=30)
+    by_index = {r["task_index"]: r for r in done["results"]}
+    assert by_index[2]["status"] == "cancelled" and by_index[2]["not_started"] is True
+    assert by_index[1]["status"] == "completed" and launched == [0, 1]
+    assert "sa-2" not in _active_subagents
+
+
+def test_stop_landing_before_the_run_prevents_its_start_and_drops_the_registration():
+    """No slot gate in the way (a call within its window): a stop by id on the queued registration still wins over
+    the later run, which never begins a turn, closes the child and forgets it."""
+    from agent.subagents.child_run import _register_child
+    from agent.subagents.registry import _active_subagents
+
+    class _Built(_Child):
+        closed = False
+
+        def run_conversation(self, **kw):
+            raise AssertionError("a stopped queued child must never start a turn")
+
+        def close(self):
+            self.closed = True
+
+    parent, child = _parent(), _Built(7)
+    _register_child(child, parent, "queued goal", owner_session_id=None, owner_transport=None,
+                    owner_session_record=None, status="queued")
+    stop = json.loads(dt.delegate_task(action="stop", subagent_id="sa-7", parent_agent=parent))
+    assert stop["status"] == "interrupt_requested", stop
+
+    entry = dt._run_single_child(7, "queued goal", child=child, parent_agent=parent)
+    assert entry["status"] == "cancelled" and entry["not_started"] is True
+    assert child.closed and "sa-7" not in _active_subagents
+
+
+@pytest.fixture(autouse=True)
+def _no_registry_leaks():
+    from agent.subagents.registry import _active_subagents, _active_subagents_lock
+    yield
+    with _active_subagents_lock:
+        for sid in [s for s in _active_subagents if s.startswith("sa-")]:
+            _active_subagents.pop(sid, None)
+
+
 @pytest.fixture(autouse=True)
 def _no_live_transcripts(monkeypatch):
     monkeypatch.setattr("agent.subagents.live_log.create_live_transcripts", lambda *a, **k: (None, [], []))

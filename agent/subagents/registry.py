@@ -104,6 +104,17 @@ def _unregister_subagent(subagent_id: str, *, agent: Any = None, stopping: bool 
         return retained
 
 
+def _forget_queued_subagent(subagent_id: Optional[str], agent: Any) -> None:
+    """Drop the queued registration of a child that never started (exact agent identity; a running record is
+    left to its run's own cleanup). Nothing ran, so nothing is retained for attribution or continue."""
+    if not subagent_id:
+        return
+    with _active_subagents_lock:
+        record = _active_subagents.get(subagent_id)
+        if record is not None and record.get("agent") is agent and record.get("status") == "queued":
+            _active_subagents.pop(subagent_id, None)
+
+
 def _mark_subagent_resumable(subagent_id: str, retained: Optional[dict[str, Any]]) -> None:
     """Publish readiness only for this cleanup's retained generation, never a replacement run."""
     with _active_subagents_lock:
@@ -288,7 +299,7 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
     for r in records:
         if not _owns_subagent_record(r, parent_agent):
             continue
-        started = r.get("started_at")
+        started = r.get("started_at") if r.get("status") != "queued" else None
         entries.append({
             "subagent_id": r.get("subagent_id"),
             "parent_id": r.get("parent_id"),
@@ -345,7 +356,13 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
     if outcome is None:
         return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, stop, or continue.")
     status, note, failure = outcome
+    queued = record.get("status") == "queued"
+    if queued and action == "steer":
+        return tool_error(f"Subagent '{sid}' is still queued for a free slot and cannot take steering yet. Stop it "
+                          "and spawn a corrected task, or steer it once action='list' shows it running.")
     ok = interrupt_subagent(sid) if action == "stop" else steer_subagent(sid, message.strip())
+    if ok and queued:
+        note = "It was still queued for a free slot: it will never start, and the call reports it as not started."
     if ok:
         return json.dumps({"action": action, "subagent_id": sid, "status": status, "note": note}, ensure_ascii=False)
     return tool_error(failure.format(sid=sid))

@@ -36,7 +36,7 @@ from agent.subagents.config import (
     _resolve_child_runtime,
     _subagent_auto_approve, _subagent_auto_deny,
 )
-from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
+from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _release_unstarted_child, _run_batch
 from agent.subagents.waves import WaveGate
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
@@ -45,8 +45,8 @@ from agent.subagents.progress import (
 )
 from agent.subagents.registry import (
     _CONTROL_ACTIONS, _active_subagents, _active_subagents_lock, _capture_gateway_steer_authority,
-    _handle_control_action, _is_descendant_of, _owns_subagent_record, _register_subagent, _unregister_subagent,
-    get_subagent_attribution, interrupt_subagent, is_spawn_paused, list_active_subagents, set_spawn_paused,
+    _forget_queued_subagent, _handle_control_action, _is_descendant_of, _owns_subagent_record, _register_subagent,
+    _unregister_subagent, get_subagent_attribution, interrupt_subagent, is_spawn_paused, list_active_subagents, set_spawn_paused,
     steer_subagent,
 )
 from tools.delegate_tool_tasks import (
@@ -402,6 +402,15 @@ def _build_child_agent(
         )
     return child
 
+
+def _stopped_before_start(task_index: int, child: Any, parent_agent: Any) -> dict[str, Any]:
+    """A queued child stopped by id before its slot: it never starts (no workspace, no turn), and its card row and
+    registration end like any other never-started child."""
+    why = "Stopped before it started: it was still waiting for a free slot."
+    _release_unstarted_child(parent_agent, child, why)
+    return {**_fabricated_entry(task_index, "cancelled", why, child), "not_started": True}
+
+
 def _run_single_child(
     task_index: int, goal: str, child=None, parent_agent=None, *, owner_session_id: Optional[str] = None,
     owner_transport: Any = None, owner_session_record: Any = None, **_kwargs,
@@ -420,6 +429,8 @@ def _run_single_child(
     * ``"completed"``       — normal finish. See #97655.
     """
     child_progress_cb = getattr(child, "tool_progress_callback", None)
+    if getattr(child, "_delegate_stop_requested", False) is True:  # stopped by id while it was still queued
+        return _stopped_before_start(task_index, child, parent_agent)
     child_pool = leased_cred_id = None
     try:
         child_pool, leased_cred_id = _lease_child_credential(child)
@@ -439,6 +450,7 @@ def _run_single_child(
             with _quiet("Failed to release credential lease: %s"):
                 child_pool.release_lease(leased_cred_id)
         release_unstarted(child)
+        _forget_queued_subagent(getattr(child, "_subagent_id", None), child)
         _detach_child(parent_agent, child)
         _close_child(child, "Failed to close a child after startup failed")
         raise

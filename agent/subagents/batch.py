@@ -16,13 +16,15 @@ from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
 from agent.subagents.background import _new_delegation_id, record_unit_child
-from agent.subagents.child_run import _attach_child, _close_child, _detach_child, _fabricated_entry, _signal_child_stop
+from agent.subagents.child_run import (
+    _attach_child, _close_child, _detach_child, _fabricated_entry, _register_child, _signal_child_stop,
+)
 from agent.subagents.config import _get_max_async_children
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, _safe_progress, describe_subagent_failure,
     format_batch_tag,
 )
-from agent.subagents.registry import _capture_gateway_steer_authority
+from agent.subagents.registry import _capture_gateway_steer_authority, _forget_queued_subagent
 from agent.subagents.results import _finalize_child_results
 from agent.subagents.waves import WaveGate
 
@@ -152,7 +154,7 @@ def _waiting_on_resume(entry: dict[str, Any]) -> bool:
     return waiting_on_resume(entry)
 
 
-def _release_unstarted_child(batch: _Batch, child: Any, why: str) -> None:
+def _release_unstarted_child(parent_agent: Any, child: Any, why: str) -> None:
     """Teardown for a child whose run never started (``_run_single_child``'s finally never runs for it). Its card row
     was announced queued, so it gets the one terminal event a run would have sent, through the child's own relay
     (owner identity stamped) and while it is still attached to its parent."""
@@ -160,7 +162,8 @@ def _release_unstarted_child(batch: _Batch, child: Any, why: str) -> None:
     _safe_progress(getattr(child, "tool_progress_callback", None), "subagent.complete", preview=why,
                    status="interrupted", summary=why, duration_seconds=0)
     release_unstarted(child)
-    _detach_child(batch.parent_agent, child)
+    _forget_queued_subagent(getattr(child, "_subagent_id", None), child)
+    _detach_child(parent_agent, child)
     _close_child(child, "Failed to close a subagent that never started")
 
 def _run_gated(batch: _Batch, gate: Any, honor_parent_interrupt: bool, i: int, task: dict[str, Any],
@@ -172,7 +175,7 @@ def _run_gated(batch: _Batch, gate: Any, honor_parent_interrupt: bool, i: int, t
     if entry is not None:
         return entry
     why = "Stopped while waiting for the batch's shared prompt cache"
-    _release_unstarted_child(batch, child, why)
+    _release_unstarted_child(batch.parent_agent, child, why)
     return _fabricated_entry(i, "interrupted", why, child)
 
 def _run_waved(batch: _Batch, run: Any, honor_parent_interrupt: bool, i: int, task: dict[str, Any],
@@ -187,7 +190,7 @@ def _run_waved(batch: _Batch, run: Any, honor_parent_interrupt: bool, i: int, ta
         release_unstarted=unstarted.append,
     )
     for never_ran in unstarted:
-        _release_unstarted_child(batch, never_ran, str(entry.get("error") or "Never started"))
+        _release_unstarted_child(batch.parent_agent, never_ran, str(entry.get("error") or "Never started"))
     return entry
 
 def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interrupt: bool) -> None:
@@ -262,7 +265,7 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
         executor.shutdown(wait=not interrupted, cancel_futures=interrupted)
         for future, idx in futures.items() if interrupted else ():
             if future.cancelled():  # queued behind max_concurrent_children: never started, so never cleaned up
-                _release_unstarted_child(batch, _child_by_index.get(idx), "Parent agent interrupted before this task started")
+                _release_unstarted_child(batch.parent_agent, _child_by_index.get(idx), "Parent agent interrupted before this task started")
     results.sort(key=lambda r: r["task_index"])  # match input order
 
 def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True) -> dict:
@@ -608,8 +611,17 @@ def _refuse_detached_only(batch: _Batch, why: str) -> str:
         # The scheduler refunds this refusal. A separate hand-back would clear its claim first.
         if getattr(child, "_delegate_stop_requested", False) is not True:
             child._delegate_claim = None
-        _release_unstarted_child(batch, child, why)
+        _release_unstarted_child(batch.parent_agent, child, why)
     return tool_error(f"Not continued: {why}.")
+
+
+def _register_queued(batch: _Batch) -> None:
+    """Register every built child as ``queued`` before any runner exists, so the ``subagent_ids`` a detached handle
+    returns (and list/stop, TUI included) reach a child still waiting for its slot. Its run re-registers it as
+    running; a child that never starts is dropped by ``_release_unstarted_child``."""
+    for i, task, child in batch.children:
+        with _quiet("Could not register queued subagent %d", i):
+            _register_child(child, batch.parent_agent, task["goal"], status="queued", **batch.owner_kwargs())
 
 
 def _run_batch(batch: _Batch, background: bool) -> str:
@@ -619,6 +631,7 @@ def _run_batch(batch: _Batch, background: bool) -> str:
     begin_delegation_run(
         batch.task_list, subagents=len(batch.children), depth=getattr(batch.parent_agent, "_delegate_depth", 0) + 1,
     )
+    _register_queued(batch)
     if batch.detached_only or (background and not session_joins_delegation(batch.parent_agent)):
         return _dispatch_background(batch)
     return json.dumps(_execute_and_aggregate(batch), ensure_ascii=False)

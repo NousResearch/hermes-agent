@@ -7,6 +7,7 @@ import tempfile
 from hypothesis import example, given, settings, strategies as st
 import pytest
 
+from hermes_cli import version_info
 from hermes_cli.update_channel import STABLE_TAG_RE
 from hermes_cli.version_info import (
     VersionInfo,
@@ -325,7 +326,7 @@ def _tagged_histories(draw) -> tuple[list[tuple[tuple[int, ...], int]], dict[str
 def test_described_name_can_point_to_an_unmerged_release(tmp_path):
     def git(*args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-                       cwd=tmp_path, check=True, capture_output=True,
+                       cwd=tmp_path, check=True, capture_output=True, stdin=subprocess.DEVNULL,
                        env={**os.environ, "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"})
 
     git("init", "-q")
@@ -337,6 +338,33 @@ def test_described_name_can_point_to_an_unmerged_release(tmp_path):
     git("checkout", "--detach", "HEAD~1")
 
     assert _git_version_info(tmp_path).display_version == "1.1.0"
+
+
+@pytest.mark.parametrize("failed_check", [None, subprocess.CompletedProcess([], 128)])
+def test_an_unanswered_ancestry_check_falls_back_to_the_full_walk(tmp_path, monkeypatch, failed_check):
+    """A newer release whose check cannot answer must not be read as unmerged: an older reachable
+    candidate would then win over it."""
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                              cwd=tmp_path, check=True, capture_output=True, stdin=subprocess.DEVNULL, text=True,
+                              env={**os.environ, "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}).stdout
+
+    git("init", "-q")
+    git("commit", "--allow-empty", "-qm", "older")
+    git("tag", "v1.0.0")
+    git("commit", "--allow-empty", "-qm", "newer")
+    git("tag", "v1.0.1")
+    real_git = version_info._git
+
+    def unanswered_for_newer(repo_dir, *args):
+        if args[:2] == ("merge-base", "--is-ancestor") and args[2] == "refs/tags/v1.0.1":
+            return failed_check
+        return real_git(repo_dir, *args)
+
+    monkeypatch.setattr(version_info, "_git", unanswered_for_newer)
+
+    tags = git("tag", "--list", "v[0-9]*")
+    assert version_info._merged_release(tmp_path, tags, "v1.0.0-1-gdeadbee") == ("1.0.1", 0)
 
 
 @given(history=_tagged_histories())

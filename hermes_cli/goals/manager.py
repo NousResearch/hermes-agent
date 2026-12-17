@@ -1142,7 +1142,8 @@ _JUDGE_CONFIG_HINT = (
 
 def _identity(state: GoalState) -> tuple:
     """What a slow judge's save must still match: the same goal, in the same round."""
-    return (state.created_at, state.goal, state.round)
+    return (state.created_at, state.goal, state.round, state.status, state.paused_reason,
+            state.waiting_since, state.waiting_on_pid, state.waiting_on_session, state.waiting_until)
 
 
 class GoalManager:
@@ -1157,7 +1158,7 @@ class GoalManager:
         self.session_id = session_id
         self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
         self._state: Optional[GoalState] = load_goal(session_id)
-        self._judged: Optional[tuple[float, str]] = None
+        self._judged: Optional[tuple] = None
         self.superseded = False
 
     @contextlib.contextmanager
@@ -1247,6 +1248,8 @@ class GoalManager:
                 self.superseded = True
                 return state
             self.superseded = not db.state_meta.replace(key, raw, state.to_json())
+            if not self.superseded:
+                self._judged = _identity(state)  # a barrier may clear before the verdict is saved
             return state
         save_goal(self.session_id, state)
         return state
@@ -1548,7 +1551,7 @@ class GoalManager:
         self._save()
         return True
 
-    def is_waiting(self) -> bool:
+    def is_waiting(self, *, resuming: bool = False) -> bool:
         """True iff a barrier is set AND not yet satisfied. A satisfied barrier is cleared here
         (lazy auto-clear) so the next evaluation resumes normal judging. A pid/session barrier
         also expires after ``_MAX_BARRIER_WAIT_S``: a watcher or poller that never exits would
@@ -1575,6 +1578,8 @@ class GoalManager:
                         self.session_id, s.waiting_on_session or s.waiting_on_pid, _MAX_BARRIER_WAIT_S)
             still = False
         if not still:
+            if resuming and count_active_delegations(self.session_id):
+                return True  # the CLI idle hook must not inject a reminder ahead of the results
             self.stop_waiting()
         return still
 
@@ -1620,6 +1625,8 @@ class GoalManager:
         state = self._state
         if state is None or not self.blocker_check_due():
             return _decision(state.status if state else None, False, None, "inactive", "no blocker check due", "")
+        if count_active_delegations(self.session_id):
+            return _decision("paused", False, None, "subagents", "waiting for results", "")
         blocker = (state.paused_reason or "")[len(NEEDS_USER_PAUSE_PREFIX):]
         if state.blocker_verify_pending:
             return self._blocker_miss(state, blocker, "the verify turn never reported")

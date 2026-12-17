@@ -733,7 +733,7 @@ class CLILoopsMixin:
                 return
             if not (state.waiting_on_pid is not None or state.waiting_on_session is not None or state.waiting_until):
                 return  # not parked
-            if mgr.is_waiting():
+            if mgr.is_waiting(resuming=True):
                 return  # barrier still holds (is_waiting() also applies the age cap)
             prompt = mgr.next_continuation_prompt()
             if prompt:

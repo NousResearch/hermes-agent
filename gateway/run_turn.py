@@ -1599,7 +1599,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         if pending_event is not None:
             next_source = getattr(pending_event, "source", None) or source
             if self._is_goal_continuation_event(pending_event) and not self._goal_still_active_for_session(
-                session_id, (getattr(pending_event, "metadata", None) or {}).get("goal_round"),
+                session_id, getattr(pending_event, "_goal_round", None),
             ):
                 logger.info("Discarding stale goal continuation for session %s", session_key or "?")
                 return result

@@ -355,7 +355,7 @@ class GatewayGoalsMixin:
 
     async def _post_turn_goal_continuation(
         self, *, session_entry: Any, source: Any, final_response: str,
-        run_generation: int | None = None, turn_received_at: float | None = None,
+        run_generation: int | None = None, turn_received_at: float | None = None, stop_epoch: int | None = None,
     ) -> None:
         """Run the goal judge after a gateway turn (AFTER delivery) and, if still active, enqueue a
         continuation through the adapter FIFO so a simultaneous real user message takes priority.
@@ -394,18 +394,20 @@ class GatewayGoalsMixin:
         prompt = decision.get("continuation_prompt") or ""
         if not decision.get("should_continue") or not prompt or source is None:
             return
-        await self._queue_goal_continuation(source, prompt, mgr.state)
+        await self._queue_goal_continuation(source, prompt, mgr.state, stop_epoch)
 
-    async def _queue_goal_continuation(self, source: Any, prompt: str, state: Any) -> None:
+    async def _queue_goal_continuation(self, source: Any, prompt: str, state: Any, stop_epoch: int | None) -> None:
         """Leave at most ONE continuation waiting per session and goal round: a trigger finding one
         already queued is coalesced into it. A started continuation is no longer waiting, so it never
         blocks the successor its own post-turn judgment asks for."""
         runner = cast("GatewayRunner", self)
         round_key = goal_round_key(state)
         _quick_key = runner._session_key_for_source(source)
-        if getattr(source, "platform", None) == Platform.LOCAL:
-            # A local session's adapter FIFO has no reader: its turns are authority admissions.
-            # Commit the continuation there, as main's TUI chained it after the turn.
+        from gateway.session_ingress import executing_admission
+        if stop_epoch is not None and runner._route_stop_epoch(_quick_key) != stop_epoch:
+            return
+        # A recovered turn or delegation report has no adapter task to drain a follow-up.
+        if source.platform == Platform.LOCAL or (executing_admission.get() and source.platform != Platform.API_SERVER):
             from gateway.session_automation import admit_route_wake, goal_wake_round
 
             def waiting(row) -> bool:  # runs inside the ordered admission write
@@ -414,11 +416,15 @@ class GatewayGoalsMixin:
                 return (is_goal and row.principal_id == "automation:" + _quick_key
                         and (row_round == round_key or (row_round is None and row.payload.get("text") == prompt)))
             try:
-                await admit_route_wake(self, runner._delivery_adapter_for(source), source, prompt, "goal-continuation",
-                                       request_id=f"{round_key}:{uuid.uuid4().hex}", coalesce=waiting)
+                if await admit_route_wake(self, runner._delivery_adapter_for(source), source, prompt, "goal-continuation",
+                                          request_id=f"{round_key}:{uuid.uuid4().hex}", coalesce=waiting, stop_epoch=stop_epoch):
+                    return
             except Exception:  # health: allow BLE001 -- best-effort like the FIFO enqueue below; traceback logged
-                logger.debug("goal continuation: local admission failed", exc_info=True)
-            return
+                logger.warning("goal continuation: admission failed", exc_info=True)
+                return
+            # Only a direct adapter handler without committed provenance needs the fallback.
+            if source.platform == Platform.LOCAL or not runner._adapter_drains_after_turn(_quick_key):
+                return
         # Enqueue via the adapter's FIFO so a user message already in flight preempts naturally.
         try:
             adapter = runner._delivery_adapter_for(source)
@@ -426,11 +432,11 @@ class GatewayGoalsMixin:
                 return
             pending = getattr(adapter, "_pending_messages", {}).get(_quick_key)
             # Check and enqueue in one loop step: nothing can admit a second one in between.
-            if any(runner._is_goal_continuation_event(e) and getattr(e, "metadata", {}).get("goal_round", round_key) == round_key
+            if any(runner._is_goal_continuation_event(e) and getattr(e, "_goal_round", None) in (None, round_key)
                    for e in (pending, *(runner._overflow_queue(_quick_key) or ()))):
                 return
             followup = self._synthetic_prompt_event(source, prompt)
-            followup.metadata["goal_round"] = round_key
+            followup._goal_round = round_key
             runner._enqueue_fifo(_quick_key, followup, adapter)
         except Exception as exc:  # health: allow BLE001 -- best-effort follow-up after reply delivery
             logger.debug("goal continuation: enqueue failed: %s", exc)
@@ -441,12 +447,14 @@ class GatewayGoalsMixin:
         (its completion wakes the parent, whose judgment queues the next one). Its still-queued
         siblings on the same route (duplicates an older build stacked) are cancelled first, so a
         backlog collapses to the one now running; user input and other producers are untouched."""
-        if not getattr(event, "internal", False) or event.source.platform != Platform.LOCAL:
-            return True
         from gateway.session_automation import goal_wake_round
-        is_goal, row_round = goal_wake_round(getattr(event, "message_id", None))
-        if not is_goal:  # the adapter-FIFO form is rechecked by ``_goal_still_active_for_session``
-            return True
+        row_round = getattr(event, "_goal_round", None)
+        if not row_round:
+            if not getattr(event, "internal", False):
+                return True
+            is_goal, row_round = goal_wake_round(getattr(event, "message_id", None))
+            if not is_goal:
+                return True
         if row_round is None:  # Only old builds could stack duplicates; never cancel a newer round.
             await self._cancel_waiting_goal_wakes(session_entry.session_key)
         sid = session_entry.session_id
@@ -488,7 +496,7 @@ class GatewayGoalsMixin:
             await withdraw_queued(authority, row)
 
     async def _run_post_turn_hooks(
-        self, *, agent_result: Any, source: Any, is_internal: bool, event: Any = None,
+        self, *, agent_result: Any, source: Any, is_internal: bool, event: Any = None, stop_epoch: int | None = None,
     ) -> None:
         """Run goal and loop bookkeeping after an agent turn returns."""
         from gateway.session_authorities import active_authority
@@ -529,7 +537,7 @@ class GatewayGoalsMixin:
         hooks = [("loop completion", functools.partial(self._post_turn_loop_completion, turn_id=tick))]
         if final_text.strip() and not failed:
             hooks.insert(0, ("goal continuation", functools.partial(
-                self._post_turn_goal_continuation, turn_received_at=getattr(event, "_received_at", None))))
+                self._post_turn_goal_continuation, stop_epoch=stop_epoch, turn_received_at=getattr(event, "_received_at", None))))
         for label, hook in hooks:
             try:
                 # Both hooks may defer a notice into this turn's post-delivery slot: each needs

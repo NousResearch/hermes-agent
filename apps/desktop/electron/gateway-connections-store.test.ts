@@ -5,8 +5,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 
+import { applyConnectionConfigAtomically } from './connection-config-apply'
 import { mergeConnectionInput, normalizeConnectionInput, normalizeRegistry } from './connection-registry'
 import {
   createGatewayConnectionsStore,
@@ -15,6 +16,7 @@ import {
   readLegacyUserDataRegistry,
   registryChanges
 } from './gateway-connections-store'
+import { createNativeAccessTokenCoordinator, NativeAuthChangedError } from './native-access-token'
 import { createNativeTokenCache, loadNativeTokenSet, persistNativeTokenSet } from './native-token-store'
 import { parseAgentTokenResponse } from './portal-oauth'
 
@@ -91,6 +93,77 @@ const hand = {
 }
 const machinePass = () =>
   parseAgentTokenResponse({ access_token: 'fixture', expires_in: 900 }, 'm1', Math.floor(Date.now() / 1000))
+
+function refreshFixture() {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
+  const desktop = createNativeTokenCache(store.nativeTokenIo(), url => url)
+  const web = createNativeTokenCache(store.nativeTokenIo(), url => url)
+  desktop.store(hand.url, tokenSet('old'))
+  const refresh = (mint: () => Promise<ReturnType<typeof tokenSet>>) => createNativeAccessTokenCoordinator({
+    normalizeBaseUrl: url => url,
+    tokenNeedsRefresh: () => true,
+    isRefreshAuthRejection: () => true,
+    loadTokens: desktop.load,
+    storeTokens: desktop.store,
+    clearTokens: desktop.clear,
+    commitRefresh: desktop.commitRefresh,
+    refreshTokens: mint
+  }).ensure(hand.url)
+
+  return { desktop, web, store, refresh }
+}
+
+test('a pending refresh cannot undo sign-out or clear a newer login on rejection', async () => {
+  const { desktop, web, refresh, store } = refreshFixture()
+  const pending = refresh(async () => tokenSet('stale'))
+  web.clear(hand.url)
+  await assert.rejects(pending, NativeAuthChangedError)
+  assert.equal(desktop.load(hand.url), null)
+  assert.equal(loadNativeTokenSet(hand.url, store.nativeTokenIo()), null)
+
+  desktop.store(hand.url, tokenSet('old'))
+  const replaced = refresh(async () => tokenSet('stale'))
+  web.store(hand.url, tokenSet('replacement'))
+  await assert.rejects(replaced, NativeAuthChangedError)
+  assert.equal(desktop.load(hand.url)?.accessToken, 'replacement')
+
+  const rejected = refresh(async () => { throw new Error('expired') })
+  web.store(hand.url, tokenSet('new'))
+  desktop.forgetMemory()
+  await assert.rejects(rejected, NativeAuthChangedError)
+  assert.equal(loadNativeTokenSet(hand.url, store.nativeTokenIo())?.accessToken, 'new')
+})
+
+test('a verified write failure keeps the rotation but an unreadable baseline withholds it', async () => {
+  const { desktop, store, refresh } = refreshFixture()
+  const rename = fs.renameSync
+  const failure = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === store.tokensFile) {
+      throw new Error('write failed')
+    }
+
+    rename(from, to)
+  })
+
+  try {
+    desktop.store(hand.url, tokenSet('login'))
+    assert.equal(desktop.load(hand.url)?.accessToken, 'login')
+    assert.equal(await refresh(async () => tokenSet('first')), 'first')
+    assert.equal(desktop.load(hand.url)?.accessToken, 'first')
+  } finally {
+    failure.mockRestore()
+  }
+
+  assert.equal(loadNativeTokenSet(hand.url, store.nativeTokenIo())?.accessToken, 'old')
+  assert.equal(await refresh(async () => tokenSet('second')), 'second')
+  assert.equal(loadNativeTokenSet(hand.url, store.nativeTokenIo())?.accessToken, 'second')
+  const pending = refresh(async () => tokenSet('unchecked'))
+  fs.writeFileSync(store.tokensFile, '{')
+  await assert.rejects(pending)
+  assert.equal(fs.readFileSync(store.tokensFile, 'utf8'), '{')
+})
 
 test('an adopted row loses the gateway machine pass on account detach', async () => {
   const { dir, root, userData } = scratch()
@@ -622,4 +695,72 @@ test('concurrent Electron remove preserves disconnectedCloudMachines alongside a
   ].join('\n')
   const { stdout } = await promisify(execFile)(python, ['-c', script], { env })
   assert.deepEqual(JSON.parse(stdout.trim()), [{ accountId: 'u1:o1', machineId: 'm1' }])
+})
+
+for (const name of ['connections.json', 'native-oauth-tokens.json']) {
+  test(`retries migration after a temporary read failure for ${name}`, () => {
+    const { root, userData } = scratch()
+    const store = storeFor(root, userData)
+    const file = path.join(userData, name)
+    fs.mkdirSync(file)
+    store.read()
+    fs.rmdirSync(file)
+    writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
+    writeJson(path.join(userData, 'native-oauth-tokens.json'), { [hand.url]: sealed(JSON.stringify(tokenSet('legacy'))) })
+
+    assert.ok(store.read().connections.some(row => row.id === hand.id))
+    assert.equal(createNativeTokenCache(store.nativeTokenIo(), url => url).load(hand.url)?.accessToken, 'legacy')
+  })
+}
+
+test('Apply and its rollback preserve a Webapp addition observed during preflight', async () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const previousRegistry = store.read()
+  const ids = () => store.readStrict().connections.map(row => row.id)
+  let applied: string[] = []
+
+  await assert.rejects(applyConnectionConfigAtomically({
+    previousRegistry,
+    nextRegistry: normalizeRegistry({ version: 2, connections: [hand] }),
+    previousConfig: {}, nextConfig: {}, writeConfig: () => {},
+    writeRegistry: store.write,
+    preflight: async () => {
+      const doc = readJson(store.file)
+      doc.connections.push({ id: 'web', kind: 'ssh', label: 'Web', host: 'w' })
+      writeJson(store.file, { ...doc, revision: doc.revision + 1 })
+      store.invalidate()
+      assert.deepEqual(ids(), ['local', 'web'])
+    },
+    apply: async () => {
+      applied = ids()
+      throw new Error('activation failed')
+    }
+  }), /activation failed/)
+  assert.deepEqual(applied, ['local', 'web', 'hand'])
+  assert.deepEqual(ids(), ['local', 'web'])
+})
+
+test('Apply rolls back both stores if token cleanup fails after registry replacement', async () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
+  const previousRegistry = store.read()
+  fs.mkdirSync(store.tokensFile)
+  let config = 'old'
+  let activated = false
+
+  await assert.rejects(applyConnectionConfigAtomically({
+    previousRegistry,
+    nextRegistry: normalizeRegistry(null),
+    previousConfig: config,
+    nextConfig: 'new',
+    writeConfig: value => { config = value },
+    writeRegistry: store.write,
+    apply: async () => { activated = true }
+  }), /gateway connections store is unreadable/)
+
+  assert.equal(activated, false)
+  assert.equal(config, 'old')
+  assert.deepEqual(readJson(store.file).connections.map((row: { id: string }) => row.id), ['local', 'hand'])
 })

@@ -124,6 +124,18 @@ def refresh_warm_prompt(agent: Any, system_message: Any, conversation_history: A
     seen = getattr(agent, "_prompt_refresh_epoch", None)
     if agent._cached_system_prompt is None or not isinstance(seen, int) or not conversation_history:
         return
+    from bots.roster_probe import BOT_CHAT_TITLE, has_bot_chat_epoch
+
+    if (has_bot_chat_epoch(agent._cached_system_prompt)
+            or getattr(agent, "_bot_chat_prompt_owner", False) is True
+            or getattr(agent, "_session_title_hint", None) == BOT_CHAT_TITLE):
+        from agent.conversation_loop import _bot_chat_prompt_stale, _bot_prompt_belongs_here
+
+        if (not _bot_prompt_belongs_here(agent, agent._cached_system_prompt)
+                or _bot_chat_prompt_stale(agent, agent._cached_system_prompt)):
+            # Re-enter the normal restore path, including membership validation and tool re-pinning.
+            agent._cached_system_prompt = agent._cached_system_prompt_static = None
+            return
     epoch = requested_epoch(agent)
     if epoch > seen:
         rebuild_for_refresh(agent, system_message, conversation_history, epoch)

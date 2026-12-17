@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from gateway.action_handoff import bind_restart_record
 from gateway.config import GatewayConfig
 from gateway.run_runtime_listener import exit_on_invalid_api_port
 
@@ -308,6 +309,7 @@ def _start_gateway_claim_pid_file(force: bool = False) -> bool:
     from hermes_cli.gateway_multiplex_mode import publish_pending_multiplex_decision
     publish_pending_multiplex_decision()
     _claim_host_gateway_role(force=force)
+    bind_restart_record()
     return True
 
 

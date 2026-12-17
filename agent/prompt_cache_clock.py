@@ -199,6 +199,15 @@ def classify_route(*, provider: str, base_url: str, api_mode: str, model: str,
     return declared_cache_spec(provider, base_url) or "openai_spec"
 
 
+def _openai_options(attempt: dict, route_class: str) -> tuple[Optional[str], Any]:
+    """``(ttl, retention)`` of the request's OpenAI cache options, counted on OpenAI-spec routes (and, as
+    before, on a request carrying markers). A marker-less route declared Anthropic spec runs its runtime's
+    own markers, so OpenAI options there prove no tier and stretch no expiry."""
+    if route_class == "openai_spec" or attempt.get("marker_ttl") is not None:
+        return attempt.get("openai_ttl"), attempt.get("retention")
+    return None, None
+
+
 def _written_tiers(tiers: dict[str, int]) -> tuple[str, ...]:
     return tuple(sorted((t for t, n in tiers.items() if n > 0 and t in TTL_SECONDS), key=TTL_SECONDS.__getitem__))
 
@@ -530,11 +539,11 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
         str(getattr(agent, "session_id", "") or ""), _agent_generation(agent), None, _display_route(agent))
     previous = _valid_previous(agent, generation)
     attempt = moa_attempt or attempt or getattr(agent, "_prompt_cache_attempt", None) or {}
+    route_class = classify_route(provider=provider, base_url=base_url, api_mode=api_mode or "", model=model or "",
+                                 has_markers=attempt.get("marker_ttl") is not None, retention=attempt.get("retention"))
+    openai_ttl, retention = _openai_options(attempt, route_class)
     ctx = _Ctx(
-        route_class=classify_route(provider=provider, base_url=base_url, api_mode=api_mode or "", model=model or "",
-                                   has_markers=attempt.get("marker_ttl") is not None,
-                                   retention=attempt.get("retention")),
-        requested_ttl=attempt.get("marker_ttl") or attempt.get("openai_ttl"), retention=attempt.get("retention"),
+        route_class=route_class, requested_ttl=attempt.get("marker_ttl") or openai_ttl, retention=retention,
         write_tiers=dict(getattr(usage, "cache_write_by_ttl", ()) or ()), write_tokens=write,
         ceiling=route_ttl_ceiling(provider, base_url),
     )
@@ -593,7 +602,7 @@ def _payload_tier(api_kwargs: Any, write_tokens: int, *, provider: str, base_url
     attempt = attempt_facts(api_kwargs) or {}
     route_class = classify_route(provider=provider, base_url=base_url, api_mode=api_mode, model=model,
                                  has_markers=attempt.get("marker_ttl") is not None, retention=attempt.get("retention"))
-    requested = attempt.get("marker_ttl") or attempt.get("openai_ttl")
+    requested = attempt.get("marker_ttl") or _openai_options(attempt, route_class)[0]
     return _declared_tier(route_class, requested, write_tokens, provider, base_url)
 
 

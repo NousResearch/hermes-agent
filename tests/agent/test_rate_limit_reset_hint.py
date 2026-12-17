@@ -36,12 +36,13 @@ def test_relative_resets_in_seconds_becomes_reset_at_when_no_epoch_is_given():
 @pytest.mark.parametrize("field", ["resets_at", "reset_at"])
 def test_429_reset_instant_agrees_across_chat_and_pool(field):
     from datetime import datetime
+    from email.utils import formatdate
     from agent.credential_pool_timestamps import _parse_absolute_timestamp
     from agent.error_classifier import classify_api_error
 
     deadline = int(time.time()) + 750
     for value in (deadline, str(deadline), deadline * 1000, str(deadline * 1000),
-                  datetime.fromtimestamp(deadline, UTC).isoformat()):
+                  datetime.fromtimestamp(deadline, UTC).isoformat(), formatdate(deadline, usegmt=True)):
         error = _codex_429(**{field: value})
         error.status_code = 429
         assert _parse_absolute_timestamp(extract_api_error_context(error)["reset_at"]) == deadline
@@ -50,6 +51,7 @@ def test_429_reset_instant_agrees_across_chat_and_pool(field):
 
 @pytest.mark.parametrize("fields", [
     {"resets_in_seconds": "750"}, {"reset_at": "n/a", "retry_after": 750},
+    {"reset_at": 1, "resets_in_seconds": 750}, {"resets_in_seconds": "-5", "retry_after": 750},
     {"reset_at": "inf", "retry_after": 750}, {"resets_at": 10**400, "retry_after": 750},
 ])
 def test_429_usable_duration_survives_missing_or_invalid_epoch(fields):
@@ -57,6 +59,18 @@ def test_429_usable_duration_survives_missing_or_invalid_epoch(fields):
 
     error = _codex_429(**fields)
     error.status_code = 429
+    deadline = time.time() + 750
+    assert extract_api_error_context(error)["reset_at"] == pytest.approx(deadline, abs=2)
+    assert classify_api_error(error).error_context["reset_at"] == pytest.approx(deadline, abs=2)
+
+
+@pytest.mark.parametrize("invalid", [10**400, "inf", "NaN"])
+def test_invalid_retry_after_does_not_mask_a_usable_outer_wait(invalid):
+    from agent.error_classifier import classify_api_error
+
+    error = _codex_429(reset_at="bad", retry_after=invalid)
+    error.status_code = 429
+    error.body["retry_after"] = 750
     deadline = time.time() + 750
     assert extract_api_error_context(error)["reset_at"] == pytest.approx(deadline, abs=2)
     assert classify_api_error(error).error_context["reset_at"] == pytest.approx(deadline, abs=2)

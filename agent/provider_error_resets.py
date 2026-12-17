@@ -12,7 +12,7 @@ import time
 from typing import Any, Optional
 
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
-from agent.retry_utils import parse_retry_after_seconds
+from agent.retry_utils import http_date_timestamp, parse_retry_after_seconds
 
 
 def body_reset(payload: dict[str, Any]) -> Optional[tuple[Any, float]]:
@@ -25,16 +25,19 @@ def body_reset(payload: dict[str, Any]) -> Optional[tuple[Any, float]]:
             instant = _parse_absolute_timestamp(raw)
         except (OverflowError, OSError):
             continue
-        if instant is not None and math.isfinite(instant) and instant > 0:
-            return raw, max(0.0, instant - time.time())
+        if instant is None and isinstance(raw, str):
+            raw = instant = http_date_timestamp(raw)
+        now = time.time()
+        if instant is not None and math.isfinite(instant) and instant > now:
+            return raw, instant - now
     duration = payload.get("resets_in_seconds")
     if isinstance(duration, (int, float, str)) and not isinstance(duration, bool):
         try:
             seconds = float(duration)
         except (ValueError, OverflowError):
             return None
-        if math.isfinite(seconds):
-            return time.time() + seconds, max(0.0, seconds)
+        if math.isfinite(seconds) and seconds > 0:
+            return time.time() + seconds, seconds
     return None
 
 

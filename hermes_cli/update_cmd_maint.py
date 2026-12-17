@@ -9,7 +9,6 @@ import logging
 from contextlib import suppress
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 import time as _time
@@ -518,19 +517,19 @@ def _print_restore_refused() -> None:
 def _tables_missing_after_restore(state_path: Path, snap_state: Path) -> list[str] | None:
     """The snapshot's tables SQLite cannot find in the restored state.db; None when either cannot be read
     right now (another process holding a lock proves nothing about the restore)."""
-    from hermes_cli.sqlite_safe_read import connect_tracked
-    from sqlite_support import read_only_db_uri
-
-    def tables(path: Path) -> set[str]:
-        conn = connect_tracked(read_only_db_uri(path), uri=True, tracking_path=path, connect_fn=sqlite3.connect)
-        try:
-            return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        finally:
-            conn.close()
+    from persistence import PersistenceError
+    from persistence.core.admin import AdminUnsupported
+    from persistence_assembly import open_store_admin
 
     try:
-        return sorted(tables(snap_state) - tables(state_path))
-    except sqlite3.Error:
+        # A file check: naming the provider keeps the door from loading (and seeding) the current home.
+        admin = open_store_admin(state_path, provider="sqlite")
+        if isinstance(admin, AdminUnsupported):
+            return None
+        # SQLite's default lock wait.
+        snapshot_tables = admin.table_names_of(snap_state, timeout_s=5.0)
+        return sorted(snapshot_tables - admin.table_names_of(state_path, timeout_s=5.0))
+    except (PersistenceError, RuntimeError):  # RuntimeError: a symlink loop on Python 3.11 and 3.12
         return None
 
 

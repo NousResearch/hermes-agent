@@ -36,7 +36,7 @@ class _App:
     """The Desktop end of one session's route: mints grants like Electron's authority, and runs each
     device.exec with bash in its cwd like Electron's executor (``cd -- <cwd> || exit 126``)."""
 
-    def __init__(self, tmp_path, *, allow=True, helper=True):
+    def __init__(self, tmp_path, *, denial=None, helper=True):
         self.work = tmp_path / "work"
         (self.work / "docs").mkdir(parents=True)
         self.bin = tmp_path / "bin"
@@ -50,7 +50,7 @@ class _App:
         self.descriptor = {"device_id": "dev-transfer-1", "os": "linux", "home": str(tmp_path), "cwd": str(self.work),
                            "temp_dir": str(tmp_path), "shell_available": True}
         self.grants, self.withdrawn, self.live = GrantBook(), False, True
-        self.allow, self.hang, self.minted, self.calls = allow, None, set(), []
+        self.denial, self.hang, self.minted, self.calls = denial, None, set(), []
 
     def connected(self):
         return self.live and not self.withdrawn
@@ -58,8 +58,8 @@ class _App:
     def request(self, method, params, *, timeout, cancelled=lambda: False):
         self.calls.append((method, dict(params)))
         if method == "device.authorize":
-            if not self.allow:
-                return {"denied": True}
+            if self.denial is not None:
+                return self.denial
             grant = f"grant-{len(self.calls)}"
             self.minted.add(grant)
             return {"grant": grant, "scope": "once"}
@@ -136,11 +136,18 @@ def test_nothing_reaches_the_computer_when_declined_turned_off_or_disconnected(b
     with pytest.raises(DeviceRequestError):
         with device_transfer("transfer-task", "gmail_send_email", ["docs"]):
             pass
-    app = bound(allow=False)
+    app = bound(denial={"denied": True})
     with pytest.raises(DeviceRequestError) as declined:
         with device_transfer("transfer-task", "gmail_send_email", ["docs"]):
             pass
-    assert declined.value.code == 4403
+    assert declined.value.code == 4403 and "declined" in declined.value.message
+    app.denial = {"denied": True, "reason": "off"}
+    with pytest.raises(DeviceRequestError) as disabled:
+        with device_transfer("transfer-task", "gmail_send_email", ["docs"]):
+            pass
+    assert disabled.value.code == 4403
+    assert "Do not retry" in disabled.value.message
+    sent = len(app.calls)
     for withdrawn, live, code, cause in (
         (True, True, 4403, "turned off"),
         (False, False, 0, "not connected"),
@@ -153,6 +160,9 @@ def test_nothing_reaches_the_computer_when_declined_turned_off_or_disconnected(b
         assert refused.value.code == code
         assert cause in refused.value.message
         assert "Hermes Desktop" not in refused.value.message
+        assert len(app.calls) == sent
+        if withdrawn:
+            assert refused.value.message == disabled.value.message
     assert not app.execs()
 
 

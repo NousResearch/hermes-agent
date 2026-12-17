@@ -446,4 +446,236 @@ describe('subagent store', () => {
 
     expect(listFor('s1')[0]?.status).toBe('failed')
   })
+
+  it('allows continued subagent runs reusing subagent_id with a new delegation_id after prune and drops stale frames from the retired batch', () => {
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd1',
+        child_session_id: 'child-s1',
+        goal: 'Implement feature',
+        status: 'running',
+        task_index: 0
+      },
+      true,
+      'subagent.start'
+    )
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd1',
+        status: 'completed',
+        summary: 'First pass complete',
+        task_index: 0
+      },
+      false,
+      'subagent.complete'
+    )
+    pruneFinishedSessionSubagents('owner')
+    expect(listFor('owner')).toHaveLength(0)
+
+    // Stale frame from retired delegation d1 must stay blocked.
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd1',
+        status: 'running',
+        tool_name: 'read_file'
+      },
+      true,
+      'subagent.start'
+    )
+    expect(listFor('owner')).toHaveLength(0)
+
+    // Continuation batch d2 on the same subagent_id must be accepted and stream live tools.
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd2',
+        child_session_id: 'child-s1',
+        goal: 'Follow-up pass',
+        status: 'queued',
+        task_index: 0
+      },
+      true,
+      'subagent.spawn_requested'
+    )
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd2',
+        status: 'running',
+        tool_name: 'read_file',
+        tool_preview: 'src/store/subagents.ts'
+      },
+      false,
+      'subagent.tool'
+    )
+
+    // Delayed completion from d1 must not corrupt live run d2.
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd1',
+        status: 'completed',
+        summary: 'Old summary'
+      },
+      false,
+      'subagent.complete'
+    )
+
+    const items = listFor('owner')
+    expect(items).toHaveLength(1)
+    expect(items[0]?.delegationId).toBe('d2')
+    expect(items[0]?.status).toBe('running')
+    expect(items[0]?.currentTool).toBe('read_file')
+    expect(items[0]?.summary).toBeUndefined()
+  })
+
+  it('supersedes an unpruned terminal row on upsertSubagent when the same subagent_id continues with a new delegation_id', () => {
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd1',
+        child_session_id: 'child-s1',
+        goal: 'First pass',
+        status: 'running',
+        tool_name: 'read_file',
+        task_index: 0
+      },
+      true,
+      'subagent.start'
+    )
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd1',
+        status: 'completed',
+        summary: 'Done 1',
+        task_index: 0
+      },
+      false,
+      'subagent.complete'
+    )
+
+    // Continuation starts in the same parent turn before pruning.
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd2',
+        child_session_id: 'child-s1',
+        goal: 'Follow-up pass',
+        status: 'running',
+        task_index: 0
+      },
+      true,
+      'subagent.start'
+    )
+
+    let items = listFor('owner')
+    expect(items).toHaveLength(1)
+    expect(items[0]?.status).toBe('running')
+    expect(items[0]?.delegationId).toBe('d2')
+    expect(items[0]?.summary).toBeUndefined()
+    expect(items[0]?.stream).toEqual([])
+
+    // Delayed completion from d1 must be ignored while d2 is active.
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd1',
+        status: 'completed',
+        summary: 'Stale summary',
+        task_index: 0
+      },
+      false,
+      'subagent.complete'
+    )
+    expect(listFor('owner')[0]?.status).toBe('running')
+    expect(listFor('owner')[0]?.summary).toBeUndefined()
+
+    // d2's own completion transitions the row cleanly.
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd2',
+        status: 'completed',
+        summary: 'Done 2',
+        task_index: 0
+      },
+      false,
+      'subagent.complete'
+    )
+    items = listFor('owner')
+    expect(items[0]?.status).toBe('completed')
+    expect(items[0]?.delegationId).toBe('d2')
+    expect(items[0]?.summary).toBe('Done 2')
+  })
+
+  it('supersedes an unpruned terminal row on reconcileSubagentSnapshot when the same subagent_id continues with a new delegation_id', () => {
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd1',
+        goal: 'First pass',
+        status: 'completed',
+        summary: 'Done 1',
+        task_index: 0
+      },
+      true,
+      'subagent.complete'
+    )
+
+    reconcileSubagentSnapshot('owner', [
+      {
+        subagent_id: 'sa-1',
+        delegation_id: 'd2',
+        child_session_id: 'child-s1',
+        goal: 'Follow-up pass',
+        status: 'running',
+        started_at: 1_700_000_500,
+        last_tool: 'read_file',
+        task_index: 0
+      }
+    ])
+
+    const items = listFor('owner')
+    expect(items).toHaveLength(1)
+    expect(items[0]?.status).toBe('running')
+    expect(items[0]?.delegationId).toBe('d2')
+    expect(items[0]?.summary).toBeUndefined()
+    expect(items[0]?.startedAt).toBe(1_700_000_500_000)
+    expect(items[0]?.stream.map(e => e.kind)).toEqual(['tool'])
+  })
+
+  it('does not reopen completed subagent rows from bare legacy snapshots without a new delegation_id', () => {
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'sa-legacy',
+        delegation_id: 'd1',
+        goal: 'Old task',
+        status: 'completed',
+        summary: 'Done'
+      },
+      true,
+      'subagent.complete'
+    )
+    pruneFinishedSessionSubagents('owner')
+
+    reconcileSubagentSnapshot('owner', [{ subagent_id: 'sa-legacy', goal: 'Old task', status: 'running' }])
+    expect(listFor('owner')).toHaveLength(0)
+  })
 })

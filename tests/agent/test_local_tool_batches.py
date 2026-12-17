@@ -175,11 +175,18 @@ def test_expansion_preserves_connector_batches_and_rejects_bad_envelopes():
         "bedrock_content_blocks": [bedrock_thinking, {"toolUse": {"toolUseId": "batch",
             "name": "tool_call", "input": json.loads(original)}}],
     }
+    signed = copy.deepcopy((thinking, bedrock_thinking))
     expanded = expand_local_tool_batches([call], provider_data=provider_data)
+    # The children and both replay formats can agree on the same wrong value.
+    assert len(expanded) == 2
+    assert expanded[0].id == "batch"
+    assert len(provider_data["anthropic_content_blocks"]) == len(provider_data["bedrock_content_blocks"]) == 3
+    assert (thinking, bedrock_thinking) == signed
     assert provider_data["anthropic_content_blocks"][0] is thinking
     assert provider_data["bedrock_content_blocks"][0] is bedrock_thinking
-    for index, child in enumerate(expanded, 1):
+    for index, (child, entry) in enumerate(zip(expanded, (local, remote)), 1):
         anthropic = provider_data["anthropic_content_blocks"][index]
         bedrock = provider_data["bedrock_content_blocks"][index]["toolUse"]
         assert anthropic["id"] == bedrock["toolUseId"] == child.id
-        assert anthropic["input"] == bedrock["input"] == json.loads(child.function.arguments)
+        assert anthropic["name"] == bedrock["name"] == child.function.name == "tool_call"
+        assert anthropic["input"] == bedrock["input"] == json.loads(child.function.arguments) == {"calls": [entry]}

@@ -128,6 +128,8 @@ def usage_stats(agent) -> dict:
         stats["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
         stats["prompt_cache_warm_until"] = warm_until
+        if evidence := safe_cache_evidence(agent):
+            stats["prompt_cache_evidence"] = evidence
     return stats
 
 
@@ -140,22 +142,34 @@ def safe_warm_until(agent) -> float | None:
     return None
 
 
-def stored_warm_until(authority, ref) -> float | None:
-    """:func:`safe_warm_until` for a session no agent holds (a resume after a restart): its saved clock,
-    checked against the stored context generation and route. None when unknown, never raises."""
+def safe_cache_evidence(agent) -> str | None:
+    """What backs the live claim (``prompt_cache_evidence``: ``confirmed`` / ``estimated``); never raises."""
     with contextlib.suppress(Exception):
-        from agent.prompt_cache_clock import current_generation, stored_prompt_cache_warm_until
+        from agent.prompt_cache_clock import prompt_cache_evidence
+        return prompt_cache_evidence(agent) if agent is not None else None
+    return None
+
+
+def stored_cache_warmth(authority, ref) -> tuple[float | None, str | None]:
+    """``(warm_until, evidence)`` of :func:`safe_warm_until` for a session no agent holds (a resume after a
+    restart): its saved clock, checked against the stored context generation and route. A saved window is
+    never ``confirmed``. ``(None, None)`` when unknown, never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_clock import (
+            current_generation, stored_prompt_cache_evidence, stored_prompt_cache_warm_until)
         from gateway.session_persistence import authority_persistence
         from gateway.session_tui_reads import _context_id, _saved_route
         store = authority_persistence(authority)
         tip = _context_id(authority, ref)
         row = store.sessions.get(tip)
         if row is not None:
+            generation, route = current_generation(store.usage, tip), _saved_route(row)
             warm_until = stored_prompt_cache_warm_until(row.prompt_cache_clock, session_id=tip,
-                                                        generation=current_generation(store.usage, tip),
-                                                        saved_route=_saved_route(row))
-            return round(warm_until, 3) if warm_until is not None else None
-    return None
+                                                        generation=generation, saved_route=route)
+            evidence = stored_prompt_cache_evidence(row.prompt_cache_clock, session_id=tip,
+                                                    generation=generation, saved_route=route)
+            return (round(warm_until, 3) if warm_until is not None else None), evidence
+    return None, None
 
 
 def status_bar_extras(agent) -> dict:
@@ -165,6 +179,8 @@ def status_bar_extras(agent) -> dict:
         extras["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
         extras["cache_warm_until"] = warm_until
+        if evidence := safe_cache_evidence(agent):
+            extras["cache_evidence"] = evidence
     return extras
 
 
@@ -254,6 +270,8 @@ def tui_usage(stats: dict) -> dict:
         usage["plan_gauge"] = stats["plan_gauge"]
     if isinstance(stats.get("prompt_cache_warm_until"), (int, float)):
         usage["cache_warm_until"] = stats["prompt_cache_warm_until"]
+        if stats.get("prompt_cache_evidence"):
+            usage["cache_evidence"] = stats["prompt_cache_evidence"]
     return usage
 
 
@@ -403,9 +421,12 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
         stats["plan_gauge"] = gauge
     usage = tui_usage(stats)
     # An agent built but not used yet restores the saved clock itself; with none, the store answers.
-    warm_until = safe_warm_until(agent) if agent is not None else stored_warm_until(authority, ref)
+    warm_until, evidence = ((safe_warm_until(agent), safe_cache_evidence(agent)) if agent is not None
+                            else stored_cache_warmth(authority, ref))
     if warm_until is not None:
         usage["cache_warm_until"] = warm_until
+        if evidence:
+            usage["cache_evidence"] = evidence
     return usage
 
 
@@ -454,7 +475,9 @@ async def stats(connection, ref, params):
     result = usage_stats(agent) | await asyncio.to_thread(compacted_context, connection.authority, ref, live, agent)
     result["compression_count"] = carried_compression_count(live, agent)
     if agent is None:
-        warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)
+        warm_until, evidence = await asyncio.to_thread(stored_cache_warmth, connection.authority, ref)
         if warm_until is not None:
             result["prompt_cache_warm_until"] = warm_until
+            if evidence:
+                result["prompt_cache_evidence"] = evidence
     return result

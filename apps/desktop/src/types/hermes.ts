@@ -1028,6 +1028,8 @@ export interface UsageStats {
   cache_hit_pct?: number
   /** When the prompt cache goes cold, epoch seconds (a past value: cold now); absent while unknown. */
   cache_warm_until?: number
+  /** `confirmed` when the last reply read the prompt cache; anything else (or absent) is the TTL clock's estimate. */
+  cache_evidence?: string
   calls: number
   /** Successful context compressions in the current live agent runtime. */
   compressions?: number

@@ -527,6 +527,8 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
     ``upstream`` is :func:`response_upstream` of the reply. Called as the response completes.
     Returns the new event, or None when the response touched no cache (the previous window stands)."""
     read, write = int(getattr(usage, "cache_read_tokens", 0) or 0), int(getattr(usage, "cache_write_tokens", 0) or 0)
+    # A reply naming no cache counters leaves the old window standing, but no longer confirms it.
+    agent._prompt_cache_silent_reply = read + write <= 0
     if read + write <= 0:
         _learn_silent_miss(agent, usage, model=model, provider=provider, base_url=base_url, attempt=attempt,
                            upstream=upstream)
@@ -892,6 +894,38 @@ def stored_prompt_cache_warm_until(raw_clock: Any, *, session_id: str, generatio
     its saved clock: a viewer reopening an old session sees live or cold before it sends anything."""
     return _warm_until(_stored_window(raw_clock, session_id=session_id, generation=generation,
                                       saved_route=saved_route), None)
+
+
+CONFIRMED, ESTIMATED = "confirmed", "estimated"
+
+
+def prompt_cache_evidence(agent: Any) -> Optional[str]:
+    """What backs :func:`prompt_cache_warm_until`'s live claim: ``confirmed`` when the latest reply
+    reported reading this prefix from the cache, ``estimated`` when only the TTL clock says so (a
+    write-only reply, a reply after it that reported no cache counters, a restored window, or a
+    keep-alive still awaiting its reply), None when the end itself is unknown or a certain rewrite."""
+    from agent.prompt_cache_lifecycle.warmer import cache_touch_snapshot
+
+    window, in_flight = cache_touch_snapshot(agent)
+    event = getattr(agent, "_prompt_cache_clock", None)
+    read = event.read_tokens if isinstance(event, CacheEvent) else 0
+    return _evidence(window, in_flight, read, silent=bool(getattr(agent, "_prompt_cache_silent_reply", False)))
+
+
+def stored_prompt_cache_evidence(raw_clock: Any, *, session_id: str, generation: Optional[int],
+                                 saved_route: tuple[Any, Any, Any] = (None, None, None)) -> Optional[str]:
+    """:func:`prompt_cache_evidence` for a session no agent holds: a saved window is only ever an
+    estimate now, since nothing has read the cache since this process started."""
+    window = _stored_window(raw_clock, session_id=session_id, generation=generation, saved_route=saved_route)
+    return _evidence(window, None, 0, silent=True)
+
+
+def _evidence(window: Optional[CacheWindow], in_flight: Optional[float], read: int, *, silent: bool) -> Optional[str]:
+    end = _warm_until(window, in_flight)
+    if not end:
+        return None
+    extended = in_flight is not None and window is not None and end > float(window.estimated_until or 0)
+    return CONFIRMED if read > 0 and not silent and not extended else ESTIMATED
 
 
 def _warm_until(window: Optional[CacheWindow], in_flight: Optional[float]) -> Optional[float]:

@@ -54,6 +54,8 @@ class Usage(OpenModel):
     plan_gauge: PlanGauge | None = None
     # When the prompt cache goes cold, epoch seconds (a past value, 0 included: cold now); absent = unknown.
     cache_warm_until: float | None = None
+    # What backs a live ``cache_warm_until``: ``confirmed`` (the last reply read the cache) or ``estimated``.
+    cache_evidence: str | None = None
 
 
 class ProjectRef(Result):

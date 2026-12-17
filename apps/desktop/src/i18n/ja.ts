@@ -3500,6 +3500,8 @@ export const jaOverrides = {
       promptCacheLiveTitle: until =>
         `プロンプトキャッシュは ${until} まで有効です — 次のメッセージで再利用され、安く速く始まります`,
       promptCacheColdTitle: 'プロンプトキャッシュは期限切れです — 次のメッセージはプロンプト全体を通常料金で再処理します',
+      promptCacheEstimated: 'キャッシュ有効の見込み',
+      promptCacheEstimatedTitle: until => `プロンプトキャッシュは ${until} まで有効の見込みです（タイマーによる推定）— 直前の応答でキャッシュ読み取りが確認されていないため、次のメッセージでプロンプトが再処理される場合があります`,
       togglePromptCache: 'プロンプトキャッシュ',
       hideTerminal: 'ターミナルを非表示',
       gateway: 'ゲートウェイ',

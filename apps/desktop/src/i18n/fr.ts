@@ -5038,6 +5038,8 @@ export const frOverrides = {
       promptCacheLiveTitle: until =>
         `Le cache du prompt reste actif jusqu'à ${until} — votre prochain message le réutilise, coûte moins et démarre plus vite`,
       promptCacheColdTitle: 'Le cache du prompt est froid — votre prochain message retraite tout le prompt au prix plein',
+      promptCacheEstimated: 'Cache probablement actif',
+      promptCacheEstimatedTitle: until => `Le cache du prompt est probablement actif jusqu'à ${until}, estimé d'après son minuteur — la dernière réponse n'a pas confirmé de lecture du cache, votre prochain message peut retraiter le prompt`,
       togglePromptCache: 'Cache du prompt',
       hideTerminal: 'Masquer le terminal',
       gateway: 'Gateway',

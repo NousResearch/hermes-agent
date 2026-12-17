@@ -3986,6 +3986,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       promptCacheCold: string
       promptCacheLiveTitle: (until: string) => string
       promptCacheColdTitle: string
+      promptCacheEstimated: string
+      promptCacheEstimatedTitle: (until: string) => string
       togglePromptCache: string
       toggleCommandCenter: string
       toggleContextUsage: string

@@ -9,6 +9,8 @@ export interface TickUsage {
   avg_latency_s?: number
   avg_tps?: number
   cache_hit_pct?: number
+  /** What backs a live `cache_warm_until`: `confirmed` (the last reply read the cache) or `estimated` (the TTL clock only). */
+  cache_evidence?: string
   cache_warm_until?: number
   calls: number
   completion: number
@@ -138,6 +140,10 @@ export function usageFromTick<Nested = Usage>(
 
   if (warmUntil !== undefined) {
     derived.cache_warm_until = warmUntil
+
+    if (typeof payload.prompt_cache_evidence === 'string') {
+      derived.cache_evidence = payload.prompt_cache_evidence
+    }
   }
 
   if (Object.keys(derived).length === 0) {
@@ -150,12 +156,17 @@ export function usageFromTick<Nested = Usage>(
 /** Merge a usage payload into the stored one: a partial tick keeps the fields it omits, but the plan gauge and the prompt cache's end follow the latest complete payload. Both builders (`gateway/session_usage.py::tui_usage`, `tui_gateway/server.py::_get_usage`) always send `calls` and send `plan_gauge` only on a window plan and `cache_warm_until` only while the cache window is known, so a complete payload without one means it no longer applies and the old value goes. */
 export function mergeUsage<
   P extends object,
-  N extends { cache_warm_until?: unknown; calls?: number; plan_gauge?: unknown }
+  N extends { cache_evidence?: unknown; cache_warm_until?: unknown; calls?: number; plan_gauge?: unknown }
 >(previous: P, next: N | null | undefined): P & Partial<N> {
   const merged = { ...previous, ...next }
 
+  // A new cache end carries its own evidence: an end without one is an estimate, never the old confirmation.
+  if (next?.cache_warm_until != null && next.cache_evidence == null) {
+    delete (merged as Record<string, unknown>).cache_evidence
+  }
+
   if (next?.calls !== undefined) {
-    for (const key of ['plan_gauge', 'cache_warm_until'] as const) {
+    for (const key of ['plan_gauge', 'cache_warm_until', 'cache_evidence'] as const) {
       if (next[key] == null) {
         delete (merged as Record<string, unknown>)[key]
       }

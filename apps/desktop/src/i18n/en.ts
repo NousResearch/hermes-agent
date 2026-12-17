@@ -4535,6 +4535,8 @@ export const en: Translations = {
       promptCacheLiveTitle: until =>
         `Prompt cache is live until ${until} — your next message reuses it, so it costs less and starts faster`,
       promptCacheColdTitle: 'Prompt cache is cold — your next message re-processes the whole prompt at full price',
+      promptCacheEstimated: 'Cache likely live',
+      promptCacheEstimatedTitle: until => `Prompt cache is probably live until ${until}, estimated from its timer — the last reply did not confirm a cache read, so your next message may re-process the prompt`,
       togglePromptCache: 'Prompt cache',
       hideTerminal: 'Hide terminal',
       gateway: 'Gateway',

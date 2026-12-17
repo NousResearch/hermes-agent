@@ -276,11 +276,16 @@ authorization model, but the rules below apply uniformly.
      profile the gateway does not serve is refused.
    - When the bot profile's `config.yaml` stops parsing, every server
      it governed refuses every message until it parses again. A
-     gateway that starts while it does not parse governs no server
-     and, without a good copy of the file, requires no profile route
-     either: the platform's own allowlists then admit senders to the
-     bot's profile. A restricted profile whose `config.yaml` does not
-     parse fails the check.
+     gateway that starts while it does not parse, or cannot read it,
+     refuses every server of every platform until it can (which
+     servers it governs is unknown until then; a file that names
+     `access_groups` in a comment at most governs none). Messages
+     that carry no server id (direct messages on Discord and most
+     platforms; Slack, Matrix and Teams send an id with every
+     message) keep the platform's own allowlists and, without a good
+     copy of the file, need no profile route either: those allowlists
+     then admit their senders to the bot's profile. A restricted
+     profile whose `config.yaml` does not parse fails the check.
    - `enforce_checks: false`, set per server, turns a failed check
      into a warning, also for a profile without a `config.yaml`, which
      then runs on Hermes' defaults (a check that cannot judge the

@@ -294,6 +294,99 @@ def test_a_file_that_disappears_or_cannot_be_read_keeps_its_servers_refused(home
     assert _profile(runner, OWNER) == "default"
 
 
+@pytest.mark.parametrize("fault", ["does-not-parse", "section-not-a-mapping", "read-error"])
+def test_a_gateway_whose_first_read_of_the_file_fails_refuses_every_server(home, monkeypatch, caplog, fault):
+    """No table of the file was read yet, so which servers it governs is unknown: every server of every
+    platform refuses until the file can be read, with one warning, and no one is a bot owner. Direct
+    messages keep their path."""
+    import errno
+    from hermes_cli import config_effective
+    _write(home, [OPERATORS])
+    good = (home / "config.yaml").read_text(encoding="utf-8")
+    runner = _runner()
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError(errno.EIO, "Input/output error")
+
+    with monkeypatch.context() as patched:
+        if fault == "does-not-parse":
+            (home / "config.yaml").write_text(good + "gateway: [unclosed\n", encoding="utf-8")
+        elif fault == "section-not-a-mapping":
+            (home / "config.yaml").write_text("gateway:\n  multiplex_profiles: true\n  access_groups: []\n",
+                                              encoding="utf-8")
+        else:
+            patched.setattr(config_effective, "load_user_config_effective", unreadable)
+
+        assert _profile(runner, OWNER) == "refused"  # base: not governed, the classic path decides
+        assert _profile(runner, OWNER, guild=OTHER_GUILD) == "refused"
+        assert _profile(runner, OWNER, platform=Platform.TELEGRAM) == "refused"
+        assert _profile(runner, OWNER, chat_type="dm") is None
+        assert "cannot be read" in access_groups.table_error(runner)
+        assert access_groups.bot_owner_ids(runner, "discord") == frozenset()
+        assert len([r for r in caplog.records if r.levelname == "WARNING" and "every server" in r.getMessage()]) == 1
+    (home / "config.yaml").write_text(good, encoding="utf-8")
+    assert (_profile(runner, OWNER), _profile(runner, OWNER, guild=OTHER_GUILD)) == ("default", None)
+
+
+def test_a_file_that_does_not_parse_and_names_the_key_only_in_a_comment_governs_nothing(home):
+    """The shipped template spells ``access_groups`` in a comment: an installation without access groups
+    whose config.yaml does not parse when the gateway starts keeps its own allowlists."""
+    (home / "config.yaml").write_text("gateway:\n  multiplex_profiles: true\n", encoding="utf-8")
+    runner = _runner()
+    (home / "config.yaml").write_text(
+        "gateway:\n  multiplex_profiles: true\n  # access_groups:\n  routes: [unclosed\n", encoding="utf-8")
+
+    assert _profile(runner, OWNER) is None and _profile(runner, OWNER, platform=Platform.TELEGRAM) is None
+    assert access_groups.table_error(runner) is None
+
+
+def test_a_platform_key_of_the_wrong_shape_refuses_that_platforms_servers_alone(home, caplog):
+    config = {"gateway": {"multiplex_profiles": True, "access_groups": {
+        "discord": {GUILD: {"groups": [OPERATORS]}}, "telegram": []}}}
+    (home / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    runner = _runner()
+
+    assert (_profile(runner, OWNER), _profile(runner, STRANGER)) == ("default", "refused")  # base: not governed
+    assert _profile(runner, OWNER, guild=OTHER_GUILD) is None
+    assert _profile(runner, OWNER, platform=Platform.TELEGRAM) == "refused"
+    assert access_groups.table_error(runner) is None
+    assert len([r for r in caplog.records if r.levelname == "WARNING" and "telegram" in r.getMessage()]) == 1
+
+
+@pytest.mark.parametrize("fault", ["read-error", "does-not-parse"])
+def test_a_read_error_is_retried_and_a_file_that_does_not_parse_waits_for_its_next_change(home, monkeypatch, fault):
+    import errno
+    import utils.files
+    from hermes_cli import config_effective
+    monkeypatch.setattr(utils.files, "mtime_is_racy", lambda _mtime_ns: False)  # signatures stay as written
+    _write(home, [OPERATORS])
+    good = (home / "config.yaml").read_text(encoding="utf-8")
+    runner = _runner()
+    assert _profile(runner, OWNER) == "default"
+    reads, failures = [], [1 if fault == "read-error" else 0]
+    real = config_effective.load_user_config_effective
+
+    def load(*args, **kwargs):
+        reads.append(1)
+        if failures[0]:
+            failures[0] -= 1
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(config_effective, "load_user_config_effective", load)
+    if fault == "read-error":
+        _write(home, [OPERATORS, {"name": "guests", "users": [STRANGER], "profile": "members", "restricted": False}])
+    else:
+        (home / "config.yaml").write_text(good + "gateway: [unclosed\n", encoding="utf-8")
+
+    assert _profile(runner, OWNER) == "refused"
+    later = (_profile(runner, OWNER), _profile(runner, STRANGER))
+    if fault == "read-error":  # the file as it was is read again at the next check
+        assert later == ("default", "members") and len(reads) == 2  # base: refused until the file changes
+    else:  # broken until it changes: not parsed at every check
+        assert later == ("refused", "refused") and len(reads) == 1
+
+
 def test_a_launch_home_other_than_the_root_reads_the_root_under_multiplexing(home, monkeypatch):
     profile_home = home / "profiles" / "coder"
     profile_home.mkdir(parents=True)

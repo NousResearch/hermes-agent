@@ -1110,7 +1110,15 @@ Rules for a governed server:
   arrive from about a second later on (the file is checked at most once a
   second). If the file stops parsing, cannot be read or disappears, every server it
   governed refuses every message until it is back (the last good copy is not used
-  here). A gateway that starts without a readable file governs nothing.
+  here; a read error is tried again at the next check). A gateway that starts
+  without the file governs nothing; one whose file sets `access_groups` and does
+  not parse, or cannot be read, refuses every server of every platform until it
+  can be read: which servers it governs is unknown until then. That includes
+  platforms that send a workspace or server id with every message, direct
+  messages too (Slack, Matrix, Teams); direct messages elsewhere keep their
+  allowlists. A file that does not parse and names `access_groups` in a comment
+  at most (the shipped template does) governs nothing, as before. A platform key
+  whose value is not a mapping of servers refuses every server of that platform.
 - **A restricted group needs a profile of its own.** The baseline check fails
   for the profile that owns the receiving bot (its adapter reads that profile's
   own environment first), so restricted groups need multiplexing and another
@@ -1370,7 +1378,7 @@ backup Hermes keeps of the file:
 
 | Setting | The file stops parsing | No good copy |
 |---|---|---|
-| `gateway.access_groups` (bot profile) | every server it governed refuses every message until the file parses again, and no one is a bot owner there (the CLI keeps its rights); a gateway that starts while it does not parse governs nothing and marks no profile restricted. No copy is used | the same |
+| `gateway.access_groups` (bot profile) | every server it governed refuses every message until the file parses again, and no one is a bot owner there (the CLI keeps its rights); a gateway that starts while it does not parse refuses every server of every platform until it parses (if the file sets the key outside a comment), and marks no profile restricted. No copy is used | the same |
 | `gateway.require_profile_route` (bot profile, read at start) | the last good copy; every platform if that copy lacks it but the file sets it | every platform if the file sets it, else off |
 | `discord.history_backfill` (serving profile) | no backfill for its turns; no copy is used | no backfill |
 | `context_references.enabled` | the last good copy | references stay literal |

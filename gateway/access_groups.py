@@ -18,7 +18,9 @@ governed source on any error.
 The table of governed servers is built once per change of the configuration file (its loader
 signature) and of the registered field schemas, and only read per message; ``/policy`` builds the
 table of the file it wrote off the event loop (:func:`rebuilt_after`). A file that stops
-parsing keeps every server it governed governed and refused until it parses again.
+parsing keeps every server it governed governed and refused until it parses again; one that cannot be
+read before any table of it was (the first lookup after a start) refuses every server until it can be.
+A read that failed is tried again at the next check, a file that does not parse at its next change.
 """
 
 from __future__ import annotations
@@ -162,6 +164,9 @@ class _Table:
     from_file: bool = False  # built from (or kept for) a config.yaml that existed
     notes: tuple[str, ...] = ()  # keys that govern nothing as written (``_key_notes``)
     owners: Mapping[str, frozenset[str]] = _EMPTY  # platform -> the bot's owners (:func:`bot_owner_ids`)
+    # Platform (``None``: every platform) -> why each of its servers refuses, listed or not: its key is not
+    # a mapping of servers, or the file could not be read before any table of it was.
+    refused: Mapping[Optional[str], str] = MappingProxyType({})
 
 
 _NO_TABLE = _Table()
@@ -291,6 +296,7 @@ def _build(path: Path, user_sig: Any, signature: Any, previous: _Table) -> _Tabl
         # Nothing governed to keep refused, and no layer can hold the section: an installation
         # without access groups does not parse its whole file here on every change.
         return _Table(signature=signature, from_file=user_sig is not None)
+    effective = None
     try:
         effective = load_user_config_effective(path, fail_closed=True)
         # The user layer as written, to refuse ``${VAR}`` references the loader already expanded:
@@ -303,32 +309,48 @@ def _build(path: Path, user_sig: Any, signature: Any, previous: _Table) -> _Tabl
         layers = (raw, managed, _access_section(raw), _access_section(managed))
     except Exception as exc:  # whatever stops the read, the servers governed so far stay refused
         logger.debug("Access groups: reading %s failed", path, exc_info=True)
-        return _unreadable(previous, signature, path, exc)
-    if previous.error is not None and previous.servers:
+        if effective is None and not isinstance(exc, OSError) and not previous.servers and not _sets_section(path):
+            # It does not parse and spells the key in a comment at most, as the shipped template does:
+            # an installation without access groups keeps its own allowlists.
+            return _Table(signature=signature, from_file=user_sig is not None)
+        # A read that failed (EMFILE, EIO, a permission) is tried again at the next check; a file that does
+        # not parse, or whose section is not a mapping, is parsed again when it changes.
+        return _unreadable(previous, _UNREAD if isinstance(exc, OSError) else signature, path, exc)
+    if previous.error is not None and (previous.servers or previous.refused):
         logger.info("Access groups: %s can be read again", path)
     servers: dict[str, dict[str, ServerPolicy]] = {}
     restricted: set[str] = set()
+    refused: dict[Optional[str], str] = {}
     listed = {str(name) for name, block in effective.items() if isinstance(block, dict) and "allow_admin_from" in block}
     owners = {platform: owner_ids(effective, platform, layers[:2]) for platform in listed | set(section)}
     for platform, entries in section.items():
         if _transition(("owners", platform), owners[platform] is None) is not True and owners[platform] is None:
             logger.warning("Access groups: %s.allow_admin_from uses a ${...} reference; it names no bot owner "
                            "and users_from nobody", platform)
+        if entries is _MALFORMED:
+            refused[platform] = f"gateway.access_groups.{platform} is not a mapping of servers"
+            continue
         built = servers.setdefault(platform, {})
         for scope_id, entry in entries.items():
             policy = built[scope_id] = _server(platform, scope_id, entry, layers[2:], owners[platform])
             restricted.update(_restricted_profiles_of(policy, entry))
             if _transition(("entry", platform, scope_id), policy.error) != policy.error and policy.error:
                 logger.warning("Access groups: %s server %s is refused: %s", platform, scope_id, policy.error)
+    if refused:  # as for a file that cannot be read: the profiles the last table marked stay restricted
+        restricted |= previous.restricted
+    if _transition(("platforms", str(path)), refused) != refused and refused:
+        logger.warning("Access groups: %s; every server of %s refuses every message", "; ".join(refused.values()),
+                       ", ".join(map(str, refused)))
     notes = _key_notes(section)
     if _transition(("keys", str(path)), notes) != notes and notes:
         logger.warning("Access groups: %s; those entries govern nothing", "; ".join(notes))
     return _Table(signature=signature, servers=_frozen(servers), restricted=frozenset(restricted),
                   from_file=user_sig is not None, notes=notes,
-                  owners=MappingProxyType({platform: ids or frozenset() for platform, ids in owners.items()}))
+                  owners=MappingProxyType({platform: ids or frozenset() for platform, ids in owners.items()}),
+                  refused=MappingProxyType(refused))
 
 
-def _key_notes(section: dict[str, dict[str, Any]]) -> tuple[str, ...]:
+def _key_notes(section: Mapping[str, Mapping[str, Any]]) -> tuple[str, ...]:
     """Keys of *section* no message is ever looked up by: a platform no platform is called (one
     differing in case is named), a server key that is not a numeric id. They are kept as written,
     and govern nothing."""
@@ -367,36 +389,72 @@ def _may_hold_section(path: Path, user_sig: Any) -> bool:
         return True
 
 
+# ``access_groups`` where a key stands: at the start of a line, or after ``{`` or ``,`` in a flow mapping.
+_SECTION_KEY = re.compile(r"""(?:^|[{,])\s*(["']?)access_groups\1\s*:""")
+
+
+def _sets_section(path: Path) -> bool:
+    """Whether a config.yaml that does not parse sets ``access_groups``: the key outside a comment in the
+    text of *path*, or a layer :func:`_may_hold_section` cannot look at (another backend, the managed
+    layer, an escape that could spell the key). Whatever stops the look reads as yes."""
+    from agent.safe_worker_policy import worker_config_snapshot
+    from gateway.config_loader import _uncommented
+    from hermes_cli import managed_scope
+    from hermes_cli.config_backend import FileBackend, get_config_backend
+    try:
+        if worker_config_snapshot() is not None or type(get_config_backend()) is not FileBackend:
+            return True
+        gateway = managed_scope.load_managed_config().get("gateway")
+        if isinstance(gateway, dict) and "access_groups" in gateway:
+            return True
+        data = path.read_bytes()  # config-reader: ok — the file backend's own file, which does not parse
+        if b"\\" in data and b'"' in data:
+            return True
+        return any(_SECTION_KEY.search(_uncommented(line)) for line in data.decode("utf-8-sig").splitlines())
+    except Exception:  # whatever stops the look, the file is held to set it
+        logger.debug("Access groups: looking at %s failed, held to set the section", path, exc_info=True)
+        return True
+
+
 def _unreadable(previous: _Table, signature: Any, path: Path, exc: Exception) -> _Table:
     """Every server *previous* governed stays governed and refuses everyone, and no one is a bot owner:
     owners act on every server and on the host, and the edit that broke the file may have removed one.
     A server's admins stay as last read, with its groups (they answer prompts of turns already running
-    there)."""
+    there). Before any table of the file was read, which servers it governs is unknown: every server of
+    every platform refuses (the callers read the file only when it may hold the section)."""
     error = f"{path.name} cannot be read ({type(exc).__name__})"
-    if previous.error is None and previous.servers:
+    every = previous is _NO_TABLE or None in previous.refused
+    if every and None not in previous.refused:
+        logger.warning("Access groups: %s; every server refuses every message until it can be read", error)
+    elif previous.error is None and previous.servers:
         logger.warning("Access groups: %s; the %d governed servers refuse every message until it parses",
                        error, sum(len(entries) for entries in previous.servers.values()))
     servers = {platform: {scope_id: replace(policy, error=error) for scope_id, policy in entries.items()}
                for platform, entries in previous.servers.items()}
+    refused = {None: error} if every else dict.fromkeys(previous.refused, error)
     return _Table(signature=signature, servers=_frozen(servers), restricted=previous.restricted, error=error,
-                  from_file=previous.from_file)
+                  from_file=previous.from_file, refused=MappingProxyType(refused))
 
 
 def _frozen(servers: dict[str, dict[str, ServerPolicy]]) -> Mapping[str, Mapping[str, ServerPolicy]]:
     return MappingProxyType({platform: MappingProxyType(entries) for platform, entries in servers.items()})
 
 
-def _access_section(config: Any) -> dict[str, dict[str, Any]]:
-    """``gateway.access_groups`` as ``{platform: {scope id: entry}}`` (ids as text). Raises
-    ``ValueError`` when it is not that shape: nothing in it could be trusted."""
+_MALFORMED: Mapping[str, Any] = MappingProxyType({})  # a platform key whose value is not a mapping of servers
+
+
+def _access_section(config: Any) -> dict[str, Mapping[str, Any]]:
+    """``gateway.access_groups`` as ``{platform: {scope id: entry}}`` (ids as text); a platform whose
+    value is not a mapping of servers maps to :data:`_MALFORMED`. Raises ``ValueError`` when the
+    section is not a mapping: nothing in it could be trusted."""
     gateway = config.get("gateway") if isinstance(config, dict) else None
     section = gateway.get("access_groups") if isinstance(gateway, dict) else None
     if section is None:
         return {}
-    if not isinstance(section, dict) or not all(isinstance(e, dict) or e is None for e in section.values()):
+    if not isinstance(section, dict):
         raise ValueError("gateway.access_groups is not a mapping of platforms to servers")
     return {str(platform): {str(scope_id): entry for scope_id, entry in (entries or {}).items()}
-            for platform, entries in section.items()}
+            if isinstance(entries, dict) or entries is None else _MALFORMED for platform, entries in section.items()}
 
 
 def _server(platform: str, scope_id: str, entry: Any, raw_sections: tuple,
@@ -608,13 +666,17 @@ def server_policy(runner: Any, platform: Any, scope_id: Optional[str], *,
                   adapter_profile: Optional[str] = None) -> Optional[ServerPolicy]:
     """The entry of *platform* server *scope_id*, or ``None`` when that server is not governed: no
     ``scope_id``, a receiving bot other than the default profile's (*adapter_profile* set), or no
-    entry. A platform with entries but without the access-group seam, an invalid entry, and a file
-    that stopped parsing (for servers governed before) come back with ``error`` set."""
+    entry. A platform with entries but without the access-group seam, an invalid entry, a platform key
+    that is not a mapping of servers (every server of it), and a file that stopped parsing (for servers
+    governed before; for every server while no table of it was read) come back with ``error`` set."""
     if not scope_id or adapter_profile is not None:
         return None
     platform = str(getattr(platform, "value", platform))
-    entries = _table(runner).servers.get(platform)
+    table = _table(runner)
+    entries = table.servers.get(platform)
     policy = entries.get(str(scope_id)) if entries else None
+    if policy is None and (error := table.refused.get(platform) or table.refused.get(None)):
+        return ServerPolicy(platform=platform, scope_id=str(scope_id), error=error)
     if policy is None or policy.error:
         return policy
     # Only the live registry entry declares the seam; a plugin that replaces the platform
@@ -1025,8 +1087,8 @@ def bot_owner_ids(runner: Any, platform: Any) -> frozenset[str]:
 def restricted_profiles(runner: Any = None) -> frozenset[str]:
     """Profiles some restricted group of a governed server runs in (the ``restricted_profile`` a
     memory provider is initialized with, on every path that builds an agent). Without *runner* the
-    table of :func:`policy_config_path` is read; while it cannot be read, the profiles of the last
-    table read count."""
+    table of :func:`policy_config_path` is read; while it, or a platform's key in it, cannot be read,
+    the profiles of the last table read count (none before a table of it was read)."""
     return _table(runner).restricted
 
 

@@ -91,7 +91,7 @@ import { SessionStatusDot } from './session-status-dot'
 import { useSessionTileActions } from './session-tile-actions'
 import { tileOwnerRoute } from './session-tile-owner'
 import { reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
-import { PortalChatTabMark } from './sidebar/portal/portal-live-mark'
+import { PortalChatTabMark, PortalChatTabStatus } from './sidebar/portal/portal-live-mark'
 import { SessionActionsMenu, SessionContextMenu } from './sidebar/session-actions-menu'
 import { lastVisibleMessageIsUser } from './thread-loading'
 
@@ -1098,6 +1098,15 @@ export function SessionTileTabLead({ storedSessionId }: { storedSessionId: strin
   return <SessionStatusDot session={tileStoredRow(storedSessionId)} storedSessionId={storedSessionId} />
 }
 
+/** The spoken twin of `SessionTileTabLead` — only a Portal chat's tab, never a
+ *  canonical Bot Chat's face or Classic's own status dot, announces a state. */
+function SessionTileTabDescription({ storedSessionId }: { storedSessionId: string }) {
+  const portal = usePortalShell()
+  const canonicalBotChat = useCanonicalBotChatSession(storedSessionId)
+
+  return portal && !canonicalBotChat ? <PortalChatTabStatus storedSessionId={storedSessionId} /> : null
+}
+
 /** Keep pane contributions mirroring `$sessionTiles` (+ titles from
  *  `$sessions`). Tiles dock against main on the chosen edge, flex width. */
 export const watchSessionTiles = paneMirror<SessionTile>({
@@ -1134,6 +1143,7 @@ export const watchSessionTiles = paneMirror<SessionTile>({
   // waiting, or finished unread (idle tabs stay quiet); Classic keeps the
   // status dot.
   tabLead: storedSessionId => <SessionTileTabLead storedSessionId={storedSessionId} />,
+  tabDescription: storedSessionId => <SessionTileTabDescription storedSessionId={storedSessionId} />,
   // takes its name from the composer instead — live, without re-registering. An
   // unsent draft's stub is not a real row: Portal names it locally until the first
   // send lists the chat; classic keeps the registered placeholder exactly as before.

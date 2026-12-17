@@ -1064,6 +1064,7 @@ export function TreeGroup({
                     <PaneTab
                       {...tabKeyboardProps(paneId)}
                       active={isActive}
+                      aria-describedby={chrome.tabDescription ? `${paneId}-tab-description` : undefined}
                       aria-label={title}
                       aria-selected={paneId === activeId}
                       data-pinned-tab={tabPinnedFlag(isPinnedFirst)}
@@ -1156,6 +1157,11 @@ export function TreeGroup({
                         </TabKeyHint>
                       ) : null}
                       <PaneTabLabel>{tabLabel(paneId)}</PaneTabLabel>
+                      {chrome.tabDescription && (
+                        <span className="sr-only" id={`${paneId}-tab-description`}>
+                          {chrome.tabDescription()}
+                        </span>
+                      )}
                     </PaneTab>
                   )
 

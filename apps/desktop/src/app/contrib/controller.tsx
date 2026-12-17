@@ -13,7 +13,7 @@ import type { CSSProperties, ReactElement, PointerEvent as ReactPointerEvent } f
 
 import { SessionDraftTitle } from '@/app/chat/session-draft-title'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
-import { PortalChatTabMark } from '@/app/chat/sidebar/portal/portal-live-mark'
+import { PortalChatTabMark, PortalChatTabStatus } from '@/app/chat/sidebar/portal/portal-live-mark'
 import { PALETTE_AREA, type PaletteContribution, paletteToggle } from '@/app/command-palette/contrib'
 import { closeFilesPane } from '@/app/contrib/close-files-pane'
 import { bindChatToolPanels, bindChatToolRouteCollapse } from '@/app/redesign/chat-tool-panel'
@@ -602,6 +602,12 @@ const syncWorkspaceTitle = () => {
             ? () => <PortalChatTabMark storedSessionId={selected} />
             : undefined
         : () => <SessionStatusDot session={stored} storedSessionId={selected} />,
+      // The spoken twin of that mark: a screen reader hears working /
+      // needs-input / unread from the tab itself, not just the sidebar row.
+      tabDescription:
+        $portalShell.get() && !botChatTab && selected
+          ? () => <PortalChatTabStatus storedSessionId={selected} />
+          : undefined,
       // A draft's name lives in its composer, not in any session row, so the
       tabTitle: stored ? undefined : () => <SessionDraftTitle scope={selected} />,
       // Pages aren't tab-able: the main zone's bar stands down while one shows.

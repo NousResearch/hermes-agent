@@ -217,22 +217,40 @@ def test_the_durable_parent_id_claims_rows_after_a_reload_remints_the_ui_session
     assert [r["delegation_id"] for r in ad.failed_delegations_for_session("ui-reminted", "agent-1")] == ["d-fail"]
 
 
+def _finished_call(did: str, dispatched: float, completed: float, n_tasks: int, indexes=None) -> None:
+    ad._persist_dispatch({"delegation_id": did, "session_key": "", "origin_ui_session_id": "ui-1",
+                          "dispatched_at": dispatched, "is_batch": True, "goals": [f"g{i}" for i in range(n_tasks)],
+                          **({"task_indexes": indexes} if indexes is not None else {})})
+    ad._persist_completion({"delegation_id": did, "status": "completed", "completed_at": completed},
+                           {"results": [{"task_index": i, "status": "completed"} for i in indexes or range(n_tasks)]})
+
+
 def test_outcomes_never_return_part_of_a_call(monkeypatch):
-    """A full row read leaves out every call that may have units past it, so a card never settles half a call."""
+    """A full row read returns only calls whose read units cover all their tasks: a split call whose first unit
+    finished early (past the read) stays out even though its other unit was dispatched after the read's edge."""
     monkeypatch.setattr(ad, "_OUTCOME_ROW_LIMIT", 3)
-    now = time.time()
-    for did, dispatched, completed in (("deleg_old-1", 100, 200), ("deleg_old-2", 100, 400),
-                                       ("deleg_new-1", 450, 500), ("deleg_new-2", 450, 600)):
-        ad._persist_dispatch({"delegation_id": did, "session_key": "", "origin_ui_session_id": "ui-1",
-                              "dispatched_at": now - 1000 + dispatched, "is_batch": True, "goals": ["a", "b"],
-                              "task_indexes": [int(did[-1]) - 1]})
-        ad._persist_completion({"delegation_id": did, "status": "completed", "completed_at": now - 1000 + completed},
-                               {"results": [{"task_index": int(did[-1]) - 1, "status": "completed"}]})
+    t = time.time() - 1000
+    _finished_call("deleg_split-1", t + 100, t + 101, 2, [0])  # oldest completion: past the 3-row read
+    _finished_call("deleg_early", t + 50, t + 103, 1)  # whole in the read, though dispatched before its edge
+    _finished_call("deleg_mid", t + 103.5, t + 500, 1)
+    _finished_call("deleg_split-2", t + 104, t + 600, 2, [1])
 
     failed, outcomes = ad.delegation_outcomes_for_session("ui-1")
     assert failed == []
-    assert outcomes == [{"delegation_id": "deleg_new-2", "task_index": 1, "status": "completed"},
-                        {"delegation_id": "deleg_new-1", "task_index": 0, "status": "completed"}]
+    assert outcomes == [{"delegation_id": "deleg_early", "task_index": 0, "status": "completed"},
+                        {"delegation_id": "deleg_mid", "task_index": 0, "status": "completed"}]
+
+
+def test_outcomes_list_oldest_call_first_so_a_recency_bound_keeps_the_newest():
+    """40 calls x 20 tasks: the client keeps its newest calls by list position, so the oldest call comes first."""
+    t = time.time() - 1000
+    for n in range(40):
+        _finished_call(f"deleg_c{n:02d}", t + n, t + n + 0.5, 20)
+
+    _failed, outcomes = ad.delegation_outcomes_for_session("ui-1")
+    calls = list(dict.fromkeys(o["delegation_id"] for o in outcomes))
+    assert calls == [f"deleg_c{n:02d}" for n in range(40)]
+    assert len(outcomes) == 800
 
 
 def test_other_sessions_and_old_failures_stay_out():

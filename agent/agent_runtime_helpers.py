@@ -3069,14 +3069,12 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
             context["reason"] = reason.strip()
         message = payload.get("message") or payload.get("error_description")
         if not message and isinstance(payload.get("error"), str):
-            # xAI uses a top-level string ``error`` beside a structured ``code``.
             message = payload.get("error")
         if isinstance(message, str) and message.strip():
             context["message"] = message.strip()
         if (reset := body_reset(payload) or (body_reset(body) if body is not payload else None)) is not None:
             context["reset_at"] = reset[0]
         elif _parse_absolute_timestamp(openrouter_reset := metadata_header(payload, "x-ratelimit-reset")) is not None:
-            # OpenRouter echoes its limiter's headers inside the body (``metadata.headers``, epoch ms).
             context["reset_at"] = openrouter_reset
     headers = getattr(getattr(error, "response", None), "headers", None)
     for retry_after in (headers, *(s.get("retry_after") for s in (payload, body) if isinstance(s, dict))):  # header first
@@ -3088,15 +3086,17 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
         record_plan_window(context, headers)
         if "reset_at" not in context:
             set_reset_from_vendor_headers(context, headers)
-        # Unconditional: the unified status says whether the account windows are even
-        # blocking, which matters to the pool whatever window another header named.
+        # Always read unified account status, even if another header supplied the deadline.
         set_reset_from_unified_headers(context, headers)
     if "message" not in context and str(error).strip():
         context["message"] = str(error).strip()[:500]
     if "reset_at" not in context and isinstance(context.get("message") or "", str):
-        delay = reset_delay_from_message(context.get("message") or "")
-        if delay is not None:
+        if (delay := reset_delay_from_message(context.get("message") or "")) is not None:
             context["reset_at"] = time.time() + delay
+    # Preserve the original timestamp for diagnostics only after all usable waits.
+    if "reset_at" not in context and isinstance(payload, dict) and ("reset_at" in payload or "resets_at" in payload):
+        if expired := body_reset(payload, keep_expired=True):
+            context["reset_at"] = expired[0]
     return context
 
 

@@ -15,7 +15,7 @@ from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from agent.retry_utils import http_date_timestamp, parse_retry_after_seconds
 
 
-def body_reset(payload: dict[str, Any]) -> Optional[tuple[Any, float]]:
+def body_reset(payload: dict[str, Any], *, keep_expired: bool = False) -> Optional[tuple[Any, float]]:
     """Return the pool's original instant and the classifier's remaining seconds, in that order."""
     for key in ("resets_at", "reset_at"):
         raw = payload.get(key)
@@ -28,8 +28,8 @@ def body_reset(payload: dict[str, Any]) -> Optional[tuple[Any, float]]:
         if instant is None and isinstance(raw, str):
             raw = instant = http_date_timestamp(raw)
         now = time.time()
-        if instant is not None and math.isfinite(instant) and instant > now:
-            return raw, instant - now
+        if instant is not None and math.isfinite(instant) and instant > 0 and (instant > now or keep_expired):
+            return raw, max(0.0, instant - now)
     duration = payload.get("resets_in_seconds")
     if isinstance(duration, (int, float, str)) and not isinstance(duration, bool):
         try:

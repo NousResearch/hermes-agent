@@ -1,5 +1,5 @@
 import { LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
-import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
+import { jsonRpcErrorReason, mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
@@ -78,6 +78,7 @@ import type {
   SessionTitleResponse,
   SlashExecResponse
 } from '../../../types'
+import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
 import type { BranchTarget } from '../use-session-actions/options'
 
 import { remoteBrowserManageRefusal } from './browser-manage-refusal'
@@ -106,6 +107,20 @@ import {
 // host is still compressing (#97948).
 export const SESSION_COMPRESS_TIMEOUT_MS = 660_000
 const WAKE_START_TIMEOUT_MS = 180_000
+
+function slashDispatchErrorText(name: string, execError: unknown, dispatchError: unknown): string {
+  const dispatchMessage = dispatchError instanceof Error ? dispatchError.message : String(dispatchError)
+
+  // A fallback that finds no quick command, plugin, bundle or skill adds no useful
+  // detail about the original slash worker failure.
+  if (execError && /not a quick\/plugin\/(?:bundle\/)?skill command/i.test(dispatchMessage)) {
+    const original = execError instanceof Error ? execError.message : String(execError)
+
+    return `error: /${name} failed: ${original}`
+  }
+
+  return `error: ${dispatchMessage}`
+}
 
 const compressNoticeAction = (summary: NonNullable<SessionCompressResponse['summary']>) =>
   summary.blocked_by_data_policy ? { action: RECOVERY_ACTIONS.openCompressionModel() } : {}
@@ -167,7 +182,7 @@ interface SlashCommandDeps {
   branchCurrentSession: (target?: BranchTarget) => Promise<boolean>
   busyRef: MutableRefObject<boolean>
   copy: Translations['desktop']
-  createBackendSessionForSend: (preview?: string | null) => Promise<string | null>
+  createBackendSessionForSend: CreateBackendSessionForSend
   getRoutedStoredSessionId: () => null | string
   getRuntimeIdForStoredSession: (storedSessionId: string) => null | string
   handleSkinCommand: (arg: string) => string
@@ -311,7 +326,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       const ensureSessionId = async (sessionHint?: string, preview?: null | string) =>
         resolveTargetSessionId({
           activeRuntimeId: initialRuntimeId,
-          createSession: () => createBackendSessionForSend(preview),
+          createSession: () => createBackendSessionForSend(preview, {
+            onComposerScopeAssigned: options?.onComposerScopeAssigned
+          }),
           explicitRuntimeId: sessionHint,
           getRuntimeIdForStoredSession,
           requestGateway,
@@ -596,19 +613,15 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
           await handleDispatch(dispatch)
         } catch (err) {
-          // "not a quick/plugin/bundle/skill command" (older gateways: without
-          // "bundle/") just means the fallback had nothing to add — the slash.exec failure (worker timeout, crash) is
-          // the real error, so don't bury it under the routing noise.
-          const dispatchMessage = err instanceof Error ? err.message : String(err)
-
-          if (slashExecError && /not a quick\/plugin\/(?:bundle\/)?skill command/i.test(dispatchMessage)) {
-            const original = slashExecError instanceof Error ? slashExecError.message : String(slashExecError)
-            renderSlashOutput(`error: /${name} failed: ${original}`)
-
-            return
+          // Only let the composer restore a retry when both routes definitively refused the command.
+          if (
+            jsonRpcErrorReason(slashExecError) === 'unsupported_command' &&
+            jsonRpcErrorReason(err) === 'unsupported_command'
+          ) {
+            submitted = false
           }
 
-          renderSlashOutput(`error: ${dispatchMessage}`)
+          renderSlashOutput(slashDispatchErrorText(name, slashExecError, err))
         }
       }
 

@@ -449,6 +449,22 @@ export function resolvePosixScriptHandoff(
   }
 }
 
+// cmd parses even quoted paths. Only this constant crosses its command line;
+// Windows PowerShell 5.1 needs a hashtable (not a string array) for named binding.
+const WINDOWS_HANDOFF_LAUNCHER = Buffer.from(
+  `
+$handoff = ConvertFrom-Json -InputObject $env:HERMES_UPDATE_HANDOFF -ErrorAction Stop
+Remove-Item Env:HERMES_UPDATE_HANDOFF
+Set-Location -LiteralPath $handoff.cwd -ErrorAction Stop
+[Environment]::CurrentDirectory = $handoff.cwd
+$scriptArgs = @{}
+foreach ($entry in $handoff.parameters.PSObject.Properties) { $scriptArgs[$entry.Name] = $entry.Value }
+& $handoff.script @scriptArgs
+exit $LASTEXITCODE
+`,
+  'utf16le'
+).toString('base64')
+
 /**
  * Wrap a PowerShell hand-off invocation so it survives a hidden spawn from
  * Electron without ever showing a console window (#116161).
@@ -483,25 +499,41 @@ export function resolvePosixScriptHandoff(
  * exits and returns its exit code (`start /wait` always returns 0).
  */
 export function wrapHandoffForDetachedConsole(
-  handoff: UpdateScriptHandoff,
-  extraArgs: string[],
+  script: string,
+  parameters: Record<string, string | number | boolean>,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
   waitForExit = false
-): {
-  command: string
-  args: string[]
-  /** Spawn NON-detached so the wrapper gets a hidden console the script inherits. */
-  detached: false
-} {
+): { command: string; args: string[]; env: NodeJS.ProcessEnv; cwd: string; detached: false } {
+  // Resolve PowerShell relative to System32, never PATH or a package being swapped.
+  const system32 = path.win32.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32')
+  const childEnv = { ...env }
+
+  // Node passes only the first spelling of a case-insensitive Windows key.
+  for (const key of Object.keys(childEnv)) {
+    if (key.toUpperCase() === 'HERMES_UPDATE_HANDOFF') {
+      delete childEnv[key]
+    }
+  }
+
+  childEnv.HERMES_UPDATE_HANDOFF = JSON.stringify({ script, parameters, cwd })
+
   return {
-    command: 'cmd.exe',
+    command: path.win32.join(system32, 'cmd.exe'),
+    cwd: system32,
+    env: childEnv,
     args: [
       '/d',
       '/s',
       '/c',
       ...(waitForExit ? [] : ['start', '', '/b']),
-      handoff.command,
-      ...handoff.args,
-      ...extraArgs
+      String.raw`.\WindowsPowerShell\v1.0\powershell.exe`,
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-EncodedCommand',
+      WINDOWS_HANDOFF_LAUNCHER
     ],
     detached: false
   }

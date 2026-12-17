@@ -596,31 +596,24 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       // PowerShell; the script still outlives us. The wrapper exits at once,
       // so its pid means nothing: the bridge marker above names THIS process,
       // and the script takes it over (adopting -DesktopPid) as its first act.
-      const wrappedArgs: string[] = [
-        '-InstallRoot',
-        updateRoot,
-        ...(status.channel ? ['-Channel', status.channel] : ['-Branch', branch]),
-        '-DesktopPid',
-        String(process.pid),
-        '-RelaunchExe',
-        process.execPath
-      ]
-
-      // Same remote-ownership rule as the posix hand-off (#117529): a
-      // remote-served Desktop owns no local messaging gateway.
-      if (deps.remoteGatewayActive()) {
-        wrappedArgs.push('-NoGateway')
-      }
-
-      if (plan.runId) {
-        wrappedArgs.push('-HandoffRun', plan.runId)
-      }
-
-      const wrapped = wrapHandoffForDetachedConsole(scriptHandoff, wrappedArgs)
+      const wrapped = wrapHandoffForDetachedConsole(
+        scriptHandoff.scriptPath,
+        {
+          InstallRoot: updateRoot,
+          ...(status.channel ? { Channel: status.channel } : { Branch: branch }),
+          DesktopPid: process.pid,
+          RelaunchExe: process.execPath,
+          // A remote-served Desktop owns no local messaging gateway (#117529).
+          ...(deps.remoteGatewayActive() ? { NoGateway: true } : {}),
+          ...(plan.runId ? { HandoffRun: plan.runId } : {})
+        },
+        deps.hermesHome,
+        await windowsHandoffEnvironment(updateRoot, deps.hermesHome, updateStartedAt, plan.runId)
+      )
 
       child = spawnUpdaterProcess(wrapped.command, wrapped.args, {
-        cwd: deps.hermesHome,
-        env: await windowsHandoffEnvironment(updateRoot, deps.hermesHome, updateStartedAt, plan.runId),
+        cwd: wrapped.cwd,
+        env: wrapped.env,
         // Never `true` here: DETACHED_PROCESS leaves the wrapper console-less, so
         // `start /b` hands PowerShell a new VISIBLE console whose QuickEdit
         // selection can freeze the hand-off before relaunch (#103222).

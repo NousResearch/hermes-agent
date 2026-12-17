@@ -709,19 +709,22 @@ class WorktreeNeedsGitInit(RuntimeError):
         self.path = path
 
 
-def _ensure_repo(cwd: str, allow_init: bool = False) -> None:
+def _ensure_repo(cwd: str, options: dict) -> None:
     """A new project folder may not be a repo (or has no commit to branch from);
     init it with a root commit so worktrees just work. No-op for a committed repo.
-    A folder that already holds files is only initialized once the user agreed.
+    A folder that already holds files is only initialized once the user agreed
+    (``initGit``), and the free-space gate runs before anything is written, so
+    cancelling either prompt leaves the folder exactly as it was.
 
     Both probes decide a mutation (``init``, a root commit), so they run as ``_git_write``."""
-    if _git_line(cwd, ["rev-parse", "--is-inside-work-tree"], run=_git_write) != "true":
-        if not allow_init and (not os.path.isdir(cwd) or os.listdir(cwd)):
-            raise WorktreeNeedsGitInit(cwd)
+    fresh = _git_line(cwd, ["rev-parse", "--is-inside-work-tree"], run=_git_write) != "true"
+    if fresh and options.get("initGit") is not True and (not os.path.isdir(cwd) or os.listdir(cwd)):
+        raise WorktreeNeedsGitInit(cwd)
+    needs_root = fresh or not _ref_exists(cwd, "HEAD", run=_git_write)
+    if needs_root:
+        _check_disk_space(cwd, options, "HEAD")
+    if fresh:
         _git_ok(cwd, ["init"])
-        needs_root = True
-    else:
-        needs_root = not _ref_exists(cwd, "HEAD", run=_git_write)
     if needs_root:
         _git_ok(cwd, ["-c", "user.email=hermes@localhost", "-c", "user.name=Hermes",
                       "commit", "--allow-empty", "-m", "Initial commit"])
@@ -816,7 +819,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
     options = options or {}
     if not options.get("existingBranch") and options.get("base"):
         _revision_arg(str(options["base"]))  # before _ensure_repo may init a plain folder
-    _ensure_repo(cwd, options.get("initGit") is True)
+    _ensure_repo(cwd, options)
     root = _main_root(cwd)
     if options.get("existingBranch"):
         result = _worktree_for_existing(root, options["existingBranch"], options)

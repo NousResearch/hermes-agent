@@ -220,8 +220,10 @@ function isEmptyDir(dir: string): boolean {
 // with a root commit on the user's behalf so worktrees "just work". No-op for a
 // repo that already has commits; never touches the user's files (the seed commit
 // is `--allow-empty`), and never inits a dir that already lives inside a repo.
-// A non-empty folder is only initialized once the user agreed (`allowInit`).
-async function ensureGitRepo(gitBin, dir, allowInit = false) {
+// A non-empty folder is only initialized once the user agreed (`allowInit`), and
+// `beforeWrite` (the free-space gate) runs before anything is written, so
+// cancelling either prompt leaves the folder exactly as it was.
+async function ensureGitRepo(gitBin, dir, allowInit = false, beforeWrite: () => Promise<void> = async () => {}) {
   let needsRoot = false
   let inside = ''
 
@@ -236,6 +238,7 @@ async function ensureGitRepo(gitBin, dir, allowInit = false) {
       throw needsGitInitError(dir)
     }
 
+    await beforeWrite()
     await runGit(gitBin, ['init'], dir)
     needsRoot = true
   } else {
@@ -244,6 +247,7 @@ async function ensureGitRepo(gitBin, dir, allowInit = false) {
       await runGit(gitBin, ['rev-parse', '--verify', 'HEAD'], dir)
     } catch {
       needsRoot = true
+      await beforeWrite()
     }
   }
 
@@ -388,7 +392,9 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
   const opts = options || {}
   // A new project's folder may not be a git repo yet — init it (with a root
   // commit) so the worktree has something to branch from.
-  await ensureGitRepo(gitBin, resolved, opts.initGit === true)
+  await ensureGitRepo(gitBin, resolved, opts.initGit === true, () =>
+    assertWorktreeSpace(gitBin, resolved, Boolean(opts.ignoreDiskSpace), minFreeGb, 'HEAD')
+  )
   const root = await mainRoot(gitBin, resolved)
   const space = ref => assertWorktreeSpace(gitBin, root, Boolean(opts.ignoreDiskSpace), minFreeGb, ref)
 

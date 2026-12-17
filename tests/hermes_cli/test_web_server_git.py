@@ -167,6 +167,20 @@ def test_worktree_add_refuses_a_full_disk_with_507_until_told_to_ignore_it(clien
     assert Path(added.json()["path"]).is_dir()
 
 
+def test_worktree_low_disk_refusal_comes_before_git_init(client, tmp_path):
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "config.yaml").write_text("worktree_min_free_gb: 1000000\n", encoding="utf-8")
+    folder = tmp_path / "plain-low-disk"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("mine\n", encoding="utf-8")
+
+    # Desktop sends the consent-aware route; cancelling the low-disk prompt must leave no repo.
+    refused = client.post("/api/git/worktree/create", json={"path": str(folder), "name": "wt", "initGit": True})
+    assert refused.status_code == 507
+    assert refused.json()["detail"]["code"] == "worktree_low_disk"
+    assert not (folder / ".git").exists()
+
+
 def test_worktree_add_initializes_plain_folder(client, tmp_path):
     folder = tmp_path / "plain-project"
     folder.mkdir()

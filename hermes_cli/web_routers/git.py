@@ -276,6 +276,10 @@ async def git_create_pr_route(body: GitPathBody):
     return await _git_op(_web_git.review_create_pr, _git_path(body.path))
 
 
+# `/worktree/create` is the same operation under a name only backends that ask before
+# `git init` serve: Desktop sends it first, so an older backend (whose `/worktree/add`
+# initializes any folder) answers 404 instead of silently making the folder a repo.
+@router.post("/api/git/worktree/create")
 @router.post("/api/git/worktree/add")
 async def git_worktree_add_route(body: GitWorktreeAddBody):
     options = {

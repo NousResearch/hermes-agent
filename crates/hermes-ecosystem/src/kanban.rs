@@ -1,5 +1,6 @@
 //! Persistent JSON-backed Kanban board store and [`hermes_tools::Tool`] adapter.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
 use std::io::ErrorKind;
@@ -33,6 +34,12 @@ const MAX_LABEL_CHARS: usize = 64;
 const MAX_LIST_OUTPUT_BYTES: usize = 128 * 1024;
 const BLOCKED_LABEL: &str = "blocked";
 const MAX_BLOCKED_REASON_BYTES: usize = 512;
+const MAX_COMMENTS_PER_CARD: usize = 64;
+const MAX_COMMENT_CHARS: usize = 2_000;
+const MAX_COMMENT_AUTHOR_CHARS: usize = 128;
+const MAX_LINKS_PER_CARD: usize = 32;
+const MAX_LINKED_CARD_ID_CHARS: usize = 128;
+const MAX_REVIEW_NOTE_CHARS: usize = 1_000;
 
 /// Workflow column of a Kanban card.
 #[derive(
@@ -136,6 +143,18 @@ impl FromStr for KanbanPriority {
     }
 }
 
+/// One comment recorded on a [`KanbanCard`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanComment {
+    /// Optional comment author handle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// Comment body text.
+    pub body: String,
+    /// UTC creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
 /// Individual task card stored on a [`KanbanBoard`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanCard {
@@ -159,6 +178,18 @@ pub struct KanbanCard {
     /// Optional explanation recorded when the card is marked blocked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    /// Optional reviewer note recorded when changes are requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_note: Option<String>,
+    /// Comments appended to the card in chronological order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<KanbanComment>,
+    /// IDs of other cards linked from this card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_card_ids: Vec<String>,
+    /// UTC timestamp of the most recent heartbeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_heartbeat_at: Option<DateTime<Utc>>,
     /// UTC creation timestamp.
     pub created_at: DateTime<Utc>,
     /// UTC timestamp of the most recent update or column move.
@@ -275,6 +306,10 @@ impl KanbanStore {
                 .filter(|a| !a.is_empty()),
             labels: sanitize_labels(labels),
             blocked_reason: None,
+            review_note: None,
+            comments: Vec::new(),
+            linked_card_ids: Vec::new(),
+            last_heartbeat_at: None,
             created_at: now,
             updated_at: now,
         };
@@ -340,6 +375,9 @@ impl KanbanStore {
     }
 
     /// Delete a card by ID, returning the removed card, and persist atomically.
+    ///
+    /// Removes the deleted ID from every sibling card's `linked_card_ids` list so the board never
+    /// retains dangling links.
     pub fn delete_card(&self, id: &str) -> HermesResult<KanbanCard> {
         self.mutate_locked(|next| {
             let pos = next
@@ -347,11 +385,17 @@ impl KanbanStore {
                 .iter()
                 .position(|card| card.id == id)
                 .ok_or_else(|| HermesError::NotFound(format!("kanban card '{id}'")))?;
-            Ok(next.cards.remove(pos))
+            let removed = next.cards.remove(pos);
+            for card in &mut next.cards {
+                card.linked_card_ids
+                    .retain(|linked_id| linked_id.as_str() != id);
+            }
+            Ok(removed)
         })
     }
 
-    /// Move a card to [`KanbanColumn::Done`], clearing any blocked state, and persist atomically.
+    /// Move a card to [`KanbanColumn::Done`], clearing any blocked state and review note, and
+    /// persist atomically.
     ///
     /// # Errors
     ///
@@ -362,6 +406,7 @@ impl KanbanStore {
             card.column = KanbanColumn::Done;
             card.labels.retain(|label| !is_blocked_label(label));
             card.blocked_reason = None;
+            card.review_note = None;
             card.updated_at = Utc::now();
             Ok(card.clone())
         })
@@ -381,6 +426,123 @@ impl KanbanStore {
         })
     }
 
+    /// Move a card back to [`KanbanColumn::InProgress`] with an optional reviewer note.
+    ///
+    /// A whitespace-only `note` clears any previously recorded review note.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::NotFound`] when no card on the board matches `id`, and
+    /// [`HermesError::Validation`] when the note contains forbidden control characters or
+    /// exceeds the review-note character limit.
+    pub fn request_changes(&self, id: &str, note: Option<&str>) -> HermesResult<KanbanCard> {
+        let review_note = normalize_optional_text("review_note", note, MAX_REVIEW_NOTE_CHARS)?;
+        self.mutate_locked(|next| {
+            let card = find_card_mut(next, id)?;
+            card.column = KanbanColumn::InProgress;
+            card.review_note = review_note;
+            card.updated_at = Utc::now();
+            Ok(card.clone())
+        })
+    }
+
+    /// Append a [`KanbanComment`] to a card and persist atomically.
+    ///
+    /// The body and author are trimmed; a whitespace-only author is stored as absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::NotFound`] when no card on the board matches `id`, and
+    /// [`HermesError::Validation`] when the body is empty, either field contains forbidden
+    /// control characters, a field exceeds its character limit, or the card already holds the
+    /// maximum number of comments.
+    pub fn add_comment(
+        &self,
+        id: &str,
+        body: &str,
+        author: Option<&str>,
+    ) -> HermesResult<KanbanCard> {
+        let body = normalize_comment_body(body)?;
+        let author = normalize_comment_author(author)?;
+        self.mutate_locked(|next| {
+            let card = find_card_mut(next, id)?;
+            if card.comments.len() >= MAX_COMMENTS_PER_CARD {
+                return Err(HermesError::Validation(format!(
+                    "kanban card '{}' already has {MAX_COMMENTS_PER_CARD} comments",
+                    card.id
+                )));
+            }
+            let now = Utc::now();
+            card.comments.push(KanbanComment {
+                author,
+                body,
+                created_at: now,
+            });
+            card.updated_at = now;
+            Ok(card.clone())
+        })
+    }
+
+    /// Record a heartbeat timestamp on a card and persist atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::NotFound`] when no card on the board matches `id`.
+    pub fn heartbeat(&self, id: &str) -> HermesResult<KanbanCard> {
+        self.mutate_locked(|next| {
+            let now = Utc::now();
+            let card = find_card_mut(next, id)?;
+            card.last_heartbeat_at = Some(now);
+            card.updated_at = now;
+            Ok(card.clone())
+        })
+    }
+
+    /// Add a unidirectional link from card `id` to `target_id` and persist atomically.
+    ///
+    /// Both cards must exist; linking is idempotent and self-links are rejected.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::NotFound`] when either card is absent, and
+    /// [`HermesError::Validation`] when `target_id` is blank, too long, contains forbidden
+    /// control characters, points at the source card, or the source card already holds the
+    /// maximum number of links.
+    pub fn link_cards(&self, id: &str, target_id: &str) -> HermesResult<KanbanCard> {
+        let target_id = target_id.trim();
+        if target_id.is_empty() {
+            return Err(HermesError::Validation(
+                "kanban link target_id must not be empty".to_owned(),
+            ));
+        }
+        validate_text_chars("linked_card_id", target_id, MAX_LINKED_CARD_ID_CHARS, false)?;
+        let target_id = target_id.to_owned();
+        self.mutate_locked(|next| {
+            if !next.cards.iter().any(|card| card.id == target_id) {
+                return Err(HermesError::NotFound(format!("kanban card '{target_id}'")));
+            }
+            let card = find_card_mut(next, id)?;
+            if target_id == card.id {
+                return Err(HermesError::Validation(format!(
+                    "kanban card '{}' cannot link to itself",
+                    card.id
+                )));
+            }
+            if card.linked_card_ids.contains(&target_id) {
+                return Ok(card.clone());
+            }
+            if card.linked_card_ids.len() >= MAX_LINKS_PER_CARD {
+                return Err(HermesError::Validation(format!(
+                    "kanban card '{}' already has {MAX_LINKS_PER_CARD} linked cards",
+                    card.id
+                )));
+            }
+            card.linked_card_ids.push(target_id);
+            card.updated_at = Utc::now();
+            Ok(card.clone())
+        })
+    }
+
     /// Mark a card blocked, recording an optional explanation, and persist atomically.
     ///
     /// Adds the `blocked` label idempotently; a whitespace-only `reason` is treated as absent.
@@ -388,8 +550,8 @@ impl KanbanStore {
     /// # Errors
     ///
     /// Returns [`HermesError::NotFound`] when no card on the board matches `id`, and
-    /// [`HermesError::Validation`] when the reason contains control characters or exceeds
-    /// `MAX_BLOCKED_REASON_BYTES` bytes, or when the card already carries the maximum number
+    /// [`HermesError::Validation`] when the reason contains forbidden control characters or
+    /// exceeds the 512-character limit, or when the card already carries the maximum number
     /// of labels without a `blocked` one.
     pub fn block_card(&self, id: &str, reason: Option<&str>) -> HermesResult<KanbanCard> {
         let blocked_reason = normalize_blocked_reason(reason)?;
@@ -527,19 +689,68 @@ fn normalize_blocked_reason(reason: Option<&str>) -> HermesResult<Option<String>
     let Some(reason) = reason.map(str::trim).filter(|reason| !reason.is_empty()) else {
         return Ok(None);
     };
-    if reason.chars().any(char::is_control) {
+    validate_text_chars("blocked_reason", reason, MAX_BLOCKED_REASON_BYTES, false)?;
+    Ok(Some(reason.to_owned()))
+}
+
+fn normalize_optional_text(
+    field: &str,
+    raw: Option<&str>,
+    max_chars: usize,
+) -> HermesResult<Option<String>> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    validate_text_chars(field, value, max_chars, true)?;
+    Ok(Some(value.to_owned()))
+}
+
+fn normalize_comment_body(body: &str) -> HermesResult<String> {
+    let body = body.trim();
+    if body.is_empty() {
         return Err(HermesError::Validation(
-            "kanban blocked reason must not contain control characters".to_owned(),
+            "kanban comment body must not be empty".to_owned(),
         ));
     }
-    if reason.len() > MAX_BLOCKED_REASON_BYTES {
+    validate_text_chars("comment body", body, MAX_COMMENT_CHARS, true)?;
+    Ok(body.to_owned())
+}
+
+fn normalize_comment_author(author: Option<&str>) -> HermesResult<Option<String>> {
+    let Some(author) = author.map(str::trim).filter(|author| !author.is_empty()) else {
+        return Ok(None);
+    };
+    validate_text_chars("comment author", author, MAX_COMMENT_AUTHOR_CHARS, false)?;
+    Ok(Some(author.to_owned()))
+}
+
+fn validate_text_chars(
+    field: &str,
+    value: &str,
+    max_chars: usize,
+    allow_newline: bool,
+) -> HermesResult<()> {
+    let forbidden = value.chars().any(|character| {
+        (character.is_control() || is_bidi_control(character))
+            && !(allow_newline && character == '\n')
+    });
+    if forbidden {
         return Err(HermesError::Validation(format!(
-            "kanban blocked reason contains {} bytes, exceeding the \
-             {MAX_BLOCKED_REASON_BYTES}-byte limit",
-            reason.len()
+            "kanban card {field} must not contain control or bidirectional characters"
         )));
     }
-    Ok(Some(reason.to_owned()))
+    validate_chars(field, value, max_chars)
+}
+
+const fn is_bidi_control(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{206F}'
+    )
 }
 
 fn validate_board(board: &KanbanBoard) -> HermesResult<()> {
@@ -562,8 +773,16 @@ fn validate_card(card: &KanbanCard) -> HermesResult<()> {
         validate_chars("assignee", assignee, MAX_ASSIGNEE_CHARS)?;
     }
     if let Some(blocked_reason) = card.blocked_reason.as_deref() {
-        validate_chars("blocked_reason", blocked_reason, MAX_BLOCKED_REASON_BYTES)?;
+        validate_text_chars(
+            "blocked_reason",
+            blocked_reason,
+            MAX_BLOCKED_REASON_BYTES,
+            false,
+        )?;
     }
+    validate_review_note(card.review_note.as_deref())?;
+    validate_comments(&card.comments)?;
+    validate_linked_card_ids(card)?;
     if card.labels.len() > MAX_LABELS_PER_CARD {
         return Err(HermesError::Validation(format!(
             "kanban card contains {} labels, exceeding the {MAX_LABELS_PER_CARD}-label limit",
@@ -572,6 +791,70 @@ fn validate_card(card: &KanbanCard) -> HermesResult<()> {
     }
     for label in &card.labels {
         validate_chars("label", label, MAX_LABEL_CHARS)?;
+    }
+    Ok(())
+}
+
+fn validate_review_note(review_note: Option<&str>) -> HermesResult<()> {
+    let Some(review_note) = review_note else {
+        return Ok(());
+    };
+    if review_note.trim().is_empty() {
+        return Err(HermesError::Validation(
+            "kanban card review_note must not be empty".to_owned(),
+        ));
+    }
+    validate_text_chars("review_note", review_note, MAX_REVIEW_NOTE_CHARS, true)
+}
+
+fn validate_comments(comments: &[KanbanComment]) -> HermesResult<()> {
+    if comments.len() > MAX_COMMENTS_PER_CARD {
+        return Err(HermesError::Validation(format!(
+            "kanban card contains {} comments, exceeding the {MAX_COMMENTS_PER_CARD}-comment limit",
+            comments.len()
+        )));
+    }
+    for comment in comments {
+        if comment.body.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "kanban comment body must not be empty".to_owned(),
+            ));
+        }
+        validate_text_chars("comment body", &comment.body, MAX_COMMENT_CHARS, true)?;
+        if let Some(author) = comment.author.as_deref() {
+            validate_text_chars("comment author", author, MAX_COMMENT_AUTHOR_CHARS, false)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_linked_card_ids(card: &KanbanCard) -> HermesResult<()> {
+    if card.linked_card_ids.len() > MAX_LINKS_PER_CARD {
+        return Err(HermesError::Validation(format!(
+            "kanban card contains {} linked card IDs, exceeding the \
+             {MAX_LINKS_PER_CARD}-link limit",
+            card.linked_card_ids.len()
+        )));
+    }
+    let mut seen_linked_ids = HashSet::new();
+    for linked_id in &card.linked_card_ids {
+        if linked_id.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "kanban linked_card_id must not be empty".to_owned(),
+            ));
+        }
+        validate_text_chars("linked_card_id", linked_id, MAX_LINKED_CARD_ID_CHARS, false)?;
+        if linked_id.as_str() == card.id.as_str() {
+            return Err(HermesError::Validation(format!(
+                "kanban card '{}' cannot link to itself",
+                card.id
+            )));
+        }
+        if !seen_linked_ids.insert(linked_id.as_str()) {
+            return Err(HermesError::Validation(format!(
+                "kanban card linked_card_ids contains duplicate '{linked_id}'"
+            )));
+        }
     }
     Ok(())
 }
@@ -611,8 +894,8 @@ fn lock_file(path: &Path) -> HermesResult<File> {
 }
 
 /// Hermes [`Tool`] exposing persistent Kanban board operations (`list`, `create`, `show`,
-/// `move`, `update`, `complete`, `request_review`, `block`, `unblock`, `delete`) under toolset
-/// `"kanban"`.
+/// `move`, `update`, `complete`, `request_review`, `request_changes`, `block`, `unblock`,
+/// `comment`, `heartbeat`, `link`, `delete`) under toolset `"kanban"`.
 #[derive(Debug, Clone)]
 pub struct KanbanTool {
     store: KanbanStore,
@@ -659,29 +942,7 @@ impl KanbanTool {
                     .collect();
                 list_tool_result(&redacted)
             }
-            "create" => {
-                let title = required_str(args, "title")?;
-                let description = optional_str(args, "description")?.unwrap_or("");
-                let column = match optional_str(args, "column")? {
-                    Some(raw) => KanbanColumn::from_str(raw)?,
-                    None => KanbanColumn::Backlog,
-                };
-                let priority = match optional_str(args, "priority")? {
-                    Some(raw) => KanbanPriority::from_str(raw)?,
-                    None => KanbanPriority::Medium,
-                };
-                let assignee = optional_str(args, "assignee")?.map(str::to_owned);
-                let labels = optional_string_list(args, "labels")?.unwrap_or_default();
-                let card = self.store.create_card(
-                    title,
-                    description,
-                    column,
-                    priority,
-                    assignee,
-                    labels,
-                )?;
-                card_tool_result("create", card, secrets)
-            }
+            "create" => self.create_action(args, secrets),
             "move" => {
                 let id = required_str(args, "id")?;
                 let col_raw = required_str(args, "column")?;
@@ -689,42 +950,7 @@ impl KanbanTool {
                 let card = self.store.move_card(id, column)?;
                 card_tool_result("move", card, secrets)
             }
-            "update" => {
-                let id = required_str(args, "id")?;
-                let title = optional_str(args, "title")?.map(str::to_owned);
-                let description = optional_str(args, "description")?.map(str::to_owned);
-                let column = match optional_str(args, "column")? {
-                    Some(raw) => Some(KanbanColumn::from_str(raw)?),
-                    None => None,
-                };
-                let priority = match optional_str(args, "priority")? {
-                    Some(raw) => Some(KanbanPriority::from_str(raw)?),
-                    None => None,
-                };
-                let assignee = match args.get("assignee") {
-                    None => None,
-                    Some(Value::Null) => Some(None),
-                    Some(Value::String(val)) => Some(Some(val.clone())),
-                    Some(_) => {
-                        return Err(HermesError::Validation(
-                            "'assignee' must be a string or null".to_owned(),
-                        ));
-                    }
-                };
-                let labels = optional_string_list(args, "labels")?;
-                let card = self.store.update_card(
-                    id,
-                    KanbanCardPatch {
-                        title,
-                        description,
-                        column,
-                        priority,
-                        assignee,
-                        labels,
-                    },
-                )?;
-                card_tool_result("update", card, secrets)
-            }
+            "update" => self.update_action(args, secrets),
             "delete" => {
                 let id = required_str(args, "id")?;
                 let card = self.store.delete_card(id)?;
@@ -745,6 +971,12 @@ impl KanbanTool {
                 let card = self.store.request_review(id)?;
                 card_tool_result("request_review", card, secrets)
             }
+            "request_changes" => {
+                let id = required_str(args, "id")?;
+                let note = optional_str(args, "note")?;
+                let card = self.store.request_changes(id, note)?;
+                card_tool_result("request_changes", card, secrets)
+            }
             "block" => {
                 let id = required_str(args, "id")?;
                 let reason = optional_str(args, "reason")?;
@@ -756,11 +988,94 @@ impl KanbanTool {
                 let card = self.store.unblock_card(id)?;
                 card_tool_result("unblock", card, secrets)
             }
+            "comment" => {
+                let id = required_str(args, "id")?;
+                let body = required_str(args, "comment")?;
+                let author = optional_str(args, "author")?;
+                let card = self.store.add_comment(id, body, author)?;
+                card_tool_result("comment", card, secrets)
+            }
+            "heartbeat" => {
+                let id = required_str(args, "id")?;
+                let card = self.store.heartbeat(id)?;
+                card_tool_result("heartbeat", card, secrets)
+            }
+            "link" => {
+                let id = required_str(args, "id")?;
+                let target_id = required_str(args, "target_id")?;
+                let card = self.store.link_cards(id, target_id)?;
+                card_tool_result("link", card, secrets)
+            }
             other => Err(HermesError::Validation(format!(
                 "unsupported kanban action '{other}' (expected list, create, show, move, \
-                 update, delete, complete, request_review, block, or unblock)"
+                 update, delete, complete, request_review, request_changes, block, unblock, \
+                 comment, heartbeat, or link)"
             ))),
         }
+    }
+
+    fn create_action(
+        &self,
+        args: &Value,
+        secrets: Option<&SecretScope>,
+    ) -> HermesResult<ToolResult> {
+        let title = required_str(args, "title")?;
+        let description = optional_str(args, "description")?.unwrap_or("");
+        let column = match optional_str(args, "column")? {
+            Some(raw) => KanbanColumn::from_str(raw)?,
+            None => KanbanColumn::Backlog,
+        };
+        let priority = match optional_str(args, "priority")? {
+            Some(raw) => KanbanPriority::from_str(raw)?,
+            None => KanbanPriority::Medium,
+        };
+        let assignee = optional_str(args, "assignee")?.map(str::to_owned);
+        let labels = optional_string_list(args, "labels")?.unwrap_or_default();
+        let card =
+            self.store
+                .create_card(title, description, column, priority, assignee, labels)?;
+        card_tool_result("create", card, secrets)
+    }
+
+    fn update_action(
+        &self,
+        args: &Value,
+        secrets: Option<&SecretScope>,
+    ) -> HermesResult<ToolResult> {
+        let id = required_str(args, "id")?;
+        let title = optional_str(args, "title")?.map(str::to_owned);
+        let description = optional_str(args, "description")?.map(str::to_owned);
+        let column = match optional_str(args, "column")? {
+            Some(raw) => Some(KanbanColumn::from_str(raw)?),
+            None => None,
+        };
+        let priority = match optional_str(args, "priority")? {
+            Some(raw) => Some(KanbanPriority::from_str(raw)?),
+            None => None,
+        };
+        let assignee = match args.get("assignee") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(Value::String(val)) => Some(Some(val.clone())),
+            Some(_) => {
+                return Err(HermesError::Validation(
+                    "'assignee' must be a string or null".to_owned(),
+                ));
+            }
+        };
+        let labels = optional_string_list(args, "labels")?;
+        let card = self.store.update_card(
+            id,
+            KanbanCardPatch {
+                title,
+                description,
+                column,
+                priority,
+                assignee,
+                labels,
+            },
+        )?;
+        card_tool_result("update", card, secrets)
     }
 
     async fn execute_with_secrets(
@@ -786,7 +1101,8 @@ impl Tool for KanbanTool {
 
     fn description(&self) -> &str {
         "Manage tasks on a persistent Kanban board (list, show, create, move, update, \
-         complete, request_review, block, unblock, or delete cards)"
+         complete, request_review, request_changes, block, unblock, comment, heartbeat, \
+         link, or delete cards)"
     }
 
     fn toolset(&self) -> &str {
@@ -800,8 +1116,9 @@ impl Tool for KanbanTool {
                 "action": {
                     "type": "string",
                     "enum": [
-                        "list", "create", "show", "move", "update",
-                        "delete", "complete", "request_review", "block", "unblock"
+                        "list", "create", "show", "move", "update", "delete", "complete",
+                        "request_review", "request_changes", "block", "unblock", "comment",
+                        "heartbeat", "link"
                     ]
                 },
                 "id": {
@@ -827,6 +1144,25 @@ impl Tool for KanbanTool {
                     "type": "string",
                     "maxLength": MAX_BLOCKED_REASON_BYTES,
                     "description": "Optional reason when blocking a card"
+                },
+                "note": {
+                    "type": "string",
+                    "maxLength": MAX_REVIEW_NOTE_CHARS,
+                    "description": "Review note recorded when requesting changes"
+                },
+                "comment": {
+                    "type": "string",
+                    "maxLength": MAX_COMMENT_CHARS,
+                    "description": "Comment body to append to a card"
+                },
+                "author": {
+                    "type": "string",
+                    "maxLength": MAX_COMMENT_AUTHOR_CHARS,
+                    "description": "Optional comment author"
+                },
+                "target_id": {
+                    "type": "string",
+                    "description": "Card UUID to link from the source card"
                 }
             },
             "required": ["action"],
@@ -904,6 +1240,18 @@ fn redact_card(mut card: KanbanCard, secrets: Option<&SecretScope>) -> KanbanCar
     }
     if let Some(blocked_reason) = card.blocked_reason.as_mut() {
         *blocked_reason = Redactor::redact_text(blocked_reason, secrets);
+    }
+    if let Some(review_note) = card.review_note.as_mut() {
+        *review_note = Redactor::redact_text(review_note, secrets);
+    }
+    for comment in &mut card.comments {
+        if let Some(author) = comment.author.as_mut() {
+            *author = Redactor::redact_text(author, secrets);
+        }
+        comment.body = Redactor::redact_text(&comment.body, secrets);
+    }
+    for linked_id in &mut card.linked_card_ids {
+        *linked_id = Redactor::redact_text(linked_id, secrets);
     }
     for label in &mut card.labels {
         *label = Redactor::redact_text(label, secrets);
@@ -999,6 +1347,10 @@ mod tests {
             assignee: None,
             labels: Vec::new(),
             blocked_reason: None,
+            review_note: None,
+            comments: Vec::new(),
+            linked_card_ids: Vec::new(),
+            last_heartbeat_at: None,
             created_at: now,
             updated_at: now,
         }
@@ -1603,5 +1955,386 @@ mod tests {
             round_tripped.blocked_reason,
             Some("waiting on review".to_owned())
         );
+    }
+
+    #[test]
+    fn new_card_fields_default_for_legacy_boards() {
+        let legacy = json!({
+            "id": "card-001",
+            "title": "Legacy card",
+            "column": "backlog",
+            "priority": "medium",
+            "created_at": "2026-12-01T00:00:00Z",
+            "updated_at": "2026-12-01T00:00:00Z"
+        });
+        let card: KanbanCard = serde_json::from_value(legacy).unwrap();
+        assert_eq!(card.review_note, None);
+        assert_eq!(card.comments.len(), 0);
+        assert_eq!(card.linked_card_ids.len(), 0);
+        assert_eq!(card.last_heartbeat_at, None);
+        let serialized = serde_json::to_value(&card).unwrap();
+        for field in [
+            "review_note",
+            "comments",
+            "linked_card_ids",
+            "last_heartbeat_at",
+        ] {
+            assert_eq!(serialized.get(field), None);
+        }
+    }
+
+    #[test]
+    fn request_changes_records_note_and_complete_clears_it() {
+        let dir = tempdir().unwrap();
+        let store = KanbanStore::open(dir.path().join("kanban.json")).unwrap();
+        let card = store
+            .create_card(
+                "Review me",
+                "",
+                KanbanColumn::Review,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+
+        let changed = store
+            .request_changes(&card.id, Some("  add coverage\nand docs  "))
+            .unwrap();
+        assert_eq!(changed.column, KanbanColumn::InProgress);
+        assert_eq!(
+            changed.review_note.as_deref(),
+            Some("add coverage\nand docs")
+        );
+        assert!(changed.updated_at >= card.updated_at);
+
+        assert_validation(store.request_changes(&card.id, Some("bad\u{7}note")));
+        let too_long = "x".repeat(MAX_REVIEW_NOTE_CHARS + 1);
+        assert_validation(store.request_changes(&card.id, Some(too_long.as_str())));
+        assert_eq!(
+            store.get_card(&card.id).unwrap().review_note.as_deref(),
+            Some("add coverage\nand docs")
+        );
+
+        let completed = store.complete_card(&card.id).unwrap();
+        assert_eq!(completed.column, KanbanColumn::Done);
+        assert_eq!(completed.review_note, None);
+    }
+
+    #[test]
+    fn comments_append_validate_and_cap() {
+        let dir = tempdir().unwrap();
+        let store = KanbanStore::open(dir.path().join("kanban.json")).unwrap();
+        let card = store
+            .create_card(
+                "Comment target",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+
+        let commented = store
+            .add_comment(&card.id, "  first comment  ", Some(" alice "))
+            .unwrap();
+        assert_eq!(commented.comments.len(), 1);
+        assert_eq!(commented.comments[0].body, "first comment");
+        assert_eq!(commented.comments[0].author.as_deref(), Some("alice"));
+        assert!(commented.updated_at >= card.updated_at);
+
+        assert_validation(store.add_comment(&card.id, "   ", None));
+        assert_validation(store.add_comment(&card.id, "bad\u{7}body", None));
+        let too_long = "x".repeat(MAX_COMMENT_CHARS + 1);
+        assert_validation(store.add_comment(&card.id, too_long.as_str(), None));
+        let long_author = "a".repeat(MAX_COMMENT_AUTHOR_CHARS + 1);
+        assert_validation(store.add_comment(&card.id, "body", Some(long_author.as_str())));
+
+        let anonymous = store
+            .add_comment(&card.id, "second comment", Some("   "))
+            .unwrap();
+        assert_eq!(anonymous.comments.len(), 2);
+        assert_eq!(anonymous.comments[1].author, None);
+
+        let mut full_card = fixture_card(1);
+        full_card.comments = (0..MAX_COMMENTS_PER_CARD)
+            .map(|index| KanbanComment {
+                author: None,
+                body: format!("comment {index}"),
+                created_at: Utc::now(),
+            })
+            .collect();
+        let capped_path = dir.path().join("capped.json");
+        write_board(
+            &capped_path,
+            &KanbanBoard {
+                cards: vec![full_card.clone()],
+                ..KanbanBoard::default()
+            },
+        );
+        let capped_store = KanbanStore::open(&capped_path).unwrap();
+        assert_validation(capped_store.add_comment(&full_card.id, "overflow", None));
+        assert_eq!(
+            capped_store.get_card(&full_card.id).unwrap().comments.len(),
+            MAX_COMMENTS_PER_CARD
+        );
+    }
+
+    #[test]
+    fn redaction_scrubs_review_notes_comments_and_links() {
+        let secret = "hs15e-comment-secret";
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("KANBAN_COMMENT_SECRET", secret).unwrap();
+        let mut card = fixture_card(0);
+        card.review_note = Some(format!("review {secret}"));
+        card.comments = vec![KanbanComment {
+            author: Some(format!("author {secret}")),
+            body: format!("body {secret}"),
+            created_at: Utc::now(),
+        }];
+        card.linked_card_ids = vec![format!("card-{secret}")];
+
+        let redacted = redact_card(card, Some(&secrets));
+        assert!(!redacted.review_note.unwrap().contains(secret));
+        assert!(!redacted.comments[0].body.contains(secret));
+        assert!(
+            !redacted.comments[0]
+                .author
+                .as_deref()
+                .unwrap()
+                .contains(secret)
+        );
+        assert!(!redacted.linked_card_ids[0].contains(secret));
+    }
+
+    #[test]
+    fn heartbeat_records_and_advances_timestamps() {
+        let dir = tempdir().unwrap();
+        let store = KanbanStore::open(dir.path().join("kanban.json")).unwrap();
+        let card = store
+            .create_card(
+                "Heartbeat target",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        assert_eq!(card.last_heartbeat_at, None);
+
+        let first = store.heartbeat(&card.id).unwrap();
+        let first_heartbeat = first.last_heartbeat_at.unwrap();
+        assert_eq!(first.updated_at, first_heartbeat);
+        assert!(first_heartbeat >= card.created_at);
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let second = store.heartbeat(&card.id).unwrap();
+        let second_heartbeat = second.last_heartbeat_at.unwrap();
+        assert!(second_heartbeat > first_heartbeat);
+        assert!(second.updated_at > first.updated_at);
+    }
+
+    #[test]
+    fn linking_is_idempotent_and_delete_prunes_dangling_ids() {
+        let dir = tempdir().unwrap();
+        let store = KanbanStore::open(dir.path().join("kanban.json")).unwrap();
+        let source = store
+            .create_card(
+                "source",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        let target = store
+            .create_card(
+                "target",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+
+        let linked = store
+            .link_cards(&source.id, &format!("  {}  ", target.id))
+            .unwrap();
+        assert_eq!(linked.linked_card_ids, vec![target.id.clone()]);
+        let linked_again = store.link_cards(&source.id, &target.id).unwrap();
+        assert_eq!(linked_again.linked_card_ids.len(), 1);
+
+        assert_validation(store.link_cards(&source.id, &source.id));
+        assert_validation(store.link_cards(&source.id, "   "));
+        assert!(matches!(
+            store.link_cards(&source.id, "missing-card"),
+            Err(HermesError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.link_cards("missing-source", &target.id),
+            Err(HermesError::NotFound(_))
+        ));
+
+        store.delete_card(&target.id).unwrap();
+        assert_eq!(store.get_card(&source.id).unwrap().linked_card_ids.len(), 0);
+    }
+
+    #[test]
+    fn link_count_cap_and_duplicates_are_rejected() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("kanban.json");
+        let mut board = fixture_board(0);
+        let mut source = fixture_card(100);
+        let mut target_ids = Vec::new();
+        for index in 0..MAX_LINKS_PER_CARD {
+            let target = fixture_card(index);
+            target_ids.push(target.id.clone());
+            board.cards.push(target);
+        }
+        source.linked_card_ids = target_ids;
+        let overflow_target = fixture_card(101);
+        board.cards.push(source.clone());
+        board.cards.push(overflow_target.clone());
+        write_board(&path, &board);
+        let store = KanbanStore::open(&path).unwrap();
+        assert_validation(store.link_cards(&source.id, &overflow_target.id));
+        assert_eq!(
+            store.get_card(&source.id).unwrap().linked_card_ids.len(),
+            MAX_LINKS_PER_CARD
+        );
+
+        let mut duplicate = fixture_card(200);
+        duplicate.linked_card_ids = vec!["card-000".to_owned(); 2];
+        let duplicate_path = dir.path().join("duplicate.json");
+        write_board(
+            &duplicate_path,
+            &KanbanBoard {
+                cards: vec![duplicate],
+                ..KanbanBoard::default()
+            },
+        );
+        assert_validation(KanbanStore::open(&duplicate_path));
+    }
+
+    #[test]
+    fn blocked_reason_counts_characters_not_bytes() {
+        let dir = tempdir().unwrap();
+        let store = KanbanStore::open(dir.path().join("kanban.json")).unwrap();
+        let card = store
+            .create_card(
+                "Unicode reason",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+
+        let reason = "é".repeat(MAX_BLOCKED_REASON_BYTES);
+        assert_eq!(reason.chars().count(), MAX_BLOCKED_REASON_BYTES);
+        assert!(reason.len() > MAX_BLOCKED_REASON_BYTES);
+        let blocked = store.block_card(&card.id, Some(reason.as_str())).unwrap();
+        assert_eq!(blocked.blocked_reason.as_deref(), Some(reason.as_str()));
+
+        let too_long = "é".repeat(MAX_BLOCKED_REASON_BYTES + 1);
+        assert_validation(store.block_card(&card.id, Some(too_long.as_str())));
+        assert_eq!(
+            store.get_card(&card.id).unwrap().blocked_reason.as_deref(),
+            Some(reason.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_round_trips_new_workflow_actions_with_redaction() {
+        let dir = tempdir().unwrap();
+        let tool = KanbanTool::open(dir.path().join("kanban.json")).unwrap();
+        let secret = "hs15e-action-secret";
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("KANBAN_ACTION_SECRET", secret).unwrap();
+        let secrets = Arc::new(secrets);
+
+        let created = tool
+            .execute_action(&json!({"action": "create", "title": "workflow"}))
+            .unwrap();
+        let card_id = created.metadata["card"]["id"].as_str().unwrap().to_owned();
+        let target = tool
+            .execute_action(&json!({"action": "create", "title": "target"}))
+            .unwrap();
+        let target_id = target.metadata["card"]["id"].as_str().unwrap().to_owned();
+
+        let changed = tool
+            .execute_with_secrets(
+                json!({
+                    "action": "request_changes",
+                    "id": card_id,
+                    "note": format!("needs {secret}")
+                }),
+                Arc::clone(&secrets),
+            )
+            .await
+            .unwrap();
+        assert_eq!(changed.metadata["action"], "request_changes");
+        assert_eq!(changed.metadata["card"]["column"], "in_progress");
+        assert!(!changed.output.contains(secret));
+        assert!(
+            changed.metadata["card"]["review_note"]
+                .as_str()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+
+        let commented = tool
+            .execute_with_secrets(
+                json!({
+                    "action": "comment",
+                    "id": card_id,
+                    "comment": format!("comment {secret}"),
+                    "author": secret
+                }),
+                Arc::clone(&secrets),
+            )
+            .await
+            .unwrap();
+        assert_eq!(commented.metadata["action"], "comment");
+        assert!(!commented.output.contains(secret));
+        let comments = commented.metadata["card"]["comments"].as_array().unwrap();
+        assert_eq!(comments.len(), 1);
+        assert!(comments[0]["body"].as_str().unwrap().contains("[REDACTED]"));
+        assert!(
+            comments[0]["author"]
+                .as_str()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+
+        let heartbeat = tool
+            .execute_with_secrets(
+                json!({"action": "heartbeat", "id": card_id}),
+                Arc::clone(&secrets),
+            )
+            .await
+            .unwrap();
+        assert_eq!(heartbeat.metadata["action"], "heartbeat");
+        assert!(heartbeat.metadata["card"]["last_heartbeat_at"].is_string());
+        assert!(!heartbeat.output.contains(secret));
+
+        let linked = tool
+            .execute_with_secrets(
+                json!({"action": "link", "id": card_id, "target_id": target_id}),
+                Arc::clone(&secrets),
+            )
+            .await
+            .unwrap();
+        assert_eq!(linked.metadata["action"], "link");
+        assert_eq!(
+            linked.metadata["card"]["linked_card_ids"],
+            json!([target_id])
+        );
+        assert!(!linked.output.contains(secret));
     }
 }

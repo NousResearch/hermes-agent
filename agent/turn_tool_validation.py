@@ -94,6 +94,32 @@ def _partial_exit(agent, messages, conversation_history, api_call_count, final_r
     }, "truncated", True)
 
 
+def repair_turn_tool_ids(agent, assistant_message, messages, *, initial=False):
+    """Keep native replay in step with call/result IDs, including post-filter repairs."""
+    tool_calls = assistant_message.tool_calls
+    data = getattr(assistant_message, "provider_data", None)
+    native = isinstance(data, dict) and (data.get("anthropic_content_blocks") or data.get("bedrock_content_blocks"))
+    original = [coalesce_tool_call_id(tc) for tc in tool_calls] if native else []
+    # Uniquify duplicate tool-call ids BEFORE any downstream consumer: the
+    # pre-API sanitizer keeps only the first call/result per id, and the desktop
+    # binds each tool card to its call id. Some providers name every call
+    # "call_0", so an id already used earlier in the session counts as taken.
+    taken = {
+        coalesce_tool_call_id(tc)
+        for msg in messages if msg.get("role") == "assistant"
+        for tc in msg.get("tool_calls") or ()
+    }
+    if initial:
+        agent._uniquify_tool_call_ids(tool_calls, taken=taken)
+    normalize_provider_tool_call_ids(tool_calls)
+    # Normalization can turn a provider id into a digest already used by an
+    # earlier turn. Repair against persisted history again in that namespace.
+    agent._uniquify_tool_call_ids(tool_calls, taken=taken)
+    if original:
+        from agent.tool_call_batches import sync_native_tool_ids
+        sync_native_tool_ids(data, original, tool_calls)
+
+
 def validate_tool_calls(
     agent: Any, assistant_message: Any, finish_reason: str, *, messages: list[dict[str, Any]],
     conversation_history: Any, api_call_count: int, effective_task_id: Any,
@@ -113,20 +139,7 @@ def validate_tool_calls(
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ToolValidationVerdict:
         return ToolValidationVerdict(action=action, result=result, mixed_invalid_batch=_mixed_invalid_batch)
 
-    # Uniquify duplicate tool-call ids BEFORE any downstream consumer: the
-    # pre-API sanitizer keeps only the first call/result per id, and the desktop
-    # binds each tool card to its call id. Some providers name every call
-    # "call_0", so an id already used earlier in the session counts as taken.
-    taken = {
-        coalesce_tool_call_id(tc)
-        for msg in messages if msg.get("role") == "assistant"
-        for tc in msg.get("tool_calls") or ()
-    }
-    agent._uniquify_tool_call_ids(tool_calls, taken=taken)
-    normalize_provider_tool_call_ids(tool_calls)
-    # Normalization can turn a provider id into a digest already used by an
-    # earlier turn. Repair against persisted history again in that namespace.
-    agent._uniquify_tool_call_ids(tool_calls, taken=taken)
+    repair_turn_tool_ids(agent, assistant_message, messages, initial=True)
 
     # Repair mismatched tool names before validating (model hallucinations).
     repaired_ids = set()

@@ -13,6 +13,15 @@ export const TITLEBAR_AREAS = { center: 'titleBar.center', left: 'titleBar.left'
  *  main composer and every tile's answer for their own session, so a banner can tell whose
  *  chat it sits above. */
 export { type ComposerSessionInfo, useComposerSession } from '@/app/chat/composer/scope'
+/** Offer temporary chats where chats are created: register a `TEMPORARY_CHAT_PROVIDER_AREA` data
+ *  contribution (`TemporaryChatProviderContribution`). Core lists it under each agent's
+ *  "New temporary chat…", shows its `retention`/`restrictions` before starting, labels the chat
+ *  `start` resolves with, and confirms before calling `save`. Without one, nothing is labelled. */
+export {
+  TEMPORARY_CHAT_PROVIDER_AREA,
+  type TemporaryChatProviderContribution,
+  type TemporaryChatRoute
+} from '@/app/chat/temporary-chat/modes'
 /** Per-card labels on Kanban tiles: register a `KANBAN_CARD_AREAS.badges`
  *  data contribution whose `decorate({ id, status, tenant, assignee },
  *  { tenants })` returns `{ label, tone?, tooltip? }` (or a few, or `null`). Core paints

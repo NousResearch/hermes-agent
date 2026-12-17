@@ -1,4 +1,4 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { GatewayTransportError, JsonRpcGatewayError } from '@hermes/shared'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -87,6 +87,22 @@ it('explains a control the owning gateway predates and disables only that action
   expect((screen.getByRole('button', { name: 'Steer' }) as HTMLButtonElement).disabled).toBe(true)
   expect((screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(false)
   expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Narrow the search')
+  expect(request.mock.calls.filter(call => call[2] === 'subagent.steer')).toHaveLength(1)
+})
+
+it('does not report rejection or resend a steer when its reply times out', async () => {
+  const request = vi.spyOn(gateway, 'requestGatewayForAgent').mockImplementation(async (_c, _p, method) => {
+    if (method === 'subagent.steer') {
+      throw new GatewayTransportError('no_reply', 'request timed out')
+    }
+
+    return {}
+  })
+  openOwnedWorker()
+  fireEvent.click(screen.getByRole('button', { name: 'Steer' }))
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/Delivery unconfirmed/))
+  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Narrow the search')
+  expect((screen.getByRole('button', { name: 'Steer' }) as HTMLButtonElement).disabled).toBe(false)
   expect(request.mock.calls.filter(call => call[2] === 'subagent.steer')).toHaveLength(1)
 })
 

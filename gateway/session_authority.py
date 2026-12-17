@@ -1246,13 +1246,17 @@ class SessionAuthority:
         """``resolve_unknown`` past authorization: also the owner's own call when the last viewer
         closed a session whose turn recovered ``unknown`` (gateway/session_viewer_close), or when an
         unattended automation turn settles itself (``notice``: its transcript copy, GW-10)."""
-        captured = self.pending_results.get(admission_id)
+        from gateway.session_queue_batch import unknown_group
         store = authority_persistence(self)
-        before = store.admissions.get(admission_id=admission_id)
+        group = await unknown_group(store, ref, admission_id, generation)
+        requested = admission_id
+        if group:
+            admission_id = group[0].admission_id
+        captured = self.pending_results.get(admission_id)
         prepared = None
-        if captured is not None and before is not None and before.status == 'unknown':
+        if captured is not None and group:
             from gateway.session_results import prepare_result
-            row = admission_row(store.admissions.get(admission_id=admission_id))
+            row = admission_row(group[0])
             prepared = prepare_result(row, captured['result'].get('final_response') or '', 'completed', captured)
         # The transcript boundary commits WITH the terminal transition: a follower can never be
         # claimed with the discarded text left open to be merged into its request. With a captured
@@ -1265,10 +1269,14 @@ class SessionAuthority:
             # ``notice`` says the turn was interrupted: only when that is the outcome, never beside a
             # captured result this resolution commits as the turn's own answer.
             notice=notice),
-            then=partial(self._resolved_unknown, ref, admission_id, prepared, captured))
+            then=partial(self._resolved_unknown, ref, requested, group, prepared, captured))
 
-    async def _resolved_unknown(self, ref, admission_id, prepared, captured, record):
+    async def _resolved_unknown(self, ref, requested, group, prepared, captured, record):
+        admission_id = record.admission_id
         row = admission_row(record)
+        if len(group) > 1:
+            from gateway.session_queue_batch import compile_claim
+            row = compile_claim(row, [admission_row(r) for r in group])
         await asyncio.to_thread(reconcile_local_replies, authority_persistence(self), self.physical_target(ref))
         self.pending_results.pop(admission_id, None)
         # A resolution racing recovery leaves publication, delivery and collection to the drain. A
@@ -1298,6 +1306,8 @@ class SessionAuthority:
             hand_collection_to_drain(self, admission_id)
         self._publish_pending(ref)
         self._schedule(ref)
+        if requested != admission_id:
+            row = admission_row(await authority_persistence(self).aio.admissions.get(admission_id=requested))
         return self._receipt(row)
 
     async def interrupt(self, actor, ref, generation):

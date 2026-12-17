@@ -26,15 +26,19 @@ def _viewer_key(row):
             cli.get('turn_author'), cli.get('clarify_batch'))
 
 
-def _native_key(row):
+def _native_key(live, row):
     native = row['payload'].get('native_text_v1', {})
     if (not native or 'webhook_delivery' in native or 'media' in native or 'message_type' in native
             or row['payload']['text'].lstrip().startswith('/')):
         return None
-    # A provider id and timestamp identify a message, not its author or reply anchor.
+    # Most messaging adapters anchor delivery (including status updates) on the
+    # trigger id. Only group text sharing the actual destination, e.g. a forum topic.
+    from types import SimpleNamespace
+    from gateway.platforms.base import _reply_anchor_for_event
+    anchor = _reply_anchor_for_event(SimpleNamespace(source=live.source, **native['event']))
     context = {k: v for k, v in native.items() if k not in ('timestamp', 'event')}
     event = {k: v for k, v in native['event'].items() if k not in ('message_id', 'platform_update_id')}
-    return row['principal_id'], context, event
+    return row['principal_id'], anchor, context, event
 
 
 def _kind(live, row):
@@ -49,7 +53,7 @@ def _kind(live, row):
             return None
         return 'result', (row['principal_id'], descriptor.get('turn_author'),
                           row['payload'].get('native_text_v1', {}).get('source'))
-    key = _viewer_key(row) if live.source.platform == Platform.LOCAL else _native_key(row)
+    key = _viewer_key(row) if live.source.platform == Platform.LOCAL else _native_key(live, row)
     return ('prompt', key) if key is not None else None
 
 
@@ -77,11 +81,13 @@ async def ready_batch(authority, ref, live, pending):
         if not kind or row['request_id'] in live.held_requests:
             break
         name, key = kind
+        if name not in keys and keys:
+            # A native reply needs its own delivery envelope. Closing a chat also
+            # makes results notes; a disconnected viewer alone does not.
+            from gateway.session_completion_notes import _closed_by_user
+            if live.source.platform != Platform.LOCAL or (not live.subscribers and _closed_by_user(authority, ref.session_id)):
+                break
         if keys.setdefault(name, key) != key:
-            break
-        # A native reply needs its own delivery envelope. An unviewed result may be a
-        # transcript-only note; never turn one into user input to force a wake.
-        if len(keys) > 1 and (live.source.platform != Platform.LOCAL or not live.subscribers):
             break
         try:
             if batch:
@@ -133,7 +139,21 @@ def compile_claim(claim, batch):
         for flag in ('resumes_parent', 'wakes_parent'):
             if any(d.get(flag) for d in descriptors):
                 merged[flag] = True
-    return dict(claim, payload=payload, batch_ids=tuple(r['admission_id'] for r in batch[1:]))
+        # An independently resumable success must not inherit a failed sibling's wake limit.
+        if any(d.get('resumes_parent') and not d.get('wakes_parent') for d in descriptors):
+            merged.pop('wakes_parent', None)
+    return dict(claim, payload=payload, batch_ids=tuple(r['admission_id'] for r in batch[1:]),
+                submission_ids=[r['request_id'] for r in prompts if is_viewer_input(r)])
+
+
+async def unknown_group(store, ref, admission_id, generation):
+    """A sibling's Discard addresses the same execution (including its head's captured reply)."""
+    records = await store.aio.admissions.list(session_id=ref.session_id)
+    members = [r for r in records if r.status == 'unknown' and r.generation == generation]
+    requested = next((r for r in members if r.admission_id == admission_id), None)
+    if requested is None:
+        return []  # leave the original verb to refuse the stale id/generation
+    return [r for r in members if r.owner_epoch == requested.owner_epoch]
 
 
 async def claim_ready(authority, store, ref, live, prepared, batch):
@@ -162,7 +182,9 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
                 return 'held'
         row = admission_row(claimed) if claimed else claimed
         if row and batch:
-            row.update(payload=prepared['payload'], batch_ids=followers)
+            row.update(payload=prepared['payload'], batch_ids=followers,
+                       batch_rows=[admission_row(member) for member in claimed.batch],
+                       submission_ids=prepared['submission_ids'])
         return authority._stamp_claim(ref, live, row)
     followers = (prepared or {}).get('batch_ids', ())
     return await tracked_write(authority, lambda: store.admissions.claim(

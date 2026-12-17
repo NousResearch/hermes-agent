@@ -93,6 +93,23 @@ def test_aged_unadmitted_capture_is_swept_unless_a_transcript_names_it(home):
         db.close()
 
 
+@pytest.mark.platforms('linux')
+def test_orphan_sweep_never_follows_a_redirected_media_root(home):
+    db = storage_handle(home)
+    try:
+        root = media_module.native_inputs_store()
+        root.parent.mkdir(parents=True, exist_ok=True)
+        foreign = home / 'other-profile' / 'native-inputs'
+        file = foreign / ('a' * 64) / 'report.pdf'
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b'other profile')
+        root.symlink_to(foreign, target_is_directory=True)
+        media_module._sweep_unadmitted_media(db, time.time() + 60, settled=set())
+        assert file.read_bytes() == b'other profile'
+    finally:
+        db.close()
+
+
 def test_hold_expires_with_the_media_age(home):
     hold_unadmitted_media(['/x'], now=time.time() - 25 * 3600)
     assert not media_module._held_unadmitted('/x')

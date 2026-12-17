@@ -180,6 +180,7 @@ export function useComposerSubmit({
     const submittedScope =
       target?.storedSessionId ?? (isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current)
 
+    let returnedDraft = false
     let restoreScope = submittedScope
     const submittedAttachments = attachments ?? []
     // The exact draft key this send left: a fresh chat's own `__new__:<id>`, which a later new chat
@@ -242,16 +243,21 @@ export function useComposerSubmit({
           ...assignment,
           ...(isSlashCommandText(text)
             ? {
-                onAttachmentsUnconsumed: returnSlashFiles(
-                  scope.attachments,
-                  () => restoreScope ?? freshOrigin,
-                  () => draftScopeRef.current,
-                  t.desktop,
-                  {
-                    get: () => draftRef.current,
-                    set: next => loadIntoComposer(next, scope.attachments.$attachments.get())
-                  }
-                )
+                onAttachmentsUnconsumed: (...args: Parameters<ReturnType<typeof returnSlashFiles>>) => {
+                  // The handler can restore the exact original words and chips after a chat switch.
+                  // That is a new draft, even though it matches the optimistic send byte for byte.
+                  returnedDraft = Boolean(args[1].text)
+                  returnSlashFiles(
+                    scope.attachments,
+                    () => restoreScope ?? freshOrigin,
+                    () => draftScopeRef.current,
+                    t.desktop,
+                    {
+                      get: () => draftRef.current,
+                      set: next => loadIntoComposer(next, scope.attachments.$attachments.get())
+                    }
+                  )(...args)
+                }
               }
             : {}),
           ...(displayKind ? { displayKind } : {})
@@ -261,10 +267,10 @@ export function useComposerSubmit({
       .then(accepted => {
         if (accepted === false) {
           rejected()
-        } else if (stashStillHoldsSent(submittedScope, text, submittedAttachments)) {
+        } else if (!returnedDraft && stashStillHoldsSent(submittedScope ?? freshOrigin, text, submittedAttachments)) {
           // Through the composer's own save, so a next message the user types
           // into this emptied draft counts as unsaved and is saved again.
-          stashAt(submittedScope, '', [])
+          stashAt(submittedScope ?? freshOrigin, '', [])
         }
       })
       .catch(rejected)

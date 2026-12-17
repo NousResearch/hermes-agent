@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
+import { resolveRegistryLocalRoute } from './connection-registry'
 import {
   assertLocalProfileCanStart,
   decideProfileDeleteAction,
@@ -11,6 +12,18 @@ import {
   profileNameFromDeleteRequest,
   resolveRouteProfile
 } from './profile-delete-routing'
+
+test('registry local route: a This device mutation never delegates to a remote primary or override', () => {
+  // An explicit This device profile DELETE dispatches unprofiled. Delegating would follow the primary's
+  // route (a remote override on the active profile) and delete the remote host's same-named profile.
+  const local = { delegate: false, poolKey: 'conn:local::default' }
+
+  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true, primaryRemote: true }), local)
+  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true, profileRemoteOverride: true }), local)
+  // Control: a genuinely local primary keeps the byte-identical delegation, and only the mutation opts in.
+  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true }), { delegate: true, poolKey: 'default' })
+  assert.deepEqual(resolveRegistryLocalRoute(null, { primaryRemote: true }), { delegate: true, poolKey: 'default' })
+})
 
 // ---------------------------------------------------------------------------
 // profileNameFromDeleteRequest

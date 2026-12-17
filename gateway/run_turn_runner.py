@@ -1788,6 +1788,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         self._wire_turn_agent_callbacks(agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim)
         if turn_abandoned(ctx):  # agent_holder[0] is published: a later close interrupts it instead
             raise TurnAbandoned(ctx.session_key)
+        # Per-turn usage baseline for the runtime footer's tokens/cost/api_calls deltas: snapshotted
+        # for EVERY turn (messaging platforms render the footer, not just local viewers), handed to
+        # the footer builder through the turn's own captured execution result. A turn-local variable,
+        # not an agent attribute — nothing to reset, and a stale base can never leak into the next
+        # turn (the existing ``TURN_BASE_ATTR`` below keeps its local-viewer semantics untouched).
+        from gateway.runtime_footer import record_turn_usage_delta, turn_usage_baseline
+        _footer_captured, _footer_turn_base = turn_usage_baseline(agent)
         from gateway.run_turn_progress import local_viewer_turn
         from gateway.session_usage import TURN_BASE_ATTR
         # This turn's own output-token mark (``last_turn_tokens``), for every turn's usage frames.
@@ -1823,6 +1830,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 local_viewer_events.restore(agent, local_sinks)
                 from gateway.session_local_inventory import publish_settled_info
                 publish_settled_info(self, agent)
+            record_turn_usage_delta(agent, _footer_captured, _footer_turn_base)
         persisted_turn = _persisted_turn(agent, agent_history, result, compressions)
         from gateway.session_setting_commands import leave_rejected_persistent
         leave_rejected_persistent(self._runner, ctx.source, ctx.session_key, getattr(agent, "model", ""), result,

@@ -5,7 +5,11 @@ toggled by ``/footer on|off``. Fields: ``model`` (vendor prefix dropped), ``cont
 occupancy), ``latency`` (turn wall-clock, opt-in — NOT in the default set so an unset ``fields``
 renders exactly as before), ``served_model`` (opt-in, ``alias → served``: the deployment a routing
 proxy reported via ``x-litellm-model-id`` / ``x-litellm-model-api-base``, or Hermes' own fallback
-route; skipped when the served model is the requested one), ``cwd`` (home-relative). ``gateway/run.py`` appends the footer to the
+route; skipped when the served model is the requested one), ``cwd`` (home-relative), ``tokens``
+(opt-in, per-turn ``↑in ↓out`` plus ``💭reasoning`` when the turn reasoned, from the session's
+cumulative usage counters snapshotted at turn start), ``cost`` (opt-in, per-turn ``$x.xxxx``; only
+when the cost engine reported a known status and a positive delta), ``api_calls`` (opt-in, per-turn
+``N calls``; only above one — a single call is noise). ``gateway/run.py`` appends the footer to the
 final response only (never to tool-progress or streaming partials); when streaming already
 delivered the text, it goes out as a trailing message via ``send_trailing_footer()``.
 
@@ -18,13 +22,23 @@ photo renders; Telegram: 1024) and only when it fits; otherwise it is sent as be
 from __future__ import annotations
 
 import dataclasses
+import logging
 import os
 from pathlib import Path
 from typing import Any, Iterable, Optional
 from urllib.parse import quote
 
+logger = logging.getLogger(__name__)
+
 _DEFAULT_FIELDS: tuple[str, ...] = ("model", "context_pct", "cwd")
 _SEP = " · "
+
+# Session-cumulative counters a turn-start snapshot takes so the footer can show per-turn deltas
+# (the same pattern ``session_usage.TURN_BASE_ATTR`` uses for the viewer's spinner).
+_FOOTER_USAGE_COUNTERS: tuple[str, ...] = (
+    "session_input_tokens", "session_output_tokens", "session_reasoning_tokens",
+    "session_api_calls", "session_estimated_cost_usd",
+)
 
 
 def _home_relative_cwd(cwd: str) -> str:
@@ -82,13 +96,97 @@ def _format_latency(seconds: float) -> str:
     return f"{m}m{sec:02d}s"
 
 
+def _format_count(value: int) -> str:
+    """Compact thousands the way HFC footers do: ``987``, ``1.2k``, ``34.5k``, ``1m``."""
+    if value >= 1_000_000:
+        scaled = value / 1_000_000
+        suffix = "m"
+    elif value >= 1_000:
+        scaled = value / 1_000
+        suffix = "k"
+    else:
+        return str(value)
+    if scaled >= 100 or scaled.is_integer():
+        return f"{round(scaled)}{suffix}"
+    return f"{scaled:.1f}".rstrip("0").rstrip(".") + suffix
+
+
+def snapshot_footer_turn_usage(agent: Any) -> Optional[dict[str, float]]:
+    """Turn-start cumulative usage counters for the footer's per-turn deltas. ``None`` without an
+    agent; every counter the agent does not carry reads as ``0`` so a snapshot is always complete."""
+    if agent is None:
+        return None
+    return {attr: getattr(agent, attr, 0) or 0 for attr in _FOOTER_USAGE_COUNTERS}
+
+
+def footer_turn_usage_delta(agent: Any, base: Optional[dict[str, float]]) -> Optional[dict[str, Any]]:
+    """Per-turn usage for the footer: end-minus-start deltas (negatives clamped to ``0`` — a
+    mid-turn agent swap or counter reset must not show them), plus the END cost status/source the
+    cost engine last reported. ``None`` when no turn-start snapshot was taken."""
+    if base is None:
+        return None
+
+    def delta(attr: str) -> int:
+        end = getattr(agent, attr, 0) or 0
+        start = base.get(attr) or 0
+        try:
+            return max(0, int(end - start))
+        except (TypeError, ValueError):  # a counter a test double set to something unnumeric
+            return 0
+
+    try:
+        cost_usd = max(0.0, float(getattr(agent, "session_estimated_cost_usd", 0) or 0)
+                       - float(base.get("session_estimated_cost_usd") or 0))
+    except (TypeError, ValueError):  # same, for the dollars counter
+        cost_usd = 0.0
+    return {
+        "input_tokens": delta("session_input_tokens"),
+        "output_tokens": delta("session_output_tokens"),
+        "reasoning_tokens": delta("session_reasoning_tokens"),
+        "api_calls": delta("session_api_calls"),
+        "cost_usd": cost_usd,
+        "cost_status": str(getattr(agent, "session_cost_status", "") or ""),
+        "cost_source": str(getattr(agent, "session_cost_source", "") or ""),
+    }
+
+
+def turn_usage_baseline(agent: Any) -> tuple[Optional[dict[Any, Any]], Optional[dict[str, float]]]:
+    """``(captured execution result, turn-start usage baseline)`` for the footer's per-turn deltas.
+
+    The captured execution result is the per-turn side channel the turn-end fold writes into and
+    the footer builder reads back; ``(None, None)`` off an admission context (no side channel, no
+    footer usage fields)."""
+    from gateway.session_results import execution_result
+    captured = execution_result.get()
+    if not isinstance(captured, dict):
+        return None, None
+    return captured, snapshot_footer_turn_usage(agent)
+
+
+def record_turn_usage_delta(agent: Any, captured: Optional[dict[Any, Any]],
+                            base: Optional[dict[str, float]]) -> None:
+    """Turn end: fold the per-turn usage deltas onto the turn's captured execution result for the
+    footer builder (``_hmwa_runtime_footer_line`` pops them). Never raises: a display nicety."""
+    if captured is None or base is None:
+        return
+    try:
+        captured["_footer_turn_usage"] = footer_turn_usage_delta(agent, base)
+    except Exception:
+        logger.debug("footer turn-usage delta failed", exc_info=True)
+
+
 def format_runtime_footer(*, model: Optional[str], context_tokens: int,
                           context_length: Optional[int], cwd: Optional[str] = None,
                           turn_seconds: Optional[float] = None,
                           requested_model: Optional[str] = None, served_model: Optional[str] = None,
+                          input_tokens: Optional[int] = None, output_tokens: Optional[int] = None,
+                          reasoning_tokens: Optional[int] = None, api_calls: Optional[int] = None,
+                          cost_usd: Optional[float] = None, cost_status: Optional[str] = None,
                           fields: Iterable[str] = _DEFAULT_FIELDS) -> str:
     """Render the footer line, or "" if no fields have data. Fields whose data is missing (and
-    unknown field names) are skipped silently — a partial footer beats ``?%`` or empty slots."""
+    unknown field names) are skipped silently — a partial footer beats ``?%`` or empty slots.
+    The per-turn usage fields (``tokens``/``cost``/``api_calls``) stay skipped while the caller
+    passes ``None`` (no snapshot), so existing callers render exactly as before."""
     def context_pct() -> str:
         if context_length and context_length > 0 and context_tokens >= 0:
             return f"{max(0, min(100, round((context_tokens / context_length) * 100)))}%"
@@ -101,6 +199,30 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
             return f"{alias} → {served_model}"
         return ""
 
+    def tokens() -> str:
+        # A turn that reported no usage at all (both deltas 0) stays hidden: ``↑0 ↓0`` reads as
+        # broken data, not information (mirrors HFC's ``if input_tokens or output_tokens`` guard).
+        if not (input_tokens or output_tokens):
+            return ""
+        parts = [f"↑{_format_count(int(input_tokens or 0))}" if input_tokens is not None else "",
+                 f"↓{_format_count(int(output_tokens or 0))}" if output_tokens is not None else ""]
+        if reasoning_tokens:
+            parts.append(f"💭{_format_count(int(reasoning_tokens))}")
+        return " ".join(p for p in parts if p)
+
+    def cost() -> str:
+        # Only a cost the engine actually priced (a known status) and a positive delta; ``unknown``
+        # (capture broken or provider unpriced) and ``none`` stay hidden rather than show ``$0.0000``.
+        if not cost_usd or cost_usd <= 0 or (cost_status or "").strip().lower() in ("", "unknown", "none"):
+            return ""
+        return f"${cost_usd:.4f}"
+
+    def calls() -> str:
+        # One call is the unremarkable case; the counter earns its slot only above it.
+        if not api_calls or api_calls <= 1:
+            return ""
+        return f"{api_calls} calls"
+
     renderers = {
         "model": lambda: _model_short(model),
         "served_model": served,
@@ -108,6 +230,9 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
         # Skipped when the caller did not measure (None) or the value is negative.
         "latency": lambda: _format_latency(turn_seconds) if turn_seconds is not None and turn_seconds >= 0 else "",
         "cwd": lambda: _home_relative_cwd(cwd or _env_cwd()),
+        "tokens": tokens,
+        "cost": cost,
+        "api_calls": calls,
     }
     return _SEP.join(v for field in fields if (render := renderers.get(field)) and (v := render()))
 
@@ -115,17 +240,24 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
 def build_footer_line(*, user_config: dict[str, Any] | None, platform_key: str | None,
                       model: Optional[str], context_tokens: int, context_length: Optional[int],
                       cwd: Optional[str] = None, turn_seconds: Optional[float] = None,
-                      requested_model: Optional[str] = None, served_model: Optional[str] = None) -> str:
+                      requested_model: Optional[str] = None, served_model: Optional[str] = None,
+                      input_tokens: Optional[int] = None, output_tokens: Optional[int] = None,
+                      reasoning_tokens: Optional[int] = None, api_calls: Optional[int] = None,
+                      cost_usd: Optional[float] = None, cost_status: Optional[str] = None) -> str:
     """Entry point for gateway/run.py: footer text, or "" when disabled / no data. Callers append it
     to the final response themselves, preserving a single blank line of separation.
     ``turn_seconds`` is the caller-measured (``time.monotonic()``) run duration; ``None`` skips the
-    ``latency`` field."""
+    ``latency`` field. The per-turn usage kwargs come from ``footer_turn_usage_delta``; ``None``
+    (no snapshot) skips the ``tokens``/``cost``/``api_calls`` fields."""
     cfg = resolve_footer_config(user_config, platform_key)
     if not cfg.get("enabled"):
         return ""
     return format_runtime_footer(model=model, context_tokens=context_tokens,
                                  context_length=context_length, cwd=cwd, turn_seconds=turn_seconds,
                                  requested_model=requested_model, served_model=served_model,
+                                 input_tokens=input_tokens, output_tokens=output_tokens,
+                                 reasoning_tokens=reasoning_tokens, api_calls=api_calls,
+                                 cost_usd=cost_usd, cost_status=cost_status,
                                  fields=cfg.get("fields") or _DEFAULT_FIELDS)
 
 

@@ -263,8 +263,7 @@ describe('mergeDelegateRows', () => {
     expect(merged.map(r => r.model)).toEqual(['mine', undefined])
   })
 
-  // subagent.list rows carry no task_index, so after a reload or on a second
-  // client every hydrated child reads as task 0.
+  // Older gateways did not send the task index. Keep the goal fallback for them.
   it('places children from a cold roster by goal, not by an index it never sent', () => {
     reconcileSubagentSnapshot('sess-cold', [
       { delegation_id: 'deleg_x', goal: 'B', model: 'mB', status: 'running', subagent_id: 'sa-b' },
@@ -282,6 +281,20 @@ describe('mergeDelegateRows', () => {
       ['A', 'mA'],
       ['B', 'mB']
     ])
+  })
+
+  it.each(['queued', 'running'])('keeps a %s sibling distinct from a failed task on reload', status => {
+    const sid = `cold-${status}`
+    const child = { delegation_id: 'deleg_same', goal: 'Same task' }
+    reconcileSubagentSnapshot(
+      sid,
+      [{ ...child, subagent_id: 'live', status, task_index: 1 }],
+      [{ ...child, status: 'failed', task_index: 0 }]
+    )
+    const rows = delegateRowsFromCall({ tasks: [child, child] }, { delegation_id: 'deleg_same', status: 'dispatched' })
+    const merged = mergeDelegateRows(rows, $subagentsBySession.get()[sid] ?? [])
+
+    expect(merged.map(row => row.status)).toEqual(['failed', status])
   })
 
   // One call may repeat a goal; only the task index tells those children apart.

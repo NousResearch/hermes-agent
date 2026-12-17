@@ -2671,6 +2671,7 @@ export interface SubagentSnapshot {
   depth?: number | null
   goal?: string | null
   delegation_id?: string | null
+  task_index?: number | null
   model?: string | null
   started_at?: number | null
   status?: SubagentStatus | null

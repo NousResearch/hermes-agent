@@ -54,7 +54,7 @@ def _dispatch(monkeypatch, n, window):
         from agent.subagents.child_run import _register_child
         if getattr(child, "_delegate_stop_requested", False) is True:
             return dt._stopped_before_start(task_index, child, parent_agent)
-        _register_child(child, parent_agent, goal, owner_session_id=None, owner_transport=None,
+        _register_child(child, parent_agent, goal, task_index=task_index, owner_session_id=None, owner_transport=None,
                         owner_session_record=None)
         child.tool_progress_callback("subagent.start", preview=goal)
         assert gates[task_index].wait(30)
@@ -112,6 +112,7 @@ def test_queued_children_are_on_the_roster_and_their_terminal_events_outlive_the
     fan.gates[1].set()
     assert _wait(lambda: len(_terminal(fan.frames)) == 3), fan.frames
     assert _terminal(fan.frames) == {"sa-0": "completed", "sa-1": "completed", "sa-2": "interrupted"}
+    assert rows["sa-1"]["task_index"] == 1 and rows["sa-2"]["task_index"] == 2
     assert not subagent_records(fan.parent, include_fallback_evicted=False)
 
 

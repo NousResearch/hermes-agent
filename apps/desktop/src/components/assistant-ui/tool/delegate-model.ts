@@ -230,16 +230,11 @@ export function mergeDelegateRows(
   const prefix = toolCallId ? `delegate-tool:${toolCallId}:` : ''
   const byId = rows.map((row, index) => (prefix && !row.refused ? claim(c => c.id === `${prefix}${index}`) : undefined))
 
-  // A subagent.list row carries no task_index (the store reads it as 0), so the
-  // index only tells same-goal siblings apart; the goal join places the rest.
+  // Match the call and its original index before consulting goal text. A live
+  // preview can be truncated, or identical to the goal of a failed sibling.
   const byDelegation = rows.map((row, index) =>
     row.delegationId && !row.refused && byId[index] === undefined
-      ? claim(
-          c =>
-            sameDelegation(c.delegationId, row.delegationId!) &&
-            c.taskIndex === index &&
-            normalize(c.goal) === normalize(row.goal)
-        )
+      ? claim(c => sameDelegation(c.delegationId, row.delegationId!) && c.taskIndex === index)
       : undefined
   )
 

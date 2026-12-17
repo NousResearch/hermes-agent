@@ -444,7 +444,7 @@ def _run_single_child(
         # landed while it was starting (a slow credential lease): it then ends unstarted instead of running.
         _subagent_id = _register_child(
             child, parent_agent, goal, owner_session_id=owner_session_id, owner_transport=owner_transport,
-            owner_session_record=owner_session_record,
+            owner_session_record=owner_session_record, task_index=task_index,
         )
     except BaseException as exc:
         # Nothing below runs, so a continued child's durable claim is handed back here.

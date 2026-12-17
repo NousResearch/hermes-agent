@@ -673,7 +673,7 @@ def _register_queued(batch: _Batch) -> None:
     running; a child that never starts is dropped by ``_release_unstarted_child``."""
     for i, task, child in batch.children:
         with _quiet("Could not register queued subagent %d", i):
-            _register_child(child, batch.parent_agent, task["goal"], status="queued", **batch.owner_kwargs())
+            _register_child(child, batch.parent_agent, task["goal"], status="queued", task_index=i, **batch.owner_kwargs())
 
 
 def _run_batch(batch: _Batch, background: bool) -> str:

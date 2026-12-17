@@ -496,7 +496,7 @@ def _derive_owner_profile_home(child: Any, parent_agent: Any, owner_session_reco
 
 def _register_child(
     child: Any, parent_agent: Any, goal: str, *, owner_session_id: Optional[str], owner_transport: Any,
-    owner_session_record: Any, status: str = "running",
+    owner_session_record: Any, status: str = "running", task_index: int = 0,
 ) -> Optional[str]:
     """Register the live child in the module registry; return its subagent_id. Test doubles without a stable string
     ``_subagent_id`` are not registered (None) and the caller skips every registry interaction for them.
@@ -521,6 +521,7 @@ def _register_child(
         "depth": max(0, _raw_depth - 1) if isinstance(_raw_depth, int) else 0,
         "goal": goal,
         "goal_preview": goal_preview,
+        "task_index": task_index,
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
         "model": _str_or_none(getattr(child, "model", None)),
         "started_at": time.time(), "status": status, "tool_count": 0, "agent": child,

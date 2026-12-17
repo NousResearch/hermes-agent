@@ -345,7 +345,8 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     model: str(payload.model) || prev?.model,
     status,
     taskCount: num(payload.task_count) ?? prev?.taskCount ?? 1,
-    taskIndex: num(payload.task_index) ?? prev?.taskIndex ?? 0,
+    // An older roster with no index must not claim task zero before the goal fallback.
+    taskIndex: num(payload.task_index) ?? prev?.taskIndex ?? -1,
     startedAt: progressStartedAt(prev, status, at),
     updatedAt: at,
     ...progressUsage(payload, prev),

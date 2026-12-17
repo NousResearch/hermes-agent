@@ -706,6 +706,7 @@ class SubagentSnapshot(Result):
     depth: int | None = None
     goal: str | None = None
     delegation_id: str | None = None
+    task_index: int | None = None
     model: str | None = None
     started_at: float | None = None
     status: SubagentStatus | None = None

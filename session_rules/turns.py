@@ -1386,21 +1386,37 @@ def _is_codex_interim(m: dict) -> bool:
     )
 
 
+def _already_folded_calls(prev: dict, msg: dict, stored: list, incoming: list) -> bool:
+    """Provider IDs are reusable. Require the absorbed row and every internal call identity."""
+    if (not _has_compressed_summary_metadata(prev)
+            or message_uid_or_none(msg) not in uid_list(prev.get(ABSORBED_MESSAGE_UIDS))):
+        return False
+    copies, remainder = divmod(len(stored), len(incoming))
+    if not copies or remainder or stored != incoming * copies:
+        return False
+    old, new = prev.get(TOOL_CALL_UIDS), msg.get(TOOL_CALL_UIDS)
+    if not isinstance(old, dict) or not isinstance(new, dict) or old.keys() != new.keys():
+        return False
+    ids = {coalesce_tool_call_id(tc) for tc in incoming if isinstance(tc, dict)}
+    return (len(ids) == len(incoming) and "" not in ids and ids == new.keys()
+            and all(isinstance(uid, str) and uid and _uid_occurrences(old[k]) == [uid] * copies
+                    for k, uid in new.items()))
+
+
 def _merge_assistant_into(prev: dict, msg: dict) -> bool:
     """Fold consecutive assistant *msg* into *prev* (union tool_calls, concat text). Returns whether *msg*'s
     text survives: multimodal (list) content is never joined."""
     prev_calls = list(prev.get("tool_calls") or [])
     new_calls = list(msg.get("tool_calls") or [])
-    # A restored summary can be followed by the very row it already folded.
-    # Provider IDs alone are reusable: require both the merge witness and every call UID.
-    if (new_calls and _has_compressed_summary_metadata(prev)
-            and message_uid_or_none(msg) in uid_list(prev.get(ABSORBED_MESSAGE_UIDS))
-            and new_calls == prev_calls and isinstance(uids := msg.get(TOOL_CALL_UIDS), dict)
-            and uids == prev.get(TOOL_CALL_UIDS)
-            and all(isinstance(tc, dict) and isinstance(uid := uids.get(coalesce_tool_call_id(tc)), str)
-                    and uid for tc in new_calls)):
-        new_calls = []
     calls_changed = False
+    if new_calls and _already_folded_calls(prev, msg, prev_calls, new_calls):
+        # Older restores could append another copy on every flush. Collapse only
+        # proven repeats, leaving text, reasoning and durable row retirement below.
+        if len(prev_calls) != len(new_calls):
+            prev_calls = new_calls
+            prev[TOOL_CALL_UIDS] = dict(msg[TOOL_CALL_UIDS])
+            calls_changed = True
+        new_calls = []
     if new_calls:
         prev["tool_calls"] = prev_calls + new_calls
         # The absorbed turn's calls keep the per-occurrence ids they were persisted with.
@@ -1413,17 +1429,7 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
     elif prev_calls:
         prev["tool_calls"] = prev_calls
     else:
-        # Drop a stale ``tool_calls: []`` at the source: strict providers (DeepSeek v4, Kimi) 400 on
-        # it and it persists into replayed history.
-        # Neither turn carries tool calls, but the surviving turn may still carry a stale ``tool_calls: []``
-        # from the earlier message. An empty array is semantically "no tool calls", yet strict
-        # OpenAI-compatible providers (DeepSeek v4, Moonshot/Kimi) reject it with HTTP 400 ("Invalid
-        # 'messages[N].tool_calls': empty array..."). Drop the key HERE, at the source:
-        # ``sanitize_api_messages`` only fixes the per-call wire copy, so a ``[]`` left on the repaired turn
-        # survives in the live/persisted trajectory returned to callers (gateway/WebUI transcripts, session
-        # resume, subagents, cron) and is replayed on the next turn, where a fix at the wire copy alone
-        # never reaches it. Popping is non-destructive: an empty array carries no
-        # information.
+        # Strict providers reject empty arrays. Wire-only sanitation cannot fix stored replay.
         calls_changed = "tool_calls" in prev
         prev.pop("tool_calls", None)
     # Concatenate plain-text content only; leave multimodal (list) content alone.
@@ -1449,20 +1455,8 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
     if not prev.get("reasoning_content") and msg.get("reasoning_content"):
         prev["reasoning_content"] = msg["reasoning_content"]
         reasoning_carried = True
-    # A stale ``api_content`` sidecar overrides ``content`` at API-build time and would replay
-    # pre-merge bytes; drop it only when content actually changed.
-    # ``prev`` may carry an ``api_content`` sidecar (the exact bytes previously sent to the API, e.g. a
-    # sanitize-divergence stamp — see ``_flush_messages_to_session_db``) from BEFORE this merge. The sidecar
-    # takes priority over ``content`` at API-build time (``conversation_loop``'s ``api_messages`` build
-    # substitutes it back in for role ``assistant``), so leaving it in place while ``prev["content"]``
-    # changes would silently replay the pre-merge bytes and discard everything this merge just concatenated
-    # on — the same stale-field-survives-the-merge shape as the ``tool_calls`` gap above, just for a
-    # different field. Only drop it when the merge actually changed the resulting value (e.g. the later
-    # turn's content is ``None``, or either side is multimodal/list — both branches skip the reassignment
-    # and ``prev["content"]`` is untouched; a falsy ``new_content`` that strips to nothing also leaves
-    # ``joined`` equal to the original ``prev_content``): in those cases the sidecar is still the exact
-    # bytes previously sent for the UNCHANGED content, and dropping it would break the prompt-cache replay
-    # invariant for no reason.
+    # api_content overrides content on replay. Invalidate it only for changed text;
+    # unchanged turns must retain their exact prompt-cache bytes.
     if content_rewritten:
         drop_stale_api_content(prev)
     # The persist marker asserts the whole row is durable (content, tool_calls, reasoning sidecar), so

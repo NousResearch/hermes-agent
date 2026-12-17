@@ -796,15 +796,18 @@ def test_sanitize_drops_empty_tool_calls_array():
     assert assistant["content"] == "answer"
 
 
-@pytest.mark.parametrize("witness, occurrence, expected", [(True, "u", 1), (False, "u", 2), (True, "other", 2)])
-def test_repair_does_not_reinsert_an_absorbed_summary_call(witness, occurrence, expected):
+@pytest.mark.parametrize("witness, stored, expected", [
+    (True, "u", 1), (False, "u", 2), (True, "other", 2),
+    (True, ["u", "u"], 1), (True, ["u", "other"], 3), (True, ["u", "u", "u"], 1),
+])
+def test_repair_does_not_reinsert_an_absorbed_summary_call(witness, stored, expected):
     from session_rules.turns import repair_message_sequence
 
     call = {"id": "k", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
     summary = {"role": "assistant", "content": "summary", "_compressed_summary": True,
-               "_absorbed_message_uids": ["tail"] if witness else [], "_tool_call_uids": {"k": "u"},
-               "tool_calls": [call], "_row_id": 1}
-    tail = {"role": "assistant", "content": "", "message_uid": "tail", "_tool_call_uids": {"k": occurrence},
+               "_absorbed_message_uids": ["tail"] if witness else [], "_tool_call_uids": {"k": stored},
+               "tool_calls": [call] * (len(stored) if isinstance(stored, list) else 1), "_row_id": 1}
+    tail = {"role": "assistant", "content": "", "message_uid": "tail", "_tool_call_uids": {"k": "u"},
             "tool_calls": [dict(call)], "_row_id": 2}
     messages = [summary, tail, {"role": "tool", "tool_call_id": "k", "content": "actual"}]
     assert repair_message_sequence(None, messages) == 1

@@ -68,6 +68,16 @@ def _require_https_or_loopback(url: str, *, field: str) -> str:
     raise ProviderError(f"OIDC {field} must be https:// (or http on localhost), got {url!r}")
 
 
+def _google_offline_access_params(issuer: str) -> dict[str, str]:
+    """Authorize params that make Google issue a refresh token (#117510): Google replaces
+    the OIDC ``offline_access`` scope with ``access_type=offline``, and only re-issues a
+    refresh token on EVERY sign-in when ``prompt=consent`` forces fresh consent. Non-Google
+    issuers use the standard ``offline_access`` scope and keep their authorize URL untouched
+    (mirrors ``tools/mcp/auth/coordinator.google_offline_access_params``)."""
+    if urllib.parse.urlparse(issuer).netloc != "accounts.google.com":
+        return {}
+    return {"access_type": "offline", "prompt": "consent"}
+
 def _origin(url: str) -> tuple:
     """``(scheme, hostname, port)`` for an origin compare, with default ports
     normalised so ``https://h`` and ``https://h:443`` are the same origin."""
@@ -119,7 +129,8 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         validate_redirect_uri(redirect_uri)
         disco = self._get_discovery()
         return pkce_login_start(
-            disco["authorization_endpoint"], client_id=self._client_id, scope=self._scopes, redirect_uri=redirect_uri)
+            disco["authorization_endpoint"], client_id=self._client_id, scope=self._scopes, redirect_uri=redirect_uri,
+            extra_params=_google_offline_access_params(self._issuer))
 
     def revoke_session(self, *, refresh_token: str) -> None:
         # Best-effort RFC 7009 revocation when the IDP advertises an endpoint.

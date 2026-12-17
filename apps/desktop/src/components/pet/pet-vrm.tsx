@@ -1,6 +1,7 @@
 import type { VRM } from '@pixiv/three-vrm'
+import { createVRMAnimationClip, type VRMAnimation, VRMAnimationLoaderPlugin } from '@pixiv/three-vrm-animation'
 import { useEffect, useRef, useState } from 'react'
-import { type Mesh, type MeshBasicMaterial, type Object3D, type PerspectiveCamera, type Scene, Vector3, type WebGLRenderer } from 'three'
+import { type AnimationAction, type AnimationMixer, LoopOnce, LoopRepeat, type Mesh, type MeshBasicMaterial, type Object3D, type PerspectiveCamera, type Scene, Vector3, type WebGLRenderer } from 'three'
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js'
 
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
@@ -8,6 +9,7 @@ import { $petState, type PetInfo, type PetModelAsset, type PetState } from '@/st
 
 import { PetSprite } from './pet-sprite'
 import { BLINK_DURATION_SECONDS, blinkWeight, boundedSimulationDelta, completionGestureWeight, dampingFactor, gazeFromPointer, headGazeRotation, nextBlinkDelay, type PetDragMotion, setCameraGazeTarget, spineGazeRotation, vrmPetPoseAt } from './pet-vrm-animation'
+import { CLIP_POOLS, clipUrl, createClipScheduler } from './pet-vrm-clips'
 import { type ArmSigns, createPetLiveness } from './pet-vrm-liveness'
 import { insideBodyCapsule, VRM_PET_BONES, type VrmPetBone, type VrmPetRotation } from './pet-vrm-pose'
 
@@ -97,6 +99,13 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
     let rightArmX = 1
     let armSigns: ArmSigns = { left: -1, right: 1 }
     const liveness = createPetLiveness()
+    // VRMA clip layer (Path 2): state clips from the Shapeweld CC0 set.
+    const clipScheduler = createClipScheduler(Math.random)
+    const clipActions = new Map<string, AnimationAction>()
+    let mixer: AnimationMixer | null = null
+    let currentAction: AnimationAction | null = null
+    let currentCueId: string | null = null
+    let currentCueOneShot = false
     let lookAtPosition: Vector3 | null = null
     let lookAtDistance = 3.4
     let vrm: VRM | null = null
@@ -129,6 +138,76 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
       renderer.setSize(Math.max(1, width), Math.max(1, height), false)
     }
 
+    const playCue = (clipId: string): void => {
+      const action = clipActions.get(clipId)
+
+      if (!action || !mixer) {
+        return
+      }
+
+      action.reset()
+      action.loop = currentCueOneShot ? LoopOnce : LoopRepeat
+      action.clampWhenFinished = currentCueOneShot
+      action.enabled = true
+      action.play()
+
+      if (currentAction && currentAction !== action) {
+        currentAction.crossFadeTo(action, 0.9, false)
+      }
+
+      currentAction = action
+    }
+
+    // Best-effort clip fetch; the procedural layer stays as the fallback when
+    // a clip is missing or the network is down.
+    const ensureClip = async (clipId: string): Promise<void> => {
+      if (clipActions.has(clipId) || !vrm) {
+        return
+      }
+
+      try {
+        const response = await fetch(clipUrl(clipId))
+
+        if (!response.ok || stopped) {
+          return
+        }
+
+        const buffer = await response.arrayBuffer()
+        const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js')
+        const loader = new GLTFLoader()
+
+        loader.register(parser => new VRMAnimationLoaderPlugin(parser))
+        loader.parse(buffer, '', (gltf: GLTF) => {
+          if (stopped || !vrm || !mixer) {
+            return
+          }
+
+          const animations = (gltf.userData as { vrmAnimations?: VRMAnimation[] }).vrmAnimations
+          const animation = animations?.[0]
+
+          if (!animation) {
+            return
+          }
+
+          clipActions.set(clipId, mixer.clipAction(createVRMAnimationClip(animation, vrm as unknown as Parameters<typeof createVRMAnimationClip>[1])))
+
+          if (currentCueId === clipId) {
+            playCue(clipId)
+          }
+        })
+      } catch {
+        // Ignored on purpose: missing clips must never break the pet.
+      }
+    }
+
+    const preloadPool = (state: PetState): void => {
+      const pool = CLIP_POOLS[state]
+
+      for (const clipId of [...pool.loop, ...(pool.rare ?? [])]) {
+        void ensureClip(clipId)
+      }
+    }
+
     const tick = (now: number) => {
       raf = 0
 
@@ -148,6 +227,8 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
         if (state !== previousState) {
           previousState = state
           stateStartedAt = elapsed
+          clipScheduler.setState(state, elapsed)
+          preloadPool(state)
         }
 
         const pose = vrmPetPoseAt(state, leftArmX, rightArmX, elapsed - stateStartedAt, elapsed)
@@ -173,13 +254,35 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
 
           const targetRotation = target ?? { x: 0, y: 0, z: 0 }
           const vitalRotation = vital ?? { x: 0, y: 0, z: 0 }
-          const gazeX = name === 'head' ? headGaze.x : 0
-          const gazeY = name === 'head' ? headGaze.y : name === 'spine' ? spineGaze.y : 0
+          const gazeY = name === 'spine' ? spineGaze.y : 0
           const dragX = name === 'hips' ? (drag?.y ?? 0) * 0.12 : 0
           const dragZ = name === 'hips' ? (drag?.x ?? 0) * 0.2 : name === 'spine' ? -(drag?.x ?? 0) * 0.08 : 0
-          node.rotation.x += (base.x + targetRotation.x + vitalRotation.x + gazeX + dragX - node.rotation.x) * smoothing
+          node.rotation.x += (base.x + targetRotation.x + vitalRotation.x + dragX - node.rotation.x) * smoothing
           node.rotation.y += (base.y + targetRotation.y + vitalRotation.y + gazeY - node.rotation.y) * smoothing
           node.rotation.z += (base.z + targetRotation.z + vitalRotation.z + dragZ - node.rotation.z) * smoothing
+        }
+
+        const cue = clipScheduler.update(elapsed)
+
+        if (cue && cue.clipId !== currentCueId) {
+          currentCueId = cue.clipId
+          currentCueOneShot = cue.oneShot
+          playCue(cue.clipId)
+        }
+
+        if (mixer) {
+          mixer.update(delta)
+        }
+
+        // Cursor reaction is one additive layer on top of whatever wrote the
+        // head last (clip track or procedural pose), so it survives clip playback.
+        {
+          const head = bone(vrm, 'head')
+
+          if (head) {
+            head.rotation.x += headGaze.x
+            head.rotation.y += headGaze.y
+          }
         }
 
         if (blinkStartedAt === null && elapsed >= nextBlinkAt) {
@@ -327,6 +430,8 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
 
           vrm = loaded
           VRMUtils.rotateVRM0(vrm)
+          mixer = new THREE.AnimationMixer(vrm.scene)
+          preloadPool($petState.get())
           if (vrm.lookAt) {
             vrm.lookAt.target = null
             vrm.lookAt.autoUpdate = false
@@ -420,6 +525,10 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
       window.removeEventListener('blur', resetGaze)
       resizeObserver?.disconnect()
       pauseController?.dispose()
+      mixer?.stopAllAction()
+      mixer = null
+      currentAction = null
+      clipActions.clear()
       dragMotion?.reset()
       if (vrm) {
         disposeVrmScene(vrm.scene)

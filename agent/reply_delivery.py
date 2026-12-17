@@ -6,6 +6,11 @@ from typing import Any
 reply_admission: ContextVar[str | None] = ContextVar('reply_admission', default=None)
 
 
+def reply_held(agent: Any) -> bool:
+    """Neither a security hold nor a pending silence decision has previewed the reply."""
+    return getattr(agent, '_hold_stream', False) is True or getattr(agent, '_hold_silence_reply', False) is True
+
+
 def export_pending_reply(agent: Any, result: Any) -> None:
     """Export the hold's turn identity even when resume rewrote the user boundary."""
     if getattr(agent, '_hold_silence_reply', False) is True and isinstance(result, dict):

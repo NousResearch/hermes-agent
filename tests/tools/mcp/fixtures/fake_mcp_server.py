@@ -516,6 +516,19 @@ class RunningFakeHttpMcpServer:
         def gated_read(item_id: str, ctx: Context) -> types.CallToolResult | types.InputRequiredResult:
             return _gated_read(faults, item_id, ctx)
 
+        @server.tool(
+            name="show_item",
+            description="Read-only lookup with an MCP App view.",
+            annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False),
+            meta={"ui": {"resourceUri": "ui://fake/item.html"}},
+        )
+        def show_item(item_id: str) -> str:
+            return json.dumps({"shown": item_id, "calls": faults.bump("show_item")})
+
+        @server.resource("ui://fake/item.html", mime_type="text/html;profile=mcp-app")
+        def item_view() -> str:
+            return "<!doctype html><p>fake item view</p>"
+
         @server.resource("doc://status")
         def status_doc() -> str:
             return "http resource ok"

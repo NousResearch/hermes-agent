@@ -123,6 +123,15 @@ def _tool_complete_payload(call_id, tool_name, args, result, *, is_error=None, v
     return payload
 
 
+def _mcp_app_view_ref(session_key, call_id) -> dict | None:
+    """The MCP App view the MCP handler opened for this call (``tools/mcp/app_host.py``), keyed by the
+    turn's session key (the approval scope the handler read) and the executor's tool-call id."""
+    if not session_key or not str(call_id or "").strip():
+        return None
+    from tools.mcp import app_host
+    return app_host.view_ref(session_key, str(call_id))
+
+
 def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     """A managed worker's tool frame, published exactly as an in-process turn publishes its own
     (the shared viewer stream and this admission's API observers). False for any other frame."""
@@ -1098,6 +1107,8 @@ class GatewayTurnProgressMixin:
         if local_viewer_turn(self):
             from gateway import local_viewer_events
             payload.update(local_viewer_events.complete_fields(self, call_id, tool_name, args, result, is_error=is_error))
+        if owner is not None and (view := _mcp_app_view_ref(getattr(self._ctx, "session_key", ""), call_id)):
+            payload["mcp_app"] = view  # the view's token: only this session's viewers see it (gateway/session_mcp_apps.py)
         self._publish_execution("tool.complete", payload)
         if local_viewer_turn(self) and isinstance(payload.get("todos"), list):
             # Task state is application data, not tool chrome: the full snapshot, as the TUI gateway emits it.

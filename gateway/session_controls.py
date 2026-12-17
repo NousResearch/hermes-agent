@@ -375,6 +375,8 @@ class AuthorityConnection:
         handlers.update(inbox_handlers(self))
         from gateway.session_worktrees import handlers as worktree_handlers
         handlers.update(worktree_handlers(self))
+        from gateway.session_mcp_apps import handlers as mcp_app_handlers
+        handlers.update(mcp_app_handlers(self))
         return handlers
 
     async def dispatch(self, request):

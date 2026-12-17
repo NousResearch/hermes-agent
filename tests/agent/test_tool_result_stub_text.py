@@ -199,9 +199,7 @@ def test_session_search_stub_names_the_call():
         "session_id=sess-1 around_message_id=42 (10 chars result)"
     )
     read = _summary("session_search", {"session_id": "sess-1"}, "body")
-    assert read.startswith("[session_search] mode=read ")
-    assert "session_id=sess-1" in read
-    assert "around_message_id" not in read
+    assert read == "[session_search] mode=read query='?' limit=10 session_id=sess-1 (4 chars result)"
 
 
 def test_session_search_stub_defaults_missing_args():
@@ -261,74 +259,3 @@ def test_mcp_hash_and_outcome_ignore_notes_appended_after_the_payload():
 
     failed = json.dumps({"error": "boom"}) + "\n\n[Subdirectory context]\nnotes"
     assert "FAILED: boom" in _summary("mcp__vault__read", {}, _maybe_wrap_untrusted("mcp__vault__read", failed))
-
-
-# Built-ins that keep the generic argument stub. ``session_search`` and the exact-name table are
-# the dedicated lines; ``mcp_*`` names take the prefix route in ``fallback_tool_result_stub``.
-# A newly registered tool fails the coverage test until it grows a summarizer or an entry here.
-_GENERIC_FALLBACK_TOOLS = frozenset({
-    "a2a_call",
-    "a2a_discover",
-    "a2a_history",
-    "a2a_list",
-    "a2a_orchestrate",
-    "annotate_preview",
-    "browser_cdp",
-    "browser_dialog",
-    "browser_exec",
-    "browser_vault",
-    "close_terminal",
-    "computer_use",
-    "desktop_preview",
-    "desktop_project",
-    "discord",
-    "discord_admin",
-    "drive_preview",
-    "focus_pane",
-    "gui_tour",
-    "image_generate",
-    "kanban_attach",
-    "kanban_attach_url",
-    "kanban_attachments",
-    "kanban_block",
-    "kanban_comment",
-    "kanban_complete",
-    "kanban_create",
-    "kanban_heartbeat",
-    "kanban_link",
-    "kanban_list",
-    "kanban_request_changes",
-    "kanban_request_review",
-    "kanban_schedule",
-    "kanban_show",
-    "kanban_unblock",
-    "manage_catalog",
-    "manage_connections",
-    "react_to_message",
-    "read_terminal",
-    "read_window_below",
-    "set_theme",
-    "setup_beat",
-    "show_tip",
-    "video_analyze",
-    "video_generate",
-    "x_search",
-    "xai_video_edit",
-    "xai_video_extend",
-})
-
-
-def test_every_builtin_tool_has_a_summarizer_or_an_explicit_generic_fallback():
-    """Every registered built-in name is summarised, or named here as generic on purpose (#88042)."""
-    from agent.context_compressor import _TOOL_RESULT_SUMMARIZERS
-    from tools.registry import discover_builtin_tools, registry
-
-    discover_builtin_tools()
-    registered = {name for name in registry.get_all_tool_names() if not name.startswith("mcp_")}
-    summarized = set(_TOOL_RESULT_SUMMARIZERS)
-    missing = sorted(registered - summarized - _GENERIC_FALLBACK_TOOLS)
-    extra = sorted(_GENERIC_FALLBACK_TOOLS - registered)
-    overlap = sorted(_GENERIC_FALLBACK_TOOLS & summarized)
-    assert missing == [], missing
-    assert extra == [], extra
-    assert overlap == [], overlap

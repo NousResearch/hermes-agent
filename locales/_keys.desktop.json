@@ -2817,6 +2817,8 @@
     "preview.unknownSize",
     "preview.unpin",
     "preview.unsavedChanges",
+    "preview.viewportBadge",
+    "preview.viewportRestore",
     "preview.web.addComments",
     "preview.web.address",
     "preview.web.addressPlaceholder",

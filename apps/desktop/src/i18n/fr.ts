@@ -5210,6 +5210,8 @@ export const frOverrides = {
     openInExternal: 'Ouvrir dans une application externe',
     popIn: 'Réintégrer',
     popOut: 'Détacher',
+    viewportBadge: (width, height) => `Fenêtre ${width} × ${height}`,
+    viewportRestore: 'Restaurer',
     linkHint: "⌘/Ctrl-clic pour le panneau d'aperçu",
     sourceLineTitle: 'Clic pour sélectionner · shift-clic pour étendre · glisser vers le compositeur',
     source: 'SOURCE',

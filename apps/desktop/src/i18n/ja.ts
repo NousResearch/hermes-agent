@@ -3662,6 +3662,8 @@ export const jaOverrides = {
     openInExternal: '外部で開く',
     popIn: 'ポップイン',
     popOut: 'ポップアウト',
+    viewportBadge: (width, height) => `ビューポート ${width} × ${height}`,
+    viewportRestore: '元に戻す',
     linkHint: '⌘/Ctrl+クリックでプレビューペイン',
     sourceLineTitle: 'クリックして選択 · Shift クリックで拡張 · コンポーザーにドラッグ',
     source: 'ソース',

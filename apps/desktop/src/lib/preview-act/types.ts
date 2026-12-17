@@ -66,7 +66,19 @@ export interface PreviewActAction {
   /** `pin`/`unpin`/`hold` never reach the engine — they resolve their targets
    *  through `locate`/`elements` and then talk to the overlay — but they arrive
    *  on the same wire. */
-  kind: 'click' | 'elements' | 'hold' | 'hover' | 'locate' | 'pin' | 'press' | 'scroll' | 'strobe' | 'type' | 'unpin'
+  kind:
+    | 'click'
+    | 'elements'
+    | 'hold'
+    | 'hover'
+    | 'locate'
+    | 'pin'
+    | 'press'
+    | 'scroll'
+    | 'strobe'
+    | 'type'
+    | 'unpin'
+    | 'viewport'
   /** locate: also give the target keyboard focus, for a key press that must not
    *  be preceded by a click (which would activate the control instead). */
   focus?: boolean
@@ -83,6 +95,15 @@ export interface PreviewActAction {
   allowShortcut?: boolean
   text?: string
   to?: 'bottom' | 'top'
+  /** viewport: CSS px the page is laid out at (resolved by the Python tool). */
+  width?: number
+  height?: number
+  /** viewport: the preset or WxH the agent asked for, shown on the pane. */
+  label?: string
+  /** viewport: drop the temporary size and give the page back to the pane. */
+  reset?: boolean
+  /** viewport: device pixel ratio to emulate; absent = the monitor's. */
+  scale?: number
 }
 
 export interface PreviewActResult {
@@ -107,6 +128,14 @@ export interface PreviewActResult {
   typable?: boolean
   /** Live document URL after the action — a change means it navigated. */
   url?: string
+  /** viewport: what the page measured once laid out at the new size. */
+  viewport?: {
+    dpr: number
+    height: number
+    offenders: { left: number; right: number; what: string }[]
+    overflowX: number
+    width: number
+  }
 }
 
 /** One element the agent has a handle on, remembered across actions. */

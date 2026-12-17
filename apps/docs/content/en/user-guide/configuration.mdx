@@ -1538,6 +1538,36 @@ The evidence that feeds this guard (which test/lint/build commands ran, which fi
 
 For a user/plugin policy gate at the same point — keep the agent going with your own checks — see the [`pre_verify` hook](./features/hooks.md#pre_verify).
 
+### Browser checks in `hermes verify`
+
+Passing tests do not prove the page renders. A project can bind browser checks to its verify recipe in `.hermes/environment.json`. Each check names a route, optional steps, and the result it expects:
+
+```json
+{
+  "version": 1,
+  "recipe": {
+    "name": "Shop", "test": ["npm test"], "start": "npm run dev", "port": 3000,
+    "browserChecks": [
+      {"name": "home shows the welcome", "route": "/", "expect": {"text": "Welcome"}},
+      {"name": "checkout", "route": "/", "viewport": "mobile",
+       "steps": [{"click": "#checkout"}, {"fill": "#email", "value": "a@example.com"}, {"click": "#submit"}],
+       "expect": {"text": "Order placed", "selector": "#receipt"}}
+    ]
+  }
+}
+```
+
+After the app boots and passes its readiness poll, `hermes verify` opens each route in Chromium. This is the same browser `browser_exec` uses: set `browser.executable_path` to pick a binary, or `browser.headed: true` to watch the run. Each check ends in one of four states, and `hermes verify` prints the revision (commit, plus `+edits` for uncommitted changes) the checks ran against:
+
+| State | Meaning |
+|---|---|
+| `passed` | The expected text or element is on the page |
+| `failed` | The page rendered blank, a step's element never appeared, or the expected result is missing |
+| `blocked` | A sign-in page (a visible password field) appeared and the check did not set `"allowLogin": true`. The check stops before its next step, so it never types or submits anything. A person has to take over |
+| `not_run` | The app never came up, a phase failed, or no browser could start |
+
+Only `passed` counts as a pass. With `--skip-start` or `--phase`, the run deliberately leaves the app out: checks show `not_run` and do not fail it. A check never types into a password field, even on a sign-in page it allows. Each check saves a screenshot under `~/.hermes/cache/verify-browser/`. When verify-on-stop sends its nudge after a code edit, it suggests `hermes verify` and counts toward the same nudge cap.
+
 ## Standing Goals (`/goal`)
 
 When a standing goal is active, Hermes judges whether each assistant response satisfies it. If not, it feeds a continuation prompt back into the same session and keeps working until the goal is done, the turn budget is exhausted, or the user pauses/clears it. The turn budget is the real backstop — judge failures fail **open** (continue) so a flaky judge never wedges progress.

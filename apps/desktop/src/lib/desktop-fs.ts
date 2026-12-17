@@ -110,6 +110,13 @@ function fsRoute(scope?: DesktopFsSessionScope): FsRoute {
   return owner ? { owner, sessionId } : { owner: { profile: desktopFsProfile() } }
 }
 
+/** The connection/profile a session's file requests go to right now. Capture it when work starts so a
+ *  later action on that work (open the export, show it in a folder) stays on the same host after the
+ *  user switches gateway or profile. */
+export function desktopFsSessionOwner(scope?: DesktopFsSessionScope): { connectionId?: string; profile?: string } {
+  return { ...fsRoute(scope).owner }
+}
+
 /** Whether a file request (read or write) uses this machine's disk: only when the window's primary is
  *  local AND the owner route is too. A session owned by another registry connection keeps its files
  *  there, so its requests go through that connection even from a local-primary window. */
@@ -170,8 +177,34 @@ function bridge() {
   return desktop
 }
 
-function remoteFsApi<T>(path: string, body?: Record<string, unknown>, owner = fsRoute().owner): Promise<T> {
-  return hermesApi<T>(body ? { ...owner, body, method: 'POST', path } : { ...owner, path })
+function remoteFsApi<T>(
+  path: string,
+  body?: Record<string, unknown>,
+  owner = fsRoute().owner,
+  options?: { timeoutMs: number }
+): Promise<T> {
+  return hermesApi<T>(body ? { ...owner, ...options, body, method: 'POST', path } : { ...owner, ...options, path })
+}
+
+/** A file route that only the gateway serves (no Electron twin), sent to the gateway owning the
+ *  file's session: the local gateway for a local window. GET carries `path` and `session_id` as
+ *  query params; POST adds `session_id` to the body. */
+export function desktopFsGatewayApi<T>(
+  endpoint: string,
+  filePath: string,
+  scope?: DesktopFsSessionScope,
+  body?: Record<string, unknown>,
+  options?: { timeoutMs: number }
+): Promise<T> {
+  const route = fsRoute(scope)
+
+  if (body) {
+    const session = route.sessionId ? { session_id: route.sessionId } : {}
+
+    return remoteFsApi<T>(`/api/fs/${endpoint}`, { ...body, path: filePath, ...session }, route.owner, options)
+  }
+
+  return remoteFsApi<T>(fsPath(endpoint, filePath, route.sessionId), undefined, route.owner, options)
 }
 
 /** True when a bridge read returned the main process's structured "file is not
@@ -212,12 +245,15 @@ export async function readDesktopDir(path: string, scope?: DesktopFsSessionScope
 
 export async function readDesktopFileText(
   path: string,
-  scope?: DesktopFsSessionScope
+  scope?: DesktopFsSessionScope,
+  options?: boolean | { full?: boolean }
 ): Promise<HermesReadFileTextResult> {
   const route = fsRoute(scope)
+  const fullHtml = options === true
+  const full = fullHtml || Boolean(typeof options === 'object' && options?.full)
 
   if (readsThisMachine(route)) {
-    const result = await bridge().readFileText(path)
+    const result = full ? await bridge().readFileText(path, { full: true }) : await bridge().readFileText(path)
 
     if (isReadFileErrorResult(result)) {
       throwForReadErrorResult(result)
@@ -226,7 +262,10 @@ export async function readDesktopFileText(
     return result
   }
 
-  return remoteFsApi<HermesReadFileTextResult>(fsPath('read-text', path, route.sessionId), undefined, route.owner)
+  const baseUrl = fsPath('read-text', path, route.sessionId)
+  const url = fullHtml ? `${baseUrl}&full_html=true` : full ? `${baseUrl}&full=1` : baseUrl
+
+  return remoteFsApi<HermesReadFileTextResult>(url, undefined, route.owner)
 }
 
 // Save UTF-8 text back to a file. Local writes go through the hardened Electron

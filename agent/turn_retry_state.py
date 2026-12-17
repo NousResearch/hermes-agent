@@ -7,6 +7,25 @@ from dataclasses import dataclass
 
 
 @dataclass
+class RouteAttemptTally:
+    """Failed logical requests on one route this turn (``on_session_end`` ``failure_attempts``).
+
+    Owned by the turn loop state, so it outlives the per-iteration ``TurnRetryState`` and the
+    retry budget, which repairs, transport rebuilds and auto-recovery cycles reset; only a new
+    route visit (``route_verdicts.route_visit``) restarts it. Transport-internal replays inside
+    one request (stream reconnects, the non-streaming re-issue after a 5xx) are not counted."""
+
+    route_visit: int | None = None
+    count: int = 0
+
+    def record(self, route_visit: int) -> int:
+        if route_visit != self.route_visit:
+            self.route_visit, self.count = route_visit, 0
+        self.count += 1
+        return self.count
+
+
+@dataclass
 class TurnRetryState:
     """One-shot recovery guards + restart signals for a single API-call attempt.
 
@@ -37,6 +56,7 @@ class TurnRetryState:
     native_compaction_reject_retry_visit: int | None = None
     image_shrink_retry_attempted: bool = False
     audio_too_large_retry_attempted: bool = False
+    payload_image_shrink_attempts: int = 0
     multimodal_tool_content_retry_attempted: bool = False
     reasoning_mandatory_retry_visit: int | None = None
     # The rung's retry went out at a level the route's 400 listed; and the drop after that was refused too.

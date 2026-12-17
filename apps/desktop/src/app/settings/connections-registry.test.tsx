@@ -340,6 +340,40 @@ describe('ConnectionsRegistrySection', () => {
     expect(save.mock.calls[0][0]).toMatchObject({ id: 'build-host', remoteHermesPath: '' })
   })
 
+  it('toggles Allow agent tools on an SSH connection and shows Agent tools on the saved row', async () => {
+    const sshRegistry: DesktopConnectionsRegistry = {
+      ...registry,
+      connections: [
+        registry.connections[0],
+        {
+          agentExec: true,
+          host: 'rtx.ts.net',
+          id: 'rtx',
+          kind: 'ssh',
+          label: 'RTX Box',
+          tokenPreview: null,
+          tokenSet: false,
+          user: 'dev'
+        }
+      ]
+    }
+
+    list.mockResolvedValueOnce(sshRegistry)
+    render(<ConnectionsRegistrySection />)
+
+    await screen.findByText('RTX Box')
+    expect(screen.getByText(/Agent tools/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const toggle = screen.getByRole('switch', { name: 'Allow agent tools' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByText('Save connection').closest('button')!)
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toMatchObject({ agentExec: false, id: 'rtx' })
+  })
+
   it('disables Local on create while the managed entry exists', async () => {
     render(<ConnectionsRegistrySection />)
 

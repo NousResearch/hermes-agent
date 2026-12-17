@@ -8,11 +8,15 @@ description: "Hermes 内置工具权威参考，按工具集分组"
 
 本页记录 Hermes 的内置工具，按工具集分组。可用性因平台、凭据和已启用的工具集而异。
 
-**当前注册表快速统计：** 约 63 个工具 —— 4 个浏览器工具（`browser_exec`、`browser_cdp`、`browser_dialog`、`browser_vault`）、4 个文件工具、2 个终端工具、2 个 Web 工具、9 个 kanban 工具（在 kanban 调度器生成 agent 时注册）、2 个 Discord 工具，以及若干独立工具（`memory`、`clarify`、`delegate_task`、`execute_code`、`cronjob`、`session_search`、`skill_view`/`skill_manage`/`skills_list`、`text_to_speech`、`image_generate`、`video_generate`、`vision_analyze`、`video_analyze`、`todo`、`computer_use`、`process`）。
+**注册表概览：** 工具的确切数量取决于平台、你的配置和已安装的插件，因此本页按工具集分组，而不给出单一总数。内置分组包括 4 个浏览器工具（`browser_exec`、`browser_cdp`、`browser_dialog`、`browser_vault`）、4 个文件工具、2 个终端工具（`terminal`、`process_manage`）、2 个 Web 工具、kanban 工具（在 kanban 调度器生成 agent 或启用 `kanban` 工具集时注册）、连接与目录工具（`manage_connections`、`manage_catalog`）、2 个 Discord 工具，以及若干独立工具（`memory`、`clarify`、`delegate_task`、`execute_code`、`cronjob_manage`、`session_search`、`skill_view`/`skill_manage`/`skills_list`、`text_to_speech`、`image_generate`、`video_generate`、`vision_analyze`、`video_analyze`、`todo_list`、`computer_use`）。默认安装的 Hermes Mobile 插件额外提供 16 个 [`mobile_device` 工具](#mobile_device-toolset-hermes-mobile-plugin)。
 
 :::tip[MCP 工具]
 除内置工具外，Hermes 还可从 MCP 服务器动态加载工具。MCP 工具以 `mcp_<server>_` 为前缀（例如，`github` MCP 服务器的 `mcp_github_create_issue`）。配置方法见 [MCP 集成](../user-guide/features/mcp.md)。
 :::
+
+## 智能体间通信工具
+
+`a2a_discover` 读取对端的智能体名片，`a2a_list` 列出已知对端及会话，`a2a_history` 根据上下文 ID 读取已保存的会话。`a2a_call` 向单个对端发送消息，`a2a_orchestrate` 根据声明的能力分发请求。只发送愿意与接收方共享的内容。
 
 ## `browser` 工具集
 
@@ -54,7 +58,7 @@ description: "Hermes 内置工具权威参考，按工具集分组"
 | 工具 | 描述 | 所需环境 |
 |------|------|----------|
 | `patch` | 对文件进行精准的查找替换编辑。用于替代终端中的 `sed`/`awk`。使用模糊匹配（9 种策略），轻微的空白/缩进差异不会导致失败。返回统一差异格式。编辑后自动运行语法检查… | — |
-| `read_file` | 带行号和分页功能读取文本文件。用于替代终端中的 `cat`/`head`/`tail`。输出格式：`LINE_NUM\|CONTENT`。找不到文件时建议相似文件名。对大文件使用 `offset` 和 `limit`。注意：无法读取图片或… | — |
+| `read_file` | 读取带行号的文本，或列出目录内容。`offset` 从 1 开始；负数从末尾倒数。用 `limit` 限制行数，结果截断时用 `next_offset` 继续。 | — |
 | `search_files` | 搜索文件内容或按名称查找文件。用于替代终端中的 `grep`/`rg`/`find`/`ls`。基于 Ripgrep，比 shell 等效命令更快。内容搜索（`target='content'`）：在文件内进行正则搜索。输出模式：带行号的完整匹配… | — |
 | `write_file` | 将内容写入文件，完全替换现有内容。用于替代终端中的 `echo`/`cat heredoc`。自动创建父目录。**覆盖整个文件** —— 精准编辑请使用 `patch`。 | — |
 
@@ -88,11 +92,53 @@ description: "Hermes 内置工具权威参考，按工具集分组"
 | `kanban_list` | 带过滤器列出看板任务。仅限编排器；对调度器生成的任务 worker 隐藏。 | 含 `kanban` 工具集的智能体 |
 | `kanban_complete` | 用结构化交接载荷（结果、产物、后续事项）将当前任务标记为完成。 | `HERMES_KANBAN_TASK` 或 `kanban` 工具集 |
 | `kanban_block` | 因需向用户提问而阻塞当前任务——调度器暂停、呈现问题，并在人工回复后恢复。 | `HERMES_KANBAN_TASK` 或 `kanban` 工具集 |
+| `kanban_schedule` | 将当前任务停放为 `scheduled`，等待某个时间或外部事件，并结束本次运行。带 `until` 截止时间（或在 `reason` 中写入 `SCHEDULED_UNTIL=<ISO 8601>` 标记）时，调度器会在截止时间过后自动唤醒任务；没有截止时间时需由编排器解除阻塞。无法解析的截止时间会被拒绝。 | `HERMES_KANBAN_TASK` 或 `kanban` 工具集 |
 | `kanban_heartbeat` | 在长时间运行的操作期间发送进度心跳，让调度器知道 worker 仍在运行。 | `HERMES_KANBAN_TASK` 或 `kanban` 工具集 |
 | `kanban_comment` | 在不改变任务状态的情况下向任务线程添加评论——适用于呈现中间发现。 | `HERMES_KANBAN_TASK` 或 `kanban` 工具集 |
 | `kanban_create` | 从当前任务派生子任务。由编排器和生成后续任务的 worker 使用。 | `HERMES_KANBAN_TASK` 或 `kanban` 工具集 |
 | `kanban_link` | 用父 → 子依赖边链接任务。 | `HERMES_KANBAN_TASK` 或 `kanban` 工具集 |
 | `kanban_unblock` | 将被阻塞的任务恢复为 `ready` 状态。仅限编排器；对调度器生成的任务 worker 隐藏。 | 含 `kanban` 工具集的智能体 |
+
+## `connections` 工具集
+
+一个工具管理两类外部应用。目标可以是托管连接器账户（`"gmail"` 或 `{"name": "gmail"}`，通过 Nous gateway 授权），也可以是普通 MCP 服务器（`{"name": "linear", "mcp": true}`，即 `mcp_servers` 中的条目）。由已安装插件提供的 MCP 服务器不属于普通服务器，请通过插件管理。
+
+| 工具 | 描述 | 所需环境 |
+|------|------|----------|
+| `manage_connections` | 托管连接器操作：`display`（仅桌面应用：显示所有托管连接器的卡片）、`status`、`connect`、`reconnect`、`rename`。普通 MCP 操作（`mcp: true` 目标）：`install` 添加或更新服务器（远程 HTTP/OAuth 服务器用 `url`，本地 stdio 服务器用 `command` 及 `args`/`cwd`，另可带 `headers`、`env`、`env_keys` 和 `auth`；密钥在 `env_keys` 中声明并以 `${VAR}` 引用，绝不传入原始值）、`enable`、`disable`、`remove`（同时清除其已存储的 OAuth 令牌）和 `authorize`（OAuth）。`status` 同时列出托管连接器和普通 MCP 服务器，每个服务器带有 `transport`、`state`（`connected`、`disabled`、`needs_auth`、`error`、`not_connected`）、`tool_count` 和建议的 `next_action`。每次更改都会先征求用户同意；cron 任务和无人可审批的运行只能调用 `status`，需要 API 密钥的服务器也无法在没有卡片收集密钥的界面上安装，因为密钥绝不会在聊天中输入。它无法断开或撤销托管连接器账户，需由用户在桌面应用或 Nous Portal 中操作。 | — |
+
+普通 MCP 服务器操作在所有安装中都可用。托管连接器操作需要启用了连接器的 Nous Portal 账户（其令牌上的 `managed_tools` 声明）；否则 `status` 会将托管连接器报告为不可用。
+
+## `mobile_device` 工具集（Hermes Mobile 插件） [#mobile_device-toolset-hermes-mobile-plugin]
+
+这些工具来自官方 **Hermes Mobile** 插件（`hermes-mobile-app-connector`），在 Hermes 0.23.6 及更新版本中默认安装，用于访问与 Hermes Agent 移动应用配对的手机。无论是否配对手机，这些工具都会注册，但每个 agent 初始都没有设备访问权限：用户在手机上按 agent 授予每项能力，并可随时缩小或撤销。配对与隐私说明见[通过 Hermes Mobile 访问手机](../user-guide/features/tools.md#phone-access-through-hermes-mobile)。
+
+| 工具 | 所需授权 | 结果 |
+|------|----------|------|
+| `mobile_devices` | — | 当前 profile 的已配对设备、授权、所选日历和共享的健康类别 |
+| `mobile_request_result` | — | 之前某个设备请求的状态和结果 |
+| `mobile_calendar_events` | 日历读取 | 共享日历中最多 31 天内的最多 50 个事件 |
+| `mobile_calendar_create` | 日历写入 | 一个新事件 |
+| `mobile_reminders_list` | 提醒事项读取 | 一页提醒事项及用户的列表 |
+| `mobile_reminder_create` | 提醒事项写入 | 一条提醒事项 |
+| `mobile_reminder_complete` | 提醒事项写入 | 完成一条提醒事项 |
+| `mobile_reminder_update` | 提醒事项写入 | 修改一条提醒事项（已配对设备支持时提供） |
+| `mobile_health_summary` | 健康读取 | 最长两年内的共享类别 |
+| `mobile_health_log` | 健康写入 | 在共享用于记录的类别中写入 1 到 20 条新样本 |
+| `mobile_location` | 位置读取 | 当前位置、时间戳和精度（仅前台） |
+| `mobile_contacts_search` | 通讯录读取 | 最多 10 个匹配查询的联系人 |
+| `mobile_alarms_list` | 闹钟 | 此 agent 设置的闹钟和计时器 |
+| `mobile_alarm_create` | 闹钟 | 一个单次或每周闹钟 |
+| `mobile_timer_start` | 闹钟 | 一个倒计时器 |
+| `mobile_alarm_cancel` | 闹钟 | 取消一个闹钟或计时器 |
+
+设备请求是异步的。工具最多等待手机 20 秒（`wait_seconds`），然后返回待处理状态；agent 之后可用 `mobile_request_result` 查询。请求在五分钟后过期。启用 `notify_when_ready`（默认开启）时，仍在等待的请求会在结果到达或过期时，在同一 profile 中安排一次后续回复。提醒事项仅支持 iOS；在 Android 上这些工具返回 `unavailable`。
+
+## `onboarding` 工具集
+
+| 工具 | 描述 | 所需环境 |
+|------|------|----------|
+| `setup_beat` | 显示首次运行设置卡片。仅出现在桌面应用的引导聊天中，无法在其他地方启用。 | — |
 
 ## `memory` 工具集
 

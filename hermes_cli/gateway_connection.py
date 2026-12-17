@@ -17,8 +17,8 @@ import queue
 import threading
 import time
 
-from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NOT_SENT, RESUME_KEY_MISMATCH,
-                                       GatewayClientError, GatewayRPCError)
+from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NO_ANSWER, NOT_SENT, RESUME_KEY_MISMATCH,
+                                       GatewayClientError, GatewayRPCError, cli_reply_surface)
 
 logger = logging.getLogger(__name__)
 
@@ -537,6 +537,8 @@ class GatewayConnection:
         if live is None or loop is None:
             raise GatewayClientError(NOT_SENT)
         client, epoch = live
+        if method in ("prompt.submit", "prompt.replace_queued") and not params.get("finite"):
+            params = {**cli_reply_surface(client), **params}  # Explicit voice delegation wins.
         return asyncio.run_coroutine_threadsafe(client.rpc(method, _timeout=budget, **params), loop), epoch
 
     def call_until(self, method, wake, **params):
@@ -616,4 +618,5 @@ class GatewayConnection:
             return future.result(max(deadline - time.monotonic(), 0)), epoch
         except TimeoutError as exc:
             future.cancel()
-            raise GatewayClientError(f"Gateway did not answer {method}") from exc
+            logger.warning("gateway did not answer %s in time (%.0fs budget)", method, budget)
+            raise GatewayClientError(NO_ANSWER) from exc

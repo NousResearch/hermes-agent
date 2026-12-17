@@ -1190,23 +1190,23 @@ def get_next_probe_tier(current_length: int) -> Optional[int]:
 
 
 def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
-    """Parse a reported context window, never a separate TPM or output quota."""
-    error_lower = error_msg.lower()
-    patterns = (
-        r'max_model_len\s*(?:is\s*)?[:=(]?\s*(\d{4,})',  # vLLM: "max_model_len 32768", "=32768", ": 32768", "(32768)", "is 32768"
-        r'maximum model length\s*(?:is\s*)?[:=(]?\s*(\d{4,})',  # vLLM alt: "maximum model length 131072", "... is 131072"
-        r'(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})',
-        r'context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})',
-        r'(\d{4,})\s*(?:token)?\s*(?:context|limit)',
-        r'>\s*(\d{4,})\s*(?:max|limit|token)',  # "250000 tokens > 200000 maximum"
-        r'(\d{4,})\s*(?:max(?:imum)?)\b',  # "200000 maximum"
-        # Gemini: anchor on "supports up to" so the input count isn't captured.
-        r'supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})',
-    )
+    error_lower = error_msg.lower()  # Mixed quotas require explicit capacity, not usage.
+    model_value = r'\s*(?:is\s*)?[:=(]?\s*(\d{4,})'
     if re.search(r"\b(?:output\s+(?:limit|tokens?)|tokens?\s*(?:per\s+minute|/\s*min(?:ute)?)|tpm)\b", error_lower):
         value = r"\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{4,8})\b"
         maximum = r"\bmax(?:imum)?\s+context(?:\s+(?:length|size|window|limit))?"
-        patterns = patterns[:2] + (maximum + value, r"\bcontext\s+(?:window|limit)" + value)
+        prompt = r"\bprompt\s+(?:is\s+)?too\s+long\s*:\s*\d+\s+tokens?\s*>\s*(\d{4,8})\s+max(?:imum)?\b"
+        patterns = (maximum + value, r"\bcontext\s+limit" + value, prompt, r"(?:^|[.;,\n])\s*context\s+window" + value)
+    else:
+        patterns = (
+            r'(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})',
+            r'context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})',
+            r'(\d{4,})\s*(?:token)?\s*(?:context|limit)',
+            r'>\s*(\d{4,})\s*(?:max|limit|token)',  # "250000 tokens > 200000 maximum"
+            r'(\d{4,})\s*(?:max(?:imum)?)\b',  # "200000 maximum"
+            r'supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})',
+        )
+    patterns = ("max_model_len" + model_value, "maximum model length" + model_value) + patterns
     for match in filter(None, (re.search(pattern, error_lower) for pattern in patterns)):
         limit = int(match.group(1))
         if 1024 <= limit <= 10_000_000:  # sanity: must be a plausible window

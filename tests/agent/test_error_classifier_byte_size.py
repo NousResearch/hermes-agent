@@ -144,6 +144,10 @@ def test_quota_with_context_advice_is_not_a_window(unit):
     ("Tokens per minute. Current context length is 36000 tokens. Maximum context length is 32768 tokens.", 32768),
     ("Prompt is too long: max_model_len=32768. Reduce context or output tokens.", 32768),
     ("tokens /min: Limit 6000. Reduce context.", None),
+    ("Request too large on tokens per minute. Current context window is 36000. Context limit: 32768.", 32768),
+    ("TPM: Current context window is 36000.", None),
+    ("Prompt is too long: 36000 tokens > 32768 maximum. TPM: 6000.", 32768),
+    ("TPM: 36000 tokens > 6000 maximum. Reduce context.", None),
     ("TPM: current context window is 36000. Maximum context window: 32768.", 32768),
     ("Output limit 6000. Current context length is 36000 tokens.", None),
 ])

@@ -8322,9 +8322,7 @@ async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionCon
     // scope is never overridden by HERMES_DESKTOP_REMOTE_URL.
     envOverride,
     launcher: profileLauncher(config, key),
-    // Where this profile's project instructions requests land, from the same route decisions the
-    // requests take, so draft owners in the renderer never rebuild that ladder.
-    ...(key ? { instructionsRoute: instructionsRouteFor(key) } : {})
+    ...instructionsRouteFor(key)
   }
 }
 
@@ -9705,14 +9703,16 @@ function profileRouteOptions(
   })
 }
 
-// The routes project instruction drafts are owned by: resolveRegistryLocalRoute and
-// resolveProfileBackendRoute as ensureRegistryBackend / ensureBackend call them for *profile*.
-function instructionsRouteFor(profile: string) {
-  return resolveInstructionsRoute(profile, {
+function instructionsRouteFor(profile: string | null) {
+  if (!profile) {
+    return {}
+  }
+  const instructionsRoute = resolveInstructionsRoute(profile, {
     defaultRemoteOverride: Boolean(profileHasRemoteOverride('default')),
     globalRemote: globalRemoteActive(),
     routeOptions: profileRouteOptions(profile)
   })
+  return { instructionsRoute }
 }
 
 // Resolve a backend connection for the given profile, per the routing table in

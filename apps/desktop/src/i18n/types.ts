@@ -3168,6 +3168,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     switchingProfileSlow: string
     switchProfileFailed: (profile: string) => string
     willSendTo: (profile: string) => string
+    /** The line above the composer in a chat that came from a messaging platform. */
+    channelReply: Record<'both' | 'busy' | 'local' | 'queued' | 'unconfirmed', (platform: string) => string>
     placeholderStarting: string
     placeholderReconnecting: string
     placeholderFollowUp: string

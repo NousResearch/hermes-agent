@@ -3579,6 +3579,13 @@ export const en: Translations = {
     switchingProfileSlow: 'Still connecting. Messages you send now will wait and go to this agent.',
     switchProfileFailed: profile => `Couldn’t switch to ${profile}`,
     willSendTo: profile => `Will send to ${profile}`,
+    channelReply: {
+      both: p => `${p} chat · replies post on ${p} and here; your message shows only here`,
+      queued: p => `Queued behind the ${p} reply · its answer posts on ${p} and here`,
+      local: p => `${p} chat · this reply stays here; ${p} doesn't see it`,
+      busy: p => `Not sent · Hermes is answering on ${p}. Send again when that reply finishes`,
+      unconfirmed: p => `May already be queued behind the ${p} reply · check before sending again`,
+    },
     placeholderStarting: 'Starting Hermes...',
     placeholderReconnecting: 'Reconnecting to Hermes…',
     placeholderFollowUp: 'Send follow-up',

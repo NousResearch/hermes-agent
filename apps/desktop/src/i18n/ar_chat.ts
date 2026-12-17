@@ -7,6 +7,13 @@ export const arChat = {
     switchingProfileSlow: 'لا يزال الاتصال جاريًا. الرسائل التي ترسلها الآن ستنتظر ثم تُرسل إلى هذا الوكيل.',
     switchProfileFailed: profile => `تعذّر التبديل إلى ${profile}`,
     willSendTo: profile => `سيُرسل إلى ${profile}`,
+    channelReply: {
+      both: p => `محادثة ${p} · تُنشر الردود على ${p} وهنا؛ رسالتك تظهر هنا فقط`,
+      queued: p => `في الانتظار بعد رد ${p} · سيُنشر الرد على ${p} وهنا`,
+      local: p => `محادثة ${p} · يبقى هذا الرد هنا؛ لا يراه ${p}`,
+      busy: p => `لم تُرسل · يرد Hermes الآن على ${p}. أرسلها مجددًا عند انتهاء ذلك الرد`,
+      unconfirmed: p => `ربما أُضيفت بالفعل بعد رد ${p} · تحقق من المحادثة قبل الإرسال مجددًا`,
+    },
     placeholderStarting: 'جار بدء Hermes...',
     placeholderReconnecting: 'جار إعادة الاتصال...',
     placeholderFollowUp: 'اكتب متابعة...',

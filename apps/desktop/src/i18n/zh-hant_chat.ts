@@ -7,6 +7,13 @@ export const zhHantChat = {
     switchingProfileSlow: '仍在連線。現在傳送的訊息會等待連線完成後送給此代理。',
     switchProfileFailed: profile => `無法切換到 ${profile}`,
     willSendTo: profile => `將傳送給 ${profile}`,
+    channelReply: {
+      both: p => `${p} 聊天 · 回覆會發到 ${p} 和這裡；你的訊息只顯示在這裡`,
+      queued: p => `排在 ${p} 的回覆之後 · 它的回覆會發到 ${p} 和這裡`,
+      local: p => `${p} 聊天 · 這則回覆只留在這裡；${p} 看不到`,
+      busy: p => `未傳送 · Hermes 正在 ${p} 上回覆。等該回覆結束後再傳送`,
+      unconfirmed: p => `可能已排在 ${p} 的回覆之後 · 再次傳送前請先查看聊天`,
+    },
     placeholderStarting: '正在啟動 Hermes...',
     placeholderReconnecting: '正在重新連線至 Hermes…',
     placeholderFollowUp: '傳送後續訊息',

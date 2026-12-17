@@ -4088,6 +4088,13 @@ export const esOverrides = {
     switchingProfileSlow: 'Aún conectando. Los mensajes que envíes ahora esperarán y llegarán a este agente.',
     switchProfileFailed: profile => `No se pudo cambiar a ${profile}`,
     willSendTo: profile => `Se enviará a ${profile}`,
+    channelReply: {
+      both: p => `Chat de ${p} · las respuestas se publican en ${p} y aquí; tu mensaje solo aparece aquí`,
+      queued: p => `En cola tras la respuesta de ${p} · su respuesta se publica en ${p} y aquí`,
+      local: p => `Chat de ${p} · esta respuesta se queda aquí; ${p} no la ve`,
+      busy: p => `No enviado · Hermes está respondiendo en ${p}. Vuelve a enviarlo cuando termine esa respuesta`,
+      unconfirmed: p => `Puede que ya esté en cola tras la respuesta de ${p} · revisa el chat antes de reenviarlo`,
+    },
     placeholderStarting: 'Iniciando Hermes...',
     placeholderReconnecting: 'Reconectando con Hermes…',
     placeholderFollowUp: 'Enviar seguimiento',

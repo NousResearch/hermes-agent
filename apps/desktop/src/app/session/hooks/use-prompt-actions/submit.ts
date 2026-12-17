@@ -3,6 +3,7 @@ import { type MutableRefObject, useCallback } from 'react'
 
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
+import { channelSendOutcome } from '@/lib/channel-reply-hint'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
 import { sentAttachmentRefs } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
@@ -14,6 +15,7 @@ import {
   stopVoicePlayback,
   takeVoicePlaybackInterrupted
 } from '@/lib/voice-playback'
+import { noteChannelSendOutcome } from '@/store/channel-send-outcome'
 import {
   $composerAttachments,
   type ComposerAttachment,
@@ -275,6 +277,7 @@ function handleSubmitCatch(params: {
 
   params.releaseBusy()
   unstageRefusedImages(params.err, params.usingComposerAttachments, params.scope, params.attachments)
+  noteChannelSendOutcome(params.targetStoredSessionId, channelSendOutcome({ error: params.err }))
 
   // A queued drain that raced a not-yet-settled turn gets a transient "session busy" (4009).
   if (params.options?.fromQueue && isSessionBusyError(params.err)) {
@@ -1592,6 +1595,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 }
               }
             }
+
+            // A messaging-origin chat's composer line names where this send's reply goes.
+            noteChannelSendOutcome(targetStoredSessionId, channelSendOutcome({ legacyAccepted, result }))
 
             // RT-37: forwarded to the gateway owner's FIFO; its queued-row card stands for the send.
             if (isForwardedReceipt(legacyAccepted, result)) {

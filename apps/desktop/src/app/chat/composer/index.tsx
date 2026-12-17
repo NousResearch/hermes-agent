@@ -50,6 +50,7 @@ import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { useTheme } from '@/themes'
 
 import { deriveBusySubmitState } from './busy-submit-state'
+import { ChannelReplyHint } from './channel-reply-hint'
 import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
 import { useCompactControlsSheet } from './compact-controls-sheet'
@@ -206,7 +207,7 @@ function ComposerStateInput() {
   )
 }
 
-/** Floating notice strip above the composer surface (send target hint, action badges,
+/** Floating notice strip above the composer surface (send target hint, messaging channel line, action badges,
  *  prepared-image recovery, and onboarding skip). */
 function ComposerAboveStrip({
   activeQueueSessionKey,
@@ -230,6 +231,7 @@ function ComposerAboveStrip({
   return (
     <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
       <SendTargetHint />
+      <ChannelReplyHint queueKey={activeQueueSessionKey} />
       <ActionBadges sessionId={statusSessionId} />
       <PreparedImageRecovery
         occupied={hasComposerPayload || busy || disabled}

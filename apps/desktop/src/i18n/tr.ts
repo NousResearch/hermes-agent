@@ -142,7 +142,7 @@ export const trOverrides: TranslationOverrides = {
     sectionEntries: {
       sessions: {
         title: 'Session panel',
-        detail: 'Session'ları yönetin, pinleyin ve düzenleyin'
+        detail: 'Session"ları yönetin, pinleyin ve düzenleyin'
       },
       system: {
         title: 'Sistem panel',
@@ -166,7 +166,7 @@ export const trOverrides: TranslationOverrides = {
     gatewayRunning: "Mesajlaşma gateway'ı çalışıyor",
     gatewayStopped: "Mesajlaşma gateway'ı durdu",
     hermesActiveSessions: (version: string, count: number) => `Hermes ${version} · Aktif session ${count}`,
-    restartGateway: 'Gateway'ı yeniden başlat',
+    restartGateway: "Gateway'ı yeniden başlat",
     openBrowser: 'Tarayıcıyı aç',
     toggleBrowser: 'Tarayıcıyı aç/Kapat',
     gatewayRestartFailed: 'Gateway yeniden başlatma hatası',
@@ -199,14 +199,14 @@ export const trOverrides: TranslationOverrides = {
       install: 'Yükle',
       installing: 'Yükleniyor...'
     },
-    searchAria: 'Session"ları ara',
+    searchAria: "Session'ları ara",
     searchPlaceholder: 'Session ara…',
     noMatch: (query: string) => `“${query}” eşleşen session yok`,
     results: 'Sonuçlar',
     pinned: 'Pinli',
     resizePinned: 'Pin boyutunu değiştir (sıfırlamak için çift tıkla)',
-    hidePinnedDetails: 'Pinli profili ve gateway"ı gizle',
-    showPinnedDetails: 'Pinli profili ve gateway"ı göster',
+    hidePinnedDetails: "Pinli profili ve gateway'ı gizle",
+    showPinnedDetails: "Pinli profili ve gateway'ı göster",
     sessions: 'Session',
     terminal: 'Terminal',
     files: 'Dosyalar',

@@ -12,9 +12,12 @@ import re
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from hermes_scope import carry as ctx_bound
+
+if TYPE_CHECKING:
+    from agent.memory_inspect import NoteInspection
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +155,17 @@ class MemoryProvider(ABC):
     def recall_status(self) -> Optional[RecallStatus]:
         """What the most recent :meth:`prefetch` injected (``None`` = no indicator). Must reflect
         only the LAST prefetch, never a stale prior count."""
+        return None
+
+    def inspect_notes(self, query: str = "", **kwargs) -> Optional[NoteInspection]:
+        """Optional dry-run note inspector (``hermes memory inspect``); ``None`` = not supported.
+
+        Called on an instance that may never have been initialized; kwargs carry ``hermes_home``.
+        Must stay local and read-only: no network, no usage feedback or access counters, no
+        writes. Indexed-note stores can build the report with
+        :func:`agent.memory_inspect.check_indexed_notes` (titles, broken links, visibility,
+        query preview); a note scoped out of this agent must never appear in ``matches``.
+        """
         return None
 
     def sync_turn(

@@ -75,3 +75,33 @@ def test_failed_install_is_reported_as_502(monkeypatch):
     monkeypatch.setattr(language_packs, "ensure_language_pack", _fail)
 
     assert _status(router.install_language(router.LanguageInstall(lang="de"))) == 502
+
+
+def _snapshot(tmp_path, monkeypatch, catalog):
+    from agent import i18n
+
+    locales = tmp_path / "bundled-locales"
+    snap = locales / i18n.SNAPSHOT_DIRNAME
+    (snap / "locales").mkdir(parents=True)
+    (snap / "web").mkdir()
+    (snap / "plugin.yaml").write_text("name: hermes-language-packs\nprovides_locales: [de]\n", encoding="utf-8")
+    (snap / "locales" / "de.yaml").write_text("hello: Hallo\n", encoding="utf-8")
+    (snap / "web" / "de.json").write_text(json.dumps(catalog), encoding="utf-8")
+    monkeypatch.setattr(i18n, "_locales_dir", lambda: locales)
+    i18n.reset_language_cache()
+
+
+def test_read_serves_the_staged_snapshot_when_the_profile_has_no_pack(tmp_path, monkeypatch, no_install):
+    catalog = {"language": {"switchTo": "Snapshot"}}
+    _snapshot(tmp_path, monkeypatch, catalog)
+    monkeypatch.setattr(router, "_installed_pack_dir", lambda lang: None)
+
+    assert asyncio.run(router.get_web_catalog("de")) == catalog
+    assert _status(router.get_web_catalog("fr")) == 404  # not in the snapshot
+
+
+def test_enabled_profile_pack_wins_over_the_snapshot(tmp_path, monkeypatch, no_install):
+    _snapshot(tmp_path, monkeypatch, {"language": {"switchTo": "Snapshot"}})
+    _pack(tmp_path, monkeypatch, {"language": {"switchTo": "Profile"}})
+
+    assert asyncio.run(router.get_web_catalog("de")) == {"language": {"switchTo": "Profile"}}

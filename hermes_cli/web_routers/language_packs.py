@@ -3,8 +3,9 @@
 ``POST /api/i18n/install`` is the dashboard picker's explicit, trusted install: it runs
 :func:`hermes_cli.language_packs.ensure_language_pack` for an allowlisted language in the requested
 profile. ``GET /api/i18n/web/{lang}`` only reads: it serves the installed, enabled official pack's
-``web/<lang>.json`` (data only: strings and string arrays) and answers 404 when the pack is absent,
-so a stored browser preference on reload falls back to English and never installs anything.
+``web/<lang>.json`` (data only: strings and string arrays), else the official pack snapshot a native build
+staged under ``locales/language-packs/``, and answers 404 when neither has it, so a stored browser
+preference on reload falls back to English and never installs anything.
 Mounted on the config/env router, so both routes sit behind the same session-token gate.
 """
 
@@ -66,19 +67,39 @@ def _is_data(value: Any) -> bool:
     return isinstance(value, dict) and all(isinstance(k, str) and _is_data(v) for k, v in value.items())
 
 
-def _read_catalog(lang: str) -> dict:
+def _snapshot_catalog(lang: str) -> Optional[Path]:
+    """The build-staged official pack's ``web/<lang>.json`` (data only, contained in the snapshot)."""
+    from agent.i18n import pack_snapshot
+
+    snapshot = pack_snapshot()
+    return snapshot.web_catalog(lang) if snapshot else None
+
+
+def _catalog_path(lang: str) -> Path:
+    """This profile's enabled install of the official pack wins (it may be newer); else the staged
+    snapshot, so an offline build serves a saved or first-picked language without any download."""
     from hermes_cli.language_packs import LanguagePackError
 
     try:
         target = _installed_pack_dir(lang)
     except LanguagePackError as exc:
+        if (staged := _snapshot_catalog(lang)) is not None:
+            return staged
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if target is not None:
+        root = target.resolve()
+        path = (root / "web" / f"{lang}.json").resolve()
+        if path.is_relative_to(root) and path.is_file():
+            return path
+    if (staged := _snapshot_catalog(lang)) is not None:
+        return staged
     if target is None:
         raise HTTPException(status_code=404, detail=f"The '{lang}' language pack is not installed.")
-    root = target.resolve()
-    path = (root / "web" / f"{lang}.json").resolve()
-    if not path.is_relative_to(root) or not path.is_file():
-        raise HTTPException(status_code=404, detail=f"The '{lang}' language pack has no dashboard catalog.")
+    raise HTTPException(status_code=404, detail=f"The '{lang}' language pack has no dashboard catalog.")
+
+
+def _read_catalog(lang: str) -> dict:
+    path = _catalog_path(lang)
     if path.stat().st_size > _MAX_CATALOG_BYTES:
         raise HTTPException(status_code=422, detail=f"The '{lang}' dashboard catalog is too large.")
     try:

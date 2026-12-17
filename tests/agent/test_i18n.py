@@ -151,3 +151,65 @@ def test_locales_dir_env_override_ignored_when_missing(tmp_path, monkeypatch):
     assert result.name == "locales"
 
 
+
+
+# ---------------------------------------------------------------------------
+# Offline pack snapshot: a native build stages the official pack's DATA under
+# ``<locales>/language-packs/`` so its languages render with no download.
+# ---------------------------------------------------------------------------
+
+
+def _stage_snapshot(root: Path, langs=("de",), files=None) -> Path:
+    locales = root / "locales"
+    snap = locales / i18n.SNAPSHOT_DIRNAME
+    (snap / "locales").mkdir(parents=True)
+    (locales / "en.yaml").write_text("a: A\nb: B\nc: C\n", encoding="utf-8")
+    (snap / "plugin.yaml").write_text(yaml.safe_dump({"name": "hermes-language-packs", "version": "0.1.1",
+                                                     "provides_locales": list(langs)}), encoding="utf-8")
+    defaults = {"de.yaml": "a: Snap-A\nb: Snap-B\nc: Snap-C\n", "de.tui.yaml": "status: Bereit\n"}
+    for name, body in (defaults if files is None else files).items():
+        (snap / "locales" / name).write_text(body, encoding="utf-8")
+    return locales
+
+
+def test_snapshot_renders_offline_below_the_overlay_and_enabled_packs(tmp_path, monkeypatch):
+    from agent import i18n_layers
+
+    locales = _stage_snapshot(tmp_path)
+    home = tmp_path / "home"
+    (home / "locales").mkdir(parents=True)
+    (home / "locales" / "de.yaml").write_text("b: Overlay-B\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(i18n, "_locales_dir", lambda: locales)
+    i18n_layers._reset_registry_for_tests()
+    i18n.reset_language_cache()
+    try:
+        assert "de" in i18n.installed_languages()
+        assert i18n.t("a", lang="de") == "Snap-A"
+        assert i18n.t("b", lang="de") == "Overlay-B"  # the user overlay stays above the snapshot
+        i18n_layers.register_pack("de", "core", {"c": "Profile-C"}, source="plugin:hermes-language-packs")
+        assert i18n.t("c", lang="de") == "Profile-C"  # an enabled profile install of the pack wins
+        assert i18n.surface_catalog("de", "tui") == {"status": "Bereit"}
+        assert i18n.installed_language_id("de-AT") == "de"
+    finally:
+        i18n_layers._reset_registry_for_tests()
+        i18n.reset_language_cache()
+
+
+def test_snapshot_serves_only_declared_contained_catalogs(tmp_path, monkeypatch):
+    """Undeclared ids, files escaping the snapshot and a broken manifest add no language."""
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("a: Escaped\n", encoding="utf-8")
+    locales = _stage_snapshot(tmp_path / "x", langs=("de", "fr"), files={"de.yaml": "a: Snap-A\n", "xx.yaml": "a: XX\n"})
+    (locales / i18n.SNAPSHOT_DIRNAME / "locales" / "fr.yaml").symlink_to(outside)
+    monkeypatch.setattr(i18n, "_locales_dir", lambda: locales)
+    i18n.reset_language_cache()
+    try:
+        assert i18n.pack_snapshot().languages == frozenset({"de"})
+        assert i18n.t("a", lang="fr") == "A" and i18n.t("a", lang="xx") == "A"
+        (locales / i18n.SNAPSHOT_DIRNAME / "plugin.yaml").write_text("name: [unclosed\n", encoding="utf-8")
+        i18n.reset_language_cache()
+        assert i18n.pack_snapshot() is None
+        assert i18n.t("a", lang="de") == "A"
+    finally:
+        i18n.reset_language_cache()

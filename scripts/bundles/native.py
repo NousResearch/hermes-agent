@@ -469,6 +469,10 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         text=True, encoding="utf-8").strip()
     with _phase(f"staging repo snapshot ({ref})"):
         snapshot(source, revision, repo_dir, exclude=INERT_SNAPSHOT_DIRS)
+    from scripts.bundles.language_packs import stage_language_packs
+    with _phase("staging the reviewed language-pack data"):
+        pack = stage_language_packs(repo_dir)
+    print(f"✓ language packs {pack.sha} ({len(pack.locales)} locales, data only)", flush=True)
     # PM's provider code reads its adjacent lock. Never combine that tool graph
     # with a revision selecting different pins.
     if (repo_dir / "pm/lock.json").read_bytes() != paths.lockfile_path().read_bytes():

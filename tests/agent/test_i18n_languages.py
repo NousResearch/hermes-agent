@@ -92,3 +92,32 @@ def test_language_surfaces_report_each_layer(monkeypatch, tmp_path):
     finally:
         i18n_layers._reset_registry_for_tests()
         i18n.reset_language_cache()
+
+
+def test_staged_snapshot_languages_are_bundled_rows_not_install_offers(monkeypatch, tmp_path):
+    """A native build's offline snapshot: the picker must not ask to install (``catalog``) a language that
+    already renders, and must advertise only the surfaces the snapshot really ships."""
+    import hermes_yaml as yaml
+
+    from agent import i18n_layers
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    locales = tmp_path / "locales"
+    snap = locales / i18n.SNAPSHOT_DIRNAME
+    (snap / "locales").mkdir(parents=True)
+    (locales / "en.yaml").write_text("hello: Hello\n", encoding="utf-8")
+    (snap / "plugin.yaml").write_text(yaml.safe_dump({"name": "hermes-language-packs", "provides_locales": ["ar"]}),
+                                      encoding="utf-8")
+    (snap / "locales" / "ar.yaml").write_text("hello: مرحبا\n", encoding="utf-8")
+    (snap / "locales" / "ar.desktop.yaml").write_text("settings:\n  title: الإعدادات\n", encoding="utf-8")
+    monkeypatch.setattr(i18n, "_locales_dir", lambda: locales)
+    i18n_layers._reset_registry_for_tests()
+    i18n.reset_language_cache()
+    try:
+        rows = {row["id"]: row for row in i18n.language_options()}
+        assert rows["ar"] == {"id": "ar", "endonym": "العربية", "rtl": True, "source": "bundled",
+                              "surfaces": ["core", "desktop"]}
+        assert rows["de"]["source"] == "catalog"  # not in the snapshot: still an install offer
+    finally:
+        i18n_layers._reset_registry_for_tests()
+        i18n.reset_language_cache()

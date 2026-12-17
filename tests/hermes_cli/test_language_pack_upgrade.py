@@ -171,3 +171,36 @@ def test_ignored_user_config_skips_the_upgrade(use_home, installs, monkeypatch):
     monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
     assert lp.upgrade_saved_language(say=lambda _m: None) is UpgradeOutcome.SKIPPED
     assert installs == []
+
+@pytest.fixture
+def staged_snapshot(tmp_path, monkeypatch):
+    """A native build's offline copy of the official pack's data under the bundled locales dir."""
+    import hermes_yaml as yaml
+
+    locales = tmp_path / "bundled-locales"
+    snap = locales / i18n.SNAPSHOT_DIRNAME
+    (snap / "locales").mkdir(parents=True)
+    (locales / "en.yaml").write_text("hello: Hello\n", encoding="utf-8")
+    (snap / "plugin.yaml").write_text(yaml.safe_dump({"name": _OFFICIAL, "provides_locales": ["de", "pt"]}),
+                                      encoding="utf-8")
+    for lang in ("de", "pt"):
+        (snap / "locales" / f"{lang}.yaml").write_text(f"hello: Hello-{lang}\n", encoding="utf-8")
+    monkeypatch.setattr(i18n, "_locales_dir", lambda: locales)
+    i18n.reset_language_cache()
+    return locales
+
+
+@pytest.mark.parametrize("saved", ["de", "pt-BR"])
+def test_saved_language_the_snapshot_renders_never_downloads(use_home, installs, staged_snapshot, saved):
+    use_home(f"display:\n  language: {saved}\n")
+    assert lp.upgrade_saved_language(say=lambda _: None) is UpgradeOutcome.NOT_NEEDED
+    assert installs == []
+
+
+def test_explicit_switch_to_a_snapshot_language_installs_nothing(use_home, installs, staged_snapshot):
+    use_home("display:\n  language: en\n")
+    lp.ensure_language_pack("de")
+    assert installs == []
+    with pytest.raises(lp.LanguagePackError):  # the stand-in install registers no layer
+        lp.ensure_language_pack("ja")  # not in the snapshot: the pinned official pack is still installed
+    assert [call["name"] for call in installs] == [_OFFICIAL]

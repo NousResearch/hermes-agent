@@ -244,3 +244,34 @@ def test_config_set_language_saves_the_canonical_id_and_refuses_unknown_ones(con
     assert _saved_language(config_home) == "pt-br"
     assert config_set("auto")["result"] == {"key": "language", "value": ""}
     assert _saved_language(config_home) == ""
+
+
+def test_snapshot_language_installs_nothing_and_serves_every_surface(config_home, monkeypatch):
+    """Desktop/TUI on a native build: the staged official snapshot is listed as bundled, its catalogs are
+    served, and the explicit install (and the saved-language restore) never reaches the installer."""
+    from hermes_cli import language_packs
+    from tui_gateway import server
+
+    locales = config_home / "bundled-locales"
+    snap = locales / i18n.SNAPSHOT_DIRNAME
+    (snap / "locales").mkdir(parents=True)
+    (locales / "en.yaml").write_text("hello: Hello\n", encoding="utf-8")
+    (snap / "plugin.yaml").write_text("name: hermes-language-packs\nprovides_locales: [ja]\n", encoding="utf-8")
+    (snap / "locales" / "ja.yaml").write_text("hello: こんにちは\n", encoding="utf-8")
+    (snap / "locales" / "ja.desktop.yaml").write_text("settings:\n  title: 設定\n", encoding="utf-8")
+    monkeypatch.setattr(i18n, "_locales_dir", lambda: locales)
+    (config_home / "config.yaml").write_text("display:\n  language: ja\n", encoding="utf-8")
+    i18n.reset_language_cache()
+
+    def no_download(*_a, **_k):
+        raise AssertionError("the snapshot language reached the installer")
+
+    monkeypatch.setattr(language_packs, "_install_pinned", no_download)
+    monkeypatch.setattr(language_packs, "_upgrade_attempted", set())
+
+    rows = {row["id"]: row for row in _call(server, "i18n.languages", {})["result"]["languages"]}
+    assert rows["ja"]["source"] == "bundled" and rows["ja"]["surfaces"] == ["core", "desktop"]
+    desktop = _call(server, "i18n.catalog", {"lang": "japanese", "surface": "desktop"})["result"]
+    assert desktop == {"lang": "ja", "surface": "desktop", "messages": {"settings.title": "設定"}}
+    assert _call(server, "i18n.install", {"lang": "ja"})["result"] == {"lang": "ja"}
+    assert _call(server, "i18n.restore", {})["result"] == {"installed": False}

@@ -1,8 +1,9 @@
 """Language identity — endonym and script direction — for the first-party language ids, plus the picker list.
 
 One Python table; ``apps/shared/src/i18n.ts`` ``LOCALE_ENDONYMS`` / ``RTL_LOCALES`` must agree for the
-ids both sides know (the desktop lane's test checks the relationship). Only ``en`` is bundled; the other
-first-party ids come from the official catalog language pack, installed on demand. Other pack-only
+ids both sides know (the desktop lane's test checks the relationship). Only ``en`` is bundled in source; the other
+first-party ids come from the official catalog language pack, installed on demand, or from the snapshot
+of it a native build stages (``agent.i18n.pack_snapshot``), which lists them as ``bundled``. Other pack-only
 languages take their endonym/rtl from the pack registration
 (``PluginContext.register_locale(endonym=..., rtl=...)``) and fall back to the bare id.
 """
@@ -93,11 +94,12 @@ def language_options() -> list[LanguageOption]:
 
     home = get_hermes_home()
     overlay_langs = i18n_layers.overlay_languages(home)
+    bundled = set(i18n.bundled_languages())  # a staged pack snapshot's languages need no install
     surfaces = i18n.language_surfaces(str(home), for_picker=True)
     offered = i18n.offered_language_surfaces()
     return [
         describe_language(lang, pack=i18n_layers.pack_info(lang), overlay=lang in overlay_langs,
-                          surfaces=surfaces.get(lang, ()), bundled=lang in i18n.SUPPORTED_LANGUAGES,
+                          surfaces=surfaces.get(lang, ()), bundled=lang in bundled,
                           offered=offered.get(lang))
         for lang in i18n.supported_languages(str(home))
     ]

@@ -4,13 +4,15 @@
 display.language``, the gateway's ``i18n.install``, Desktop's picker), never for listings or reads.
 The pack comes only from the reviewed plugin catalog (a non-default entry whose ``provides_locales``
 names *lang*; official preferred). An official pack goes through the same pinned, kill-listed, scanned
-install path the dashboard uses and is enabled and loaded; a community pack is handed to
+install path the dashboard uses and is enabled and loaded — unless a native build staged that official
+pack's data (``agent.i18n.pack_snapshot``), which already renders the language offline; a community pack is handed to
 ``hermes_cli.community_locales`` for a data-only install, so its code never runs. Nothing here accepts
 a plugin name or URL. Everything is scoped to the active profile home: the install record,
 ``plugins.enabled`` and the plugin manager that must end up holding the pack's locale registration.
 
 ``upgrade_saved_language()`` is the one automatic caller: a CLI/TUI start in a profile whose saved
-language (``HERMES_LANGUAGE``, else ``display.language``) is one core no longer bundles gets that
+language (``HERMES_LANGUAGE``, else ``display.language``) is one no local layer renders (source tree, staged
+snapshot, overlay or loaded pack) gets that
 language's **official** pack at its in-tree pin, once. It reads only the profile's own files (never a
 browser's stored pick), and never installs a community pack (that profile is told the explicit command),
 never lifts ``plugins.disabled``, never reinstalls a pack the user removed after an automatic install,
@@ -75,6 +77,12 @@ def ensure_language_pack(lang: str) -> None:
     if not lang_id or lang_id == DEFAULT_LANGUAGE:
         return
     entry = language_pack_entry(lang_id)
+    if entry is not None and entry.tier == "official":
+        from agent.i18n import snapshot_serves
+        if snapshot_serves(lang_id, entry.name):
+            # The build staged this pack's data: the language renders now, so nothing downloads. A
+            # profile install of the pack, when enabled, still loads above it through discovery.
+            return
     if entry is None:
         from agent.i18n import supported_languages
         if lang_id in supported_languages():
@@ -248,10 +256,14 @@ def _upgrade(home: Path, say: Callable[[str], None]) -> UpgradeOutcome:
     served = state.served(saved)
     if served and _installed_dir(served) is not None and _is_enabled(served):
         return UpgradeOutcome.ALREADY  # recorded before: no catalog scan on every start
-    from agent.i18n import installed_languages, resolve_language_id
+    from agent.i18n import installed_language_id, resolve_language_id
+    if installed_language_id(raw, str(home)) not in (None, DEFAULT_LANGUAGE):
+        # t() already renders it (staged snapshot, user overlay or a loaded pack), base fallback included
+        # (a saved pt-br renders the snapshot's pt): never download for a language that already shows.
+        return UpgradeOutcome.NOT_NEEDED
     lang = resolve_language_id(raw, str(home))
-    if not lang or lang == DEFAULT_LANGUAGE or lang in installed_languages(str(home)):
-        return UpgradeOutcome.NOT_NEEDED  # English, or the user's overlay (or a loaded pack) supplies it
+    if not lang or lang == DEFAULT_LANGUAGE:
+        return UpgradeOutcome.NOT_NEEDED
     # Before regional community packs were offered, pt-BR profiles used official pt.
     # Keep that fallback without rewriting the preference or downloading community code.
     if lang == "pt-br":

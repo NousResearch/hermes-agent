@@ -6,7 +6,11 @@ description: "Add or override UI languages for the CLI, gateway, TUI and Desktop
 
 # Language Packs
 
-Hermes ships English. Choose another language with `/language` in the CLI or TUI, in the Desktop
+Native bundles include a read-only snapshot of the official translations, pinned to the same
+revision as the plugin catalog. You can use those languages offline, even on first launch.
+Source checkouts include English and fetch other languages on demand.
+
+Choose a language with `/language` in the CLI or TUI, in the Desktop
 language picker, or with `hermes config set display.language <id>`. A language pack supplies
 translations for CLI approval prompts, gateway replies, tips, the TUI and Desktop. The dashboard
 has its own picker and uses the official pack's dashboard translations.
@@ -23,7 +27,8 @@ When Hermes looks up a string it walks these layers, top first, and takes the fi
 2. **Your overlay** — `<HERMES_HOME>/locales/<lang>.yaml` (per agent: each agent home has its own
    `locales/` folder).
 3. **Downloaded community data** — the selected language's cached translations for this profile.
-4. **English fallback** — the English layers, including the bundled catalog, then the raw key.
+4. **Native snapshot** — the official translations included at build time, where available.
+5. **English fallback** — the English layers, including the bundled catalog, then the raw key.
 
 Every layer may be **partial**. Missing translations fall back to English.
 
@@ -43,14 +48,18 @@ A failed download leaves the existing setting in place. Installed translations w
 ### Upgrading with a saved language
 
 If you previously selected a language that moved out of core, you don't have to select it again.
-CLI, TUI and gateway startup can install the official pack for that profile. Desktop also asks the
-connected backend to restore its saved preference. If the download fails, Hermes keeps your choice,
+Native bundles read the saved language from the snapshot without installing a plugin. An enabled
+pack can supply newer translations independently of the bundle.
+
+Without a snapshot, CLI, TUI and gateway startup can install the official pack for that profile.
+Desktop also asks the connected backend to restore its saved preference. If the download fails, Hermes keeps your choice,
 shows English and backs off before retrying. To retry now, explicitly select the language again.
 
 Hermes won't automatically download community translations, override a disabled pack, reinstall a
 pack removed after automatic installation, or bypass `security.allow_lazy_installs: false`.
-The dashboard only reads an installed pack on reload. If a browser preference is the only place
-you saved a language, select it in the dashboard to authorize the first download.
+On reload the dashboard reads locally available translations without downloading anything.
+If only the browser remembers your language and the backend has neither a snapshot nor an
+installed pack, select the language again to authorize the first download.
 
 ## Writing a pack
 

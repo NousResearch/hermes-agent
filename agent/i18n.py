@@ -4,7 +4,8 @@ Catalogs are flat dotted-key mappings resolved through layers, top first:
 
 1. plugin language packs (``PluginContext.register_locale``; last registered wins) — ``agent.i18n_layers``
 2. the user overlay ``$HERMES_HOME/locales/<lang>.yaml`` of the current profile home
-3. the bundled ``locales/<lang>.yaml``
+3. the bundled ``locales/<lang>.yaml``, then the official pack snapshot a native build may stage under
+   ``locales/language-packs/`` (data only; see :class:`PackSnapshot`)
 4. the same chain for ``en``
 5. the bare key
 
@@ -98,6 +99,87 @@ def _locales_dir() -> Path:
     return Path(project_root_str()) / "locales"
 
 
+#: Where a native build stages the official language pack's DATA (``locales/*.yaml``, ``web/*.json``,
+#: ``plugin.yaml``, ``LICENSE``) inside :func:`_locales_dir` so its languages work offline, first use included.
+SNAPSHOT_DIRNAME = "language-packs"
+_SNAPSHOT_MANIFEST_MAX_BYTES = 64 * 1024
+
+
+@dataclass(frozen=True)
+class PackSnapshot:
+    """The staged official pack: its manifest ``name``/``version`` and the languages it declares
+    (``provides_locales``) AND ships a core catalog for. Read as data only — nothing in it is imported,
+    registered as a plugin or executed — and it sits at the bundled tier, so an enabled profile install
+    of the pack (newer or not) and the user overlay both stay above it."""
+    root: Path
+    name: str
+    version: str
+    languages: frozenset[str]
+
+    def contains(self, path: Path) -> bool:
+        """*path* is a regular file whose real location is inside the snapshot (no symlink escape)."""
+        try:
+            return path.is_file() and path.resolve().is_relative_to(self.root.resolve())
+        except OSError:
+            return False
+
+    def locale_file(self, lang: str, surface: str = i18n_layers.CORE_SURFACE) -> Path | None:
+        if lang not in self.languages or surface not in i18n_layers.SURFACES:
+            return None
+        name = f"{lang}.yaml" if surface == i18n_layers.CORE_SURFACE else f"{lang}.{surface}.yaml"
+        path = self.root / "locales" / name
+        return path if self.contains(path) else None
+
+    def web_catalog(self, lang: str) -> Path | None:
+        """``web/<lang>.json`` (the dashboard catalog) for a snapshot language; the caller validates the data."""
+        path = self.root / "web" / f"{lang}.json"
+        return path if lang in self.languages and self.contains(path) else None
+
+
+@lru_cache(maxsize=4)
+def _snapshot_at(locales_dir: str) -> PackSnapshot | None:
+    root = Path(locales_dir) / SNAPSHOT_DIRNAME
+    manifest_path = root / "plugin.yaml"
+    if not manifest_path.is_file():
+        return None
+    try:
+        if manifest_path.stat().st_size > _SNAPSHOT_MANIFEST_MAX_BYTES:
+            raise ValueError("plugin.yaml is too large")
+        import hermes_yaml
+        manifest = hermes_yaml.safe_load(manifest_path.read_text(encoding="utf-8-sig"))
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("name"), str) or not manifest["name"].strip():
+            raise ValueError("plugin.yaml needs a name")
+        declared = manifest.get("provides_locales")
+        if not isinstance(declared, list):
+            raise ValueError("plugin.yaml needs a provides_locales list")
+    except Exception as exc:  # health: allow BLE001 -- a broken staged manifest (I/O, YAML) must never stop i18n
+        logger.warning("Ignoring language pack snapshot %s: %s", root, exc)
+        return None
+    ids = {i18n_layers.normalize_language_id(item.get("id") if isinstance(item, dict) else item) for item in declared}
+    probe = PackSnapshot(root, manifest["name"].strip(), str(manifest.get("version") or ""), frozenset())
+    langs = frozenset(lang for lang in ids if lang != DEFAULT_LANGUAGE and i18n_layers.is_language_id(lang)
+                      and probe.contains(root / "locales" / f"{lang}.yaml"))
+    return PackSnapshot(probe.root, probe.name, probe.version, langs) if langs else None
+
+
+def pack_snapshot() -> PackSnapshot | None:
+    """The official pack snapshot staged under :func:`_locales_dir`, or ``None`` (source checkouts)."""
+    return _snapshot_at(str(_locales_dir()))
+
+
+def bundled_languages() -> tuple[str, ...]:
+    """Languages shipped with this install: :data:`SUPPORTED_LANGUAGES` plus the staged pack snapshot's."""
+    snapshot = pack_snapshot()
+    return (*SUPPORTED_LANGUAGES, *sorted(snapshot.languages if snapshot else ()))
+
+
+def snapshot_serves(lang: str, entry_name: str | None = None) -> bool:
+    """True when the staged snapshot supplies *lang* (and, given *entry_name*, is that catalog entry's
+    pack) — so switching to it needs no download."""
+    snapshot = pack_snapshot()
+    return bool(snapshot and lang in snapshot.languages and (entry_name is None or snapshot.name == entry_name))
+
+
 def _current_home() -> str:
     from hermes_constants import get_hermes_home
     return str(get_hermes_home())
@@ -111,7 +193,7 @@ def installed_languages(home: str | None = None) -> tuple[str, ...]:
         cached = _supported_cache.get(home)
         if cached is not None:
             return cached
-    langs = set(SUPPORTED_LANGUAGES) | i18n_layers.layered_languages(home)
+    langs = set(bundled_languages()) | i18n_layers.layered_languages(home)
     result = (DEFAULT_LANGUAGE, *sorted(langs - {DEFAULT_LANGUAGE}))
     with _catalog_lock:
         _supported_cache[home] = result
@@ -164,10 +246,15 @@ def supported_languages(home: str | None = None) -> tuple[str, ...]:
 
 @lru_cache(maxsize=4)
 def _bundled_surfaces(locales_dir: str) -> frozenset[tuple[str, str]]:
-    """``(lang, surface)`` for every bundled ``locales/<lang>[.<surface>].yaml``. Keyed by directory so a
-    ``HERMES_BUNDLED_LOCALES`` switch re-scans; cleared with the other layer views by
-    :func:`reset_language_cache`."""
-    return frozenset((lang, surface) for lang, surface, _path in i18n_layers.scan_locale_dir(Path(locales_dir)))
+    """``(lang, surface)`` for every bundled ``locales/<lang>[.<surface>].yaml`` and every snapshot catalog.
+    Keyed by directory so a ``HERMES_BUNDLED_LOCALES`` switch re-scans; cleared with the other layer views
+    by :func:`reset_language_cache`."""
+    pairs = {(lang, surface) for lang, surface, _path in i18n_layers.scan_locale_dir(Path(locales_dir))}
+    snapshot = _snapshot_at(locales_dir)
+    if snapshot is not None:
+        pairs.update((lang, surface) for lang, surface, path in i18n_layers.scan_locale_dir(snapshot.root / "locales")
+                     if lang in snapshot.languages and snapshot.contains(path))
+    return frozenset(pairs)
 
 
 def language_surfaces(home: str | None = None, *, for_picker: bool = False) -> dict[str, tuple[str, ...]]:
@@ -202,6 +289,12 @@ def resolve_language_id(value: Any, home: str | None = None) -> str | None:
     return _match_language_id(value, supported_languages(home))
 
 
+def installed_language_id(value: Any, home: str | None = None) -> str | None:
+    """The installed id ``t()`` renders for *value* (alias/region-tolerant), ``None`` when it would show
+    English for want of a layer. Local only: never reads the catalog."""
+    return _match_language_id(value, installed_languages(home))
+
+
 def _match_language_id(value: Any, supported: tuple[str, ...]) -> str | None:
     key = i18n_layers.normalize_language_id(value)
     if not key:
@@ -220,14 +313,24 @@ def _normalize_lang(value: Any, home: str | None = None) -> str:
 
 
 def _load_bundled(lang: str) -> dict[str, str]:
-    """One bundled locale YAML flattened to dotted keys (empty dict on any failure — never crashes)."""
+    """One bundled catalog (``<lang>`` or ``<lang>.<surface>``) flattened to dotted keys: the staged pack
+    snapshot's file under core's own ``locales/<name>.yaml`` (empty dict on any failure — never crashes)."""
+    base, _, surface = lang.partition(".")
+    snapshot = pack_snapshot()
+    snapshot_file = snapshot.locale_file(base, surface or i18n_layers.CORE_SURFACE) if snapshot else None
+    merged = _parse_bundled(snapshot_file) if snapshot_file else {}
     path = _locales_dir() / f"{lang}.yaml"
-    if not path.is_file():
+    if path.is_file():
+        merged.update(_parse_bundled(path))
+    elif snapshot_file is None:
         logger.debug("i18n catalog missing for %s at %s", lang, path)
-        return {}
+    return merged
+
+
+def _parse_bundled(path: Path) -> dict[str, str]:
     try:
         return i18n_layers.parse_locale_file(path)
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- a broken shipped catalog falls back to English, never crashes
         logger.warning("Failed to load i18n catalog %s: %s", path, exc)
         return {}
 
@@ -287,6 +390,7 @@ def reset_language_cache() -> None:
     an overlay file)."""
     _config_language_cached.cache_clear()
     _bundled_surfaces.cache_clear()
+    _snapshot_at.cache_clear()
     with _catalog_lock:
         _catalog_cache.clear()
         _supported_cache.clear()
@@ -334,16 +438,22 @@ def t(key: str, lang: str | None = None, **format_kwargs: Any) -> str:
 
 __all__ = [
     "DEFAULT_LANGUAGE",
+    "SNAPSHOT_DIRNAME",
     "SUPPORTED_LANGUAGES",
     "OfferedPack",
+    "PackSnapshot",
+    "bundled_languages",
     "get_language",
+    "installed_language_id",
     "installed_languages",
     "language_options",
     "language_surfaces",
     "offered_language_packs",
     "offered_language_surfaces",
+    "pack_snapshot",
     "reset_language_cache",
     "resolve_language_id",
+    "snapshot_serves",
     "supported_languages",
     "surface_catalog",
     "t",

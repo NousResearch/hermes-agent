@@ -295,6 +295,7 @@ def _seed_cron_session(
     from gateway.session import SessionSource
     from gateway.mirror import mirror_to_session
     seeded_session_id: Optional[str] = None
+    seed_chat_id = str(chat_id)
     session_store = getattr(adapter, "_session_store", None)
     if session_store is not None:
         try:
@@ -318,11 +319,17 @@ def _seed_cron_session(
             # bails on populated chats.
             _entry = session_store.get_or_create_session(dest_source)
             seeded_session_id = getattr(_entry, "session_id", None)
-    return mirror_to_session(
+    ok = mirror_to_session(
         platform_name, str(chat_id), _cron_mirror_message(job, text),
         source_label="cron", thread_id=thread_id, user_id=user_id, role="user",
         session_id=seeded_session_id,
     )
+    if ok and thread_id and seeded_session_id and user_id == "system:cron":
+        from cron.thread_replies import record_seed
+        record_seed(job, session_id=seeded_session_id, platform=platform_name,
+                    chat_id=str(chat_id), session_chat_id=seed_chat_id, thread_id=str(thread_id),
+                    scope_id=str(scope_id) if scope_id else None)
+    return ok
 
 
 def _seed_cron_thread_session(

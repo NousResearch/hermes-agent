@@ -5,6 +5,7 @@
 import atexit
 import concurrent.futures
 import threading
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
 from ._env import env_int
@@ -12,6 +13,14 @@ from .methods_projects import _coalesced_tree_build
 
 from hermes_constants import DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES
 from hermes_constants import display_hermes_home as _display_hermes_home
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    # Bound to the server namespace by method_ctx.bind_module at registration.
+    _err: Callable[..., dict]
+    _ok: Callable[..., dict]
+
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -568,7 +577,7 @@ def _(rid, params: dict) -> dict:
     from hermes_cli.approvals_compare import DEFAULT_LIMIT, compare_recent
     try:
         return _ok(rid, compare_recent(limit=params.get("limit") or DEFAULT_LIMIT))
-    except Exception:
+    except Exception:  # health: allow BLE001 -- RPC privacy boundary; raw error text and tracebacks may include command history
         # Reader errors can include paths or fragments of the original approval record.
         return _err(rid, 5099, "Could not preview recent approval decisions.")
 

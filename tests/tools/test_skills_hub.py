@@ -2056,6 +2056,36 @@ class TestLoadHermesIndex:
         data = _load_hermes_index()
         assert data == {"skills": [{"name": "stale"}]}
 
+    @pytest.mark.parametrize(
+        "mirror_answer",
+        [404, {"not": "an index"}, {"skills": "oops"}, UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")],
+    )
+    def test_the_cdn_mirror_is_read_first_and_the_docs_url_when_it_fails(
+        self, monkeypatch, tmp_path, mirror_answer
+    ):
+        """hermes-assets serves the index; a mirror outage or a broken mirror copy falls back to docs."""
+        self._isolate_cache(monkeypatch, tmp_path)
+        asked = []
+
+        def fake_get(url, *args, **kwargs):
+            asked.append(httpx.URL(url).host)
+            resp = MagicMock()
+            if url.startswith("https://hermes-assets.nousresearch.com/"):
+                resp.status_code = mirror_answer if isinstance(mirror_answer, int) else 200
+                if isinstance(mirror_answer, Exception):
+                    resp.json.side_effect = mirror_answer
+                else:
+                    resp.json.return_value = mirror_answer
+            else:
+                resp.status_code = 200
+                resp.json.return_value = {"skills": [{"name": "from-docs"}]}
+            return resp
+
+        monkeypatch.setattr("tools.skills_hub._ssrf_safe_http_get", fake_get)
+
+        assert _load_hermes_index() == {"skills": [{"name": "from-docs"}]}
+        assert asked == ["hermes-assets.nousresearch.com", "hermes-agent.nousresearch.com"]
+
 # ---------------------------------------------------------------------------
 # Referenced-path extraction & missing support files (regression: a prose
 # glob or a repo-only dev tool referenced in SKILL.md must not abort install)

@@ -370,7 +370,7 @@ jobs:
       # The R2 credentials live in the release-signing environment, which this Pages job cannot
       # also hold; hand it every feed Pages just served. catalog_feeds.FEEDS picks what to mirror.
       - name: Hand the catalog feeds to the R2 mirror
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: catalog-feeds
@@ -380,11 +380,12 @@ jobs:
           retention-days: 7
 
   # Mirrors the catalog feeds (scripts/releases/catalog_feeds.py FEEDS) to the public assets bucket
-  # (hermes-assets: api/<name>) and purges their CDN77 copies. Pushes to main only: a release or
-  # dispatch redeploys Pages but must not move the mirror.
+  # (hermes-assets: api/<name>) and purges their CDN77 copies. Pushes and dispatches on main: the
+  # twice-daily skills-index.yml refresh arrives as a dispatch, and clients read the mirror first.
+  # A release deploys its tag, which may be older than main, so it must not move the mirror.
   publish-catalog-feeds:
     needs: deploy-docs
-    if: github.repository == 'NousResearch/hermes-agent' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.repository == 'NousResearch/hermes-agent' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: release-signing
     permissions:
@@ -406,14 +407,15 @@ jobs:
           name: catalog-feeds
           path: ${{ runner.temp }}/catalog-feeds
       # The pages group orders first attempts, not re-runs: re-running an older run's job would
-      # put its older feeds over a newer push's. Only the newest Deploy Site push run on main
-      # mirrors; an older one leaves the feeds to it (re-run that one instead).
-      - name: Check this is the newest push run on main
+      # put its older feeds over a newer run's. Only the newest Deploy Site push or dispatch run on
+      # main mirrors; an older one leaves the feeds to it (re-run that one instead).
+      - name: Check this is the newest mirroring run on main
         id: newest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          newest="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&event=push&per_page=1" --jq '.workflow_runs[0].id')"
+          newest="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&per_page=50" \
+            --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id')"
           if [ "$newest" = "$GITHUB_RUN_ID" ]; then
             echo 'newest=true' >> "$GITHUB_OUTPUT"
           else

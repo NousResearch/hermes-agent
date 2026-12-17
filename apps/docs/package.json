@@ -42,7 +42,7 @@
   },
   "devDependencies": {
     "@mdx-js/mdx": "3.1.1",
-    "@tailwindcss/postcss": "4.3.3",
+    "@tailwindcss/postcss": "4.3.5",
     "@types/mdast": "4.0.4",
     "@types/mdx": "2.0.14",
     "@types/node": "26.6.11",

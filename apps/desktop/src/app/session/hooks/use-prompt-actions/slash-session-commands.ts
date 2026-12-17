@@ -174,8 +174,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
     out: SlashOutput,
     turnsBack: number,
     intent: 'retry' | 'undo',
-    // An attached /retry: derive the target but leave the cut to the resend's own atomic
-    // `prompt.submit` truncation, so a refused upload or admission rewinds nothing.
+    // An attached /retry: derive the target only and never rewind; the resend is a new turn.
     atomicResend = false
   ): Promise<undefined | { count: number; content: unknown; deferred?: boolean; id?: unknown; timestamp?: unknown }> {
     const { render, sessionId, storedSessionId } = out
@@ -386,34 +385,15 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
           return out.render(copy().retryNothing)
         }
 
-        // Attached: one `prompt.submit` both cuts the old turn and admits the new one. The rendered
-        // rows it cuts go only once the owner admitted the send; a refusal leaves both transcripts whole.
-        const rowId = rewound.deferred && typeof rewound.id === 'number' ? rewound.id : undefined
-        const cutIds =
-          rowId === undefined
-            ? null
-            : (() => {
-                const messages = $sessionStates.get()[out.sessionId]?.messages ?? []
-                const kept = new Set(truncateRewoundMessages(messages, rowId, 1))
-
-                return new Set(messages.filter(message => !kept.has(message)).map(message => message.id))
-              })()
-
+        // Attached: the canonical owner has no atomic rewind+admit (its closed `prompt.submit` takes no
+        // truncation keys, and the client would split one into `session.mutate rewind` THEN submit, so
+        // a refused upload or admission would already have destroyed the turn). The resend is therefore
+        // a plain, non-destructive new turn: the old turn stays, and a refusal loses nothing.
         const accepted = await submitPromptText(text, {
           destination,
           sessionId: out.sessionId,
           storedSessionId: out.storedSessionId,
-          ...(env.attachments?.length ? { attachments: env.attachments } : {}),
-          ...(rowId !== undefined && {
-            truncateBeforeRowId: rowId,
-            onAccepted: ({ runtimeSessionId, storedSessionId }) =>
-              cutIds?.size &&
-              updateSessionState(
-                runtimeSessionId,
-                state => ({ ...state, messages: state.messages.filter(message => !cutIds.has(message.id)) }),
-                storedSessionId
-              )
-          })
+          ...(env.attachments?.length ? { attachments: env.attachments } : {})
         })
 
         if (accepted) {

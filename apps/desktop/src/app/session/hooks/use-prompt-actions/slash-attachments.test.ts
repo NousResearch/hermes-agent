@@ -362,7 +362,9 @@ describe('attached session commands on a canonical session', () => {
     $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as never)
   })
 
-  it('/retry with files resends through one atomic truncating submit, never a separate rewind', async () => {
+  // The canonical owner has no atomic rewind+admit: a truncating submit is split into a rewind
+  // mutation THEN the submit (client.ts canonicalRedirect), so the attached resend is a plain new turn.
+  it('/retry with files resends as a non-destructive new turn: no rewind, no truncation', async () => {
     const h = harness(owner())
 
     await h.run('/retry', { attachments: [IMAGE], onAttachmentsUnconsumed: vi.fn() })
@@ -370,9 +372,9 @@ describe('attached session commands on a canonical session', () => {
     expect(rewinds(h)).toEqual([])
     expect(h.submitPromptText).toHaveBeenCalledTimes(1)
     expect(h.submitPromptText.mock.calls[0][0]).toBe('second question')
-    expect(h.submitPromptText.mock.calls[0][1]).toEqual(
-      expect.objectContaining({ attachments: [IMAGE], truncateBeforeRowId: 14 })
-    )
+    expect(h.submitPromptText.mock.calls[0][1]).toEqual(expect.objectContaining({ attachments: [IMAGE] }))
+    expect(h.submitPromptText.mock.calls[0][1]).not.toHaveProperty('truncateBeforeRowId')
+    expect(h.submitPromptText.mock.calls[0][1]).not.toHaveProperty('onAccepted')
   })
 
   it('/retry with files whose send is refused rewinds nothing and returns the files', async () => {

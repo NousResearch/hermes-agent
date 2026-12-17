@@ -560,5 +560,17 @@ def _(rid, params: dict) -> dict:
         return _ok(rid, {"ok": False, "error": redact_debug_support_text(e)})
 
 
+@method("approvals.compare")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Preview each approval mode against the profile's recent approval decisions (Safety settings).
+    Read-only: the dry-run guards only, no execution, no model call, no config write."""
+    from hermes_cli.approvals_compare import DEFAULT_LIMIT, compare_recent
+    try:
+        return _ok(rid, compare_recent(limit=params.get("limit") or DEFAULT_LIMIT))
+    except Exception as e:
+        return _err(rid, 5099, str(e))
+
+
 def register(server) -> None:
     bind_module(globals(), server, skip=("_",))

@@ -720,6 +720,41 @@ export interface FreeTierClaimNudgeParams {
 export interface FreeTierClaimNudgeResult {
   claimed: boolean
 }
+/** ``limit`` recent approval decisions to compare (1-50, default 10). */
+export interface ApprovalsCompareParams {
+  profile?: string | null
+  limit?: number
+}
+export interface ApprovalsCompareResult {
+  total: number
+  limit: number
+  env_type: string
+  modes: ApprovalCompareModes
+  decisions: ApprovalCompareDecision[]
+}
+export interface ApprovalCompareModes {
+  manual: ApprovalModeCounts
+  smart: ApprovalModeCounts
+  off: ApprovalModeCounts
+}
+/** How many of the compared decisions a mode would run, ask about, block, or leave unknown (smart approval's model classifier, never called by the preview). They add up to ``total``. */
+export interface ApprovalModeCounts {
+  run: number
+  ask: number
+  block: number
+  unknown: number
+}
+/** One decision, redacted: the matched rule's name and what was recorded, never the command. */
+export interface ApprovalCompareDecision {
+  rule?: string | null
+  recorded: 'approved' | 'denied' | 'auto_approved' | 'blocked'
+  outcomes: ApprovalCompareOutcomes
+}
+export interface ApprovalCompareOutcomes {
+  manual: 'run' | 'ask' | 'block' | 'unknown'
+  smart: 'run' | 'ask' | 'block' | 'unknown'
+  off: 'run' | 'ask' | 'block' | 'unknown'
+}
 /** The focused profile's ``telemetry.shared_metrics`` opt-ins. ``send`` is never true while ``enabled`` is false; ``decided`` = either key is written in config.yaml (the shipped defaults are not an answer) and it is not a ``reask``: an "off" from before the type-ahead fix, offered once more with the reason. */
 export interface SharedMetricsConsentResult {
   enabled: boolean
@@ -6908,6 +6943,8 @@ export interface RpcMethods {
   'approval.received': { params: ApprovalReceivedParams; result: ApprovalReceivedResult }
   /** Deliver the user's decision on a dangerous command (falls back to durable identity on a stale sid). */
   'approval.respond': { params: ApprovalRespondParams; result: ApprovalRespondResult }
+  /** Read-only preview of manual/smart/off against the profile's recent approval decisions; runs nothing, calls no model, writes no config. */
+  'approvals.compare': { params: ApprovalsCompareParams; result: ApprovalsCompareResult }
   /** Enable/disable auto top-up with its threshold and reload amount (billing:manage). */
   'billing.auto_reload': { params: BillingAutoReloadParams; result: BillingMutationResult }
   /** Start a one-off top-up charge (billing:manage, idempotent). */
@@ -7449,6 +7486,7 @@ export const RPC_METHODS = [
   'approval.pending',
   'approval.received',
   'approval.respond',
+  'approvals.compare',
   'billing.auto_reload',
   'billing.charge',
   'billing.charge_status',

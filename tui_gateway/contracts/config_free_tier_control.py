@@ -265,6 +265,58 @@ method("free_tier.claim_nudge", params=FreeTierClaimNudgeParams, result=FreeTier
        doc="Claim the due sign-in offer; true for exactly one caller each time an offer comes due.")
 
 
+# ── approvals.compare ─────────────────────────────────────────────────────────────────────────
+
+
+class ApprovalsCompareParams(ProfileParams):
+    """``limit`` recent approval decisions to compare (1-50, default 10)."""
+
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+class ApprovalModeCounts(Result):
+    """How many of the compared decisions a mode would run, ask about, block, or leave unknown
+    (smart approval's model classifier, never called by the preview). They add up to ``total``."""
+
+    run: int
+    ask: int
+    block: int
+    unknown: int
+
+
+class ApprovalCompareOutcomes(Result):
+    manual: Literal["run", "ask", "block", "unknown"]
+    smart: Literal["run", "ask", "block", "unknown"]
+    off: Literal["run", "ask", "block", "unknown"]
+
+
+class ApprovalCompareDecision(Result):
+    """One decision, redacted: the matched rule's name and what was recorded, never the command."""
+
+    rule: str | None = None
+    recorded: Literal["approved", "denied", "auto_approved", "blocked"]
+    outcomes: ApprovalCompareOutcomes
+
+
+class ApprovalCompareModes(Result):
+    manual: ApprovalModeCounts
+    smart: ApprovalModeCounts
+    off: ApprovalModeCounts
+
+
+class ApprovalsCompareResult(Result):
+    total: int
+    limit: int
+    env_type: str
+    modes: ApprovalCompareModes
+    decisions: list[ApprovalCompareDecision]
+
+
+method("approvals.compare", params=ApprovalsCompareParams, result=ApprovalsCompareResult,
+       doc="Read-only preview of manual/smart/off against the profile's recent approval decisions; "
+           "runs nothing, calls no model, writes no config.")
+
+
 # ── shared metrics consent ────────────────────────────────────────────────────────────────────
 
 

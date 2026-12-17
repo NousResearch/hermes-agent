@@ -79,6 +79,24 @@
       }
     },
     {
+      "name": "approvals.compare",
+      "summary": "Read-only preview of manual/smart/off against the profile's recent approval decisions; runs nothing, calls no model, writes no config.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ApprovalsCompareParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ApprovalsCompareResult"
+        }
+      }
+    },
+    {
       "name": "billing.auto_reload",
       "summary": "Enable/disable auto top-up with its threshold and reload amount (billing:manage).",
       "params": [
@@ -5539,6 +5557,106 @@
         "title": "ApprovalChoice",
         "type": "string"
       },
+      "ApprovalCompareDecision": {
+        "additionalProperties": false,
+        "description": "One decision, redacted: the matched rule's name and what was recorded, never the command.",
+        "properties": {
+          "rule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule"
+          },
+          "recorded": {
+            "enum": [
+              "approved",
+              "denied",
+              "auto_approved",
+              "blocked"
+            ],
+            "title": "Recorded",
+            "type": "string"
+          },
+          "outcomes": {
+            "$ref": "#/components/schemas/ApprovalCompareOutcomes"
+          }
+        },
+        "required": [
+          "recorded",
+          "outcomes"
+        ],
+        "title": "ApprovalCompareDecision",
+        "type": "object"
+      },
+      "ApprovalCompareModes": {
+        "additionalProperties": false,
+        "properties": {
+          "manual": {
+            "$ref": "#/components/schemas/ApprovalModeCounts"
+          },
+          "smart": {
+            "$ref": "#/components/schemas/ApprovalModeCounts"
+          },
+          "off": {
+            "$ref": "#/components/schemas/ApprovalModeCounts"
+          }
+        },
+        "required": [
+          "manual",
+          "smart",
+          "off"
+        ],
+        "title": "ApprovalCompareModes",
+        "type": "object"
+      },
+      "ApprovalCompareOutcomes": {
+        "additionalProperties": false,
+        "properties": {
+          "manual": {
+            "enum": [
+              "run",
+              "ask",
+              "block",
+              "unknown"
+            ],
+            "title": "Manual",
+            "type": "string"
+          },
+          "smart": {
+            "enum": [
+              "run",
+              "ask",
+              "block",
+              "unknown"
+            ],
+            "title": "Smart",
+            "type": "string"
+          },
+          "off": {
+            "enum": [
+              "run",
+              "ask",
+              "block",
+              "unknown"
+            ],
+            "title": "Off",
+            "type": "string"
+          }
+        },
+        "required": [
+          "manual",
+          "smart",
+          "off"
+        ],
+        "title": "ApprovalCompareOutcomes",
+        "type": "object"
+      },
       "ApprovalKind": {
         "enum": [
           "command",
@@ -5547,6 +5665,36 @@
         ],
         "title": "ApprovalKind",
         "type": "string"
+      },
+      "ApprovalModeCounts": {
+        "additionalProperties": false,
+        "description": "How many of the compared decisions a mode would run, ask about, block, or leave unknown\n(smart approval's model classifier, never called by the preview). They add up to ``total``.",
+        "properties": {
+          "run": {
+            "title": "Run",
+            "type": "integer"
+          },
+          "ask": {
+            "title": "Ask",
+            "type": "integer"
+          },
+          "block": {
+            "title": "Block",
+            "type": "integer"
+          },
+          "unknown": {
+            "title": "Unknown",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run",
+          "ask",
+          "block",
+          "unknown"
+        ],
+        "title": "ApprovalModeCounts",
+        "type": "object"
       },
       "ApprovalPendingParams": {
         "additionalProperties": false,
@@ -5928,6 +6076,69 @@
           "choice"
         ],
         "title": "ApprovalResult",
+        "type": "object"
+      },
+      "ApprovalsCompareParams": {
+        "additionalProperties": false,
+        "description": "``limit`` recent approval decisions to compare (1-50, default 10).",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "limit": {
+            "default": 10,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ApprovalsCompareParams",
+        "type": "object"
+      },
+      "ApprovalsCompareResult": {
+        "additionalProperties": false,
+        "properties": {
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "env_type": {
+            "title": "Env Type",
+            "type": "string"
+          },
+          "modes": {
+            "$ref": "#/components/schemas/ApprovalCompareModes"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalCompareDecision"
+            },
+            "title": "Decisions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "total",
+          "limit",
+          "env_type",
+          "modes",
+          "decisions"
+        ],
+        "title": "ApprovalsCompareResult",
         "type": "object"
       },
       "ArgumentMode": {

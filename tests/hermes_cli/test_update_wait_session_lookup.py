@@ -187,7 +187,8 @@ def test_route_only_delegation_under_an_unknown_store_provider_reports_no_sessio
     assert _identity(_collect(monkeypatch, home, unit)) == (None, "Summarize logs")
 
 
-@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads files regardless of mode")
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads files regardless of mode")
 def test_store_without_read_permission_keeps_the_unit_id(monkeypatch, home):
     _seed(home, ("sess-1", "Release notes", None, None))
     db = home / "state.db"

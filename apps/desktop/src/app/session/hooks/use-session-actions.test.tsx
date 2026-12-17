@@ -253,11 +253,19 @@ function Harness({
   return null
 }
 
+beforeEach(() => {
+  vi.clearAllMocks()
+  setActiveSessionId(null)
+  setResumeFailedSessionId(null)
+  setSelectedStoredSessionId(null)
+  // A disconnected composer ignores manual picks after another suite tears down.
+  setConnection({ mode: 'local' } as never)
+})
+
 describe('desktop branch creation idempotency', () => {
   afterEach(() => {
     cleanup()
     setSessions([])
-    vi.clearAllMocks()
   })
 
   it('coalesces duplicate stored-session branch attempts onto one backend child', async () => {
@@ -460,7 +468,6 @@ describe('connection-qualified session deletion', () => {
   afterEach(() => {
     cleanup()
     setSessions([])
-    vi.clearAllMocks()
   })
 
   it('deletes a registry session through its captured connection owner', async () => {
@@ -1847,8 +1854,6 @@ function ResumeTimerHarness({
 describe('resumeSession failure recovery', () => {
   afterEach(() => {
     cleanup()
-    setActiveSessionId(null)
-    setResumeFailedSessionId(null)
     setSessionStartedAt(null)
     setMessages([])
     setSessions([])
@@ -1856,14 +1861,9 @@ describe('resumeSession failure recovery', () => {
     $sessionMutationsInFlight.set(new Set())
     clearClarifyRequest()
     clearSessionTodos('runtime-1')
-    // Persisted owner hints are global module state; the hint-hygiene tests
-    // below write them and must not leak into later describes' resumes.
-    // storage: true also clears the persisted copy (cf. the integrations test
-    // file) — this suite's hint writes must not survive into a fresh suite run.
+    // Clear both the in-memory and persisted owner hints between resumes.
     _resetSessionOwnerHintsForTests({ storage: true })
-    // Same for this describe's source-override: mockReset() restores the
-    // default-preserving spy (the real registry read), unlike
-    // restoreAllMocks() below, which is a no-op for factory-created vi.fn().
+    // restoreAllMocks doesn't reset the factory-created registry spy.
     vi.mocked(activeGatewayConnectionId).mockReset()
     vi.restoreAllMocks()
   })

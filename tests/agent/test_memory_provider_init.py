@@ -231,10 +231,10 @@ def test_memory_prefetch_timeout_s_configures_manager():
 
 
 def test_memory_prefetch_timeout_s_invalid_falls_back_to_default():
-    """Invalid or non-positive memory.prefetch_timeout_s falls back to default without breaking init."""
+    """Invalid or out-of-range timeouts fall back without breaking memory init."""
     from agent.memory_manager import _EXTERNAL_PREFETCH_TIMEOUT_S
 
-    for bad_value in (0, -5, "not-a-number"):
+    for bad_value in (0, -5, "not-a-number", float("nan"), float("inf"), 1e16, True):
         provider = RecordingMemoryProvider()
         cfg = {"memory": {"provider": "recording", "prefetch_timeout_s": bad_value}, "agent": {}}
         with (

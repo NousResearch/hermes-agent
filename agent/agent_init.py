@@ -1176,14 +1176,14 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
                 if _raw_timeout is not None:
                     try:
                         _parsed_timeout = float(_raw_timeout)
-                        if _parsed_timeout > 0:
+                        if not isinstance(_raw_timeout, bool) and 0 < _parsed_timeout <= threading.TIMEOUT_MAX:
                             _prefetch_timeout = _parsed_timeout
                         else:
                             _ra().logger.warning(
-                                "Ignoring non-positive memory.prefetch_timeout_s=%r; using default %.1fs",
+                                "Ignoring out-of-range memory.prefetch_timeout_s=%r; using default %.1fs",
                                 _raw_timeout, _EXTERNAL_PREFETCH_TIMEOUT_S,
                             )
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         _ra().logger.warning(
                             "Ignoring invalid memory.prefetch_timeout_s=%r; using default %.1fs",
                             _raw_timeout, _EXTERNAL_PREFETCH_TIMEOUT_S,

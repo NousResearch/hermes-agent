@@ -1,16 +1,30 @@
 """Worker exclusion follows the logical conversation and its physical transcript lineage."""
 
 import json
+import math
 import os
+import time
+from typing import Literal
 
 from persistence.core.errors import AuthorityRefusal
-from persistence.workers.executions import DetachedWorkerReservation
+from persistence.workers.executions import DetachedHoldVerdict, DetachedWorkerHold, DetachedWorkerReservation
 from persistence.workers.vocabulary import CHILD_SEPARATOR
 
 from ..authority._runtime import _epoch
 
 
 DETACHED_RECORD_PREFIX = 'gateway.detached_worker.v1.'
+DETACHED_HOLD_PREFIX = 'gateway.detached_worker_hold.v1.'
+# Bounded automatic verification pilot schedule (D3): stops checking at expiry, never releases the hold.
+UNVERIFIED_CHECK_OFFSETS_S = (0.0, 1.0, 3.0, 7.0, 15.0, 30.0)
+UNVERIFIED_CHECK_WINDOW_S = UNVERIFIED_CHECK_OFFSETS_S[-1]
+
+_DETACHED_RECORD_KEYS = frozenset({
+    'admission_id', 'execution_id', 'session_id', 'generation', 'pid', 'birth', 'socket',
+})
+_DETACHED_HOLD_KEYS = _DETACHED_RECORD_KEYS | frozenset({
+    'target_session_id', 'first_detected_at', 'check_deadline_at',
+})
 
 
 def declare_detached_worker(conn, scope, admission_id, socket_path):
@@ -21,25 +35,31 @@ def declare_detached_worker(conn, scope, admission_id, socket_path):
                  (DETACHED_RECORD_PREFIX + scope['execution_id'], json.dumps(record)))
 
 
-def _detached_link(conn, key, record):
-    if not isinstance(record, dict) or set(record) != {
-        'admission_id', 'execution_id', 'session_id', 'generation', 'pid', 'birth', 'socket',
-    }:
+def _valid_base_record(key, prefix, record, expected_keys):
+    if not isinstance(record, dict) or set(record) != expected_keys:
         return None
-    if type(record['pid']) is not int or record['pid'] <= 0 or type(record['birth']) not in (int, float):
+    if (type(record['pid']) is not int or record['pid'] <= 0
+            or type(record['birth']) not in (int, float) or not math.isfinite(record['birth'])):
         return None
     if type(record['generation']) is not int or not all(
         isinstance(record[field], str) and record[field] for field in ('session_id', 'socket', 'admission_id')
     ):
         return None
     execution_id = 'admission-worker:' + record['admission_id']
-    if record['execution_id'] != execution_id or key != DETACHED_RECORD_PREFIX + execution_id:
+    if record['execution_id'] != execution_id or key != prefix + execution_id:
+        return None
+    return execution_id
+
+
+def _detached_link(conn, key, record):
+    execution_id = _valid_base_record(key, DETACHED_RECORD_PREFIX, record, _DETACHED_RECORD_KEYS)
+    if execution_id is None:
         return None
     # Compression can move the worker to a physical successor without changing the admission.
     # A terminal execution may still have a live producer waiting for its exact finish receipt;
     # only the started admission resumes. The execution stays terminal and rejects new writes.
     return conn.execute(
-        "SELECT a.owner_epoch FROM session_admissions a JOIN worker_executions w "
+        "SELECT a.owner_epoch, a.target_session_id FROM session_admissions a JOIN worker_executions w "
         "ON w.execution_id=? AND w.generation=a.generation AND w.owner_epoch=a.owner_epoch "
         "JOIN sessions s ON s.id=w.session_id AND s.runtime_generation=w.generation "
         "JOIN sessions logical ON logical.id=a.target_session_id AND logical.runtime_generation=a.generation "
@@ -51,36 +71,77 @@ def _detached_link(conn, key, record):
     ).fetchone()
 
 
-def _detached_worker_alive(pid, birth):
+def _detached_hold_link(conn, key, record):
+    execution_id = _valid_base_record(key, DETACHED_HOLD_PREFIX, record, _DETACHED_HOLD_KEYS)
+    if execution_id is None:
+        return None
+    if (not isinstance(record['target_session_id'], str) or not record['target_session_id']
+            or any(type(record[k]) not in (int, float) or not math.isfinite(record[k])
+                   for k in ('first_detected_at', 'check_deadline_at'))):
+        return None
+    return conn.execute(
+        "SELECT a.owner_epoch, w.status FROM session_admissions a JOIN worker_executions w "
+        "ON w.execution_id=? AND w.generation=a.generation AND w.owner_epoch=a.owner_epoch "
+        "JOIN sessions s ON s.id=w.session_id AND s.runtime_generation=w.generation "
+        "JOIN sessions logical ON logical.id=a.target_session_id AND logical.runtime_generation=a.generation "
+        "WHERE a.admission_id=? AND a.target_session_id=? AND a.generation=? AND a.status='unknown' "
+        "AND w.kind='compute' AND w.status IN ('unknown','terminal') "
+        "AND w.session_id=json_extract(a.lineage_json,'$[#-1]') "
+        "AND EXISTS (SELECT 1 FROM json_each(a.lineage_json) WHERE value=?)",
+        (execution_id, record['admission_id'], record['target_session_id'], record['generation'], record['session_id']),
+    ).fetchone()
+
+
+def _detached_worker_liveness(pid, birth) -> Literal['alive', 'dead', 'unverified']:
+    """Distinguish verified alive, positively gone (exited/zombie/recycled), and inconclusive."""
     if os.name != 'posix' or pid == os.getpid():
-        return False
+        return 'dead'
     import psutil
     from hermes_cli.process_identity import worker_birth
 
-    # One fresh observation for an unreadable identity, never for a known mismatch or exit.
-    # Do not wait under the recovery write lock or transfer on an inconclusive observation.
+    # One fresh retry for an unreadable process identity, never for a known exit or mismatch.
+    # Two inconclusive observations must persist a durable hold rather than claiming exit.
     for _ in range(2):
         try:
             proc = psutil.Process(pid)
-            return (proc.uids().real == psutil.Process().uids().real and worker_birth(proc) == birth
-                    and proc.status() != psutil.STATUS_ZOMBIE and proc.is_running())
+            real_uid = proc.uids().real
+            live_birth = worker_birth(proc)
+            status = proc.status()
+            running = proc.is_running()
         except psutil.NoSuchProcess:
-            return False
+            return 'dead'
         except (psutil.Error, OSError):
             continue
-    return False
+        if status == psutil.STATUS_ZOMBIE or not running:
+            return 'dead'
+        if real_uid != os.getuid() or live_birth != birth:
+            return 'dead'
+        return 'alive'
+    return 'unverified'
 
 
-def _detached_records(conn):
+def _detached_worker_alive(pid, birth):
+    return _detached_worker_liveness(pid, birth) == 'alive'
+
+
+def _meta_records(conn, prefix, linker):
     records = conn.execute('SELECT key,value FROM state_meta WHERE key>=? AND key<?',
-                           (DETACHED_RECORD_PREFIX, DETACHED_RECORD_PREFIX[:-1] + '/')).fetchall()
+                           (prefix, prefix[:-1] + '/')).fetchall()
     for key, raw in records:
         try:
             record = json.loads(raw)
         except (ValueError, TypeError):
             record = None
-        link = _detached_link(conn, key, record)
+        link = linker(conn, key, record)
         yield key, record, link
+
+
+def _detached_records(conn):
+    return _meta_records(conn, DETACHED_RECORD_PREFIX, _detached_link)
+
+
+def _detached_hold_records(conn):
+    return _meta_records(conn, DETACHED_HOLD_PREFIX, _detached_hold_link)
 
 
 def read_detached_reservations(conn, epoch) -> tuple[DetachedWorkerReservation, ...]:
@@ -90,13 +151,105 @@ def read_detached_reservations(conn, epoch) -> tuple[DetachedWorkerReservation, 
                  if link is not None and link[0] == epoch)
 
 
+def read_detached_holds(conn, epoch) -> tuple[DetachedWorkerHold, ...]:
+    """Return active durable holds for detached workers whose liveness could not be verified."""
+    _epoch(conn, epoch)
+    return tuple(record for _, record, link in _detached_hold_records(conn) if link is not None)
+
+
+def detached_hold_for_admission(conn, admission_id) -> DetachedWorkerHold | None:
+    """Return the active durable hold for *admission_id*, or None if unheld."""
+    key = DETACHED_HOLD_PREFIX + 'admission-worker:' + str(admission_id)
+    row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+    if row is None:
+        return None
+    try:
+        record = json.loads(row[0])
+    except (ValueError, TypeError):
+        return None
+    return record if _detached_hold_link(conn, key, record) is not None else None
+
+
+def held_detached_admission_ids(conn) -> frozenset[str]:
+    """Every admission id currently protected by a durable unverified detached-worker hold."""
+    return frozenset(record['admission_id'] for _, record, link in _detached_hold_records(conn) if link is not None)
+
+
+def _held_root_execution_ids(conn) -> frozenset[str]:
+    rows = conn.execute('SELECT key FROM state_meta WHERE key>=? AND key<?',
+                        (DETACHED_HOLD_PREFIX, DETACHED_HOLD_PREFIX[:-1] + '/')).fetchall()
+    return frozenset(key[len(DETACHED_HOLD_PREFIX):] for (key,) in rows)
+
+
+def _reservation_from_hold(record: DetachedWorkerHold) -> DetachedWorkerReservation:
+    return {
+        'admission_id': record['admission_id'],
+        'execution_id': record['execution_id'],
+        'session_id': record['session_id'],
+        'generation': record['generation'],
+        'pid': record['pid'],
+        'birth': record['birth'],
+        'socket': record['socket'],
+    }
+
+
+def _promote_hold_to_reservation(conn, epoch, key, record, old_epoch, worker_status) -> DetachedWorkerReservation:
+    new_worker_status = 'terminal' if worker_status == 'terminal' else 'running'
+    moved_worker = conn.execute(
+        'UPDATE worker_executions SET owner_epoch=?,status=? WHERE execution_id=? AND owner_epoch=?',
+        (epoch, new_worker_status, record['execution_id'], old_epoch),
+    ).rowcount
+    moved_admission = conn.execute(
+        "UPDATE session_admissions SET status='started',owner_epoch=? WHERE admission_id=? AND status='unknown' AND owner_epoch=?",
+        (epoch, record['admission_id'], old_epoch),
+    ).rowcount
+    if moved_worker != 1 or moved_admission != 1:
+        raise AuthorityRefusal('stale_generation')
+    conn.execute(
+        "UPDATE worker_executions SET owner_epoch=?,status=CASE WHEN status='unknown' THEN 'running' ELSE status END "
+        "WHERE execution_id>=? AND execution_id<? AND kind='child' AND owner_epoch=?",
+        (epoch, *descendant_range(record['execution_id']), old_epoch),
+    )
+    reservation = _reservation_from_hold(record)
+    conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                 (DETACHED_RECORD_PREFIX + record['execution_id'], json.dumps(reservation)))
+    conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+    conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (record['target_session_id'],))
+    return reservation
+
+
 def transfer_detached_workers(conn, epoch):
-    """After the owner fence rotates, carry the original pair inside the recovery write."""
-    for key, record, link in _detached_records(conn):
+    """After the owner fence rotates, carry verified survivors and hold unverified ones."""
+    # Step 1: re-evaluate any durable hold from an earlier restart without resetting its deadline.
+    for key, record, link in list(_detached_hold_records(conn)):
+        if link is None:
+            conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+            continue
+        verdict = _detached_worker_liveness(record['pid'], record['birth'])
+        if verdict == 'dead':
+            conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+        elif verdict == 'alive':
+            _promote_hold_to_reservation(conn, epoch, key, record, link[0], link[1])
+        # 'unverified': preserve hold record (including original first_detected_at / check_deadline_at)
+        # without granting write authority to the old worker.
+
+    # Step 2: evaluate active declarations from the previous owner epoch.
+    now = time.time()
+    for key, record, link in list(_detached_records(conn)):
         if link is not None and link[0] == epoch:
             continue  # Repeated recovery must not discard a still-current reservation.
-        if (link is None or not 0 < link[0] < epoch
-                or not _detached_worker_alive(record['pid'], record['birth'])):
+        if link is None or not 0 < link[0] < epoch:
+            conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+            continue
+        verdict = _detached_worker_liveness(record['pid'], record['birth'])
+        if verdict == 'dead':
+            conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+            continue
+        if verdict == 'unverified':
+            hold = dict(record, target_session_id=link[1], first_detected_at=now,
+                        check_deadline_at=now + UNVERIFIED_CHECK_WINDOW_S)
+            conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                         (DETACHED_HOLD_PREFIX + record['execution_id'], json.dumps(hold)))
             conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
             continue
         moved_worker = conn.execute('UPDATE worker_executions SET owner_epoch=? WHERE execution_id=?',
@@ -110,6 +263,51 @@ def transfer_detached_workers(conn, epoch):
         conn.execute("UPDATE worker_executions SET owner_epoch=? WHERE execution_id>=? AND execution_id<? "
                      "AND kind='child' AND owner_epoch=?",
                      (epoch, *descendant_range(record['execution_id']), link[0]))
+
+
+def recheck_detached_hold(holder, *, epoch: int, execution_id: str) -> DetachedHoldVerdict:
+    """Re-verify one held detached worker outside the write lock, then commit only a verified change."""
+    key = DETACHED_HOLD_PREFIX + str(execution_id)
+    with holder._read_ctx() as conn:
+        _epoch(conn, epoch)
+        row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+        if row is None:
+            return DetachedHoldVerdict(status='missing')
+        try:
+            record = json.loads(row[0])
+        except (ValueError, TypeError):
+            record = None
+        if record is None or _detached_hold_link(conn, key, record) is None:
+            return DetachedHoldVerdict(status='missing')
+    # Probe the OS process outside SQLite's write lock.
+    verdict = _detached_worker_liveness(record['pid'], record['birth'])
+    now = time.time()
+
+    def write(conn):
+        _epoch(conn, epoch)
+        current = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+        if current is None:
+            return DetachedHoldVerdict(status='missing')
+        try:
+            live_record = json.loads(current[0])
+        except (ValueError, TypeError):
+            live_record = None
+        link = None if live_record is None else _detached_hold_link(conn, key, live_record)
+        if live_record is None or link is None:
+            conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+            return DetachedHoldVerdict(status='missing')
+        if verdict == 'dead':
+            conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+            return DetachedHoldVerdict(status='dead')
+        if verdict == 'alive':
+            reservation = _promote_hold_to_reservation(conn, epoch, key, live_record, link[0], link[1])
+            return DetachedHoldVerdict(status='alive', reservation=reservation)
+        return DetachedHoldVerdict(
+            status='unverified', hold=live_record,
+            check_window_expired=now >= float(live_record['check_deadline_at']),
+        )
+
+    return holder._execute_write(write)
 
 
 def runtime_lineage(conn, session_id):
@@ -172,9 +370,13 @@ def descendant_range(execution_id):
 
 
 def retire_stale_children(conn, epoch):
-    """Retire stale children not transferred with a proven surviving detached root."""
-    _retire_children(conn, conn.execute("SELECT execution_id,session_id FROM worker_executions WHERE kind='child' "
-                                        "AND status!='terminal' AND owner_epoch!=?", (epoch,)).fetchall())
+    """Retire stale children not transferred with a proven surviving or held detached root."""
+    held_prefixes = tuple(root + CHILD_SEPARATOR for root in _held_root_execution_ids(conn))
+    rows = conn.execute("SELECT execution_id,session_id FROM worker_executions WHERE kind='child' "
+                        "AND status!='terminal' AND owner_epoch!=?", (epoch,)).fetchall()
+    if held_prefixes:
+        rows = [row for row in rows if not row[0].startswith(held_prefixes)]
+    _retire_children(conn, rows)
 
 
 def _retire_children(conn, rows):
@@ -192,6 +394,7 @@ def _end_child_row(conn, execution_id):
 
 def clear_detached_reservation(conn, execution_id):
     conn.execute('DELETE FROM state_meta WHERE key=?', (DETACHED_RECORD_PREFIX + execution_id,))
+    conn.execute('DELETE FROM state_meta WHERE key=?', (DETACHED_HOLD_PREFIX + execution_id,))
 
 
 def compact_terminal_receipts(conn, execution_id, *, keep_detached_reservation=False):

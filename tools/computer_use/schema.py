@@ -152,9 +152,8 @@ _PROPERTIES: dict[str, Any] = {
     "raise_window": {
         "type": "boolean",
         "description": (
-            "Only for action='focus_app'. If true, brings the window to front (DISRUPTS the user). "
-            "If false, input is routed to the app without raising, matching the background "
-            "co-work model."
+            "focus_app only: true raises the window (DISRUPTS the user); false routes input "
+            "without raising."
         ),
         "default": False,
     },
@@ -190,8 +189,7 @@ _PROPERTIES: dict[str, Any] = {
     "capture_after": {
         "type": "boolean",
         "description": (
-            "If true, take a follow-up capture after the action and include it in the response. "
-            "Saves a round-trip when you need to verify an action's effect."
+            "If true, include a fresh capture after the action (run_steps: after the last step)."
         ),
     },
 }

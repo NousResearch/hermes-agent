@@ -229,6 +229,7 @@ def test_failed_oauth_callback_keeps_exception_details_off_the_page(monkeypatch)
     page = TestClient(web_server.app).get(oauth.CALLBACK_PATH)
     assert page.status_code == 400
     assert "Sign-in failed" in page.text
+    assert "try signing in again" in page.text
     assert "internal diagnostic marker" not in page.text
 
 

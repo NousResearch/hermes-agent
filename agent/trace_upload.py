@@ -35,6 +35,8 @@ _NO_TOKEN_MESSAGE = (
     "     HF_TOKEN=hf_xxxxxxxxxxxxxxxxxxxx\n"
     "3. Run /upload-trace again (or `hermes trace upload`)."
 )
+AUDIT_DESTINATION = "huggingface-dataset"
+AUDIT_POLICY = "trace-upload/v1"
 _TOKEN_ENV_VARS = ("HF_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_TOKEN")
 
 
@@ -183,10 +185,12 @@ def _do_upload(
     session_id: str,
     dataset_name: str = DEFAULT_DATASET_NAME,
     private: bool = True,
+    grant_id: str = "",
 ) -> str:
     """Create (idempotently) the private dataset and push the trace file.
 
-    Returns a user-facing status string. Never raises.
+    Returns a user-facing status string. Never raises. With ``grant_id`` (see
+    :mod:`agent.transfer_audit`) a confirmed upload is recorded as transmitted.
     """
     try:
         import pm
@@ -222,6 +226,8 @@ def _do_upload(
     except Exception as e:
         logger.warning("HF upload_file failed for %s: %s", repo_id, e)
         return f"Upload to Hugging Face failed: {e}"
+    from agent.transfer_audit import record_transmitted
+    record_transmitted(grant_id, destination_class=AUDIT_DESTINATION)
     return (f"Uploaded -> https://huggingface.co/datasets/{repo_id}/blob/main/{path_in_repo}\n"
             f"View in the trace viewer: https://huggingface.co/datasets/{repo_id}")
 
@@ -266,4 +272,19 @@ def upload_session_trace(
         return _REDACTION_BLOCKED_MESSAGE
     if not jsonl.strip():
         return "No transcript content to upload for this session."
-    return _do_upload(jsonl, token=token, session_id=session_id, dataset_name=dataset_name, private=private)
+    grant_id = record_trace_grant(messages, session_id=session_id, redact=redact, private=private, jsonl=jsonl)
+    return _do_upload(jsonl, token=token, session_id=session_id, dataset_name=dataset_name, private=private,
+                      grant_id=grant_id)
+
+
+def record_trace_grant(messages: list[dict[str, Any]], *, session_id: str, redact: bool, private: bool,
+                       jsonl: str) -> str:
+    """Audit the user's decision to upload this trace: counts by category only, never content."""
+    from collections import Counter
+
+    from agent.transfer_audit import record_grant
+    roles = Counter(f"{m.get('role') or 'other'}_messages" for m in messages if m.get("role") != "system")
+    roles["tool_calls"] = sum(len(m.get("tool_calls") or ()) for m in messages)
+    decision = f"approved:{'redacted' if redact else 'unredacted'}:{'private' if private else 'public'}"
+    return record_grant(destination_class=AUDIT_DESTINATION, policy=AUDIT_POLICY, decision=decision,
+                        counts={**roles, "bytes": len(jsonl.encode("utf-8"))}, session_id=session_id)

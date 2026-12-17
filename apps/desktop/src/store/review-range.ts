@@ -3,7 +3,6 @@ import { atom } from 'nanostores'
 import type { HermesReviewSnapshot, HermesReviewTargetMode } from '@/global'
 import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
 
-import { isPrimaryRegistryRoute } from './gateway-shared-route'
 import type { SessionOwnerScope } from './session-request-router'
 import { runtimeSessionOwner } from './session-runtime-owners'
 
@@ -47,17 +46,14 @@ export function runtimeGitOwner(runtimeId: null | string | undefined): ReviewGit
 
 /** The machine a turn runs on, bound when it starts: its runtime's event-proven owner, else the
  *  route its create dialled. A fresh chat's first turn starts before any of its events arrive, so
- *  only the create's route names a remote gateway then; a route on this window's primary socket,
- *  or a bare profile, is this window's own git. Never the pane's or another chat's owner. */
+ *  preserve the create's explicit machine ID even when its transport uses the primary socket.
+ *  The later event names that same registry machine, not a bare window-local route. */
 export function turnGitOwner(runtimeId: string, createOwner: SessionOwnerScope): ReviewGitOwner {
   if (runtimeSessionOwner(runtimeId)) {
     return runtimeGitOwner(runtimeId)
   }
 
-  return createOwner &&
-    typeof createOwner === 'object' &&
-    createOwner.connectionId &&
-    !isPrimaryRegistryRoute(createOwner.connectionId, createOwner.profile)
+  return createOwner && typeof createOwner === 'object' && createOwner.connectionId
     ? { connectionId: createOwner.connectionId, profile: createOwner.profile }
     : null
 }

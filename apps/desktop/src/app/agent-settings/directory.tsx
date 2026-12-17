@@ -456,7 +456,7 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
                 </div>
                 <button
                   className="agent-directory-settings-link"
-                  onClick={() => navigate(`${SETTINGS_ROUTE}?tab=billing`)}
+                  onClick={() => navigate(`${SETTINGS_ROUTE}?tab=providers`)}
                   type="button"
                 >
                   Open in Settings

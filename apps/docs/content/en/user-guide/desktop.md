@@ -16,6 +16,7 @@ Hermes ships several front ends that all talk to the same agent and share state:
 
 - **Desktop App** (this page) — a native application (`hermes desktop`) with a graphical workspace for chat, files, previews, terminals, and settings.
 - **Webapp** ([below](#use-the-desktop-workspace-from-a-browser)) — the same Desktop workspace served directly by the gateway to any browser (`hermes webapp`), locally or over the network with [Webapp Authentication](./features/webapp-auth.md).
+- **[Hermes Mobile](./mobile.md)** — the native mobile app connecting to the same gateway Webapp listener (default port `9120`) over Tailscale Serve, Cloudflare Tunnel, or [Hermes Cloud](https://portal.nousresearch.com/cloud).
 - **CLI** (`hermes`) and **[TUI](./tui.mdx)** (`hermes --tui`) — terminal interfaces.
 - **[Web Dashboard](./features/web-dashboard.md)** (`hermes dashboard`, *deprecated*) — the legacy browser admin panel, slated for removal in favor of the Webapp and Desktop app.
 
@@ -121,18 +122,21 @@ For a named agent, run `hermes -p work webapp`. Agents served by the default gat
 Binding the Webapp beyond loopback (`0.0.0.0`, `::`, or a LAN/Tailscale IP) or setting `webapp.public_url` turns on the [Webapp sign-in gate](./features/webapp-auth.md). The gateway refuses to serve the Webapp remotely until at least one sign-in provider is configured.
 
 ```bash
-# LAN / Tailscale with Nous Portal
+# Recommended: Tailscale Serve or Cloudflare Tunnel (or a TLS reverse proxy) with Nous Portal OAuth
+hermes auth add nous
+hermes webapp register --public-url https://hermes.example.com
+hermes webapp --host 127.0.0.1 --port 9120 --no-open   # keeps loopback when the tunnel/proxy runs on this machine
+hermes gateway restart --detach                        # reload public_url & OAuth registration if 9120 was already running
+hermes webapp --status
+
+# Local network only (plain HTTP — prefer HTTPS above; never port-forward 9120 to the web)
 hermes webapp register --lan
 hermes webapp --host 0.0.0.0
-
-# Behind an HTTPS reverse proxy or tunnel (Cloudflare Tunnel, Caddy, nginx, Tailscale Serve)
-hermes webapp register --public-url https://hermes.example.com
-hermes webapp --host 0.0.0.0    # or omit --host (keeps 127.0.0.1) if the proxy runs on this machine
-
-# Trusted LAN / VPN with username and password
-hermes webapp password --username admin
-hermes webapp --host 0.0.0.0
 ```
+
+:::danger[Never directly port-forward Hermes without SSL/TLS]
+**Never directly port-forward port `9120` to the public internet without a reverse proxy or tunnel terminating SSL/TLS in front of it.** Use [Tailscale Serve](./features/webapp-auth.md#example-tailscale-serve) or [Cloudflare Tunnel](./features/webapp-auth.md#example-cloudflare-tunnel) (recommended), or terminate HTTPS with Caddy, nginx, or Traefik. Basic username/password auth is discouraged and should only be used as an offline/isolated LAN fallback ([Webapp Authentication](./features/webapp-auth.md#username-password)).
+:::
 
 If your reverse proxy or tunnel runs on the same machine, keep `webapp.host` on `127.0.0.1` and set `webapp.public_url` (`hermes webapp register --public-url` does this for you). A proxy in another container or on another host cannot reach container/host loopback; see [Docker → Behind a tunnel or reverse proxy](./docker.md#webapp-behind-a-proxy) and [Public URL and trusted proxies](./features/webapp-auth.md#public-url-and-trusted-proxies).
 
@@ -169,7 +173,7 @@ or subagent runs, stay read-only.
 
 ### Open it from your phone or another computer
 
-In the native app, **Settings → Web Access** turns the Webapp on for other devices, behind sign-in with
+In the native app, **Settings → Machines → Web access** (listed directly as **Settings → Web access** in the classic shell) turns the Webapp on for other devices, behind sign-in with
 your Nous account (Providers → Accounts). It appears only in the native app on its local connection,
 and only that app can change it: a browser signed in over the network cannot.
 
@@ -250,10 +254,9 @@ remote SSH login environment, not a same-named agent on the Webapp host. Removin
 re-pointing the saved connection ends its terminals. The remote `serve --isolated` does not
 need Webapp enabled.
 
-A `hermes serve` backend and the gateway's own listener also serve their host terminal, to the
-same callers the listener already authorizes: signed-in callers behind the sign-in gate, or local
-callers on a loopback bind. An unauthenticated `--insecure` bind opens none. Native Desktop uses this
-for terminals on URL and Cloud machines (see
+The gateway's Webapp listener also serves its host terminal, to the same callers the listener
+already authorizes: signed-in callers behind the sign-in gate, or local callers on a loopback bind.
+Native Desktop uses this for terminals on URL and Cloud machines (see
 [Agents across machines](./multi-connection-desktop.md#agents-across-gateways)).
 
 The bundle's npm dependencies install into `.build/webapp-workspace` in the checkout, separately from
@@ -268,6 +271,8 @@ Sidebar selection follows the focused chat pane. Opening or focusing a session t
 
 ### Chat
 
+Right-click a chat and choose **Mark as unread** or **Mark as read**. The sidebar updates immediately, even on a slow connection. If the save fails, the previous mark returns and you see an error.
+
 The center of the app. You get:
 
 - **Streaming responses** with live tool activity and structured tool-call summaries as the agent works. When a tool works on an image (for example `vision_analyze` on a file under the backend's filesystem), expand its activity row to see the image and click it to open it full-size; on a remote connection the image is fetched from the remote machine, not from the computer running the app.
@@ -278,8 +283,11 @@ The center of the app. You get:
 - **Unsent drafts survive a lost session** — a draft you typed into a chat whose session no longer exists (deleted elsewhere, or a stale tab after an agent rename or wiped backend) is carried into the fresh chat the app falls back to, with an inline **Restored your unsent message** strip above the input. **Undo** puts the text back where it was; nothing is sent, navigated, or focused on your behalf, and the strip appears once per lost draft.
 - **Directive chip actions** — hover an actionable reference (such as a URL) to reveal its action pill. A short grace period lets you move from the chip to the pill before it dismisses. The pill stays available while you move within it; after leaving, unrelated pointer movement does not delay dismissal. Clicking its action preserves the draft selection.
 - **A right-hand preview rail** — render web pages, files, and tool outputs side by side while you keep chatting.
+- **Export a Markdown report** — open **Export** on a rendered `.md` preview to see which formats the computer running Hermes can write. Word needs the documents environment (`hermes pm environment documents --extra documents`); PDF also needs LibreOffice. Unavailable formats are disabled with a reason. Export saves only the selected formats from the text visible when you opened the menu. Look beside the report for `<name>-export` (a new folder with a suffix on repeat exports). In Word and PDF, `[n]` links to the corresponding Sources entry, HTTP(S) links are clickable, and tables, evidence quotes and local charts are carried over. Failed checks stop publication. Open the PDF or Markdown copy from the notification, or use **Show in folder** for local files. SSH workspace exports aren't supported. The `microsoft-office` skill's `report_export.py` provides the same export from the command line.
 - **Browser permissions** — pages in the in-app Browser get video fullscreen and can write to the clipboard (a site's own **Copy** buttons work), but their requests for notifications, location, camera, microphone or reading your clipboard are refused. Link-title lookups and remote-gateway sign-in windows get no browser permissions. Open a site in your system browser when it needs any of these.
 - **Hide vs. Close for stateful panes** — a zone holding a Browser (or HTML preview) or the Terminal pane offers **Hide** instead of Minimize. Hiding collapses the zone to its restore rail but keeps the pane's body mounted: a live page keeps its unsaved form input, timers, scroll position, and the agent's `drive_preview` automation target; a terminal keeps its running shell and scrollback; and **Restore** shows the same content without a reload. The hidden body is inert — it never takes keyboard shortcuts or steals composer focus. **Close** (the tab's ×) is what actually releases the page or shell.
+- **Interactive HTML** — open a self-contained dashboard from a remote agent in Preview. Its built-in JavaScript runs automatically in an isolated frame, so buttons, filters and charts work without switching views. Bundle scripts, styles, fonts and images into the file. The preview blocks external scripts, API requests, pop-ups and form submissions. For links to other sites, use a downloaded copy in your browser.
+- **Large remote HTML files** — for reports over 16 MB and up to 64 MB, choose **Preview anyway** to load the whole page, including embedded images. **Source** shows only the first 512 KB. Both Desktop and the gateway need the full-page preview update.
 - **Local HTML previews stay in their folder** — a local `.html` page in the preview can load stylesheets, scripts, images and `fetch` data from its own folder and its subfolders only. Files elsewhere, and credential files such as `.env` or SSH keys even inside that folder, are refused. A page opened straight from your home folder, a temp folder or a filesystem or drive root, or from anywhere inside the Hermes home or a profile home (chat attachments, uploads, caches, and any project or checkout kept there), loads only itself. A multi-file page that needs its stylesheets, scripts or data files must live outside the Hermes home and every profile home (a linked profile counts as inside). Local pages cannot start web workers. Opening another local file as the page (address bar, link, agent) still works.
 - **Comment mode in the in-app browser** — click **Annotate** in the preview browser bar, then click any element (or drag a box) on the live page and type a note; each saved comment stays as a numbered pin on the page. Saving a pin never sends a turn — when you're done, **Add N comments** attaches a cropped screenshot per pin and a short prompt naming each comment to the composer, and you still hit send yourself. Each element comment carries its CSS selector, its markup, and the computed styles that matter for layout, so the agent can find the element in your source instead of guessing from the picture. Password and hidden field values, and any attribute that looks like a key or token, are redacted on the page before the markup leaves it. Larger batches arrive grouped by which part of the page each comment sits in, so twenty-odd comments become a handful of pieces of work rather than one task each — and because the groups are separate DOM subtrees they usually touch separate files, which is what makes handing them to parallel workers safe. Pin numbers hold steady if you delete one, and switching chats clears the stack.
 - **Composer history and queue editing** — press the up/down arrow keys in an empty composer to recall and reuse previous prompts, and edit messages you've queued up before they're sent. Pressing Stop (or Esc) while turns are queued pauses the queue and expands it above the composer; resume it from there, or send, edit, and delete individual entries. Sending a new message also resumes it, after the queued ones; so does a gateway restart, since the pause is not saved. Stop ends the turn only: background processes and subagents it started keep running (use `/stop` to end them too). The queue itself lives on the gateway, so it survives an app or gateway restart and every window attached to the same chat sees the same list. If the gateway restarts while a turn is mid-flight, that turn cannot be finished or safely repeated: the queue shows it as **Turn lost during restart** with a single **Discard** button, and the turns queued behind it wait until you discard it. Your text stays in the transcript to resend. (The gateway CLI has the same control as `/discard <admission_id>`.)
@@ -296,9 +304,10 @@ Async cron and delegation completions appear as collapsed timeline disclosures. 
 The bar along the bottom of the chat shows live session state and exposes quick controls without opening Settings:
 
 - **Per-session YOLO toggle** — flip YOLO on or off for just this session (matching the TUI). YOLO bypasses the dangerous-command approval prompts, so know what you're turning off — see [Security → YOLO Mode](./security.md#yolo-mode).
-- **Context-usage meter** — a live "% full" meter of the session's context window. Click it to open the **Context Usage** popover with a token breakdown by category (system prompt, tool definitions, skills, memory, rules, MCP, subagent definitions, and the conversation itself) so you can see exactly what's eating the window before compression kicks in.
+- **Context-usage meter** — a live "% full" meter of the session's context window. Click it to open the **Context Usage** popover with a token breakdown by category (system prompt, tool definitions, skills, memory, rules, MCP, subagent definitions, and the conversation itself) so you can see exactly what's eating the window before compression kicks in. When the focused chat's provider reports a subscription allowance (a usage-window plan, or a provider that publishes its own usage windows), the popover also shows a **Plan allowance** section: how much of each window is used and when it resets. The two are different meters: context is this chat's working memory, measured in tokens, while the allowance is shared by every chat on that plan, so a new chat or **Compact conversation** frees context but never resets the allowance. Local and custom endpoints, pay-as-you-go keys and multi-account pools show no allowance section. In a split view the section follows the focused pane's own chat, and a window drops out the moment it resets, even with the popover open. When the provider's usage endpoint refuses a refresh (rate limited) or the refresh fails, the last reading stays visible for up to six hours, greyed out and marked with when it was read and when Hermes will try again; it is never shown as a live figure or as an exhausted plan, and signing in to a different account removes the previous account's reading at once. The model picker's usage chip follows the same rule.
 - **Cache hit rate and tokens per second** — off by default; turn them on from the right-click menu. Cache hit rate is the share of this session's prompt tokens served from the provider's prompt cache (cached tokens cost less, so higher is cheaper — you can watch a session get cheaper as it warms up). Tokens per second is output throughput averaged over the last 10 model calls. Both update live during a turn.
 - **Customizable items** — right-click the status bar (**Show in status bar**) to choose what appears: the context meter, cache hit rate, tokens per second, workspace, model, approvals, turn/session timers, terminal, Command Center, backend version, and more — or hide the bar entirely (**Cmd/Ctrl+Shift+S** toggles it). The workspace item's menu offers **Open containing folder** only when the focused session runs on this computer; a session on a remote machine keeps its folder there, so use **Reveal in filetree** instead. When the OS file manager cannot find a path, the app says so instead of doing nothing.
+- **Reorder items** — drag a status-bar item to move it (a click still opens it). From the keyboard, focus an item, press Space or Enter to pick it up, move it with the arrow keys, and press Space or Enter to drop it (Escape cancels). **Reset order** in the right-click menu restores the default order.
 
 Chatting against a Hermes instance on another machine instead of the bundled local backend? See [Connecting to a remote backend](#connecting-to-a-remote-backend) below — and for the full sign-in provider reference (Nous Portal OAuth, username/password, deployment session tokens, self-hosted OIDC, and `webapp.public_url`), see [Webapp Authentication](./features/webapp-auth.md).
 
@@ -327,6 +336,8 @@ desktop:
 Changing any of these values invalidates only that agent's disk-discovery cache and starts a policy-compliant refresh. **Hide from sidebar** remains a separate per-item curation action.
 
 With **Group by → Projects**, each project row previews its three most recent sessions. A project with more ends in a **Show all N sessions** row that expands the rest in place; the sidebar menu's **Show all sessions** toggle removes the preview cap for every project at once.
+
+To reorder projects, drag a project row onto another, or use **Move up** / **Move down** in the project's menu. The order is saved per agent.
 
 #### Choosing a model
 
@@ -430,6 +441,10 @@ The **Memory Graph** (command palette → *Memory Graph*, or the status-bar item
 ### Quick Entry
 
 Quick Entry is a small always-available composer summoned by a **global hotkey from anywhere on your system** — fire off a prompt without switching to (or even opening) the main window. Enable it in **Settings → Advanced → Quick Entry**; the default shortcut is **Ctrl/Cmd+Shift+Space** and you can set your own (it needs at least one modifier). If another app already owns the chord, the settings row tells you so you can pick a different one.
+
+**Window…** attaches another app's window to the prompt without switching to it. Type part of a window's title or app name, pick it, and a small preview with its label appears next to **Send to**; remove it with **×** before sending if it is the wrong one. Windows are listed as *App — Title*, and two windows with the same title in one app are numbered. The list is read fresh each time and stays on your device; only the window you picked and saw is captured, and it goes with that one prompt to the chat in front. If the window closes before you pick it, the capture fails and nothing is attached; Hermes never substitutes a screenshot of your display or another window. On macOS this needs Screen Recording permission.
+
+On Linux, **Window…** requires X11 or XWayland, `xprop`, and `xwininfo`. Hermes only lists windows with a verifiable process ID and a separate window-manager frame. Managers such as bspwm put windows directly under the shared X11 root, so Hermes cannot distinguish a closed window from a replacement that reuses its ID. Window capture is unavailable there; you can still send text. A reparenting window manager such as JWM supports capture.
 
 ### Voice
 
@@ -625,7 +640,7 @@ chats decide who replies: [Agents](./bot-mode.md).
 - **Session-list overhaul** — a reworked session list with archiving and general session hygiene to keep the list manageable as it grows.
 - **Search sessions by id** — find a specific session directly by its id.
 - **Concurrent multi-agent sessions** — run sessions across multiple [agents](./profiles.md) at the same time, and reference a session in another agent with cross-agent `@session` links.
-- **Export / import an agent** — share a whole setup as a single file. **⌘K → Export agent…** (or right-click an agent square in the rail) writes a `.tar.gz` with skills, memory, persona, crons, plugins, and settings; API keys are stripped. Exporting from the desktop also bundles your appearance and interface — skin, light/dark mode, custom themes, the agent's rail color, and your window layout — so an imported agent arrives looking the way the sender had it. Import via **⌘K → Import agent…** or the button beside the rail's **+**; it applies the overlay and drops you into the new agent. The same archive works with `/export` / `/import` in chat and `hermes profile export` / `import` from a shell. See [Export and import an agent file](./profile-distributions.md#export-and-import-a-profile-file).
+- **Export / import an agent** — share a whole setup as a single file. **⌘K → Export agent…** (or right-click an agent square in the rail) writes a `.tar.gz` with skills, memory, persona, crons, plugins, and settings; API keys are stripped. Exporting from the desktop also bundles your appearance and interface — skin, light/dark mode, custom themes, the agent's rail color, and your window layout — so an imported agent arrives looking the way the sender had it. Import via **⌘K → Import agent…** or the button beside the rail's **+**; it applies the overlay and drops you into the new agent. The same archive works with `/backup export` / `/backup import` in chat and `hermes profile export` / `import` from a shell. See [Export and import an agent file](./profile-distributions.md#export-and-import-a-profile-file).
 
 ## Updating
 
@@ -709,11 +724,15 @@ The packaged app ships the Electron shell and a native React chat surface. On fi
 
 By default the app starts and manages its own **local** backend. You can instead point it at a Hermes backend running on another machine — a VPS, a home server, or a Mini behind Tailscale.
 
+:::tip[Want a turnkey setup without self-hosting?]
+If you'd rather skip managing a background gateway, tunnels, or TLS reverse proxies altogether, **[Hermes Cloud](https://portal.nousresearch.com/cloud)** in Nous Portal is the turnkey hosted option — sign in once and connect from both the **Hermes Desktop** app and the **Hermes Mobile** app with no self-hosting required.
+:::
+
 Everything connection-related lives on one settings page: **Settings → Machines**. (Older builds split this across separate **Gateway** and **Connections** pages — those are now unified, and old `?tab=connections` deep links redirect to the unified page.)
 
 **Settings → Machines → Primary machine → Connection mode** offers the alternatives to the local machine:
 
-- **Remote machine** — enter the URL of a `hermes serve` backend you run yourself and sign in. This is the mode the rest of this section walks through.
+- **Remote machine** — enter the URL of a remote **Hermes gateway** Webapp listener you run yourself and sign in. This is the mode the rest of this section walks through.
 - **Hermes Cloud** — sign in once to Hermes Cloud in your default browser and pick from the agents on your account; no URL to paste. If your account spans several organizations you choose one in the browser during sign-in (switching organization means signing in again), the app discovers that organization's agents, and connecting to one switches the session over automatically — see [Desktop Native Sign-In](../guides/desktop-native-signin.md#hermes-cloud). The status bar shows the cloud connection while it's active.
 
 Machine connections are **app-level**: the Machines page manages which machines this desktop can connect to, and agents are discovered *from* the machines you connect. Sessions select one machine at a time, while the adjacent agent rail selects an agent discovered on that machine.
@@ -736,37 +755,51 @@ Side-by-side routing is live: each registered machine dials its own backends and
 
 
 :::info[The remote backend is the running Hermes gateway]
-"Remote backend" means the **Hermes gateway** running on the remote machine with the Webapp listener enabled (`hermes webapp --host 0.0.0.0 --no-open`, default port `9120`). The desktop app does not start a remote gateway for you; keep it running under `systemd`, `launchd`, or Docker (`hermes gateway install`), and the app attaches to it. Legacy standalone `hermes serve` processes (port `9119`, deprecated) use the same sign-in settings if you are still migrating off them.
+"Remote backend" means the **Hermes gateway** running on the remote machine with the Webapp listener enabled (default port `9120`). The desktop app does not start a remote gateway for you; keep it running in the background via Desktop (**Settings → System → Startup** → **Run Hermes in the background at login**) or from the CLI (`hermes gateway status` to check, `hermes gateway install` if not yet installed), and the app attaches to it.
 :::
 
-The connection has two halves: on the backend you protect it with an **auth provider**, and in the app you enter the backend's URL and sign in. Binding the backend to a non-loopback address automatically engages its auth gate, and the provider you configure is what lets the desktop app through.
+The connection has two halves: on the remote host you protect the gateway Webapp with **Nous Portal OAuth** behind an HTTPS tunnel or TLS reverse proxy, and in the app you enter the `https://` URL and sign in. Setting `webapp.public_url` (or binding to a non-loopback address) automatically engages the sign-in gate, and the provider you configure is what lets the **Hermes Desktop** app, the **Hermes Mobile** app ([Hermes Mobile](./mobile.md)), and browsers through.
 
-**Pick a provider based on where the backend lives:**
+**Recommended sign-in & transport:**
 
-- **OAuth — preferred for anything reachable beyond your own machine.** This is the browser sign-in path for a VPS, public host, or other remote backend, and it is not tied to one identity provider. Nous Research is the common hosted option: register the Webapp with `hermes webapp register` (or manage registrations on the Portal [`/local-dashboards`](https://portal.nousresearch.com/local-dashboards) page). A self-hosted OIDC provider works the same way.
-- **Username/password — local / trusted-network use only.** The simplest option when the backend is on the same trusted LAN or reachable only over a VPN (e.g. Tailscale). It protects a single shared credential with no external identity provider, so **do not use it for a backend exposed to the public internet** — reach for OAuth there instead.
+- **Sign-in — Nous Portal OAuth (recommended).** Authenticate through your Nous account via **Hermes Desktop** (**Settings → Providers** + **Settings → Machines → Web access → My own URL**) or the CLI (`hermes auth add nous` + `hermes webapp register --public-url`), and manage or revoke registered Webapp clients anytime at [Nous Portal (`/local-dashboards`)](https://portal.nousresearch.com/local-dashboards). A [self-hosted OIDC provider](./features/webapp-auth.md#self-hosted-oidc) works the same way if your organization requires its own IdP.
+- **Transport — Tailscale Serve or Cloudflare Tunnel (recommended safe methods).** Keep `webapp.host` on loopback `127.0.0.1` (port `9120`) and terminate HTTPS through **Tailscale Serve** (private tailnet HTTPS) or **Cloudflare Tunnel** (your own domain, no open router ports). A TLS-terminating reverse proxy (Caddy, nginx, Traefik) works the same way.
+- **Username/password basic auth is discouraged.** It uses a single shared password with no MFA or external IdP; use it only as a last resort on an offline or isolated LAN where OAuth/OIDC is unavailable, and never on an internet-facing host.
 
-The rest of this section shows the username/password path because it's the quickest to stand up on a trusted network; for the OAuth path see [Webapp Authentication → Nous Research](./features/webapp-auth.md#nous-research).
+:::danger[Never directly port-forward Hermes without SSL/TLS]
+A signed-in remote backend can read and write your `.env` (API keys, secrets) and run agent commands. **Never directly port-forward port `9120` to the public internet without a TLS-terminating reverse proxy or tunnel (SSL/TLS) in place.** Always keep `webapp.host` on `127.0.0.1:9120` behind **Tailscale Serve**, **Cloudflare Tunnel**, or a TLS reverse proxy paired with **Nous Portal OAuth**.
+:::
 
 ### On the backend (the remote machine)
 
-Set a username and password with `hermes webapp password`, then serve the Webapp on a reachable address:
+Enable **Nous Portal OAuth** for your remote HTTPS URL (Tailscale Serve `ts.net` hostname or Cloudflare Tunnel hostname), either in the **Hermes Desktop** app or from the CLI:
+
+- **In Hermes Desktop:** Connect **Nous Portal** under **Settings → Providers** (`Accounts`), then open **Settings → Machines → Web access → My own URL**, paste your `https://<your-hostname>` address, and click **Start**.
+- **From the CLI (or headless hosts):**
 
 ```bash
-# 1. Set the username and password (stores an scrypt hash + persistent signing secret in config.yaml)
-hermes webapp password --username admin
+# 1. Sign in to Nous Portal on the host (if not already signed in)
+hermes auth add nous
 
-# 2. Serve the gateway Webapp on a reachable address (engages the sign-in gate)
-hermes webapp --host 0.0.0.0 --no-open
+# 2. Register your HTTPS URL with Nous Portal OAuth (manage registrations at portal.nousresearch.com/local-dashboards)
+hermes webapp register --public-url https://<your-hostname>
+
+# 3. Start (or reload) the gateway Webapp on loopback 127.0.0.1:9120 and confirm it is serving
+hermes webapp --host 127.0.0.1 --port 9120 --no-open
+hermes gateway restart --detach   # required if the Webapp was already running on 127.0.0.1:9120 so it loads the new URL & OAuth client
+hermes webapp --status
 ```
 
-For headless scripts, containers, or systemd services, pass the password via stdin (`hermes webapp password --username admin --password-stdin < /run/secrets/webapp_password`) or configure `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` (or `_PASSWORD`), and `HERMES_DASHBOARD_BASIC_AUTH_SECRET` in `~/.hermes/.env` (mode 0600). Full configuration surface (config.yaml keys, every env var, the rate limiter): [Webapp Authentication → Username and password](./features/webapp-auth.md#username-password).
+Front `http://127.0.0.1:9120` with one of the two recommended safe HTTPS methods (and make sure the gateway stays running via **Settings → System → Startup → Run Hermes in the background at login** or `hermes gateway status` / `hermes gateway install`):
 
-The gateway serves both the Webapp and your messaging channels (Telegram, Discord, Slack, etc.) in one process — keep it running under `systemd`, `launchd`, or Docker (`hermes gateway install`) so it survives logout and reboots. (If you still run a legacy standalone `hermes serve` process instead of the gateway Webapp, it reads the same sign-in provider settings.)
+- **Tailscale Serve (private tailnet HTTPS):** run `tailscale serve status` first (to avoid replacing an existing port-443 mapping), then `tailscale serve --bg 9120` to get your `https://<machine>.<tailnet>.ts.net` URL. Never use `tailscale funnel` for private access.
+- **Cloudflare Tunnel (HTTPS on your domain, no open router ports):** point your tunnel's published application route (`https://<your-hostname>`) to `http://127.0.0.1:9120`.
 
-:::warning
-A signed-in remote backend can read and write your `.env` (API keys, secrets) and run agent commands. The **username/password** setup shown above is for a trusted network — never expose a password-protected backend directly to the open internet; put it behind a VPN. [Tailscale](https://tailscale.com/) is the clean option: bind to the machine's tailscale IP (`--host <tailscale-ip>`) and use `http://<tailscale-ip>:9120` as the Remote URL so only your tailnet can reach it. To reach a backend over the public internet, use an OAuth identity provider instead.
-:::
+Manage or revoke OAuth registrations at [Nous Portal (`/local-dashboards`)](https://portal.nousresearch.com/local-dashboards). See [Webapp Authentication → Tailscale Serve & Cloudflare Tunnel](./features/webapp-auth.md#example-tailscale-serve) and [Hermes Mobile](./mobile.md) for full tunnel steps, push notification pairing, and proxy notes.
+
+The gateway serves both the Webapp and your messaging channels (Telegram, Discord, Slack, etc.) in one process — check `hermes gateway status` or install it as a service (`hermes gateway install`) so it survives logout and reboots.
+
+*(Offline/isolated LAN fallback only: if OAuth/OIDC is not available, basic username/password auth is documented under [Webapp Authentication → Username and password](./features/webapp-auth.md#username-password), though it is discouraged and must never be exposed to the public internet.)*
 
 ### In the app
 
@@ -774,9 +807,10 @@ There are two ways in, both under **Settings → Machines**.
 
 **Add a saved connection** — **Saved connections → Add connection**, then choose **Remote machine**:
 
-1. Enter a unique **Name** and the **Gateway URL**, such as
-   `http://<backend-host>:9120` (reverse-proxy path prefixes such as `/hermes`
-   work).
+1. Enter a unique **Name** and the **Machine URL**, such as
+   `https://<your-hostname>` (no port when using Tailscale Serve or Cloudflare
+   Tunnel; `http://<backend-host>:9120` on a trusted LAN; reverse-proxy path
+   prefixes such as `/hermes` work).
 2. Under **Authentication**, choose **Session token** (the default) or **Sign in**.
    These are the only two controls; the form has no username or password fields.
    - **Session token** — paste the dashboard session token used for REST and
@@ -786,7 +820,7 @@ There are two ways in, both under **Settings → Machines**.
      providers and labels the action to match. A username/password backend
      gets a plain **Sign in** button ("This machine uses a username and
      password"); clicking it opens the backend's `/login` page in an app
-     window, where you enter the credentials from step 1. An OAuth backend gets
+     window, where you enter the configured credentials. An OAuth backend gets
      **Sign in with `<provider>`** (e.g. *Sign in with Nous Research*), which
      runs that provider's browser sign-in. If the probe fails or returns no
      providers, the label stays **Sign in with your identity provider**.

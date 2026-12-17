@@ -85,6 +85,7 @@ def check_config_version(*, raise_on_parse_error: bool = False) -> tuple[int, in
 
 def note_first_stamp(
     home, on_disk: dict, to_write: dict, *, pinned_out: list[str] | None = None,
+    preserve_keys: set[tuple[str, ...]] | None = None,
 ) -> list[str]:
     """``save_config`` is about to give *home*'s config.yaml (*on_disk*: missing or never stamped) its first
     ``_config_version`` outside a migration, so the steps up to that version never see this home. Do into
@@ -101,7 +102,7 @@ def note_first_stamp(
     from hermes_cli.left_core_migration import LEFT_CORE, record_core_use
     for version in sorted({feature.left_at for feature in LEFT_CORE if feature.left_at}):
         record_core_use(home, to_write, version, first_stamp=True)
-    return adopt_agent_browser_env(home, to_write, pinned_out=pinned_out)
+    return adopt_agent_browser_env(home, to_write, pinned_out=pinned_out, preserve_keys=preserve_keys)
 
 
 def stamp_new_config(home, config: dict, *, pinned_out: list[str] | None = None) -> list[str]:

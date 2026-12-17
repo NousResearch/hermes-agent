@@ -312,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp gekanselleer. MCP-gereedskap onveranderd."
     always_followup: "ℹ️ Toekomstige `/reload mcp`-oproepe sal sonder bevestiging loop. Heraktiveer via `approvals.mcp_reload_confirm: true` in config.yaml."
+    always_save_failed: "⚠️ Kon nie daardie voorkeur stoor nie, so `/reload mcp` sal volgende keer weer vra. Stel `approvals.mcp_reload_confirm: false` in config.yaml om dit permanent stil te maak."
     confirm_prompt: "⚠️ **Bevestig /reload mcp**\n\nOm MCP-bedieners te herlaai, herbou die gereedskapsstel vir hierdie sessie en **maak die verskaffer se prompt-kasie ongeldig** — die volgende boodskap sal alle invoertokens herstuur. Op modelle met lang konteks of hoë redenering kan dit duur wees.\n\nKies:\n• **Eenmaal Goedkeur** — herlaai nou\n• **Altyd Goedkeur** — herlaai nou en stop hierdie prompt permanent\n• **Kanselleer** — laat MCP-gereedskap onveranderd\n\n_Teks-alternatief: antwoord `/approve`, `/always`, of `/cancel`._"
     header: "🔄 **MCP-bedieners herlaai**\n"
     reconnected: "♻️ Herverbind: {names}"
@@ -320,6 +321,7 @@ gateway:
     none_connected: "Geen MCP-bedieners verbind nie."
     tools_available: "\n🔧 {tools} gereedskap beskikbaar van {servers} bediener(s)"
     failed: "❌ MCP-herlaai het misluk: {error}"
+    not_connected: "⚠️ Het nie verbind nie: {names}"
   reload_skills:
     header: "🔄 **Vaardighede herlaai**\n"
     no_new: "Geen nuwe vaardighede opgespoor nie."
@@ -1501,6 +1503,8 @@ slash:
     model-runtime: "Wissel die codex app-server-looptyd vir OpenAI/Codex-modelle"
     status-egress: "Wys Docker-uitgangsinstaanbediener-status"
     help-pages: "Blaai deur alle opdragte en vaardighede (bladsy vir bladsy)"
+    reload-mcp: "Herlaai MCP-bedieners vanaf konfigurasie"
+    reload-skills: "Deursoek {home}/skills/ weer vir nuwe of verwyderde vaardighede"
   rewind:
     description: "Spoel terug na 'n vroeëre opdrag om dit te wysig & weer te stuur, of vurk van daar af (Esc Esc)"
   approve:
@@ -2396,7 +2400,6 @@ cli:
     unrecognized_choice: "🟡 Onbekende keuse '{raw}'. /{command} gekanselleer."
     cancelled: "🟡 /{command} gekanselleer. {unchanged}"
     re_enable_hint: "   Heraktiveer via `approvals.{setting}: true` in config.yaml."
-    persist_opt_out_failed: "⚠️  Kon nie uitkies-keuse stoor nie — {once_verb} eenmalig."
     persist_failed_proceeding: "⚠️  Kon nie uitkies-keuse stoor nie — gaan eenmalig voort."
     choice_prompt: "Keuse [1/2/3]: "
     destructive_title: "⚠️  /{command} — vernietig gesprekstoestand"
@@ -3315,8 +3318,6 @@ cli:
     choice_cancel: "Kanselleer"
     choice_cancel_hint: "laat MCP-gereedskap onveranderd"
     unchanged: "MCP-gereedskap onveranderd."
-    always_msg: "🔒 Toekomstige /reload mcp-oproepe sal sonder bevestiging loop."
-    once_verb: "herlaai"
     reloading: "🔄 Herlaai MCP-bedieners..."
     reconnected: "♻️  Herverbind: {names}"
     added: "➕ Bygevoeg: {names}"

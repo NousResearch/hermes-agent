@@ -58,6 +58,7 @@ import {
   ensureGatewayForProfile,
   gatewayActivationEpoch,
   isActivePrimary,
+  primaryGatewayProfile,
   pruneSecondaryGateways,
   reconnectSecondaryGateways,
   reportPrimaryGatewayState,
@@ -1318,20 +1319,21 @@ export function useGatewayBoot({
       }
     })
 
-    // Read PER EVENT, never once at boot: under multiplex-only this one socket
-    // serves every local profile, and the profile moves under it while the
-    // socket stays open. A boot-time capture stamps every later profile's
-    // events with whatever was active when the gateway booted.
-    const sourceProfileNow = () => normalizeProfileKey($activeGatewayProfile.get())
+    // Only a profile riding this socket can override its home profile. A
+    // foreground secondary owns neither the primary's events nor its requests.
+    const sourceProfileNow = () =>
+      isActivePrimary() ? normalizeProfileKey($activeGatewayProfile.get()) : primaryGatewayProfile()
 
     const offEvent = gateway.onEvent(event => {
-      // The composer reads the wire per owner connection; the primary's own route names it.
+      const route = $primaryGatewayRoute.get()
+      const descriptor = isActivePrimary() ? $connection.get() : null
+
       if (event.type === 'gateway.ready') {
         reconnectGate.noteReady((event.payload as { replay_epoch?: unknown } | undefined)?.replay_epoch)
-        recordConnectionWire(primaryWireSource($primaryGatewayRoute.get(), $connection.get()), gateway.sessionWire)
+        recordConnectionWire(primaryWireSource(route, descriptor), gateway.sessionWire)
       }
 
-      const connectionId = activeGatewayConnectionId()
+      const connectionId = route.connectionId ?? descriptor?.connectionId?.trim()
       const sourceProfile = canonicalOwnerProfile(event) ?? sourceProfileNow()
 
       const scopedEvent = {
@@ -1340,18 +1342,11 @@ export function useGatewayBoot({
         ...(connectionId ? { connectionId } : {})
       }
 
-      // On a shared host backend the socket no longer PROVES the profile the
-      // way a pooled secondary's closure did, so nothing stamps ownership and
-      // runtimeSessionOwner() stays blank for every non-primary local profile
-      // — the live sessions/cron sync dies and falls back to slow polling.
-      // The shared-primary descriptor is exactly the topology where the active
-      // profile is the authority for this socket's traffic. (The marker is the
-      // LAST rung of knownOwnerForSession, so durable stored identity still
-      // outranks it — #97511.)
-      const ownedEvent =
-        $connection.get()?.sharedPrimary === true ? stampSecondaryProfileOwner(scopedEvent, sourceProfile) : scopedEvent
-
-      deliverGatewayEvent(ownedEvent)
+      // A shared host without a registry id needs the shown profile's provenance
+      // for live session sync. Durable stored identity still outranks this marker.
+      deliverGatewayEvent(
+        descriptor?.sharedPrimary === true ? stampSecondaryProfileOwner(scopedEvent, sourceProfile) : scopedEvent
+      )
     })
 
     // Secondary sockets reach the same handler through the registry's onServerRequest.

@@ -145,6 +145,71 @@ export const isRetired = (account: AccountRow): boolean => account.disabled === 
 
 export const accountName = (account: ConnectorAccountRow): string => text(account.alias) ?? account.label
 
+/** A shown name already given to an account, remembered with the name it numbered. */
+export interface KeptAccountName {
+  base: string
+  label: string
+}
+
+/**
+ * Each account's shown name, in list order. A name two or more accounts share gets a number. An account keeps
+ * the label `keep` remembers for its id while its name is unchanged, so a reorder or a new account never moves
+ * a number to another account; `keep` is updated with every label given. A translated form is used only when
+ * it is non-blank and carries both the name and the number; otherwise `<name> (n)`. No two names ever match.
+ */
+export function distinctAccountNames(
+  accounts: readonly ConnectorAccountRow[],
+  numbered: (name: string, n: number) => string,
+  keep: Map<string, KeptAccountName> = new Map()
+): string[] {
+  const names = accounts.map(accountName)
+  const shared = (name: string) => names.indexOf(name) !== names.lastIndexOf(name)
+  const taken = new Set(names.filter(name => !shared(name)))
+  const shown: (string | undefined)[] = names.map(name => (shared(name) ? undefined : name))
+
+  // Remembered labels first, so they hold their numbers.
+  accounts.forEach((account, index) => {
+    const kept = keep.get(account.connection_id)
+
+    if (shown[index] === undefined && kept && kept.base === names[index] && !taken.has(kept.label)) {
+      shown[index] = kept.label
+      taken.add(kept.label)
+    }
+  })
+
+  const candidate = (name: string, n: number) => {
+    const translated = numbered(name, n)
+
+    return translated.trim() && translated.includes(name) && translated.includes(String(n))
+      ? translated
+      : `${name} (${n})`
+  }
+
+  return accounts.map((account, index) => {
+    const name = names[index]
+    let label = shown[index]
+
+    if (label === undefined) {
+      let n = 1
+      label = candidate(name, n)
+
+      // A label always carries n, so once n outgrows any translation every label is distinct: this ends.
+      while (taken.has(label)) {
+        n += 1
+        label = candidate(name, n)
+      }
+
+      taken.add(label)
+    }
+
+    if (label !== name) {
+      keep.set(account.connection_id, { base: name, label })
+    }
+
+    return label
+  })
+}
+
 const rank = (account: ConnectorAccountRow) => (account.active ? 0 : 1)
 
 /** One app's live accounts, active first, then newest. Retired accounts are left out. */

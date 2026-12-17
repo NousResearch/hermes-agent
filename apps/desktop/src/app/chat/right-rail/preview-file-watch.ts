@@ -4,9 +4,9 @@ import { type RefObject, useCallback, useEffect, useMemo, useState } from 'react
 
 import { sessionFileOwnerScope } from '@/api/client'
 import type { Translations } from '@/i18n'
-import { desktopFsCacheKey, isDesktopFsRemoteMode, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import { desktopFsCacheKey, isDesktopFsRemoteMode, isReadFileErrorResult, readDesktopFileDataUrl, readDesktopFileText } from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
-import { remoteHtmlPreviewDocument, validatedRemoteHtmlDataUrl } from '@/lib/local-preview'
+import { composeRemotePreview, decodeRemoteHtml, validatedRemoteHtmlDataUrl } from '@/lib/local-preview'
 import type { PreviewTarget } from '@/store/preview'
 import { $connection } from '@/store/session'
 
@@ -135,7 +135,44 @@ export function usePreviewFileWatch(
   }, [appendConsoleEntry, copy, fsScopeKey, reloadPreview, sessionId, target.kind, target.url])
 }
 
-/** Keeps an authenticated remote/browser HTML preview's sanitized `srcDoc` fresh
+// Transient targets start in source mode. Only an explicit Preview selection
+// requests full markup. Never put that payload in the tab store or editor.
+function useFullHtml(target: PreviewTarget, key: string, enabled: boolean, reload: number, sessionId?: string) {
+  const [snapshot, setSnapshot] = useState<{ key: string; preview: ReturnType<typeof composeRemotePreview> }>()
+
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
+    let active = true
+
+    const accept = (preview: ReturnType<typeof composeRemotePreview>) => {
+      if (active) {
+        // As with inline HTML, a failed refresh keeps this file's last good
+        // document. Never reuse it across files, sessions or connections.
+        setSnapshot(previous => (!preview && previous?.key === key ? previous : { key, preview }))
+      }
+    }
+
+    void readDesktopFileText(target.path || target.source, { sessionId }, true)
+      .then(result => {
+        // An older gateway ignores full_html and sends only the first 512 KiB.
+        const valid = !result.truncated && !result.binary && result.mimeType === 'text/html'
+
+        accept(active && valid ? composeRemotePreview(result.text) : null)
+      })
+      .catch(() => accept(null))
+
+    return () => {
+      active = false
+    }
+  }, [enabled, key, reload, sessionId, target.path, target.source])
+
+  return snapshot?.key === key ? snapshot : undefined
+}
+
+/** Keeps an authenticated remote/browser HTML preview's isolated `srcDoc` fresh
  *  when `reload()` is called after a file-change event, without mutating `$previewTabs`. */
 export function useRemoteHtmlPreviewData(
   target: PreviewTarget,
@@ -144,6 +181,8 @@ export function useRemoteHtmlPreviewData(
 ): {
   dataUrl: string | undefined
   document: null | string
+  scripts: boolean
+  fullRead: boolean
   reload: () => void
 } {
   const fsScopeKey = desktopFsCacheKey(useStore($connection))
@@ -151,12 +190,14 @@ export function useRemoteHtmlPreviewData(
   const [reloadState, setReloadState] = useState<{ forKey: string; seq: number }>({ forKey: '', seq: 0 })
   const [refreshed, setRefreshed] = useState<{ dataUrl: string; forKey: string } | null>(null)
 
+  const full = useFullHtml(target, key, isRemoteHtml && !target.dataUrl, reloadState.seq, sessionId)
+
   const reload = useCallback(() => {
     setReloadState(prev => ({ forKey: key, seq: prev.seq + 1 }))
   }, [key])
 
   useEffect(() => {
-    if (!isRemoteHtml || reloadState.seq === 0 || reloadState.forKey !== key) {
+    if (!isRemoteHtml || !target.dataUrl || reloadState.seq === 0 || reloadState.forKey !== key) {
       return
     }
 
@@ -189,9 +230,10 @@ export function useRemoteHtmlPreviewData(
   }, [isRemoteHtml, key, reloadState.forKey, reloadState.seq, sessionId, target.dataUrl, target.path, target.source, target.url])
 
   const dataUrl = refreshed?.forKey === key ? refreshed.dataUrl : target.dataUrl
-  const document = useMemo(() => (isRemoteHtml && dataUrl ? remoteHtmlPreviewDocument(dataUrl) : null), [dataUrl, isRemoteHtml])
+  const inline = useMemo(() => (isRemoteHtml && dataUrl ? composeRemotePreview(decodeRemoteHtml(dataUrl)) : null), [dataUrl, isRemoteHtml])
+  const preview = full?.preview ?? inline
 
-  return { dataUrl, document, reload }
+  return { dataUrl, document: preview?.document ?? null, scripts: preview?.scripts ?? false, fullRead: Boolean(full), reload }
 }
 
 /** Handles watch-driven background refreshes for `LocalFilePreview`: while the

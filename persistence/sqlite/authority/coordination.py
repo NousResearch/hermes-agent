@@ -25,6 +25,7 @@ from persistence.authority.coordination import (
     COMPLETION_DELIVERIES, DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_FAILURE_WINDOW_SECONDS,
     DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_MAX_DURABLE_PENDING, DELEGATION_MAX_RETAINED_TERMINAL,
     DELEGATION_ORPHAN_STALE_SECONDS, DELEGATION_REPLAY_MAX_AGE_SECONDS, DELEGATION_RETENTION_SECONDS,
+    DROPPED_DELIVERY_LIST_MAX, DropReason, DroppedDelivery, stored_drop_reason,
     TURN_LEASE_SWEEP_GRACE_SECONDS, DelegationRecord, DelegationRecovery, DeliveryState, FinishedDelegationRow,
     HandoffState, HandoffStatus, InflightDelegation, OrphanCompletion, OwnerStamp, PendingCompletion, PendingHandoff,
     RecordedOwner, cancelled_delegation_payload,
@@ -108,8 +109,9 @@ def _replay_pending(conn, rows, now: float) -> tuple[PendingCompletion, ...]:
         if age_basis and (now - age_basis) > DELEGATION_REPLAY_MAX_AGE_SECONDS:
             conn.execute("""UPDATE async_delegations SET delivery_state='dropped',
                           delivery_claim=NULL, delivery_claimed_at=NULL,
-                          updated_at=?
-                   WHERE delegation_id=? AND delivery_state='pending'""", (now, delegation_id))
+                          updated_at=?, drop_reason=?, dropped_at=?
+                   WHERE delegation_id=? AND delivery_state='pending'""",
+                         (now, DropReason.REPLAY_EXPIRED.value, now, delegation_id))
             _delegation_logger.warning("Async delegation %s: pending completion is %.1fh old "
                                        "(cap %.1fh); terminally dropping the replay (result remains queryable).",
                                        delegation_id, (now - age_basis) / 3600.0,
@@ -607,8 +609,10 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                 if (attempts or 0) >= DELEGATION_MAX_DELIVERY_ATTEMPTS:
                     # Its last claimant died holding the final attempt; converge like release_delivery.
                     conn.execute("""UPDATE async_delegations SET delivery_state='dropped',
-                                  delivery_claim=NULL, delivery_claimed_at=NULL, updated_at=?
-                           WHERE delegation_id=? AND delivery_state='pending'""", (now, delegation_id))
+                                  delivery_claim=NULL, delivery_claimed_at=NULL, updated_at=?,
+                                  drop_reason=?, dropped_at=?
+                           WHERE delegation_id=? AND delivery_state='pending'""",
+                                 (now, DropReason.ATTEMPTS_EXHAUSTED.value, now, delegation_id))
                     _exhausted_warning(delegation_id)
                     continue
                 orphans.append((delegation_id, payload, completed_at, dispatched_at))
@@ -651,10 +655,12 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         now = time.time()
         def _do(conn):
             capped = conn.execute("""UPDATE async_delegations SET delivery_state='dropped',
-                          delivery_claim=NULL, delivery_claimed_at=NULL, updated_at=?
+                          delivery_claim=NULL, delivery_claimed_at=NULL, updated_at=?,
+                          drop_reason=?, dropped_at=?
                    WHERE delegation_id=? AND delivery_state='pending'
                      AND delivery_claim=? AND delivery_attempts>=?""",
-                (now, delegation_id, claim_id, DELEGATION_MAX_DELIVERY_ATTEMPTS))
+                (now, DropReason.ATTEMPTS_EXHAUSTED.value, now, delegation_id, claim_id,
+                 DELEGATION_MAX_DELIVERY_ATTEMPTS))
             if capped.rowcount == 1:
                 _exhausted_warning(delegation_id)
                 return True
@@ -674,12 +680,31 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                WHERE delegation_id=? AND delivery_state='pending' AND delivery_claim=?""",
             (time.time(), delegation_id, claim_id))
 
-    def drop_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
+    def drop_delivery(self, *, delegation_id: DelegationId, claim_id: str,
+                      reason: DropReason = DropReason.UNSPECIFIED) -> bool:
+        code = DropReason(reason).value  # a code outside the vocabulary raises before any write
+        now = time.time()
         return self._update_delivery("""UPDATE async_delegations SET delivery_state='dropped',
                       updated_at=?, delivery_claim=NULL,
-                      delivery_claimed_at=NULL
+                      delivery_claimed_at=NULL, drop_reason=?, dropped_at=?
                WHERE delegation_id=? AND delivery_state='pending'
-                 AND delivery_claim=?""", (time.time(), delegation_id, claim_id))
+                 AND delivery_claim=?""", (now, code, now, delegation_id, claim_id))
+
+    # Metadata only: one indexed-by-parent read, no payload column.
+    def list_dropped_deliveries(self, *, parent_session_id: str,
+                                limit: int = 20) -> tuple[DroppedDelivery, ...]:
+        limit = min(int(limit), DROPPED_DELIVERY_LIST_MAX)
+        if not parent_session_id or limit < 1:
+            return ()
+        def _read(conn):
+            return conn.execute("""SELECT delegation_id, drop_reason, dropped_at FROM async_delegations
+                   WHERE parent_session_id=? AND delivery_state='dropped'
+                   ORDER BY dropped_at IS NULL, dropped_at DESC, delegation_id LIMIT ?""",
+                (parent_session_id, limit)).fetchall()
+        with translated():
+            rows = self._ledger_read(_read)
+        return tuple(DroppedDelivery(delegation_id=DelegationId(row[0]), drop_reason=stored_drop_reason(row[1]),
+                                     dropped_at=row[2]) for row in rows)
 
     def complete_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
         now = time.time()
@@ -694,9 +719,10 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     def reopen_admitted_completion(self, *, delegation_id: DelegationId) -> Optional[PendingCompletion]:
         now = time.time()
         def _do(conn):
-            exhausted = conn.execute("""UPDATE async_delegations SET delivery_state='dropped', updated_at=?
+            exhausted = conn.execute("""UPDATE async_delegations SET delivery_state='dropped', updated_at=?,
+                          drop_reason=?, dropped_at=?
                    WHERE delegation_id=? AND delivery_state='delivered' AND delivery_attempts>=?""",
-                (now, delegation_id, DELEGATION_MAX_DELIVERY_ATTEMPTS))
+                (now, DropReason.ATTEMPTS_EXHAUSTED.value, now, delegation_id, DELEGATION_MAX_DELIVERY_ATTEMPTS))
             if exhausted.rowcount == 1:
                 _exhausted_warning(delegation_id)
                 return None
@@ -725,14 +751,15 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         def _read(conn):
             return conn.execute("""SELECT origin_session, state, dispatched_at, completed_at,
                           result_json, delivery_state, delivery_attempts,
-                          origin_session_id
+                          origin_session_id, drop_reason, dropped_at
                    FROM async_delegations WHERE delegation_id=?""", (delegation_id,)).fetchone()
         with translated():
             row = self._ledger_read(_read)
         return None if row is None else DelegationRecord(
             delegation_id=delegation_id, origin_session=row[0], state=row[1], dispatched_at=row[2],
             completed_at=row[3], result=json.loads(row[4]) if row[4] else None,
-            delivery_state=DeliveryState(row[5]), delivery_attempts=row[6], origin_session_id=row[7] or "")
+            delivery_state=DeliveryState(row[5]), delivery_attempts=row[6], origin_session_id=row[7] or "",
+            drop_reason=stored_drop_reason(row[8]), dropped_at=row[9])
 
     # A session's delegations finished inside the failure window, newest first; the caller expands failed
     # tasks.

@@ -25,7 +25,7 @@ from persistence.workers.compression import WorkerCooldown, WorkerCooldownSnapsh
 from persistence.workers.compression_reads import WorkerLineageView
 from persistence.workers.delegations import (
     WorkerDelegationChild, WorkerDelegationClaim, WorkerDelegationCompletion, WorkerDelegationDispatch,
-    WorkerDelegationPayload, WorkerDelegationView, delegation_payload,
+    WorkerDelegationDrop, WorkerDelegationPayload, WorkerDelegationView, delegation_payload,
 )
 from persistence.workers.executions import (
     AdmissionWorkerScope, ChildExecution, ChildReservation, WorkerAuxiliaryUsage, WorkerExecutionId,
@@ -402,6 +402,11 @@ class SQLiteWorkerExecutionRepository:
         return WorkerDelegationView(**self._ledger('delegation.read', delegation_payload(delegation_id), epoch,
                                                    execution_id, session_id, generation, sequence, worker_pid,
                                                    worker_birth))
+
+    def list_delegation_drops(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, worker_pid: int, worker_birth: float, request: WorkerDelegationPayload | None = None) -> tuple[WorkerDelegationDrop, ...]:
+        payload = {} if request is None else request.payload
+        return tuple(WorkerDelegationDrop(**row) for row in self._ledger(
+            'delegation.drops', payload, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth))
 
     def _delivery(self, action: str, claim: WorkerDelegationClaim | WorkerDelegationPayload, *identity: Any) -> bool:
         return bool(self._ledger('delegation.' + action, delegation_payload(claim), *identity))

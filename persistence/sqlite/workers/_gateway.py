@@ -16,6 +16,7 @@ from typing import Any, Callable
 from persistence.authority.coordination import (
     COMPLETION_DELIVERIES, DELEGATION_COMPLETION_STATUSES, DELEGATION_EVENT_KEYS,
     DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORIGIN_SOURCES, DELEGATION_ROUTE_KEYS, DELEGATION_TASK_KEYS,
+    DropReason,
 )
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
@@ -277,7 +278,7 @@ def _read(holder, conn, session_id, payload, *, execution_id):
     _shape(payload, {'delegation_id'})
     row = _owned(conn, session_id, execution_id, payload['delegation_id'])
     return {'value': {key: row[key] for key in ('delegation_id', 'origin_session', 'state', 'dispatched_at',
-        'completed_at', 'delivery_state', 'delivery_attempts', 'origin_session_id')} |
+        'completed_at', 'delivery_state', 'delivery_attempts', 'origin_session_id', 'drop_reason', 'dropped_at')} |
         {'result': json.loads(row['result_json']) if row['result_json'] else None}}
 
 
@@ -296,26 +297,55 @@ def _claim(holder, conn, session_id, payload, *, execution_id):
     return {'value': changed == 1}
 
 
+#: The most rows ``delegation.drops`` returns.
+WORKER_DELEGATION_DROPS_LIMIT = 20
+
+
 # The ``delegation.ack``, ``drop``, ``defer`` and ``release`` updates of a claimed delivery.
 _DELIVERY_UPDATES = {
     'ack': "delivery_state='delivered',delivered_at=:now",
-    'drop': "delivery_state='dropped'",
+    'drop': "delivery_state='dropped',drop_reason=:reason,dropped_at=:now",
     'defer': 'delivery_attempts=MAX(0,delivery_attempts-1)',
-    'release': "delivery_state=CASE WHEN delivery_attempts>=:cap THEN 'dropped' ELSE delivery_state END",
+    'release': "delivery_state=CASE WHEN delivery_attempts>=:cap THEN 'dropped' ELSE delivery_state END,"
+               "drop_reason=CASE WHEN delivery_attempts>=:cap THEN :exhausted ELSE drop_reason END,"
+               "dropped_at=CASE WHEN delivery_attempts>=:cap THEN :now ELSE dropped_at END",
 }
+
+
+# ``delegation.drop``'s optional ``reason``: a :class:`DropReason` code; omitted (a legacy worker) is ``unspecified``.
+def _drop_reason(payload):
+    reason = payload.get('reason', DropReason.UNSPECIFIED.value)
+    if not isinstance(reason, str) or reason not in {code.value for code in DropReason}:
+        raise AuthorityRefusal('invalid_params')
+    return reason
 
 
 # One delivery update that also clears the claim, only while this claim still holds the pending delivery.
 def _delivery(holder, conn, session_id, payload, *, execution_id, action):
-    _shape(payload, {'delegation_id', 'claim_id'})
+    optional = {'reason'} if action == 'drop' and isinstance(payload, dict) and 'reason' in payload else set()
+    _shape(payload, {'delegation_id', 'claim_id'} | optional)
     _owned(conn, session_id, execution_id, payload['delegation_id'])
     _text(payload['claim_id'])
-    # Only constant, closed statement fragments enter this query.
+    reason = _drop_reason(payload) if action == 'drop' else None
+    # Only constant, closed statement fragments enter this query; the reason is a bound, validated code.
     changed = conn.execute('UPDATE async_delegations SET ' + _DELIVERY_UPDATES[action] +
         ",updated_at=:now,delivery_claim=NULL,delivery_claimed_at=NULL WHERE delegation_id=:delegation_id "
         "AND delivery_state='pending' AND delivery_claim=:claim_id",
-        payload | {'now': time.time(), 'cap': DELEGATION_MAX_DELIVERY_ATTEMPTS}).rowcount
+        {'delegation_id': payload['delegation_id'], 'claim_id': payload['claim_id'], 'now': time.time(),
+         'cap': DELEGATION_MAX_DELIVERY_ATTEMPTS, 'reason': reason,
+         'exhausted': DropReason.ATTEMPTS_EXHAUSTED.value}).rowcount
     return {'value': changed == 1}
+
+
+# ``delegation.drops``: the drop metadata of this session's dropped deliveries (``{}`` body), newest first.
+def _drops(holder, conn, session_id, payload, *, execution_id):
+    _shape(payload, set())
+    rows = conn.execute('''SELECT delegation_id,drop_reason,dropped_at FROM async_delegations
+        WHERE parent_session_id=? AND delivery_state='dropped'
+        ORDER BY dropped_at IS NULL,dropped_at DESC,delegation_id LIMIT ?''',
+        (session_id, WORKER_DELEGATION_DROPS_LIMIT)).fetchall()
+    return {'value': [{'delegation_id': row['delegation_id'], 'drop_reason': row['drop_reason'],
+                       'dropped_at': row['dropped_at']} for row in rows]}
 
 
 # ``delegation.unscheduled``: delete a running delegation whose submit was never scheduled.
@@ -337,7 +367,7 @@ def worker_delegation_handlers(execution_id, worker_pid, worker_birth, owner_sta
     _number(worker_birth)
     handlers: dict[str, Callable[..., Any]] = {name: partial(fn, execution_id=execution_id) for name, fn in {
         'complete': _complete, 'child': _child, 'read': _read, 'claim': _claim,
-        'unscheduled': _unscheduled}.items()}
+        'unscheduled': _unscheduled, 'drops': _drops}.items()}
     handlers['dispatch'] = partial(_dispatch, execution_id=execution_id, worker_pid=worker_pid,
                                    owner_started_at=owner_started_at, probe_refused=probe_refused)
     handlers.update({name: partial(_delivery, execution_id=execution_id, action=name) for name in _DELIVERY_UPDATES})

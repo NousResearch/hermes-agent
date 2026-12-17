@@ -23,6 +23,7 @@ __all__ = [
     "WorkerDelegationClaim",
     "WorkerDelegationCompletion",
     "WorkerDelegationDispatch",
+    "WorkerDelegationDrop",
     "WorkerDelegationLedger",
     "WorkerDelegationPayload",
     "WorkerDelegationView",
@@ -62,10 +63,11 @@ class WorkerDelegationChild:
 
 @dataclass(frozen=True, slots=True)
 class WorkerDelegationClaim:
-    """A delivery claim token on one delegation (claim, ack, drop, defer, release)."""
+    """A delivery claim token on one delegation (claim, ack, drop, defer, release). ``reason`` is ``delegation.drop``'s optional :class:`persistence.authority.coordination.DropReason` code: ``None`` leaves the key out of the payload (stored as ``unspecified``); a code outside the vocabulary, or a reason on any other verb, is ``invalid_params``."""
 
     delegation_id: str
     claim_id: str
+    reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +83,8 @@ def delegation_payload(value: Any) -> Any:
         return value.payload
     if isinstance(value, WorkerDelegationCompletion) and value.delivery == "pending":
         return {"event": value.event, "result": value.result}
+    if isinstance(value, WorkerDelegationClaim) and value.reason is None:
+        return {"delegation_id": value.delegation_id, "claim_id": value.claim_id}
     if is_dataclass(value):
         return {field.name: getattr(value, field.name) for field in fields(value)}
     return {"delegation_id": value}
@@ -99,6 +103,18 @@ class WorkerDelegationView:
     delivery_attempts: int
     origin_session_id: str
     result: Mapping[str, JsonValue] | None
+    #: The stored drop cause code and time; ``None`` until dropped and on rows dropped before they were recorded.
+    drop_reason: str | None = None
+    dropped_at: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerDelegationDrop:
+    """One ``delegation.drops`` row: a dropped delivery of the worker's session, metadata only."""
+
+    delegation_id: str
+    drop_reason: str | None
+    dropped_at: float | None
 
 
 class WorkerDelegationLedger(Protocol):
@@ -129,7 +145,7 @@ class WorkerDelegationLedger(Protocol):
         ...
 
     def drop_delegation_delivery(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, claim: WorkerDelegationClaim | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> bool:
-        """``delegation.drop``: as ``ack``, the delivery dropped."""
+        """``delegation.drop``: as ``ack``, the delivery dropped with the claim's ``reason`` (else ``unspecified``) and ``dropped_at`` stamped."""
         ...
 
     def defer_delegation_delivery(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, claim: WorkerDelegationClaim | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> bool:
@@ -137,7 +153,11 @@ class WorkerDelegationLedger(Protocol):
         ...
 
     def release_delegation_delivery(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, claim: WorkerDelegationClaim | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> bool:
-        """``delegation.release``: as ``ack``, the delivery dropped once its attempts reach ``DELEGATION_MAX_DELIVERY_ATTEMPTS``."""
+        """``delegation.release``: as ``ack``, the delivery dropped (``attempts_exhausted``) once its attempts reach ``DELEGATION_MAX_DELIVERY_ATTEMPTS``."""
+        ...
+
+    def list_delegation_drops(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, worker_pid: int, worker_birth: float, request: WorkerDelegationPayload | None = None) -> tuple[WorkerDelegationDrop, ...]:
+        """``delegation.drops`` (body ``{}``; ``request`` stands for a payload as sent): the drop metadata of the session's dropped deliveries, any execution's, newest first, at most 20; no payload is read. A non-empty body is ``invalid_params``."""
         ...
 
     def withdraw_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, delegation_id: str | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> None:

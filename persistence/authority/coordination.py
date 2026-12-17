@@ -18,7 +18,7 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from enum import StrEnum
+from enum import Enum, StrEnum
 from typing import Any, Callable, Literal, Optional, Protocol, runtime_checkable
 
 from ..core.errors import StoreContention
@@ -42,6 +42,7 @@ __all__ = [
     "DELEGATION_RETENTION_SECONDS",
     "DELEGATION_ROUTE_KEYS",
     "DELEGATION_TASK_KEYS",
+    "DROPPED_DELIVERY_LIST_MAX",
     "OBLIGATION_FLOOD_MARKER",
     "OBLIGATION_MAX_ATTEMPTS",
     "OBLIGATION_MAX_ROWS",
@@ -55,6 +56,8 @@ __all__ = [
     "DelegationRecovery",
     "DelegationState",
     "DeliveryState",
+    "DropReason",
+    "DroppedDelivery",
     "FailedObligationRow",
     "FinishedDelegationRow",
     "HandoffState",
@@ -71,6 +74,7 @@ __all__ = [
     "cancelled_delegation_payload",
     "flood_not_before",
     "is_flood_error",
+    "stored_drop_reason",
     "turn_lease_holder_pid",
 ]
 
@@ -315,6 +319,26 @@ class DelegationState(StrEnum):
     UNKNOWN = "unknown"
 
 
+class DropReason(str, Enum):
+    """Why a completion's delivery was terminally dropped: a closed set of snake_case codes, stored in ``drop_reason`` beside ``dropped_at``. ``unspecified`` is what a caller that names no reason records. Only the code is stored, never content."""
+
+    USER_BOUNDARY = "user_boundary"
+    OWNER_LOST = "owner_lost"
+    REPLAY_EXPIRED = "replay_expired"
+    ATTEMPTS_EXHAUSTED = "attempts_exhausted"
+    UNSPECIFIED = "unspecified"
+
+
+def stored_drop_reason(raw: Optional[str]) -> Optional[DropReason]:
+    """A stored ``drop_reason`` as a :class:`DropReason`: ``None`` for a row dropped before the column existed (no cause is invented), an unknown code ``unspecified``."""
+    if raw is None:
+        return None
+    try:
+        return DropReason(raw)
+    except ValueError:
+        return DropReason.UNSPECIFIED
+
+
 class DeliveryState(StrEnum):
     """A completion's delivery state: ``pending`` admits claims; ``delivered`` and ``dropped`` are terminal for claims."""
 
@@ -362,12 +386,28 @@ class DelegationRecord:
     delivery_state: DeliveryState
     delivery_attempts: int
     origin_session_id: str
+    #: Set together, in the write that terminally drops the delivery; ``None`` while it is not dropped and on rows dropped before the columns existed.
+    drop_reason: Optional[DropReason] = None
+    dropped_at: Optional[float] = None
 
     def __post_init__(self) -> None:
         if not self.delegation_id:
             raise ValueError("DelegationRecord.delegation_id must be non-empty")
         if self.delivery_attempts < 0:
             raise ValueError("DelegationRecord.delivery_attempts must be >= 0")
+
+
+@dataclass(frozen=True, slots=True)
+class DroppedDelivery:
+    """One row of ``list_dropped_deliveries``: the drop metadata only, no payload."""
+
+    delegation_id: DelegationId
+    drop_reason: Optional[DropReason]
+    dropped_at: Optional[float]
+
+
+#: The most rows ``list_dropped_deliveries`` returns, whatever ``limit`` asks.
+DROPPED_DELIVERY_LIST_MAX = 200
 
 
 @dataclass(frozen=True, slots=True)
@@ -592,8 +632,12 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """Under this claim: clear it and refund one attempt (not below 0)."""
         ...
 
-    def drop_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
-        """Under this claim: delivery ``dropped``."""
+    def drop_delivery(self, *, delegation_id: DelegationId, claim_id: str, reason: DropReason = DropReason.UNSPECIFIED) -> bool:
+        """Under this claim: delivery ``dropped`` with ``reason`` and ``dropped_at`` now stamped in the same write. Every automatic drop stamps its cause too: ``attempts_exhausted`` (release, orphan sweep, reopen past the budget) and ``replay_expired`` (replay or sweep past :data:`DELEGATION_REPLAY_MAX_AGE_SECONDS`). A refused drop writes nothing; ``defer`` never stamps."""
+        ...
+
+    def list_dropped_deliveries(self, *, parent_session_id: str, limit: int = 20) -> tuple[DroppedDelivery, ...]:
+        """The dropped deliveries whose ``parent_session_id`` is exactly this non-empty id (empty: ``()``), newest ``dropped_at`` first (unstamped legacy rows last, then by id), at most ``limit`` (capped at :data:`DROPPED_DELIVERY_LIST_MAX`; below 1: ``()``). Metadata only: one query, no payload columns read."""
         ...
 
     def complete_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:

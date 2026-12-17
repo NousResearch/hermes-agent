@@ -124,6 +124,8 @@ def _first_segments_not_marked_with_their_parent(cursor: sqlite3.Cursor) -> list
 # v33: data-only — re-tag delegate subagent rows that lost ``_delegate_from`` (see _run_data_migrations).
 # v34: data-only — adopt markerless subagent rows a user asked to hand off (same place).
 # v35: data-only — re-bind a continued subagent's ``_delegate_from`` to the row's own parent (same place).
+# (no bump) async_delegations.drop_reason/dropped_at: additive columns, caught up lazily by
+# _reconcile_columns; old rows keep NULL, so no data migration and no version change.
 SCHEMA_VERSION = 35
 
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the
@@ -483,7 +485,12 @@ CREATE TABLE IF NOT EXISTS async_delegations (
     -- async_delegations shapes depending on whether the delegation tool had
     -- ever run, breaking rebuild/replay pipelines that reconstruct state.db
     -- from the canonical schema (#94691).
-    origin_session_id TEXT NOT NULL DEFAULT ''
+    origin_session_id TEXT NOT NULL DEFAULT '',
+    -- Why and when the delivery was terminally dropped (persistence.authority.coordination.DropReason
+    -- code, never content); written together with delivery_state='dropped'. Older stores gain both
+    -- lazily through _reconcile_columns; rows dropped before then keep NULL.
+    drop_reason TEXT,
+    dropped_at REAL
 );
 
 -- Durable subagent records (persistence.authority.subagents): what delegate_task(action='continue') rebuilds a

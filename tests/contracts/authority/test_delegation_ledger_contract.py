@@ -13,6 +13,8 @@ from persistence.authority.coordination import (
     DelegationRecord,
     DelegationRecovery,
     DeliveryState,
+    DropReason,
+    DroppedDelivery,
     OwnerStamp,
     PendingCompletion,
     RecordedOwner,
@@ -357,3 +359,92 @@ def test_delegation_ledger_two_profile_isolation(backend, scope_a, scope_b, cloc
     assert coord_a.claim_delivery(delegation_id=did, claim_id="a") is True
     assert (coord_a.get_delegation(delegation_id=did).state, coord_b.get_delegation(delegation_id=did).state) == ("completed", "error")
     assert coord_a.complete_delivery(delegation_id=did, claim_id="b") is False
+
+
+# ── drop reasons ──────────────────────────────────────────────────────────────
+
+
+def test_drop_reason_is_a_closed_snake_case_vocabulary():
+    # CONTRACT: the stored codes are snake_case strings; ``unspecified`` stands for a legacy caller.
+    assert {reason.value for reason in DropReason} == {"user_boundary", "owner_lost", "replay_expired", "attempts_exhausted", "unspecified"}
+    assert all(isinstance(reason, str) and reason == reason.value for reason in DropReason)
+
+
+def test_an_explicit_drop_stamps_its_reason_and_time_and_a_defer_stamps_nothing(backend, scope_a, clock):
+    coord = backend.open(scope_a).coordination
+    did = dispatch(coord, "d-reason")
+    complete(coord, did)
+    assert coord.claim_delivery(delegation_id=did, claim_id="c1") is True
+    assert coord.defer_delivery(delegation_id=did, claim_id="c1") is True
+    record = coord.get_delegation(delegation_id=did)
+    assert (record.drop_reason, record.dropped_at) == (None, None)
+    assert coord.claim_delivery(delegation_id=did, claim_id="c2") is True
+    clock[0] = NOW + 5
+    assert coord.drop_delivery(delegation_id=did, claim_id="c2", reason=DropReason.USER_BOUNDARY) is True
+    record = coord.get_delegation(delegation_id=did)
+    assert (record.delivery_state, record.drop_reason, record.dropped_at) == (DeliveryState.DROPPED, DropReason.USER_BOUNDARY, NOW + 5)
+    # CONTRACT: a refused drop (claim no longer held) leaves the recorded cause alone.
+    clock[0] = NOW + 9
+    assert coord.drop_delivery(delegation_id=did, claim_id="c2", reason=DropReason.OWNER_LOST) is False
+    record = coord.get_delegation(delegation_id=did)
+    assert (record.drop_reason, record.dropped_at) == (DropReason.USER_BOUNDARY, NOW + 5)
+    legacy = dispatch(coord, "d-legacy-caller")
+    complete(coord, legacy)
+    assert coord.claim_delivery(delegation_id=legacy, claim_id="c") is True
+    assert coord.drop_delivery(delegation_id=legacy, claim_id="c") is True
+    assert coord.get_delegation(delegation_id=legacy).drop_reason is DropReason.UNSPECIFIED
+
+
+def test_automatic_drops_record_their_cause(backend, scope_a, clock):
+    coord = backend.open(scope_a).coordination
+    spent = dispatch(coord, "d-spent")
+    complete(coord, spent)
+    for attempt in range(DELEGATION_MAX_DELIVERY_ATTEMPTS):
+        assert coord.claim_delivery(delegation_id=spent, claim_id=f"c{attempt}") is True
+        assert coord.release_delivery(delegation_id=spent, claim_id=f"c{attempt}") is True
+    record = coord.get_delegation(delegation_id=spent)
+    assert (record.delivery_state, record.drop_reason, record.dropped_at) == (DeliveryState.DROPPED, DropReason.ATTEMPTS_EXHAUSTED, NOW)
+    old = dispatch(coord, "d-old", at=NOW - 49 * 3600)
+    complete(coord, old, at=NOW - 49 * 3600)
+    assert coord.take_replayable_completions() == ()
+    record = coord.get_delegation(delegation_id=old)
+    assert (record.delivery_state, record.drop_reason, record.dropped_at) == (DeliveryState.DROPPED, DropReason.REPLAY_EXPIRED, NOW)
+    reopened = dispatch(coord, "d-reopen")
+    complete(coord, reopened)
+    _delivered_after(coord, reopened, DELEGATION_MAX_DELIVERY_ATTEMPTS)
+    assert coord.reopen_admitted_completion(delegation_id=reopened) is None
+    assert coord.get_delegation(delegation_id=reopened).drop_reason is DropReason.ATTEMPTS_EXHAUSTED
+    orphan = dispatch(coord, "d-orphan")
+    complete(coord, orphan)
+    for attempt in range(DELEGATION_MAX_DELIVERY_ATTEMPTS - 1):
+        assert coord.claim_delivery(delegation_id=orphan, claim_id=f"o{attempt}") is True
+        assert coord.release_delivery(delegation_id=orphan, claim_id=f"o{attempt}") is True
+    assert coord.claim_delivery(delegation_id=orphan, claim_id="held") is True
+    clock[0] = NOW + 400
+    assert coord.sweep_orphaned_completions(now=clock[0], dead_owners=frozenset(), lost_ids=frozenset({orphan})) == ()
+    record = coord.get_delegation(delegation_id=orphan)
+    assert (record.delivery_state, record.drop_reason, record.dropped_at) == (DeliveryState.DROPPED, DropReason.ATTEMPTS_EXHAUSTED, NOW + 400)
+
+
+def test_list_dropped_deliveries_reads_one_parents_drop_metadata(backend, scope_a, clock):
+    # CONTRACT: exact parent match, newest drop first, at most ``limit``; an empty parent reads nothing; only metadata comes back.
+    coord = backend.open(scope_a).coordination
+
+    def dropped(did, reason, parent="parent-1"):
+        delegation_id = dispatch(coord, did, parent=parent)
+        complete(coord, delegation_id)
+        assert coord.claim_delivery(delegation_id=delegation_id, claim_id="c") is True
+        assert coord.drop_delivery(delegation_id=delegation_id, claim_id="c", reason=reason) is True
+        return delegation_id
+
+    first = dropped("d-a", DropReason.USER_BOUNDARY)
+    clock[0] = NOW + 1
+    second = dropped("d-b", DropReason.OWNER_LOST)
+    dropped("d-other", DropReason.OWNER_LOST, parent="parent-10")
+    complete(coord, dispatch(coord, "d-pending"))
+    rows = coord.list_dropped_deliveries(parent_session_id="parent-1")
+    assert rows == (DroppedDelivery(delegation_id=second, drop_reason=DropReason.OWNER_LOST, dropped_at=NOW + 1),
+                    DroppedDelivery(delegation_id=first, drop_reason=DropReason.USER_BOUNDARY, dropped_at=NOW))
+    assert coord.list_dropped_deliveries(parent_session_id="parent-1", limit=1) == rows[:1]
+    assert coord.list_dropped_deliveries(parent_session_id="") == ()
+    assert coord.list_dropped_deliveries(parent_session_id="parent") == ()

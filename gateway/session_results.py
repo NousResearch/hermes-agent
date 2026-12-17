@@ -72,6 +72,10 @@ def prepare_result(row, response, outcome, result=None):
     if outcome in ('failed', 'interrupted'):
         value['failed' if outcome == 'failed' else 'interrupted'] = True
         value['completed'] = False
+    from gateway.response_filters import is_intentional_silence_response
+    if outcome == 'completed' and not response and is_intentional_silence_response(value.get('final_response')):
+        # Delivery kept this turn silent; a retry or receipt replays that, not the marker or pre-transform prose.
+        result = {**result, 'result': {**value, 'final_response': '', 'pre_transform_response': None}}
     # Compact before redacting, so the walk covers this turn's output, not every earlier turn.
     from session_rules.results import compact_result
     return outcome, _redacted(compact_result(result, user_message=row['payload'].get('text')))

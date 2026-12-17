@@ -14,14 +14,22 @@ from agent.runtime_session_store import WorkerPersistenceError, WorkerRPC, _Owne
 @pytest.mark.parametrize('mode,operation,expected_epochs', [
     ('attached', 'transcript.append', [8]),
     ('ambiguous', 'transcript.append', [8]),
-    ('stale_epoch', 'transcript.append', [8]),
+    ('stale_epoch', 'transcript.append', [8, 9]),
+    ('no_handoff', 'transcript.append', [8]),
+    ('same_epoch', 'transcript.append', [8]),
+    ('repeated_stale', 'transcript.append', [8, 9]),
+    ('permission_denied', 'transcript.append', [8]),
+    ('stale_generation', 'transcript.append', [8]),
+    ('admission_conflict', 'transcript.append', [8]),
     ('reattached', 'transcript.append', [8, 9]),
+    ('stale_epoch', 'execution.finish', [8, 9]),
     ('no_handoff', 'execution.finish', [8]),
     ('same_epoch', 'execution.finish', [8]),
     ('repeated_stale', 'execution.finish', [8, 9]),
     ('ambiguous', 'execution.finish', [8]),
     ('permission_denied', 'execution.finish', [8]),
     ('stale_generation', 'execution.finish', [8]),
+    ('admission_conflict', 'execution.finish', [8]),
 ])
 def test_detached_rpc_send_epochs(mode, operation, expected_epochs):
     sent = []
@@ -49,8 +57,8 @@ def test_detached_rpc_send_epochs(mode, operation, expected_epochs):
             if len(sent) == 1:
                 if mode in ('ambiguous', 'reattached'):
                     raise queue.Empty
-                if mode in ('stale_epoch', 'permission_denied', 'stale_generation'):
-                    advance()  # These refusals stay terminal even after a handoff.
+                if mode in ('stale_epoch', 'permission_denied', 'stale_generation', 'admission_conflict'):
+                    advance()  # Only stale_epoch after verified newer-epoch handoff may retry once.
                     return {'error': {'message': mode}}
                 if mode == 'no_handoff':
                     return {'error': {'message': 'stale_epoch'}}
@@ -71,7 +79,7 @@ def test_detached_rpc_send_epochs(mode, operation, expected_epochs):
     params = dict(execution_id='fixture', epoch=7, generation=3, sequence=4,
                   operation=operation, payload={} if operation == 'execution.finish' else {
                       'messages': [{'role': 'assistant', 'content': 'fixture'}]})
-    if mode not in ('attached', 'reattached'):
+    if mode not in ('attached', 'reattached', 'stale_epoch'):
         error = 'worker_receipt_timeout' if mode == 'ambiguous' else mode
         if mode in ('no_handoff', 'same_epoch', 'repeated_stale'):
             error = 'stale_epoch'

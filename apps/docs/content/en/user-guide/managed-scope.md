@@ -31,6 +31,9 @@ Linux and macOS (native Windows has no default; see below):
 ```text
 /etc/hermes/
 ├── config.yaml     # managed config layer (wins over ~/.hermes/config.yaml)
+├── config.d/       # optional policy fragments, one per administrator or team
+│   ├── 10-security.yaml
+│   └── 20-it.yaml
 └── .env            # managed env layer (wins over ~/.hermes/.env + shell)
 ```
 
@@ -39,7 +42,7 @@ The directory and files are owned by `root` (directory mode `0755`, files
 filesystem permission is the enforcement mechanism** — a standard user can read
 the managed files but cannot edit them.
 
-Either file is optional. A missing managed directory or missing file simply
+Every file is optional. A missing managed directory or missing file simply
 means "no managed scope," and configuration resolves exactly as it does without
 the feature.
 
@@ -127,6 +130,30 @@ When the managed `config.yaml` pins a non-empty `terminal.backend`, an agent
 them and passes the keys as environment) loads as absent with a warning; without
 that pin the read error still stops Hermes.
 
+## Policy fragments from several administrators
+
+When more than one team owns policy (say security pins redaction and the model
+provider, IT pins the skin), each can ship its own file in
+`<managed directory>/config.d/` instead of editing one shared `config.yaml`.
+
+- Hermes reads `config.yaml` first, then every `*.yaml` / `*.yml` file in
+  `config.d/` in file-name order (character by character, so use numeric
+  prefixes such as `10-`, `20-`). Hidden files and other extensions are skipped.
+- Mappings merge per key. For a key two files both set, the **later file wins**;
+  any other value (a string, number or list) replaces the earlier one whole.
+- `hermes doctor` lists the files in merge order and every conflicting key with
+  the file that won, for example
+  `model.provider: config.d/20-it.yaml overrides config.d/10-security.yaml`.
+  A refusal from `hermes config set` names the file that pins the key.
+- A fragment that cannot be read or parsed is **not applied**: Hermes logs a
+  warning, the other files still apply, and `hermes doctor` reports the broken
+  file as a failure. Checks that must fail closed (an MCP server's trust
+  setting, a custom provider's declared route) stop with an error instead of
+  reading the remaining files as the whole policy.
+- In remote config mode (`HERMES_CONFIG_BACKEND=remote`) neither `config.yaml`
+  nor `config.d/` is read; Hermes warns about each file at startup and in
+  `hermes doctor`.
+
 ## Seeing what's managed
 
 ```bash
@@ -188,7 +215,6 @@ The following are intentionally **out of scope for v1** and may come later:
 
 - A hard boundary that the agent itself cannot escape.
 - Native managed locations on macOS and Windows (v1 is Linux/POSIX-first).
-- Drop-in fragment directories (`managed.d/`) for layered policy.
 - Signed / integrity-checked managed files.
 - Remote / device-management (MDM) delivery.
 - Tighter (group-scoped) permissions for managed secrets.

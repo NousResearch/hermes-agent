@@ -474,20 +474,21 @@ def test_unknown_top_level_key_warns_once(plane, caplog):
     assert caplog.text.count("unknown config key 'from_the_future'") == 1
 
 
-def test_managed_config_yaml_is_ignored_and_flagged(plane, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("rel", ["config.yaml", "config.d/10-it.yaml"])
+def test_managed_config_yaml_is_ignored_and_flagged(plane, tmp_path, monkeypatch, capsys, rel):
     from hermes_cli import managed_scope
     from hermes_cli.config import load_config
     from hermes_cli.env_loader import load_hermes_dotenv
     managed = tmp_path / "etc-hermes"
-    managed.mkdir()
-    (managed / "config.yaml").write_text(json.dumps({"display": {"personality": "managed"}}))
+    (managed / "config.d").mkdir(parents=True)
+    (managed / rel).write_text(json.dumps({"display": {"personality": "managed"}}))
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     managed_scope._CONFIG_CACHE.clear()
     plane.upper = {"display": {"personality": "remote"}}
 
     load_hermes_dotenv(hermes_home=plane.home)
 
-    assert "IGNORED" in capsys.readouterr().err
+    assert f"{managed / rel} exists but is IGNORED" in capsys.readouterr().err
     assert managed_scope.load_managed_config() == {}
     assert load_config()["display"]["personality"] == "remote"
 

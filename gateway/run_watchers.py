@@ -243,10 +243,11 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
                     key, idle_policy_seconds(live_agent), " | ".join(str(reply or "").splitlines()[:2]))
 
     def _compact_then_release(self, key: str, agent) -> bool:
-        """An agent-cache eviction (idle TTL, LRU cap): a budget ends at its keep-alives or at the release,
-        whichever comes first, so a chat whose cache edge is due at release (``claim_edge(releasing=True)``
-        ends the budget: no keep-alive after it) is compacted or offloaded through the cache-expiry job and
-        its evicted agent released after that. True when the gateway loop now owns the release (the LRU cap
+        """An agent-cache eviction (idle TTL, LRU cap): a live budget ends at the release once its
+        cache edge has arrived, so a chat whose edge is due at release (``claim_edge(releasing=True)``
+        ends the budget: no keep-alive after it) is compacted or offloaded through the cache-expiry job
+        and its evicted agent released after that; an eviction before the edge just releases, leaving
+        the still-warm cache window alone. True when the gateway loop now owns the release (the LRU cap
         evicts from a turn thread under the cache lock); False leaves the caller to release as before.
         Whatever happens to the job (it fails, it is cancelled before its first step, or the loop stops
         before the callback runs), the agent is released exactly once."""

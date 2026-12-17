@@ -230,7 +230,8 @@ def effective_cache_ttl(ttl: str | None, *, model: str = "", provider: str = "",
     return "5m" if clamped == "5m" or route_ttl_ceiling(provider, base_url) == "5m" else "1h"
 
 
-# Seconds per tier name: Anthropic markers (5m/1h), OpenAI GPT-5.6+ ``prompt_cache_options.ttl`` (30m/12h).
+# Seconds per tier name: Anthropic markers (5m/1h), OpenAI GPT-5.6+ ``prompt_cache_options.ttl`` (30m/12h),
+# and ``prompt_caching.implicit_ttl`` (72h).
 TTL_SECONDS = {"5m": 300, "30m": 1800, "1h": 3600, "12h": 43200, "72h": 259200}
 _CEILING_TIERS = ("5m", "1h")
 #: The prompt-cache clock's specs a provider profile may declare (``prompt_cache_spec``).

@@ -430,7 +430,8 @@ class PromptCacheWarmer:
     # -- the cache edge (steps 2 and 3) ----------------------------------------------------------
     def edge_decision(self, *, releasing: bool = False, now: Optional[float] = None) -> EdgeDecision:
         """The cache-edge decision without claiming it (``/context``, owners' diagnostics, tests).
-        ``releasing``: the owner is releasing the agent, which ends a live budget now."""
+        ``releasing``: the owner is releasing the agent; a live budget whose scheduled cache edge has
+        arrived ends now (before the edge, the still-warm window is left alone)."""
         now = time.time() if now is None else now
         with self._lock:
             compact = _compaction_reason(self.agent, self, releasing, now)
@@ -442,9 +443,10 @@ class PromptCacheWarmer:
         """:meth:`edge_decision`, validated and latched in one step under the warmer lock: ``"compact"``
         consumes the spent budget (the stretch compacts once; an attempt that commits nothing is not
         retried; at a release the live run is cancelled, so no keep-alive goes out after it) and
-        ``"offload"`` marks the stretch offloaded. The owner runs that action (compact through the
-        normal pipeline, offload through ``turn_proactive_prune.offload_cold_history``); nothing is
-        sent after either until the next user message."""
+        ``"offload"`` marks the stretch offloaded. A release before the scheduled edge claims nothing
+        and leaves the live run armed: the owner's release closes the agent, which cancels the warmer.
+        The owner runs that action (compact through the normal pipeline, offload through
+        ``turn_proactive_prune.offload_cold_history``); nothing is sent after either until the next user message."""
         with self._lock:
             action = self.edge_decision(releasing=releasing, now=now).action
             if action == "compact":

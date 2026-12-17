@@ -108,6 +108,45 @@ def test_a_5m_window_compacts_when_its_keep_alives_end_and_the_claim_keeps_the_t
     assert not maybe_upgrade_cache_tier(agent, now=_SENT + 290) and agent._cache_ttl == "5m"
 
 
+def test_a_release_before_a_72h_cache_edge_keeps_the_warm_window(tmp_path, monkeypatch):
+    """DeepSeek's configured 72h implicit cache: the gateway evicts an idle agent after 1h, 59h before
+    the 60h edge its run was scheduled for, and that release must not compact the still-warm prefix
+    (the 1h idle eviction once rewrote it, invalidated the stored clock and showed 缓存失效)."""
+    import agent.prompt_cache_clock as clock
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 72h\n",
+                                          encoding="utf-8")
+    agent = SimpleNamespace(
+        provider="deepseek", base_url="https://api.deepseek.com", model="deepseek-flash",
+        api_mode="chat_completions", session_id="s1", platform="cli", _cache_ttl=None,
+        _use_prompt_caching=False, _session_db=None, compression_enabled=True, _delegate_depth=0,
+        _last_activity_ts=_SENT,
+        context_compressor=SimpleNamespace(
+            compression_count=0, last_prompt_tokens=300_000, threshold_tokens=524_288, summary_target_ratio=0.2,
+            awaiting_real_usage_after_compression=False, get_active_compression_failure_cooldown=lambda: None),
+    )
+    monkeypatch.setattr(clock.time, "time", lambda: _SENT)
+    record_attempt_sent(agent, {"messages": [{"role": "user", "content": "hi"}]})
+    usage = normalize_usage(
+        {"prompt_tokens": 300_000, "completion_tokens": 2,
+         "prompt_tokens_details": {"cached_tokens": 299_000}},
+        provider="deepseek", api_mode="chat_completions")
+    record_cache_response(agent, usage, model=agent.model, provider=agent.provider,
+                          base_url=agent.base_url, api_mode=agent.api_mode)
+    window = pcl.guaranteed_window(agent)
+    assert window == (_SENT + 259_200, 259_200)
+    warmer = pcl.get_prompt_cache_warmer(agent)
+    warmer._run = SimpleNamespace(ttl_s=window[1], witness=clock.context_witness(agent),
+                                  next_warm_at=window[0] - window[1] / 6)
+
+    assert warmer.edge_decision(releasing=True, now=_SENT + 3600).compact == "budget_not_spent"
+    assert warmer.claim_edge(releasing=True, now=_SENT + 3600) is None
+    assert warmer._run is not None
+    assert clock.cache_window(agent).reason == "openai_spec_72h"
+    assert warmer.edge_decision(releasing=True, now=_SENT + 216_000).compact == "due"
+
+
 def test_one_hour_cache_write_is_billed_at_twice_input():
     split = CanonicalUsage(cache_write_tokens=1_000_000, cache_write_by_ttl=(("1h", 1_000_000),))
     five_minute = CanonicalUsage(cache_write_tokens=1_000_000)

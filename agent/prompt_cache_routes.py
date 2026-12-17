@@ -1,7 +1,8 @@
 """What Hermes has learned about how each route really caches, across sessions.
 
 The prompt-cache clock assumes a route keeps what its API spec promises (the tier a marked request asks
-for, 30 minutes for an automatic cache). Some routes do not: a model that writes every call and never
+for, 30 minutes for an automatic cache, or the route's configured ``prompt_caching.implicit_ttl``).
+Some routes do not: a model that writes every call and never
 reads back, one that re-writes the whole prefix on every hit, an automatic cache that is gone in minutes.
 This store learns that from the usage Hermes already receives (normal responses and keep-alives; it
 never sends a probe) and the warmer and marker policy consult it at decision time.
@@ -250,9 +251,10 @@ def marker_preference(provider: str, base_url: str, model: str, *, now: Optional
     if _rule(explicit, None) == "no-cache":
         return False
     implicit = data.get(route_key(provider, base_url, model, False)) or {}
-    from agent.prompt_caching import TTL_SECONDS
+    from agent.prompt_caching import TTL_SECONDS, route_implicit_ttl
 
-    if explicit.get("reads") and implicit and learned_lifetime(implicit, TTL_SECONDS["30m"]) is not None:
+    tier = TTL_SECONDS[route_implicit_ttl(provider, base_url) or "30m"]
+    if explicit.get("reads") and implicit and learned_lifetime(implicit, tier) is not None:
         return True
     return None
 

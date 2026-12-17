@@ -88,6 +88,37 @@ def test_plan_migrations_inputs_target_ver_config_only_and_refusals(tmp_path, mo
     assert not bump.doc_changed and bump.stamp_to == latest and bump.needs_write
 
 
+def test_migrates_empty_legacy_plugins_disabled_mapping_to_list():
+    current = MIGRATIONS[-1][0] - 1
+    raw = {"_config_version": current, "plugins": {"disabled": {}}}
+
+    plan = plan_migrations(raw, current, quiet=True)
+
+    assert plan.document["plugins"]["disabled"] == []
+    assert plan.stamp_to == MIGRATIONS[-1][0]
+    assert plan.doc_changed and plan.needs_write
+
+
+def test_stamp_independent_migration_repairs_empty_legacy_mapping_at_latest_version():
+    latest = MIGRATIONS[-1][0]
+    raw = {"_config_version": latest, "plugins": {"disabled": {}}}
+
+    plan = plan_migrations(raw, latest, target_ver=latest, quiet=True)
+
+    assert plan.document["plugins"]["disabled"] == []
+    assert plan.stamp_to == latest and plan.doc_changed and plan.needs_write
+
+
+def test_unversioned_migration_repairs_empty_legacy_mapping():
+    latest = MIGRATIONS[-1][0]
+    raw = {"plugins": {"disabled": {}}}
+
+    plan = plan_migrations(raw, 0, target_ver=latest, unversioned=True, quiet=True)
+
+    assert plan.document["plugins"]["disabled"] == []
+    assert plan.stamp_to == latest and plan.doc_changed and plan.needs_write
+
+
 def test_compute_migration_stamp_and_migration_due_for_doc():
     latest = MIGRATIONS[-1][0]
     assert compute_migration_stamp(12, latest, has_explicit_version=True, failed_step=None) == latest

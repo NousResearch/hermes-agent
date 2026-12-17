@@ -114,6 +114,14 @@ def _parse_home_selection(config_path: Path, read_config_doc) -> Optional[dict[s
     plugins = config.get("plugins") or {}
     for key in ("enabled", "disabled"):
         names = plugins.get(key)
+        if key == "disabled" and names == {}:
+            # Older plugin writers used an empty mapping for an empty selection. Accept it
+            # during the pre-migration launch path; config migration persists the list form.
+            plugins = dict(plugins)
+            plugins["disabled"] = []
+            config = dict(config)
+            config["plugins"] = plugins
+            names = []
         if names is not None and (not isinstance(names, list)
                                   or any(not isinstance(name, str) for name in names)):
             raise ValueError(f"plugins.{key} must be a list of names: {config_path}")

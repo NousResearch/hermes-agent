@@ -1090,6 +1090,19 @@ def _migrate_to_59(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             "which OpenAI deprecated). Set voice.gpt_live.model: gpt-live-1 to pin the old model.")
 
 
+def _migrate_to_60(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 59 → 60: older plugin writers serialized an empty disabled selection as a mapping. The
+    # selection is semantically empty, but PM requires the current list representation before the
+    # normal config migration can run during source-update completion.
+    plugins = config.get("plugins")
+    if not isinstance(plugins, dict) or plugins.get("disabled") != {}:
+        return
+    plugins["disabled"] = []
+    config["plugins"] = plugins
+    _record(results, quiet, "plugins.disabled={} → [] (legacy empty selection)",
+            "  ✓ Normalized legacy plugins.disabled mapping to an empty list")
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
@@ -1252,6 +1265,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (58, _migrate_to_58),
     # 58 → 59: a saved deprecated GPT-Live default model follows gpt-live-1.1 (see _migrate_to_59).
     (59, _migrate_to_59),
+    # 59 → 60: normalize the legacy empty mapping accepted by older plugin writers (see _migrate_to_60).
+    (60, _migrate_to_60),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or
@@ -1265,7 +1280,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
 #: provenance the config stamp says nothing about. v56 is in: a retired model id is dead whoever
 #: wrote it. v58 is in: an unset voice_chat_mode in an existing file was chained voice, and keeping
 #: it is the side that never starts billing a live engine (fresh installs are stamped 58 already).
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58})
+#: v60 is in because its empty legacy plugin mapping can be present at any config stamp.
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch
@@ -1275,7 +1291,7 @@ LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51
 #: changes no behaviour and never overrides a value something consumes. The value-based steps such a home also skipped (44 curator defaults, 45
 #: connections, 47 threshold_tokens) are NOT re-run: past the stamp, their trigger value may be
 #: the user's own choice.
-STAMP_INDEPENDENT_STEPS = frozenset({46, 50})
+STAMP_INDEPENDENT_STEPS = frozenset({46, 50, 60})
 
 
 def migration_due_for_doc(raw: dict[str, Any], current_ver: int, latest_ver: int) -> bool:

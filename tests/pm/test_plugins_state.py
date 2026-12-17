@@ -119,8 +119,7 @@ def test_missing_config_parser_is_not_an_empty_plugin_selection(homes, monkeypat
     assert (default_home / "config.yaml").read_bytes() == before
 
 
-
-@pytest.mark.parametrize("content", ["{ not yaml", "[]", "plugins: wrong", "plugins:\n  enabled: wrong", "memory: wrong"])
+@pytest.mark.parametrize("content", ["{ not yaml", "[]", "plugins: wrong", "plugins:\n  enabled: wrong", "plugins:\n  disabled:\n    stale: true", "memory: wrong"])
 def test_enabled_read_refuses_invalid_existing_config(homes, content):
     default_home, _ = homes
     config = default_home / "config.yaml"
@@ -129,6 +128,17 @@ def test_enabled_read_refuses_invalid_existing_config(homes, content):
     with pytest.raises(ValueError, match=re.escape(str(config))):
         pstate.enabled_plugins_ordered()
     assert config.read_bytes() == before
+
+
+def test_empty_legacy_disabled_mapping_is_read_as_empty_list(homes):
+    default_home, _ = homes
+    (default_home / "config.yaml").write_text("plugins:\n  disabled: {}\n", encoding="utf-8")
+
+    selection = pstate.read_home_selection(default_home)
+
+    assert selection is not None
+    assert selection["plugins"]["disabled"] == []
+
 
 def test_verify_skips_bad_secondary_but_admission_refuses_it(homes, caplog):
     from pm.workspace import enabled_member_dirs, enabled_plugin_dirs

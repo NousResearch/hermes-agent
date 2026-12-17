@@ -1618,15 +1618,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cron_mode": "deny",
         "single_query_mode": "deny",
         "unattended_mode": "deny",
-        # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
-        # commands touching /etc".
-        "smart_policy": "",
-        # After this many consecutive guardian DENYs in a session, the deny message escalates to a
-        # hard-stop (report to user / ask for /approve). Approval resets; 0 off.
+        "smart_policy": "",  # Extra rules appended to the smart-approval guardian's system prompt.
+        # Consecutive guardian DENYs before a hard stop (/approve); approval resets the count, 0 disables it.
         "denial_breaker_threshold": 3,
-        # Opt-in: offer a "This project" answer on local terminal command prompts. It approves that finding only
-        # while commands start inside the same git work tree on this profile (approval/project_grants.py).
-        "project_scope": False,
+        "project_scope": False,  # Opt in to grants for this profile and Git worktree (approval/project_grants.py).
         # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off.
         # Quote in YAML when starting with * or containing {}/!/: e.g. "git push --force*".
         "deny": [],

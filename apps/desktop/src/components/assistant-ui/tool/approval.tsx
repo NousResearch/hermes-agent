@@ -559,6 +559,19 @@ function DenyReasonForm({
   )
 }
 
+function commandApprovalOptions(request: ApprovalCardProps['request']) {
+  // false when the backend won't honor a permanent allow → hide "Always allow".
+  const allowPermanent = request.allowPermanent !== false
+  const choices = approvalChoices(request) ?? (request.smartDenied ? ['once', 'deny'] : undefined)
+  const allowSession = choices ? choices.includes('session') : true
+  // Opt-in: only when the gateway offered it and named the project folder (never inferred).
+  const allowProject = Boolean(choices?.includes('project') && request.projectRoot)
+  const allowAlways = choices ? choices.includes('always') : allowPermanent
+  const hasMoreOptions = allowSession || allowProject || allowAlways
+
+  return { allowAlways, allowProject, allowSession, hasMoreOptions }
+}
+
 const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }) => {
   const { t } = useI18n()
   const copy = t.assistant.approval
@@ -572,14 +585,7 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
   const present = stack.active
   const busy = submitting !== null || !present || stack.busy
 
-  // false when the backend won't honor a permanent allow → hide "Always allow".
-  const allowPermanent = request.allowPermanent !== false
-  const choices = approvalChoices(request) ?? (request.smartDenied ? ['once', 'deny'] : undefined)
-  const allowSession = choices ? choices.includes('session') : true
-  // Opt-in: only when the gateway offered it and named the project folder (never inferred).
-  const allowProject = Boolean(choices?.includes('project') && request.projectRoot)
-  const allowAlways = choices ? choices.includes('always') : allowPermanent
-  const hasMoreOptions = allowSession || allowProject || allowAlways
+  const { allowAlways, allowProject, allowSession, hasMoreOptions } = commandApprovalOptions(request)
   const hasCommand = request.command.trim().length > 0
   // A plugin `approve` rule escalates through the same gate with a synthetic
   // display target (`<tool> (plugin approval rule)`) while the real command /

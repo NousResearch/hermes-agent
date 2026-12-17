@@ -1819,6 +1819,7 @@ def run_conversation(
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
+    from agent.turn_usage import settle_moa_reference_spend
     from agent import turn_tool_tally
     from agent.voice_turn_route import end_voice_turn_route
     from agent.turn_observer_lifecycle import observe_turn_completion
@@ -1853,6 +1854,8 @@ def run_conversation(
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
             end_turn_prompt_cache_warming(agent)
+            # MoA advisor spend whose aggregator never returned usage is charged before the turn ends.
+            settle_moa_reference_spend(agent)
         observation.result = result
     fence_result_reply(result)
     # Joined before settle_held_final so a held transform sees the lead, unless a collapsed partial already ran it.

@@ -125,6 +125,58 @@ def _fold_moa_usage(agent, canonical_usage):
     return _moa_client, canonical_usage, _moa_ref_cost
 
 
+def settle_moa_reference_spend(agent: Any) -> None:
+    """Turn exit: charge MoA advisor spend no acting-model response carried (the aggregator failed,
+    was interrupted, or returned no usage) to the session each fan-out ran for. The current session
+    gets it in memory and in state.db; an earlier session (a late interrupted-advisor deposit landing
+    after the session changed) only in state.db. A usage-only delta: ``api_call_count=0`` and no
+    receipt entry, since each advisor's call is already on its own receipt line. Idempotent: the
+    facade pops what it hands out, so a second call finds nothing."""
+    drain = getattr(getattr(agent, "client", None), "drain_reference_usage", None)
+    if not callable(drain):
+        return
+    try:
+        pending = drain()
+    except Exception as exc:  # pragma: no cover - accounting never breaks a turn exit
+        logger.debug("MoA pending advisor spend drain failed: %s", exc)
+        return
+    from agent.prompt_cache_lifecycle import session_totals_lock
+
+    queued = False
+    for session_id, (usage, cost) in (pending if isinstance(pending, dict) else {}).items():
+        if not usage.total_tokens and cost is None:
+            continue
+        if session_id == agent.session_id:
+            with session_totals_lock(agent):
+                add_session_usage(agent, usage, prompt_tokens=usage.prompt_tokens,
+                                  completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens)
+                if cost is not None:
+                    agent.session_estimated_cost_usd += float(cost)
+        if session_id is None or not agent._session_db:
+            continue
+        try:
+            if session_id == agent.session_id and not agent._session_db_created:
+                agent._ensure_db_session()
+            queue_usage(
+                agent, session_id=session_id,
+                input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
+                reasoning_tokens=usage.reasoning_tokens, estimated_cost_usd=cost,
+                billing_provider=agent.provider, billing_base_url=agent.base_url, model=agent.model,
+                api_call_count=0, task=getattr(agent, "_turn_route_task", "") or "",
+            )
+            queued = True
+        except Exception as exc:  # silent loss here undercounts analytics
+            logger.debug("MoA pending advisor spend persistence failed (session=%s): %s", session_id, exc)
+    if queued:
+        from agent.agent_init_session import agent_interface
+        with suppress(Exception):
+            if (store := agent_interface(agent)) is not None:
+                store.usage.flush_usage()
+            else:
+                agent._session_db.flush_token_counts()
+
+
 def _with_declared_write_tier(usage: Any, event: Any) -> Any:
     """A route that honours the tier it was sent but reports no split (OpenRouter Claude) bills its
     writes at the requested tier: name it so pricing charges a 1h write at the 1h rate."""

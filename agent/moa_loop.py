@@ -30,6 +30,9 @@ from agent.usage_pricing import CanonicalUsage
 
 logger = logging.getLogger(__name__)
 
+# Default for the pending-spend session key: the facade's agent's session at call time.
+_CURRENT_SESSION = object()
+
 # Privacy filter (moa.privacy_filter: '' | display | full): PII classes agent.redact
 # leaves alone. The phone pattern requires explicit delimiters so line numbers,
 # dates, times, SHAs, IPs and versions never match.
@@ -1047,10 +1050,10 @@ class MoAChatCompletions:
         # Reference cache keyed on the advisory-view signature (HIT = no re-run, no re-emit).
         self._ref_cache_key: tuple | None = None
         self._ref_cache_outputs: list[tuple[str, str, Any]] = []
-        # Fan-out spend awaiting consume_reference_usage (nothing deposited on a HIT so
-        # spend counts once); the lock guards late-accounting callbacks on worker threads.
-        self._pending_reference_usage: Any = CanonicalUsage()
-        self._pending_reference_cost: Any = None
+        # Fan-out spend awaiting consume_reference_usage, keyed by the session the fan-out ran
+        # for (nothing deposited on a HIT so spend counts once): a late deposit after a session
+        # change still lands on its own session. The lock guards late callbacks on worker threads.
+        self._pending_reference: dict[Any, tuple[Any, Any]] = {}
         self._accounting_lock = threading.Lock()
         # Real aggregator slot so cost accounting prices the acting turn at its model.
         self.last_aggregator_slot: Any = None
@@ -1072,33 +1075,44 @@ class MoAChatCompletions:
         # cache-stable shape (agent/moa_alternation.py).
         self._merge_same_role_destinations: set[tuple[str, str]] = set()
 
-    def consume_reference_usage(self) -> tuple[Any, Any]:
-        """Pop pending fan-out ``(CanonicalUsage, cost_usd_or_None)`` and reset both
-        (so a streaming retry re-entering accounting cannot double-count)."""
+    def _owner_session(self) -> Any:
+        return getattr(self._agent, "session_id", None)
+
+    def consume_reference_usage(self, session_id: Any = _CURRENT_SESSION) -> tuple[Any, Any]:
+        """Pop the pending fan-out ``(CanonicalUsage, cost_usd_or_None)`` of *session_id* (default:
+        the agent's current session) so a retry re-entering accounting cannot double-count, and
+        spend another session's fan-out left behind is never folded into this one."""
+        key = self._owner_session() if session_id is _CURRENT_SESSION else session_id
         with self._accounting_lock:
-            usage = self._pending_reference_usage or CanonicalUsage()
-            cost = self._pending_reference_cost
-            self._pending_reference_usage = CanonicalUsage()
-            self._pending_reference_cost = None
-        return usage, cost
+            usage, cost = self._pending_reference.pop(key, (None, None))
+        return usage or CanonicalUsage(), cost
+
+    def drain_reference_usage(self) -> dict[Any, tuple[Any, Any]]:
+        """Pop every session's pending fan-out spend: ``{session_id: (CanonicalUsage, cost_or_None)}``."""
+        with self._accounting_lock:
+            pending, self._pending_reference = self._pending_reference, {}
+        return pending
 
     def last_reference_metrics(self) -> Any:
         """Per-advisor metrics from the most recent fan-out, or None (read-only)."""
         return self._last_reference_metrics
 
-    def _record_late_reference_accounting(self, label: str, accounting: Any) -> None:
-        """Done-callback for abandoned (still billing) futures: fold their real spend in."""
+    def _record_late_reference_accounting(self, label: str, accounting: Any, session_id: Any = _CURRENT_SESSION) -> None:
+        """Done-callback for abandoned (still billing) futures: fold their real spend in, on the
+        session the fan-out ran for (bound at dispatch), not whichever is current when it lands."""
         if not isinstance(accounting, _RefAccounting):
             return
-        self._fold_pending_accounting(*_sum_reference_accounting([(label, "", accounting)]))
+        self._fold_pending_accounting(*_sum_reference_accounting([(label, "", accounting)]), session_id=session_id)
         logger.debug("MoA: recorded late accounting for interrupted reference %s", label)
 
-    def _fold_pending_accounting(self, usage: Any, cost: Any) -> None:
+    def _fold_pending_accounting(self, usage: Any, cost: Any, session_id: Any = _CURRENT_SESSION) -> None:
         """Add (never overwrite) fan-out spend so late interrupted-reference deposits survive."""
+        key = self._owner_session() if session_id is _CURRENT_SESSION else session_id
         with self._accounting_lock:
-            self._pending_reference_usage = (self._pending_reference_usage or CanonicalUsage()) + usage
+            prior_usage, prior_cost = self._pending_reference.get(key, (CanonicalUsage(), None))
             if cost is not None:
-                self._pending_reference_cost = (self._pending_reference_cost or 0) + cost
+                prior_cost = (prior_cost or 0) + cost
+            self._pending_reference[key] = (prior_usage + usage, prior_cost)
 
     def consume_and_save_trace(self, session_id: Any = None, aggregator_output_fallback: Any = None) -> None:
         """Flush the pending full-turn trace to disk (no-op when nothing is pending).
@@ -1333,12 +1347,14 @@ class MoAChatCompletions:
         is never capped. None timeout = inherit auxiliary.moa_reference.timeout.
         """
         raw_reference_timeout = preset.get("reference_timeout")
+        fanout_session = self._owner_session()
         reference_outputs = _run_references_parallel(
             reference_models, ref_messages, temperature=_preset_temperature(preset, "reference_temperature"),
 
             progress_callback=lambda done, total, label: self._emit("moa.progress", refs_done=done, refs_total=total, label=label),
             reference_timeout=float(raw_reference_timeout) if raw_reference_timeout else None,
-            agent=self._agent, late_accounting_sink=self._record_late_reference_accounting,
+            agent=self._agent, late_accounting_sink=functools.partial(
+                self._record_late_reference_accounting, session_id=fanout_session),
         )
         # An interrupted fan-out is a partial snapshot: never cache it (a HIT would
         # replay placeholder notes every iteration).
@@ -1346,7 +1362,7 @@ class MoAChatCompletions:
         self._ref_cache_key = None if interrupted else cache_key
         self._ref_cache_outputs = [] if interrupted else list(reference_outputs)
         # Fold advisor spend into accounting exactly once per turn.
-        self._fold_pending_accounting(*_sum_reference_accounting(reference_outputs))
+        self._fold_pending_accounting(*_sum_reference_accounting(reference_outputs), session_id=fanout_session)
         # Stash the fan-out for trace persistence (aggregator parts filled in later).
         # Traces are persisted, so ANY active privacy mode redacts them.
         privacy_mode = self._privacy_mode
@@ -1478,8 +1494,11 @@ class MoAClient:
         self.chat = type("_MoAChat", (), {})()
         self.chat.completions = MoAChatCompletions(preset_name, reference_callback=reference_callback, agent=agent)
 
-    def consume_reference_usage(self) -> Any:
-        return self.chat.completions.consume_reference_usage()
+    def consume_reference_usage(self, session_id: Any = _CURRENT_SESSION) -> Any:
+        return self.chat.completions.consume_reference_usage(session_id)
+
+    def drain_reference_usage(self) -> Any:
+        return self.chat.completions.drain_reference_usage()
 
     @property
     def last_aggregator_slot(self) -> Any:

@@ -82,8 +82,7 @@ class TestLastReferenceMetricsAccessor:
     def test_read_does_not_disturb_usage_accounting(self):
         client = self._client()
         client.chat.completions._last_reference_metrics = [slot_metrics(_acct(), "label")]
-        client.chat.completions._pending_reference_usage = CanonicalUsage(input_tokens=5)
-        client.chat.completions._pending_reference_cost = 0.05
+        client.chat.completions._fold_pending_accounting(CanonicalUsage(input_tokens=5), 0.05)
 
         client.last_reference_metrics()
 

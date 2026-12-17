@@ -21,6 +21,10 @@ from typing import Any, Iterable, Optional
 
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
+from agent.safe_worker_policy import _current_policy
+from hermes_cli.config import get_config_path
+from hermes_cli.config_effective import _effective
+from hermes_cli.config_strict_read import require_readable_strict_config
 from approval import context as approval_context
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
@@ -554,13 +558,9 @@ def _worker_live_config() -> dict | None:
     the grant mid-turn too. So that one key is read from the live file (effective pipeline, as the
     bootstrap does); every other key stays frozen. A bypass worker (safe mode,
     ``--ignore-user-config``) never follows the profile file, at bootstrap or here."""
-    from agent.safe_worker_policy import _current_policy
     policy = _current_policy()
     if policy is None or policy.ignore_user_config:
         return None
-    from hermes_cli.config import get_config_path
-    from hermes_cli.config_effective import _effective
-    from hermes_cli.config_strict_read import require_readable_strict_config
     return _effective(require_readable_strict_config(get_config_path()))
 
 

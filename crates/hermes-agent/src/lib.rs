@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod checkpoints;
 pub mod compressor;
 pub mod delegate;
 pub mod engine;
@@ -14,7 +15,11 @@ pub mod observer;
 pub mod prompt;
 pub mod trajectory;
 
-pub use compressor::{CompressionOutcome, ContextCompressor};
+pub use checkpoints::{CheckpointInfo, CheckpointManager, DEFAULT_MAX_CHECKPOINTS, undo_hint};
+pub use compressor::{
+    COMPRESSION_TASK_ID, CompressionOutcome, ContextCompressor, MAX_TOOL_ARCHIVE_BYTES,
+    PruneReport, prune_old_tool_results,
+};
 pub use delegate::{
     DelegateCancelToken, DelegationStop, IntoSessionId, SubagentOutcome, SubagentSpec, run_subagent,
 };

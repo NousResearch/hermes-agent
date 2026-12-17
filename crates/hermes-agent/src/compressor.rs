@@ -2,8 +2,15 @@
 
 #![forbid(unsafe_code)]
 
-use hermes_core::{CompressionConfig, Message, Role, truncate_head_tail};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Component, Path, PathBuf};
+
+use hermes_core::{
+    CompressionConfig, HermesError, HermesResult, Message, Role, truncate_head_tail,
+};
 use hermes_providers::types::{ChatRequest, LlmProvider};
+use uuid::Uuid;
 
 /// Maximum characters of old transcript retained inside a fallback summary.
 const SUMMARY_EXCERPT_CHARS: usize = 4_000;
@@ -11,6 +18,23 @@ const SUMMARY_EXCERPT_CHARS: usize = 4_000;
 const COMPRESSED_CONTEXT_OPEN: &str = "<compressed_context>";
 /// Closing delimiter wrapping every generated context-compression summary.
 const COMPRESSED_CONTEXT_CLOSE: &str = "</compressed_context>";
+/// Stable task identifier recorded on context-compression runs across retries.
+pub const COMPRESSION_TASK_ID: &str = "compression";
+/// Maximum total bytes spilled to archive files during one [`prune_old_tool_results`] call (16 MiB).
+pub const MAX_TOOL_ARCHIVE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Result of one proactive [`prune_old_tool_results`] pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    /// Updated transcript with oversized older tool results replaced by compact stubs.
+    pub messages: Vec<Message>,
+    /// Number of older tool-result messages replaced during this pass.
+    pub pruned_count: usize,
+    /// Total UTF-8 bytes saved across replaced tool-result messages.
+    pub bytes_saved: usize,
+    /// Archive files written for spilled tool-result payloads.
+    pub archived_paths: Vec<PathBuf>,
+}
 
 /// Result of one context-compression pass.
 #[derive(Debug, Clone)]
@@ -108,19 +132,23 @@ impl ContextCompressor {
 
     /// Attempt provider-assisted summarization, falling back to the
     /// deterministic compactor on any provider or empty-summary failure.
+    ///
+    /// Preserves the stable [`COMPRESSION_TASK_ID`] (`"compression"`) task
+    /// identifier in outcome notes and warning diagnostics across retries
+    /// (upstream invariant `5163c253e53`).
     pub async fn compress_with_provider(
         &self,
         provider: &dyn LlmProvider,
         model: &str,
         messages: &[Message],
         context_window: usize,
-    ) -> hermes_core::HermesResult<CompressionOutcome> {
+    ) -> HermesResult<CompressionOutcome> {
         let fallback = self.compress(messages, context_window);
         if !fallback.compressed {
-            return Ok(fallback);
+            return Ok(tag_compression_task_note(fallback));
         }
         let Some(start) = Self::recent_start(messages, self.config.keep_recent_turns) else {
-            return Ok(fallback);
+            return Ok(tag_compression_task_note(fallback));
         };
 
         let mut transcript = String::new();
@@ -157,28 +185,29 @@ impl ContextCompressor {
             Ok(response) => {
                 let summary = response.message.content.trim();
                 if summary.is_empty() {
-                    Ok(fallback)
+                    Ok(tag_compression_task_note(fallback))
                 } else {
                     let wrapped = wrap_compressed_context(summary);
                     let outcome = Self::build_outcome(
                         messages,
                         start,
                         &wrapped,
-                        "provider-assisted summary; recent turns retained",
+                        "provider-assisted summary; recent turns retained [task=compression]",
                     );
                     if outcome.compressed {
                         Ok(outcome)
                     } else {
-                        Ok(fallback)
+                        Ok(tag_compression_task_note(fallback))
                     }
                 }
             }
             Err(error) => {
                 tracing::warn!(
+                    task = COMPRESSION_TASK_ID,
                     %error,
                     "provider compression failed; using deterministic fallback"
                 );
-                Ok(fallback)
+                Ok(tag_compression_task_note(fallback))
             }
         }
     }
@@ -448,6 +477,337 @@ fn role_label(role: Role) -> &'static str {
     }
 }
 
+/// Append the stable `compression` task tag when absent from an outcome note.
+fn tag_compression_task_note(mut outcome: CompressionOutcome) -> CompressionOutcome {
+    if !outcome.note.contains("task=compression") {
+        outcome.note.push_str(" [task=compression]");
+    }
+    outcome
+}
+
+/// Proactively replace oversized older [`Role::Tool`] payloads with compact stubs.
+///
+/// Index `0` (preserving prompt-cache immutability of the system prompt) and the
+/// trailing `keep_recent_messages` messages are never modified. For every earlier
+/// tool-result message whose `content.len() > max_tool_result_bytes`, `role`,
+/// `tool_call_id`, `name`, `reasoning`, `tool_calls`, and `created_at` remain intact
+/// so strict tool-call pairing is preserved.
+///
+/// When `archive_dir` is `Some`, each pruned payload is spilled to an exclusive `0600`
+/// `O_NOFOLLOW` file up to [`MAX_TOOL_ARCHIVE_BYTES`] total per call. Missing archive
+/// directories are created non-recursively with `0700` permissions on first spill,
+/// and existing directories are verified to be non-symlink and owner-only (`mode & 0o077 == 0`)
+/// without altering parent permissions. Payloads beyond the per-call archive cap are
+/// still pruned in memory without writing additional files.
+pub fn prune_old_tool_results(
+    messages: &[Message],
+    keep_recent_messages: usize,
+    max_tool_result_bytes: usize,
+    archive_dir: Option<&Path>,
+) -> HermesResult<PruneReport> {
+    prune_old_tool_results_with_cap(
+        messages,
+        keep_recent_messages,
+        max_tool_result_bytes,
+        archive_dir,
+        MAX_TOOL_ARCHIVE_BYTES,
+    )
+}
+
+fn prune_old_tool_results_with_cap(
+    messages: &[Message],
+    keep_recent_messages: usize,
+    max_tool_result_bytes: usize,
+    archive_dir: Option<&Path>,
+    max_archive_bytes: usize,
+) -> HermesResult<PruneReport> {
+    let mut archive_dir_ready = match archive_dir {
+        Some(dir) => inspect_existing_archive_dir(dir)?,
+        None => false,
+    };
+
+    let prune_end = messages.len().saturating_sub(keep_recent_messages);
+    let mut out = messages.to_vec();
+    let mut pruned_count = 0usize;
+    let mut bytes_saved = 0usize;
+    let mut archived_paths = Vec::new();
+    let mut total_archived_bytes = 0usize;
+
+    for (index, message) in out.iter_mut().enumerate().take(prune_end).skip(1) {
+        if message.role != Role::Tool || message.content.len() <= max_tool_result_bytes {
+            continue;
+        }
+        let original_bytes = message.content.len();
+        let stub = if let Some(dir) = archive_dir
+            && total_archived_bytes.saturating_add(original_bytes) <= max_archive_bytes
+        {
+            if !archive_dir_ready {
+                ensure_private_archive_dir(dir)?;
+                archive_dir_ready = true;
+            }
+            let archived_path = write_archived_tool_result(dir, index, message.content.as_bytes())?;
+            total_archived_bytes = total_archived_bytes.saturating_add(original_bytes);
+            let stub = format!(
+                "[tool result pruned: {original_bytes} bytes; archived at {}]",
+                archived_path.display()
+            );
+            archived_paths.push(archived_path);
+            stub
+        } else {
+            format!("[tool result pruned: {original_bytes} bytes]")
+        };
+        bytes_saved = bytes_saved.saturating_add(original_bytes.saturating_sub(stub.len()));
+        message.content = stub;
+        pruned_count += 1;
+    }
+
+    Ok(PruneReport {
+        messages: out,
+        pruned_count,
+        bytes_saved,
+        archived_paths,
+    })
+}
+
+/// Removes a freshly created archive file if writing or syncing fails.
+struct ArchiveFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl ArchiveFileGuard {
+    const fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ArchiveFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn validate_archive_dir_path(dir: &Path) -> HermesResult<()> {
+    if dir.as_os_str().is_empty() {
+        return Err(HermesError::Validation(
+            "archive directory path must not be empty".to_owned(),
+        ));
+    }
+    if dir
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(HermesError::Security(
+            "refusing parent-directory traversal in archive directory".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_archive_dir_metadata(meta: &fs::Metadata) -> HermesResult<()> {
+    if meta.file_type().is_symlink() {
+        return Err(HermesError::Security(
+            "refusing symlink archive directory".to_owned(),
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(HermesError::Validation(
+            "archive path is not a directory".to_owned(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(HermesError::Security(
+                "archive directory must be owner-only (mode 0700)".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn inspect_existing_archive_dir(dir: &Path) -> HermesResult<bool> {
+    validate_archive_dir_path(dir)?;
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            verify_archive_dir_metadata(&meta)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("inspect archive directory: {}", error.kind()),
+        ))),
+    }
+}
+
+fn ensure_private_archive_dir(dir: &Path) -> HermesResult<()> {
+    validate_archive_dir_path(dir)?;
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(HermesError::Io(std::io::Error::new(
+                error.kind(),
+                format!("create archive directory: {}", error.kind()),
+            )));
+        }
+    }
+    let meta = fs::symlink_metadata(dir).map_err(|error| {
+        HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("inspect archive directory: {}", error.kind()),
+        ))
+    })?;
+    verify_archive_dir_metadata(&meta)
+}
+
+fn write_archived_tool_result(dir: &Path, index: usize, bytes: &[u8]) -> HermesResult<PathBuf> {
+    let path = dir.join(format!("tool-result-{index}-{}.txt", Uuid::new_v4()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(unix_nofollow_flag());
+    }
+    let file = options.open(&path).map_err(|error| {
+        HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("create archived tool result: {}", error.kind()),
+        ))
+    })?;
+    let mut guard = ArchiveFileGuard::new(path.clone());
+    {
+        let mut file = file;
+        file.write_all(bytes).map_err(|error| {
+            HermesError::Io(std::io::Error::new(
+                error.kind(),
+                format!("write archived tool result: {}", error.kind()),
+            ))
+        })?;
+        file.sync_all().map_err(|error| {
+            HermesError::Io(std::io::Error::new(
+                error.kind(),
+                format!("sync archived tool result: {}", error.kind()),
+            ))
+        })?;
+    }
+    guard.disarm();
+    Ok(path)
+}
+
+#[cfg(unix)]
+const fn unix_nofollow_flag() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
+    const FLAG: i32 = 0x0100;
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "m68k",
+        )
+    ))]
+    const FLAG: i32 = 0x8000;
+
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64",
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64",
+        )
+    ))]
+    const FLAG: i32 = 0x0002_0000;
+
+    #[cfg(all(
+        target_os = "android",
+        any(target_arch = "x86", target_arch = "x86_64", target_arch = "riscv64")
+    ))]
+    const FLAG: i32 = 0x0002_0000;
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64",
+            )
+        ),
+        all(
+            target_os = "android",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv64",
+            )
+        ),
+    )))]
+    compile_error!("unsupported Unix target for O_NOFOLLOW");
+
+    FLAG
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::unnecessary_literal_bound)]
 mod tests {
@@ -684,5 +1044,148 @@ mod tests {
             "{COMPRESSED_CONTEXT_OPEN}a{COMPRESSED_CONTEXT_CLOSE}\n{COMPRESSED_CONTEXT_OPEN}b{COMPRESSED_CONTEXT_CLOSE}\nbody\n{COMPRESSED_CONTEXT_OPEN}c{COMPRESSED_CONTEXT_CLOSE}"
         );
         assert_eq!(strip_outer_compressed_context_blocks(&wrapped), "body");
+    }
+
+    #[test]
+    fn prune_old_tool_results_preserves_index_zero_recent_and_pairing() {
+        let call = ToolCall {
+            id: "c1".to_owned(),
+            name: "read".to_owned(),
+            arguments: serde_json::json!({}),
+        };
+        let multibyte = "é".repeat(200);
+        let messages = vec![
+            Message::system("SYS"),
+            Message::assistant("call", None, vec![call]),
+            Message::tool_result("c1", "read", "x".repeat(500)),
+            Message::tool_result("c2", "read", "short"),
+            Message::tool_result("c3", "read", multibyte.as_str()),
+            Message::tool_result("c4", "read", "y".repeat(500)),
+            Message::user("latest"),
+        ];
+
+        let report = prune_old_tool_results(&messages, 2, 100, None).unwrap();
+        assert_eq!(report.pruned_count, 2);
+        assert!(report.bytes_saved > 0);
+        assert_eq!(report.archived_paths.len(), 0);
+        assert_eq!(report.messages[0], messages[0]);
+        assert_eq!(report.messages[1], messages[1]);
+        assert_eq!(report.messages[2].role, Role::Tool);
+        assert_eq!(report.messages[2].tool_call_id.as_deref(), Some("c1"));
+        assert_eq!(report.messages[2].name.as_deref(), Some("read"));
+        assert_eq!(
+            report.messages[2].content,
+            "[tool result pruned: 500 bytes]"
+        );
+        assert_eq!(report.messages[3], messages[3]);
+        assert_eq!(report.messages[4].tool_call_id.as_deref(), Some("c3"));
+        assert_eq!(report.messages[4].name.as_deref(), Some("read"));
+        assert_eq!(
+            report.messages[4].content,
+            format!("[tool result pruned: {} bytes]", multibyte.len())
+        );
+        assert_eq!(report.messages[5], messages[5]);
+        assert_eq!(report.messages[6], messages[6]);
+
+        // Index 0 is never modified even if it is an oversized tool message.
+        let tool_at_zero = vec![Message::tool_result("c0", "read", "z".repeat(500))];
+        let untouched = prune_old_tool_results(&tool_at_zero, 0, 10, None).unwrap();
+        assert_eq!(untouched.pruned_count, 0);
+        assert_eq!(untouched.messages[0].content.len(), 500);
+    }
+
+    #[test]
+    fn prune_old_tool_results_archives_privately_and_enforces_cap() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive_dir = temp.path().join("archive");
+        let payload = "héllo ".repeat(100);
+        let messages = vec![
+            Message::system("SYS"),
+            Message::tool_result("c1", "fetch", payload.as_str()),
+            Message::user("now"),
+        ];
+
+        let report = prune_old_tool_results(&messages, 1, 64, Some(&archive_dir)).unwrap();
+        assert_eq!(report.pruned_count, 1);
+        assert_eq!(report.archived_paths.len(), 1);
+        let archived = &report.archived_paths[0];
+        assert_eq!(fs::read_to_string(archived).unwrap(), payload);
+        assert!(report.messages[1].content.contains("archived at "));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(&archive_dir).unwrap().permissions().mode();
+            let file_mode = fs::metadata(archived).unwrap().permissions().mode();
+            assert_eq!(dir_mode & 0o777, 0o700);
+            assert_eq!(file_mode & 0o777, 0o600);
+        }
+
+        // Exceeding the per-call archive cap still prunes in memory without spilling.
+        let capped =
+            prune_old_tool_results_with_cap(&messages, 1, 64, Some(&archive_dir), 100).unwrap();
+        assert_eq!(capped.pruned_count, 1);
+        assert_eq!(capped.archived_paths.len(), 0);
+        assert_eq!(
+            capped.messages[1].content,
+            format!("[tool result pruned: {} bytes]", payload.len())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_old_tool_results_rejects_symlink_permissive_and_nested_archive_dir() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        let link = temp.path().join("link");
+        fs::create_dir(&real).unwrap();
+        symlink(&real, &link).unwrap();
+
+        let messages = vec![
+            Message::system("SYS"),
+            Message::tool_result("c1", "fetch", "x".repeat(200)),
+            Message::user("now"),
+        ];
+
+        assert!(prune_old_tool_results(&messages, 1, 10, Some(&link)).is_err());
+        assert!(prune_old_tool_results(&messages, 1, 10_000, Some(&link)).is_err());
+
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(prune_old_tool_results(&messages, 1, 10, Some(&real)).is_err());
+
+        let nested = temp.path().join("missing").join("child");
+        assert!(prune_old_tool_results(&messages, 1, 10, Some(&nested)).is_err());
+    }
+
+    #[tokio::test]
+    async fn compress_with_provider_preserves_compression_task_note() {
+        let provider = StubProvider {
+            reply: "short summary".to_owned(),
+        };
+        let compressor = test_compressor();
+        let messages = vec![
+            Message::system("SYS"),
+            Message::user("initial request with enough text to compress"),
+            Message::assistant("step 1", None, Vec::new()),
+            Message::assistant("step 2", None, Vec::new()),
+            Message::assistant("step 3", None, Vec::new()),
+        ];
+        let outcome = compressor
+            .compress_with_provider(&provider, "mock", &messages, 16)
+            .await
+            .unwrap();
+        assert!(outcome.compressed);
+        assert!(outcome.note.contains("task=compression"));
+
+        let empty_provider = StubProvider {
+            reply: String::new(),
+        };
+        let fallback = compressor
+            .compress_with_provider(&empty_provider, "mock", &messages, 16)
+            .await
+            .unwrap();
+        assert!(fallback.note.contains("task=compression"));
     }
 }

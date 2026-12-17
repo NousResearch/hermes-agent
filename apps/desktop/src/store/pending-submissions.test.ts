@@ -9,7 +9,12 @@ import { isSteerableEntry } from '@/store/composer-queue'
 import type { SessionInfo } from '@/types/hermes'
 
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts, migrateQueuedPrompts } from './composer-queue'
-import { readPendingSubmissions, reconcilePendingSubmissions, trackPendingSubmission } from './pending-submissions'
+import {
+  journaledPendingSessions,
+  readPendingSubmissions,
+  reconcilePendingSubmissions,
+  trackPendingSubmission
+} from './pending-submissions'
 import { $sessions } from './session'
 
 beforeEach(() => {
@@ -28,8 +33,13 @@ it('projects resumed runtime pending receipts under durable identity without mak
 
   applyRuntimeInfo(info)
   applyRuntimeInfo(info)
-  expect(getQueuedPrompts('durable').map(({ id, text, serverStatus }) => ({ id, text, serverStatus })))
-    .toEqual(info.pending_submissions.map(({ admission_id, user, status }) => ({ id: admission_id, text: user, serverStatus: status })))
+  expect(getQueuedPrompts('durable').map(({ id, text, serverStatus }) => ({ id, text, serverStatus }))).toEqual(
+    info.pending_submissions.map(({ admission_id, user, status }) => ({
+      id: admission_id,
+      text: user,
+      serverStatus: status
+    }))
+  )
   expect(getQueuedPrompts('durable').every(entry => !isSteerableEntry(entry))).toBe(true)
   expect(getQueuedPrompts('runtime')).toEqual([])
 })
@@ -96,8 +106,9 @@ it('recovers remote pending text into the queue and journal without a local subm
 
   reconcilePendingSubmissions('chat', snapshot)
   reconcilePendingSubmissions('chat', snapshot)
-  expect(getQueuedPrompts('chat').map(({ id, text, serverStatus }) => ({ id, text, serverStatus })))
-    .toEqual(snapshot.map(({ admission_id, user, status }) => ({ id: admission_id, text: user, serverStatus: status })))
+  expect(getQueuedPrompts('chat').map(({ id, text, serverStatus }) => ({ id, text, serverStatus }))).toEqual(
+    snapshot.map(({ admission_id, user, status }) => ({ id: admission_id, text: user, serverStatus: status }))
+  )
   const journal = readPendingSubmissions('chat')
 
   for (const receipt of snapshot) {
@@ -143,22 +154,58 @@ it('a delayed older empty snapshot never retires a receipt a newer frame still l
   const queued = { admission_id: 'q', input_id: 'in-q', status: 'queued', text: 'still waiting', sequence: 1 }
 
   // The owner's resume answer, through the production snapshot projection.
-  const snapshot = (lastSequence: number, pending: unknown[]) => applyRuntimeInfo(protocol.result('session.resume', { session_id: 'fenced' },
-    { session_id: 'fenced', stored_session_id: 'fenced', revision: 1, execution_generation: 1, replay_epoch: 'e1', last_sequence: lastSequence, pending, info: {} }).info,
-  { foreground: false })
+  const snapshot = (lastSequence: number, pending: unknown[]) =>
+    applyRuntimeInfo(
+      protocol.result(
+        'session.resume',
+        { session_id: 'fenced' },
+        {
+          session_id: 'fenced',
+          stored_session_id: 'fenced',
+          revision: 1,
+          execution_generation: 1,
+          replay_epoch: 'e1',
+          last_sequence: lastSequence,
+          pending,
+          info: {}
+        }
+      ).info,
+      { foreground: false }
+    )
 
   // The live pending fanout at seq 10, through the canonical normalizer and the session.info handler.
-  const live = { type: 'session.info', session_id: 'fenced', seq: 10, replay_epoch: 'e1', profile: 'default',
-    payload: { stored_session_id: 'fenced', pending: [queued], revision: 1 } as Record<string, unknown> }
+  const live = {
+    type: 'session.info',
+    session_id: 'fenced',
+    seq: 10,
+    replay_epoch: 'e1',
+    profile: 'default',
+    payload: { stored_session_id: 'fenced', pending: [queued], revision: 1 } as Record<string, unknown>
+  }
 
   protocol.event(live)
   handleSessionInfoEvent({
-    deps: { activeGatewayProfile: 'default', activeSessionIdRef: { current: null }, hydrateFromStoredSession: vi.fn(),
-      lastCwdInfoSessionRef: { current: null }, queryClient: { invalidateQueries: vi.fn() }, refreshHermesConfig: vi.fn(),
-      scheduleSessionsRefresh: vi.fn(), sessionInterrupted: () => false, sessionStateByRuntimeIdRef: { current: new Map() },
-      updateSessionState: vi.fn(state => state), upsertToolCall: vi.fn() },
-    event: live, explicitSid: 'fenced', fromActiveSource: () => true, isActiveEvent: false, occurredAt: Date.now() / 1000,
-    payload: live.payload, scheduleConfigRefresh: vi.fn(), sessionId: 'fenced'
+    deps: {
+      activeGatewayProfile: 'default',
+      activeSessionIdRef: { current: null },
+      hydrateFromStoredSession: vi.fn(),
+      lastCwdInfoSessionRef: { current: null },
+      queryClient: { invalidateQueries: vi.fn() },
+      refreshHermesConfig: vi.fn(),
+      scheduleSessionsRefresh: vi.fn(),
+      sessionInterrupted: () => false,
+      sessionStateByRuntimeIdRef: { current: new Map() },
+      updateSessionState: vi.fn(state => state),
+      upsertToolCall: vi.fn()
+    },
+    event: live,
+    explicitSid: 'fenced',
+    fromActiveSource: () => true,
+    isActiveEvent: false,
+    occurredAt: Date.now() / 1000,
+    payload: live.payload,
+    scheduleConfigRefresh: vi.fn(),
+    sessionId: 'fenced'
   } as unknown as GatewayEventContext)
   expect(getQueuedPrompts('fenced').map(entry => [entry.id, entry.serverStatus])).toEqual([['q', 'queued']])
 
@@ -218,7 +265,10 @@ it('projects a compressed tip snapshot onto the lineage key the panel reads', ()
 // snapshot recorded must follow the card to the root, or a delayed older empty one hides it.
 it('late lineage discovery keeps the ordering fence: an older empty snapshot leaves the card', () => {
   try {
-    reconcilePendingSubmissions('tip', [{ admission_id: 'x', status: 'queued', user: 'waiting' }], { epoch: 'e', sequence: 10 })
+    reconcilePendingSubmissions('tip', [{ admission_id: 'x', status: 'queued', user: 'waiting' }], {
+      epoch: 'e',
+      sequence: 10
+    })
     expect(getQueuedPrompts('tip').map(entry => entry.id)).toEqual(['x'])
 
     $sessions.set([{ id: 'tip', _lineage_root_id: 'root' } as SessionInfo])
@@ -244,11 +294,23 @@ it('a tip-keyed tracked receipt keeps its status, text and Discard across root p
     $sessions.set([{ id: 'tip', _lineage_root_id: 'root' } as SessionInfo])
 
     // A replayed `started` is stale for an admission already answered `unknown`.
-    reconcilePendingSubmissions('tip', [{ admission_id: 'u', status: 'started', user: 'full prompt' }], { epoch: 'e', sequence: 1 })
-    reconcilePendingSubmissions('tip', [{ admission_id: 'u', status: 'started', user: 'full prompt' }], { epoch: 'e', sequence: 2 })
+    reconcilePendingSubmissions('tip', [{ admission_id: 'u', status: 'started', user: 'full prompt' }], {
+      epoch: 'e',
+      sequence: 1
+    })
+    reconcilePendingSubmissions('tip', [{ admission_id: 'u', status: 'started', user: 'full prompt' }], {
+      epoch: 'e',
+      sequence: 2
+    })
 
-    expect(getQueuedPrompts('root').map(({ id, text, displayText, serverStatus }) => ({ id, text, displayText, serverStatus })))
-      .toEqual([{ id: 'u', text: 'full prompt', displayText: '/cmd', serverStatus: 'unknown' }])
+    expect(
+      getQueuedPrompts('root').map(({ id, text, displayText, serverStatus }) => ({
+        id,
+        text,
+        displayText,
+        serverStatus
+      }))
+    ).toEqual([{ id: 'u', text: 'full prompt', displayText: '/cmd', serverStatus: 'unknown' }])
     expect(readPendingSubmissions('root').u).toMatchObject({ status: 'unknown', displayText: '/cmd' })
     expect(readPendingSubmissions('tip')).toEqual({})
 
@@ -267,7 +329,10 @@ it('tracking a submission reads its own record without enumerating other session
     trackPendingSubmission(`other-${index}`, { id: `a-${index}`, text: 'elsewhere', status: 'queued' })
   }
 
-  window.localStorage.setItem('hermes.desktop.pendingSubmissions.v1', JSON.stringify({ solo: { old: { id: 'old', text: 'legacy', displayText: '/old' } } }))
+  window.localStorage.setItem(
+    'hermes.desktop.pendingSubmissions.v1',
+    JSON.stringify({ solo: { old: { id: 'old', text: 'legacy', displayText: '/old' } } })
+  )
   const enumerate = vi.spyOn(window.localStorage, 'key')
 
   try {
@@ -295,4 +360,88 @@ it('tracking a submission reads its own record without enumerating other session
     old: { text: 'legacy', displayText: '/old', status: 'unknown' }
   })
   expect(readPendingSubmissions('late-root').next).toMatchObject({ status: 'queued' })
+})
+
+it('falls back to memory when localStorage.setItem throws QuotaExceededError during track and reconcile', () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+    throw new DOMException('Quota exceeded', 'QuotaExceededError')
+  })
+
+  try {
+    expect(() =>
+      trackPendingSubmission('quota-chat', { id: 'sub-1', text: 'hello', displayText: '/hi', status: 'queued' })
+    ).not.toThrow()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(readPendingSubmissions('quota-chat')['sub-1']).toMatchObject({
+      id: 'sub-1',
+      text: 'hello',
+      displayText: '/hi',
+      status: 'queued'
+    })
+    expect(journaledPendingSessions()).toContain('quota-chat')
+
+    // Queue projection still runs even when journal writes fail.
+    expect(() =>
+      reconcilePendingSubmissions('quota-chat', [{ admission_id: 'sub-1', status: 'queued', user: 'hello' }])
+    ).not.toThrow()
+    expect(getQueuedPrompts('quota-chat').map(entry => [entry.id, entry.displayText, entry.serverStatus])).toEqual([
+      ['sub-1', '/hi', 'queued']
+    ])
+
+    // Retiring removes the in-memory entry from the queue as well.
+    reconcilePendingSubmissions('quota-chat', [])
+    expect(getQueuedPrompts('quota-chat')).toEqual([])
+    expect(journaledPendingSessions()).not.toContain('quota-chat')
+  } finally {
+    setItem.mockRestore()
+    warn.mockRestore()
+  }
+})
+
+it('evicts retired journal entries and retries when localStorage hits quota', () => {
+  reconcilePendingSubmissions('old-session', [{ admission_id: 'old-1', status: 'queued', user: 'done' }])
+  reconcilePendingSubmissions('old-session', [])
+  expect(readPendingSubmissions('old-session')['old-1']?.status).toBe('retired')
+
+  const originalSetItem = window.localStorage.setItem.bind(window.localStorage)
+  let failedOnce = false
+  const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation((key: string, value: string) => {
+    if (!failedOnce && key.startsWith('hermes.desktop.pendingSubmissions.v2:') && key.includes('fresh-chat')) {
+      failedOnce = true
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    }
+    originalSetItem(key, value)
+  })
+
+  try {
+    trackPendingSubmission('fresh-chat', { id: 'sub-2', text: 'important', status: 'queued' })
+    expect(readPendingSubmissions('old-session')['old-1']).toBeUndefined()
+    expect(readPendingSubmissions('fresh-chat')['sub-2']).toMatchObject({
+      id: 'sub-2',
+      text: 'important',
+      status: 'queued'
+    })
+  } finally {
+    setItem.mockRestore()
+  }
+})
+
+it('truncates oversized text on quota retry when eviction alone is insufficient', () => {
+  const originalSetItem = window.localStorage.setItem.bind(window.localStorage)
+  const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation((key: string, value: string) => {
+    if (key.startsWith('hermes.desktop.pendingSubmissions.v2:') && value.length > 5000) {
+      throw new DOMException('Quota exceeded', 'NS_ERROR_DOM_QUOTA_REACHED')
+    }
+    originalSetItem(key, value)
+  })
+
+  try {
+    trackPendingSubmission('big-chat', { id: 'big-1', text: 'x'.repeat(10000), status: 'queued' })
+    const saved = readPendingSubmissions('big-chat')['big-1']
+    expect(saved?.text.length).toBe(4096)
+    expect(saved?.status).toBe('queued')
+  } finally {
+    setItem.mockRestore()
+  }
 })

@@ -38,6 +38,125 @@ export interface PendingSnapshotFence {
 
 const entryKey = (session: string, id: string) => `${ENTRY_PREFIX}${JSON.stringify([session, id])}`
 
+const QUOTA_FALLBACK_TEXT_MAX_CHARS = 4096
+
+// Best-effort in-memory fallback when localStorage is full or unavailable so
+// pending-submission tracking and queue reconciliation never abort a send.
+const unstoredBySession = new Map<string, Map<string, PendingSubmission>>()
+let warnedStorageFailure = false
+
+function isQuotaExceededError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false
+  }
+  const name = 'name' in error ? error.name : undefined
+  const code = 'code' in error ? error.code : undefined
+  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || code === 22 || code === 1014
+}
+
+function warnStorageFailure(error: unknown): void {
+  if (warnedStorageFailure) {
+    return
+  }
+  warnedStorageFailure = true
+  console.warn('[pending-submissions] Failed to persist journal entry; keeping in memory', error)
+}
+
+function setUnstoredEntry(session: string, id: string, entry: PendingSubmission): void {
+  let entries = unstoredBySession.get(session)
+  if (!entries) {
+    entries = new Map()
+    unstoredBySession.set(session, entries)
+  }
+  entries.set(id, entry)
+}
+
+function deleteUnstoredEntry(session: string, id: string): void {
+  const entries = unstoredBySession.get(session)
+  if (!entries) {
+    return
+  }
+  entries.delete(id)
+  if (entries.size === 0) {
+    unstoredBySession.delete(session)
+  }
+}
+
+function safeRemoveItem(key: string): void {
+  try {
+    window.localStorage.removeItem(key)
+  } catch {
+    // Ignore restricted/read-only storage failures during best-effort cleanup.
+  }
+}
+
+function evictReclaimableEntries(currentSession: string, excludeKey: string, includeOtherIdle: boolean): boolean {
+  const victims: string[] = []
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index)
+    if (!key?.startsWith(ENTRY_PREFIX) || key === excludeKey) {
+      continue
+    }
+    const [owner] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
+    const entry = parse<null | PendingSubmission>(window.localStorage.getItem(key), null)
+    if (!entry || entry.status === 'retired' || (includeOtherIdle && owner !== currentSession && !entry.status)) {
+      victims.push(key)
+    }
+  }
+  for (const key of victims) {
+    safeRemoveItem(key)
+  }
+  return victims.length > 0
+}
+
+function trySetItem(key: string, value: string): boolean {
+  try {
+    window.localStorage.setItem(key, value)
+    return true
+  } catch (error) {
+    if (!isQuotaExceededError(error)) {
+      warnStorageFailure(error)
+      return false
+    }
+    return false
+  }
+}
+
+function persistEntry(session: string, id: string, entry: PendingSubmission): void {
+  const key = entryKey(session, id)
+  const serialized = JSON.stringify(entry)
+  try {
+    window.localStorage.setItem(key, serialized)
+    deleteUnstoredEntry(session, id)
+    return
+  } catch (error) {
+    if (isQuotaExceededError(error)) {
+      if (evictReclaimableEntries(session, key, false) && trySetItem(key, serialized)) {
+        deleteUnstoredEntry(session, id)
+        return
+      }
+      if (evictReclaimableEntries(session, key, true) && trySetItem(key, serialized)) {
+        deleteUnstoredEntry(session, id)
+        return
+      }
+      if (entry.text.length > QUOTA_FALLBACK_TEXT_MAX_CHARS) {
+        const compact = JSON.stringify({ ...entry, text: entry.text.slice(0, QUOTA_FALLBACK_TEXT_MAX_CHARS) })
+        if (trySetItem(key, compact)) {
+          deleteUnstoredEntry(session, id)
+          return
+        }
+      }
+    }
+    warnStorageFailure(error)
+    setUnstoredEntry(session, id, entry)
+  }
+}
+
+function removeEntry(session: string, id: string): void {
+  deleteUnstoredEntry(session, id)
+  safeRemoveItem(entryKey(session, id))
+}
+
 const parse = <T>(raw: null | string, fallback: T): T => {
   try {
     return raw ? (JSON.parse(raw) as T) : fallback
@@ -48,16 +167,29 @@ const parse = <T>(raw: null | string, fallback: T): T => {
 
 /** Every tracked/observed pending submission of one session, keyed by id. */
 export function readPendingSubmissions(session: string): Record<string, PendingSubmission> {
-  const entries: Record<string, PendingSubmission> = { ...parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session] }
+  const entries: Record<string, PendingSubmission> = {
+    ...parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session]
+  }
 
   for (let index = 0; index < window.localStorage.length; index += 1) {
     const key = window.localStorage.key(index)
 
-    if (!key?.startsWith(ENTRY_PREFIX)) { continue }
+    if (!key?.startsWith(ENTRY_PREFIX)) {
+      continue
+    }
     const [owner, id] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
     const entry = parse<null | PendingSubmission>(window.localStorage.getItem(key), null)
 
-    if (owner === session && typeof id === 'string' && entry) { entries[id] = entry }
+    if (owner === session && typeof id === 'string' && entry) {
+      entries[id] = entry
+    }
+  }
+
+  const unstored = unstoredBySession.get(session)
+  if (unstored) {
+    for (const [id, entry] of unstored) {
+      entries[id] = entry
+    }
   }
 
   return entries
@@ -67,48 +199,89 @@ export function readPendingSubmissions(session: string): Record<string, PendingS
  *  last observed): the ones whose owner may have moved on while no window was watching. */
 export function journaledPendingSessions(): string[] {
   const sessions = new Set<string>()
-  const unsettled = (entry: null | PendingSubmission | undefined) => Boolean(entry?.status && entry.status !== 'retired')
+  const unsettled = (entry: null | PendingSubmission | undefined) =>
+    Boolean(entry?.status && entry.status !== 'retired')
 
-  for (const [session, entries] of Object.entries(parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>))) {
-    if (Object.values(entries ?? {}).some(unsettled)) { sessions.add(session) }
+  for (const [session, entries] of Object.entries(
+    parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)
+  )) {
+    if (Object.values(entries ?? {}).some(unsettled)) {
+      sessions.add(session)
+    }
   }
 
   for (let index = 0; index < window.localStorage.length; index += 1) {
     const key = window.localStorage.key(index)
 
-    if (!key?.startsWith(ENTRY_PREFIX)) { continue }
+    if (!key?.startsWith(ENTRY_PREFIX)) {
+      continue
+    }
     const [owner] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
 
-    if (typeof owner === 'string' && unsettled(parse<null | PendingSubmission>(window.localStorage.getItem(key), null))) { sessions.add(owner) }
+    if (
+      typeof owner === 'string' &&
+      unsettled(parse<null | PendingSubmission>(window.localStorage.getItem(key), null))
+    ) {
+      sessions.add(owner)
+    }
+  }
+
+  for (const [session, entries] of unstoredBySession) {
+    for (const entry of entries.values()) {
+      if (unsettled(entry)) {
+        sessions.add(session)
+        break
+      }
+    }
   }
 
   return [...sessions]
 }
 
-/** One admission's record without enumerating the journal: its v2 key, else the legacy blob. */
+/** One admission's record without enumerating the journal: in-memory fallback, v2 key, else the legacy blob. */
 function readPendingSubmission(session: string, id: string): PendingSubmission | undefined {
-  return parse<null | PendingSubmission>(window.localStorage.getItem(entryKey(session, id)), null) ??
-    parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session]?.[id]
+  return (
+    unstoredBySession.get(session)?.get(id) ??
+    parse<null | PendingSubmission>(window.localStorage.getItem(entryKey(session, id)), null) ??
+    parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session]?.[
+      id
+    ]
+  )
 }
 
-function writeEntries(session: string, before: Record<string, PendingSubmission>, after: Record<string, PendingSubmission>): void {
+function writeEntries(
+  session: string,
+  before: Record<string, PendingSubmission>,
+  after: Record<string, PendingSubmission>
+): void {
   for (const id of Object.keys(before)) {
-    if (!(id in after)) { window.localStorage.removeItem(entryKey(session, id)) }
+    if (!(id in after)) {
+      removeEntry(session, id)
+    }
   }
 
   for (const [id, entry] of Object.entries(after)) {
-    if (JSON.stringify(before[id]) !== JSON.stringify(entry)) { window.localStorage.setItem(entryKey(session, id), JSON.stringify(entry)) }
+    if (JSON.stringify(before[id]) !== JSON.stringify(entry)) {
+      persistEntry(session, id, entry)
+    }
   }
 
   // Upgrade: once this session's entries live in v2 keys, drop its slice of the legacy blob.
   const legacy = parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, unknown>)
 
   if (session in legacy) {
-    for (const [id, entry] of Object.entries(after)) { window.localStorage.setItem(entryKey(session, id), JSON.stringify(entry)) }
+    for (const [id, entry] of Object.entries(after)) {
+      persistEntry(session, id, entry)
+    }
     delete legacy[session]
 
-    if (Object.keys(legacy).length) { window.localStorage.setItem(LEGACY_KEY, JSON.stringify(legacy)) }
-    else { window.localStorage.removeItem(LEGACY_KEY) }
+    if (Object.keys(legacy).length) {
+      if (!trySetItem(LEGACY_KEY, JSON.stringify(legacy))) {
+        warnStorageFailure(new Error('Failed to update legacy pendingSubmissions key'))
+      }
+    } else {
+      safeRemoveItem(LEGACY_KEY)
+    }
   }
 }
 
@@ -188,7 +361,7 @@ export function trackPendingSubmission(storedId: string, entry: PendingSubmissio
   }
 
   const held = readPendingSubmission(key, entry.id)
-  window.localStorage.setItem(entryKey(key, entry.id), JSON.stringify(mergeReceipt(held, entry)))
+  persistEntry(key, entry.id, mergeReceipt(held, entry))
 }
 
 // Array.isArray narrows `unknown` to `any[]`; the helpers keep that wire shape.
@@ -298,12 +471,20 @@ function inOwnerOrder(entries: QueuedPromptEntry[], order: Map<string, number>):
   return next
 }
 
-function updateKnownReceipts(known: Record<string, PendingSubmission>, value: RawReceipts, fence?: PendingSnapshotFence): void {
+function updateKnownReceipts(
+  known: Record<string, PendingSubmission>,
+  value: RawReceipts,
+  fence?: PendingSnapshotFence
+): void {
   // Only observed server records may be retired by their later absence. The retirement is kept
   // (text dropped) so a stale snapshot that still lists the admission cannot resurrect its card.
   for (const [id, entry] of Object.entries(known)) {
-    if (entry.status && entry.status !== 'retired' && !value.some(raw => raw?.admission_id === id) &&
-        !predates(fence, entry.seen)) {
+    if (
+      entry.status &&
+      entry.status !== 'retired' &&
+      !value.some(raw => raw?.admission_id === id) &&
+      !predates(fence, entry.seen)
+    ) {
       known[id] = { id, text: '', status: 'retired' }
     }
   }
@@ -348,15 +529,26 @@ export function reconcilePendingSubmissions(
   // shown there. Receipts journaled under the tip before the lineage was known move along.
   const key = journalKey(storedId)
   adoptJournal(storedId, key)
-  noteListedSubmissions(key, value.flatMap(raw => (typeof raw?.input_id === 'string' ? [raw.input_id] : [])))
+  noteListedSubmissions(
+    key,
+    value.flatMap(raw => (typeof raw?.input_id === 'string' ? [raw.input_id] : []))
+  )
 
   const before = readPendingSubmissions(key)
   const known = { ...before }
   const { receipts, admissionByInput } = collectReceipts(value, known)
 
-  const stillPending = new Set(Object.values(known).filter(entry =>
-    entry.status && entry.status !== 'retired' && predates(fence, entry.seen) &&
-    !value.some(raw => raw?.admission_id === entry.id)).map(entry => entry.id))
+  const stillPending = new Set(
+    Object.values(known)
+      .filter(
+        entry =>
+          entry.status &&
+          entry.status !== 'retired' &&
+          predates(fence, entry.seen) &&
+          !value.some(raw => raw?.admission_id === entry.id)
+      )
+      .map(entry => entry.id)
+  )
 
   const current = getQueuedPrompts(key)
   const next = projectQueue(current, receipts, admissionByInput, stillPending)

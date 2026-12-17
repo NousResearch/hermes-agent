@@ -85,13 +85,13 @@ async def test_a_chat_answers_the_plugin_command_choice_with_a_typed_number(monk
     runner = _runner(adapter)
     adapter.set_message_handler(runner._handle_message)
     monkeypatch.setattr(plugins_mod, "get_plugin_command_handler", lambda name: (
-        (lambda arg: f"MODE={ask_choice('Delegation mode', _CHOICES)}") if name == "delegation" else None))
+        (lambda arg: f"MODE={ask_choice('Delegation mode', _CHOICES)}") if name == "pickmode" else None))
     monkeypatch.setattr(clarify_gateway, "get_clarify_timeout", lambda: 20)
 
     def event(text):
         return MessageEvent(text=text, message_type=MessageType.TEXT, source=_source(), message_id=text)
 
-    await adapter.handle_message(event("/delegation"))
+    await adapter.handle_message(event("/pickmode"))
     await async_wait_until(lambda: any("Model routes" in s for s in adapter.sent), timeout=10)
     prompt = next(s for s in adapter.sent if "Model routes" in s)
     assert "Delegation mode" in prompt and "delegation.model / parent model" in prompt, prompt
@@ -103,7 +103,7 @@ async def test_a_chat_answers_the_plugin_command_choice_with_a_typed_number(monk
 _PLUGIN = f'''
 def register(ctx):
     choices = {json.dumps(_CHOICES)}
-    ctx.register_command("delegation", lambda arg: "MODE=" + str(ctx.ask_choice("Delegation mode", choices)),
+    ctx.register_command("pickmode", lambda arg: "MODE=" + str(ctx.ask_choice("Delegation mode", choices)),
                          description="Pick the delegation mode")
 '''
 
@@ -132,7 +132,7 @@ def test_a_local_viewer_answers_the_choice_while_its_slash_exec_waits(tmp_path):
                                 cwd=str(tmp_path))
             sid = created["result"]["session_id"]
             await ws.send(json.dumps({"jsonrpc": "2.0", "id": "exec", "method": "slash.exec",
-                                      "params": {"session_id": sid, "command": "delegation"}}))
+                                      "params": {"session_id": sid, "command": "pickmode"}}))
             asked = None
             async with asyncio.timeout(40):
                 while True:

@@ -423,6 +423,19 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
     [detachCanonical, gw.isCanonical]
   )
 
+  // A /new superseded after its create: its replacement is nobody's. Canonical drops the hold; legacy
+  // closes it (no reset) instead of leaking a live session.
+  const discardStaleReplacement = useCallback(
+    (result: null | SessionCreateResponse) => {
+      discardStaleAttachment(result)
+
+      if (result && !gw.isCanonical) {
+        void closeSession(result.session_id, true)
+      }
+    },
+    [closeSession, discardStaleAttachment, gw.isCanonical]
+  )
+
   const resetSession = useCallback(() => {
     cancelResumeScrollRef.current?.()
     cancelResumeScrollRef.current = null
@@ -501,12 +514,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
         )
 
         if (flight !== attachmentFlight.current) {
-          discardStaleAttachment(r)
-
-          // A superseded legacy replacement is nobody's: close it (no reset) instead of leaking it.
-          if (r && !gw.isCanonical) {
-            void closeSession(r.session_id, true)
-          }
+          discardStaleReplacement(r)
 
           return null
         }
@@ -591,7 +599,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
       adoptAttachment,
       closeSession,
       colsRef,
-      discardStaleAttachment,
+      discardStaleReplacement,
       finishAttachment,
       gw,
       onFreshSessionStarted,

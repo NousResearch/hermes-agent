@@ -50,6 +50,21 @@ def gateway(monkeypatch):
     mod._session_approved.clear()
 
 
+def test_parent_after_symlink_cannot_borrow_another_worktrees_grant(tmp_path):
+    from terminal_backends.approval_verdict import guard_workspace
+
+    left = _repo(tmp_path / "left")
+    right = _repo(tmp_path / "right")
+    (right / "sub").mkdir()
+    link = left / "link"
+    link.symlink_to(right / "sub", target_is_directory=True)
+    ambiguous = link / ".."
+    assert ambiguous.resolve() == right.resolve()
+    assert os.path.normpath(ambiguous) == str(left)
+    assert guard_workspace("local", lambda: str(ambiguous)) == ""
+    assert guard_workspace("local", lambda: str(link)) == str(link)
+
+
 def _holds(binding, where):
     with command_workspace(str(where)):
         return mod.project_binding_holds(binding, SESSION_KEY)

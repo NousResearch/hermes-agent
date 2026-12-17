@@ -11,6 +11,7 @@ import functools
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Optional
 
 from approval.context import get_current_session_key
@@ -58,7 +59,11 @@ def guard_workspace(env_type: str, resolve_cwd: Callable[[], str]) -> str:
     except Exception:
         logger.debug("terminal: no project workspace for this command", exc_info=True)
         return ""
-    return resolved if isinstance(resolved, str) and os.path.isabs(resolved) else ""
+    # Bash cd is logical: link/.. can enter a different tree than realpath.
+    # Decline project scope without changing the caller's ordinary cwd semantics.
+    if not isinstance(resolved, str) or not os.path.isabs(resolved) or ".." in Path(resolved).parts:
+        return ""
+    return resolved
 
 
 def guarded_verdict(run_guards: Callable[[], ApprovalVerdict], *, env_type: str, resolve_cwd: Callable[[], str],

@@ -29,6 +29,8 @@ const MAX_ACP_LINE_BYTES: usize = 1024 * 1024;
 const MAX_ACP_PROMPT_BYTES: usize = 256 * 1024;
 /// Maximum number of sessions created on a single ACP connection.
 const MAX_ACP_SESSIONS: usize = 128;
+/// Maximum UTF-8 bytes accepted for an ACP model identifier.
+const MAX_ACP_MODEL_ID_BYTES: usize = 128;
 /// Bounded capacity of the outgoing ACP JSON-RPC writer channel.
 const ACP_OUTGOING_CHANNEL_CAPACITY: usize = 256;
 /// Maximum time an ACP prompt task or writer waits on a stalled output stream.
@@ -38,7 +40,8 @@ const ACP_EOF_CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Serve Agent Client Protocol JSON-RPC over arbitrary asynchronous I/O.
 ///
-/// Supported methods are `initialize`, `session/new`, `session/prompt`, and
+/// Supported methods are `initialize`, `session/new`, `session/list`,
+/// `session/get_model`, `session/set_model`, `session/prompt`, and
 /// `session/cancel`. Assistant text is emitted as `session/update`
 /// notifications carrying `agent_message_chunk` updates. Invalid JSON receives
 /// a JSON-RPC parse-error response, and EOF closes the transport cleanly.
@@ -440,7 +443,9 @@ async fn run_prompt_task(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+type AcpError = (i64, &'static str);
+
+#[allow(clippy::too_many_arguments)]
 async fn handle_request(
     value: &Value,
     agent: &Arc<dyn GatewayAgent>,
@@ -477,192 +482,64 @@ async fn handle_request(
     match method {
         "initialize" => {
             *initialized = true;
-            Some(rpc_result(
-                response_id,
-                json!({
-                    "protocolVersion": 1,
-                    "agentCapabilities": {
-                        "loadSession": false,
-                        "promptCapabilities": {
-                            "audio": false,
-                            "embeddedContext": false,
-                            "image": false
-                        }
-                    },
-                    "serverInfo": {
-                        "name": "hermes-agent",
-                        "version": crate::CRATE_VERSION
-                    }
-                }),
-            ))
+            Some(rpc_result(response_id, initialize_result()))
         }
         "session/new" => {
-            if !*initialized {
-                return Some(rpc_error(
-                    response_id,
-                    -32002,
-                    "ACP is not initialized",
-                    None,
-                    secret_ref,
-                ));
-            }
-            let session_count = match sessions.lock() {
-                Ok(guard) => guard.len(),
-                Err(_) => {
-                    return Some(rpc_error(
-                        response_id,
-                        -32603,
-                        "Session registry is unavailable",
-                        None,
-                        secret_ref,
-                    ));
-                }
-            };
-            if session_count >= MAX_ACP_SESSIONS {
-                return Some(rpc_error(
-                    response_id,
-                    -32029,
-                    "Too many ACP sessions",
-                    Some(json!(format!(
-                        "maximum of {MAX_ACP_SESSIONS} sessions reached"
-                    ))),
-                    secret_ref,
-                ));
-            }
-            let session_id = SessionId::generate();
-            if let Err(error) = agent.create_session(&session_id, "acp").await {
-                return Some(rpc_error(
-                    response_id,
-                    -32603,
-                    "Agent session creation failed",
-                    Some(json!(error.to_string())),
-                    secret_ref,
-                ));
-            }
-            match sessions.lock() {
-                Ok(mut sessions) => {
-                    if sessions.len() >= MAX_ACP_SESSIONS {
-                        return Some(rpc_error(
-                            response_id,
-                            -32029,
-                            "Too many ACP sessions",
-                            Some(json!(format!(
-                                "maximum of {MAX_ACP_SESSIONS} sessions reached"
-                            ))),
-                            secret_ref,
-                        ));
-                    }
-                    sessions.insert(session_id.clone());
-                }
-                Err(_) => {
-                    return Some(rpc_error(
-                        response_id,
-                        -32603,
-                        "Session registry is unavailable",
-                        None,
-                        secret_ref,
-                    ));
-                }
-            }
-            Some(rpc_result(
-                response_id,
-                json!({ "sessionId": session_id.as_str() }),
-            ))
+            Some(handle_new_session(agent, sessions, *initialized, response_id, secret_ref).await)
         }
         "session/prompt" => {
-            if !*initialized {
-                return Some(rpc_error(
-                    response_id,
-                    -32002,
-                    "ACP is not initialized",
-                    None,
-                    secret_ref,
-                ));
-            }
-            let session_id = match required_session(&params, sessions) {
-                Ok(session_id) => session_id,
-                Err((code, message)) => {
-                    return Some(rpc_error(response_id, code, message, None, secret_ref));
-                }
-            };
-            let prompt = match prompt_text(&params) {
-                Ok(prompt) => prompt,
-                Err(message) => {
-                    return Some(rpc_error(response_id, -32602, &message, None, secret_ref));
-                }
-            };
-            if let Err(error) = agent.create_session(&session_id, "acp").await {
-                return Some(rpc_error(
-                    response_id,
-                    -32603,
-                    "Agent session persistence failed",
-                    Some(json!(error.to_string())),
-                    secret_ref,
-                ));
-            }
-            let prebooked = match controls.begin(session_id.clone()) {
-                Ok(pair) => pair,
-                Err(error) => {
-                    return Some(rpc_error(
-                        response_id,
-                        -32603,
-                        "Agent turn failed",
-                        Some(json!(error.to_string())),
-                        secret_ref,
-                    ));
-                }
-            };
-            let request_id = response_id.clone();
-            let agent = Arc::clone(agent);
-            let controls = Arc::clone(controls);
-            let outgoing = outgoing.clone();
-            let task_secrets = secrets.cloned();
-            let active_guard = ActiveSessionGuard::acquire(active_sessions, session_id.clone());
-            tasks.spawn(run_prompt_task(
+            handle_prompt(
                 agent,
+                sessions,
+                active_sessions,
                 controls,
-                session_id,
-                prompt,
-                prebooked,
-                request_id,
                 outgoing,
-                task_secrets,
-                active_guard,
-                ACP_SEND_TIMEOUT,
-            ));
-            None
+                secrets,
+                tasks,
+                *initialized,
+                &params,
+                response_id,
+            )
+            .await
         }
+        "session/list" => handle_session_list(
+            sessions,
+            *initialized,
+            &params,
+            response_id,
+            has_response_id,
+            secret_ref,
+        ),
+        "session/get_model" => handle_get_model(
+            agent,
+            sessions,
+            *initialized,
+            &params,
+            response_id,
+            has_response_id,
+            secret_ref,
+        ),
+        "session/set_model" => handle_set_model(
+            agent,
+            sessions,
+            *initialized,
+            &params,
+            response_id,
+            has_response_id,
+            secret_ref,
+        ),
         "session/cancel" => {
-            if !*initialized {
-                return has_response_id.then(|| {
-                    rpc_error(
-                        response_id,
-                        -32002,
-                        "ACP is not initialized",
-                        None,
-                        secret_ref,
-                    )
-                });
-            }
-            let session_id = match required_session(&params, sessions) {
-                Ok(session_id) => session_id,
-                Err((code, message)) => {
-                    return has_response_id
-                        .then(|| rpc_error(response_id, code, message, None, secret_ref));
-                }
-            };
-            if let Err(error) = cancel_session_blocking(agent, controls, &session_id).await {
-                return has_response_id.then(|| {
-                    rpc_error(
-                        response_id,
-                        -32603,
-                        "Agent session cancellation failed",
-                        Some(json!(error.to_string())),
-                        secret_ref,
-                    )
-                });
-            }
-            has_response_id.then(|| rpc_result(response_id, json!({})))
+            handle_cancel(
+                agent,
+                sessions,
+                controls,
+                *initialized,
+                &params,
+                response_id,
+                has_response_id,
+                secret_ref,
+            )
+            .await
         }
         _ => Some(rpc_error(
             response_id,
@@ -674,10 +551,361 @@ async fn handle_request(
     }
 }
 
+fn initialize_result() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "agentCapabilities": {
+            "loadSession": false,
+            "promptCapabilities": {
+                "audio": false,
+                "embeddedContext": false,
+                "image": false
+            }
+        },
+        "serverInfo": {
+            "name": "hermes-agent",
+            "version": crate::CRATE_VERSION
+        }
+    })
+}
+
+async fn handle_new_session(
+    agent: &Arc<dyn GatewayAgent>,
+    sessions: &Arc<Mutex<HashSet<SessionId>>>,
+    initialized: bool,
+    response_id: Value,
+    secrets: Option<&SecretScope>,
+) -> Value {
+    if !initialized {
+        return rpc_error(response_id, -32002, "ACP is not initialized", None, secrets);
+    }
+    let session_count = match sessions.lock() {
+        Ok(guard) => guard.len(),
+        Err(_) => {
+            return rpc_error(
+                response_id,
+                -32603,
+                "Session registry is unavailable",
+                None,
+                secrets,
+            );
+        }
+    };
+    if session_count >= MAX_ACP_SESSIONS {
+        return rpc_error(
+            response_id,
+            -32029,
+            "Too many ACP sessions",
+            Some(json!(format!(
+                "maximum of {MAX_ACP_SESSIONS} sessions reached"
+            ))),
+            secrets,
+        );
+    }
+    let session_id = SessionId::generate();
+    if let Err(error) = agent.create_session(&session_id, "acp").await {
+        return rpc_error(
+            response_id,
+            -32603,
+            "Agent session creation failed",
+            Some(json!(error.to_string())),
+            secrets,
+        );
+    }
+    match sessions.lock() {
+        Ok(mut sessions) => {
+            if sessions.len() >= MAX_ACP_SESSIONS {
+                return rpc_error(
+                    response_id,
+                    -32029,
+                    "Too many ACP sessions",
+                    Some(json!(format!(
+                        "maximum of {MAX_ACP_SESSIONS} sessions reached"
+                    ))),
+                    secrets,
+                );
+            }
+            sessions.insert(session_id.clone());
+        }
+        Err(_) => {
+            return rpc_error(
+                response_id,
+                -32603,
+                "Session registry is unavailable",
+                None,
+                secrets,
+            );
+        }
+    }
+    rpc_result(response_id, json!({ "sessionId": session_id.as_str() }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_prompt(
+    agent: &Arc<dyn GatewayAgent>,
+    sessions: &Arc<Mutex<HashSet<SessionId>>>,
+    active_sessions: &ActiveSessions,
+    controls: &Arc<TurnControls>,
+    outgoing: &mpsc::Sender<Value>,
+    secrets: Option<&Arc<SecretScope>>,
+    tasks: &mut JoinSet<()>,
+    initialized: bool,
+    params: &Value,
+    response_id: Value,
+) -> Option<Value> {
+    let secret_ref = secrets.map(Arc::as_ref);
+    if !initialized {
+        return Some(rpc_error(
+            response_id,
+            -32002,
+            "ACP is not initialized",
+            None,
+            secret_ref,
+        ));
+    }
+    let session_id = match required_session(params, sessions) {
+        Ok(session_id) => session_id,
+        Err((code, message)) => {
+            return Some(rpc_error(response_id, code, message, None, secret_ref));
+        }
+    };
+    let prompt = match prompt_text(params) {
+        Ok(prompt) => prompt,
+        Err(message) => {
+            return Some(rpc_error(response_id, -32602, &message, None, secret_ref));
+        }
+    };
+    if let Err(error) = agent.create_session(&session_id, "acp").await {
+        return Some(rpc_error(
+            response_id,
+            -32603,
+            "Agent session persistence failed",
+            Some(json!(error.to_string())),
+            secret_ref,
+        ));
+    }
+    let prebooked = match controls.begin(session_id.clone()) {
+        Ok(pair) => pair,
+        Err(error) => {
+            return Some(rpc_error(
+                response_id,
+                -32603,
+                "Agent turn failed",
+                Some(json!(error.to_string())),
+                secret_ref,
+            ));
+        }
+    };
+    let request_id = response_id.clone();
+    let agent = Arc::clone(agent);
+    let controls = Arc::clone(controls);
+    let outgoing = outgoing.clone();
+    let task_secrets = secrets.cloned();
+    let active_guard = ActiveSessionGuard::acquire(active_sessions, session_id.clone());
+    tasks.spawn(run_prompt_task(
+        agent,
+        controls,
+        session_id,
+        prompt,
+        prebooked,
+        request_id,
+        outgoing,
+        task_secrets,
+        active_guard,
+        ACP_SEND_TIMEOUT,
+    ));
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_cancel(
+    agent: &Arc<dyn GatewayAgent>,
+    sessions: &Arc<Mutex<HashSet<SessionId>>>,
+    controls: &Arc<TurnControls>,
+    initialized: bool,
+    params: &Value,
+    response_id: Value,
+    has_response_id: bool,
+    secrets: Option<&SecretScope>,
+) -> Option<Value> {
+    if !initialized {
+        return has_response_id
+            .then(|| rpc_error(response_id, -32002, "ACP is not initialized", None, secrets));
+    }
+    let session_id = match required_session(params, sessions) {
+        Ok(session_id) => session_id,
+        Err((code, message)) => {
+            return has_response_id.then(|| rpc_error(response_id, code, message, None, secrets));
+        }
+    };
+    if let Err(error) = cancel_session_blocking(agent, controls, &session_id).await {
+        return has_response_id.then(|| {
+            rpc_error(
+                response_id,
+                -32603,
+                "Agent session cancellation failed",
+                Some(json!(error.to_string())),
+                secrets,
+            )
+        });
+    }
+    has_response_id.then(|| rpc_result(response_id, json!({})))
+}
+
+fn handle_set_model(
+    agent: &Arc<dyn GatewayAgent>,
+    sessions: &Arc<Mutex<HashSet<SessionId>>>,
+    initialized: bool,
+    params: &Value,
+    response_id: Value,
+    has_response_id: bool,
+    secrets: Option<&SecretScope>,
+) -> Option<Value> {
+    method_response(response_id, has_response_id, secrets, || {
+        ensure_initialized(initialized)?;
+        ensure_object_params(params, &["sessionId", "modelId"])?;
+        let session_id = required_session(params, sessions)?;
+        let raw_id = params
+            .get("modelId")
+            .and_then(Value::as_str)
+            .ok_or((-32602, "modelId is required"))?;
+        let model_id = validate_acp_model_id(raw_id).map_err(|message| (-32602, message))?;
+        agent.set_model(&model_id).map_err(|error| match error {
+            HermesError::Validation(_) => (-32602, "Invalid or unsupported modelId"),
+            HermesError::Conflict(_) => (-32009, "Model switch conflict"),
+            _ => (-32603, "Model switch failed"),
+        })?;
+        let redacted_model = Redactor::redact_text(&model_id, secrets);
+        Ok(json!({
+            "sessionId": session_id.as_str(),
+            "modelId": redacted_model,
+            "scope": "agent"
+        }))
+    })
+}
+
+fn handle_get_model(
+    agent: &Arc<dyn GatewayAgent>,
+    sessions: &Arc<Mutex<HashSet<SessionId>>>,
+    initialized: bool,
+    params: &Value,
+    response_id: Value,
+    has_response_id: bool,
+    secrets: Option<&SecretScope>,
+) -> Option<Value> {
+    method_response(response_id, has_response_id, secrets, || {
+        ensure_initialized(initialized)?;
+        ensure_object_params(params, &["sessionId"])?;
+        let session_id = required_session(params, sessions)?;
+        let current = Redactor::redact_text(&agent.current_model(), secrets);
+        Ok(json!({
+            "sessionId": session_id.as_str(),
+            "modelId": current,
+            "scope": "agent"
+        }))
+    })
+}
+
+fn handle_session_list(
+    sessions: &Arc<Mutex<HashSet<SessionId>>>,
+    initialized: bool,
+    params: &Value,
+    response_id: Value,
+    has_response_id: bool,
+    secrets: Option<&SecretScope>,
+) -> Option<Value> {
+    method_response(response_id, has_response_id, secrets, || {
+        ensure_initialized(initialized)?;
+        ensure_object_params(params, &[])?;
+        let sessions = sessions
+            .lock()
+            .map_err(|_| (-32603, "Session registry is unavailable"))?;
+        let mut ids = sessions
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        Ok(json!({
+            "sessions": ids
+                .into_iter()
+                .map(|id| json!({ "sessionId": id }))
+                .collect::<Vec<_>>()
+        }))
+    })
+}
+
+fn method_response(
+    response_id: Value,
+    has_response_id: bool,
+    secrets: Option<&SecretScope>,
+    method: impl FnOnce() -> Result<Value, AcpError>,
+) -> Option<Value> {
+    let result = method();
+    has_response_id.then(|| match result {
+        Ok(result) => rpc_result(response_id, result),
+        Err((code, message)) => rpc_error(response_id, code, message, None, secrets),
+    })
+}
+
+fn ensure_initialized(initialized: bool) -> Result<(), AcpError> {
+    if initialized {
+        Ok(())
+    } else {
+        Err((-32002, "ACP is not initialized"))
+    }
+}
+
+fn ensure_object_params(params: &Value, allowed: &[&str]) -> Result<(), AcpError> {
+    let Some(params) = params.as_object() else {
+        return Err((-32602, "params must be a JSON object"));
+    };
+    if params.keys().any(|key| !allowed.contains(&key.as_str())) {
+        Err((-32602, "params contain unknown keys"))
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_acp_model_id(raw: &str) -> Result<String, &'static str> {
+    if raw.len() > MAX_ACP_MODEL_ID_BYTES
+        || raw
+            .chars()
+            .any(|character| character.is_control() || is_forbidden_acp_model_char(character))
+    {
+        return Err("Invalid modelId");
+    }
+    let trimmed = raw.trim();
+    if trimmed.len() > MAX_ACP_MODEL_ID_BYTES
+        || trimmed.is_empty()
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        Err("Invalid modelId")
+    } else {
+        Ok(trimmed.to_owned())
+    }
+}
+
+fn is_forbidden_acp_model_char(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0085}'
+            | '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
+}
+
 fn required_session(
     params: &Value,
     sessions: &Arc<Mutex<HashSet<SessionId>>>,
-) -> Result<SessionId, (i64, &'static str)> {
+) -> Result<SessionId, AcpError> {
     let raw_id = params
         .get("sessionId")
         .and_then(Value::as_str)
@@ -849,8 +1077,16 @@ mod tests {
     use super::*;
     use crate::server::{EventSender, TurnOutput};
 
+    #[derive(Clone, Copy)]
+    enum ModelFailure {
+        Validation,
+        Conflict,
+    }
+
     struct RecordingAgent {
         stopped: Arc<Mutex<Vec<String>>>,
+        model: Arc<Mutex<String>>,
+        model_failure: Arc<Mutex<Option<ModelFailure>>>,
         started: Option<Arc<Notify>>,
         hold_prompt: Option<String>,
         emit_delta: Option<String>,
@@ -860,6 +1096,8 @@ mod tests {
         fn new() -> Self {
             Self {
                 stopped: Arc::new(Mutex::new(Vec::new())),
+                model: Arc::new(Mutex::new("hermes".to_owned())),
+                model_failure: Arc::new(Mutex::new(None)),
                 started: None,
                 hold_prompt: None,
                 emit_delta: None,
@@ -899,6 +1137,23 @@ mod tests {
             })
         }
 
+        fn current_model(&self) -> String {
+            self.model.lock().unwrap().clone()
+        }
+
+        fn set_model(&self, model: &str) -> HermesResult<()> {
+            let failure = *self.model_failure.lock().unwrap();
+            if let Some(failure) = failure {
+                let message = format!("backend rejected {model}");
+                return Err(match failure {
+                    ModelFailure::Validation => HermesError::Validation(message),
+                    ModelFailure::Conflict => HermesError::Conflict(message),
+                });
+            }
+            *self.model.lock().unwrap() = model.to_owned();
+            Ok(())
+        }
+
         fn stop_session(&self, session_id: &SessionId, _reason: &str) -> HermesResult<usize> {
             self.stopped
                 .lock()
@@ -906,6 +1161,176 @@ mod tests {
                 .push(session_id.as_str().to_owned());
             Ok(1)
         }
+    }
+
+    #[tokio::test]
+    async fn model_methods_validate_requests_and_return_only_acp_sessions() {
+        let secret = "sk-acp-model-secret-42";
+        let mut scope = SecretScope::in_memory();
+        scope.set("ACP_MODEL_SECRET", secret).unwrap();
+        let mock = RecordingAgent::new();
+        let failure = Arc::clone(&mock.model_failure);
+        let agent: Arc<dyn GatewayAgent> = Arc::new(mock);
+        let sessions = Arc::new(Mutex::new(HashSet::new()));
+        let set = |initialized, params: &Value, id: Value, respond: bool| {
+            handle_set_model(
+                &agent,
+                &sessions,
+                initialized,
+                params,
+                id,
+                respond,
+                Some(&scope),
+            )
+        };
+        let get = |initialized, params: &Value, id: Value, respond: bool| {
+            handle_get_model(
+                &agent,
+                &sessions,
+                initialized,
+                params,
+                id,
+                respond,
+                Some(&scope),
+            )
+        };
+        let list = |initialized, params: &Value, id: Value, respond: bool| {
+            handle_session_list(&sessions, initialized, params, id, respond, Some(&scope))
+        };
+
+        let uninitialized = [
+            set(
+                false,
+                &json!({ "sessionId": "telegram-42", "modelId": "model" }),
+                json!(1),
+                true,
+            )
+            .unwrap(),
+            get(
+                false,
+                &json!({ "sessionId": "telegram-42" }),
+                json!(2),
+                true,
+            )
+            .unwrap(),
+            list(false, &json!({}), json!(3), true).unwrap(),
+        ];
+        for response in uninitialized {
+            assert_eq!(response["error"]["code"], -32002);
+        }
+        for response in [
+            set(
+                true,
+                &json!({ "sessionId": "telegram-42", "modelId": "model" }),
+                json!(4),
+                true,
+            )
+            .unwrap(),
+            get(true, &json!({ "sessionId": "telegram-42" }), json!(5), true).unwrap(),
+        ] {
+            assert_eq!(response["error"]["code"], -32602);
+        }
+
+        let empty = list(true, &json!({}), json!(6), true).unwrap();
+        assert_eq!(empty["result"]["sessions"].as_array().unwrap().len(), 0);
+        let mut session_ids = Vec::new();
+        for id in 7..9 {
+            let created = handle_new_session(&agent, &sessions, true, json!(id), None).await;
+            session_ids.push(created["result"]["sessionId"].as_str().unwrap().to_owned());
+        }
+        let owned = session_ids[0].clone();
+        let listed = list(true, &json!({}), json!(9), true).unwrap();
+        let actual = listed["result"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["sessionId"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        let mut expected = session_ids.clone();
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+
+        let oversized = "x".repeat(MAX_ACP_MODEL_ID_BYTES + 1);
+        let invalid = [
+            json!({ "sessionId": owned }),
+            json!({ "sessionId": owned, "modelId": null }),
+            json!({ "sessionId": owned, "modelId": "" }),
+            json!({ "sessionId": owned, "modelId": "bad model" }),
+            json!({ "sessionId": owned, "modelId": oversized }),
+            json!({ "sessionId": owned, "modelId": "bad\u{0007}" }),
+            json!({ "sessionId": owned, "modelId": "bad\u{202e}" }),
+            json!({ "sessionId": owned, "modelId": "bad\u{e0001}" }),
+            json!({ "sessionId": owned, "modelId": "valid", "extra": true }),
+            json!([]),
+        ];
+        for (index, params) in invalid.into_iter().enumerate() {
+            let rejected = set(true, &params, json!(20 + index), true).unwrap();
+            assert_eq!(rejected["error"]["code"], -32602, "{rejected}");
+        }
+        let unknown = get(
+            true,
+            &json!({ "sessionId": owned, "extra": true }),
+            json!(30),
+            true,
+        )
+        .unwrap();
+        assert_eq!(unknown["error"]["code"], -32602);
+        assert_eq!(
+            list(true, &json!({ "extra": true }), json!(31), true).unwrap()["error"]["code"],
+            -32602
+        );
+
+        let accepted = set(
+            true,
+            &json!({ "sessionId": owned, "modelId": secret }),
+            json!(40),
+            true,
+        )
+        .unwrap();
+        assert_eq!(accepted["result"]["sessionId"], owned);
+        assert_eq!(accepted["result"]["scope"], "agent");
+        let redacted = accepted["result"]["modelId"].as_str().unwrap();
+        assert!(redacted.contains("[REDACTED]"), "{accepted}");
+        assert!(!redacted.contains(secret), "{accepted}");
+        let current = get(true, &json!({ "sessionId": owned }), json!(41), true).unwrap();
+        assert_eq!(current["result"]["modelId"], redacted);
+        assert_eq!(current["result"]["scope"], "agent");
+        assert_eq!(agent.current_model(), secret);
+
+        for (kind, code, message) in [
+            (
+                ModelFailure::Validation,
+                -32602,
+                "Invalid or unsupported modelId",
+            ),
+            (ModelFailure::Conflict, -32009, "Model switch conflict"),
+        ] {
+            *failure.lock().unwrap() = Some(kind);
+            let rejected = set(
+                true,
+                &json!({ "sessionId": owned, "modelId": secret }),
+                json!(code),
+                true,
+            )
+            .unwrap();
+            assert_eq!(rejected["error"]["code"], code);
+            assert_eq!(rejected["error"]["message"], message);
+            assert!(!rejected.to_string().contains(secret), "{rejected}");
+        }
+
+        *failure.lock().unwrap() = None;
+        assert!(
+            set(
+                true,
+                &json!({ "sessionId": owned, "modelId": "notification-model" }),
+                Value::Null,
+                false,
+            )
+            .is_none()
+        );
+        assert!(list(true, &json!({}), Value::Null, false).is_none());
+        let current = get(true, &json!({ "sessionId": owned }), json!(50), true).unwrap();
+        assert_eq!(current["result"]["modelId"], "notification-model");
     }
 
     #[tokio::test]

@@ -513,7 +513,7 @@ class GatewayBusySessionMixin:
     @staticmethod
     def _is_goal_continuation_event(event_or_text: Any) -> bool:
         """True for synthetic /goal continuation turns (so pause/clear can spare real /queue items)."""
-        if (getattr(event_or_text, "metadata", None) or {}).get("goal_round"):
+        if getattr(event_or_text, "_goal_round", None):
             return True
         text = getattr(event_or_text, "text", event_or_text) or ""
         return str(text).startswith("[Continuing toward your standing goal]\nGoal:")

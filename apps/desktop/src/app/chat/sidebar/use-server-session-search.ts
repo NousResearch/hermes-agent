@@ -33,14 +33,23 @@ export function useServerSessionSearch(query: string, profileScope: string): Ser
 
     setSearchPending(true)
 
+    // TEMP DIAGNOSTIC (jump-bug measurement): trace the search request.
+    console.debug('[search-probe] effect', JSON.stringify(query), 'profile=', profile)
+
     const id = window.setTimeout(() => {
+      console.debug('[search-probe] firing', JSON.stringify(query), 'profile=', profile)
       void searchSessions(query, profile)
         .then(res => {
           if (!cancelled) {
+            console.debug('[search-probe] ok', JSON.stringify(query), 'results=', res.results?.length)
             setServerMatches(res.results)
           }
         })
-        .catch(() => undefined)
+        .catch((error: unknown) => {
+          console.debug('[search-probe] rejected', JSON.stringify(query), String(error).slice(0, 200))
+
+          return undefined
+        })
         .finally(() => {
           if (!cancelled) {
             setSearchPending(false)

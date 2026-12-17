@@ -3041,6 +3041,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     clearSearch: string
     noMatch: (query: string) => string
     results: string
+    /** Heading of the per-message hit list under the search field. */
+    messageHits: (count: number) => string
+    /** Speaker label per hit row (`user`/`assistant`/`tool`). */
+    hitRole: (role: string) => string
     pinned: string
     resizePinned: string
     hidePinnedDetails: string

@@ -13,7 +13,32 @@ import type { SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
 import { mergeNewerTranscriptPage, mergeOlderTranscriptPage } from './transcript-backfill'
 
+/** Only a USER message carries a `[data-message-id]` anchor in the transcript
+ *  (assistant/tool rows render inside their turn without one), and a turn's
+ *  group id is its prompt's message id. A search hit can be any row inside a
+ *  turn, so the row a caller asks for must resolve to the prompt that owns it
+ *  before anything can be revealed: the row's own id never mounts an anchor. */
+export function turnAnchorId<T extends { id: string; role: string }>(messages: readonly T[], target: T): string {
+  if (target.role === 'user') {
+    return target.id
+  }
+
+  for (let index = messages.indexOf(target) - 1; index >= 0; index -= 1) {
+    const candidate = messages[index]
+
+    if (candidate?.role === 'user') {
+      return candidate.id
+    }
+  }
+
+  return target.id
+
+}
+
 export const HISTORY_WINDOW_LIMIT = 120
+/** Ceiling for a page the backend grows to reach a requested row; the request
+ *  still asks for HISTORY_WINDOW_LIMIT and only a deep hit returns more. */
+export const HISTORY_WINDOW_MAX = 240
 
 /** The around route is intentionally isolated from tail/backfill bookkeeping. */
 export interface HistoryWindowResponse extends SessionMessagesResponse {
@@ -56,7 +81,8 @@ export async function fetchHistoryWindow(
   storedId: string,
   rowId: number,
   scope: ProfileScope,
-  signal: AbortSignal
+  signal: AbortSignal,
+  options: { includeArchived?: boolean } = {}
 ): Promise<HistoryPage> {
   signal.throwIfAborted()
 
@@ -66,6 +92,13 @@ export async function fetchHistoryWindow(
     limit: String(HISTORY_WINDOW_LIMIT),
     tool_preview_chars: String(TOOL_OUTPUT_PREVIEW_CHARS)
   })
+
+  // A search hit can point into a turn that intra-session compaction removed
+  // from the live display index. Without this the read 404s and the jump has
+  // nothing to reveal; with it the archived rows come back and the term shows.
+  if (options.includeArchived) {
+    query.set('include_archived', '1')
+  }
 
   if (route.profile) {
     query.set('profile', route.profile)
@@ -82,7 +115,7 @@ export async function fetchHistoryWindow(
 
   signal.throwIfAborted()
 
-  if (!Array.isArray(response.messages) || response.messages.length > HISTORY_WINDOW_LIMIT) {
+  if (!Array.isArray(response.messages) || response.messages.length > HISTORY_WINDOW_MAX) {
     throw new Error('History response exceeds the bounded page size.')
   }
 
@@ -317,7 +350,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
 
       try {
         const next = await Promise.race([
-          fetchHistoryWindow(captured.storedId, rowId, captured.scope, controller.signal),
+          fetchHistoryWindow(captured.storedId, rowId, captured.scope, controller.signal, { includeArchived: true }),
           aborted
         ])
 
@@ -330,7 +363,14 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
           return null
         }
 
-        const target = next.messages.find(message => message.rowId === rowId)
+        // A tool row is folded into its assistant message by the hydration pass,
+        // so the exact row may not exist as a message at all. Fall back to the
+        // closest row at or before it — same turn, same prompt.
+        const target =
+          next.messages.find(message => message.rowId === rowId) ??
+          [...next.messages]
+            .reverse()
+            .find(message => typeof message.rowId === 'number' && message.rowId <= rowId)
 
         if (!target) {
           return null
@@ -338,7 +378,9 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
 
         setSelection({ lifetime: captured.lifetime, page: next })
 
-        return target.id
+        // Land on the turn, not on the raw hit row: the row's own id has no DOM
+        // anchor unless it is the prompt itself.
+        return turnAnchorId(next.messages, target)
       } catch {
         // Missing/older backend, unreadable row, and failed reads preserve the
         // current page. The caller reports failure and can retry explicitly.

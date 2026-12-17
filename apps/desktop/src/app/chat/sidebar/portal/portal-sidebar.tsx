@@ -12,6 +12,7 @@ import {
   useState
 } from 'react'
 
+import { revealMessageByRowId } from '@/app/chat/jump-to-message'
 import { $sessionTileDragging } from '@/components/pane-shell/tree/store'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
 import type { SessionInfo } from '@/hermes'
@@ -57,6 +58,7 @@ import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
 
 import { FocusedSessionList } from '../focused-session-list'
 import type { ChatSidebar } from '../index'
+import { highlightTerms, type MessageHitRow, SidebarMessageHits } from '../message-hits'
 import { ProjectDialog } from '../project-dialog'
 import { WorktreeDialog } from '../projects/worktree-dialog'
 import { $sessionListPinDragging } from '../reorderable-list'
@@ -694,6 +696,20 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     return () => observer.disconnect()
   }, [agents.agents.length, botModeLoaded, pinned.length, sectionsEl])
   const searching = Boolean(query.trim())
+  // Open a hit's session exactly like its own session row does (same owner routing), then land on
+  // that message: the reveal waits for the chat surface to mount, so firing both in one tick is safe.
+  const jumpToMessageHit = (row: MessageHitRow) => {
+    const target =
+      rows.find(session => session.id === row.sessionId) ?? all.find(session => session.id === row.sessionId)
+
+    shared.onResumeSession(row.sessionId, target)
+
+    void revealMessageByRowId(row.hit.message_id, {
+      role: row.hit.role ?? null,
+      sessionId: row.sessionId,
+      terms: highlightTerms(query)
+    })
+  }
   // Nothing in flight: a settled list may show its empty notes.
   const quiet = !loading && !search.pending && !search.failed
   const settled = quiet && rows.length === 0
@@ -944,6 +960,11 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             while search is open (HADESK-78). */}
         {searchBox.open && (
           <PortalSidebarSearchField onChange={setQuery} pending={search.pending} query={query} search={searchBox} />
+        )}
+        {/* Message-level results, in the same slot as the classic shell's panel: one row per
+            matching message, click to open its session and land on that exact message. */}
+        {searching && !search.pending && (
+          <SidebarMessageHits onJump={jumpToMessageHit} query={query} results={search.hitResults} />
         )}
         <SimplifiedNewSession
           hidden={searchBox.open}

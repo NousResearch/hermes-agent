@@ -98,6 +98,8 @@ export const zhHantChrome = {
     clearSearch: '清除搜尋',
     noMatch: query => `沒有工作階段符合「${query}」。`,
     results: '結果',
+    messageHits: count => `命中訊息 · ${count}`,
+    hitRole: role => (role === 'user' ? '你' : role === 'tool' ? '工具' : 'Hermes'),
     pinned: '已釘選',
     resizePinned: '調整釘選區大小（按兩下重設）',
     hidePinnedDetails: '隱藏設定檔與閘道',

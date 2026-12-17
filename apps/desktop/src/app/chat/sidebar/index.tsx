@@ -5,6 +5,7 @@ import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
+import { revealMessageByRowId } from '@/app/chat/jump-to-message'
 import { PlatformAvatar } from '@/app/messaging/platform-icon'
 import { useSidebarDisplayScope } from '@/app/session/hooks/bot-mode-fetch-scope'
 import { Button } from '@/components/ui/button'
@@ -149,6 +150,7 @@ import { SidebarCronJobsSection } from './cron-jobs-section'
 import { SidebarFilterMenu } from './filter-menu'
 import { buildGatewaySessionGroups, scopeGatewaySessionGroups, useGatewaySessionGroups } from './gateway-group-model'
 import { SidebarLoadMoreRow } from './load-more-row'
+import { highlightTerms, type MessageHitRow, SidebarMessageHits } from './message-hits'
 import { navItemActive, NavItemTrailing, useSidebarNavItems } from './nav-items'
 import { orderByIds, reconcileOrderIds, resolveManualSessionOrderIds, sameIds } from './order'
 import { filterSessionsByProfileScope } from './profile-scope'
@@ -663,6 +665,26 @@ export function ChatSidebar({
   const searchResults = useMemo(
     () => filterRows(mergeSearchResults(sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending)),
     [filterRows, sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending]
+  )
+
+  const searchResultSessionById = useMemo(
+    () => new Map(searchResults.map(session => [session.id, session])),
+    [searchResults]
+  )
+
+  // Open the hit's session the same way its row does, then land on the exact
+  // message. The reveal waits for the chat surface to mount, so firing both in
+  // the same tick is safe.
+  const jumpToMessageHit = useCallback(
+    (row: MessageHitRow) => {
+      onResumeSession(row.sessionId, searchResultSessionById.get(row.sessionId))
+      void revealMessageByRowId(row.hit.message_id, {
+        role: row.hit.role ?? null,
+        sessionId: row.sessionId,
+        terms: highlightTerms(trimmedQuery)
+      })
+    },
+    [onResumeSession, searchResultSessionById, trimmedQuery]
   )
 
   const unpinnedAgentSessions = useMemo(
@@ -1621,6 +1643,10 @@ export function ChatSidebar({
               value={searchQuery}
             />
           </div>
+        )}
+
+        {showSessionSections && trimmedQuery && !searchPending && (
+          <SidebarMessageHits onJump={jumpToMessageHit} query={trimmedQuery} results={serverMatches} />
         )}
 
         {showSessionSections && (

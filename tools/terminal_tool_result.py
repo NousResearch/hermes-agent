@@ -12,7 +12,6 @@ import signal
 from contextlib import contextmanager
 from typing import Any, Optional
 
-from tools.terminal_output_artifacts import discard_terminal_output, publish_terminal_output
 from tools.user_device.routes import current_machine_shell
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -187,8 +186,15 @@ def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Opti
     return None
 
 
-def _publish_spill(source, total_chars, command, env) -> list[tuple[str, Any]]:
+def _publish_spill(source, total_chars, command, env, *, replaced: bool) -> list[tuple[str, Any]]:
     if not source:
+        return []
+    # health: allow PLC0415 -- Only overflow needs the capture backend. Importing it at tool discovery loads model metadata and credentials.
+    from tools.terminal_output_artifacts import discard_terminal_output, publish_terminal_output
+
+    if replaced:
+        with _quiet("discarding replaced terminal output"):
+            discard_terminal_output(source)
         return []
     with _quiet("terminal artifact publication"):
         markers = tuple(getattr(env, name, "") for name in ("_cwd_marker", "_pipe_marker", "_cwd_fallback_marker"))
@@ -245,11 +251,8 @@ def finalize_foreground_result(
     output, sudo_auth_failed, sudo_cache_cleared = _sudo_annotations(command, output, env_type, result.get("raw_signals", ()))
     transformed = _apply_output_transform_hook(command, output, returncode, effective_task_id, env_type)
     spill_source = result.pop("_terminal_capture", None) or result.get("full_output_path")
-    if spill_source and transformed != output:
-        # A plugin replaced the preview. Don't send the original log or an excerpt of it.
-        with _quiet("discarding replaced terminal output"):
-            discard_terminal_output(spill_source)
-        spill_source = None
+    spill = _publish_spill(spill_source, result.get("output_total_chars"), command, env,
+                           replaced=transformed != output)
     output = _truncate_head_tail(transformed)
     # Strip ANSI so the model never copies escapes into file writes, then
     # redact secrets; redact_terminal_output is command-aware (env-dump
@@ -285,7 +288,7 @@ def finalize_foreground_result(
         ("cwd", changed_cwd),
         ("environment_recreated", _ENV_RECREATED_NOTE if result.get("environment_recreated") else None),
         ("cwd_fallback", _cwd_fallback_note(result.get("cwd_fallback"))),
-        *_publish_spill(spill_source, result.get("output_total_chars"), command, env),
+        *spill,
         ("verification_evidence", _verification_evidence(
             command, command_cwd, session_id or task_id or effective_task_id or "default",
             returncode, output, result.get("pipeline_status"))),

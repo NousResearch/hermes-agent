@@ -611,7 +611,7 @@ Bounds:
 - **Budget.** At most `delegation.peer_wake.max_wakes_per_target` (default 3) peer follow-ups per sibling per parent.
 - **Receipts.** When the queue drains, every asker that is still running is told the outcome with its `receipt_id`: `woken` (with the follow-up's `delegation_id`), `steered`, or `refused` (with the reason). The parent's `{"action": "list"}` shows the last 20 under `peer_wake_receipts`, so a queued question that was later refused is never dropped silently.
 
-Children can only call `delegate_task` when they are orchestrators (`role: "orchestrator"` with `delegation.max_spawn_depth` of 2 or more). Leaf children cannot ask peers. `ask_peer` and `approve_peer` are not listed in the tool's `action` description; the parent and orchestrator children must already know them, for example from their instructions.
+Children can only call `delegate_task` when they are orchestrators (`role: "orchestrator"` with `delegation.max_spawn_depth` of 2 or more). Leaf children cannot ask peers. The tool lists both actions when nested delegation is enabled. Give the asking child the target's ID after approving the pair. A one-shot run joins children inside the call and does not offer live controls.
 
 ### From the TUI / gateway (session-facing)
 

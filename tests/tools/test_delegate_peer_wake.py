@@ -19,6 +19,26 @@ from tests.tools.test_delegate_resumable import _db_rows
 from tests.waiting import wait_until
 
 
+def test_peer_actions_only_advertised_for_nested_delegation():
+    from hermes_constants import get_hermes_home
+    from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA, _build_dynamic_schema_overrides, oneshot_delegate_function
+
+    path = get_hermes_home() / "config.yaml"
+    default = DELEGATE_TASK_SCHEMA["parameters"]["properties"]["action"]
+    for depth, enabled in [(1, True), (2, True), (2, False)]:
+        path.write_text(yaml.safe_dump({"delegation": {"max_spawn_depth": depth, "orchestrator_enabled": enabled}}),
+                        encoding="utf-8")
+        schema = _build_dynamic_schema_overrides()
+        action = schema["parameters"]["properties"]["action"]
+        if depth >= 2 and enabled:
+            assert {"ask_peer", "approve_peer"} <= set(action["enum"])
+            assert "ask_peer" in action["description"]
+        else:
+            assert action == default
+        assert "action" not in oneshot_delegate_function(schema)["parameters"]["properties"]
+    assert "ask_peer" not in default["enum"]
+
+
 class _PeerModel(_ScriptedModel):
     """Children whose goal holds ``ask:<n>`` wait for ``go`` and then ask the reviewer question ``n`` (with ``hold``
     they then keep running until ``release``); a turn ``stoppable`` waits for ``stop_go`` and reports interrupted
@@ -78,6 +98,19 @@ def _ask_both(parent, model, reviewer):
     model.go.set()
     _completion(deleg)
     return a, b
+
+
+@pytest.mark.parametrize("limit", ["max_hops", "max_wakes_per_target"])
+def test_zero_limit_refuses_before_the_first_wake(limit):
+    from hermes_constants import get_hermes_home
+    _config(get_hermes_home(), **{limit: 0})
+    model, parent = _PeerModel(), _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        (reviewer,), first = _dispatch(parent, "review the parser")
+        _completion(first)
+        _ask_both(parent, model, reviewer)
+    assert len(model.asks) == 2 and all(limit in ask["error"] for ask in model.asks)
+    assert len(model.turns) == 3
 
 
 def test_two_peers_asking_an_idle_reviewer_get_one_follow_up_with_both_questions():

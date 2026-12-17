@@ -152,7 +152,7 @@ def request_peer_wake(requester: Any, target_sid: Optional[str], message: Option
     with _lock:
         if st.wakes.get(target_sid, 0) >= cfg["max_wakes_per_target"]:
             return tool_error(f"Subagent '{target_sid}' was already woken by peers "
-                              f"{st.wakes[target_sid]} time(s) (delegation.peer_wake.max_wakes_per_target).")
+                              f"{st.wakes.get(target_sid, 0)} time(s) (delegation.peer_wake.max_wakes_per_target).")
         inbox = st.inboxes.setdefault(target_sid, _Inbox())
         inbox.questions.append((asker, text))
         inbox.hops = max(inbox.hops, hops + 1)

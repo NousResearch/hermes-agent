@@ -97,6 +97,27 @@ describe('$sessionSubagentSummaryById', () => {
     ])
   })
 
+  it('lists a live chat running children before siblings queued earlier than they started', () => {
+    // A queued child's startedAt is its queue time; the windowed children that started
+    // running later still head the popover, the same order the roster path draws.
+    publishSessionState('rt-1', { ...createClientSessionState('s-1'), busy: true })
+    $subagentsBySession.set({
+      'rt-1': [
+        makeSubagent({ delegationId: 'd', id: 'q-2', startedAt: 100, status: 'queued', taskIndex: 2 }),
+        makeSubagent({ delegationId: 'd', id: 'q-3', startedAt: 100, status: 'queued', taskIndex: 3 }),
+        makeSubagent({ delegationId: 'd', id: 'r-0', startedAt: 150, status: 'running', taskIndex: 0 }),
+        makeSubagent({ delegationId: 'd', id: 'r-1', startedAt: 160, status: 'running', taskIndex: 1 })
+      ]
+    })
+
+    expect($sessionSubagentSummaryById.get()['s-1']?.tasks.map(t => `${t.id}:${t.status}`)).toEqual([
+      'r-0:running',
+      'r-1:running',
+      'q-2:queued',
+      'q-3:queued'
+    ])
+  })
+
   it('falls back to the live-work roster when no live subagent stream has arrived yet', () => {
     $liveWorkRoster.set({
       local: {

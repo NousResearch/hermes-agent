@@ -31,6 +31,13 @@ export const EMPTY_SUBAGENT_SUMMARY: SessionSubagentSummary = Object.freeze({
   tasks: []
 })
 
+// One popover order for both sources: work that has started comes before work still waiting.
+// A queued child's startedAt is when it was queued, so start time alone lists it ahead of
+// siblings that began running after it.
+function queuedLast(a: { status: SubagentStatus }, b: { status: SubagentStatus }): number {
+  return Number(a.status === 'queued') - Number(b.status === 'queued')
+}
+
 function selectPopoverTasks(items: readonly SubagentProgress[]): SubagentProgress[] {
   const activeDelegations = new Set<string>()
 
@@ -45,7 +52,9 @@ function selectPopoverTasks(items: readonly SubagentProgress[]): SubagentProgres
       ? items.filter(item => !item.delegationId || activeDelegations.has(item.delegationId))
       : [...items]
 
-  return scoped.sort((a, b) => a.startedAt - b.startedAt || a.taskIndex - b.taskIndex || a.id.localeCompare(b.id))
+  return scoped.sort(
+    (a, b) => queuedLast(a, b) || a.startedAt - b.startedAt || a.taskIndex - b.taskIndex || a.id.localeCompare(b.id)
+  )
 }
 
 function sameTasks(a: readonly SubagentPopoverTask[], b: readonly SubagentPopoverTask[]): boolean {
@@ -85,12 +94,7 @@ function claimAliases(
 
 function sortPopoverTasks(tasks: readonly SubagentPopoverTask[]): readonly SubagentPopoverTask[] {
   return tasks.length > 1
-    ? [...tasks].sort(
-        (a, b) =>
-          Number(a.status === 'queued') - Number(b.status === 'queued') ||
-          a.startedAt - b.startedAt ||
-          a.id.localeCompare(b.id)
-      )
+    ? [...tasks].sort((a, b) => queuedLast(a, b) || a.startedAt - b.startedAt || a.id.localeCompare(b.id))
     : tasks
 }
 

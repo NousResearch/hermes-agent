@@ -17,16 +17,20 @@ import {
 import { $messagingSessions, $sessions, $unlistedSessionOwnerRows, sessionPinId } from '@/store/session'
 import { $runtimeSessionOwnersVersion } from '@/store/session-runtime-owners'
 
-import type { TurnActivity } from './portal/agent-chat-order'
+import type { TurnActivity, TurnRank } from './portal/agent-chat-order'
 import { $runtimeSignals, indexSidebarSessions, runtimeOwnerKey } from './use-agent-sidebar-attention'
 
 interface Turn {
-  activity: number
+  rank: TurnRank
   admissionId: string | null
   startedAt: number | null
 }
 
 const unchanged: TurnActivity = new Map()
+
+function initialRank(row: SessionInfo, listed: ReadonlySet<SessionInfo>): TurnRank {
+  return { activity: row.last_active ?? row.started_at, projectPage: !listed.has(row) }
+}
 
 // A missing stamp can arrive mid-turn. Only a replacement proves another turn.
 function sameTurn(prior: Turn, admissionId: string | null, startedAt: number | null) {
@@ -70,21 +74,24 @@ function sidebarTurnActivity(owner: string | null) {
 
       // The same running chat can move from recents to Home preview and back between
       // refreshes. Prefer the visible copy in the same order as useAgentSidebar.
+      const listed = new Set([
+        ...sessions,
+        ...messaging,
+        ...sidebarPortalCarriedRows(carried, owner),
+        ...Object.values(shelves).flat(),
+        ...Object.values(projects).flatMap(entry => entry.shelfSessions ?? []),
+        ...sidebarPortalNoProjectPreviewRows(previews, owner)
+      ])
       const index = indexSidebarSessions(
         [
-          ...sessions,
-          ...messaging,
-          ...sidebarPortalCarriedRows(carried, owner),
-          ...Object.values(shelves).flat(),
-          ...Object.values(projects).flatMap(entry => entry.shelfSessions ?? []),
-          ...sidebarPortalNoProjectPreviewRows(previews, owner),
+          ...listed,
           ...Object.values(projects).flatMap(entry => entry.sessions ?? []),
           ...Object.values(localProjects).flatMap(entry => entry.rows.map(({ row }) => row)),
           ...unlisted
         ],
         owner
       )
-      const overrides = new Map<SessionInfo, number>()
+      const overrides = new Map<SessionInfo, TurnRank>()
       const listedRow = (key: string) => {
         // A draft stub can identify its owner, but its creation time isn't the first send.
         const row = index.rowsByOwnerAndId.get(key)
@@ -112,18 +119,17 @@ function sidebarTurnActivity(owner: string | null) {
         const prior = previous.get(chat)
         const continuing = prior && sameTurn(prior, admissionId, startedAt)
         const row = match ?? listedRow(chat)
-        const raw = row?.last_active ?? row?.started_at
-        const activity = continuing ? prior.activity : match ? raw : undefined
+        const rank = continuing ? prior.rank : match && initialRank(match, listed)
 
-        if (activity === undefined) {
+        if (!rank) {
           continue
         }
 
         runtimeChats.set(id, binding)
-        turns.set(chat, { activity, admissionId, startedAt })
+        turns.set(chat, { rank, admissionId, startedAt })
 
-        if (row && activity !== raw) {
-          overrides.set(row, activity)
+        if (row && (rank.activity !== (row.last_active ?? row.started_at) || (rank.projectPage && listed.has(row)))) {
+          overrides.set(row, rank)
         }
       }
 

@@ -8,6 +8,7 @@
 
 pub mod acp;
 pub mod adapters;
+pub mod dashboard_api;
 pub mod guard;
 pub mod protocol;
 pub mod server;
@@ -16,6 +17,7 @@ pub mod telegram_poller;
 
 pub use acp::*;
 pub use adapters::*;
+pub use dashboard_api::check_managed_write_allowed;
 pub use guard::*;
 pub use protocol::*;
 pub use server::*;

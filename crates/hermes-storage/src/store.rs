@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::models::{
     CompressionRecord, CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, MessagePage,
-    SearchHit, SessionStop,
+    SearchHit, SessionStop, StoredResponse,
 };
 use crate::schema;
 
@@ -42,6 +42,12 @@ const CRON_RUN_COLUMNS: &str = "id, job_id, started_at, finished_at, status, sum
 
 const COMPRESSION_COLUMNS: &str =
     "id, session_id, before_count, after_count, summary_note, created_at";
+
+const RESPONSE_COLUMNS: &str = "id, session_id, model, status, payload_json, created_at";
+
+const MAX_RESPONSE_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
+const MAX_RESPONSE_FIELD_BYTES: usize = 256;
+const MAX_FORK_TITLE_CHARS: usize = 200;
 
 const WEBHOOK_EVENT_PRUNE_LIMIT: usize = 1_000;
 const WEBHOOK_EVENT_MAX_ROWS: i64 = 100_000;
@@ -541,6 +547,77 @@ impl StateStore {
         Ok((stored, created))
     }
 
+    /// Copy a session's transcript into a new root session.
+    ///
+    /// The source must exist. The fork preserves the source's platform,
+    /// provider, model, working directory, message timestamps, and message
+    /// sequence numbers, while resetting token accounting. The new session is
+    /// always a root (`parent_session_id = None`) so it appears in user session
+    /// pickers. An empty or whitespace-only title override falls back to
+    /// `"<source title> (fork)"`; either form is sanitized and capped at 200
+    /// Unicode scalar values.
+    pub fn fork_session(
+        &self,
+        source_id: &SessionId,
+        title: Option<&str>,
+    ) -> HermesResult<SessionMetadata> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        let query = format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1");
+        let source = transaction
+            .query_row(&query, params![source_id.as_str()], session_from_row)
+            .optional()
+            .storage()?
+            .ok_or_else(|| HermesError::NotFound(format!("session {source_id}")))?;
+        let source_message_count: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+                params![source_id.as_str()],
+                |row| row.get(0),
+            )
+            .storage()?;
+        let message_count = count_to_usize(source_message_count)?;
+        let title = fork_title(&source.title, title);
+        let now = Utc::now();
+        let forked = SessionMetadata {
+            id: SessionId::generate(),
+            title,
+            platform: source.platform,
+            provider: source.provider,
+            model: source.model,
+            cwd: source.cwd,
+            parent_session_id: None,
+            usage: TokenUsage::default(),
+            message_count,
+            created_at: now,
+            updated_at: now,
+        };
+        insert_session_row(&transaction, &forked, false)?;
+        transaction
+            .execute(
+                "INSERT INTO messages (
+                    session_id, seq, role, content, reasoning, tool_calls_json,
+                    tool_call_id, tool_name, created_at
+                )
+                SELECT ?1, seq, role, content, reasoning, tool_calls_json,
+                       tool_call_id, tool_name, created_at
+                FROM messages
+                WHERE session_id = ?2
+                ORDER BY seq ASC, id ASC",
+                params![forked.id.as_str(), source_id.as_str()],
+            )
+            .storage()?;
+        // `messages_fts_after_insert` indexes the copied rows atomically.
+        let query = format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1");
+        let stored = transaction
+            .query_row(&query, params![forked.id.as_str()], session_from_row)
+            .storage()?;
+        transaction.commit().storage()?;
+        Ok(stored)
+    }
+
     /// Look up a session by ID.
     pub fn get_session(&self, id: &SessionId) -> HermesResult<Option<SessionMetadata>> {
         let connection = self.lock()?;
@@ -579,6 +656,15 @@ impl StateStore {
             .query_map(params![limit, offset], session_from_row)
             .storage()?;
         rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// Count every persisted session, including delegated child sessions.
+    pub fn count_sessions(&self) -> HermesResult<usize> {
+        let connection = self.lock()?;
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+            .storage()?;
+        count_to_usize(count)
     }
 
     /// List direct child sessions for a parent session.
@@ -724,6 +810,122 @@ impl StateStore {
         let connection = self.lock()?;
         let changed = connection
             .execute("DELETE FROM sessions WHERE id = ?1", params![id.as_str()])
+            .storage()?;
+        Ok(changed > 0)
+    }
+
+    /// Delete every message whose one-based sequence number exceeds
+    /// `keep_through_seq`.
+    ///
+    /// Transcripts are one-based (`seq = 1` is the first message), so a value
+    /// of `0` clears the transcript and any negative value is rejected with
+    /// [`HermesError::Validation`]. The session's FTS rows, `message_count`,
+    /// and `updated_at` are synchronized in the same immediate transaction.
+    /// Returns the number of deleted message rows.
+    pub fn delete_messages_after(
+        &self,
+        session_id: &SessionId,
+        keep_through_seq: i64,
+    ) -> HermesResult<usize> {
+        if keep_through_seq < 0 {
+            return Err(HermesError::Validation(
+                "keep_through_seq must be non-negative; use 0 to clear the transcript".to_owned(),
+            ));
+        }
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        let exists: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+                params![session_id.as_str()],
+                |row| row.get(0),
+            )
+            .storage()?;
+        if !exists {
+            return Err(HermesError::NotFound(format!("session {session_id}")));
+        }
+        let deleted = transaction
+            .execute(
+                "DELETE FROM messages WHERE session_id = ?1 AND seq > ?2",
+                params![session_id.as_str(), keep_through_seq],
+            )
+            .storage()?;
+        if deleted == 0 {
+            return Ok(0);
+        }
+        // `messages_fts_after_delete` removes deleted rows from `messages_fts` atomically.
+        let remaining: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+                params![session_id.as_str()],
+                |row| row.get(0),
+            )
+            .storage()?;
+        let changed = transaction
+            .execute(
+                "UPDATE sessions SET message_count = ?2, updated_at = ?3 WHERE id = ?1",
+                params![session_id.as_str(), remaining, encode_time(Utc::now()),],
+            )
+            .storage()?;
+        if changed == 0 {
+            return Err(HermesError::NotFound(format!("session {session_id}")));
+        }
+        transaction.commit().storage()?;
+        Ok(deleted)
+    }
+
+    /// Persist a response payload.
+    ///
+    /// Empty identifiers or status fields are rejected, as is a payload larger
+    /// than 2 MiB. The referenced session must exist.
+    pub fn save_response(&self, response: &StoredResponse) -> HermesResult<()> {
+        validate_response_field("id", &response.id)?;
+        validate_response_field("session_id", response.session_id.as_str())?;
+        validate_response_field("model", &response.model)?;
+        validate_response_field("status", &response.status)?;
+        if response.payload_json.len() > MAX_RESPONSE_PAYLOAD_BYTES {
+            return Err(HermesError::Validation(format!(
+                "response payload must not exceed {MAX_RESPONSE_PAYLOAD_BYTES} bytes"
+            )));
+        }
+        let connection = self.lock()?;
+        connection
+            .execute(
+                "INSERT INTO responses (
+                    id, session_id, model, status, payload_json, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    response.id,
+                    response.session_id.as_str(),
+                    response.model,
+                    response.status,
+                    response.payload_json,
+                    encode_time(response.created_at),
+                ],
+            )
+            .map_err(|error| {
+                map_response_insert_error(&error, &response.id, &response.session_id)
+            })?;
+        Ok(())
+    }
+
+    /// Look up a stored response by ID.
+    pub fn get_response(&self, id: &str) -> HermesResult<Option<StoredResponse>> {
+        let connection = self.lock()?;
+        let query = format!("SELECT {RESPONSE_COLUMNS} FROM responses WHERE id = ?1");
+        connection
+            .query_row(&query, params![id], response_from_row)
+            .optional()
+            .storage()
+    }
+
+    /// Delete a stored response, returning whether a row was removed.
+    pub fn delete_response(&self, id: &str) -> HermesResult<bool> {
+        let connection = self.lock()?;
+        let changed = connection
+            .execute("DELETE FROM responses WHERE id = ?1", params![id])
             .storage()?;
         Ok(changed > 0)
     }
@@ -1740,6 +1942,83 @@ fn session_from_row(row: &Row<'_>) -> rusqlite::Result<SessionMetadata> {
         created_at: column_time(row, 13)?,
         updated_at: column_time(row, 14)?,
     })
+}
+
+fn validate_response_field(field: &str, value: &str) -> HermesResult<()> {
+    if value.trim().is_empty() {
+        return Err(HermesError::Validation(format!(
+            "response {field} must not be empty"
+        )));
+    }
+    if value.len() > MAX_RESPONSE_FIELD_BYTES {
+        return Err(HermesError::Validation(format!(
+            "response {field} must not exceed {MAX_RESPONSE_FIELD_BYTES} bytes"
+        )));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(HermesError::Validation(format!(
+            "response {field} must not contain control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn map_response_insert_error(
+    error: &rusqlite::Error,
+    response_id: &str,
+    session_id: &SessionId,
+) -> HermesError {
+    if let rusqlite::Error::SqliteFailure(sqlite_err, _) = error
+        && sqlite_err.code == rusqlite::ErrorCode::ConstraintViolation
+    {
+        return match sqlite_err.extended_code {
+            rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+            | rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE => {
+                HermesError::Conflict(format!("response {response_id} already exists"))
+            }
+            rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY => {
+                HermesError::NotFound(format!("session {session_id}"))
+            }
+            _ => HermesError::Validation("response violates storage constraint".to_owned()),
+        };
+    }
+    HermesError::Storage(error.to_string())
+}
+
+fn response_from_row(row: &Row<'_>) -> rusqlite::Result<StoredResponse> {
+    Ok(StoredResponse {
+        id: row.get(0)?,
+        session_id: SessionId(row.get(1)?),
+        model: row.get(2)?,
+        status: row.get(3)?,
+        payload_json: row.get(4)?,
+        created_at: column_time(row, 5)?,
+    })
+}
+
+fn fork_title(source_title: &str, override_title: Option<&str>) -> String {
+    let source_title = source_title.trim();
+    let candidate = match override_title.map(str::trim) {
+        Some(title) if !title.is_empty() => title.to_owned(),
+        _ => format!("{source_title} (fork)"),
+    };
+    let sanitized: String = candidate
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let collapsed = sanitized.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = if collapsed.is_empty() {
+        "Fork".to_owned()
+    } else {
+        collapsed
+    };
+    collapsed.chars().take(MAX_FORK_TITLE_CHARS).collect()
 }
 
 fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {

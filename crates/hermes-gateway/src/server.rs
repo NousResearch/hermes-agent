@@ -143,7 +143,7 @@ const MAX_APPROVAL_ALIASES: usize = 1_024;
 /// Default and maximum row/byte bounds for `session.history` RPC reads.
 const SESSION_HISTORY_DEFAULT_LIMIT: usize = 200;
 const SESSION_HISTORY_MAX_LIMIT: usize = 1_000;
-const SESSION_HISTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const SESSION_HISTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum pagination offset accepted by `session.list` and `session.history` RPCs.
 const MAX_WS_PAGINATION_OFFSET: usize = 100_000;
 /// Maximum Unicode scalar values accepted for a `model` identifier on HTTP and WS routes.
@@ -589,10 +589,10 @@ impl GatewayState {
     }
 }
 
-struct RuntimeState {
+pub(crate) struct RuntimeState {
     agent: Arc<dyn GatewayAgent>,
-    store: Arc<StateStore>,
-    cron: Arc<CronScheduler>,
+    pub(crate) store: Arc<StateStore>,
+    pub(crate) cron: Arc<CronScheduler>,
     _coordinator: Option<Arc<crate::guard::SessionTurnCoordinator>>,
     pairing: Arc<Mutex<PairingGate>>,
     bearer_token: Option<Zeroizing<String>>,
@@ -604,11 +604,12 @@ struct RuntimeState {
     approval_broker: Option<Arc<GatewayApprovalBroker>>,
     telegram_health: Option<Arc<TelegramPollerHealth>>,
     web_dist_dir: Option<PathBuf>,
+    pub(crate) hermes_home: Option<PathBuf>,
     config: GatewayConfig,
     controls: Arc<TurnControls>,
     turn_permits: Arc<tokio::sync::Semaphore>,
     read_permits: Arc<tokio::sync::Semaphore>,
-    storage_permits: Arc<tokio::sync::Semaphore>,
+    pub(crate) storage_permits: Arc<tokio::sync::Semaphore>,
     ws_control_permits: Arc<tokio::sync::Semaphore>,
     readyz_probes: Arc<tokio::sync::Semaphore>,
     ws_conn_permits: Arc<tokio::sync::Semaphore>,
@@ -1015,7 +1016,7 @@ pub(crate) fn cancel_session(
     }
 }
 
-async fn run_blocking_storage<T, F>(
+pub(crate) async fn run_blocking_storage<T, F>(
     permits: &Arc<tokio::sync::Semaphore>,
     operation: F,
 ) -> HermesResult<T>
@@ -1373,14 +1374,25 @@ async fn emit(
     }
 }
 
-/// Construct all gateway routes around shared state.
-#[allow(clippy::needless_pass_by_value)]
+/// Construct all gateway routes around shared state without an explicit
+/// `HERMES_HOME` directory.
+///
+/// Dashboard mutating endpoints fail closed with `409 Conflict` unless a
+/// managed-lock home directory is supplied via [`build_router_with_home`].
 pub fn build_router(state: Arc<GatewayState>) -> Router {
-    router_from_runtime(runtime_from_gateway(&state, None))
+    build_router_with_home(state, None)
+}
+
+/// Construct all gateway routes around shared state with an optional explicit
+/// `HERMES_HOME` root used by the dashboard `.managed` write guard.
+#[allow(clippy::needless_pass_by_value)]
+pub fn build_router_with_home(state: Arc<GatewayState>, hermes_home: Option<PathBuf>) -> Router {
+    router_from_runtime(runtime_from_gateway(&state, hermes_home, None))
 }
 
 fn runtime_from_gateway(
     state: &Arc<GatewayState>,
+    hermes_home: Option<PathBuf>,
     shutdown: Option<watch::Receiver<bool>>,
 ) -> Arc<RuntimeState> {
     let bearer_token = normalize_secret(state.bearer_token.clone());
@@ -1410,6 +1422,7 @@ fn runtime_from_gateway(
         approval_broker: state.approval_broker.clone(),
         telegram_health: state.telegram_health.clone(),
         web_dist_dir: state.web_dist_dir.clone(),
+        hermes_home,
         config: state.config.clone(),
         controls: Arc::clone(&state.controls),
         turn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TURNS_GLOBAL)),
@@ -1437,7 +1450,7 @@ fn runtime_from_gateway(
 
 #[cfg(test)]
 pub(crate) fn runtime_controls_for_gateway(state: &Arc<GatewayState>) -> Arc<TurnControls> {
-    Arc::clone(&runtime_from_gateway(state, None).controls)
+    Arc::clone(&runtime_from_gateway(state, None, None).controls)
 }
 
 fn router_from_runtime(state: Arc<RuntimeState>) -> Router {
@@ -1453,6 +1466,7 @@ fn router_from_runtime(state: Arc<RuntimeState>) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .merge(v1_routes)
+        .merge(crate::dashboard_api::routes(Arc::clone(&state)))
         .route("/ws", get(websocket_upgrade))
         .route("/api/ws", get(websocket_upgrade))
         .route(
@@ -1608,7 +1622,7 @@ pub fn bearer_authorized(headers: &HeaderMap, expected: Option<&Zeroizing<String
         && Redactor::constant_time_eq(token.as_bytes(), expected.as_bytes())
 }
 
-fn require_auth(state: &RuntimeState, headers: &HeaderMap) -> Result<(), Response> {
+pub(crate) fn require_auth(state: &RuntimeState, headers: &HeaderMap) -> Result<(), Response> {
     if bearer_authorized(headers, state.bearer_token.as_ref()) {
         Ok(())
     } else {
@@ -1616,7 +1630,7 @@ fn require_auth(state: &RuntimeState, headers: &HeaderMap) -> Result<(), Respons
     }
 }
 
-fn has_json_content_type(headers: &HeaderMap) -> bool {
+pub(crate) fn has_json_content_type(headers: &HeaderMap) -> bool {
     let mut values = headers.get_all(CONTENT_TYPE).iter();
     let (Some(value), None) = (values.next(), values.next()) else {
         return false;
@@ -2134,7 +2148,7 @@ fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-fn request_origin_allowed(headers: &HeaderMap, state: &RuntimeState) -> bool {
+pub(crate) fn request_origin_allowed(headers: &HeaderMap, state: &RuntimeState) -> bool {
     let mut origins = headers.get_all(axum::http::header::ORIGIN).iter();
     let Some(origin) = origins.next() else {
         return true;
@@ -4498,7 +4512,7 @@ fn webhook_session(platform: &str, sender_id: &str) -> SessionId {
     SessionId(format!("webhook-{}", hex::encode(digest)[..32].to_owned()))
 }
 
-fn valid_session_id(id: &str) -> bool {
+pub(crate) fn valid_session_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && !id.eq_ignore_ascii_case("current")
@@ -4614,7 +4628,7 @@ fn error_response_with_secrets(
         .into_response()
 }
 
-fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
+pub(crate) fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
     error_response_with_secrets(status, message, None)
 }
 
@@ -4629,6 +4643,19 @@ fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
 /// non-loopback bind is refused, the listener cannot bind, or the HTTP server
 /// fails.
 pub async fn serve(state: Arc<GatewayState>, shutdown: watch::Receiver<bool>) -> HermesResult<()> {
+    serve_with_home(state, None, shutdown).await
+}
+
+/// Bind and serve the HTTP and WebSocket gateway with an optional explicit
+/// `HERMES_HOME` root used by the dashboard `.managed` write guard.
+///
+/// When `hermes_home` is `None`, dashboard mutating endpoints fail closed with
+/// `409 Conflict` instead of reading ambient `HERMES_HOME`.
+pub async fn serve_with_home(
+    state: Arc<GatewayState>,
+    hermes_home: Option<PathBuf>,
+    shutdown: watch::Receiver<bool>,
+) -> HermesResult<()> {
     let ip: IpAddr = state.config.bind.parse().map_err(|error| {
         HermesError::Config(format!(
             "invalid gateway bind address '{}': {error}",
@@ -4650,7 +4677,7 @@ pub async fn serve(state: Arc<GatewayState>, shutdown: watch::Receiver<bool>) ->
     let address = SocketAddr::new(ip, state.config.port);
     let listener = TcpListener::bind(address).await?;
     tracing::info!(%address, "Hermes gateway listening");
-    let runtime = runtime_from_gateway(&state, Some(shutdown.clone()));
+    let runtime = runtime_from_gateway(&state, hermes_home, Some(shutdown.clone()));
     serve_runtime(listener, runtime, shutdown).await
 }
 
@@ -4781,6 +4808,7 @@ pub(crate) struct TestRouterOptions {
     pub(crate) approval_broker: Option<Arc<GatewayApprovalBroker>>,
     pub(crate) telegram_health: Option<Arc<TelegramPollerHealth>>,
     pub(crate) web_dist_dir: Option<PathBuf>,
+    pub(crate) hermes_home: Option<PathBuf>,
     pub(crate) store: Option<Arc<StateStore>>,
     pub(crate) config: GatewayConfig,
     pub(crate) ws_auth_timeout: Duration,
@@ -4809,6 +4837,7 @@ impl Default for TestRouterOptions {
             approval_broker: None,
             telegram_health: None,
             web_dist_dir: None,
+            hermes_home: None,
             store: None,
             config: GatewayConfig::default(),
             ws_auth_timeout: WS_AUTH_TIMEOUT,
@@ -4915,6 +4944,7 @@ fn build_runtime_for_test_with_options(
         approval_broker: options.approval_broker,
         telegram_health: options.telegram_health,
         web_dist_dir: options.web_dist_dir,
+        hermes_home: options.hermes_home,
         config: options.config,
         controls: controls.clone(),
         turn_permits: Arc::new(tokio::sync::Semaphore::new(
@@ -4972,6 +5002,7 @@ pub(crate) async fn serve_for_test(
         approval_broker: None,
         telegram_health: None,
         web_dist_dir: None,
+        hermes_home: None,
         config: GatewayConfig::default(),
         controls: Arc::new(TurnControls::default()),
         turn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TURNS_GLOBAL)),

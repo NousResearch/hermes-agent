@@ -13,7 +13,7 @@ pub mod store;
 
 pub use models::{
     CompressionRecord, CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, MessagePage,
-    SearchHit, SessionStop,
+    SearchHit, SessionStop, StoredResponse,
 };
 pub use schema::SCHEMA_VERSION;
 pub use store::{StateStore, WebhookEventClaim, WebhookEventStatus};
@@ -28,7 +28,9 @@ mod tests {
     use std::thread;
 
     use chrono::{Duration, Utc};
-    use hermes_core::{Message, Role, SessionId, SessionMetadata, TokenUsage, ToolCall};
+    use hermes_core::{
+        HermesError, Message, Role, SessionId, SessionMetadata, TokenUsage, ToolCall,
+    };
     use rusqlite::Connection;
     use tempfile::tempdir;
 
@@ -1881,5 +1883,296 @@ mod tests {
                 "active processing row {active} must remain intact"
             );
         }
+    }
+
+    #[test]
+    fn schema_v8_adds_responses_and_upgrades_v7_databases() {
+        assert_eq!(SCHEMA_VERSION, 8);
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("state.db");
+        {
+            let store = StateStore::open(&database).unwrap();
+            store.create_session(&test_session("migration-v7")).unwrap();
+        }
+        let connection = Connection::open(&database).unwrap();
+        let response_tables: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'responses'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(response_tables, 1);
+        connection
+            .execute_batch(
+                "DROP TABLE responses;
+                 DELETE FROM schema_version WHERE version = 8;",
+            )
+            .unwrap();
+        drop(connection);
+
+        let store = StateStore::open(&database).unwrap();
+        let response = StoredResponse {
+            id: "migrated-response".to_owned(),
+            session_id: SessionId("migration-v7".to_owned()),
+            model: "test-model".to_owned(),
+            status: "completed".to_owned(),
+            payload_json: "{\"ok\":true}".to_owned(),
+            created_at: Utc::now(),
+        };
+        store.save_response(&response).unwrap();
+        assert_eq!(
+            store.get_response("migrated-response").unwrap(),
+            Some(response)
+        );
+        drop(store);
+
+        let connection = Connection::open(&database).unwrap();
+        let version: i64 = connection
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, 8);
+        let index_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = 'idx_responses_session_created'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index_count, 1);
+    }
+
+    #[test]
+    fn fork_session_copies_transcript_as_a_searchable_root() {
+        let store = StateStore::open_in_memory().unwrap();
+        let mut source = test_session("fork-source");
+        source.usage = TokenUsage {
+            input_tokens: 41,
+            output_tokens: 9,
+            ..TokenUsage::default()
+        };
+        store.create_session(&source).unwrap();
+        let first = Message::user("first branchmarker");
+        let second = Message::assistant(
+            "second branchmarker",
+            Some("reasoning preserved".to_owned()),
+            vec![ToolCall {
+                id: "call-1".to_owned(),
+                name: "lookup".to_owned(),
+                arguments: serde_json::json!({"key": "value"}),
+            }],
+        );
+        store.append_message(&source.id, &first).unwrap();
+        store.append_message(&source.id, &second).unwrap();
+        let original_messages = store.load_messages(&source.id).unwrap();
+
+        let forked = store
+            .fork_session(&source.id, Some("  Branch title  "))
+            .unwrap();
+        assert_ne!(forked.id, source.id);
+        assert_eq!(forked.title, "Branch title");
+        assert_eq!(forked.parent_session_id, None);
+        assert_eq!(forked.platform, source.platform);
+        assert_eq!(forked.provider, source.provider);
+        assert_eq!(forked.model, source.model);
+        assert_eq!(forked.cwd, source.cwd);
+        assert_eq!(forked.usage, TokenUsage::default());
+        assert_eq!(forked.message_count, original_messages.len());
+        assert!(
+            store
+                .list_sessions(10, 0)
+                .unwrap()
+                .iter()
+                .any(|session| session.id == forked.id)
+        );
+        assert_eq!(store.load_messages(&forked.id).unwrap(), original_messages);
+        assert_ne!(
+            store
+                .search_session(&forked.id, "branchmarker", 10)
+                .unwrap()
+                .len(),
+            0
+        );
+
+        let fallback = store.fork_session(&source.id, Some("   ")).unwrap();
+        assert_eq!(fallback.title, "Session fork-source (fork)");
+        let long_title = "x".repeat(250);
+        let bounded = store.fork_session(&source.id, Some(&long_title)).unwrap();
+        assert_eq!(bounded.title.chars().count(), 200);
+        assert!(matches!(
+            store.fork_session(&SessionId("missing".to_owned()), None),
+            Err(HermesError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn delete_messages_after_updates_count_and_fts_index() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("truncate");
+        store.create_session(&session).unwrap();
+        for message in [
+            Message::user("keptmarker one"),
+            Message::assistant("keptmarker two", None, Vec::new()),
+            Message::user("removedmarker three"),
+        ] {
+            store.append_message(&session.id, &message).unwrap();
+        }
+
+        assert_eq!(store.delete_messages_after(&session.id, 2).unwrap(), 1);
+        let remaining = store.load_messages(&session.id).unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(
+            remaining
+                .iter()
+                .all(|message| message.content != "removedmarker three")
+        );
+        assert_eq!(
+            store
+                .get_session(&session.id)
+                .unwrap()
+                .unwrap()
+                .message_count,
+            2
+        );
+        assert_ne!(
+            store
+                .search_session(&session.id, "keptmarker", 10)
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            store
+                .search_session(&session.id, "removedmarker", 10)
+                .unwrap()
+                .len(),
+            0
+        );
+        assert!(matches!(
+            store.delete_messages_after(&session.id, -1),
+            Err(HermesError::Validation(_))
+        ));
+        assert_eq!(store.delete_messages_after(&session.id, 0).unwrap(), 2);
+        let updated_after_clear = store.get_session(&session.id).unwrap().unwrap().updated_at;
+        assert_eq!(store.delete_messages_after(&session.id, 0).unwrap(), 0);
+        assert_eq!(
+            store.get_session(&session.id).unwrap().unwrap().updated_at,
+            updated_after_clear
+        );
+        assert_eq!(store.load_messages(&session.id).unwrap().len(), 0);
+        assert_eq!(
+            store
+                .get_session(&session.id)
+                .unwrap()
+                .unwrap()
+                .message_count,
+            0
+        );
+        assert!(matches!(
+            store.delete_messages_after(&SessionId("missing".to_owned()), 0),
+            Err(HermesError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn stored_responses_roundtrip_validate_and_cascade() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("responses");
+        store.create_session(&session).unwrap();
+        let response = StoredResponse {
+            id: "response-1".to_owned(),
+            session_id: session.id.clone(),
+            model: "test-model".to_owned(),
+            status: "completed".to_owned(),
+            payload_json: "{\"output\":\"hello\"}".to_owned(),
+            created_at: Utc::now(),
+        };
+        store.save_response(&response).unwrap();
+        assert_eq!(
+            store.get_response("response-1").unwrap(),
+            Some(response.clone())
+        );
+
+        assert!(matches!(
+            store.save_response(&response),
+            Err(HermesError::Conflict(_))
+        ));
+        let missing_session = StoredResponse {
+            id: "response-missing-session".to_owned(),
+            session_id: SessionId("no-such-session".to_owned()),
+            ..response.clone()
+        };
+        assert!(matches!(
+            store.save_response(&missing_session),
+            Err(HermesError::NotFound(_))
+        ));
+        let too_long_field = "a".repeat(257);
+        for invalid in [
+            StoredResponse {
+                id: too_long_field.clone(),
+                ..response.clone()
+            },
+            StoredResponse {
+                session_id: SessionId(too_long_field.clone()),
+                ..response.clone()
+            },
+            StoredResponse {
+                model: too_long_field.clone(),
+                ..response.clone()
+            },
+            StoredResponse {
+                status: too_long_field,
+                ..response.clone()
+            },
+            StoredResponse {
+                id: "bad\nid".to_owned(),
+                ..response.clone()
+            },
+            StoredResponse {
+                model: "bad\0model".to_owned(),
+                ..response.clone()
+            },
+            StoredResponse {
+                status: "done\r".to_owned(),
+                ..response
+            },
+        ] {
+            assert!(matches!(
+                store.save_response(&invalid),
+                Err(HermesError::Validation(_))
+            ));
+        }
+
+        let oversize = StoredResponse {
+            id: "response-oversize".to_owned(),
+            session_id: session.id.clone(),
+            model: "test-model".to_owned(),
+            status: "completed".to_owned(),
+            payload_json: "x".repeat(2 * 1024 * 1024 + 1),
+            created_at: Utc::now(),
+        };
+        assert!(matches!(
+            store.save_response(&oversize),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(store.get_response("response-oversize").unwrap().is_none());
+        assert!(store.delete_response("response-1").unwrap());
+        assert!(!store.delete_response("response-1").unwrap());
+
+        let cascaded = StoredResponse {
+            id: "response-cascade".to_owned(),
+            session_id: session.id.clone(),
+            model: "test-model".to_owned(),
+            status: "completed".to_owned(),
+            payload_json: "{\"output\":\"cascade\"}".to_owned(),
+            created_at: Utc::now(),
+        };
+        store.save_response(&cascaded).unwrap();
+        assert!(store.delete_session(&session.id).unwrap());
+        assert!(store.get_response("response-cascade").unwrap().is_none());
     }
 }

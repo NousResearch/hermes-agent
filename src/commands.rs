@@ -993,7 +993,11 @@ pub(crate) async fn serve_gateway(
             ))?;
         }
     }
-    let server_task = tokio::spawn(hermes_gateway::serve(state, shutdown_rx));
+    let server_task = tokio::spawn(hermes_gateway::serve_with_home(
+        state,
+        Some(environment.home.root().to_path_buf()),
+        shutdown_rx,
+    ));
     run_gateway_supervised(
         server_task,
         cron_task,

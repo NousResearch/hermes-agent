@@ -137,6 +137,23 @@ pub struct CronRunRecord {
     pub summary: String,
 }
 
+/// A durable response payload associated with a stored session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredResponse {
+    /// Stable response identifier.
+    pub id: String,
+    /// Session that produced the response.
+    pub session_id: SessionId,
+    /// Model identifier used to produce the response.
+    pub model: String,
+    /// Terminal or in-progress response status.
+    pub status: String,
+    /// Opaque JSON payload, stored without interpretation.
+    pub payload_json: String,
+    /// Creation timestamp in UTC.
+    pub created_at: DateTime<Utc>,
+}
+
 /// An audit record for a context compression pass.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompressionRecord {

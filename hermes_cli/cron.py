@@ -1042,6 +1042,112 @@ def cron_cancel(args) -> int:
     return 0
 
 
+def _hold_target(job_ref: str) -> Optional[tuple[dict, Optional[dict], str]]:
+    """``(job, newest owned live attempt, label)``, or None after printing why the job is unusable.
+
+    Only that newest owned attempt is ever held, inspected or resumed: an older attempt, or one
+    whose owner is gone, is never a target.
+    """
+    from cron.executions import cancellable_execution
+    from cron.jobs import AmbiguousJobReference, resolve_job_ref
+    try:
+        job = resolve_job_ref(job_ref)
+    except AmbiguousJobReference as exc:
+        print(color(str(exc), Colors.RED))
+        return None
+    if job is None:
+        print(color(f"Job not found: {job_ref}", Colors.RED))
+        return None
+    return job, cancellable_execution(job["id"]), f"{job.get('name', job['id'])} ({job['id']})"
+
+
+def _print_hold(label: str, status: dict, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(status, indent=2, sort_keys=True))
+        return
+    state = status.get("state", "none")
+    tone = {"held": Colors.GREEN, "none": Colors.DIM}.get(state, Colors.YELLOW)
+    print(color(f"Hold for {label}: {state}", tone))
+    for key in ("execution_id", "hold_id", "requested_at", "acked_at", "expires_at", "reason"):
+        if status.get(key):
+            print(f"  {key.replace('_', ' ').capitalize()}: {status[key]}")
+    if status.get("detail"):
+        print(f"  {status['detail']}")
+
+
+def cron_hold(args) -> int:
+    """Ask the job's newest live agent attempt to hold before its next tool. Schedule untouched.
+
+    Accepted reads ``pending`` until the run reaches a tool boundary; only the run itself records
+    ``held``, so this never reports a hold the run has not honoured yet.
+    """
+    from cron.run_hold import request_hold
+    target = _hold_target(args.job_id)
+    if target is None:
+        return 1
+    job, _live, label = target
+    minutes = getattr(args, "minutes", None)
+    # request_hold re-resolves the newest owned attempt itself, so it never targets an older one.
+    result = request_hold(job["id"], hold_seconds=None if minutes is None else minutes * 60,
+                          reason=getattr(args, "reason", None))
+    if not result.get("success"):
+        print(color(f"Hold refused for {label}: {result.get('error')}", Colors.RED))
+        print(f"  {result.get('detail', '')}")
+        return 1
+    _print_hold(label, result, getattr(args, "json", False))
+    return 0
+
+
+def cron_hold_status(args) -> int:
+    """Show the hold of the job's newest live attempt (read-only)."""
+    from cron.run_hold import hold_status
+    target = _hold_target(args.job_id)
+    if target is None:
+        return 1
+    _job, live, label = target
+    status = hold_status(live["id"]) if live else {
+        "state": "none", "execution_id": None, "detail": "No run of this job is in flight."}
+    _print_hold(label, status, getattr(args, "json", False))
+    return 0
+
+
+def cron_resume_hold(args) -> int:
+    """Release the current hold of the job's newest live attempt, once.
+
+    ``--hold-id`` pins the resume to the hold the operator saw; a stale id (an earlier hold, or a
+    hold of an attempt that is no longer the newest live one) is refused, never redirected.
+    """
+    from cron.run_hold import hold_status, resume_hold
+    target = _hold_target(args.job_id)
+    if target is None:
+        return 1
+    _job, live, label = target
+    as_json = getattr(args, "json", False)
+    if live is None:
+        print(color(f"Resume refused for {label}: no run of this job is in flight.", Colors.RED))
+        return 1
+    current = hold_status(live["id"])
+    hold_id = getattr(args, "hold_id", None) or (
+        current.get("hold_id") if current["state"] in ("pending", "held") else None)
+    if not hold_id:
+        print(color(f"Resume refused for {label}: hold is {current['state']}; nothing to resume.",
+                    Colors.RED))
+        return 1
+    result = resume_hold(live["id"], hold_id)
+    ok = bool(result.get("resumed"))
+    if as_json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    elif ok:
+        print(color(f"Resume sent for {label}", Colors.GREEN))
+        print(f"  Execution: {live['id']}  Hold: {hold_id}  (was {result.get('state')})")
+        print(f"  {result.get('detail', '')}")
+    else:
+        print(color(f"Resume refused for {label}: {result.get('error') or result.get('state')}",
+                    Colors.RED))
+        print(f"  {result.get('detail', '')}")
+    return 0 if ok else 1
+
+
 # Late-bound lambdas keep module-level monkeypatching working; list/status/runs return None -> 0.
 _CRON_SUBCOMMANDS = {
     "list": lambda a: cron_list(getattr(a, "all", False)) or 0,
@@ -1057,6 +1163,9 @@ _CRON_SUBCOMMANDS = {
     "resume": lambda a: cron_resume(a),
     "run": lambda a: _job_action("run", a.job_id, "Triggered"),
     "cancel": lambda a: cron_cancel(a),
+    "hold": lambda a: cron_hold(a),
+    "hold-status": lambda a: cron_hold_status(a),
+    "resume-hold": lambda a: cron_resume_hold(a),
     "remove": lambda a: _job_action("remove", a.job_id, "Removed"),
 }
 _CRON_SUBCOMMANDS["history"] = _CRON_SUBCOMMANDS["runs"]
@@ -1071,5 +1180,5 @@ def cron_command(args):
     if handler is not None:
         return handler(args)
     print(f"Unknown cron command: {subcmd}\n"
-          "Usage: hermes cron [list|create|edit|pause|resume|run|cancel|remove|status|runs|doctor|tick]")
+          "Usage: hermes cron [list|create|edit|pause|resume|run|cancel|hold|hold-status|resume-hold|remove|status|runs|doctor|tick]")
     sys.exit(1)

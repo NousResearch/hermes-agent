@@ -161,7 +161,9 @@ def _model_call_policy_payload(request: Any, **context: Any) -> dict[str, Any]:
     request = request if isinstance(request, dict) else {}
     messages = request.get("messages")
     if not isinstance(messages, list):
-        messages = request.get("input") if isinstance(request.get("input"), list) else []
+        messages = request.get("input")
+    if not isinstance(messages, list):
+        messages = []
     last = messages[-1] if messages else None
     try:
         host = urlsplit(str(context.pop("base_url", "") or "")).hostname or ""

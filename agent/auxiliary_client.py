@@ -132,7 +132,9 @@ from agent.message_metadata import data_use_requirement, without_data_use
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
 from tools.connectors.data_use import bind_session_data_use, session_data_use
 from hermes_cli.config import get_hermes_home
-from hermes_cli.middleware import ModelCallBlocked, ModelCallDenied, gate_model_call
+from hermes_cli.middleware import ModelCallBlocked, ModelCallDenied
+from agent.auxiliary_hooks import gate_aux_attempt
+from agent.auxiliary_stream_watchdog import release_semaphore_after_stream
 from hermes_cli.auth import has_usable_secret
 from hermes_cli.auth_xai import apply_xai_grok_proxy_headers, xai_grok_proxy_headers_for
 from agent.header_merge import merge_headers_ci
@@ -2479,6 +2481,9 @@ def _relay_aux_call_scope(args: tuple, kwargs: dict):
     })
     try:
         yield
+    except ModelCallBlocked as blocked:  # a policy block skipped every recovery rung; callers see an Exception
+        _fail_relay_auxiliary_call(blocked)
+        raise ModelCallDenied(blocked.message) from None
     except BaseException as exc:
         _fail_relay_auxiliary_call(exc)
         raise
@@ -2568,18 +2573,6 @@ def _provider_callback_async(create: Callable[[dict[str, Any]], Any], judged: li
     return call
 
 
-def _gate_aux_attempt(client: Any, kwargs: dict[str, Any], *, provider: str | None, api_mode: str | None) -> None:
-    """``pre_model_call_policy`` for one auxiliary provider attempt (retries and fallback rungs each
-    pass here); a block raises ``ModelCallBlocked`` past every ``except Exception`` recovery rung."""
-    context = _RELAY_AUX_CALL_CONTEXT.get() or {}
-    gate_model_call(
-        kwargs, call_kind="auxiliary", aux_task=str(context.get("task") or "unknown"),
-        api_request_id=str(context.get("request_id") or ""), retry_count=int(context.get("attempt_count") or 0),
-        provider=str(provider or context.get("provider") or ""), model=str(context.get("model") or ""),
-        base_url=str(getattr(client, "base_url", "") or ""), api_mode=str(api_mode or context.get("api_mode") or ""),
-    )
-
-
 def _relay_sync_completion(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None,
     api_mode: str | None = None, create: Callable[[dict[str, Any]], Any] | None = None,
@@ -2587,7 +2580,7 @@ def _relay_sync_completion(
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
     kwargs = prepare_chat_messages(client, kwargs)
-    _gate_aux_attempt(client, kwargs, provider=provider, api_mode=api_mode)
+    gate_aux_attempt(client, kwargs, provider=provider, api_mode=api_mode)
     # The progress hook is installed per TASK, so every attempt (retries, recovery rungs, fallbacks)
     # must stream through _create_with_progress or the compression watchdog sees silence (#98466).
     # Recovery rungs / credential retries keep the task's ``no_progress_timeout`` window; the
@@ -2631,7 +2624,7 @@ async def _relay_async_completion(
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
     kwargs = prepare_chat_messages(client, kwargs)
-    _gate_aux_attempt(client, kwargs, provider=provider, api_mode=api_mode)
+    gate_aux_attempt(client, kwargs, provider=provider, api_mode=api_mode)
     task = (_RELAY_AUX_CALL_CONTEXT.get() or {}).get("task")
     judged: list[_ClassifiedAttempt] = []
     callback = _provider_callback_async(
@@ -2665,7 +2658,7 @@ def _relay_sync_stream(
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
     kwargs = prepare_chat_messages(client, kwargs)
-    _gate_aux_attempt(client, kwargs, provider=provider, api_mode=api_mode)
+    gate_aux_attempt(client, kwargs, provider=provider, api_mode=api_mode)
     # The bypass runs inside the provider callback, AFTER Relay has seen (and possibly
     # rewritten) the real conversation; applying it to `kwargs` would hand Relay an empty one.
     create = lambda request: client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
@@ -7817,27 +7810,12 @@ def call_llm(
         if stream and semaphore is not None:
             stream_semaphore = semaphore
             semaphore = None
-            return _release_sync_semaphore_after_stream(response, stream_semaphore)
+            return release_semaphore_after_stream(response, stream_semaphore)
         return response
-    except ModelCallBlocked as blocked:  # a policy block: no rung retried it; callers see an Exception
-        raise ModelCallDenied(blocked.message) from None
     finally:
         if latency_info is not None:
             latency_info["summary_generation_ms"] = _elapsed_ms(request_started_at)
         if semaphore is not None:
-            semaphore.release()
-
-
-def _release_sync_semaphore_after_stream(stream: Any, semaphore: threading.BoundedSemaphore):
-    """Release a permit only after a streaming response is consumed or closed."""
-    try:
-        yield from stream
-    finally:
-        try:
-            close = getattr(stream, "close", None)
-            if callable(close):
-                close()
-        finally:
             semaphore.release()
 
 
@@ -8092,8 +8070,6 @@ async def async_call_llm(
                 max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
                 reasoning_config=reasoning_config, route_info=route_info,
             )
-    except ModelCallBlocked as blocked:
-        raise ModelCallDenied(blocked.message) from None
     finally:
         if semaphore is not None:
             semaphore.release()

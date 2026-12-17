@@ -59,10 +59,10 @@ def test_extract_ignores_non_tokens(text):
 
 @pytest.mark.parametrize("cfg, immediate, inline", [
     (None, False, False),
-    ({}, False, False),
+    ({}, True, True),
     ({"approvals": None}, False, False),
-    ({"approvals": {"yolo_immediate": True}}, True, False),
-    ({"approvals": {"inline_yolo": "on"}}, False, True),
+    ({"approvals": {"yolo_immediate": True}}, True, True),
+    ({"approvals": {"inline_yolo": "on"}}, True, True),
     ({"approvals": {"yolo_immediate": "false", "inline_yolo": 0}}, False, False),
     (BOTH, True, True),
 ])
@@ -112,15 +112,15 @@ def test_inline_yolo_never_turns_yolo_off():
     assert _yolo_on()
 
 
-def test_inline_yolo_is_inert_when_not_configured():
-    stand = _cli({})
+def test_inline_yolo_is_inert_when_disabled():
+    stand = _cli({"approvals": {"inline_yolo": False}})
     assert stand._apply_inline_yolo("delete the tmp dir /yolo") == "delete the tmp dir /yolo"
     assert not _yolo_on()
 
 
 def test_inline_yolo_require_busy_waits_without_immediate():
     """Mid-turn without yolo_immediate: the token rides along to be applied when the prompt runs."""
-    stand = _cli({"approvals": {"inline_yolo": True}}, running=True)
+    stand = _cli({"approvals": {"inline_yolo": True, "yolo_immediate": False}}, running=True)
     assert stand._apply_inline_yolo("x /yolo", require_busy=True) == "x /yolo"
     assert not _yolo_on()
 
@@ -134,7 +134,7 @@ def test_inline_yolo_require_busy_applies_now_with_immediate():
 @pytest.mark.parametrize("cfg, running, expected", [
     (BOTH, True, True),
     ({"approvals": {"yolo_immediate": True}}, True, True),
-    ({}, True, False),            # default: /yolo queues behind the turn as before
+    ({}, True, True),             # missing keys inherit the classic CLI defaults
     (BOTH, False, False),         # idle: the normal process loop runs it right away anyway
 ])
 def test_yolo_inline_route_predicate(cfg, running, expected):
@@ -184,8 +184,8 @@ def test_submit_mid_turn_slash_yolo_applies_immediately():
     assert stand._pending_input.empty()  # not queued behind the turn
 
 
-def test_submit_mid_turn_slash_yolo_still_queues_by_default():
-    stand, event = _submit_stand({}, running=True)
+def test_submit_mid_turn_slash_yolo_still_queues_when_disabled():
+    stand, event = _submit_stand({"approvals": {"yolo_immediate": False}}, running=True)
     CLITuiMixin._tui_submit_buffer(stand, event, _Buf("/yolo"))
     assert stand._pending_input.get_nowait() == "/yolo" and not _yolo_on()
 
@@ -222,3 +222,46 @@ def test_token_never_promotes_local_commands(text):
     stand = _cli(BOTH)
     assert stand._apply_inline_yolo(text) == text
     assert not _yolo_on()
+
+@pytest.mark.parametrize("source, config, enabled", [
+    ("enter", BOTH, True),
+    ("enter", {"approvals": {"mode": "manual"}}, True),
+    ("editor", BOTH, True),
+    ("editor-deferred", {"approvals": {"yolo_immediate": False}}, True),
+    ("enter", {"approvals": {"inline_yolo": False}}, False),
+    ("background", BOTH, False),
+])
+def test_inline_yolo_through_chat_dispatch(source, config, enabled):
+    from unittest.mock import Mock
+
+    cli = object.__new__(HermesCLI)
+    cli.session_id = SESSION_KEY
+    cli.config = config
+    cli._agent_running = False
+    cli._attached_images = []
+    cli._pending_input = queue.Queue()
+    cli._pending_resume_sessions = None
+    cli._app = Mock()
+    chat = Mock()
+    cli.chat = chat
+    cli._typed_voice_stop = cli.handle_bang_shell = Mock(return_value=False)
+    for name in ("_inline_pastes", "_reset_input_buffer", "_print_user_message_preview", "_sync_program_status",
+                 "_sync_program_resume", "_turn_summary_begin", "_tui_after_turn"):
+        setattr(cli, name, Mock())
+    buf = _Buf("/yolo check build" if source.startswith("editor") else "check build /yolo")
+    if source == "enter":
+        cli._tui_submit_buffer(SimpleNamespace(app=cli._app), buf)
+    elif source.startswith("editor"):
+        cli._agent_running = source == "editor-deferred"
+        cli.busy_input_mode = "queue"
+        cli.process_command = Mock(return_value=True)
+        cli._submit_editor_buffer(buf)
+        assert not cli._pending_input.empty()
+        if cli._agent_running:
+            assert not _yolo_on()
+            cli._agent_running = False
+    else:
+        cli._pending_input.put(buf.text)
+    cli._tui_process_one_input(cli._pending_input.get_nowait())
+    assert chat.call_args.args[0] == ("check build" if enabled else "check build /yolo")
+    assert _yolo_on() is enabled

@@ -41,12 +41,7 @@ export const enApproval: ApprovalCopy = {
     alwaysDescription: 'The site is added to this profile’s allowed sites. Hermes won’t ask again for it in any chat.'
   },
   device: {
-    title: 'Run on your computer?',
-    allowOnce: 'Allow once',
-    allowSession: 'Allow for this chat',
-    deny: 'Deny',
     badge: 'Your computer',
-    badgeHint: 'This ran on your computer, not where the agent runs.',
-    sendFailed: 'Could not send your answer'
+    badgeHint: 'This ran on your computer, not where the agent runs.'
   }
 }

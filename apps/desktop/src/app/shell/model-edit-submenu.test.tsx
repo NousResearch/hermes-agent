@@ -34,6 +34,7 @@ function renderSubmenu(opts: {
   isActive?: boolean
   onSelectModel?: (model: string) => void
   onSetOptions: (patch: { effort?: string; fast?: boolean }) => void
+  persistentSupported?: boolean
   reasoning: boolean
   serviceTier?: string
   ultrafastSupported?: boolean
@@ -55,6 +56,7 @@ function renderSubmenu(opts: {
             model="m1"
             onSelectModel={opts.onSelectModel ?? vi.fn()}
             onSetOptions={opts.onSetOptions}
+            persistentSupported={opts.persistentSupported}
             provider="p1"
             reasoning={opts.reasoning}
             serviceTier={opts.serviceTier}
@@ -210,6 +212,15 @@ describe('the effort radio', () => {
 
     renderSubmenu({ fastControl: { kind: 'none' }, onSetOptions: vi.fn(), reasoning: true })
     expect(offered()).toHaveLength(7)
+    expect(offered()).not.toContain('Persistent')
+    cleanup()
+
+    const onSetOptions = vi.fn()
+    renderSubmenu({ fastControl: { kind: 'none' }, onSetOptions, persistentSupported: true, reasoning: true })
+    expect(offered()).toHaveLength(8)
+    expect(offered()).toContain('Persistent')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Persistent' }))
+    expect(onSetOptions).toHaveBeenCalledWith({ effort: 'persistent' })
   })
 
   it('marks the level the route sends when the effort is one the model does not offer', () => {

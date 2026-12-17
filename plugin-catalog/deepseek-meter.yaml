@@ -1,23 +1,33 @@
 name: deepseek-meter
 repo: https://github.com/samieshmil-blip/hermes-deepseek-meter
-sha: 3cec7c8c1a899bb66b4622fa03ca1adf8cb6cb65
+sha: 8af855727fbced651b929bb726442c6fb222a2c2
 description: >-
   DeepSeek account meter for the Hermes status bar: the live account balance
   from the DeepSeek API, the focused chat's context-window load with a bar, and
-  today's token/cost totals from the local session store, plus 7-day, all-time,
-  per-chat and per-model splits in a click-through panel. The UI follows the
-  app language (en, ru, uk, es, de, fr, zh, ja). Disclosure — one outbound HTTPS
-  call to api.deepseek.com/user/balance; the key is read through Hermes' secret
-  route (agent.secret_scope) and is never returned to the renderer or written
-  anywhere. It also reads token/cost aggregates from $HERMES_HOME/state.db
-  read-only (no message text, titles or prompts). No telemetry, no self-updater,
-  no tools, hooks or middleware, and no core patching: two GET routes and a
-  status-bar chip.
+  token/cost totals for today, the last 7 days, the last 30 days and all time,
+  plus per-chat and per-model splits in a click-through panel with currency
+  settings (main CNY/USD/RUB and an optional reference currency). Days and
+  windows come from the "API call" lines Hermes writes to $HERMES_HOME/logs/
+  agent.log*, rolled up per local calendar day into a small ledger; costs use
+  DeepSeek's own yuan price list, doubled inside its peak windows (01:00-04:00
+  and 06:00-10:00 UTC, Mon-Fri) and with Chinese public holidays kept off-peak.
+  The panel is explicit that the money is an estimate — the exact figure lives
+  in the DeepSeek console — and it counts only Hermes calls from this machine.
+  The UI follows the app language (en, ru, uk, es, de, fr, zh, ja). Disclosure —
+  two outbound HTTPS calls: api.deepseek.com/user/balance with the key from
+  Hermes' secret route (agent.secret_scope, never returned to the renderer or
+  written anywhere) and a daily keyless USD/CNY rate from open.er-api.com used
+  only to convert display values. It also reads $HERMES_HOME/state.db read-only
+  (session_model_usage totals per model, no message text, titles or prompts) and
+  the API-call lines of $HERMES_HOME/logs/agent.log* (timestamp, session id,
+  model, token and cache-hit counts — never prompts or tool output). No
+  telemetry, no self-updater, no tools, hooks or middleware, and no core
+  patching: two GET routes and a status-bar chip.
 maintainer: samieshmil-blip
 tier: community
 category: desktop
 docs_url: https://github.com/samieshmil-blip/hermes-deepseek-meter#readme
-version: "1.0.1"
+version: "1.3.1"
 platforms: []
 capabilities:
   provides_tools: []
@@ -25,6 +35,6 @@ capabilities:
   provides_middleware: []
   requires_env: [DEEPSEEK_API_KEY]
 screenshots:
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/3cec7c8c1a899bb66b4622fa03ca1adf8cb6cb65/docs/hero.png
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/3cec7c8c1a899bb66b4622fa03ca1adf8cb6cb65/docs/locales.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/8af855727fbced651b929bb726442c6fb222a2c2/docs/hero.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/8af855727fbced651b929bb726442c6fb222a2c2/docs/locales.png
 requires_hermes: ">=0.23.0"

@@ -119,7 +119,7 @@ def test_tickets_minted_before_the_session_token_changed_open_nothing(webapp, mo
     assert webapp.shells == []
 
 
-@pytest.mark.parametrize("surface", ["dashboard", "serve"])
+@pytest.mark.parametrize("surface", ["dashboard"])
 def test_other_surfaces_do_not_mint_terminal_tickets(webapp, monkeypatch, surface):
     server, client = webapp.server, webapp.client
     monkeypatch.setattr(server.app.state, "ui_surface", surface)
@@ -231,14 +231,16 @@ def test_voice_tickets_minted_before_the_session_token_changed_open_nothing(weba
 
 def test_socket_tickets_are_minted_only_for_the_webapps_sockets_on_the_webapp(webapp, monkeypatch):
     """One route mints every socket ticket; it knows only the Webapp's four sockets, and the
-    standalone dashboard and ``hermes serve`` mint none."""
+    standalone dashboard and ``hermes serve`` mint none of them but ``serve``'s host terminal
+    (``test_serve_host_terminal``)."""
     server, client = webapp.server, webapp.client
     for socket in ("display", "events", "speak", ""):
         response = client.post("/api/webapp/socket-ticket", params={"socket": socket}, headers=_SESSION)
         assert response.status_code == 400, socket
     for surface in ("dashboard", "serve"):
         monkeypatch.setattr(server.app.state, "ui_surface", surface)
-        for socket in ("gateway", "host-terminal", "speak-stream", "transcribe-stream"):
+        sockets = ("gateway", "speak-stream", "transcribe-stream") + (("host-terminal",) if surface == "dashboard" else ())
+        for socket in sockets:
             response = client.post("/api/webapp/socket-ticket", params={"socket": socket}, headers=_SESSION)
             assert response.status_code == 404, (surface, socket)
 

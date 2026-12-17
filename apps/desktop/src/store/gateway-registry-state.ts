@@ -34,6 +34,9 @@ export interface GatewayRegistryState {
   openedSecondaryScopes?: Set<string>
   /** Scopes whose re-activation after a connection redial has not landed yet. */
   reactivatingScopes?: Set<string>
+  /** A shared-primary or secondary descriptor replaced the primary's as the
+   *  published one; optional because dev-HMR states predate it. */
+  foreignDescriptorPublished?: boolean
   /** Routed prompt sockets held until their terminal turn event arrives. */
   turnLeases: Map<string, () => void>
   /** Debounced releases so an immediate chained turn can reuse its lease. */

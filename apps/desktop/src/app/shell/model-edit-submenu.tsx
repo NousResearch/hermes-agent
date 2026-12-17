@@ -19,12 +19,19 @@ import { isThinkingEnabled, reasoningEffortClamp, resolveReasoningEffort } from 
 // by the Thinking toggle, not the radio.
 
 /** Undefined = no declaration (full ladder); an empty array is an explicit
- *  declaration that the route has no graded effort control. */
-export function declaredEffortChoices(levels?: readonly string[] | null, reasoning = true): readonly ReasoningEffort[] {
+ *  declaration that the route has no graded effort control. `persistent` stays
+ *  hidden unless the model/route explicitly offers it (#168388). */
+export function declaredEffortChoices(
+  levels?: readonly string[] | null,
+  persistentSupported = false,
+  reasoning = true
+): readonly ReasoningEffort[] {
   if (!reasoning) {
     return []
   }
-  return levels == null ? REASONING_EFFORTS : REASONING_EFFORTS.filter(value => levels.includes(value))
+  const base = levels == null ? REASONING_EFFORTS : REASONING_EFFORTS.filter(value => levels.includes(value))
+
+  return persistentSupported ? base : base.filter(value => value !== 'persistent')
 }
 
 /** The radio row to mark: a level the model does not offer (the unset `medium` default on a
@@ -148,6 +155,8 @@ interface ModelEditSubmenuProps {
    *  controller decides what an edit means. That's what lets the same submenu
    *  drive a live chat session and a detached per-task override. */
   onSetOptions: (patch: { effort?: string; fast?: boolean; serviceTier?: string }) => void
+  /** Whether this model/route offers Persistent reasoning mode (#168388). */
+  persistentSupported?: boolean
   /** This row's provider slug. */
   provider: string
   /** Whether this model supports reasoning effort. */
@@ -183,6 +192,7 @@ export function ModelOptionsContent({
   isActive,
   onSelectModel,
   onSetOptions,
+  persistentSupported = false,
   reasoning
 }: ModelEditSubmenuProps) {
   const { t } = useI18n()
@@ -192,7 +202,7 @@ export function ModelOptionsContent({
   const clamp = reasoningEffortClamp(effortValue, effortWire)
   const thinkingOn = isThinkingEnabled(effort, defaultEffort)
   const showThinkingToggle = reasoning && canDisableReasoning !== false
-  const effortChoices = declaredEffortChoices(effortLevels, reasoning)
+  const effortChoices = declaredEffortChoices(effortLevels, persistentSupported, reasoning)
   const hasReasoningControls = showThinkingToggle || effortChoices.length > 0
   const checkedEffort = checkedEffortChoice(effortValue, clamp?.wire, effortChoices)
 

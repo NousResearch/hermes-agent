@@ -273,6 +273,25 @@ class TestBlueBubblesAttachmentDownload:
         )
         assert result == "/tmp/test_image.png"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("guid, expected_path", [
+        (".", None), ("..", None),
+        ("../x", "/api/v1/attachment/..%2Fx/download"),
+        ("at.0.ABC", "/api/v1/attachment/at.0.ABC/download"),
+    ])
+    async def test_guid_cannot_leave_attachment_endpoint(self, monkeypatch, guid, expected_path):
+        """A webhook guid stays one segment under /api/v1/attachment/ (CodeQL #2494)."""
+        adapter = _make_adapter(monkeypatch)
+        seen = []
+
+        def answer(request):
+            seen.append(request.url.raw_path.decode().split("?")[0])
+            return httpx.Response(404)
+        adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        assert await adapter._download_attachment(guid, {}) is None
+        await adapter.client.aclose()
+        assert seen == ([expected_path] if expected_path else [])
+
 
 class TestBlueBubblesAttachmentSend:
     @pytest.mark.asyncio

@@ -175,14 +175,50 @@ def fetch_channel_build(request: dict, names: list[str], root: Path,
     return _fetch_receipts(receipts, root, includes, public_base=public_base)
 
 
+def _committed_receipts(prefix: str) -> dict[str, dict]:
+    """Every receipt already published under ``prefix``, by key: the archive's commit points."""
+    creds, base, bucket = r2.credentials()
+    committed = {}
+    with r2.time_budget(300.0, per_request_timeout=30.0):
+        keys = r2.list_objects(prefix, creds, base, bucket)["keys"]
+    for key in keys:
+        name = key[len(prefix):]
+        if "/" in name or not (name.startswith("handoff-") and name.endswith(".json")):
+            continue
+        with r2.time_budget(120.0, per_request_timeout=30.0):
+            text = r2.get_object(creds, base, bucket, key, r2.amz_timestamp())
+        if text is not None:
+            committed[name] = json.loads(text)
+    return committed
+
+
 def _stage(receipt: dict, selected: dict[str, Path]) -> dict:
-    """Publish completion only after every immutable artifact upload succeeds."""
+    """Publish completion only after every artifact upload succeeds.
+
+    The receipt is the commit point. Files no published receipt names are leftovers of an
+    attempt that died before its receipt (a rebuild has different bytes), so they are replaced;
+    files a published receipt names stay immutable. An identical published receipt is a
+    finished stage and uploads nothing again."""
     prefix = _prefix(receipt)
     rows = receipt["files"]
+    committed = _committed_receipts(prefix)
+    own = committed.get(receipt_name(receipt["name"]))
+    if own == receipt:
+        print(f"handoff: {prefix}{receipt_name(receipt['name'])} already published with these bytes")
+        return receipt
+    if own is not None:
+        raise ValueError(f"Release handoff {prefix}{receipt_name(receipt['name'])} is already published "
+                         "with different files; stage a new attempt instead")
+    referenced = {row.get("path") for other in committed.values() for row in other.get("files") or []
+                  if isinstance(row, dict)}
+    # Only a tag or channel prefix has one stager at a time (one claim run, one build id). Two
+    # commit builds of one SHA can stage the same prefix at once, where replacing a file
+    # another stager is about to commit could leave its receipt naming other bytes.
+    replaceable = "tag" in receipt or "request" in receipt
 
     def _put_row(row: dict) -> None:
-        r2.put(tag=receipt.get("tag", ""), key=prefix + row["path"],
-               file=str(selected[row["path"]]), key_is_full=True, immutable=True)
+        r2.put(tag=receipt.get("tag", ""), key=prefix + row["path"], file=str(selected[row["path"]]),
+               key_is_full=True, immutable=not replaceable or row["path"] in referenced)
 
     if len(rows) <= 1:
         for row in rows:

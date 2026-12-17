@@ -56,15 +56,20 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
     (``_resolve_session_agent_runtime``: its ``/model``, channel override or launch policy; its own ``/fast`` tier,
     never the runner-wide one the last turn of another conversation left), with the parent's session id and the
     profile's own store. It runs no turn. Its toolsets are the child's own, so the rebuild keeps every tool it had."""
+    from gateway.session_authorities import active_authority
+    from gateway.session_worker_construct import session_routing
     from run_agent import AIAgent
+    pr = session_routing(active_authority(runner), policy) if policy else runner._provider_routing
     key = route["session_key"] or None
     model, runtime = runner._resolve_session_agent_runtime(source=source, session_key=key)
-    runner._pre_agent_fallback_notice = None  # a turn's notice; this agent runs none
     tier = (policy.current_service_tier(runner, key) if policy else
             runner._resolve_session_service_tier(source=source, session_key=key))
     turn = runner._resolve_turn_agent_config("", model, runtime, tier=tier)
     parent = AIAgent(model=turn["model"], **turn["runtime"], request_overrides=turn.get("request_overrides"),
                      service_tier=tier,
+                     providers_allowed=pr.get("only"), providers_ignored=pr.get("ignore"), providers_order=pr.get("order"),
+                     provider_sort=pr.get("sort"), provider_require_parameters=pr.get("require_parameters", False),
+                     provider_data_collection=pr.get("data_collection"),
                      quiet_mode=True, verbose_logging=False, session_id=route["session_id"], platform="gateway",
                      gateway_session_key=route["session_key"] or None, skip_memory=True, skip_context_files=True,
                      session_db=db, enabled_toolsets=record.get("toolsets") or None)

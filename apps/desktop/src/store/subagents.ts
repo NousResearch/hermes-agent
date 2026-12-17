@@ -232,15 +232,16 @@ function streamFromPayload(
   return out
 }
 
+function progressStatus(payload: SubagentPayload, prev: SubagentProgress | undefined, eventType: string) {
+  // A queued announcement replayed after start must not move a child back to waiting.
+  return eventType === 'subagent.spawn_requested'
+    ? (prev?.status ?? 'queued')
+    : asStatus(payload.status, eventType === 'subagent.complete')
+}
+
 function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined, eventType = ''): SubagentProgress {
   const at = Date.now()
-  // A spawn request announces a child that has not started: it waits until
-  // `subagent.start` (a fan-out window can hold it for minutes). A replayed one
-  // after the start never moves the child back to waiting.
-  const status =
-    eventType === 'subagent.spawn_requested'
-      ? (prev?.status ?? 'queued')
-      : asStatus(payload.status, eventType === 'subagent.complete')
+  const status = progressStatus(payload, prev, eventType)
   const tool = str(payload.tool_name)
   const stream = streamFromPayload(payload, status, eventType, at).reduce(appendStream, prev?.stream ?? [])
   const filesRead = strList(payload.files_read)

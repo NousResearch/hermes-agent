@@ -32,6 +32,8 @@ import sqlite3
 import subprocess
 import time
 
+from hermes_cli.sqlite_safe_read import connect_tracked
+
 CARD = "[data-delegate-card]"
 PROGRESS = '[data-slot="delegate-progress"]'
 EDITOR = '[data-slot="composer-rich-input"]'
@@ -115,7 +117,7 @@ def _tool_result(leg, token: str) -> str | None:
     db = _home(leg) / "state.db"
     if not db.exists():
         return None
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+    con = connect_tracked(f"file:{db}?mode=ro", tracking_path=db, uri=True, timeout=2)
     try:
         row = con.execute("SELECT session_id FROM messages WHERE role='user' AND content LIKE ? "
                           "ORDER BY id DESC LIMIT 1", (f"%{token}%",)).fetchone()
@@ -160,10 +162,7 @@ def run(leg):
     leg.record("video", _encode(leg, concat))
 
 
-def _drive(leg, tasks: int) -> None:
-    token = f"r{int(time.time())}"
-    before = set((leg.eval(STORE) or {}).keys())
-    _send(leg, f"RIGFANOUT {tasks} {token} summarize every section of the report")
+def _await_dispatch(leg, token):
     # A build that refuses the list draws no card (its tool row carries the error), so wait for either the card
     # or the backend's tool row, whichever lands first.
     result, deadline = None, time.monotonic() + 90
@@ -174,6 +173,14 @@ def _drive(leg, tasks: int) -> None:
     leg.record("card_drawn", bool(leg.eval(f"!!{LAST_CARD}")))
     leg.hold(1.0)  # let a refused call's tool row and reply render before the shot
     _shot(leg, "fanout-dispatched")
+    return result
+
+
+def _drive(leg, tasks: int) -> None:
+    token = f"r{int(time.time())}"
+    before = set((leg.eval(STORE) or {}).keys())
+    _send(leg, f"RIGFANOUT {tasks} {token} summarize every section of the report")
+    result = _await_dispatch(leg, token)
 
     timeline, seen, violations = [], set(), []
     peak = {"running": 0, "waiting": 0, "store_running": 0, "store_queued": 0}

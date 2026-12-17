@@ -608,7 +608,7 @@ def _refuse_detached_only(batch: _Batch, why: str) -> str:
         # The scheduler refunds this refusal. A separate hand-back would clear its claim first.
         if getattr(child, "_delegate_stop_requested", False) is not True:
             child._delegate_claim = None
-        _release_unstarted_child(batch, child)
+        _release_unstarted_child(batch, child, why)
     return tool_error(f"Not continued: {why}.")
 
 

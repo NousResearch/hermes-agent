@@ -259,6 +259,35 @@ def test_acp_exception_shaped_refusal_is_also_erased(acp):
     assert _REFUSED not in {m.get("content") for m in sent}
 
 
+@pytest.mark.parametrize("refusal", [
+    {"finish_reason": "content_filter", "content": _REFUSAL_DETAIL},
+    {"status": 400, "error": "request flagged for possible cybersecurity risk"},
+], ids=["finish_reason", "http_400"])
+def test_acp_refusal_stays_in_the_model_context_when_drop_refused_turns_is_off(acp, refusal):
+    """``agent.drop_refused_turns: false`` keeps the refused turn: it is persisted, closed with a
+    ``failed_turn`` boundary marked ``refused_turn_kept`` (so the legacy-refusal repair leaves it),
+    and the next prompt reaches the provider WITH the refused request."""
+    provider, prompt, conversation_rows, db, sid, _conn, server = acp
+    server.session_manager.get_session(sid).agent._drop_refused_turns = False
+
+    provider.script = [{"finish_reason": "stop", "content": "Hello there."}]
+    prompt("hello")
+    provider.script = [refusal]
+    prompt(_REFUSED)
+
+    rows = conversation_rows()
+    assert rows[:3] == [("user", "hello"), ("assistant", "Hello there."), ("user", _REFUSED)]
+    boundary = transcript_rows(db, sid)[-1]
+    assert boundary["display_kind"] == "failed_turn"
+    metadata = boundary["display_metadata"]
+    assert (metadata if isinstance(metadata, dict) else json.loads(metadata))["refused_turn_kept"] is True
+
+    provider.script = [{"finish_reason": "stop", "content": "Paris."}]
+    prompt(_NEW_REQUEST)
+    sent = [m for m in provider.requests[-1]["messages"] if m["role"] != "system"]
+    assert [m["content"] for m in sent if m["role"] == "user"] == ["hello", _REFUSED, _NEW_REQUEST]
+
+
 def test_acp_refused_turn_stays_in_the_display_tagged_content_refused(acp):
     """The refused ask leaves the MODEL transcript (active-only) but is RETAINED in the durable
     DISPLAY read, tagged content_refused — so a fresh ACP session load (reopen/restart) still shows

@@ -35,7 +35,7 @@ from agent.message_sanitization import (
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
 from agent.vision_message_prep import _provider_model_key
 from agent.turn_failure_copy import (
-    _NONRETRYABLE_LABELS, _REASON_EXTRA_LINES, CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
+    _NONRETRYABLE_LABELS, _REASON_EXTRA_LINES, exhausted_copy, limit_reset_copy, nonretryable_copy,
     provider_label_for, site_copy, stamp_failure,
 )
 from agent.route_verdicts import route_visit
@@ -1041,7 +1041,7 @@ def nonretryable_client_error_result(
     for likely context-overflow 400s so the failure does not grow the session), build result."""
     # Result/guidance helpers stay in the loop module (tests import + patch them there).
     from agent.conversation_loop import (
-        _billing_failure_result, _content_policy_blocked_result, _usage_window_refusal,
+        _billing_failure_result, _usage_window_refusal,
     )
 
     if api_kwargs is not None:
@@ -1099,9 +1099,10 @@ def nonretryable_client_error_result(
     # Content-policy blocks: the provider refused this prompt, so recovery is a rephrase
     # or another model, not key/retry advice.
     if classified.reason == FailoverReason.content_policy_blocked:
+        from agent.refused_turns import content_policy_next_steps
         _vlines(
             agent,
-            f"   💡 {CONTENT_POLICY_NEXT_STEPS}",
+            f"   💡 {content_policy_next_steps(agent)}",
             "      To route future blocks to another provider automatically: hermes fallback add",
         )
     # Prompt-injection guardrail (OpenRouter Guardrails #155460): an account-level content filter
@@ -1130,20 +1131,13 @@ def nonretryable_client_error_result(
         )
     logger.error("%sNon-retryable client error: %s", agent.log_prefix, api_error)
     if classified.reason == FailoverReason.content_policy_blocked:
-        # Safety refusal that arrived as an exception (400 / APIError) rather than an HTTP-200
-        # finish_reason. Treat it exactly like the HTTP-200 refusal handler: do NOT persist the
-        # refused turn, and hand back the PRE-refusal history so an in-memory surface (CLI/TUI/ACP
-        # keep result["messages"] as live history) carries nothing forward. A refusal is
-        # deterministic for the unchanged conversation, so a persisted refused turn re-trips the
-        # filter on every later message and locks the chat (the "stuck session" report); the owner
-        # erases the durable turn-start row after the lease releases. Mirrors #1630.
-        from agent.turn_context import history_before_current_turn, refused_turn_boundary_row_id
-        _clean = history_before_current_turn(messages, current_turn_user_idx, conversation_history)
-        return _content_policy_blocked_result(
-            _clean, api_call_count,
-            final_response="⚠️ " + content_policy_copy(label=_plabel, summary=_nonretryable_summary),
-            error_detail=_nonretryable_summary,
-            boundary_row_id=refused_turn_boundary_row_id(messages, current_turn_user_idx),
+        # Safety refusal as an exception (400 / APIError): shares the drop-or-keep handling with the
+        # HTTP-200 refusal path (``agent.drop_refused_turns``).
+        from agent.refused_turns import finish_content_policy_refusal
+        return finish_content_policy_refusal(
+            agent, messages=messages, conversation_history=conversation_history,
+            current_turn_user_idx=current_turn_user_idx, api_call_count=api_call_count,
+            label=_plabel, summary=_nonretryable_summary, error_detail=_nonretryable_summary,
         )
     # Skip persistence on likely context-overflow (400 + large session): persisting the
     # failed message grows the session and repeats the failure.

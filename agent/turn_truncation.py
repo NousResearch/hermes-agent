@@ -20,7 +20,7 @@ from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.repetition_guard import is_repetition_dominated
 from agent.turn_api_call import stop_thinking_spinner
-from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
+from agent.turn_failure_copy import provider_label_for, site_copy, stamp_failure
 from agent.route_verdicts import count_failed_route_attempt
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.usage_pricing import normalize_usage
@@ -759,7 +759,7 @@ def handle_content_policy_refusal(
     """HTTP-200 refusal (``finish_reason`` ``content_filter`` / ``guardrail_intervened``).
     Deterministic for the unchanged prompt — never retried: one configured-fallback try,
     else surface the refusal (explanation may live only in the reasoning channel)."""
-    from agent.conversation_loop import _arm_fallback_restart, _content_policy_blocked_result
+    from agent.conversation_loop import _arm_fallback_restart
 
     # The refused request is a failed request on this route, counted before any fallback moves on.
     failed_on_route = count_failed_route_attempt(agent, route_attempts)
@@ -808,41 +808,16 @@ def handle_content_policy_refusal(
 
     agent._flush_status_buffer()
     agent._emit_diagnostic_status("⚠️ The model declined to respond to this request (safety refusal).")
-    _refusal_response = "⚠️ " + content_policy_copy(
+    agent._cleanup_task_resources(effective_task_id)
+    # By default (``agent.drop_refused_turns: true``), do not persist the refused turn and hand back
+    # the clean pre-refusal history so a whole-thread safety filter can't lock the chat; the owner
+    # also rewinds the durable turn. When ``false``, persist and return the full history so /undo
+    # owns removal. Both branches live in ``finish_content_policy_refusal`` (shared with 400 blocks).
+    from agent.refused_turns import finish_content_policy_refusal
+    return RefusalVerdict("return", finish_content_policy_refusal(
+        agent, messages=messages, conversation_history=conversation_history,
+        current_turn_user_idx=current_turn_user_idx, api_call_count=api_call_count,
         label=provider_label_for(agent.provider),
         summary=_refusal_text or "the model returned no explanation",
-    )
-    agent._cleanup_task_resources(effective_task_id)
-    # Do not persist the refused turn. A safety refusal is deterministic for the unchanged
-    # conversation (the filter judges the whole thread), so a durable refused turn re-trips the
-    # filter on every later message and locks the chat — the "stuck session" report. Hand the caller
-    # the PRE-refusal history so an in-memory surface (CLI/TUI/ACP keep ``result["messages"]`` as the
-    # live history) carries nothing forward, and flush token usage for the call that was made. The
-    # gateway reloads history from the durable transcript each turn, so it also drops the refused
-    # turn owner-side after the lease releases (``_drop_content_policy_refused_turn`` in
-    # run_turn_persistence) — a transcript mutation is refused while the turn lease is held, and a
-    # managed worker never mutates its own transcript. Mirrors the context_overflow no-grow rule
-    # (#1630); transient failures keep their persist-and-replay path, only a non-retryable block is
-    # dropped.
-    _db = getattr(agent, "_session_db", None)
-    if _db is not None:
-        from agent.agent_init_session import agent_interface
-        _store = agent_interface(agent)
-        with suppress(Exception):
-            if _store is not None:
-                _store.usage.flush_usage()
-            else:
-                _db.flush_token_counts()
-    # Hand back the CLEAN pre-refusal history, not the loop's ``conversation_history``: an in-place
-    # compaction this turn rewrote that baseline into ``list(messages)`` — the whole poisoned working
-    # set including the refused request + tool rounds — so returning it would re-poison CLI/ACP memory
-    # even after the owner cleans the durable transcript (#149708 review). Build it from the real
-    # turn boundary, and carry the refused run's durable boundary row so the owner drops the exact turn.
-    from agent.turn_context import history_before_current_turn, refused_turn_boundary_row_id
-    clean_history = history_before_current_turn(messages, current_turn_user_idx, conversation_history)
-    _boundary_row_id = refused_turn_boundary_row_id(messages, current_turn_user_idx)
-    return RefusalVerdict("return", _content_policy_blocked_result(
-        clean_history, api_call_count, final_response=_refusal_response,
-        error_detail=_refusal_text or "model declined (content_filter)",
-        boundary_row_id=_boundary_row_id,
+        error_detail=_refusal_text or "model declined (content_filter)", flush_usage=True,
     ) | {"failure_attempts": failed_on_route}, active_system_prompt)

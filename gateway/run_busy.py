@@ -195,8 +195,10 @@ class GatewayBusySessionMixin:
         """Leave the post-turn drain until the failed turn is settled when settlement rewrites what the
         next turn sees: the compression-exhausted reset (a fresh session) and the content-policy
         rewind (the refused turn leaves the model context and the agent is evicted). A follow-up run
-        recursively here would start before either, on the history that is about to be dropped."""
-        if not (result.get("compression_exhausted") or result.get("failure_reason") == "content_policy_blocked"):
+        recursively here would start before either, on the history that is about to be dropped. A
+        refused turn kept in the model context (``agent.drop_refused_turns: false``) has no rewind."""
+        from agent.refused_turns import should_drop_refused_turn
+        if not (result.get("compression_exhausted") or should_drop_refused_turn(result)):
             return False
         return self._defer_past_exhaustion_reset(result, adapter, source, session_key, pending_event)
 

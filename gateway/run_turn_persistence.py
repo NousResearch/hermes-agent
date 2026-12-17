@@ -12,6 +12,7 @@ import queue
 import threading
 import time
 from agent.i18n import t
+from agent.refused_turns import should_drop_refused_turn
 from agent.turn_failure_copy import (
     FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, OPEN_TURN_TAIL_ROLES, PARTIAL_FAILED_TURN_NOTICE,
 )
@@ -621,7 +622,7 @@ class GatewayTurnPersistenceMixin:
 
         if is_context_overflow_failure:
             pass  # Skip all transcript writes — don't grow a broken session
-        elif agent_result.get("failure_reason") == "content_policy_blocked":
+        elif should_drop_refused_turn(agent_result):
             # A safety refusal is deterministic for the unchanged conversation (the filter judges the
             # whole thread), so a persisted refused turn re-trips the filter on every later message and
             # locks the chat — the "stuck session" report. The agent flushed the user row at turn start;
@@ -630,6 +631,8 @@ class GatewayTurnPersistenceMixin:
             # user. Only when the agent persisted the turn (``agent_persisted``) is there a durable row to
             # drop; a non-persisting runtime wrote nothing, so rewinding would hit a prior accepted turn.
             # Mirrors the context_overflow no-grow rule (#1630); only a non-retryable block drops.
+            # ``agent.drop_refused_turns: false`` stamps ``refused_turn_kept`` instead: the agent
+            # persisted and closed the turn itself, so it takes the ordinary persist branch below.
             if agent_persisted:
                 await self._hmwa_retain_content_policy_refused_turn(
                     sid, session_key, agent_result.get("refused_turn_boundary_row_id"), source=source, event=event)
@@ -976,22 +979,28 @@ class GatewayTurnPersistenceMixin:
         """An escaped safety-filter block: the same outcome as a refusal the agent stamps itself. The
         user's message stays in the chat as the greyed refused notice but leaves the model's replay
         (``_hmwa_retain_content_policy_refused_turn``); a replayed refused message re-trips the filter
-        on every later turn. The reply is the refusal copy, not a /retry offer."""
+        on every later turn. The reply is the refusal copy, not a /retry offer.
+
+        ``agent.drop_refused_turns: false``: the user's message is persisted and stays in the model
+        context; the user removes it with /undo if later turns keep getting refused."""
+        from agent.refused_turns import config_drops_refused_turns
+        drop_turn = config_drops_refused_turns()
         store = self.async_session_store
         try:
             if prepared.message_text is not None and session_entry is not None:
                 if not await store.has_input_owner(prepared.persistence_session_id, prepared.persistence_owner):
                     await store.append_to_transcript(
                         session_entry.session_id, self._hmwa_user_transcript_entry(event, prepared, time.time()))
-                # This input's own row on the live continuation, never the newest user turn: that can
-                # be an earlier exchange, a mid-turn correction, or sit on a parent compression closed.
-                located = await store.live_input_row(prepared.persistence_session_id, prepared.persistence_owner)
-                if located is None:
-                    logger.warning("content-policy refusal: no active row for the refused input in %s; "
-                                   "the chat may stay locked until the user runs /undo", session_entry.session_id)
-                else:
-                    await self._hmwa_retain_content_policy_refused_turn(
-                        located[0], session_key, located[1], source=source, event=event)
+                if drop_turn:
+                    # This input's own row on the live continuation, never the newest user turn: that can
+                    # be an earlier exchange, a mid-turn correction, or sit on a parent compression closed.
+                    located = await store.live_input_row(prepared.persistence_session_id, prepared.persistence_owner)
+                    if located is None:
+                        logger.warning("content-policy refusal: no active row for the refused input in %s; "
+                                       "the chat may stay locked until the user runs /undo", session_entry.session_id)
+                    else:
+                        await self._hmwa_retain_content_policy_refused_turn(
+                            located[0], session_key, located[1], source=source, event=event)
         except Exception:
             logger.debug("Failed to retain the refused user message after agent exception", exc_info=True)
         from agent.api_error_summary import ApiErrorSummaryMixin
@@ -1004,7 +1013,8 @@ class GatewayTurnPersistenceMixin:
         provider = getattr(turn_agent, "provider", None)
         label = provider_label_for(provider) if provider else "The provider"
         return record_unexecuted_failure(
-            "⚠️ " + content_policy_copy(label=label, summary=ApiErrorSummaryMixin._summarize_api_error(e)),
+            "⚠️ " + content_policy_copy(label=label, summary=ApiErrorSummaryMixin._summarize_api_error(e),
+                                         kept=not drop_turn),
             "content_policy_blocked")
 
     def _hmwa_discard_stale_result(self, source, _quick_key, run_generation):

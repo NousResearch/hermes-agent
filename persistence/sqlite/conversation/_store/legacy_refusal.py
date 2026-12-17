@@ -73,7 +73,11 @@ def _is_refusal_boundary(row) -> bool:
     from persistence.sqlite.conversation._store.messages import _decode_display_metadata
     if row["role"] != "assistant" or row["display_kind"] != "failed_turn":
         return False
-    surface = (_decode_display_metadata(row["display_metadata"]) or {}).get("error_surface")
+    metadata = _decode_display_metadata(row["display_metadata"]) or {}
+    # A refused turn kept on purpose (``agent.drop_refused_turns: false``) is the user's to /undo.
+    if metadata.get("refused_turn_kept"):
+        return False
+    surface = metadata.get("error_surface")
     return isinstance(surface, dict) and surface.get("code") == _CODE
 
 

@@ -700,8 +700,10 @@ async def _finalize_managed_refusal(authority, session_id, accepted):
     dropped HERE or the next worker reloads it and the deterministic safety filter re-refuses every
     later message (the "stuck session" report; #149708 review). No cached owner agent to evict (the
     subprocess is gone), so session_key is None. Best-effort: a refusal must never crash settlement.
+    A refused turn the worker kept (``agent.drop_refused_turns: false``) is left in place.
     """
-    if accepted.get('failure_reason') != 'content_policy_blocked':
+    from agent.refused_turns import should_drop_refused_turn
+    if not should_drop_refused_turn(accepted):
         return
     with suppress(Exception):
         await authority.runner._hmwa_retain_content_policy_refused_turn(

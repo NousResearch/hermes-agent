@@ -1030,9 +1030,11 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 # Retain ONLY when the OWNING agent flushed incrementally AND save_session skipped
                 # replace_messages — i.e. session.py's exact condition `_session_db is db and
                 # _session_db_created`. A non-owning agent's replace_messages(clean history) already
-                # dropped the refused turn; a second rewind would drop a prior accepted turn.
+                # dropped the refused turn; a second rewind would drop a prior accepted turn. A turn
+                # kept in the model context (``agent.drop_refused_turns: false``) is left in place.
+                from agent.refused_turns import should_drop_refused_turn
                 _adb = getattr(state.agent, "_session_db", None)
-                if (result.get("failure_reason") == "content_policy_blocked"
+                if (should_drop_refused_turn(result)
                         and _adb is not None and _adb is self.session_manager._get_db()
                         and getattr(state.agent, "_session_db_created", False)):
                     _refused_sid = getattr(state.agent, "session_id", session_id)

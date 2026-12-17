@@ -174,8 +174,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # something non-default is detected (no pip module, pip/python mismatch, PEP 668 without
         # uv); zero tokens when clean. Skipped for docker/modal/ssh backends (own probe).
         "environment_probe": True,
-        # Bot Mode teammate-messaging protocol section (silent unless desktop Bot Mode manages it).
-        "bot_mode_protocol": True,
+        # Bot Mode protocol; drop_refused_turns drops safety-refused turns from context (#149708; false keeps for /undo).
+        "bot_mode_protocol": True, "drop_refused_turns": True,
         # Embedder-supplied text appended to the system prompt's environment-hints block, so a host
         # wrapping Hermes (sandbox runner, managed platform) can describe proxy/credential/ mount
         # layout without editing SOUL.md. Env HERMES_ENVIRONMENT_HINT overrides it.

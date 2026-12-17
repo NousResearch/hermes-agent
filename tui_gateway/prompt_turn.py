@@ -1043,8 +1043,9 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
     # path owns the session's SessionDB directly and never reaches the gateway's owner cleanup, so drop
     # the refused turn durably HERE too — else a /resume or reopen re-sends the blocked content and the
     # deterministic filter re-locks the chat (#149708 review). Best-effort; the live refusal notice was
-    # already delivered.
-    if result.get("failure_reason") == "content_policy_blocked":
+    # already delivered. A turn kept in the model context (``agent.drop_refused_turns: false``) stays.
+    from agent.refused_turns import should_drop_refused_turn
+    if should_drop_refused_turn(result):
         _retain_refused_turn(agent, result)
     # The receipt verifies the stored row's body, which keeps the model's text as written;
     # only the delivered copy drops a silence marker.

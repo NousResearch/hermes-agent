@@ -339,7 +339,9 @@ jobs:
           if missing:
               raise SystemExit(1)
           for rel in out:
-              print(f"{rel}\t/(?:^|/){re.escape(rel)}$/")
+              # Playwright doesn't recognize /body/ filters containing literal JS line separators.
+              pattern = re.escape(rel).replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")
+              print(f"{rel}\t/(?:^|/){pattern}$/")
           PY
           )"
           specs=()

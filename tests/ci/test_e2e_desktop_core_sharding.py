@@ -116,7 +116,8 @@ def _playwright_selects(args: list[str], desktop: Path) -> set[str]:
     """
     filters = []
     for arg in args:
-        literal = re.fullmatch(r"/(.*)/([gi]*)", arg, re.DOTALL)
+        # JavaScript's dot also excludes the Unicode line and paragraph separators.
+        literal = re.fullmatch(r"/([^\r\n\u2028\u2029]*)/([gi]*)", arg)
         if literal:
             filters.append(re.compile(literal[1], re.IGNORECASE if "i" in literal[2] else 0))
         else:
@@ -309,11 +310,11 @@ def test_deflake_runs_exactly_the_touched_specs_when_names_hold_regex_characters
     """Playwright reads each spec argument as a regex: ``chat[1]`` must not run ``chat1`` instead."""
     desktop = tmp_path / "apps/desktop"
     (desktop / "e2e/core").mkdir(parents=True)
-    for name in ("chat[1]", "chat1", "a+b", "aab", "boot", "Boot", "-boot", "first chat"):
+    for name in ("chat[1]", "chat1", "a+b", "aab", "boot", "Boot", "-boot", "first chat", "line\u2028and\u2029para"):
         (desktop / f"e2e/core/{name}.spec.ts").write_text("", encoding="utf-8")
     touched = {
         "e2e/core/chat[1].spec.ts", "e2e/core/a+b.spec.ts", "e2e/core/boot.spec.ts",
-        "e2e/core/-boot.spec.ts", "e2e/core/first chat.spec.ts",
+        "e2e/core/-boot.spec.ts", "e2e/core/first chat.spec.ts", "e2e/core/line\u2028and\u2029para.spec.ts",
     }
     run_step = _step(_load_deflake_job(), DEFLAKE_RUN_STEP)
     ctx = _shard_ctx(1, 1)

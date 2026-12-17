@@ -12,6 +12,7 @@ use hermes_core::{
 };
 use hermes_security::Redactor;
 use hermes_storage::SessionStop;
+use serde_json::Value;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
@@ -133,6 +134,12 @@ pub struct SubagentSpec {
     pub prompt: String,
     /// Maximum model iterations for the child turn.
     pub max_iterations: usize,
+    /// Optional JSON Schema enforced against the child turn's final response.
+    ///
+    /// Validated eagerly via the bounded iterative schema checker before the
+    /// child turn starts; if the child succeeds but its final response does not
+    /// conform, the subagent run fails closed with a static validation error.
+    pub output_schema: Option<Value>,
 }
 
 /// Structured result of a delegated subagent run.
@@ -146,6 +153,10 @@ pub struct SubagentOutcome {
     pub usage: TokenUsage,
     /// Whether the child completed successfully.
     pub ok: bool,
+    /// Parsed JSON output when `SubagentSpec::output_schema` was supplied and validated.
+    ///
+    /// This value is not redacted; callers must redact it before logging.
+    pub structured_output: Option<Value>,
 }
 
 fn has_leading_child_brief(raw_prompt: &str) -> bool {
@@ -877,9 +888,9 @@ impl IntoSessionId for &str {
 /// # Errors
 ///
 /// Returns an outer error when the batch is empty or oversized, the depth cap
-/// is reached, cancellation was already signalled, an ancestor was stopped, or
-/// durable stop state cannot be read. Individual child failures occupy their
-/// original result slots.
+/// is reached, an output schema is invalid, cancellation was already signalled,
+/// an ancestor was stopped, or durable stop state cannot be read. Individual
+/// child failures occupy their original result slots.
 pub async fn run_subagents_parallel(
     agent: Arc<AIAgent>,
     parent_session_id: impl IntoSessionId,
@@ -909,9 +920,9 @@ pub async fn run_subagents_parallel(
 /// # Errors
 ///
 /// Returns an outer error when the batch is empty or oversized, the depth cap
-/// is reached, cancellation was already signalled, an ancestor was stopped, or
-/// durable stop state cannot be read. Individual child failures occupy their
-/// original result slots.
+/// is reached, an output schema is invalid, cancellation was already signalled,
+/// an ancestor was stopped, or durable stop state cannot be read. Individual
+/// child failures occupy their original result slots.
 pub async fn run_subagents_parallel_with_secrets(
     agent: Arc<AIAgent>,
     parent_session_id: impl IntoSessionId,
@@ -936,6 +947,11 @@ pub async fn run_subagents_parallel_with_secrets(
         return Err(HermesError::Validation(format!(
             "delegation depth {depth} would reach max_depth {max_depth}"
         )));
+    }
+    for spec in &specs {
+        if let Some(schema) = spec.output_schema.as_ref() {
+            validate_schema_shape(schema)?;
+        }
     }
     if *cancel.borrow() {
         return Err(cancelled_before_start());
@@ -1088,6 +1104,9 @@ where
             "delegation depth {depth} would reach max_depth {max_depth}"
         )));
     }
+    if let Some(schema) = spec.output_schema.as_ref() {
+        validate_schema_shape(schema)?;
+    }
     if *cancel.borrow() {
         return Err(cancelled_before_start());
     }
@@ -1158,9 +1177,22 @@ where
     )
     .await;
 
+    let result = match result {
+        Ok(outcome) => match spec.output_schema.as_ref() {
+            Some(schema) => {
+                match validate_subagent_output_schema(&outcome.final_response, schema) {
+                    Ok(parsed) => Ok((outcome, Some(parsed))),
+                    Err(error) => Err((error, outcome.usage)),
+                }
+            }
+            None => Ok((outcome, None)),
+        },
+        Err(error) => Err((error, TokenUsage::default())),
+    };
+
     let stopped = parent_delivery_revoked(agent, &parent_session_id, &cancel, &token);
     match result {
-        Ok(outcome) => {
+        Ok((outcome, structured_output)) => {
             let summary = if outcome.final_response.trim().is_empty() {
                 "Subagent completed without producing a textual summary.".to_owned()
             } else {
@@ -1193,9 +1225,10 @@ where
                 summary,
                 usage: outcome.usage,
                 ok: true,
+                structured_output,
             })
         }
-        Err(error) => {
+        Err((error, usage)) => {
             let summary = format_subagent_summary(&error.to_string(), secrets);
             if let Err(record_error) =
                 record_failure_transcript(agent, &child_session_id, &spec.prompt, &summary)
@@ -1229,8 +1262,9 @@ where
             Ok(SubagentOutcome {
                 child_session_id,
                 summary,
-                usage: TokenUsage::default(),
+                usage,
                 ok: false,
+                structured_output: None,
             })
         }
     }
@@ -1769,6 +1803,27 @@ mod tests {
     }
 
     fn parallel_harness() -> ParallelHarness {
+        let provider: Arc<dyn LlmProvider> = Arc::new(EchoProvider);
+        parallel_harness_with_provider(provider)
+    }
+
+    fn schema_harness(
+        response: &str,
+    ) -> (ParallelHarness, Arc<hermes_providers::types::MockProvider>) {
+        let provider = Arc::new(hermes_providers::types::MockProvider::new(vec![
+            ChatResponse {
+                message: Message::assistant(response, None, Vec::new()),
+                usage: TokenUsage::default(),
+                finish_reason: "stop".to_owned(),
+                model: "schema-model".to_owned(),
+            },
+        ]));
+        let provider_dyn: Arc<dyn LlmProvider> = provider.clone();
+        let harness = parallel_harness_with_provider(provider_dyn);
+        (harness, provider)
+    }
+
+    fn parallel_harness_with_provider(provider: Arc<dyn LlmProvider>) -> ParallelHarness {
         let dir = tempfile::tempdir().unwrap();
         let home = hermes_core::HermesHome::new(dir.path().join("home"), "default").unwrap();
         home.ensure_layout().unwrap();
@@ -1776,7 +1831,6 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         let store = Arc::new(hermes_storage::StateStore::open_in_memory().unwrap());
         let skills = Arc::new(SkillManager::new(&home, Vec::new()));
-        let provider: Arc<dyn LlmProvider> = Arc::new(EchoProvider);
         let terminal: Arc<dyn TerminalBackend> = Arc::new(TestTerminal);
         let background = Arc::new(BackgroundProcessRegistry::new(&workspace));
         let agent = Arc::new(
@@ -1811,7 +1865,137 @@ mod tests {
             role: format!("role-{index}"),
             prompt: format!("parallel-task-{index}"),
             max_iterations: 2,
+            output_schema: None,
         }
+    }
+
+    #[tokio::test]
+    async fn invalid_output_schema_fails_before_child_admission() {
+        let (harness, provider) = schema_harness("must not run");
+        let parent = harness.agent.new_session("Schema parent", "cli").unwrap();
+        let mut spec = parallel_spec(0);
+        spec.output_schema = Some(json!({"type": "bogus"}));
+
+        let error = run_subagent(
+            Arc::clone(&harness.agent),
+            parent.id.clone(),
+            spec,
+            0,
+            2,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        assert_eq!(provider.recorded_requests().len(), 0);
+        assert_eq!(
+            harness.store.list_child_sessions(&parent.id).unwrap().len(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_parallel_output_schema_rejects_entire_batch() {
+        let (harness, provider) = schema_harness("must not run");
+        let parent = harness.agent.new_session("Schema batch", "cli").unwrap();
+        let mut invalid = parallel_spec(1);
+        invalid.output_schema = Some(json!({"unknown": true}));
+
+        let error = run_subagents_parallel(
+            Arc::clone(&harness.agent),
+            parent.id.clone(),
+            vec![parallel_spec(0), invalid, parallel_spec(2)],
+            0,
+            2,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        assert_eq!(provider.recorded_requests().len(), 0);
+        assert_eq!(
+            harness.store.list_child_sessions(&parent.id).unwrap().len(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn conforming_output_returns_parsed_structured_output() {
+        let raw = r#"{"status":"ok","count":2}"#;
+        let expected = json!({"status": "ok", "count": 2});
+        let (harness, _provider) = schema_harness(raw);
+        let parent = harness.agent.new_session("Valid schema", "cli").unwrap();
+        let mut spec = parallel_spec(0);
+        spec.output_schema = Some(json!({
+            "type": "object",
+            "required": ["status", "count"],
+            "properties": {
+                "status": {"type": "string", "enum": ["ok"]},
+                "count": {"type": "integer"}
+            },
+            "additionalProperties": false
+        }));
+
+        let outcome = run_subagent(
+            Arc::clone(&harness.agent),
+            parent.id,
+            spec,
+            0,
+            2,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap();
+
+        assert!(outcome.ok, "{}", outcome.summary);
+        assert_eq!(outcome.summary, raw);
+        assert_eq!(outcome.structured_output, Some(expected));
+    }
+
+    #[tokio::test]
+    async fn nonconforming_output_fails_closed_without_secret_echo() {
+        let secret = "sk-raw-secret-output-999";
+        let response = format!(r#"{{"status":"{secret}"}}"#);
+        let (harness, _provider) = schema_harness(&response);
+        let parent = harness.agent.new_session("Invalid output", "cli").unwrap();
+        let mut events = harness.agent.subscribe();
+        let mut spec = parallel_spec(0);
+        spec.output_schema = Some(json!({
+            "type": "object",
+            "properties": {"status": {"type": "string", "enum": ["ok"]}}
+        }));
+
+        let outcome = run_subagent(
+            Arc::clone(&harness.agent),
+            parent.id,
+            spec,
+            0,
+            2,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap();
+
+        assert!(!outcome.ok);
+        assert!(outcome.structured_output.is_none());
+        assert!(
+            outcome
+                .summary
+                .contains("subagent output violated 'enum' constraint"),
+            "{}",
+            outcome.summary
+        );
+        assert!(!outcome.summary.contains(secret));
+        let saw_failed = std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+            matches!(
+                event,
+                AgentEvent::SubagentUpdated { state, .. } if state == "failed"
+            )
+        });
+        assert!(saw_failed);
+        assert!(lock_unpoisoned(&harness.agent.delegations().running).is_empty());
     }
 
     #[tokio::test]
@@ -1922,6 +2106,7 @@ mod tests {
                         summary: format!("result-{index}"),
                         usage: TokenUsage::default(),
                         ok: true,
+                        structured_output: None,
                     }),
                 )
             });

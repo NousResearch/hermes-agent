@@ -24,8 +24,10 @@ pub use compressor::{
     extract_child_brief, format_child_brief, prune_old_tool_results,
 };
 pub use delegate::{
-    DelegateCancelToken, DelegationStop, IntoSessionId, MAX_PARALLEL_SUBAGENTS, SubagentOutcome,
+    DelegateCancelToken, DelegationStop, IntoSessionId, MAX_OUTPUT_SCHEMA_DEPTH,
+    MAX_OUTPUT_SCHEMA_NODES, MAX_OUTPUT_SCHEMA_PROPERTIES, MAX_PARALLEL_SUBAGENTS, SubagentOutcome,
     SubagentSpec, run_subagent, run_subagents_parallel, run_subagents_parallel_with_secrets,
+    validate_subagent_output_schema,
 };
 pub use engine::{AIAgent, AgentConfig, TurnOutcome};
 pub use hermes_providers::diagnostics::{
@@ -2398,6 +2400,7 @@ mod tests {
             Arc::clone(&harness.agent),
             parent.id.clone(),
             SubagentSpec {
+                output_schema: None,
                 role: "researcher".to_owned(),
                 prompt: "inspect the repository".to_owned(),
                 max_iterations: 4,
@@ -2447,6 +2450,7 @@ mod tests {
             Arc::clone(&harness.agent),
             parent.id.clone(),
             SubagentSpec {
+                output_schema: None,
                 role: "too deep".to_owned(),
                 prompt: "should not run".to_owned(),
                 max_iterations: 1,
@@ -2482,6 +2486,7 @@ mod tests {
             Arc::clone(&harness.agent),
             parent.id.clone(),
             SubagentSpec {
+                output_schema: None,
                 role: "broken".to_owned(),
                 prompt: "fail now".to_owned(),
                 max_iterations: 1,
@@ -2534,6 +2539,7 @@ mod tests {
                 Arc::clone(&harness.agent),
                 parent.id.clone(),
                 SubagentSpec {
+                    output_schema: None,
                     role: format!("child-{abort_delegation}"),
                     prompt: "hold the child open".to_owned(),
                     max_iterations: 2,
@@ -2640,6 +2646,7 @@ mod tests {
             Arc::clone(&harness.agent),
             parent.id.clone(),
             SubagentSpec {
+                output_schema: None,
                 role: "late retry".to_owned(),
                 prompt: "must not start".to_owned(),
                 max_iterations: 1,
@@ -2691,6 +2698,7 @@ mod tests {
             Arc::clone(&harness.agent),
             parent.id.clone(),
             SubagentSpec {
+                output_schema: None,
                 role: "child".to_owned(),
                 prompt: "delegate to the grandchild".to_owned(),
                 max_iterations: 3,
@@ -2769,6 +2777,7 @@ mod tests {
             Arc::clone(&harness.agent),
             parent.id.clone(),
             SubagentSpec {
+                output_schema: None,
                 role: "completed".to_owned(),
                 prompt: "finish first".to_owned(),
                 max_iterations: 1,
@@ -2787,6 +2796,7 @@ mod tests {
             Arc::clone(&harness.agent),
             parent.id.clone(),
             SubagentSpec {
+                output_schema: None,
                 role: "interrupted".to_owned(),
                 prompt: "hold second".to_owned(),
                 max_iterations: 1,
@@ -2899,6 +2909,7 @@ mod tests {
             Arc::clone(&harness.agent),
             session.id.clone(),
             SubagentSpec {
+                output_schema: None,
                 role: "blocked".to_owned(),
                 prompt: "must stay blocked".to_owned(),
                 max_iterations: 1,
@@ -2929,6 +2940,7 @@ mod tests {
             Arc::clone(&harness.agent),
             session.id.clone(),
             SubagentSpec {
+                output_schema: None,
                 role: "restored".to_owned(),
                 prompt: "delegation works again".to_owned(),
                 max_iterations: 1,
@@ -2970,6 +2982,7 @@ mod tests {
             Arc::clone(&harness.agent),
             parent.id.clone(),
             SubagentSpec {
+                output_schema: None,
                 role: "child".to_owned(),
                 prompt: "hold child".to_owned(),
                 max_iterations: 2,
@@ -3004,6 +3017,7 @@ mod tests {
             Arc::clone(&harness.agent),
             child_id.clone(),
             SubagentSpec {
+                output_schema: None,
                 role: "grandchild".to_owned(),
                 prompt: "hold grandchild".to_owned(),
                 max_iterations: 2,
@@ -3060,6 +3074,7 @@ mod tests {
             Arc::clone(&harness.agent),
             child_id.clone(),
             SubagentSpec {
+                output_schema: None,
                 role: "late-grandchild".to_owned(),
                 prompt: "must not admit".to_owned(),
                 max_iterations: 1,

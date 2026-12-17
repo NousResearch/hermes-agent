@@ -2566,6 +2566,7 @@ impl AIAgent {
                         role: label,
                         prompt: task,
                         max_iterations: child_max_iterations,
+                        output_schema: None,
                     };
                     let outcome = crate::delegate::run_subagent_with_secrets(
                         agent,

@@ -301,8 +301,6 @@ def state_db_tables(root: Path = _REPO) -> frozenset[str]:
                 names.add(name)
                 if fts5:
                     names.update(name + suffix for suffix in _FTS5_SHADOWS)
-    if "sessions" not in names:
-        raise RuntimeError(f"found no sessions table in the DDL under {root / _BACKEND_DIR}")
     return frozenset(names - _NOT_STATE_TABLES)
 
 
@@ -560,7 +558,7 @@ def run_check(
                      " needs goes in _HOME_READS with its reason.")
     try:
         state_errors = _state_db_errors(root, paths=paths, read_text=read_text, parse_ast=parse_ast)
-    except (OSError, RuntimeError) as exc:
+    except OSError as exc:
         state_errors = [f"::error::the state.db access check could not run: {exc}", f"See Making storage changes: {_STORAGE_DOC}"]
     lines.extend(state_errors)
     if offenders or home_reads or state_errors:

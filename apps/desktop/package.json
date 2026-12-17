@@ -89,7 +89,7 @@
     "@assistant-ui/react-streamdown": "0.3.23",
     "@audiowave/react": "0.6.2",
     "@chenglou/pretext": "0.0.9",
-    "@codemirror/commands": "6.11.1",
+    "@codemirror/commands": "6.11.2",
     "@codemirror/language": "6.13.1",
     "@codemirror/language-data": "6.5.2",
     "@codemirror/state": "6.7.6",

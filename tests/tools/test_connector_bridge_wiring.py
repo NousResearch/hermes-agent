@@ -190,11 +190,15 @@ def test_normalize_repairs_trailing_comma_envelope():
     assert entries == [{"name": "add_doc", "arguments": {"title": "Notes"}}]
 
 
-def test_normalize_repairs_truncated_entry_arguments():
-    raw = json.dumps({"title": "Notes"})[:-1]
-    entries, err = normalize_tool_call_entries({"calls": [{"name": "add_doc", "arguments": raw}]})
-    assert err is None
-    assert entries == [{"name": "add_doc", "arguments": {"title": "Notes"}}]
+def test_normalize_refuses_truncated_entry_arguments_with_context():
+    """Per-entry arguments stay fail-closed (#83937): a repaired guess could
+    dispatch with arguments the model never sent. The refusal carries the
+    #155976 window instead of a bare offset."""
+    raw = '{"todos": ['
+    entries, err = normalize_tool_call_entries({"calls": [{"name": "todo_list", "arguments": raw}]})
+    assert entries == []
+    assert "not valid JSON" in (err or "")
+    assert "near offset" in (err or "")
 
 
 def test_normalize_unrepairable_envelope_error_carries_context():

@@ -332,14 +332,13 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
             try:
                 raw_args = json.loads(raw_args, strict=False)
             except json.JSONDecodeError as e:
-                repaired = _repair_malformed_json_value(raw_args)
-                if repaired is None:
-                    return [], (
-                        f"tool_call calls[{position}].arguments is not valid JSON: {e}"
-                        f"{_json_error_context(raw_args, e)}"
-                    )
-                logger.warning("Repaired malformed arguments of calls[%d] (%s)", position, name)
-                raw_args = repaired
+                # Fail closed, as #83937 pinned for this site: a repaired guess
+                # could dispatch a tool with arguments the model never sent. The
+                # context window (#155976) still replaces the bare offset.
+                return [], (
+                    f"tool_call calls[{position}].arguments is not valid JSON: {e}"
+                    f"{_json_error_context(raw_args, e)}"
+                )
         if not isinstance(raw_args, dict):
             return [], f"tool_call calls[{position}].arguments must be an object"
         entries.append({"name": name, "arguments": raw_args})

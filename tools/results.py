@@ -40,6 +40,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
+from uuid import uuid4
 
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
@@ -920,6 +921,19 @@ def _head_tail_preview(page: _Pageable, max_chars: int):
     marker = f"\n[... {hidden:,} chars elided ...]\n"
     # The marker covers the missing middle; the trailing "..." stays reserved for a missing tail.
     return f"{lead}{head}{marker}{tail}", False
+
+
+def spill_session_text(content: str) -> str | None:
+    """Best effort, only to this turn's existing per-session container."""
+    from terminal_backends.lifecycle import get_active_env  # health: allow PLC0415 -- backends import tools.results
+    from terminal_backends.terminal_scope import bound_terminal_task  # health: allow PLC0415 -- same import cycle
+
+    task = bound_terminal_task()
+    env = get_active_env(task) if task else None
+    if not getattr(env, "_session_scoped", False):
+        return None
+    path = f"{_resolve_storage_dir(env)}/{uuid4().hex}.txt"
+    return path if _write_to_sandbox(content, path, env) else None
 
 
 def _write_to_sandbox(content: str, remote_path: str, env) -> bool:

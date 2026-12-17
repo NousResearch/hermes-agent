@@ -38,46 +38,118 @@ RUN_NOW_VERB = "cron-run-now"
 _POLL_SECONDS = 0.1
 
 
+class _Admission:
+    """One admitted fire. It holds the drain from admission until its run ends, except while the
+    scheduler's running registry counts that run (``cron.scheduler.registration_listener``): counting
+    both double-counted every admitted run in the drain and restart diagnostics (#144843). Calling it
+    releases it; only the first call (any thread) spends it."""
+
+    def __init__(self, admissions: _Admissions) -> None:
+        self._admissions = admissions
+        self._registered = 0  # registry entries of this run currently live (re-entrant: webhook path holds two)
+        self._job_id: Optional[str] = None
+        self.spent = False
+
+    def __call__(self) -> None:
+        self._admissions.settle(self, spend=True)
+
+    def _on_registration(self, job_id: str, registered: bool) -> None:
+        if self._job_id is not None and job_id == self._job_id:
+            self._admissions.settle(self, delta=1 if registered else -1)
+
+    @contextlib.contextmanager
+    def tracking(self, job_id: str) -> Iterator[None]:
+        """Listen, for the run of *job_id* on this thread, for its scheduler registration."""
+        from cron.scheduler import registration_listener
+        self._job_id = job_id
+        token = registration_listener.set(self._on_registration)
+        try:
+            yield
+        finally:
+            registration_listener.reset(token)
+
+
 class _Admissions:
     """Fires from admission to the end of their run. Cron's running registry only sees a fire once
     ``run_one_job`` registers it, after the durable claim (which can wait out a busy ledger), so
     without this a drain or a scale-to-zero suspend counts zero work while a fire is being claimed
-    and the fire then launches into the stopping gateway."""
+    and the fire then launches into the stopping gateway. A fire the registry counts is not counted
+    here; ``generation`` changes with every count change so a reader can take both as one snapshot."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._count = 0
+        self._live: set = set()
+        self._generation = 0
 
     def count(self) -> int:
-        with self._lock:
-            return self._count
+        return self.snapshot()[0]
 
-    def acquire(self) -> None:
+    def snapshot(self) -> tuple[int, int]:
+        """``(fires not counted by the registry, generation)``. The registry counts a job ID once
+        however many runs of it are registered, so only one registered fire per job is covered there."""
         with self._lock:
-            self._count += 1
+            registered = {a._job_id for a in self._live if a._registered}
+            return len(self._live) - len(registered), self._generation
 
-    def release(self) -> None:
+    def open(self) -> _Admission:
+        admission = _Admission(self)
         with self._lock:
-            self._count -= 1
+            self._live.add(admission)
+            self._generation += 1
+        return admission
+
+    def settle(self, admission: _Admission, *, spend: bool = False, delta: int = 0) -> None:
+        with self._lock:
+            if admission.spent:
+                return
+            if spend:
+                admission.spent = True
+                self._live.discard(admission)
+            admission._registered = max(0, admission._registered + delta)
+            self._generation += 1
 
     @contextlib.contextmanager
     def reserve(self) -> Iterator[dict]:
-        """Count one fire; the caller sets ``handoff["detached"]`` once its run thread owns release."""
-        self.acquire()
-        handoff = {"detached": False}
+        """Count one fire; the caller sets ``handoff["detached"]`` once its run thread owns ``handoff["release"]``."""
+        admission = self.open()
+        handoff = {"detached": False, "release": admission}
         try:
             yield handoff
         finally:
             if not handoff["detached"]:
-                self.release()
+                admission()
 
 
 _ADMISSIONS = _Admissions()
 
 
 def admissions_in_flight() -> int:
-    """Fires admitted on this process (control socket, webhook ``cron_job`` routes) whose run has not finished."""
+    """Fires admitted on this process (control socket, webhook ``cron_job`` routes) whose run has not
+    finished and is not counted by the scheduler's running registry."""
     return _ADMISSIONS.count()
+
+
+def with_admissions(read_runs: Callable[[], int]) -> int:
+    """``read_runs()`` (a count off the scheduler's running registry) plus :func:`admissions_in_flight`,
+    as one snapshot: a run registering or leaving between the two reads moves it between them, so
+    the pair is retaken until no admission changed meanwhile."""
+    while True:
+        generation = _ADMISSIONS.snapshot()[1]
+        runs = read_runs()
+        admitted, after = _ADMISSIONS.snapshot()
+        if after == generation:
+            return runs + admitted
+
+
+@contextlib.contextmanager
+def admitted_run(release: Any, job_id: str) -> Iterator[None]:
+    """Run thread scope for an admitted fire of *job_id*: while the scheduler registers that run its
+    admission steps aside, so the run is counted once. A non-admission *release* is a no-op scope."""
+    if isinstance(release, _Admission):
+        with release.tracking(job_id):
+            yield
+    else:
+        yield
 
 
 def refuses_new_fires(runner: Any) -> bool:
@@ -89,15 +161,11 @@ def refuses_new_fires(runner: Any) -> bool:
 
 def hold_admission(runner: Any = None) -> Optional[Callable[[], None]]:
     """Count one fire admitted outside the control socket (a webhook ``cron_job`` delivery) from before
-    its claim until its run ends. Returns the release, which only its first call (any thread) spends,
-    or None (nothing held) once *runner*'s drain fence is up. The count is taken before the fence is
-    read, so a drain closing its fence after reading zero cannot miss a fire that passed the fence."""
-    _ADMISSIONS.acquire()
-    spent = threading.Lock()
-
-    def release() -> None:
-        if spent.acquire(blocking=False):
-            _ADMISSIONS.release()
+    its claim until its run ends (its run thread enters :func:`admitted_run`). Returns the release,
+    which only its first call (any thread) spends, or None (nothing held) once *runner*'s drain fence
+    is up. The count is taken before the fence is read, so a drain closing its fence after reading
+    zero cannot miss a fire that passed the fence."""
+    release = _ADMISSIONS.open()
     if refuses_new_fires(runner):
         release()
         return None
@@ -137,7 +205,8 @@ def _run_detached(job_id: str, release: Callable[[], None], fire_fn: Callable[..
     route runs it on its turn executor; *release* ends the fire's admission once the run returns."""
     def _fire() -> None:
         try:
-            fire_fn(*args, **kwargs)
+            with admitted_run(release, job_id):
+                fire_fn(*args, **kwargs)
         except Exception:
             logger.exception("cron fire for %s failed", job_id)
         finally:
@@ -188,7 +257,7 @@ def _admit(runner: Any, loop: Any, params: dict, profile: Optional[str], receive
         run_kwargs = {"adapters": _delivery_adapters(runner, profile), "loop": loop}
         if not provider_supports_split_fire(provider):
             # A legacy single-phase provider overrides ``fire_due``; the split path would bypass it.
-            _run_detached(job_id, _ADMISSIONS.release, provider.fire_due, job_id, **run_kwargs)
+            _run_detached(job_id, handoff["release"], provider.fire_due, job_id, **run_kwargs)
             handoff["detached"] = True
             return _answer(202, status="accepted", job_id=job_id)
         try:
@@ -199,7 +268,7 @@ def _admit(runner: Any, loop: Any, params: dict, profile: Optional[str], receive
             return _answer(503, error="cron fire admission failed", job_id=job_id)
         if claimed_job is None:
             return _answer(200, status="duplicate", job_id=job_id)
-        _run_detached(job_id, _ADMISSIONS.release, provider.fire_claimed, claimed_job, **run_kwargs)
+        _run_detached(job_id, handoff["release"], provider.fire_claimed, claimed_job, **run_kwargs)
         handoff["detached"] = True
         return _answer(202, status="accepted", job_id=job_id)
 
@@ -248,7 +317,7 @@ def _run_now(runner: Any, loop: Any, params: dict, profile: Optional[str], recei
         claim = {"force": True} if force else {"manual": True} if provider_fire_due_accepts(provider, "manual") else {}
         run_kwargs = {"adapters": _delivery_adapters(runner, profile), "loop": loop}
         if not provider_supports_split_fire(provider):
-            _run_detached(job_id, _ADMISSIONS.release, provider.fire_due, job_id, **claim, **run_kwargs)
+            _run_detached(job_id, handoff["release"], provider.fire_due, job_id, **claim, **run_kwargs)
             handoff["detached"] = True
             return _answer(202, claimed=True, job_id=job_id)
         try:
@@ -258,7 +327,7 @@ def _run_now(runner: Any, loop: Any, params: dict, profile: Optional[str], recei
             return _answer(503, error="cron run admission failed", job_id=job_id)
         if claimed_job is None:
             return _answer(200, claimed=False, job_id=job_id)
-        _run_detached(job_id, _ADMISSIONS.release, provider.fire_claimed, claimed_job, **run_kwargs)
+        _run_detached(job_id, handoff["release"], provider.fire_claimed, claimed_job, **run_kwargs)
         handoff["detached"] = True
         return _answer(202, claimed=True, job_id=job_id)
 

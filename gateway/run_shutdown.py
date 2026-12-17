@@ -225,12 +225,18 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         # (_active_cron_job_count/_active_api_run_count) swallow exceptions to 0, unsafe for a suspend
         # predicate, so an unreadable source counts as work (sentinel 1); so does a socket fire being claimed.
         from cron.scheduler import get_running_job_ids
-        return len(get_running_job_ids()) + GatewayShutdownMixin._cron_fire_admissions()
+        return GatewayShutdownMixin._with_cron_fire_admissions(lambda: len(get_running_job_ids()))
 
     @staticmethod
     def _cron_fire_admissions() -> int:
         fires = sys.modules.get("gateway.cron_fire")  # not loaded = no fire admitted
         return fires.admissions_in_flight() if fires is not None else 0
+
+    @staticmethod
+    def _with_cron_fire_admissions(read_runs: Callable[[], int]) -> int:
+        """Registry count plus admissions not yet (or no longer) registered, each run once."""
+        fires = sys.modules.get("gateway.cron_fire")
+        return fires.with_admissions(read_runs) if fires is not None else read_runs()
 
     def _active_cron_job_count(self) -> int:
         """Cron jobs currently executing — they run outside ``_running_agents``; 0 if cron can't import.
@@ -799,7 +805,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         with suppress(Exception):  # restart: per profile; a scoped worker of any age outlives it
             from cron.scheduler import get_running_job_details
             if getattr(self, "_restart_requested", False):  # a fire being claimed has no worker yet
-                cron = sum(not run["restart_safe"] for run in get_running_job_details()) + self._cron_fire_admissions()
+                cron = self._with_cron_fire_admissions(
+                    lambda: sum(not run["restart_safe"] for run in get_running_job_details()))
         return (
             self._running_agent_count() + managed_turn_count(self), cron,
             self._active_api_run_count(), self._active_deferred_agent_worker_count(),
@@ -1527,7 +1534,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         return (
             max(0, non_cron - self._wedged_chat_agent_count())
             + _active_async_delegation_count()
-            + self._restart_wait_cron_counts()["awaitable"] + self._cron_fire_admissions()
+            + self._with_cron_fire_admissions(lambda: self._restart_wait_cron_counts()["awaitable"])
         )
 
     def _describe_active_work(self) -> list:

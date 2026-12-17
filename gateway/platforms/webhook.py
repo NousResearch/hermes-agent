@@ -969,7 +969,8 @@ class WebhookAdapter(BasePlatformAdapter):
     def _run_and_record_cron_job(self, claimed_job: dict, job_ref: str, route_name: str, row_id: Optional[int],
                                  delivery_id: str, event_context: str, release=lambda: None) -> None:
         try:
-            self._record_cron_run(claimed_job, job_ref, route_name, row_id, delivery_id, event_context)
+            with cron_fire.admitted_run(release, str(claimed_job.get("id") or job_ref)):
+                self._record_cron_run(claimed_job, job_ref, route_name, row_id, delivery_id, event_context)
         finally:
             release()
 

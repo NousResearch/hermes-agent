@@ -644,6 +644,19 @@ _INFLIGHT_MIN_ALLOWANCE_MINUTES = 30.0
 # same job ID (recurring jobs reuse the ID every fire) must not inherit the stale flag.
 _interrupted_job_ids: set = set()
 
+# Bound by a gateway fire admission (``gateway/cron_fire.py``) on the thread running the fire it
+# admitted: called ``(job_id, True)`` once a registration of that run is in this registry and
+# ``(job_id, False)`` before it leaves, so the drain counts the run once, as an admission until
+# registered and as an in-flight run after (#144843).
+registration_listener: contextvars.ContextVar[Optional[Callable[[str, bool], None]]] = (
+    contextvars.ContextVar("cron_registration_listener", default=None))
+
+
+def _notify_registration(job_id: str, registered: bool) -> None:
+    listener = registration_listener.get()
+    if listener is not None:
+        listener(job_id, registered)
+
 
 def get_running_job_ids() -> frozenset[str]:
     """Thread-safe snapshot of executing job IDs (dispatch until ``_process_job`` returns). Read by
@@ -802,7 +815,8 @@ def try_register_running_job(job_id: str, *, owner=None, future=_FUTURE_PENDING)
         _running_since[key] = time.time()
         _running_futures[key] = future
         _running_registration_owners[key] = owner
-        return True
+    _notify_registration(job_id, True)
+    return True
 
 
 def release_running_job(
@@ -816,6 +830,7 @@ def release_running_job(
     the discard misses the real key and every secondary profile's claim leaks.
     """
     key = _inflight_key(job_id, home)
+    _notify_registration(job_id, False)  # before the removal: the run is never left uncounted
     with _running_lock:
         if owner is not None and _running_registration_owners.get(key) is not owner:
             return
@@ -2730,6 +2745,7 @@ def run_one_job(
     with _running_lock:
         _running_fire_owners.setdefault(_fire_key, {})[execution_token] = (
             fire_owner or None, profile_home)
+    _notify_registration(job["id"], True)
     try:
         with self_removal_delivery_scope(job["id"]):
             return _run_with_fire_claim_heartbeat(
@@ -2744,6 +2760,7 @@ def run_one_job(
                     transport_cancel=cancel_event,
                     execution_token=execution_token))
     finally:
+        _notify_registration(job["id"], False)
         with _running_lock:
             executions = _running_fire_owners.get(_fire_key)
             if executions is not None:

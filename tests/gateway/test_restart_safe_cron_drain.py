@@ -154,3 +154,70 @@ def test_restart_when_idle_waits_for_a_cron_fire_still_being_claimed(tmp_path, m
         release()
     assert "cron_admission(" not in restart_when_idle._log_view(runner._describe_active_work())
     assert runner._awaitable_work_count() == baseline
+
+
+def test_admitted_cron_run_counts_once_from_claim_through_registration_to_release(tmp_path, monkeypatch):
+    """An admitted fire is one unit of drain work while it is claimed, once the scheduler registers
+    its run, and after the registry lets it go, beside an unrelated fire and a second fire of the
+    same job that are still being claimed (#144843: the registered run was counted twice)."""
+    import threading
+
+    from cron import scheduler
+    from gateway import cron_fire
+
+    monkeypatch.setattr("cron.jobs.load_jobs", list)
+    runner, _ = make_restart_runner()
+    runner._restart_requested = True
+    baseline = (runner._awaitable_work_count(), runner._running_cron_job_count(), runner._drain_work_counts()[1])
+
+    def counts(extra: int) -> tuple:
+        return tuple(base + extra for base in baseline)
+
+    def observed() -> tuple:
+        return runner._awaitable_work_count(), runner._running_cron_job_count(), runner._drain_work_counts()[1]
+
+    fire, unrelated, same_job = (cron_fire.hold_admission(runner) for _ in range(3))
+    registered, proceed, unregistered, finish = (threading.Event() for _ in range(4))
+    seen: dict = {}
+
+    def run_fire() -> None:  # the admitted fire's run thread, as _run_detached / the webhook worker runs it
+        try:
+            with cron_fire.admitted_run(fire, "job-a"):
+                owner = object()
+                assert scheduler.try_register_running_job("job-a", owner=owner)
+                registered.set()
+                proceed.wait(5)
+                scheduler.release_running_job("job-a", owner=owner)
+                unregistered.set()
+                finish.wait(5)
+        finally:
+            fire()
+
+    worker = threading.Thread(target=run_fire)
+    try:
+        assert observed() == counts(3)  # claiming: three admissions, nothing registered
+        worker.start()
+        assert registered.wait(5)
+        seen["registered"] = observed()
+        seen["units"] = sorted(unit["kind"] for unit in runner._describe_active_work()
+                               if unit["kind"] in ("cron", "cron_admission"))
+        proceed.set()
+        assert unregistered.wait(5)
+        seen["unregistered"] = observed()
+        finish.set()
+        worker.join(5)
+        seen["released"] = observed()
+    finally:
+        proceed.set()
+        finish.set()
+        worker.join(5)
+        unrelated()
+        same_job()
+
+    assert seen == {
+        "registered": counts(3),  # the registry holds job-a; its admission steps aside
+        "units": ["cron", "cron_admission", "cron_admission"],
+        "unregistered": counts(3),  # the run's tail is held by its admission again
+        "released": counts(2),
+    }
+    assert observed() == counts(0)

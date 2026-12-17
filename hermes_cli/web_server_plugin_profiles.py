@@ -36,7 +36,7 @@ _GATEWAY_CREDENTIAL_HEADERS = frozenset({
     "authorization", "cookie", "host", "x-hermes-gateway-ticket", "x-hermes-session-token"})
 # Every query credential the gateway accepts (``web_server_chat._ws_auth_ok``, ``_has_valid_query_token``,
 # the display bridge, the PTY reattach key) and the profile selector; compared after URL-decoding.
-_GATEWAY_QUERY_KEYS = frozenset({"token", "ticket", "internal", "display_ticket", "attach", "profile"})
+_GATEWAY_QUERY_KEYS = frozenset({"token", "ticket", "internal", "display_ticket", "browser_ticket", "attach", "profile"})
 
 # Each list with the home it was scanned through: its paths lead through that name.
 _profile_plugins: dict[str, tuple[Path, list]] = {}

@@ -125,9 +125,9 @@ def in_process(monkeypatch):
 
     def fire(profile, job_id, *, force=False):
         fired.append({"profile": profile, "job_id": job_id, "force": force})
-        return True
+        return _web_server_cron.CronTriggerResult(True)
 
-    monkeypatch.setattr(_web_server_cron, "_fire_cron_job_for_profile", fire)
+    monkeypatch.setattr(_web_server_cron, "_trigger_cron_job_for_profile", fire)
     return fired
 
 
@@ -703,3 +703,31 @@ def test_in_process_run_now_names_the_ledger_row_of_its_own_run_not_a_scheduled_
     manual_id = answer["manual_execution_id"]
     assert set(rows) == {manual_id, sibling["execution_id"]} and manual_id != sibling["execution_id"]
     assert rows[manual_id]["status"] == "completed"
+
+
+class _SplitFireWithOwnFireDue(_GatewayScheduler):
+    """Implements the two-phase contract AND keeps a ``fire_due`` override: the gateway's
+    ``cron-run-now`` splits it (``provider_supports_split_fire``), so the in-process path must too."""
+
+    def fire_due(self, job_id, *, adapters=None, loop=None, force=False, manual=False):
+        raise AssertionError("a split-fire provider is driven through claim_fire + fire_claimed")
+
+
+@pytest.mark.parametrize("scheduler, expected", [
+    (_SplitFireWithOwnFireDue(), "e1"),
+    (_LegacyGatewayScheduler(), None),
+])
+def test_in_process_run_now_splits_exactly_the_providers_the_gateway_splits(
+        monkeypatch, worker_home, scheduler, expected):
+    from cron import scheduler_provider
+
+    monkeypatch.setattr(scheduler_provider, "effective_cron_scheduler", lambda: scheduler)
+    job = _job()
+    request = _request(monkeypatch, mode="legacy")  # no relay: Run now stays in this process
+
+    answer = asyncio.run(_rt_cron.trigger_cron_job(job["id"], profile="worker_alpha", request=request))
+
+    assert scheduler.fired.is_set() and scheduler.claims[0]["manual"] is True
+    assert answer.get("manual_execution_id", None) == expected
+    # The boolean seam answers the same run as a plain bool.
+    assert _web_server_cron._fire_cron_job_for_profile("worker_alpha", job["id"]) is True

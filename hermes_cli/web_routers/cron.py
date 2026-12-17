@@ -23,7 +23,6 @@ from hermes_cli.web_deps import late
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
     _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
-    manual_execution_capture,
 )
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
 from hermes_cli.web_routers._common import log as _log
@@ -39,8 +38,8 @@ from hermes_constants import (
 router = APIRouter()
 
 _find_cron_job_profile = late("_find_cron_job_profile", "hermes_cli.web_server_cron")
-_fire_cron_job_for_profile = late("_fire_cron_job_for_profile", "hermes_cli.web_server_cron")
-_run_cron_job_on_gateway = late("_run_cron_job_on_gateway", "hermes_cli.web_server_cron")
+_trigger_cron_job_for_profile = late("_trigger_cron_job_for_profile", "hermes_cli.web_server_cron")
+_trigger_cron_job_on_gateway = late("_trigger_cron_job_on_gateway", "hermes_cli.web_server_cron")
 _forward_cron_fire_to_gateway = late("_forward_cron_fire_to_gateway", "hermes_cli.web_server_cron")
 _gateway_intentionally_stopped = late("_gateway_intentionally_stopped", "hermes_cli.web_server_cron")
 _notify_cron_provider_for_profile = late("_notify_cron_provider_for_profile", "hermes_cli.web_server_cron")
@@ -752,16 +751,16 @@ def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any 
     # shape; paused jobs need the explicit force flag to resume + claim atomically.
     force = not job.get("enabled", True) or job.get("state") == "paused"
     # The relay serve started with owns the decision (config is read once, at startup, as for the
-    # chats); per-profile attach-only and gateway ensure are handled in _run_cron_job_on_gateway.
+    # chats); per-profile attach-only and gateway ensure are handled in _trigger_cron_job_on_gateway.
     relay = getattr(app.state, "session_relay", None) if app is not None else None
-    with manual_execution_capture() as claimed:
-        if relay is not None:
-            ran = _run_cron_job_on_gateway(selected, job["id"], force=force, relay=relay)
-        else:
-            ran = _fire_cron_job_for_profile(selected, job["id"], force=force)
+    if relay is not None:
+        result = _trigger_cron_job_on_gateway(selected, job["id"], force=force, relay=relay)
+    else:
+        result = _trigger_cron_job_for_profile(selected, job["id"], force=force)
+    ran = result.ran
     # ``manual_execution_id``: the ledger attempt THIS click claimed (its run-history row), only when
     # the run path named it; never inferred from timing or the newest row.
-    identity = {"manual_execution_id": claimed["execution_id"]} if ran and claimed.get("execution_id") else {}
+    identity = {"manual_execution_id": result.execution_id} if ran and result.execution_id else {}
     refreshed = _call_cron_for_profile(selected, "get_job", job["id"])
     if refreshed and refreshed.get("last_run_at") != job.get("last_run_at"):
         return {**refreshed, **identity}

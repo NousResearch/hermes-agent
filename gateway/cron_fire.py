@@ -204,7 +204,7 @@ def cron_fire_verb(runner: Any, loop: Any) -> Callable[[dict], dict]:
 
 def _run_now(runner: Any, loop: Any, params: dict, profile: Optional[str], received_at: float) -> dict:
     """The dashboard's Run now, claimed with the in-process path's own keywords
-    (``hermes_cli.web_server_cron._fire_cron_job_for_profile``) and run detached like a fire."""
+    (``hermes_cli.web_server_cron._trigger_cron_job_for_profile``) and run detached like a fire."""
     from cron.scheduler_provider import (provider_fire_due_accepts, provider_supports_force_fire,
                                          provider_supports_split_fire)
     job_id, force = params.get("job_id"), params.get("force") is True

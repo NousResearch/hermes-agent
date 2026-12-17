@@ -4,6 +4,7 @@ import { togglePaneReveal } from '@/components/pane-shell'
 import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo, HermesReviewTargetMode } from '@/global'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+import { renderedReplyId } from '@/lib/chat-runtime'
 import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
 import { Codecs, persistentAtom } from '@/lib/persisted'
@@ -594,6 +595,15 @@ function matchReviewFile(files: readonly HermesReviewFile[], path: string): Herm
   })
 }
 
+/** A click on the current change card must leave an earlier reply's comparison. */
+export function revealCurrentChanges(scopeCwd: null | string, scopeTarget: string): void {
+  revealReview(scopeCwd, scopeTarget)
+  if ($reviewScope.get() === 'range') {
+    scopeBeforePin = 'uncommitted'
+    clearReviewPin()
+  }
+}
+
 /**
  * Open the review pane on one file's diff. The path comes from a tool call, so
  * it may be absolute while git reports repo-relative — match on the tail.
@@ -603,7 +613,7 @@ export async function openReviewForPath(
   scopeCwd: null | string = null,
   scopeTarget = 'main'
 ): Promise<void> {
-  revealReview(scopeCwd, scopeTarget)
+  revealCurrentChanges(scopeCwd, scopeTarget)
   const key = paneRepoKey()
   const refreshed = await refreshReview()
 
@@ -1043,9 +1053,7 @@ $sessionStates.subscribe(states => {
       }
     } else if (!state.busy && wasBusy) {
       awaitingTurnCwd.delete(runtimeId)
-      const reply = state.messages?.at(-1)
-
-      void endReviewTurn(runtimeId, reply?.role === 'assistant' ? reply.id : undefined)
+      void endReviewTurn(runtimeId, renderedReplyId(state.messages ?? []))
     }
   }
 

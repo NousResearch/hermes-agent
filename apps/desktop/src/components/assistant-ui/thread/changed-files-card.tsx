@@ -12,7 +12,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { displayPath } from '@/lib/display-path'
 import { cn } from '@/lib/utils'
-import { openReviewForPath, pinReviewRange, revealReview } from '@/store/review'
+import { openReviewForPath, pinReviewRange, revealCurrentChanges, revealReview } from '@/store/review'
 import { $reviewTurnRecords, recordedTurnForMessage } from '@/store/review-range'
 
 /** Leave just a link on earlier replies, not another expanded list of files. */
@@ -80,7 +80,7 @@ export const ChangedFilesCard: FC<{ parts: readonly unknown[] }> = ({ parts }) =
         <span className="min-w-0 flex-1 truncate text-(--ui-text-primary)">{copy.filesChanged(files.length)}</span>
         <button
           className="shrink-0 cursor-pointer text-(--ui-text-tertiary) transition-colors hover:text-(--ui-text-primary)"
-          onClick={() => revealReview(scopeCwd, composerScope.target)}
+          onClick={() => revealCurrentChanges(scopeCwd, composerScope.target)}
           type="button"
         >
           {copy.reviewChanges}

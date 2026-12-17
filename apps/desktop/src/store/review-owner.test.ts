@@ -4,7 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClientSessionState } from '@/app/types'
 import type * as DesktopGit from '@/lib/desktop-git'
 
-import { $reviewOpen, $reviewScope, $reviewScopeCwd, clearReviewPin, pinnedReviewEnds, pinReviewRange } from './review'
+import {
+  $reviewOpen,
+  $reviewScope,
+  $reviewScopeCwd,
+  clearReviewPin,
+  openReviewForPath,
+  pinnedReviewEnds,
+  pinReviewRange
+} from './review'
 import { $reviewPin, $reviewTurnRecords, recordedTurnForMessage, settledTurnsIn, turnPin } from './review-range'
 import { $activeSessionId, $currentCwd } from './session'
 import { clearRuntimeSessionOwners, recordRuntimeSessionEventScope } from './session-runtime-owners'
@@ -157,6 +165,28 @@ describe('turn review on two machines with the same checkout path', () => {
       'second',
       'first'
     ])
+  })
+
+  it('attaches a stopped tool-only tail to the reply the transcript actually renders', async () => {
+    $sessionStates.set({ 'rt-east': state(true, 'edit') })
+    await flush()
+    const stopped = state(false, 'edit', 'sealed')
+    stopped.messages!.push({
+      id: 'tools',
+      role: 'assistant',
+      interrupted: true,
+      parts: [{ type: 'tool-call', toolName: 'edit', toolCallId: 'edit-1', args: {} }]
+    } as NonNullable<ClientSessionState['messages']>[number])
+    $sessionStates.set({ 'rt-east': stopped })
+    await flush()
+    await flush()
+    const records = $reviewTurnRecords.get()
+    expect(recordedTurnForMessage(records, 'rt-east', '/repo', 'sealed')).toMatchObject({ owner: east })
+    expect(recordedTurnForMessage(records, 'rt-east', '/repo', 'tools')).toBeNull()
+    pinReviewRange(turnPin(records[0], records)!)
+    await openReviewForPath('/repo/new.ts')
+    expect($reviewPin.get()).toBeNull()
+    expect(eastGit.list).toHaveBeenLastCalledWith('/repo', 'uncommitted', null)
   })
 
   it('never falls back to another machine when the owning gateway is unreachable', async () => {

@@ -18,6 +18,7 @@ import inspect
 import json
 import logging
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -45,7 +46,7 @@ from hermes_cli.web_server_profiles import (
 )
 from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_rows
 from gateway.session_persistence import owner_rule
-from persistence import AuthorityRefusal, SessionId, StorageState
+from persistence import AuthorityRefusal, DeclarativeDrift, SessionId, StorageState
 from persistence.conversation.sessions import SessionCountQuery, SessionQuery, SessionWindow
 from persistence_assembly import profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
@@ -112,7 +113,8 @@ def _profile_to_dict(info) -> dict[str, Any]:
 def _profile_setup_command(name: str) -> str:
     """Return the shell command used to configure a profile in the CLI."""
     _resolve_profile_dir(name)
-    return "hermes setup" if name == "default" else f"{name} setup"
+    # The name runs in a shell (open-terminal); validated ids pass through shlex.quote unchanged.
+    return "hermes setup" if name == "default" else f"{shlex.quote(name)} setup"
 
 
 # Returned by the offloaded file readers below to mean "the file is not there", which a plain
@@ -234,7 +236,13 @@ def _read_profile_db(name: str, home, errors: Optional[list[dict[str, str]]],
     except Exception as exc:
         _warn_profile_read_error(name, exc)
         if errors is not None:
-            errors.append({"profile": name, "error": str(exc)})
+            message = "Could not read the session store. Check the server logs for details."
+            # The store opener wraps schema drift in a 503. Keep the remedy, not the diagnostic.
+            if isinstance(exc.__cause__, DeclarativeDrift):
+                message = "Session store is behind this Hermes version. "
+                message += ("Restart the owning gateway." if exc.__cause__.owned
+                            else "Check the server logs for recovery instructions.")
+            errors.append({"profile": name, "error": message})
         return None
     finally:
         if store is not None:

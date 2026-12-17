@@ -19,12 +19,12 @@ import uuid
 
 from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle,
-    SessionRef, Submission, SubscriptionSnapshot,
-)
+    SessionRef, Submission, SubscriptionSnapshot)
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_events import READ_THEN_LOCK_READS, SessionEvents
 from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
+from gateway.reply_delivery import reconcile_local_replies
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
 from gateway.user_device_bridge import note_connection as note_device_connection
@@ -510,7 +510,7 @@ class SessionAuthority:
         from gateway.session_presence import detached
         detached(self, transport, session_id)
 
-    async def detach(self, actor, subscription_id, *, end_reason=None, orphaned=False):
+    async def detach(self, actor, subscription_id, *, end_reason=None, orphaned=False, reset_to=None):
         for session_id, live in self.sessions.items():
             if subscription_id in live.subscribers:
                 if live.subscribers[subscription_id] != actor:
@@ -530,7 +530,7 @@ class SessionAuthority:
                         live.detaching -= 1
                     if end_reason:
                         from gateway.session_viewer_close import close_viewer_session
-                        await close_viewer_session(self, session_id, end_reason)
+                        await close_viewer_session(self, session_id, end_reason, reset_to=reset_to)
                         return
                     from gateway.session_acp_lifecycle import end_idle_acp_session, reopen_if_reattached
                     from gateway.session_runtime_workers import tracked_write
@@ -588,8 +588,7 @@ class SessionAuthority:
                     continue  # a durable frame landed during the read: never publish a stale snapshot
                 live.pending_published = ticket
                 # Turns bump runtime_revision without any session.updated event, so
-                # this is the only place a viewer learns the CAS revision a later
-                # prepared mutation must present.
+                # this is the only place a viewer learns the CAS revision a later prepared mutation must present.
                 events.publish(ref.session_id, {
                     'stored_session_id': ref.session_id, 'pending': pending, 'authority_epoch': self.epoch,
                     'queue_held': queue_held(live, pending),
@@ -1269,6 +1268,7 @@ class SessionAuthority:
 
     async def _resolved_unknown(self, ref, admission_id, prepared, captured, record):
         row = admission_row(record)
+        await asyncio.to_thread(reconcile_local_replies, authority_persistence(self), self.physical_target(ref))
         self.pending_results.pop(admission_id, None)
         # A resolution racing recovery leaves publication, delivery and collection to the drain. A
         # conversation idle retirement let go between the commit and this follow-up has no drain:

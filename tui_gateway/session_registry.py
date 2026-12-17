@@ -777,6 +777,18 @@ def _legacy_display_anchor(display: list[dict], memory: list[dict]) -> int:
     return -1
 
 
+def _carried_text_key(msg: dict) -> tuple | None:
+    """A rotated copy can have a new physical row id. An edit can keep the same UID."""
+    from session_rules.turns import STEER_DISPLAY_KIND, message_uid_or_none
+    if not isinstance(msg, dict) or msg.get("role") not in ("user", "assistant"):
+        return None
+    uid = message_uid_or_none(msg)
+    if (not uid or not isinstance(msg.get("content"), str) or msg.get("tool_calls")
+            or msg.get("_compressed_summary") or msg.get("display_kind") == STEER_DISPLAY_KIND):
+        return None
+    return uid, msg["role"], msg.get("timestamp"), msg.get("display_kind"), msg["content"]
+
+
 def _reconcile_display_with_live(db_display: list[dict], in_memory: list[dict]) -> list[dict]:
     """Merge the persisted DISPLAY lineage with the in-memory live history: ``db_display`` is verbatim and
     candidate-inclusive (verification rows the model history collapses out) but can lag by a flush;
@@ -798,7 +810,13 @@ def _reconcile_display_with_live(db_display: list[dict], in_memory: list[dict]) 
         last_shared = _legacy_display_anchor(db_display, in_memory)
     if last_shared == -1:
         return db_display  # DB tail not in memory (DB ahead, or diverged) — trust it over duplicating
-    return list(db_display) + list(in_memory[last_shared + 1 :])
+    tail = in_memory[last_shared + 1 :]
+    if not tail:
+        return db_display
+    # Compaction can leave the prompt after the anchor in model order but before it in display order.
+    # Only skip exact carried copies, never a new send of the same text or a turn without an identity.
+    displayed = {key for msg in db_display if (key := _carried_text_key(msg)) is not None}
+    return db_display + [msg for msg in tail if _carried_text_key(msg) not in displayed]
 
 
 def _live_visible_history(session: dict, db, in_memory_fallback: list[dict]) -> list[dict]:

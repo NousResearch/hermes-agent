@@ -501,6 +501,68 @@ async def test_member_cannot_confirm_an_admins_slash_command(governed, monkeypat
     assert slash_confirm_refusal(SESSION, confirm_id, ADMIN, extra={}) is None
 
 
+async def _always(monkeypatch, runner, surface, answerer, scope_id, confirm_id):
+    """Answer the pending slash confirm with "Always" as *surface* delivers it."""
+    if surface == "button":
+        from plugins.platforms.discord.adapter import DiscordAdapter
+        from tests.gateway.test_discord_exec_approval_content import _capture_channel
+
+        monkeypatch.setenv("DISCORD_ALLOW_ALL_USERS", "true")
+        adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
+        sent = _capture_channel(adapter)
+        await adapter.send_slash_confirm(chat_id="222", title="/new", message="Discards history.",
+                                         session_key=SESSION, confirm_id=confirm_id)
+        view = sent["view"]
+        view._finalize_embed = AsyncMock()
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=int(answerer), display_name=f"name-{answerer}", roles=[]),
+            response=SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()), message=SimpleNamespace(embeds=[]), channel_id=222)
+        await view._resolve(interaction, "always", None, "platform.discord.slash_confirm.resolved_always")
+    elif surface == "text":
+        await runner._hm_slash_confirm_reply(_event("/always", _source(answerer, scope_id)), SESSION)
+    else:
+        from gateway.relay.prompt_resolvers import resolve_slash_confirm
+
+        actor = {"actor_id": answerer, "admin_ids": (), "admitted": True}  # the relay's prompt_actor
+        await resolve_slash_confirm(MagicMock(), {"session_key": SESSION, "confirm_id": confirm_id, "actor": actor},
+                                    "always", "222", {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["button", "text", "relay"])
+@pytest.mark.parametrize(("requester", "answerer", "scope_id", "turned_off"), [
+    (ADMIN, ADMIN, GUILD, False), (OWNER, ADMIN, GUILD, False), (ADMIN, OWNER, GUILD, True),
+    (ADMIN, ADMIN, OTHER_GUILD, True),
+], ids=["server-admins-own", "server-admin-on-an-owners", "bot-owner", "ungoverned-server"])
+async def test_only_bot_owners_turn_a_slash_confirmation_off(governed, monkeypatch, surface, requester, answerer,
+                                                             scope_id, turned_off):
+    """"Always" on a command's confirmation (``/new``) also writes ``approvals.destructive_slash_confirm:
+    false`` to the host's config.yaml: in a governed server a server admin's "Always" runs the command once
+    and turns nothing off (base: turned off for every server); a bot owner's turns it off, as anyone's
+    does outside governed servers."""
+    import hermes_yaml as yaml
+    from approval import slash_confirm
+    from hermes_constants import get_hermes_home
+    from tests.gateway.test_destructive_slash_confirm import _make_runner as _confirm_runner
+
+    write_approvers(DEFAULT)
+    _bot_ref(monkeypatch, {})
+    runner = _confirm_runner()
+    runner._read_user_config = lambda: {"approvals": {"destructive_slash_confirm": True}}
+    runner._session_key_for_source = lambda src: SESSION
+    runner.adapters = {Platform.DISCORD: runner.adapters[Platform.TELEGRAM]}
+    execute = AsyncMock(return_value="reset")
+    await runner._maybe_confirm_destructive_slash(event=_event("/new", _source(requester, scope_id)), command="new",
+                                                  title="/new", detail="Discards history.", execute=execute)
+
+    await _always(monkeypatch, runner, surface, answerer, scope_id, slash_confirm.get_pending(SESSION)["confirm_id"])
+
+    execute.assert_awaited_once()
+    approvals = yaml.safe_load((get_hermes_home() / "config.yaml").read_text(encoding="utf-8"))["approvals"]
+    assert (approvals.get("destructive_slash_confirm") is False) is turned_off
+
+
 @pytest.mark.asyncio
 async def test_ungoverned_card_keeps_todays_authority(governed, monkeypatch):
     write_approvers(DEFAULT)

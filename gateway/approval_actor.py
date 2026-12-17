@@ -217,6 +217,17 @@ def slash_confirm_refusal(session_key: str, confirm_id: str, actor_id: Any, *, a
                               invocation_keys(cmd_def.name, args) if cmd_def else (name.lstrip("/"),), admitted)
 
 
+def slash_confirm_choice(authority: Any, actor_id: Any, choice: str) -> str:
+    """The answer a slash confirm runs with (``approval.slash_confirm.resolve``). "always" also turns the
+    confirmation off in the host's config; for a prompt raised in a governed server (``admins`` recorded)
+    only the bot's owners do that, as only they approve permanently, so anyone else's "always", or one
+    whose answerer the surface did not name, runs the command "once". Elsewhere *choice* as given."""
+    governed = isinstance(authority, dict) and isinstance(authority.get("admins"), list)
+    if choice == "always" and governed and str(actor_id or "") not in map(str, authority.get("owners") or ()):
+        return "once"
+    return choice
+
+
 def clarify_refusal(clarify_id: str, actor_id: Any, *, admin_ids: Any = (),
                     extra: Any = None, admitted: bool = True) -> Optional[str]:
     """:func:`approval_refusal` for the agent's clarify question a tap (choice or "Other") answers."""

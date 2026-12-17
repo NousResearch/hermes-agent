@@ -5783,7 +5783,7 @@ def _define_discord_view_classes() -> None:
             # A returned follow-up message is posted in the same channel.
             try:
                 from approval.slash_confirm import resolve as resolve_slash_confirm
-                result_text = await resolve_slash_confirm(self.session_key, self.confirm_id, choice)
+                result_text = await resolve_slash_confirm(self.session_key, self.confirm_id, choice, actor_id=interaction.user.id)
                 if result_text:
                     await interaction.followup.send(result_text)
                 logger.info(

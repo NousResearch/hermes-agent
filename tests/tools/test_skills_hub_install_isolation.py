@@ -2,17 +2,19 @@
 the quarantine root cannot be redirected, and one profile runs one install at a time."""
 
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 import hermes_cli.skills_hub as cli_hub
 import tools.skills_hub as hub
-from agent.skill_utils import EXCLUDED_SKILL_DIRS
+from agent.skill_utils import EXCLUDED_SKILL_DIRS, iter_skill_index_files
 from tools.skills_guard import ScanResult
 from tools.skills_hub_install import (
     discard_quarantine, hub_install_lock, install_from_quarantine, quarantine_bundle,
 )
 from tools.skills_hub_models import SkillBundle
+from tools.skills_hub_sources import UrlSource, WellKnownSkillSource
 
 
 @pytest.fixture
@@ -42,6 +44,35 @@ def test_reserved_skill_name_rejected_before_staging(hub_dirs, name):
     with pytest.raises(ValueError, match="Reserved skill name"):
         quarantine_bundle(bundle)
     assert not hub_dir.exists()
+
+
+@pytest.fixture
+def reserved_remote(monkeypatch):
+    def get(url, **kwargs):
+        if url.endswith("/index.json"):
+            return SimpleNamespace(status_code=200, json=lambda: {"skills": [{"name": "venv"}]})
+        assert url.endswith("/venv/SKILL.md")
+        return SimpleNamespace(status_code=200, text="# Environment docs\n")
+
+    monkeypatch.setattr(hub, "_guarded_http_get", get)
+    monkeypatch.setattr(cli_hub, "_sources", lambda: [UrlSource(), WellKnownSkillSource()])
+
+
+def test_reserved_url_name_accepts_override(hub_dirs, reserved_remote):
+    skills, _ = hub_dirs
+    url = "https://example.org/venv/SKILL.md"
+    assert cli_hub.do_install(url, name_override="docs-env", skip_confirm=True)
+    assert list(iter_skill_index_files(skills, "SKILL.md")) == [skills / "docs-env" / "SKILL.md"]
+    meta = UrlSource().inspect(url)
+    assert meta is not None and meta.extra["awaiting_name"]
+
+
+def test_reserved_well_known_name_reports_reason(hub_dirs, reserved_remote, capsys):
+    skills, _ = hub_dirs
+    identifier = "well-known:https://example.org/.well-known/skills/venv"
+    assert cli_hub.do_install(identifier, skip_confirm=True) is False
+    assert "Reserved skill name" in capsys.readouterr().out
+    assert not (skills / "venv").exists()
 
 
 def test_reserved_install_name_preserves_archive(hub_dirs):

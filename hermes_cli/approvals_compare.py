@@ -18,8 +18,7 @@ client can show it without displaying what ran.
 from __future__ import annotations
 
 import json
-import time
-from collections import Counter, OrderedDict
+from collections import Counter
 from pathlib import Path
 from typing import Optional
 
@@ -49,9 +48,6 @@ _VERDICT_OUTCOME = {
 _USER_DENIED_PREFIXES = ("BLOCKED: User denied", "BLOCKED: Command denied by user.")
 # A user's own approvals.deny globs are command text: rows name the rule kind, never the glob.
 _USER_DENY_RULE = "approvals.deny rule"
-# Newest-first windows (seconds back from now; None = all history). Each window is read only while
-# fewer than ``limit`` decisions were found in the newer ones, so a large store is read once or twice.
-_WINDOWS = (3600.0, 86400.0, 7 * 86400.0, 30 * 86400.0, 365 * 86400.0, None)
 
 
 def _recorded_outcome(content) -> Optional[str]:
@@ -79,76 +75,53 @@ def _recorded_outcome(content) -> Optional[str]:
     return None
 
 
-def _window_candidates(messages, since: float, taken: set, cap: int) -> tuple[OrderedDict, bool]:
-    """Up to ``cap`` terminal decisions stored since ``since`` and not in ``taken``, keyed
-    ``(session, bare call id)`` -> outcome, in store yield order; True when more were dropped. The store
-    yields in no defined order; the latest-yielded rows are kept (insertion order on SQLite)."""
-    found: OrderedDict = OrderedDict()
-    saturated = False
-    for session_id, tool_call_id, tool_name, content in messages.blocked_tool_result_payloads(since_ts=since):
-        if tool_name != "terminal":
-            continue
-        key = (session_id, _bare_call_id(tool_call_id))
-        # A compaction can store one result twice; count it once.
-        if key in taken or key in found:
-            continue
-        outcome = _recorded_outcome(content)
-        if outcome is None:
-            continue
-        found[key] = outcome
-        if len(found) > cap:
-            found.popitem(last=False)
-            saturated = True
-    return found, saturated
-
-
 def _resolve_commands(messages, candidates) -> dict:
-    """``key -> command`` for the candidates whose call id names exactly one command in the whole
-    store (a call id two commands share cannot say which call a result answered, as in
-    ``approvals suggest``). Memory is bounded by the candidates, not by the history."""
+    """Resolve only unambiguous IDs. Keep one command or a conflict marker per candidate ID."""
     ids = {call_id for _session, call_id in candidates}
     commands: dict = {}
-    id_commands: dict = {}
-    for session_id, tool_call_id, command in _iter_terminal_calls(messages, 0.0):
-        if tool_call_id not in ids:
+    by_id: dict = {}
+    for session_id, call_id, command in _iter_terminal_calls(messages, 0.0):
+        if call_id not in ids:
             continue
-        id_commands.setdefault(tool_call_id, set()).add(command)
-        if (session_id, tool_call_id) in candidates:
-            commands[(session_id, tool_call_id)] = command
-    return {key: cmd for key, cmd in commands.items() if len(id_commands[key[1]]) == 1}
+        if by_id.setdefault(call_id, command) != command:
+            by_id[call_id] = None
+        if (session_id, call_id) in candidates:
+            commands[(session_id, call_id)] = command
+    return {key: cmd for key, cmd in commands.items() if by_id[key[1]] is not None}
 
 
-def recent_decisions(db_path: Optional[Path] = None, limit: int = DEFAULT_LIMIT, *,
-                     now: Optional[float] = None) -> list[tuple[str, str]]:
-    """The newest ``limit`` ``(command, recorded outcome)`` approval decisions in the profile's store,
-    newest first. Read-only and bounded: windows widen back from ``now`` only until ``limit`` decisions
-    are found, and only candidate rows are held, so a multi-GB store costs memory in ``limit``."""
+def recent_decisions(db_path: Optional[Path] = None, limit: int = DEFAULT_LIMIT) -> list[tuple[str, str]]:
+    """Stream by decision time, resolving fixed-size batches until enough distinct calls match."""
     from persistence_assembly import open_persistence_reader
     path = _store_target(db_path)
     if path is None or limit <= 0:
         return []
-    now = time.time() if now is None else now
-    decisions: list[tuple[str, str]] = []
-    taken: set = set()
-    with open_persistence_reader(path) as store:
-        for span in _WINDOWS:
-            since = 0.0 if span is None else now - span
-            cap = 2 * limit
+    decisions: dict = {}
+    # Non-WAL stores hold a non-reentrant mutex until the result stream closes.
+    # Resolve the matching calls on a separate read-only connection.
+    with open_persistence_reader(path) as store, open_persistence_reader(path) as calls:
+        rows = store.messages.blocked_tool_result_payloads(since_ts=0.0, newest_first=True)
+        try:
             while len(decisions) < limit:
-                candidates, saturated = _window_candidates(store.messages, since, taken, cap)
+                candidates: dict = {}
+                for session_id, call_id, tool, content in rows:
+                    if tool != "terminal":
+                        continue
+                    key = (session_id, _bare_call_id(call_id))
+                    if key not in decisions and (outcome := _recorded_outcome(content)) is not None:
+                        candidates.setdefault(key, outcome)
+                    if len(candidates) >= 2 * limit:
+                        break
                 if not candidates:
                     break
-                resolved = _resolve_commands(store.messages, candidates)
-                taken.update(candidates)
-                for key in reversed(candidates):  # newest first within the window
+                resolved = _resolve_commands(calls.messages, candidates)
+                for key, recorded in candidates.items():
                     if key in resolved and len(decisions) < limit:
-                        decisions.append((resolved[key], candidates[key]))
-                if not saturated:
-                    break
-                cap *= 2  # older rows of this window remain: read past the ones just taken
-            if len(decisions) >= limit:
-                break
-    return decisions
+                        decisions[key] = (resolved[key], recorded)
+        finally:
+            if close := getattr(rows, "close", None):
+                close()
+    return list(decisions.values())
 
 
 def _safe_rule(verdict: dict) -> Optional[str]:

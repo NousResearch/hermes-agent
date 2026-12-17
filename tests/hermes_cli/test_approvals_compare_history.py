@@ -90,11 +90,11 @@ def test_recent_decisions_newest_first_across_windows_and_rules_redacted(tmp_pat
                          "error": "BLOCKED: Command denied by user. The user has NOT consented."})
     now = 2_000_000_000.0
     day = 86400.0
-    # Stored oldest-last on purpose: order must come from the windows, not from insertion.
+    # The two newest decisions were inserted in reverse time order within the same hour.
     rows = [(now - 60, "git push --force origin a", approved),
             (now - 400 * day, "git push --force origin ancient", approved),
             (now - 10 * day, "git push --force origin mid", denied),
-            (now - 2 * 3600, "curl https://vault.example.internal/k", denied),
+            (now - 120, "curl https://vault.example.internal/k", denied),
             (now - 30, "ls", json.dumps({"output": "ok", "exit_code": 0}))]
     with open_persistence(profile_scope(home=tmp_path), eager=True) as store:
         seed_session(store, "s1", "cli")
@@ -103,13 +103,13 @@ def test_recent_decisions_newest_first_across_windows_and_rules_redacted(tmp_pat
     db = tmp_path / "state.db"
     before = db.read_bytes()
 
-    newest = recent_decisions(db, limit=3, now=now)
+    newest = recent_decisions(db, limit=3)
     assert [c for c, _ in newest] == ["git push --force origin a",
                                      "curl https://vault.example.internal/k",
                                      "git push --force origin mid"]
     assert [o for _, o in newest] == ["approved", "denied", "denied"]
-    assert [c for c, _ in recent_decisions(db, limit=10, now=now)][-1] == "git push --force origin ancient"
-    assert recent_decisions(db, limit=1, now=now) == newest[:1]
+    assert [c for c, _ in recent_decisions(db, limit=10)][-1] == "git push --force origin ancient"
+    assert recent_decisions(db, limit=1) == newest[:1]
 
     result = compare_modes(newest)
     assert result["total"] == 3 and all(sum(c.values()) == 3 for c in result["modes"].values())

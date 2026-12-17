@@ -471,15 +471,17 @@ class MessageReadsMixin(MessageBase):
         # The store's ``tool_calls LIKE '%terminal%'``: ASCII-case-insensitive, over the whole stored payload.
         return iter([(session_id, payload) for session_id, payload in payloads if "terminal" in payload.lower()])
 
-    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str, Optional[str], Optional[str]]]:
+    def blocked_tool_result_payloads(self, *, since_ts: float, newest_first: bool = False) -> Iterator[tuple[str, str, Optional[str], Optional[str]]]:
         scope = self._backend.scope
         # Only text content: the store keeps structured content behind a NUL sentinel, where its LIKE stops.
-        hits = [(session_id, row.message.tool_call_id, row.message.tool_name, row.message.content)
+        hits = [(row.epoch, row.id, session_id, row.message.tool_call_id, row.message.tool_name, row.message.content)
                 for session_id, transcript in self._ns(scope)["transcripts"].items() for row in transcript.rows
                 if row.message.role == "tool" and row.message.tool_call_id is not None and row.epoch >= since_ts
                 and isinstance(row.message.content, str)
                 and ("blocked" in row.message.content.lower() or "approval" in row.message.content.lower())]
-        return iter(hits)
+        if newest_first:
+            hits.sort(key=lambda hit: hit[:2], reverse=True)
+        return (hit[2:] for hit in hits)
 
     def has_any_message(self) -> bool:
         scope = self._backend.scope

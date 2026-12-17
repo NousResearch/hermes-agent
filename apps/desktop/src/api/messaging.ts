@@ -16,6 +16,7 @@ import type {
   WebhookCreatePayload,
   WebhookCreateResponse,
   WebhookEnableResponse,
+  WebhookRotateSecretResponse,
   WebhooksResponse
 } from '@/types/webhooks'
 
@@ -253,6 +254,16 @@ export function deleteWebhook(name: string, profile?: ProfileScope): Promise<{ o
     ...capabilityScoped(profile),
     path: `/api/webhooks/${encodeURIComponent(name)}`,
     method: 'DELETE'
+  })
+}
+
+/** Swap one route's HMAC secret; the old one stops verifying on the gateway's
+ *  next request. The response carries the new secret exactly once. */
+export function rotateWebhookSecret(name: string, profile?: ProfileScope): Promise<WebhookRotateSecretResponse> {
+  return hermesApi<WebhookRotateSecretResponse>({
+    ...capabilityScoped(profile),
+    path: `/api/webhooks/${encodeURIComponent(name)}/rotate-secret`,
+    method: 'POST'
   })
 }
 

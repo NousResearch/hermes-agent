@@ -25,13 +25,14 @@ import {
   deleteWebhook,
   enableWebhooks,
   getWebhooks,
+  rotateWebhookSecret,
   setWebhookEnabled,
   type WebhookRoute,
   type WebhookSignature,
   type WebhooksResponse
 } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { AlertTriangle, Globe, Plus, RefreshCw } from '@/lib/icons'
+import { AlertTriangle, Globe, KeyRound, Plus, RefreshCw } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
@@ -61,6 +62,11 @@ const SIGNATURE_OPTIONS: readonly WebhookSignature[] = ['generic', 'github', 'gi
 interface CreatedWebhook {
   secret: string
   url: string
+}
+
+interface RotatedSecret {
+  name: string
+  secret: string
 }
 
 // One affordance for "value + CopyButton": flat, token-backed (no border, no
@@ -137,6 +143,10 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   const [created, setCreated] = useState<CreatedWebhook | null>(null)
 
   const [pendingDelete, setPendingDelete] = useState<null | string>(null)
+  // The rotated secret exists only here: shown once, dropped when the dialog
+  // closes, and gone with this profile-keyed owner on a profile switch.
+  const [pendingRotate, setPendingRotate] = useState<null | string>(null)
+  const [rotated, setRotated] = useState<null | RotatedSecret>(null)
 
   const {
     data,
@@ -374,6 +384,33 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
     }
   }, [backendProfile, pendingDelete, reload, w])
 
+  // ConfirmDialog closes on resolve (dismissOnConfirm) and the one-time result
+  // dialog opens. No list reload: rotation changes nothing the list shows.
+  const handleRotate = useCallback(async () => {
+    if (!pendingRotate) {
+      return
+    }
+
+    const routeName = pendingRotate
+
+    try {
+      const res = await rotateWebhookSecret(routeName, backendProfile)
+
+      if (!ownerActive.current) {
+        return
+      }
+
+      setRotated({ name: routeName, secret: res.secret })
+    } catch (err) {
+      if (!ownerActive.current) {
+        return
+      }
+
+      notifyError(err, w.rotateFailed(routeName))
+      throw err
+    }
+  }, [backendProfile, pendingRotate, w])
+
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
 
@@ -483,6 +520,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
                       label: sub.enabled ? w.disableRow : w.enableRow,
                       onSelect: () => void handleToggle(sub.name, !sub.enabled)
                     },
+                    { icon: 'key', label: w.rotateSecret, onSelect: () => setPendingRotate(sub.name) },
                     { icon: 'trash', label: w.delete, onSelect: () => setPendingDelete(sub.name), tone: 'danger' }
                   ]}
                   onSelect={() => setSelectedName(sub.name)}
@@ -499,7 +537,11 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
               />
             </PanelList>
 
-            {selectedSub ? <WebhookDetail sub={selectedSub} /> : <PanelEmpty description={w.empty} icon="search" />}
+            {selectedSub ? (
+              <WebhookDetail onRotate={() => setPendingRotate(selectedSub.name)} sub={selectedSub} />
+            ) : (
+              <PanelEmpty description={w.empty} icon="search" />
+            )}
           </PanelBody>
         </>
       )}
@@ -646,11 +688,51 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         open={pendingDelete !== null}
         title={w.deleteTitle}
       />
+
+      <ConfirmDialog
+        busyLabel={w.rotating}
+        cancelLabel={t.common.cancel}
+        confirmLabel={w.rotateSecret}
+        description={
+          pendingRotate ? (
+            <>
+              {w.rotateDescPrefix}
+              <span className="font-medium text-foreground">{pendingRotate}</span>
+              {w.rotateDescSuffix}
+            </>
+          ) : null
+        }
+        destructive
+        dismissOnConfirm
+        onClose={() => setPendingRotate(null)}
+        onConfirm={handleRotate}
+        open={pendingRotate !== null}
+        title={w.rotateTitle}
+      />
+
+      <Dialog onOpenChange={open => !open && setRotated(null)} open={rotated !== null}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{w.rotatedTitle}</DialogTitle>
+            {rotated && <DialogDescription>{w.rotatedSecretHint(rotated.name)}</DialogDescription>}
+          </DialogHeader>
+          {rotated && (
+            <div className="grid gap-2">
+              <ListRow action={<CopyValueRow copyLabel={w.copy} value={rotated.secret} />} title={w.secretOnce} wide />
+              <DialogFooter>
+                <Button onClick={() => setRotated(null)} size="sm">
+                  {w.done}
+                </Button>
+              </DialogFooter>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </Panel>
   )
 }
 
-function WebhookDetail({ sub }: { sub: WebhookRoute }) {
+function WebhookDetail({ onRotate, sub }: { onRotate: () => void; sub: WebhookRoute }) {
   const { t } = useI18n()
   const w = t.webhooks
 
@@ -696,6 +778,13 @@ function WebhookDetail({ sub }: { sub: WebhookRoute }) {
         />
 
         <CopyValueRow copyLabel={w.copy} value={sub.url} />
+
+        <div>
+          <Button onClick={onRotate} size="sm" variant="secondary">
+            <KeyRound />
+            {w.rotateSecret}
+          </Button>
+        </div>
       </header>
 
       {sub.description ? (

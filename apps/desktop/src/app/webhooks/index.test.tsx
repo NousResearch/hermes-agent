@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   createWebhook: vi.fn(),
   deleteWebhook: vi.fn(),
   setWebhookEnabled: vi.fn(),
+  rotateWebhookSecret: vi.fn(),
   runGatewayRestart: vi.fn(),
   notify: vi.fn(),
   notifyError: vi.fn()
@@ -20,7 +21,8 @@ vi.mock('@/hermes', () => ({
   createWebhook: (body: unknown, profile?: string) => mocks.createWebhook(body, profile),
   deleteWebhook: (name: string, profile?: string) => mocks.deleteWebhook(name, profile),
   setWebhookEnabled: (name: string, enabled: boolean, profile?: string) =>
-    mocks.setWebhookEnabled(name, enabled, profile)
+    mocks.setWebhookEnabled(name, enabled, profile),
+  rotateWebhookSecret: (name: string, profile?: string) => mocks.rotateWebhookSecret(name, profile)
 }))
 
 vi.mock('@/store/profile', async () => {
@@ -175,5 +177,79 @@ describe('WebhooksView signature pin', () => {
         'alpha'
       )
     )
+  })
+})
+const ROUTE = {
+  created_at: null,
+  deliver: 'log',
+  deliver_only: false,
+  description: '',
+  enabled: true,
+  events: [],
+  name: 'demo-push',
+  prompt: '',
+  secret_set: true,
+  signature: 'generic' as const,
+  skills: [],
+  url: 'http://127.0.0.1:8644/webhooks/demo-push'
+}
+
+describe('WebhooksView rotate secret', () => {
+  beforeEach(() => {
+    mocks.getWebhooks.mockImplementation(() => Promise.resolve({ enabled: true, subscriptions: [ROUTE] }))
+  })
+
+  async function confirmRotate() {
+    fireEvent.click(await screen.findByRole('button', { name: /^rotate secret$/i }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('demo-push')
+    expect(dialog.textContent).toMatch(/old secret stops working immediately/i)
+    fireEvent.click(within(dialog).getByRole('button', { name: /^rotate secret$/i }))
+  }
+
+  it('names the route, rotates on the owning profile and shows the new secret once', async () => {
+    mocks.rotateWebhookSecret.mockResolvedValue({ ...ROUTE, secret: 'fresh-secret-1' })
+    renderView()
+
+    await confirmRotate()
+
+    await waitFor(() => expect(mocks.rotateWebhookSecret).toHaveBeenCalledWith('demo-push', 'alpha'))
+    expect(await screen.findByText('fresh-secret-1')).toBeTruthy()
+    const listReads = mocks.getWebhooks.mock.calls.length
+
+    fireEvent.click(screen.getByRole('button', { name: /^done$/i }))
+
+    await waitFor(() => expect(screen.queryByText('fresh-secret-1')).toBeNull())
+    // The secret lives only in the dialog: closing drops it and nothing re-reads it.
+    expect(mocks.getWebhooks.mock.calls.length).toBe(listReads)
+    expect(mocks.rotateWebhookSecret).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a shown secret when the backend profile changes', async () => {
+    mocks.rotateWebhookSecret.mockResolvedValue({ ...ROUTE, secret: 'fresh-secret-2' })
+    renderView()
+
+    await confirmRotate()
+    expect(await screen.findByText('fresh-secret-2')).toBeTruthy()
+
+    act(() => $activeGatewayProfile.set('beta'))
+
+    await waitFor(() => expect(mocks.getWebhooks).toHaveBeenCalledWith('beta'))
+    expect(screen.queryByText('fresh-secret-2')).toBeNull()
+  })
+
+  it('ignores a rotate completion owned by the previous profile', async () => {
+    const rotate = deferred<typeof ROUTE & { secret: string }>()
+    mocks.rotateWebhookSecret.mockReturnValue(rotate.promise)
+    renderView()
+
+    await confirmRotate()
+    await waitFor(() => expect(mocks.rotateWebhookSecret).toHaveBeenCalledWith('demo-push', 'alpha'))
+
+    act(() => $activeGatewayProfile.set('beta'))
+    await act(async () => rotate.resolve({ ...ROUTE, secret: 'late-secret' }))
+
+    await waitFor(() => expect(mocks.getWebhooks).toHaveBeenCalledWith('beta'))
+    expect(screen.queryByText('late-secret')).toBeNull()
   })
 })

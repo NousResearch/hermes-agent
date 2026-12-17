@@ -302,3 +302,16 @@ def test_script_rows_name_the_execution_recorded_at_write_never_a_guess(owner, m
     named = [r['cron_execution_id'] for r in runs.values() if r.get('cron_execution_id')]
     assert sorted(named) == sorted([manual, tick, same_a, same_b])  # each exactly once
     assert {r['cron_execution_id'] for r in runs.values() if ':exec:' in r['id']} == {manual, same_a, same_b}
+
+    # The surviving file switches versions just as the reader opens it in binary mode.
+    # Its preview and attribution must still describe the same bytes.
+    from pathlib import Path
+    read_bytes = Path.read_bytes
+
+    def switched(path):
+        data = read_bytes(path)
+        return b'manual out\n' if data == b'tick out\n' else data
+
+    monkeypatch.setattr(Path, 'read_bytes', switched)
+    runs = {r['id']: r for r in _runs(job)}
+    assert (doc(15)['cron_execution_id'], doc(15)['preview']) == (manual, 'manual out')

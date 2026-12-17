@@ -266,11 +266,8 @@ def _cron_output_run_timestamp(path: Path) -> Optional[float]:
     return naive.astimezone().timestamp()
 
 
-def _cron_output_run_preview(path: Path, max_chars: int = 180) -> str:
-    try:
-        raw = path.read_text(encoding="utf-8-sig", errors="replace")
-    except OSError:
-        return ""
+def _cron_output_run_preview(content: bytes, max_chars: int = 180) -> str:
+    raw = content.decode("utf-8-sig", errors="replace")
     preview = re.sub(r"\s+", " ", raw).strip()
     if len(preview) <= max_chars:
         return preview
@@ -372,7 +369,7 @@ def _recorded_output_writers(canonical_job_id: str) -> dict[str, list[tuple[str,
         return {}
 
 
-def _exact_output_writer(path: Path, claims: Optional[list[tuple[str, str]]]) -> Optional[str]:
+def _exact_output_writer(content: bytes, claims: Optional[list[tuple[str, str]]]) -> Optional[str]:
     """The execution that wrote this doc, only when its record proves it: the file's bytes match
     exactly one claimant's recorded digest. A same-second rerun overwrites the file, so a stale
     claimant no longer matches; identical output from two runs matches both and names neither.
@@ -381,10 +378,7 @@ def _exact_output_writer(path: Path, claims: Optional[list[tuple[str, str]]]) ->
         return None
     from cron.executions import output_doc_digest
 
-    try:
-        digest = output_doc_digest(path.read_bytes())
-    except OSError:
-        return None
+    digest = output_doc_digest(content)
     writers = {execution_id for execution_id, recorded in claims if recorded == digest}
     return writers.pop() if len(writers) == 1 else None
 
@@ -467,12 +461,17 @@ def _list_cron_output_runs(
                 started_at = path.stat().st_mtime
             except OSError:
                 started_at = 0.0
-        preview = _cron_output_run_preview(path)
+        # A same-second rerun can replace this path between reads. Bind both to one snapshot.
+        try:
+            content = path.read_bytes()
+        except OSError:
+            content = None
+        preview = _cron_output_run_preview(content or b"")
         doc = {
             "id": f"cron_output:{canonical_job_id}:{path.stem}",
             **_cron_output_run_row(started_at, preview or "Script-only run", preview),
         }
-        writer = _exact_output_writer(path, recorded.get(path.name))
+        writer = _exact_output_writer(content, recorded.get(path.name)) if content is not None else None
         if writer:
             doc["cron_execution_id"] = writer
         docs.append(doc)

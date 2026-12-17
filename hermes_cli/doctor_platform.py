@@ -446,9 +446,37 @@ def _staged_venv_dir() -> Path | None:
     return None
 
 
+def _check_cpu_numpy_compat(issues: list[str]) -> None:
+    """Warn on pre-x86-64-v2 CPUs when installed NumPy >= 2.4 would crash with SIGILL (#171760)."""
+    from hermes_platform.host.facts import has_x86_64_v2
+
+    if has_x86_64_v2():
+        return
+    import importlib.metadata
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        installed = importlib.metadata.version("numpy")
+    except importlib.metadata.PackageNotFoundError:
+        return
+    try:
+        parsed = Version(installed)
+    except InvalidVersion:
+        return
+    if parsed.release[:2] >= (2, 4):
+        _fail_and_issue(
+            f"numpy {installed} requires x86-64-v2 (SSE4.2/POPCNT)",
+            "(CPU lacks x86-64-v2; importing numpy will crash with SIGILL)",
+            f"{_python_repair_hint()} (or run `hermes update`) to install compatible numpy 2.3.5",
+            issues,
+        )
+    else:
+        check_ok(f"numpy {installed}", "(compatible with pre-x86-64-v2 CPU)")
+
+
 @doctor_check()
 def _check_python_environment(should_fix: bool, f: Finding) -> None:
-    """Interpreter, linked SQLite, venv, macOS TCC anchors/FDA/grants, version-file drift."""
+    """Interpreter, linked SQLite, venv, CPU ISA compat, macOS TCC anchors/FDA/grants, version-file drift."""
     v, label = sys.version_info, f"Python {'.'.join(map(str, sys.version_info[:3]))}"
     if v < (3, 8):
         _fail_and_issue(label, "(3.10+ required)", "Upgrade Python to 3.10+", f.issues)
@@ -479,6 +507,8 @@ def _check_python_environment(should_fix: bool, f: Finding) -> None:
     else:
         check_bool(sys.prefix != sys.base_prefix, "Virtual environment active",
                    ("Not in virtual environment", "(recommended)"))
+    with warn_on_error("CPU/NumPy compatibility check failed: {e}", ""):
+        _check_cpu_numpy_compat(f.issues)
     # macOS TCC interpreter anchor (#95596): dylib-complete re-land of the mechanism reverted in #95563.
     # Silent on non-macOS.
     check_macos_tcc_anchor(should_fix=should_fix)

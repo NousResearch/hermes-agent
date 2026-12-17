@@ -229,8 +229,55 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
         shutil.copy2(entry, target)
 
 
+# NumPy 2.4+ x86_64 wheels require the x86-64-v2 ISA (SSE4.2 / POPCNT) and terminate with
+# SIGILL on older x86-64-v1 CPUs (Core 2 / Pentium E5200 / qemu64). 2.3.5 is the final 2.3.x
+# release with cp314 wheels on the SSE2/SSE3 baseline (#171760).
+_LEGACY_X86_64_NUMPY_OVERRIDE = "numpy==2.3.5"
+_NUMPY_X86_64_V2_FLOOR = (2, 4)
+
+
+def _override_name(requirement: str) -> str:
+    import re
+    from packaging.utils import canonicalize_name
+
+    return canonicalize_name(re.split(r"[\[<>=!~; @]", requirement.strip(), maxsplit=1)[0])
+
+
+def host_override_dependencies(core_lock: Path | None = None) -> tuple[str, ...]:
+    """Host-specific ``[tool.uv] override-dependencies`` required for CPU ISA compatibility.
+
+    Returns ``()`` on modern CPUs (and non-amd64 hosts). When *core_lock* is supplied, only
+    returns the NumPy override if *core_lock* actually locks ``numpy >= 2.4`` so projects
+    without NumPy stay frozen.
+    """
+    try:
+        from hermes_platform.host.facts import has_x86_64_v2
+    except ModuleNotFoundError:
+        return ()
+    if has_x86_64_v2():
+        return ()
+    if core_lock is not None:
+        if not core_lock.is_file():
+            return ()
+        pins, _ = _registry_pins(core_lock)
+        numpy_pins = pins.get("numpy", [])
+        if not any(pin.release[:2] >= _NUMPY_X86_64_V2_FLOOR for pin in numpy_pins):
+            return ()
+    return (_LEGACY_X86_64_NUMPY_OVERRIDE,)
+
+
+def _merge_override_dependencies(uv_policy: dict, overrides: Sequence[str]) -> None:
+    if not overrides:
+        return
+    replacing = {_override_name(spec) for spec in overrides}
+    existing = [spec for spec in uv_policy.get("override-dependencies", [])
+                if _override_name(spec) not in replacing]
+    uv_policy["override-dependencies"] = [*existing, *overrides]
+
+
 def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Path, *, source: Path,
-                        python: Path, extras: Iterable[str] = ()) -> None:
+                        python: Path, extras: Iterable[str] = (),
+                        host_overrides: Sequence[str] | None = None) -> None:
     """Snapshot core and plugin build inputs into a fresh generation for the *python* that installs it."""
     core_source = source.resolve()
     if root.resolve() == core_source or core_source.is_relative_to(root.resolve()):
@@ -254,22 +301,30 @@ def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Pat
     # A set: homes sharing one metadata-only plugin share its member.
     members = {_workspace_member(entry, root, identity=identity, extras=extras, target=target)
                .relative_to(root).as_posix() for identity, entry in candidates.items()}
+    overrides = (
+        tuple(host_overrides)
+        if host_overrides is not None
+        else host_override_dependencies(None if members else core_source / "uv.lock")
+    )
 
-    if members:
+    if members or overrides:
         import tomllib
 
         import tomli_w
 
+        target = target or _target_environment(python)
         document = tomllib.loads(core_text)
         uv_policy = document.setdefault("tool", {}).setdefault("uv", {})
         # Release age is checked when Hermes locks; users trust that lock (#135589).
         uv_policy.pop("exclude-newer", None)
         uv_policy.pop("exclude-newer-package", None)
-        uv_policy["workspace"] = {"members": sorted(members)}
-        # A member requirement naming core (a selected extra's ``hermes-agent[x] @ git+…``)
-        # names a workspace member, which uv refuses without a source; root sources apply
-        # to every member, renamed virtual ones included.
-        uv_policy.setdefault("sources", {})[document["project"]["name"]] = {"workspace": True}
+        if members:
+            uv_policy["workspace"] = {"members": sorted(members)}
+            # A member requirement naming core (a selected extra's ``hermes-agent[x] @ git+…``)
+            # names a workspace member, which uv refuses without a source; root sources apply
+            # to every member, renamed virtual ones included.
+            uv_policy.setdefault("sources", {})[document["project"]["name"]] = {"workspace": True}
+        _merge_override_dependencies(uv_policy, overrides)
         _solve_only_for(uv_policy, target)
         text = tomli_w.dumps(document)
     else:
@@ -1081,7 +1136,13 @@ def _registry_pins(lock: Path) -> tuple[dict, dict]:
     return pins, forks
 
 
-def core_lock_upgrades(core_lock: Path, seed_lock: Path, *, python: Path | None = None) -> list[str]:
+def core_lock_upgrades(
+    core_lock: Path,
+    seed_lock: Path,
+    *,
+    python: Path | None = None,
+    excluded_overrides: Sequence[str] = (),
+) -> list[str]:
     """``uv lock -P`` requirements moving a seeded generation onto core's newer pins.
 
     uv keeps every seeded pin that still resolves, so a core uv.lock bump (a security fix in a
@@ -1092,6 +1153,8 @@ def core_lock_upgrades(core_lock: Path, seed_lock: Path, *, python: Path | None 
     When the seed's generation recorded the core lock it was built from, only a pin core moved
     since then counts, so a plugin holding a package below core's pin keeps it. A fork the
     installing *python* never selects is skipped: ``-P`` unpins the name in every fork.
+    Packages pinned by *excluded_overrides* (host ISA compatibility overrides) are never
+    promoted back to core's incompatible pin.
     """
     import tomllib
 
@@ -1099,6 +1162,7 @@ def core_lock_upgrades(core_lock: Path, seed_lock: Path, *, python: Path | None 
     from packaging.utils import canonicalize_name
     from packaging.version import InvalidVersion, Version
 
+    overridden = {_override_name(spec) for spec in excluded_overrides}
     seeded, forks = _registry_pins(seed_lock)
     record = seed_lock.with_name(CORE_LOCK_RECORD)
     built_from = _registry_pins(record) if record.is_file() else None
@@ -1106,7 +1170,7 @@ def core_lock_upgrades(core_lock: Path, seed_lock: Path, *, python: Path | None 
     upgrades = []
     for package in tomllib.loads(core_lock.read_text(encoding="utf-8-sig")).get("package", []):
         name = canonicalize_name(package.get("name", ""))
-        if "registry" not in package.get("source", {}) or name not in seeded:
+        if "registry" not in package.get("source", {}) or name not in seeded or name in overridden:
             continue
         try:
             version = Version(package["version"])
@@ -1139,6 +1203,7 @@ def lock_and_sync(
     frozen: bool = False,
     replay: Path | None = None,
     upgrade: Sequence[str] = (),
+    host_overrides: Sequence[str] | None = None,
 ) -> None:
     """Prepare a fresh generation using explicit inputs and a prepared engine.
 
@@ -1151,7 +1216,8 @@ def lock_and_sync(
     if root.exists() or root.is_symlink():
         raise InstallError("venv", f"workspace must be fresh: {root}")
     if replay is None:
-        _generate_pyproject(plugin_dirs, root, source=source, python=environment.python, extras=extras)
+        _generate_pyproject(plugin_dirs, root, source=source, python=environment.python, extras=extras,
+                            host_overrides=host_overrides)
         if seed_lock is not None:
             (root / "uv.lock").write_bytes(seed_lock.read_bytes())
     else:

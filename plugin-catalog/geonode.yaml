@@ -7,7 +7,7 @@ maintainer: geonodecom
 tier: community
 category: web
 requires_hermes: ">=1.0.4"
-docs_url: ""
+docs_url: "https://docs.geonode.com/docs/scraper-api/guides/mcp/10_hermes-agent"
 version: "1.0.0"
 platforms: []
 capabilities:

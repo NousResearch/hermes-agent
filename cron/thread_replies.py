@@ -39,7 +39,7 @@ def _profile() -> Optional[str]:
     try:
         from hermes_cli.profiles import current_profile_name
         return current_profile_name("default")
-    except Exception:
+    except (ImportError, OSError, ValueError, RuntimeError):
         return None
 
 
@@ -80,6 +80,55 @@ def _same_job(job: dict, rec: dict) -> bool:
             and _s(_origin(job).get("thread_id")) == rec.get("origin_thread_id"))
 
 
+def seed_cron_session(
+    job: dict, adapter, platform_name: str, chat_id: str, text: str, *, thread_id: Optional[str],
+    chat_type: str, user_id: Optional[str], user_name: Optional[str] = None,
+    chat_name: Optional[str], scope_id: Optional[str], discord_keys_on_thread: bool = False,
+) -> bool:
+    """Create the session row (so the mirror has a target) and mirror the brief as a USER turn.
+    The seeded key must equal the reply's ``build_session_key``: chat_type, user_id, thread_id and
+    scope_id (Slack team id) are all part of it, so callers pass exactly what the reply carries."""
+    from cron.scheduler_delivery import _cron_mirror_message
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.mirror import mirror_to_session
+    seeded_session_id: Optional[str] = None
+    seed_chat_id = str(chat_id)
+    session_store = getattr(adapter, "_session_store", None)
+    if session_store is not None:
+        try:
+            platform_enum = Platform(platform_name.lower())
+        except (ValueError, KeyError):
+            platform_enum = None
+        if platform_enum is not None:
+            # Discord keys in-thread messages with chat_id == thread_id; Slack/Telegram use the
+            # parent channel.
+            seed_chat_id = (
+                str(thread_id)
+                if discord_keys_on_thread and platform_enum == Platform.DISCORD
+                else str(chat_id)
+            )
+            dest_source = SessionSource(
+                platform=platform_enum, chat_id=seed_chat_id, chat_name=chat_name,
+                chat_type=chat_type,
+                user_id=user_id, user_name=user_name, thread_id=thread_id,
+                scope_id=str(scope_id) if scope_id else None)
+            # Create the row and pass its exact id to the mirror — origin-heuristic rediscovery
+            # bails on populated chats.
+            _entry = session_store.get_or_create_session(dest_source)
+            seeded_session_id = getattr(_entry, "session_id", None)
+    ok = mirror_to_session(
+        platform_name, str(chat_id), _cron_mirror_message(job, text),
+        source_label="cron", thread_id=thread_id, user_id=user_id, role="user",
+        session_id=seeded_session_id,
+    )
+    if ok and thread_id and seeded_session_id and user_id == "system:cron":
+        record_seed(job, session_id=seeded_session_id, platform=platform_name,
+                    chat_id=str(chat_id), session_chat_id=seed_chat_id, thread_id=str(thread_id),
+                    scope_id=str(scope_id) if scope_id else None)
+    return ok
+
+
 def record_seed(job: dict, *, session_id: Optional[str], platform: str, chat_id: str,
                 session_chat_id: str, thread_id: str, scope_id: Optional[str]) -> None:
     """Persist which seeded thread session the next run may read. No-op unless opted in."""
@@ -107,7 +156,7 @@ def record_seed(job: dict, *, session_id: Optional[str], platform: str, chat_id:
         if _with_job(job["id"], save):
             job[RECORD_KEY] = record
     except Exception as e:
-        logger.warning("Job '%s': could not record reply thread: %s", job.get("id"), e)
+        logger.warning("Job '%s': could not record reply thread: %s", job.get("id"), e, exc_info=True)
 
 
 def _mismatch(job: dict, rec: dict, row: dict) -> Optional[str]:
@@ -181,7 +230,7 @@ def collect_replies(job: dict, db: Any = None) -> list[dict]:
         if not seeded_at > 0:
             return []
     except Exception as e:
-        logger.warning("Job '%s': reply thread unreadable: %s", job.get("id"), e)
+        logger.warning("Job '%s': reply thread unreadable: %s", job.get("id"), e, exc_info=True)
         return []
     out = [
         {"role": r.get("role"), "content": _quote(str(r.get("content") or ""))}

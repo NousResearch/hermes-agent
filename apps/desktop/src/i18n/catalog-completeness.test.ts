@@ -46,6 +46,19 @@ const catalogLeaves = (locale: BundledLocale) =>
 
 const english = catalogLeaves('en')
 
+// A language pack is text: it replaces a function leaf with a `{0}`/`{1}` template, which renders a
+// string. A leaf returning anything else (`{ before, after }` around a styled element) cannot be
+// translated by a pack; such copy is a `SlotTemplate` string split where it renders.
+it('renders every English function leaf as text a language pack can replace', () => {
+  for (const [path, value] of english) {
+    if (typeof value === 'function') {
+      const rendered = value(...Array.from({ length: value.length }, (_, index) => `{${index}}`))
+
+      expect({ path, kind: typeof rendered }).toEqual({ path, kind: 'string' })
+    }
+  }
+})
+
 it.each(['de', 'es', 'fr', 'ja', 'ru', 'zh', 'zh-hant', 'ar'] as const)(
   '%s renders localized retirement copy instead of English fallback',
   locale => {

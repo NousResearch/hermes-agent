@@ -52,7 +52,7 @@ export const enProjects: Translations['sidebar']['projects'] = {
   newWorktreeTitle: 'New worktree',
   newWorktreeDesc: 'Name the branch for this worktree.',
   branchPlaceholder: 'e.g. my-feature',
-  branchOff: () => ({ after: '', before: 'branch off ' }),
+  branchOffBase: 'branch off {0}',
   baseBranchPlaceholder: 'Search branches…',
   baseBranchNone: 'No branches found',
   startWorkFailed: 'Could not create worktree',

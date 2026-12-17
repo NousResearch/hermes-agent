@@ -50,7 +50,7 @@ export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   newWorktreeTitle: '新建工作树',
   newWorktreeDesc: '为这个工作树命名分支。',
   branchPlaceholder: '例如 my-feature',
-  branchOff: () => ({ after: ' 分支', before: '从 ' }),
+  branchOffBase: '从 {0} 分支',
   baseBranchPlaceholder: '搜索分支…',
   baseBranchNone: '未找到分支',
   startWorkFailed: '无法创建工作树',

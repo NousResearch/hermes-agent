@@ -53,7 +53,7 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   newWorktreeTitle: 'Neuer Worktree',
   newWorktreeDesc: 'Benennen Sie den Branch für diesen Worktree.',
   branchPlaceholder: 'z. B. my-feature',
-  branchOff: () => ({ after: '', before: 'abzweigen von ' }),
+  branchOffBase: 'abzweigen von {0}',
   baseBranchPlaceholder: 'Branches durchsuchen…',
   baseBranchNone: 'Keine Branches gefunden',
   startWorkFailed: 'Worktree konnte nicht erstellt werden',

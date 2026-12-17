@@ -1989,7 +1989,7 @@
   "sidebar.projects.back": ["ja","zh-hant"],
   "sidebar.projects.baseBranchNone": ["ar"],
   "sidebar.projects.baseBranchPlaceholder": ["ar"],
-  "sidebar.projects.branchOff": ["ar"],
+  "sidebar.projects.branchOffBase": ["ar"],
   "sidebar.projects.moveBusy": ["ar","ja","zh-hant"],
   "sidebar.projects.moveFailed": ["ar","ja","zh-hant"],
   "sidebar.projects.moveNoFolder": ["ar","ja","zh-hant"],

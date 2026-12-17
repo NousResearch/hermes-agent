@@ -166,7 +166,7 @@ export const zhHantChrome = {
       newWorktreeTitle: '新增工作樹',
       newWorktreeDesc: '為這個工作樹命名分支。',
       branchPlaceholder: '例如 my-feature',
-      branchOff: () => ({ after: ' 分支', before: '從 ' }),
+      branchOffBase: '從 {0} 分支',
       baseBranchPlaceholder: '搜尋分支…',
       baseBranchNone: '未找到分支',
       startWorkFailed: '無法建立工作樹',

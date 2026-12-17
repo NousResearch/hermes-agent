@@ -1,3 +1,4 @@
+import { splitSlotTemplate } from '@hermes/shared/i18n'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useState } from 'react'
 
@@ -117,9 +118,9 @@ export function BaseBranchPicker({
     return [branches[idx], ...branches.slice(0, idx), ...branches.slice(idx + 1)]
   }, [branches, currentBranch])
 
-  // The i18n function returns { before, after } so the branch name can be
-  // wrapped in its own styled (underlined) span — works for any word order.
-  const parts = p.branchOff()
+  // The branch name is its own styled (underlined) span inside the copy, in
+  // whichever word order the language puts it.
+  const parts = splitSlotTemplate(p.branchOffBase)
 
   return (
     <div className="space-y-1.5">

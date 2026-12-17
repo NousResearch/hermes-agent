@@ -48,7 +48,7 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   newWorktreeTitle: '新しいワークツリー',
   newWorktreeDesc: 'このワークツリーのブランチ名を入力してください。',
   branchPlaceholder: '例: my-feature',
-  branchOff: () => ({ after: ' から分岐', before: '' }),
+  branchOffBase: '{0} から分岐',
   baseBranchPlaceholder: 'ブランチを検索…',
   baseBranchNone: 'ブランチが見つかりません',
   startWorkFailed: 'ワークツリーを作成できませんでした',

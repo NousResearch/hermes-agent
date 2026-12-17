@@ -5,6 +5,7 @@ import path from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import type { UserDeviceBridge } from './bridge-types'
+import type { DeviceExecOutcome, RunningDeviceExec } from './executor'
 
 const electron = vi.hoisted(() => ({
   exposeInMainWorld: vi.fn(),
@@ -14,6 +15,18 @@ const electron = vi.hoisted(() => ({
 }))
 
 vi.mock('../install-stamp', () => ({ isLightVariant: () => electron.light }))
+
+// Keep each command pending until the real authority cancels it. IPC tests run without packaged helpers.
+vi.mock('./executor', () => ({
+  runDeviceExec(): RunningDeviceExec {
+    const { promise, resolve } = Promise.withResolvers<DeviceExecOutcome>()
+
+    return {
+      cancel: () => resolve({ exit_code: 130, output: '[Command cancelled]', truncated: false }),
+      done: promise
+    }
+  }
+}))
 
 vi.mock('electron', () => ({
   app: { getPath: () => electron.userData, getVersion: () => '0.0.0' },
@@ -361,7 +374,6 @@ describe('a removed connection', () => {
     electron.userData = dir
     fs.writeFileSync(path.join(dir, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: DEVICE }))
 
-    // Commands run in the home it reports: one that exists here.
     const api = registerUserDeviceIpc({
       findOnPath: () => null,
       hermesHome: dir,

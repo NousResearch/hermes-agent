@@ -108,6 +108,8 @@ def run_tool_round(
         for msg in messages if msg.get("role") == "assistant"
         for tc in msg.get("tool_calls") or ()
     }
+    from agent.subagents.dispatch_receipts import held_request_ids
+    taken |= held_request_ids(agent, assistant_message.tool_calls)  # receipts outlive compression
     agent._uniquify_tool_call_ids(assistant_message.tool_calls, taken=taken)
 
     # Mixed batch: the assistant message keeps EVERY emitted call (each tool_call needs a

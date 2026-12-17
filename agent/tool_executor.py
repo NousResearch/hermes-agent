@@ -19,6 +19,7 @@ import random
 import threading
 import time
 from dataclasses import dataclass
+from agent.subagents.effect_fence import refusal as fenced_refusal
 from typing import Any, Callable, Optional
 
 from agent.display import (
@@ -711,6 +712,8 @@ def _dispatch_authorized_once(
         block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
         state.args = ref.args
     block_body = None if block_message is None else {"error": block_message}
+    if block_body is None and (receipt := fenced_refusal(getattr(agent, "session_id", None), ref.name, ref.args)):
+        block_body, block_error_type = json.loads(receipt), "effect_fence"
 
     # Checked once, after plugin modify hooks (which may replace arguments) and
     # before guardrails or real dispatch: a copied compression marker in an
@@ -1719,7 +1722,8 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
         from tools.registry import registry
         return _SequentialDispatch(
             lambda next_args: call_with_arg_checks(
-                registry.get_entry(function_name), next_args, agent._dispatch_delegate_task),
+                registry.get_entry(function_name), next_args,
+                lambda a: agent._dispatch_delegate_task(a, request_id=tool_call_id)),
             spinner=spinner, is_delegate=True)
     if is_context_engine_tool(agent, function_name):
         return _SequentialDispatch(

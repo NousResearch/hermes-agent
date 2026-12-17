@@ -276,8 +276,13 @@ export function canonicalUsage(ctx: SlashRunCtx) {
         return
       }
 
-      for (const line of where.lines) {
-        ctx.transcript.sys(line)
+      // A malformed answer (no list, non-text rows) is not a receipt: print none of it, never a half block.
+      const lines: unknown = where?.lines
+
+      if (Array.isArray(lines) && lines.every(line => typeof line === 'string')) {
+        for (const line of lines) {
+          ctx.transcript.sys(line)
+        }
       }
 
       const account = await limits

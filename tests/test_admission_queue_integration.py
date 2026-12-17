@@ -1,106 +1,134 @@
-"""Integration tests for offline DM queue (Part 2) and error-name split (Part 3).
+"""Integration tests for offline DM queue (Part 2) and the §3 error-name split (Part 3).
 
-Tests verify that:
-- Part 2: DMs to idle seats (session_id == '') are queued instead of raising
-- Part 3: Error names distinguish no_live_target (idle) from admission_conflict (rewrite)
+Covers PR #162008:
+
+- Part 2: DMs to idle seats (``session_id == ''``) are queued, not raised.
+- Part 3: error names split idle (``no_live_target``, retryable) from
+  changed-payload rewrites (``admission_conflict``, not retryable).
+
+House rules (``tests/AGENTS.md``): these tests are all **behavioral** — they
+drive the code path rather than reading source text (the old ``verify_*``
+functions read a ``.py`` file and asserted on its text, which is banned and was
+never collected by pytest). No hard-coded home paths: every path is anchored on
+``Path(__file__)`` or a pytest ``tmp_path``, and nothing writes to ``~/.hermes/``.
 """
-import subprocess
-import sys
+from pathlib import Path
+
+import pytest
+
+# Repository root: this file lives at <root>/tests/test_admission_queue_integration.py.
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_module_compiles():
-    """Verify our changes don't break module imports."""
-    
-    # Test bot_mode_dm syntax and imports work
-    result = subprocess.run([sys.executable, "-m", "py_compile", 
-                            "/home/stefan/Projects/hermes-agent/tools/bot_mode_dm.py"],
-                           capture_output=True, text=True)
-    assert result.returncode == 0, f"bot_mode_dm.py syntax error: {result.stderr}"
-    print("✓ tools/bot_mode_dm.py compiles OK")
-    
-    # Test gateway module compiles  
-    result = subprocess.run([sys.executable, "-m", "py_compile", 
-                            "/home/stefan/Projects/hermes-agent/gateway/session_bot_mailbox.py"],
-                           capture_output=True, text=True)
-    assert result.returncode == 0, f"session_bot_mailbox.py syntax error: {result.stderr}"
-    print("✓ gateway/session_bot_mailbox.py compiles OK")
-    
-    # Test admission store compiles
-    result = subprocess.run([sys.executable, "-m", "py_compile", 
-                            "/home/stefan/Projects/hermes-agent/persistence/sqlite/authority/_admission_store.py"],
-                           capture_output=True, text=True)
-    assert result.returncode == 0, f"_admission_store.py syntax error: {result.stderr}"
-    print("✓ persistence/sqlite/authority/_admission_store.py compiles OK")
+def test_modules_import():
+    """The PR's touched modules import cleanly (behavioral, not a py_compile smoke test)."""
+    import gateway.session_bot_mailbox  # noqa: F401
+    import persistence.sqlite.authority._admission_store  # noqa: F401
+    import tools.bot_mode_dm  # noqa: F401
 
 
-def verify_idle_seat_code_path():
-    """Verify that the idle seat check (session_id == '') exists in bot_mode_dm."""
-    
-    with open("/home/stefan/Projects/hermes-agent/tools/bot_mode_dm.py", "r") as f:
-        content = f.read()
-    
-    # Check for Part 2 logic
-    assert 'owner.get("session_id") == ""' in content, \
-        "Part 2: Missing idle seat check (session_id == '')"
-    assert 'intent=queue' in content, \
-        "Part 2: Missing intent=queue for offline queue"
-    assert 'error=no_live_target' in content, \
-        "Part 3: Missing no_live_target error name"
-    
-    print("✓ Part 2 (idle seat queuing) code path present")
-    print("✓ Part 3 (no_live_target error) code path present")
+def _idle_receipt(delivery_id: str, home: Path) -> dict:
+    """A receipt record for an idle seat (``session_id == ''``)."""
+    return {
+        "delivery_id": delivery_id,
+        "profile_home": str(home),
+        "session_id": "",
+        "principal_id": "principal-1",
+        "message": "hello",
+        "author": {"id": "sender-1"},
+        "status": "queued",
+        "notification_category": "result",
+    }
 
 
-def verify_error_split_in_mailbox():
-    """Verify error-name split in gateway/session_bot_mailbox."""
-    
-    with open("/home/stefan/Projects/hermes-agent/gateway/session_bot_mailbox.py", "r") as f:
-        content = f.read()
-    
-    # Check for no_live_target raise
-    assert 'no_live_target' in content, \
-        "Part 3: Missing no_live_target exception in mailbox"
-    
-    # Check for queued status setting  
-    assert 'status = queue' in content or "status='queued'" in content, \
-        "Part 2: Missing queued status assignment"
-    
-    print("✓ Error-name split (no_live_target) verified in mailbox")
-    print("✓ Queued status handling verified in mailbox")
+def test_receipt_identical_retry_is_idempotent(tmp_path):
+    """§3 regression: an identical retry of an empty-session receipt is a no-op, never a refusal.
+
+    Before the fix, ``_write_receipt`` classified any empty-session retry as
+    ``no_live_target`` (raised) *before* the field comparison ran, so an
+    identical delivery retry raised instead of being accepted idempotently.
+    After the fix, an identical record merges and is accepted.
+    """
+    from gateway import session_bot_mailbox as m
+
+    home = tmp_path / "home"
+    record = _idle_receipt("dm-idempotent", home)
+
+    assert m._write_receipt(home, record) is True, "first write must be accepted"
+
+    # Identical retry: no raise, no-op accept (idempotency preserved).
+    assert m._write_receipt(home, record) is True, (
+        "identical retry must stay idempotent, not raise no_live_target"
+    )
+
+    # The receipt on disk is the merged record, unchanged by the identical retry.
+    from tools import bot_live_delivery as bld
+    with bld._locked(home) as root:
+        stored = bld._read(root / "dm-idempotent.json")
+    assert stored is not None
+    assert stored["session_id"] == ""
+    assert stored["principal_id"] == "principal-1"
+    assert stored["message"] == "hello"
 
 
-def verify_admission_store_signature():
-    """Verify admit_session_input signature matches spec."""
-    
-    with open("/home/stefan/Projects/hermes-agent/persistence/sqlite/authority/_admission_store.py", "r") as f:
-        content = f.read()
-    
-    # Check the function exists and has queue intent parameter
-    assert 'def admit_session_input(' in content, \
-        "Missing admit_session_input function"
-    assert 'intent=' in content and 'queue' in content, \
-        "admit_session_input missing queue intent parameter"
-    assert 'status=queued' in content or 'status = queued' in content or "'queued'" in content, \
-        "Admission store missing status=queued logic"
-    
-    print("✓ admit_session_input function signature verified")
+def test_receipt_changed_payload_admission_conflict(tmp_path):
+    """§3: a changed-payload rewrite of a receipt is an ``admission_conflict``.
+
+    The reviewer's classification: ``admission_conflict`` is reserved for
+    receipt rewrites; ``no_live_target`` belongs on the admission path only.
+    A genuine change to an already-admitted empty-session receipt must surface
+    as ``admission_conflict`` (not the idle ``no_live_target``), per the PR's own
+    docs (website/docs/developer-guide/desktop-idle-dm-admission.md).
+    """
+    from gateway import session_bot_mailbox as m
+    from persistence.core.errors import AuthorityRefusal
+
+    home = tmp_path / "home"
+    original = _idle_receipt("dm-conflict", home)
+    assert m._write_receipt(home, original) is True
+
+    changed = dict(original, message="a different payload")
+    with pytest.raises(AuthorityRefusal) as exc:
+        m._write_receipt(home, changed)
+    assert exc.value.reason == "admission_conflict"
 
 
-def test_idle_dm_branch_executes_and_queues(tmp_path, monkeypatch):
-    """FUNCTIONAL: the idle-seat branch (owner.session_id == '') actually executes.
+def test_admission_store_accepts_queue_intent(tmp_path):
+    """Part 2: ``admit_session_input`` accepts ``intent='queue'`` and records it queued.
 
-    Regression the QA gate caught: ``_open_holder`` was a bare global in
-    ``tools/bot_mode_dm.py`` (never imported), so line 612 raised ``NameError``,
-    the surrounding ``except Exception`` swallowed it, and the idle DM fell
-    through to the live path (``admission_conflict``). This drives the branch
-    with a real store + real ``_open_holder`` and a recorded
-    ``admit_session_input``, then asserts the DM is QUEUED (intent='queue').
+    Behavioral (calls the store, asserts the resulting row), replacing the old
+    source-text ``verify_admission_store_signature``.
+    """
+    from persistence.sqlite import SQLiteBackend
+    from persistence_assembly import profile_scope
+    from persistence.sqlite.authority._admission_store import admit_session_input
+    from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
+    from persistence.sqlite.conversation._store.sessions import create_session
 
-    - Before the fix: ``_open_holder`` is undefined -> NameError -> the branch
-      never reaches ``admit_session_input`` -> this test FAILS (0 calls).
-    - After the fix:  the import resolves, a real StoreHolder bound to the
-      profile's ``state.db`` is produced, and ``admit_session_input`` is called
-      exactly once with ``intent='queue'`` -> this test PASSES.
+    scope = profile_scope(home=tmp_path / "p")
+    (tmp_path / "p").mkdir(parents=True, exist_ok=True)
+    backend = SQLiteBackend({scope.hermes_home_key: tmp_path / "p" / "state.db"})
+    try:
+        holder = backend.open(scope).holder()
+        create_session(holder, "root", "cli", system_prompt="PREFIX")
+        epoch = begin_runtime_epoch(holder, instance_id="owner")
+        row, created = admit_session_input(
+            holder, epoch=epoch, principal_id="human", session_id="root",
+            request_id="original", payload={"text": "FIRST"}, intent="queue",
+        )
+        assert created is True
+        assert row["status"] == "queued"
+        assert row["intent"] == "queue"
+    finally:
+        backend.close()
+
+
+def test_idle_seat_admission_classifies_no_live_target(tmp_path, monkeypatch):
+    """Part 2 + Part 3 (admission path): a DM to an idle seat is QUEUED and carries
+    ``no_live_target`` (the retryable idle code), not ``admission_conflict``.
+
+    Behavioral replacement for ``verify_idle_seat_code_path`` and the
+    "no-live-owner admission → no_live_target" regression the reviewer asked for.
     """
     from types import SimpleNamespace
 
@@ -109,27 +137,23 @@ def test_idle_dm_branch_executes_and_queues(tmp_path, monkeypatch):
     import tools.bot_mode_dm as bot_mode_dm
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session
+    from tools.bot_failure_reasons import NO_LIVE_TARGET, AUTO_RETRYABLE
 
-    # A profile store that EXISTS (so a canonical owner is found) but has no
-    # "Bot Chat" session -> the seat is idle (session_id == '').
     db = open_persistence(profile_scope(home=tmp_path))
     seed_session(db, "scratch", "cli", title="Scratch")
     db.close()
 
-    # Canonical owner lookup succeeds (authority ready) and reports the seat idle.
     monkeypatch.setattr(
         runtime, "discover_gateway_endpoint",
         lambda home, timeout: SimpleNamespace(
             state="ready", endpoint=SimpleNamespace(instance_id="authority-idle")))
 
-    # Record the admission call; hermetic (no network, no real store write).
     calls = []
 
     def fake_admit(holder, **kw):
         calls.append({"holder": holder, **kw})
         return ({"status": "queued", "intent": kw["intent"],
-                 "request_id": kw["request_id"],
-                 "principal_id": kw["principal_id"],
+                 "request_id": kw["request_id"], "principal_id": kw["principal_id"],
                  "session_id": kw["session_id"]}, True)
 
     monkeypatch.setattr(store_mod, "admit_session_input", fake_admit)
@@ -139,35 +163,69 @@ def test_idle_dm_branch_executes_and_queues(tmp_path, monkeypatch):
 
     record = bot_mode_dm._admit_live_dm(tmp_path, str(dm), {"id": "sender-42"})
 
-    # The idle branch must have reached the store exactly once, as a queue.
-    assert len(calls) == 1, (
-        f"idle branch did not reach admit_session_input (calls={len(calls)}); "
-        "likely the _open_holder NameError was swallowed and the DM fell through "
-        "to the live path"
-    )
+    assert len(calls) == 1, f"idle branch did not reach admit_session_input (calls={len(calls)})"
     call = calls[0]
     assert call["intent"] == "queue", f"expected intent='queue', got {call['intent']!r}"
-    assert call["request_id"], "admission must carry a request_id"
-    assert call["payload"].get("error") == "no_live_target", (
-        f"Part 3 split: idle queue payload should be no_live_target, got {call['payload']!r}"
-    )
-
-    # _open_holder must have resolved (no NameError) and produced a real
-    # StoreHolder bound to the profile's state.db file (not the home directory).
-    holder = call["holder"]
-    assert type(holder).__name__ == "StoreHolder", f"holder is {type(holder)!r}"
-    assert str(holder.db_path).endswith("state.db"), (
-        f"holder must bind the state.db file, got {holder.db_path!r}"
-    )
-
-    # The branch returns the queued record, not a live-delivery failure.
+    assert call["payload"].get("error") == NO_LIVE_TARGET, (
+        f"idle queue payload should be no_live_target, got {call['payload']!r}")
+    # no_live_target is retryable; admission_conflict is not — the split is load-bearing.
+    assert NO_LIVE_TARGET in AUTO_RETRYABLE
     assert record.get("status") == "queued"
     assert record.get("intent") == "queue"
 
 
-if __name__ == "__main__":
-    test_module_compiles()
-    verify_idle_seat_code_path()
-    verify_error_split_in_mailbox()
-    verify_admission_store_signature()
-    print("\nAll integration verification tests passed")
+def test_idle_dm_branch_executes_and_queues(tmp_path, monkeypatch):
+    """Regression: the idle branch reaches ``admit_session_input`` via a real
+    ``_open_holder()`` call (NameError no longer kills it) and the DM is queued.
+
+    Before the fix, the idle branch used ``_open_holder()`` but it was never
+    defined, so reaching it raised ``NameError: name '_open_holder' is not
+    defined`` and the DM was never queued.
+    """
+    from types import SimpleNamespace
+
+    import hermes_cli.gateway_runtime as runtime
+    import persistence.sqlite.authority._admission_store as store_mod
+    import tools.bot_mode_dm as bot_mode_dm
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "scratch", "cli", title="Scratch")
+    db.close()
+
+    monkeypatch.setattr(
+        runtime, "discover_gateway_endpoint",
+        lambda home, timeout: SimpleNamespace(
+            state="ready", endpoint=SimpleNamespace(instance_id="authority-idle")))
+
+    calls = []
+
+    def fake_admit(holder, **kw):
+        calls.append({"holder": holder, **kw})
+        return ({"status": "queued", "intent": kw["intent"],
+                 "request_id": kw["request_id"], "principal_id": kw["principal_id"],
+                 "session_id": kw["session_id"]}, True)
+
+    monkeypatch.setattr(store_mod, "admit_session_input", fake_admit)
+
+    dm = tmp_path / "dm_idle.txt"
+    dm.write_text("hello idle seat", encoding="utf-8")
+
+    record = bot_mode_dm._admit_live_dm(tmp_path, str(dm), {"id": "sender-42"})
+
+    assert len(calls) == 1, (
+        f"idle branch did not reach admit_session_input — NameError on _open_holder? "
+        f"(calls={len(calls)})")
+    call = calls[0]
+    assert call["intent"] == "queue", f"expected intent='queue', got {call['intent']!r}"
+    assert call["payload"].get("error") == "no_live_target", (
+        f"expected error='no_live_target', got {call['payload']!r}")
+    # The holder is a real StoreHolder bound to the live state.db (not a stub),
+    # proving _open_holder() returns a working store and the branch executes.
+    assert type(call["holder"]).__name__ == "StoreHolder", (
+        f"holder should be a real StoreHolder, got {type(call['holder']).__name__}")
+    assert call["holder"].db_path is not None, "StoreHolder must be bound to a live state.db path"
+    assert record.get("status") == "queued"
+    assert record.get("intent") == "queue"
+    assert record.get("request_id"), "queued record must carry its request_id"

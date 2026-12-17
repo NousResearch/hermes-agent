@@ -66,11 +66,9 @@ def _write_receipt(home, record, expect=_UNCHECKED):
         if current is not None and current.get('principal_id'):
             from persistence.core.errors import AuthorityRefusal
             fields = ('profile_home', 'session_id', 'principal_id', 'message', 'author')
-            
-            # Part 3: Idle seat (session_id == '') - use no_live_target error name for idle case
-            if current.get('session_id') == '' and record.get('session_id') == '':
-                raise AuthorityRefusal('no_live_target')  # both are idle seats
-            
+            # Idle-seat no_live_target is classified on the admission path
+            # (tools/bot_mode_dm.py::_admit_live_dm), not here: an identical retry must
+            # stay idempotent, and a changed-payload rewrite is an admission_conflict.
             if (any(current.get(key) != record.get(key) for key in fields)
                     or current.get('notification_category', 'result') != record.get('notification_category', 'result')
                     or (current.get('admission_id') and current['admission_id'] != record.get('admission_id'))):

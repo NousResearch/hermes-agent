@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { rememberDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
 import type { ComposerAttachment } from '@/store/composer'
 import * as notifications from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -440,5 +441,58 @@ describe('attached session commands on a canonical session', () => {
     await h.run('/steer next thing', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed })
 
     expect(unconsumed).toHaveBeenCalledWith([IMAGE], { prefill: true, text: '/steer next thing' })
+  })
+})
+
+describe('a user quick command the gateway may resolve to /review or /refine', () => {
+  beforeEach(() => {
+    rememberDesktopCommandsCatalog(
+      {
+        canon: { '/deploy': '/deploy', '/review': '/review', '/rv': '/rv' },
+        commands: { '/review': {} as never }
+      },
+      'runtime-a'
+    )
+  })
+
+  afterEach(() => rememberDesktopCommandsCatalog(undefined))
+
+  it('carries its files to the alias target and counts them used', async () => {
+    const unconsumed = vi.fn()
+    const h = harness(method => (method === 'slash.exec' ? { output: 'review started', attachments_used: true } : undefined))
+
+    await h.run('/rv look here', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed })
+
+    const execs = h.calls.filter(([method]) => method === 'slash.exec')
+    expect(execs).toHaveLength(1)
+    expect(execs[0][1]).toMatchObject({ command: 'rv look here', attachments: [{ path: '/tmp/shot.png' }] })
+    expect(unconsumed).not.toHaveBeenCalled()
+  })
+
+  it('runs any other user command once, without files, and keeps them', async () => {
+    const unconsumed = vi.fn()
+
+    const h = harness((method, params) => {
+      if (method !== 'slash.exec') {
+        return undefined
+      }
+
+      return 'attachments' in params ? new Error('invalid_params: /deploy does not take attachments') : { output: 'deployed' }
+    })
+
+    await h.run('/deploy now', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed })
+
+    const execs = h.calls.filter(([method]) => method === 'slash.exec')
+    expect(execs).toHaveLength(2)
+    expect(execs[1][1]).not.toHaveProperty('attachments')
+    expect(unconsumed).toHaveBeenCalledWith([IMAGE], { prefill: false })
+  })
+
+  it('never probes a registry command', async () => {
+    const h = harness(method => (method === 'slash.exec' ? { output: '⊙ Loop running' } : undefined))
+
+    await h.run('/loop status', { attachments: [IMAGE], onAttachmentsUnconsumed: vi.fn() })
+
+    expect(h.calls.filter(([method]) => method === 'slash.exec')[0][1]).not.toHaveProperty('attachments')
   })
 })

@@ -37,7 +37,7 @@ from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan
 from agent.provider_error_resets import (
     body_reset, metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
 )
-from agent.retry_utils import reset_delay_from_message
+from agent.retry_utils import reset_delay_from_message, reset_envelope
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
@@ -3061,7 +3061,7 @@ def _iter_pool_sockets(client: Any):
 def extract_api_error_context(error: Exception) -> dict[str, Any]:
     """Extract structured rate-limit details from provider errors."""
     context: dict[str, Any] = {}
-    body = getattr(error, "body", None)
+    body = reset_envelope(error, getattr(error, "body", None))
     payload = (body.get("error") if isinstance(body.get("error"), dict) else body) if isinstance(body, dict) else None
     if isinstance(payload, dict):
         reason = payload.get("code") or payload.get("type") or payload.get("error")
@@ -3073,7 +3073,7 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
             message = payload.get("error")
         if isinstance(message, str) and message.strip():
             context["message"] = message.strip()
-        if (reset := body_reset(payload)) is not None:
+        if (reset := body_reset(payload) or (body_reset(body) if body is not payload else None)) is not None:
             context["reset_at"] = reset[0]
         elif _parse_absolute_timestamp(openrouter_reset := metadata_header(payload, "x-ratelimit-reset")) is not None:
             # OpenRouter echoes its limiter's headers inside the body (``metadata.headers``, epoch ms).

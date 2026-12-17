@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.provider_error_resets import body_reset
-from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
+from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message, reset_envelope
 
 logger = logging.getLogger(__name__)
 
@@ -1007,7 +1007,7 @@ def _nous_welcome_tier(c: _Ctx) -> Optional[Verdict]:
         # quota words) is a refusal; otherwise it would fall to billing or the generic rate-limit copy.
         from agent.nous_rate_guard import welcome_refusal_from_headers
         refusal = parse_welcome_refusal(c.body) or welcome_refusal_from_headers(
-            c.headers, body_wait=_rate_limit_reset_seconds(c.msg, c.body, c.headers))
+            c.headers, body_wait=_rate_limit_reset_seconds(c.msg, reset_envelope(c.error, c.body), c.headers))
         ctx = {"welcome_refusal": refusal}
         if refusal["reason"] in WELCOME_TIER_GATE_REASONS:
             return _v(_R.model_not_found, retryable=False, should_fallback=True, error_context=ctx)
@@ -1422,7 +1422,8 @@ def _status_429(c: _Ctx) -> Verdict:
         upstream = _extract_upstream_provider_name(c.body)
         ctx = {"upstream_provider": upstream} if upstream else {}
         return _v(_R.upstream_rate_limit, should_fallback=True, error_context=ctx)
-    transient = _has_usage_limit_transient_signal(c.msg, c.body, c.headers)
+    body = reset_envelope(c.error, c.body)
+    transient = _has_usage_limit_transient_signal(c.msg, body, c.headers)
     if not transient and any(p in c.msg for p in _LONG_QUOTA_WINDOW_PATTERNS):
         return _V_BILLING
     # Quota walls as 429 (Anthropic ``usage_limit_reached``, "quota", billing
@@ -1436,7 +1437,7 @@ def _status_429(c: _Ctx) -> Verdict:
     if quota_wall and not explicit_rate_limit and not transient:
         return _V_BILLING
     # Carry the reset window so the terminal copy can name it instead of "wait a minute" (#89401).
-    reset = _rate_limit_reset_seconds(c.msg, c.body, c.headers)
+    reset = _rate_limit_reset_seconds(c.msg, body, c.headers)
     if reset:
         return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"reset_at": time.time() + reset})
     return _V_RATE_LIMIT
@@ -1725,15 +1726,14 @@ def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_heade
 
 
 def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> Optional[float]:
-    """Seconds until a 429's window reopens, from the body's reset fields, ``Retry-After`` or the
-    message grammar (``retry after Ns`` / ``resets in 4hr``); None when the response names none."""
-    for payload in (p for p in (body, _error_obj(body)) if isinstance(p, dict)):
+    """Prefer explicit reset fields, then the header, inner/outer retry_after and finally prose."""
+    payloads = (_error_obj(body), body)
+    for payload in payloads:
         if (reset := body_reset(payload)) is not None:
             return reset[1]
-        if (seconds := parse_retry_after_seconds(payload.get("retry_after"))) is not None:
+    for value in (response_headers, *(p.get("retry_after") for p in payloads)):
+        if (seconds := parse_retry_after_seconds(value)) is not None:
             return seconds
-    if (seconds := parse_retry_after_seconds(response_headers)) is not None:
-        return seconds
     return reset_delay_from_message(error_msg)
 
 

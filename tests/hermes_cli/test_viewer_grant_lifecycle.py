@@ -47,6 +47,19 @@ def test_signing_out_ends_that_browsers_grant_and_leaves_the_others(gated, grant
     assert desk.get("/api/auth/me").status_code == 200
 
 
+def test_revoked_cookie_gets_only_signed_out_status_after_restart(gated, grants):
+    app = gated.server.app
+    browser = gated.browser()
+    _sign_in_with_oauth(browser)
+    assert "install_id" in browser.get("/api/status").json()
+    row, = grants.inventory(app)
+    grants.revoke(app, row["id"])
+    grants._reset_for_tests()
+    public = browser.get("/api/status").json()
+    assert browser.get("/api/auth/me").status_code == 401
+    assert "profiles" not in public and "install_id" not in public
+
+
 def test_failed_logout_clears_cookies_without_claiming_a_durable_revocation(gated, grants, monkeypatch):
     monkeypatch.setattr(gated.server.app.state, "ui_surface", "dashboard")
     browser = gated.browser()

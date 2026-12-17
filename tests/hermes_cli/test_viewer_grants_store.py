@@ -99,6 +99,22 @@ def test_concurrent_processes_lose_no_grant_or_revocation(vg, tmp_path):
 
 @pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
                     reason="needs POSIX directory permissions that bind the caller")
+def test_full_inventory_preserves_live_devices_and_allows_refresh_and_revoke(vg, tmp_path, monkeypatch):
+    monkeypatch.setattr(vg, "_MAX_GRANTS", 1)
+    conn = _conn(tmp_path)
+    first = vg.issue(conn, _session("at-1", "rt-1"), kind="browser")
+    with pytest.raises(vg.PersistenceError, match="full"):
+        vg.issue(conn, _session("at-2", "rt-2"), kind="browser")
+    with pytest.raises(vg.PersistenceError, match="full"):
+        vg.rotate(conn, "legacy", _session("at-3", "rt-3"))
+    assert vg.rotate(conn, "rt-1", _session("at-4", "rt-4"))
+    vg._reset_for_tests()
+    assert vg.grant_of(conn, "at-4") == first
+    vg.revoke(conn, first)
+    assert vg.refused(conn, "at-1") and vg.refused(conn, "at-4")
+    assert vg.issue(conn, _session("at-2", "rt-2"), kind="browser")
+
+
 def test_a_revoke_that_cannot_be_saved_is_not_reported_done(vg, tmp_path):
     """The revoke route answers 503, not ok, when the list cannot be written; this process refuses
     the device meanwhile, the file still says what it said, and a retry once writable saves it. A

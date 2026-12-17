@@ -310,9 +310,19 @@ def _prune_locked(store: _Store) -> None:
             for d in [d for d, until in grant.digests.items() if until <= now]:
                 del grant.digests[d]
                 store.by_digest.pop(d, None)
-    live = [g for g in store.grants.values() if not g.revoked_at]
-    for grant in sorted(live, key=lambda g: g.last_contact)[: max(0, len(live) - _MAX_GRANTS)]:
-        _forget_locked(store, grant)
+
+
+class DeviceListFull(PersistenceError):
+    """Every live login must remain individually revocable."""
+
+
+def _admit_locked(store: _Store, grant: _Grant) -> None:
+    # Under the same cross-process lock as the write. Existing devices can still
+    # refresh at capacity; only a new login or first-time enrollment needs a slot.
+    _prune_locked(store)
+    if sum(not g.revoked_at for g in store.grants.values()) >= _MAX_GRANTS:
+        raise DeviceListFull("The device list is full. Sign out a device on the host before signing in again.")
+    store.grants[grant.id] = grant
 
 
 def _forget_locked(store: _Store, grant: _Grant) -> None:
@@ -410,7 +420,7 @@ def issue(request, session, *, kind: str, bound_to: Optional[str] = None) -> Opt
     with _lock:
         try:
             with _changing(request) as store:
-                store.grants[grant.id] = grant
+                _admit_locked(store, grant)
                 _link_locked(store, grant, session)
         except PersistenceError:
             if (store := _stores.get(_home_of(request))) is not None:
@@ -441,7 +451,7 @@ def rotate(request, old_refresh_token: str, session, *, kind: str = "browser",
             grant = _new_grant(request, session, kind, bound_to)
             if grant is None:
                 return True
-            store.grants[grant.id] = grant
+            _admit_locked(store, grant)
             grant.digests[_digest(old_refresh_token)] = grant.created_at + _TOKEN_LIFETIME
             store.by_digest[_digest(old_refresh_token)] = grant.id
         _link_locked(store, grant, session)

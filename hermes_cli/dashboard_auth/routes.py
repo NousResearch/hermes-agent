@@ -179,6 +179,8 @@ def _clear_pkce(resp, request: Request) -> None:
 def _require_device_store():
     try:
         yield
+    except viewer_grants.DeviceListFull as exc:
+        raise _http(503, str(exc)) from exc
     except viewer_grants.PersistenceError as exc:
         raise _http(503, "Could not save the signed-in device. Try signing in again.") from exc
 

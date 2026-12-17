@@ -255,7 +255,9 @@ def peek_session(request: Request):
     access_token, _rt = read_session_cookies(request, gateway)
     if not access_token and not _rt:
         return _session_token_header_session(request)
-    if not access_token or (webapp_sign_in.applies(request) and not webapp_sign_in.check(request)):
+    if not access_token or viewer_grants.refused(request, access_token, _rt):
+        return None
+    if webapp_sign_in.applies(request) and not webapp_sign_in.check(request):
         return None
     provider_hint = read_session_provider(request, gateway)
     try:
@@ -273,6 +275,8 @@ async def _serve_refreshed(request: Request, call_next, new_session, provider: s
     try:
         active = viewer_grants.rotate(request, old_refresh_token, new_session, kind="browser",
                                       bound_to=webapp_sign_in.sign_in_of(request))
+    except viewer_grants.DeviceListFull as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=503)
     except viewer_grants.PersistenceError:
         return JSONResponse({"detail": "Could not save the refreshed device session. Sign in again."}, status_code=503)
     if not active:

@@ -204,6 +204,21 @@ class MessageEvent:
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
 
+    def _gateway_drop(self, reason: str):
+        """Record a terminal pre-admission refusal; callers return its implicit None."""
+        self._gateway_drop_reason = reason
+
+    def _gateway_accept(self, result=None):
+        """Record accepted admission and return the caller's early-exit result."""
+        self._gateway_accepted = True
+        return result
+
+    def _gateway_accept_or_drop(self, accepted: bool, drop_reason: str) -> None:
+        if accepted:
+            self._gateway_accepted = True
+        else:
+            self._gateway_drop_reason = drop_reason
+
     @property
     def gateway_status(self) -> str:
         """Transport disposition after handle_message returns. ACK transfers ownership

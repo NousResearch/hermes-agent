@@ -604,7 +604,7 @@ jobs:
   macos-gui:
     name: ${{ matrix.name }}
     if: ${{ !cancelled() && needs.generate-matrix.result == 'success' && needs.generate-matrix.outputs.macos-gui-legs != '0' }}
-    needs: [generate-matrix, prepare-inputs]
+    needs: [pick-releases, generate-matrix, prepare-inputs]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.generate-matrix.outputs.macos-gui) }}
@@ -613,7 +613,7 @@ jobs:
       commit: ${{ inputs.commit }}
       tested-commit: ${{ inputs.tested-commit }}
       inputs-artifact: install-e2e-inputs-macos
-      pm-fetch-artifact: install-e2e-pm-fetch-macos
+      pm-fetch-artifact: ${{ needs.pick-releases.outputs.candidate == github.sha && 'install-e2e-pm-fetch-macos' || '' }}
       install-method: ${{ matrix.install_method }}
       update-method: ${{ matrix.update_method }}
       install-ref: ${{ matrix.install_ref }}

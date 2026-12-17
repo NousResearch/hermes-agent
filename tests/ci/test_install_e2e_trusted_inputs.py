@@ -100,3 +100,9 @@ def test_preparation_only_runs_checkout_dependent_steps_for_the_workflow_revisio
             ctx["steps"][key] = {"outcome": outcome}
         expected = {"checkout", "tools", "tools-retry", "pm-fetch", "pm-upload"} if warm else set()
         assert ran == expected | {"fetch", "upload"}
+
+        # Only direct dependencies expose outputs to a reusable workflow caller.
+        gui = jobs["macos-gui"]
+        ctx["needs"] = {key: ctx["needs"].get(key, {}) for key in gui["needs"]}
+        archive = gha.render(gui["with"]["pm-fetch-artifact"], ctx)
+        assert archive == ("install-e2e-pm-fetch-macos" if "pm-upload" in ran else "")

@@ -58,7 +58,7 @@ def check_runtime(project_root: Path) -> str | None:
     if (Path(project_root) / ".git").exists() and read_install_stamp(project_root).get("updateMechanism") != "self":
         return None  # A developer's checkout does not owe managed products.
 
-    problems = pm.activate(venv_current=_LAUNCH_CURRENCY.get(Path(project_root).resolve()))
+    problems = pm.activate(venv_current=_LAUNCH_CURRENCY.pop(Path(project_root).resolve(), None))
     if not problems:
         return None
     steward = sealed_steward(Path(project_root))
@@ -526,8 +526,9 @@ def _relaunch_target(root: Path, python: Path, *, same: bool) -> Path | None:
     return python
 
 
-# install root -> the currency verdict this launch computed before activation. check_runtime reads
-# it instead of recomputing the same stamp a second later in the same process.
+# install root -> the currency verdict this launch computed before activation. check_runtime consumes
+# it instead of recomputing the same stamp a second later in the same process; a launch that then
+# runs the owed update tail drops it, since the tail's maintenance may change what is current.
 _LAUNCH_CURRENCY: dict[Path, bool] = {}
 
 
@@ -672,6 +673,7 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
                 # child) still runs.
                 if not lock.acquire_checkout(root):
                     raise RuntimeError("an update is still running; wait for it to exit, then relaunch Hermes")
+                _LAUNCH_CURRENCY.pop(root, None)
                 _finish_source_update(root, current=current, pending=pending)
         finally:
             lock.release()

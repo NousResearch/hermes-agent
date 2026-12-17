@@ -24,6 +24,19 @@ test('normalizeActiveWork keeps untitled sessions in the count', () => {
   assert.deepEqual(normalizeActiveWork({ count: 3, titles: ['Fix login'] }), { count: 3, titles: ['Fix login'] })
 })
 
+test('a chat named by its first prompt lists as one short bullet', () => {
+  const prompt =
+    'Summarize the release notes for the team\n\nthen draft the changelog entry for every package we touched this week'
+  const work = normalizeActiveWork({ count: 1, titles: [prompt] })
+  const detail = quitPromptFor(work, false, false, { backendPlace: 'local' })?.detail ?? ''
+  const bullet = detail.split('\n')[0]
+
+  assert.ok(bullet.startsWith('• Summarize the release notes for the team then draft'), bullet)
+  assert.ok(bullet.endsWith('…'), bullet)
+  assert.ok([...bullet].length <= 82, bullet)
+  assert.doesNotMatch(detail, /more/)
+})
+
 test('mergeActiveWork de-dupes a session two windows both report', () => {
   const merged = mergeActiveWork([
     { count: 2, titles: ['Fix login', 'Ship docs'] },

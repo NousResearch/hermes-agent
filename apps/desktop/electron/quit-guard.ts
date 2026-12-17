@@ -11,6 +11,25 @@
 // backend, so those prompts say so instead of warning about lost work (#79579).
 
 const MAX_LISTED = 4
+const MAX_TITLE_CHARS = 80
+
+/**
+ * One dialog bullet per chat. A chat that has no title yet is named by its
+ * first prompt (as in the sidebar), which can run long or span lines; either
+ * would break the bullet list, so fold whitespace and clip.
+ */
+function listedTitle(title: string): string {
+  const flat = title.replace(/\s+/g, ' ').trim()
+  const chars = [...flat]
+
+  if (chars.length <= MAX_TITLE_CHARS) {
+    return flat
+  }
+
+  const head = chars.slice(0, MAX_TITLE_CHARS - 1).join('')
+
+  return `${head.trimEnd()}…`
+}
 
 export interface ActiveWork {
   /** Titles of sessions running a turn. Untitled sessions contribute a count only. */
@@ -32,7 +51,7 @@ export function normalizeActiveWork(payload: unknown): ActiveWork {
   const titles = Array.isArray(raw.titles)
     ? raw.titles
         .filter((title): title is string => typeof title === 'string')
-        .map(title => title.trim())
+        .map(listedTitle)
         .filter(Boolean)
     : []
 
@@ -84,7 +103,11 @@ export interface BackendOwnershipInput {
  * backend all outlive it; but any server the app itself manages (another
  * window's SSH connection) might be where the turn is running, so it counts.
  */
-export function backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached = false }: BackendOwnershipInput): boolean {
+export function backendOwnedByApp({
+  ownedBackendCount,
+  primaryRouteKind,
+  primarySshAttached = false
+}: BackendOwnershipInput): boolean {
   return (primaryRouteKind === 'ssh' && !primarySshAttached) || ownedBackendCount > 0
 }
 

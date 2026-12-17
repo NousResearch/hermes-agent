@@ -48,6 +48,23 @@ describe('active work bridge', () => {
     expect(setActiveWork).toHaveBeenLastCalledWith({ count: 1, titles: [] })
   })
 
+  it('names a busy session that has no title yet by its preview, as the sidebar does', () => {
+    // Title generation is async (or off): a first turn runs with title null,
+    // and the sidebar row reads the first prompt instead. The quit dialog has
+    // to name the same chat, not fall back to "1 more".
+    $sessions.set([
+      { ...session('s1', null), preview: ' Summarize the release notes for the team ' },
+      { ...session('s2', '  '), preview: 'Ship docs' }
+    ])
+    publishSessionState('runtime-1', busy('s1', true))
+    publishSessionState('runtime-2', busy('s2', true))
+
+    expect(setActiveWork).toHaveBeenLastCalledWith({
+      count: 2,
+      titles: ['Summarize the release notes for the team', 'Ship docs']
+    })
+  })
+
   it('drops back to nothing when the turn ends', () => {
     $sessions.set([session('s1', 'Fix login')])
     publishSessionState('runtime-1', busy('s1', true))

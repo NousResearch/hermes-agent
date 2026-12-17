@@ -19,7 +19,13 @@ import { $voiceStreamPaintOwners } from '@/store/voice-stream-paint'
 const $activeWork = computed(
   [$workingSessionIds, $sessions, $voiceStreamPaintOwners],
   (workingIds, sessions, voiceOwners): HermesActiveWork => {
-    const titleById = new Map(sessions.map(session => [session.id, session.title?.trim() ?? '']))
+    // Name each chat the way its sidebar row does (`sessionTitle`): a turn can
+    // run before its title exists (title generation is async, or off), and the
+    // row then reads the first prompt. A title-only lookup left the quit
+    // dialog saying "1 more" for the chat the sidebar showed by name.
+    const titleById = new Map(
+      sessions.map(session => [session.id, session.title?.trim() || session.preview?.trim() || ''])
+    )
 
     return {
       count: workingIds.length,

@@ -8,6 +8,9 @@ import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
+from agent.runtime_session_store import WorkerPersistenceError
+from agent.subagents.background import dropped_reports_for_session
+from persistence.core.errors import PersistenceError
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -303,9 +306,6 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
     live = {e["subagent_id"] for e in entries}
     entries += [w for w in waiting_entries(parent_agent) if w["subagent_id"] not in live]
     payload: dict[str, Any] = {"action": "list", "count": len(entries), "subagents": entries}
-    from agent.runtime_session_store import WorkerPersistenceError
-    from agent.subagents.background import dropped_reports_for_session
-    from persistence.core.errors import PersistenceError
     try:
         drops = dropped_reports_for_session(str(getattr(parent_agent, "session_id", "") or ""))
     except (PersistenceError, WorkerPersistenceError):

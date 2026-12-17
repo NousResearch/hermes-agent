@@ -1,6 +1,6 @@
 'use client'
 
-import { TextMessagePartProvider, useMessagePartText } from '@assistant-ui/react'
+import { TextMessagePartProvider, useAuiState, useMessagePartText } from '@assistant-ui/react'
 import {
   type StreamdownTextComponents,
   StreamdownTextPrimitive,
@@ -578,6 +578,12 @@ function HugeTextFallback({ containerClassName, text }: { containerClassName?: s
 // once and every code subtree remounts. Only the consumers below re-render.
 const MarkdownStreamingContext = createContext(false)
 
+// Whether the MESSAGE owning this part is still running. assistant-ui marks a
+// text part complete as soon as any later part follows it, so a fence can read
+// as settled while its reply is still streaming; artifact registration must
+// wait for the whole message, or a half-streamed fence becomes a version.
+const MessageRunningContext = createContext(false)
+
 const parseSettledMarkdownIntoBlocksCached = (markdown: string) => parseMarkdownIntoBlocksCached(markdown, false)
 
 /**
@@ -666,10 +672,11 @@ interface MarkdownCodeBlockProps extends SyntaxHighlighterProps {
 // which stays plain while streaming and highlights once the stream ends.
 function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlockProps) {
   const streaming = useContext(MarkdownStreamingContext)
+  const messageRunning = useContext(MessageRunningContext)
   const artifact = artifacts ? detectArtifact(props.language, props.code) : null
 
   if (artifact) {
-    return <ArtifactCard code={props.code} detection={artifact} streaming={streaming} />
+    return <ArtifactCard code={props.code} detection={artifact} streaming={streaming || messageRunning} />
   }
 
   // Foreign text never draws: a ```svg or ```mermaid fence shows its source.
@@ -922,8 +929,13 @@ export function MarkdownTextContent({ isRunning, text, ...surfaceProps }: Markdo
 
 const MarkdownTextImpl = () => {
   const textDirection = useForcedTextDirection()
+  const messageRunning = useAuiState(s => s.message.status?.type === 'running')
 
-  return <MarkdownTextSurface textDirection={textDirection} />
+  return (
+    <MessageRunningContext value={messageRunning}>
+      <MarkdownTextSurface textDirection={textDirection} />
+    </MessageRunningContext>
+  )
 }
 
 export const MarkdownText = memo(MarkdownTextImpl)

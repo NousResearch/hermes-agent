@@ -91,8 +91,53 @@ def test_tool_turn_without_agent_message_runs_one_continuation():
     assert result["api_calls"] == 2
     assert result["completed"] is True
     assert result["final_response"] == "All checks passed."
+    assert agent.session_api_calls == 2
+    assert agent.session_total_tokens == 285
+    assert agent.session_input_tokens == 260
+    assert agent.session_output_tokens == 25
     assert [m["role"] for m in messages] == ["user", "assistant", "tool", "assistant"]
     assert all(m.get("content") != _CODEX_EMPTY_TOOL_TURN_CONTINUATION for m in messages)
+
+
+def test_continuation_preserves_first_turn_usage_when_summary_has_none():
+    first_turn = TurnResult(
+        final_text="",
+        projected_messages=[
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c1"}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "OK"},
+        ],
+        tool_iterations=1,
+        turn_id="turn-1",
+        thread_id="thread-1",
+        token_usage_last={"inputTokens": 120, "outputTokens": 15, "totalTokens": 135},
+    )
+    continuation_turn = TurnResult(
+        final_text="Done.",
+        projected_messages=[{"role": "assistant", "content": "Done."}],
+        tool_iterations=0,
+        turn_id="turn-2",
+        thread_id="thread-1",
+        token_usage_last=None,
+    )
+    session = MagicMock()
+    session.ensure_started.return_value = "thread-1"
+    session.run_turn.side_effect = [first_turn, continuation_turn]
+    agent = _make_agent(session)
+
+    result = run_codex_app_server_turn(
+        agent,
+        user_message="Do work",
+        original_user_message="Do work",
+        messages=[{"role": "user", "content": "Do work"}],
+        effective_task_id="task-1b",
+    )
+
+    assert result["api_calls"] == 2
+    assert result["completed"] is True
+    assert agent.session_api_calls == 2
+    assert agent.session_total_tokens == 135
+    assert agent.session_input_tokens == 120
+    assert agent.session_output_tokens == 15
 
 
 def test_continuation_does_not_loop_if_second_turn_is_also_empty():
@@ -171,5 +216,8 @@ def test_continuation_error_preserves_first_turn_tool_work_and_retires_session()
 
     assert session.run_turn.call_count == 2
     assert result["api_calls"] == 2
+    assert result["completed"] is False
+    assert result["partial"] is True
+    assert result["error"] == "Codex summary continuation failed after tool execution."
     assert agent._codex_session is None
     assert [m["role"] for m in messages] == ["user", "assistant", "tool"]

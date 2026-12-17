@@ -821,7 +821,7 @@ def _merge_codex_continuation_turn(first: Any, continuation: Any) -> Any:
         turn_id=getattr(continuation, "turn_id", None) or getattr(first, "turn_id", None),
         thread_id=getattr(continuation, "thread_id", None) or getattr(first, "thread_id", None),
         submitted_user_text=getattr(first, "submitted_user_text", None),
-        token_usage_last=getattr(continuation, "token_usage_last", None) or getattr(first, "token_usage_last", None),
+        token_usage_last=getattr(continuation, "token_usage_last", None),
         model_context_window=getattr(continuation, "model_context_window", None) or getattr(first, "model_context_window", None),
         compacted=bool(getattr(first, "compacted", False) or getattr(continuation, "compacted", False)),
         should_retire=bool(getattr(first, "should_retire", False) or getattr(continuation, "should_retire", False)),
@@ -872,10 +872,11 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
                 user_input=_CODEX_EMPTY_TOOL_TURN_CONTINUATION,
                 model=wire_model, reasoning_effort=effort,
                 service_tier=service_tier)
+            _record_codex_app_server_usage(agent, turn, messages=messages)
             turn = _merge_codex_continuation_turn(turn, continuation)
         except Exception:
             logger.warning("codex app-server continuation turn failed; preserving initial tool work", exc_info=True)
-            _close_codex_session(agent)
+            turn.error = "Codex summary continuation failed after tool execution."
             turn.should_retire = True
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool

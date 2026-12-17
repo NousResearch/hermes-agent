@@ -254,31 +254,29 @@ async def test_an_overlapping_retry_with_another_key_is_still_refused(owner, fir
 PROMPT = 'HERMES_EPHEMERAL_SYSTEM_PROMPT'  # kept by the rules of a client the gateway did not prove local
 
 
-@pytest.mark.asyncio
-async def test_a_refused_retry_names_the_request_field_that_changed(owner):
-    """The refusal is the client's only clue (#167404): a retry under the same id that changed its
-    model names the divergent keys instead of the bare "same frozen request"."""
-    from persistence.core.errors import AuthorityRefusal
-    home, authority, connection = owner
-    _create(authority, connection, _params(home, model='same-name'))
-    with pytest.raises(AuthorityRefusal) as refused:
-        _create(authority, connection, _params(home, model='other-model'))
-    assert refused.value.reason == 'invalid_params'
-    assert refused.value.detail == (
-        'a resumed request_id must carry the same frozen request; changed: model, model_requested')
+SECRET = 'sk-never-echoed-4f2a'
 
 
 @pytest.mark.asyncio
-async def test_a_refused_retry_names_a_changed_client_env_without_its_values(owner):
-    """A changed client environment is one field, never a value dump: the refusal names
-    ``client_env`` and carries no environment name or value (#167404)."""
+@pytest.mark.parametrize('first, second, changed', [
+    ({'model': 'same-name'}, {'model': 'other-model'}, 'model, model_requested'),
+    ({'model': 'alias-key', 'client_env': {PROMPT: 'P'}}, {'model': 'alias-key', 'client_env': {PROMPT: SECRET}},
+     'client_env'),
+    ({'model': 'm'}, {'model': 'm', 'project_id': None}, 'project_id'),
+    ({'model': 'm', 'project_id': None}, {'model': 'm'}, 'project_id'),
+    ({'model': 'm'}, {'model': 'n', 'project_id': None, 'base_url': f'http://{SECRET}.invalid/v1'},
+     'base_url, model, project_id'),
+])
+async def test_a_refused_retry_names_every_changed_field_and_no_value(owner, first, second, changed):
+    """The refusal is the client's only clue (#167404): it names each divergent key, an explicit
+    ``null`` against an omitted key included, and never a value (one may be a credential)."""
     from persistence.core.errors import AuthorityRefusal
     home, authority, connection = owner
-    _create(authority, connection, _params(home, model='alias-key', client_env={PROMPT: 'P'}))
+    _create(authority, connection, _params(home, **first))
     with pytest.raises(AuthorityRefusal) as refused:
-        _create(authority, connection, _params(home, model='alias-key', client_env={PROMPT: 'Q'}))
-    assert refused.value.detail == (
-        'a resumed request_id must carry the same frozen request; changed: client_env')
+        _create(authority, connection, _params(home, **second))
+    assert (refused.value.reason, refused.value.field) == ('invalid_params', 'request_id')
+    assert refused.value.detail == f'a resumed request_id must carry the same frozen request; changed: {changed}'
 
 
 @pytest.mark.asyncio

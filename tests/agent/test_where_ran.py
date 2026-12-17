@@ -190,3 +190,44 @@ def test_child_tool_retains_its_kind_and_eviction_cannot_make_parent_local(monke
     assert receipt(sid).steps[-1].kind == "web"
     note_tool_call(_sid(), "terminal", "local")
     assert receipt(sid).verdict is Verdict.UNKNOWN
+
+
+def _charge_text(calls: list[tuple]) -> str:
+    sid = _sid()
+    for cost, status in calls:
+        note_model_call(sid, kind="planner", model="m", base_url=_ENDPOINTS["cloud"], ok=True, cost_usd=cost,
+                        cost_status=status)
+    return receipt_lines(receipt(sid))[2]
+
+
+def test_charge_keeps_tiny_known_zero_included_and_unpriced_calls_apart():
+    """A positive amount never reads as zero, a known $0 is a price, and unpriced calls never hide in an estimate."""
+    assert "~$<0.0001 estimated" in _charge_text([(0.000001, "estimated")])
+    assert "$0.00 estimated" in _charge_text([(0.0, "actual")]) and "unknown" not in _charge_text([(0.0, "actual")])
+    assert _charge_text([(None, "included")]).endswith("included in plan")
+    assert _charge_text([(None, "unknown"), (None, None)]).endswith("price unknown")
+    for bad in (float("nan"), float("inf"), -1.0, True, "0.5"):  # never summed: the call stays unpriced
+        assert _charge_text([(bad, "estimated")]).endswith("price unknown")
+    mixed = _charge_text([(0.25, "estimated"), (None, "unknown"), (None, "included")])
+    assert mixed.endswith("~$0.25 estimated, included in plan, 1 call(s) unpriced")
+
+
+def test_worker_round_trip_preserves_pricing_and_rejects_invalid_numbers():
+    import math
+    from agent.where_ran import export_observations, merge_observations
+
+    worker = _sid()
+    for cost, status in [(0.0, "actual"), (None, "unknown"), (None, "included")]:
+        note_model_call(worker, kind="planner", model="m", base_url=_ENDPOINTS["cloud"], ok=True, cost_usd=cost,
+                        cost_status=status)
+    payload = export_observations([worker])
+    owner = _sid()
+    assert merge_observations(owner, payload)
+    (step,) = receipt(owner).steps
+    assert (step.calls, step.priced, step.included, step.cost_usd) == (3, 1, 1, 0.0)
+    assert receipt_lines(receipt(owner))[2] == receipt_lines(receipt(worker))[2]
+
+    (good,) = payload["steps"]
+    for bad in ({"cost_usd": math.nan}, {"cost_usd": math.inf}, {"cost_usd": -0.5}, {"cost_usd": True},
+                {"priced": 3}, {"included": False}, {"cost_usd": 0.5, "priced": 0}):
+        assert not merge_observations(_sid(), payload | {"steps": [good | bad]}), bad

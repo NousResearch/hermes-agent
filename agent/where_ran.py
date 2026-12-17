@@ -23,16 +23,19 @@ The ledger is in memory, per process, keyed by session id and bounded (oldest se
 from __future__ import annotations
 
 import ipaddress
+import math
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from enum import Enum
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, TypeGuard
 from urllib.parse import urlparse
 
 from hermes_constants import hermes_home_key
 
 from agent.i18n import t
+from agent.usage_pricing import format_cost_label
 
 __all__ = [
     "HOST_TOOLS",
@@ -103,8 +106,9 @@ class Step:
     task: str = ""
     calls: int = 0
     failed: int = 0
-    cost_usd: float = 0.0
-    included: bool = False
+    cost_usd: float = 0.0  # sum over the ``priced`` calls
+    priced: int = 0  # successful calls with a known amount (a known $0 included)
+    included: int = 0  # successful calls a subscription covers
 
 
 @dataclass
@@ -193,9 +197,16 @@ def note_model_call(
             step.failed += 1
             return
         step.calls += 1
-        if cost_usd:
+        if cost_status == "included":
+            step.included += 1
+        elif cost_status != "unknown" and _amount(cost_usd):
+            step.priced += 1
             step.cost_usd += float(cost_usd)
-        step.included = step.included or cost_status == "included"
+
+
+def _amount(value: Any) -> TypeGuard[float]:
+    """A dollar amount a receipt can sum: a finite, non-negative real number (never a bool or a string)."""
+    return type(value) in (int, float) and math.isfinite(value) and 0 <= value < 1e9
 
 
 def receipt_session_id(agent: Any) -> str:
@@ -414,13 +425,21 @@ def _what(step: Step) -> str:
 
 
 def _charge(step: Step) -> str:
+    """What *step*'s successful calls cost: an estimate over the priced ones (a known $0 included), the calls a
+    plan covers, and how many had no price. Unpriced calls are never folded into the estimate."""
     if step.kind not in {"planner", "auxiliary", "subagent"} or not step.calls:
         return ""
-    if step.cost_usd > 0:
-        return t("where_ran.charge_estimate", cost=f"{step.cost_usd:.4f}")
+    unpriced = max(0, step.calls - step.priced - step.included)
+    if unpriced == step.calls:
+        return t("where_ran.charge_unknown")
+    parts = []
+    if step.priced:
+        parts.append(t("where_ran.charge_estimate", cost=format_cost_label(Decimal(str(step.cost_usd)))))
     if step.included:
-        return t("where_ran.charge_included")
-    return t("where_ran.charge_unknown")
+        parts.append(t("where_ran.charge_included"))
+    if unpriced:
+        parts.append(t("where_ran.charge_unpriced", count=unpriced))
+    return ", ".join(parts)
 
 
 def _step_line(step: Step) -> str:
@@ -473,17 +492,17 @@ def agent_receipt_lines(agent: Any, messages: Iterable[Any]) -> list[str]:
 # what it observed (``export_observations``) before its result frame; the owner adds it to the session of the
 # execution it verified (``merge_observations``). The frame names no session: a worker can only add to its own.
 
-_WIRE_VERSION = 1
+_WIRE_VERSION = 2
 _WIRE_MAX_STEPS = 256
 _WIRE_MAX_TEXT = 512
 _WIRE_KINDS = frozenset(_KIND_LABELS)
-_WIRE_STEP_FIELDS = frozenset({"kind", "name", "host", "place", "task", "calls", "failed", "cost_usd", "included"})
+_WIRE_STEP_FIELDS = frozenset({"kind", "name", "host", "place", "task", "calls", "failed", "cost_usd", "priced", "included"})
 
 
 def _wire_step(step: Step) -> dict:
     return {"kind": step.kind, "name": step.name[:_WIRE_MAX_TEXT], "host": step.host[:_WIRE_MAX_TEXT],
             "place": step.place.value, "task": step.task[:_WIRE_MAX_TEXT], "calls": step.calls,
-            "failed": step.failed, "cost_usd": step.cost_usd, "included": step.included}
+            "failed": step.failed, "cost_usd": step.cost_usd, "priced": step.priced, "included": step.included}
 
 
 def export_observations(session_ids: Iterable[str]) -> dict:
@@ -515,15 +534,17 @@ def _accept_wire_step(raw: Any) -> Optional[Step]:
     if any(not isinstance(raw[k], str) or len(raw[k]) > _WIRE_MAX_TEXT for k in ("name", "host", "task", "place")):
         return None
     cost = raw["cost_usd"]
-    if (not _count(raw["calls"]) or not _count(raw["failed"]) or type(raw["included"]) is not bool
-            or type(cost) not in (int, float) or not 0 <= cost < 1e9):
+    counts = [raw[k] for k in ("calls", "failed", "priced", "included")]
+    if (not all(map(_count, counts)) or raw["priced"] + raw["included"] > raw["calls"] or not _amount(cost)
+            or (cost and not raw["priced"])):
         return None
     try:
         place = Place(raw["place"])
     except ValueError:
         return None
     return Step(kind=raw["kind"], name=raw["name"], host=raw["host"], place=place, task=raw["task"],
-                calls=raw["calls"], failed=raw["failed"], cost_usd=float(cost), included=raw["included"])
+                calls=raw["calls"], failed=raw["failed"], cost_usd=float(cost), priced=raw["priced"],
+                included=raw["included"])
 
 
 def merge_observations(session_id: str, payload: Any) -> bool:
@@ -554,6 +575,7 @@ def merge_observations(session_id: str, payload: Any) -> bool:
             entry.calls += step.calls
             entry.failed += step.failed
             entry.cost_usd += step.cost_usd
-            entry.included = entry.included or step.included
+            entry.priced += step.priced
+            entry.included += step.included
         ledger.observed_tools += payload["observed_tools"]
     return True

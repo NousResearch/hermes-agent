@@ -224,6 +224,35 @@ def test_dispatch_is_noted_once_on_the_route_it_left_on(monkeypatch):
     note_failed_attempt(failed)  # a second handler on the same request adds nothing
     assert _failed_by_route(failed.session_id) == {"primary-model": 1}
 
+    # An interrupted call or a reply discarded for a redirect bypasses both normal handlers.
+    # Count it now, not when a later request fails to build (possibly in a different chat).
+    for crossed in (False, True):
+        dropped = _agent(f"test-{uuid.uuid4().hex}")
+        dropped.thinking_callback = None
+        dropped.platform, dropped.api_mode = "", "chat_completions"
+        dropped._has_pending_redirect = lambda crossed=crossed: crossed
+        dropped.clear_interrupt = lambda **kwargs: True
+
+        def discard(*args, redirect=crossed, **kwargs):
+            if redirect:
+                return SimpleNamespace()
+            raise InterruptedError
+
+        monkeypatch.setattr(middleware, "run_llm_execution_middleware", discard)
+        try:
+            verdict = call_phase.perform_api_call(
+                dropped, api_kwargs={}, _original_api_kwargs={}, _llm_middleware_trace=[], _moa_prepared_request=None,
+                _retry=TurnRetryState(), thinking_spinner=None, retry_count=0, api_call_count=1, api_request_id="r",
+                effective_task_id="t", turn_id="u", interrupted=False)
+        except InterruptedError:
+            assert not crossed
+        else:
+            assert crossed and verdict.action == "break"
+        assert _failed_by_route(dropped.session_id) == {"primary-model": 1}
+        dropped.session_id = f"test-{uuid.uuid4().hex}"
+        note_failed_attempt(dropped)
+        assert receipt(dropped.session_id).verdict is Verdict.NOTHING
+
     # Answered after the switch: the answer came from the cloud route it was sent on.
     answered = MagicMock()
     answered.session_id, answered.model, answered.base_url, answered.session_api_calls = (

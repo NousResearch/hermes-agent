@@ -20,7 +20,7 @@ from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
 from agent.stream_diag import bind_turn_trace
 from agent.turn_failure_copy import site_copy, stamp_failure
-from agent.where_ran import begin_dispatch
+from agent.where_ran import begin_dispatch, note_failed_attempt
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -143,6 +143,9 @@ def perform_api_call(
             provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
             api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
         )
+    except InterruptedError:
+        note_failed_attempt(agent)
+        raise
     finally:
         with _bracket:
             if _model_request_active is not None:
@@ -152,6 +155,7 @@ def perform_api_call(
                 else agent._has_pending_redirect()
             )
     if _redirect_crossed_response:
+        note_failed_attempt(agent)
         # Response and redirect can cross threads: discard the now-stale
         # response and rebuild from the correction rather than lose it.
         thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)

@@ -1097,9 +1097,25 @@ When Hermes cannot get a participant identifier for a shared chat, it falls back
 
 By default, Hermes uses `group_sessions_per_user: true` in `config.yaml`. That means:
 
-- Alice and Bob can both talk to Hermes in the same Discord channel without sharing transcript history
+- Alice and Bob can both talk to Hermes in the same Discord channel, each in their own conversation: Bob's turns do not start with Alice's messages in context
 - one user's long tool-heavy task does not pollute another user's context window
 - a running turn is keyed to the sender that started it, but `/stop` still reaches it — see below
+
+Separate conversations are not private from each other. Everyone who talks to one agent shares
+that agent's history and memory:
+
+- the agent's `session_search` tool searches every session the agent has, so if Bob asks
+  "what did anyone say about the budget?", the agent can find and quote Alice's per-user
+  conversation (and your own CLI, TUI or Desktop chats)
+- built-in memory (`MEMORY.md`, `USER.md`) is one store per agent, read in every member's turns
+- anyone with operator access to the agent (the CLI, Desktop, the dashboard) can open every
+  member's conversation
+
+Hermes has no managed per-member assignment: you cannot give a group of people one agent
+configuration while keeping each person's conversations hidden from the others and from the
+person who manages it. To keep people apart, give each of them their own
+[profile](./profiles.md) (its own bot, sessions, memory and credentials), or only admit people who
+may see each other's conversations with this agent.
 
 `/stop` means "stop what is running in this chat": it first tries the caller's own session key,
 then any live turn in this chat — other participants' runs in the caller's own thread included —

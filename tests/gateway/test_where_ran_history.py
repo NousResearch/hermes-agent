@@ -73,3 +73,23 @@ def test_cli_usage_shows_a_failed_only_receipt(capsys, monkeypatch):
     assert where_ran.t("cli.usage.no_api_calls") in out
     assert where_ran.t("where_ran.header") in out and where_ran.t("where_ran.failed", count=1) in out
     assert where_ran.t("where_ran.verdict_cloud") in out
+
+
+def test_classic_usage_keeps_limits_when_gateway_receipt_is_malformed(monkeypatch, capsys):
+    from cli import HermesCLI
+    from hermes_cli import gateway_side
+
+    cli = HermesCLI.__new__(HermesCLI)
+    cli.session_id = "usage-test"
+    cli.agent = SimpleNamespace(session_api_calls=0)
+    monkeypatch.setattr(HermesCLI, "_print_usage_account_blocks", lambda self: print("plan limits") or True)
+    gateway = SimpleNamespace()
+    monkeypatch.setattr(gateway_side, "connection_for", lambda cli: gateway)
+    for answer in (None, {"lines": "bad"}, {"lines": ["partial", 0]}, ["bad"], {"lines": ["valid"]}):
+        gateway.call = lambda *args, reply=answer, **kwargs: reply
+        cli._show_usage()
+        out = capsys.readouterr().out
+        if answer == {"lines": ["valid"]}:
+            assert "valid" in out and out.endswith("plan limits\n")
+        else:
+            assert out == "plan limits\n"

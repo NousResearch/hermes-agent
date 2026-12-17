@@ -918,7 +918,10 @@ class CLIInfoMixin:
                 answer = connection.call("session.where_ran", session_id=self.session_id) or {}
             except GatewayClientError:
                 return []
-            return [] if answer.get("verdict") == "nothing" else list(answer.get("lines") or [])
+            if not isinstance(answer, dict) or answer.get("verdict") == "nothing":
+                return []
+            lines = answer.get("lines")
+            return lines if isinstance(lines, list) and all(isinstance(line, str) for line in lines) else []
         from agent.where_ran import session_receipt
         from gateway.session_usage import receipt_block, receipt_history
         from persistence.core.errors import PersistenceError

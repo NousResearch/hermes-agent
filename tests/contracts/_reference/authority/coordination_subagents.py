@@ -267,7 +267,7 @@ class SubagentRecords:
         cancel = document.get("auto_cancel")
         if isinstance(cancel, dict) and cancel.get("state"):
             promised = False
-            if target == S.RESUMABLE:
+            if target in (S.RESUMABLE, S.COMPLETED):
                 target = S(cancel["state"])
                 document["auto_note"] = cancel.get("note")
                 if target == S.STOPPED:

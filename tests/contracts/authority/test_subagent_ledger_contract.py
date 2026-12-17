@@ -244,10 +244,11 @@ def test_hand_back_returns_a_claim_with_its_promise(coord):
     assert (row.state, row.document["auto_promised"], row.updated_at) == (S.RESUMABLE, True, T0 + 1)
 
 
-def test_hand_back_after_a_recorded_cancel_takes_the_cancel(coord):
+@pytest.mark.parametrize("returned", [S.RESUMABLE, S.COMPLETED])
+def test_hand_back_after_a_recorded_cancel_takes_the_cancel(coord, returned):
     _claimed(coord)
     assert coord.cancel_manual_subagent_claim(subagent_id="sa-1", state=S.STOPPED, note="dismissed by its parent", now=T0 + 2) is True
-    coord.hand_back_subagent(subagent_id="sa-1", state=S.RESUMABLE, promised=True)
+    coord.hand_back_subagent(subagent_id="sa-1", state=returned, promised=True)
     row = coord.get_subagent(subagent_id="sa-1")
     # CONTRACT: the cancel wins: its state and note, no debt, unpinned for stopped, claim marks gone.
     assert (row.state, row.pinned, row.document["auto_note"], row.document["auto_promised"]) == (S.STOPPED, False, "dismissed by its parent", False)

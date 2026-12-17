@@ -175,10 +175,8 @@ def _release_peer(parent_agent: Any, sid: str, record: dict[str, Any]) -> None:
     from agent.subagents.resumable import _db_path_for, _hand_back, _write
 
     def do(ledger):
-        row = ledger.get_subagent(subagent_id=sid)
-        cancel = row.document.get("auto_cancel") if row is not None else None
-        state = cancel.get("state") if isinstance(cancel, dict) and cancel.get("state") else record["state"]
-        _hand_back(ledger, sid, state, promised=False, owner_pid=os.getpid())
+        # The ledger applies any racing stop in the same transaction as the release.
+        _hand_back(ledger, sid, record["state"], promised=False, owner_pid=os.getpid())
     _write(_db_path_for(parent_agent), do)
 
 

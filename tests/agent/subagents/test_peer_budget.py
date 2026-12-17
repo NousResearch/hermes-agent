@@ -28,6 +28,10 @@ def test_budget_survives_owner_rebuild_and_refusals_cost_nothing(tmp_path):
         assert held is not None and peer_budget.finish(held, admitted=True)
     assert not peer_budget.finish(held, admitted=True)  # settling twice changes nothing
     assert peer_budget.used(first, "sa-target") == 2
+    rotated = _owner(tmp_path, "compressed")
+    rotated._session_db.get_compression_lineage = lambda sid: [first.session_id, sid]
+    assert peer_budget.used(rotated, "sa-target") == 2
+    assert peer_budget.reserve(rotated, "sa-target", 2) is None
 
     rebuilt = _owner(tmp_path)  # owner reconstructed: new object, same durable session
     assert peer_budget.reserve(rebuilt, "sa-target", 2) is None

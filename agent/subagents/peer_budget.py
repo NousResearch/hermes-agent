@@ -65,9 +65,25 @@ class Reservation:
 
 
 def _owner_session(owner: Any) -> Optional[str]:
-    """The durable key of *owner*: a session id string, or the ``session_id`` of an owner agent."""
+    """Share charges across compression successors, not separate forks or delegate children."""
+    from agent.runtime_session_store import is_worker_process
+    if is_worker_process():  # compute-only workers cannot write an owner ledger
+        return None
     sid = owner if isinstance(owner, str) else getattr(owner, "session_id", None)
-    return sid.strip() if isinstance(sid, str) and sid.strip() else None
+    if not isinstance(sid, str) or not sid.strip():
+        return None
+    store = getattr(owner, "persistence", None)
+    db = getattr(owner, "_session_db", None)
+    lookup = getattr(getattr(store, "lineage", None), "lineage", None) or getattr(db, "get_compression_lineage", None)
+    if callable(lookup):
+        try:
+            chain = lookup(sid)
+        except Exception:  # health: allow BLE001 -- no fresh budget when the owner lineage cannot be checked
+            logger.warning("Peer wake owner lineage unavailable", exc_info=True)
+            return None
+        if isinstance(chain, (list, tuple)) and chain and isinstance(chain[0], str):
+            return chain[0]
+    return sid.strip()
 
 
 def _profile_dir(owner: Any) -> Path:

@@ -107,3 +107,20 @@ class TestLoadHermesIndex:
 
         assert _load_hermes_index() == {"skills": [{"name": "from-docs"}]}
         assert asked == ["hermes-assets.nousresearch.com", "hermes-agent.nousresearch.com"]
+
+    def test_stalled_hosts_share_one_fetch_allowance(self, monkeypatch, tmp_path):
+        """Both hosts stalling must not outlast the single-URL 15s wait: search runs in a 30s fan-out."""
+        cache_file = self._isolate_cache(monkeypatch, tmp_path)
+        cache_file.write_text(json.dumps({"skills": [{"name": "stale"}]}))
+        old = time.time() - (HERMES_INDEX_TTL + 100)
+        os.utime(cache_file, (old, old))
+        waits = []
+
+        def fake_get(url, *args, timeout=None, **kwargs):
+            waits.append(timeout)
+            raise httpx.ReadTimeout("stalled")
+
+        monkeypatch.setattr("tools.skills_hub._ssrf_safe_http_get", fake_get)
+
+        assert _load_hermes_index() == {"skills": [{"name": "stale"}]}
+        assert len(waits) == 2 and sum(waits) <= 15.0

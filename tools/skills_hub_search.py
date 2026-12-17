@@ -68,9 +68,14 @@ def _fetch_hermes_index(url: str) -> Optional[dict]:
     Skills Hub. gzip/deflate first; the identity retry covers proxies that
     ignore the header and return Brotli anyway.
     """
+    # Split the old 15s fetch allowance so stale search still fits in the 30s fan-out.
+    deadline = time.monotonic() + 15.0 / len(HERMES_INDEX_URLS)
     for accept_encoding in ("gzip, deflate", "identity"):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
         try:
-            resp = hub()._skills_hub_http_get(url, timeout=15, headers={"Accept-Encoding": accept_encoding})
+            resp = hub()._skills_hub_http_get(url, timeout=remaining, headers={"Accept-Encoding": accept_encoding})
             if resp.status_code != 200:
                 logger.debug("Hermes index fetch from %s returned %d", url, resp.status_code)
                 return None

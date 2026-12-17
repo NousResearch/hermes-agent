@@ -10,6 +10,7 @@ pub mod adapters;
 pub mod background;
 pub mod bounded;
 pub mod local;
+pub mod machines;
 mod process_group;
 pub mod types;
 
@@ -20,6 +21,7 @@ pub use adapters::{
 pub use background::{BackgroundProcessRegistry, DEFAULT_BG_TIMEOUT_SECS};
 pub use bounded::{TRUNCATION_MARKER, build_clean_env, capture_bounded, try_build_clean_env};
 pub use local::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TIMEOUT_SECS, LocalTerminal, MAX_TIMEOUT_SECS};
+pub use machines::{MAX_REGISTERED_MACHINES, MachineBinding, MachineRegistry, MachineSpec};
 pub use process_group::kill_optional_process_group;
 pub use types::{
     BackgroundProcessInfo, ExecOutput, ExecRequest, PinnedCwd, ProcessCompletionEvent,
@@ -711,6 +713,31 @@ mod tests {
             assert!(terminal.validate().is_err(), "accepted {target:?}");
             assert!(terminal.build_argv(&request("true")).is_err());
         }
+    }
+
+    #[test]
+    fn machine_registry_builds_paired_ssh_terminals() {
+        let mut registry = MachineRegistry::new();
+        let entry = MachineSpec {
+            name: "edge-1".to_owned(),
+            target: "ops@example.com".to_owned(),
+            port: Some(2202),
+            identity_file: None,
+            default_cwd: Some("/srv/edge".to_owned()),
+            description: Some("edge worker".to_owned()),
+        };
+        let generation = registry.register(entry).unwrap();
+        assert_eq!(registry.list().len(), 1);
+
+        let (terminal, paired_generation) = registry.build_terminal("EDGE-1", 8192, 60).unwrap();
+        assert_eq!(paired_generation, generation);
+        let argv = terminal.build_argv(&request("uptime")).unwrap();
+        assert!(argv.contains(&"-p".to_owned()));
+        assert!(argv.contains(&"2202".to_owned()));
+        assert_eq!(
+            argv.last().map(String::as_str),
+            Some("cd -- '/srv/edge' && {\nuptime\n}")
+        );
     }
 
     #[test]

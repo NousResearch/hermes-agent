@@ -835,15 +835,26 @@ def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = Fa
         raw_keys, owner = [], None
     # Order-preserving dedupe of normalized keys.
     candidates = list(dict.fromkeys(k for k in (str(key or "").strip().lower() for key in raw_keys) if k))
+    from hermes_cli.named_accounts import AccountError, account_view, default_id
     for pool_key in candidates:
+        pin = default_id(pool_key)
         try:
-            if (pool := entry_scoped_pool(rp.load_pool(pool_key), pool_key, owner, base_url)) is None:
+            pool = entry_scoped_pool(rp.load_pool(pool_key), pool_key, owner, base_url)
+            if pin:
+                pool = account_view(pool, pin)
+            if pool is None:
                 continue
             entry = (pool.choose() if probe else pool.select()) if pool.has_credentials() else None
             pool_api_key = rp._pool_entry_api_key(entry) if entry is not None else ""
             if pool_api_key:
                 return pool_key, pool, pool_api_key
+            if pin:
+                raise AccountError("Selected account is unavailable for this endpoint.")
+        except AccountError:
+            raise
         except Exception:  # one unreadable pool must not hide the next candidate's
+            if pin:
+                raise AccountError("Selected account could not be loaded.") from None
             logger.debug("Custom pool %s unreadable", pool_key, exc_info=True)
             continue
     return None

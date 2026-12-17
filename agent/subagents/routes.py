@@ -99,7 +99,12 @@ def schema_extension(config: Mapping[str, Any]) -> tuple[dict[str, dict[str, Any
     except Exception:  # plugin boundary: a broken provider costs its guidance, never the delegate_task tool
         logger.warning("delegation provider %s.description() raised", provider.name, exc_info=True)
         addendum = ""
-    return _declared_parameters(provider, config), addendum.strip() if isinstance(addendum, str) else ""
+    params = _declared_parameters(provider, config)
+    if config.get("allowed_accounts"):
+        params["account"] = {"type": "string", "description": (
+            "Optional authorized account name or ID for this task's provider. Only when explicitly requested; "
+            "never supply a secret. Omit to inherit normal routing.")}
+    return params, addendum.strip() if isinstance(addendum, str) else ""
 
 
 def _param_error(index: int, name: str, value: Any, schema: Mapping[str, Any]) -> Optional[str]:
@@ -388,6 +393,9 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
             routes.append(replace(task_route, request=request))
         except ValueError as exc:  # DelegationRouteError, the credential resolver's and the tier check's refusals
             routes.append(TaskRoute({}, {}, backend=provider.name, error=str(exc)))
+    if any(t.get("account") is not None for t in task_list):
+        from agent.subagents.accounts import account_routes
+        routes = account_routes(task_list, routes, config, parent_agent)
     return routes, None
 
 

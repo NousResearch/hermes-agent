@@ -1311,6 +1311,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_tasks_per_call": 0,  # 0 = concurrency limit; raise to queue additional tasks
         "max_cost_usd_per_call": 0,  # 0 = no cost ceiling for queued starts
         "prefix_stagger_seconds": 0,  # max s a cache group waits for its 1st child's 1st chunk; 0 = off
+        "allowed_accounts": {},  # provider -> pool row IDs selectable by delegate_task; empty disables overrides
         # Return one message per call unless each task (or group) should wake the orchestrator separately.
         "independent_completions": False,
         "gateway_mode": "auto",  # gateway: inline (join in the turn) | background | auto = inline where interim msgs are off

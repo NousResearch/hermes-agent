@@ -237,6 +237,7 @@ def _build_child_agent(
     # Per-task route from the delegation provider (agent/subagents/routes.py): a reasoning
     # effort that beats delegation.reasoning_effort, and the profile home the child runs as.
     override_reasoning_effort: Any = None,
+    override_account: Optional[str] = None,
     profile_home: Optional[Path] = None,
     override_service_tier: Optional[str] = None,  # a route's checked speed tier (agent/subagents/tuning.py)
     route_instructions: Optional[str] = None,  # a route's standing instructions (system prompt addendum)
@@ -312,6 +313,11 @@ def _build_child_agent(
                 f"provider '{rt['provider']}' or a different endpoint (the parent switched since), so its "
                 "conversation cannot continue on the same backend. Spawn a new task instead."
             )
+        account_pool = None
+        if override_account:
+            from agent.subagents.accounts import bind_account
+            account_pool = bind_account(rt, override_account, delegation_cfg)
+            rt["credential_pool"] = account_pool
         if override_service_tier:
             rt["service_tier"] = override_service_tier
         if override_request_overrides is not None:
@@ -361,13 +367,13 @@ def _build_child_agent(
                 raise
         # Shared pool lets children rotate credentials on rate limits. A profile child loads ITS profile's pool
         # (inside the scope) and never shares the launching parent's.
-        child_pool = _resolve_child_credential_pool(
+        child_pool = account_pool or _resolve_child_credential_pool(
             rt["provider"], None if profile_home is not None else parent_agent, rt["base_url"],
             effective_requested_provider=rt.get("requested_provider"),
         )
     child._print_fn = getattr(parent_agent, "_print_fn", None)
     # An inherited launch key stays the child's credential too (#142362); a different key never matches it.
-    child._launch_api_key = getattr(parent_agent, "_launch_api_key", None)
+    child._launch_api_key = None if override_account else getattr(parent_agent, "_launch_api_key", None)
     _apply_child_cache_ttl(child)
     if child_session_db is not None:
         child._owns_session_db = True  # released by the child's close(), never by the parent
@@ -551,6 +557,7 @@ def _route_overrides(route: Any) -> dict[str, Any]:
     """``_build_child_agent`` kwargs for one task route (``agent.subagents.routes.TaskRoute``)."""
     return {
         **_credential_overrides(route.creds, route.routing_cfg),
+        **({"override_account": route.request["account"]} if getattr(route, "request", None) and "account" in route.request else {}),
         "override_reasoning_effort": route.reasoning_effort, "profile_home": route.profile_home,
         "route_instructions": getattr(route, "instructions", None), "route_toolsets": getattr(route, "toolsets", None),
     }

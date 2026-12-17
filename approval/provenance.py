@@ -111,6 +111,8 @@ def prompt_reason(layer: str, *, pending: str, covered: list[tuple[str, str]] | 
     if covered:
         labelled = "; ".join(f"{text} ({t(f'approval.why.scope_{scope}')})" for text, scope in covered)
         parts.append(t("approval.why.partial", covered=labelled, pending=pending))
-    if near_rule:
+    # The optional example is a single inline code span on Desktop and messaging cards.
+    # Omit it rather than misquote a rule or let it introduce another line of prompt text.
+    if near_rule and "`" not in near_rule and near_rule.isprintable():
         parts.append(t("approval.why.chained" if chained else "approval.why.near_rule", rule=near_rule))
     return " ".join(parts)

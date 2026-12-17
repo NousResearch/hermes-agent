@@ -55,6 +55,15 @@ def _profile_home(tmp_path, name: str, allowlist: list[str]):
     return home
 
 
+def test_saved_rule_cannot_break_out_of_the_approval_explanation(tmp_path):
+    token = set_hermes_home_override(_profile_home(tmp_path, "mine", ["chmod 777 `build`*"]))
+    try:
+        why = _asked_why("chmod 777 secrets")
+    finally:
+        reset_hermes_home_override(token)
+    assert "Manual" in why and "build" not in why
+
+
 def test_prompt_names_the_policy_and_the_part_a_saved_choice_already_covers():
     assert _asked_why("rm -rf build").startswith("Asked because approvals are set to Manual")
 

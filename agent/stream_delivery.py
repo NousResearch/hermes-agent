@@ -33,11 +33,18 @@ def withhold_held_row(agent: Any, assistant_msg: dict[str, Any]) -> dict[str, An
 
     The test is on the stored text before the memory-context fence: the fence decides what interim
     delivery shows, and a row whose commentary fences to nothing can still hold a partial answer."""
-    if getattr(agent, "_hold_stream", False) is not True or assistant_msg.get("display_kind"):
+    metadata = assistant_msg.get('display_metadata') or {}
+    silence_owned = assistant_msg.get('display_kind') == 'hidden' and metadata.get('pending_silence_turn')
+    if (getattr(agent, "_hold_stream", False) is not True
+            or assistant_msg.get("display_kind") and not silence_owned):
         return assistant_msg
     texts = [*_codex_commentary_texts(agent, assistant_msg), flatten_message_text(assistant_msg.get("content"))]
     if any(agent._strip_think_blocks(text).strip() for text in texts):
         assistant_msg["display_kind"] = "hidden"
+        if silence_owned:
+            # The security hold supersedes the presentation hold, never vice versa.
+            metadata.pop('pending_silence_turn', None)
+            metadata.pop('silence_admission_id', None)
     return assistant_msg
 
 
@@ -54,16 +61,6 @@ def publish_held_final_row(agent: Any, final_msg: dict[str, Any], final_response
     if joined and final_msg.get("content") and final_msg["content"] != final_response:
         final_msg.setdefault("api_content", final_msg["content"])  # the model keeps the piece it wrote
         final_msg["content"] = final_response
-
-
-def hide_permitted_silence_row(agent: Any, final_msg: dict[str, Any], final_response: Any) -> None:
-    """A bare silence marker on a turn the host lets stay silent is delivered as nothing, so its
-    stored row is model-facing only (``_silence_marker_hides_reply`` is set by the gateway)."""
-    if getattr(agent, "_silence_marker_hides_reply", False) is not True:
-        return
-    from gateway.response_filters import is_intentional_silence_response
-    if is_intentional_silence_response(agent._strip_think_blocks(final_response or "").strip()):
-        final_msg["display_kind"] = "hidden"
 
 
 class HandoffStreamHold:
@@ -160,7 +157,7 @@ class StreamDeliveryMixin:
     def _deliver_to_stream_callbacks(self, text: str) -> bool:
         """Send ``text`` to the display + TTS delta callbacks; True if at least one accepted it.
         Nothing leaves while a ``hold_stream`` plugin holds this turn's reply (``_hold_stream``)."""
-        if getattr(self, "_hold_stream", False):
+        if getattr(self, "_hold_stream", False) or getattr(self, "_hold_silence_reply", False) is True:
             return False
         results = [self._call_quietly(cb, text) for cb in (self.stream_delta_callback, self._stream_callback)]
         return any(results)
@@ -300,6 +297,8 @@ class StreamDeliveryMixin:
         messages off, prose in the same message as a ``clarify`` call still goes to
         ``clarify_context_callback``: it is what the user is asked to decide on."""
         if getattr(self, "_hold_stream", False):
+            return
+        if getattr(self, "_hold_silence_reply", False) is True and not asks_clarify:
             return
         cb = getattr(self, "interim_assistant_callback", None)
         if cb is None and asks_clarify:

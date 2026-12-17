@@ -442,31 +442,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
             ctx.seal_streamed_reply = seal_streamed_reply
 
-        from gateway.response_filters import is_intentional_silence_response, is_partial_silence_marker, silence_allowed
-        # A LOCAL viewer has no stream consumer to hold a bare marker, so its opening text waits
-        # only while it could still be the turn's permitted silence; any other reply streams as-is.
-        hold_marker = local_viewer_route and silence_allowed(
-            getattr(ctx, "persist_user_display_kind", None), getattr(ctx, "reply_expected", None))
-        marker_prefix = ""
         if delta_sinks or self._approval_owner is not None:
             def stream_delta_cb(text: Optional[str]) -> None:
-                nonlocal segment_has_deltas, marker_prefix
+                nonlocal segment_has_deltas
                 if not ctx._run_still_current():
                     return
-                if hold_marker and not segment_has_deltas and (text or marker_prefix):
-                    candidate = marker_prefix + (text or "")
-                    if text and is_partial_silence_marker(candidate):
-                        marker_prefix = candidate
-                        return
-                    marker_prefix = ""
-                    if text is None and candidate and not is_intentional_silence_response(candidate):
-                        # The held start was a reply after all: flush it before the boundary.
-                        self._publish_execution("message.delta", {"text": candidate})
-                        for sink in delta_sinks:
-                            sink.on_delta(candidate)
-                        segment_has_deltas = True
-                    elif text is not None:
-                        text = candidate
                 delivered = bool(delta_sinks)
                 if text is not None:
                     delivered = self._publish_execution("message.delta", {"text": text}) or delivered
@@ -1214,6 +1194,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 persist_user_message_override = run_message[:-len(ctx.message) or None] + persist_user_message_override
             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
+            if _accepts_keyword(agent.run_conversation, "hold_silence_reply"):
+                from gateway.response_filters import silence_allowed
+                kwargs["hold_silence_reply"] = (ctx.source.platform == Platform.LOCAL and not ctx.mute_notification_reply
+                    and silence_allowed(ctx.persist_user_display_kind, ctx.reply_expected))
             from gateway.session_api_turn import api_execution
             api = api_execution.get()
             if api is not None and api.get('relay_metadata') and _accepts_keyword(agent.run_conversation, "relay_metadata"):
@@ -1259,12 +1243,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 # marker that follows a written reply on that reply, before transform/persistence.
                 agent._silence_marker_needs_reply = not silence_allowed(
                     ctx.persist_user_display_kind, ctx.reply_expected)
-                # Where a bare marker IS the turn's silence, its stored row stays model-facing only.
-                agent._silence_marker_hides_reply = not agent._silence_marker_needs_reply
                 try:
                     result = agent.run_conversation(api_message, **kwargs)
                 finally:
-                    agent._silence_marker_needs_reply = agent._silence_marker_hides_reply = False
+                    agent._silence_marker_needs_reply = False
             if captured is not None:
                 incoming = max(0, (getattr(agent, 'session_prompt_tokens', 0) or 0) - before[0])
                 outgoing = max(0, (getattr(agent, 'session_completion_tokens', 0) or 0) - before[1])
@@ -1696,11 +1678,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         common = {
             "messages": result.get("messages", []), "api_calls": result.get("api_calls", 0),
             "failed": result.get("failed", False), "failure_reason": result.get("failure_reason"),
+            "turn_exit_reason": result.get("turn_exit_reason"),
             # Usage-window limit (agent/plan_limits.py): the gateway offers the plan's model as a button.
             "usage_limit": result.get("usage_limit"),
             "partial": result.get("partial", False), "completed": result.get("completed"),
             "interrupted": result.get("interrupted", False), "interrupt_message": result.get("interrupt_message"),
             "error": result.get("error"),
+            **{key: result[key] for key in ("silence_turn_id",) if key in result},
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
             "compression_exhausted": result.get("compression_exhausted", False),
             "compression_deferred": result.get("compression_deferred", False),

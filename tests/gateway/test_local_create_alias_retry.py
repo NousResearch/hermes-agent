@@ -260,6 +260,9 @@ ROUTE_DERIVED_CASES = [
     ({'model': 'same-name'}, {'model': 'same-name', 'provider': 'custom'}, 'provider'),
     ({'model': 'same-name', 'provider': 'custom'}, {'model': 'same-name'}, 'provider'),
     ({'model': 'same-name'}, {'model': 'same-name', 'provider': 'custom', 'project_id': None}, 'project_id, provider'),
+    # An explicit endpoint skips alias resolution (and its ``model_requested`` stamp): only base_url moved.
+    ({'model': 'same-name'}, {'model': 'same-name', 'base_url': 'http://endpoint-1.invalid/v1'}, 'base_url'),
+    ({'model': 'same-name', 'base_url': 'http://endpoint-1.invalid/v1'}, {'model': 'same-name'}, 'base_url'),
 ]
 
 
@@ -272,6 +275,8 @@ ROUTE_DERIVED_CASES = [
     ({'model': 'm', 'project_id': None}, {'model': 'm'}, 'project_id'),
     ({'model': 'm'}, {'model': 'n', 'project_id': None, 'base_url': f'http://{SECRET}.invalid/v1'},
      'base_url, model, project_id'),
+    ({'model': 'same-name'}, {'model': 'other-model', 'base_url': 'http://endpoint-1.invalid/v1'},
+     'base_url, model, model_requested'),  # a real model change beside an explicit endpoint stays named
     *ROUTE_DERIVED_CASES,
 ])
 async def test_a_refused_retry_names_every_changed_field_and_no_value(owner, first, second, changed):

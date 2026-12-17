@@ -643,6 +643,18 @@ _UNREADABLE = ("A handoff saved before /execute followed compression could not b
                "whether an executor is running. Nothing was started or changed.")
 
 
+_OTHER_PARTICIPANT = "This handoff belongs to another participant. Ask them to finish or reject it first."
+
+
+def _record_present(path: Path) -> bool:
+    # Only ENOENT means absent. Permission errors propagate to the handoff I/O refusal.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def _adopt_legacy_record(ctx: ExecuteContext) -> Optional[str]:
     """Move a handoff saved under one of the chat's rotated segment ids onto its conversation key (caller holds
     the key's lock), so it neither disappears nor can be accepted again under a second key. Returns a refusal when
@@ -654,7 +666,7 @@ def _adopt_legacy_record(ctx: ExecuteContext) -> Optional[str]:
         found: list[tuple[str, ExecutionRecord]] = []
         for sid in segments:
             path = _store_path(sid)
-            if not path.exists():
+            if not _record_present(path):
                 continue
             lock = locks.enter_context(path.with_suffix(".lock").open("a+", encoding="utf-8"))
             if not _try_acquire_file_lock(lock):
@@ -662,14 +674,18 @@ def _adopt_legacy_record(ctx: ExecuteContext) -> Optional[str]:
             if (record := load_record(sid)) is None:  # it may have been running: never guess past it
                 return _UNREADABLE
             found.append((sid, record))
+        root = load_record(ctx.session_id)
+        if root is None and _record_present(_store_path(ctx.session_id)):
+            return _UNREADABLE
         if not found:
             return None
-        root = load_record(ctx.session_id)
         distinct: list[ExecutionRecord] = [root] if root is not None else []
         for _sid, record in found:
             if all(asdict(record) != asdict(other) for other in distinct):
                 distinct.append(record)
         if len(distinct) > 1:
+            if any(r.proposer != ctx.proposer for r in distinct):
+                return _OTHER_PARTICIPANT
             rows = "\n".join(f"  {Path(r.plan_path).name} on '{r.executor}': {r.state}" for r in distinct)
             return _AMBIGUOUS.format(n=len(distinct), rows=rows)
         if root is None:  # exactly one handoff, as saved (proposer included)
@@ -687,7 +703,7 @@ def _run_locked(ctx: ExecuteContext, arg: str) -> str:
     previous = load_record(ctx.session_id)
     if previous and previous.proposer != ctx.proposer and (
             handler or not arg or previous.state in ("proposed", "running", "dispatching")):
-        return "This handoff belongs to another participant. Ask them to finish or reject it first."
+        return _OTHER_PARTICIPANT
     try:
         if handler is not None:
             if rest.strip():

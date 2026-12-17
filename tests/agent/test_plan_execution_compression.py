@@ -109,6 +109,28 @@ def test_handoff_saved_under_an_older_rotated_segment_is_kept_and_guarded(chat):
     assert len(chat.calls) == 1
 
 
+def test_unreadable_root_never_yields_to_an_old_proposal(chat):
+    root, middle, proposed = _legacy(chat, "alice")
+    save_record(middle, proposed)
+    _store_path(root).write_bytes(b'{"state":')
+    for arg in ("accept", "greet --with fast", "status"):
+        assert "could not be read" in chat.run(chat.agent, arg, sender="alice")
+    assert not chat.calls
+    assert _store_path(root).read_bytes() == b'{"state":'
+    assert load_record(middle) == proposed
+
+
+def test_conflicting_handoffs_do_not_disclose_other_participants_plans(chat):
+    root, middle, proposed = _legacy(chat, "alice")
+    save_record(root, proposed)
+    save_record(middle, replace(proposed, state="running", executor="private-executor"))
+    for arg in ("status", "accept", "reject", "greet --with fast"):
+        reply = chat.run(chat.agent, arg, sender="bob")
+        assert "another participant" in reply
+        assert "greet" not in reply and "private-executor" not in reply and "running" not in reply
+    assert not chat.calls
+
+
 def test_old_root_proposal_never_dispatches_beside_a_newer_segment_handoff(chat):
     agent = chat.agent
     root, middle, proposed = _legacy(chat, "alice")

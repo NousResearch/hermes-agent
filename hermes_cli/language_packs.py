@@ -229,13 +229,10 @@ def upgrade_saved_language(*, say: Optional[Callable[[str], None]] = None) -> Up
 def _saved_language() -> str:
     """The active home's saved language as ``agent.i18n.get_language`` ranks it: the profile's
     ``HERMES_LANGUAGE``, else ``display.language``. Only profile files: never a client's stored pick."""
-    import os
-    from agent.secret_scope import UnscopedSecretError, get_secret
+    from agent.secret_scope import get_secret
     from hermes_cli.config import load_config_readonly
-    try:
-        env_lang = get_secret("HERMES_LANGUAGE")
-    except UnscopedSecretError:
-        env_lang = os.environ.get("HERMES_LANGUAGE")
+    # An unbound multiplexed request must fail closed, not install for the launch profile.
+    env_lang = get_secret("HERMES_LANGUAGE")
     if env_lang and str(env_lang).strip():
         return str(env_lang).strip()
     return str((load_config_readonly().get("display") or {}).get("language") or "").strip()

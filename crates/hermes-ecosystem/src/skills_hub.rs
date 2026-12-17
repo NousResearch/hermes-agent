@@ -19,9 +19,9 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 
 use crate::support::{
-    DEFAULT_HTTP_TIMEOUT_SECS, atomic_write_private, http_get_bounded_with_policy,
-    normalize_sha256_hex, read_file_bounded, read_to_string_bounded, reject_symlink,
-    validate_safe_relative_path, validate_slug, verify_sha256_hex,
+    DEFAULT_HTTP_TIMEOUT_SECS, acquire_exclusive_lock, atomic_write_private,
+    http_get_bounded_with_policy, normalize_sha256_hex, read_file_bounded, read_to_string_bounded,
+    reject_symlink, validate_safe_relative_path, validate_slug, verify_sha256_hex,
 };
 
 /// Default maximum response size for a remote skills index JSON document (2 MiB).
@@ -1540,30 +1540,7 @@ fn install_lock_path(lock_path: &Path) -> PathBuf {
 }
 
 fn acquire_install_lock(path: &Path) -> HermesResult<std::fs::File> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        ensure_private_dir(parent)?;
-    }
-    reject_symlink(path)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .mode(0o600)
-            .custom_flags(crate::support::unix_nofollow_nonblock_flags());
-    }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(HermesError::Security(format!(
-            "skill install lock '{}' must be a regular file",
-            path.display()
-        )));
-    }
-    file.lock()?;
-    Ok(file)
+    acquire_exclusive_lock(path, "skill install lock")
 }
 
 fn entry_matches_query(entry: &SkillHubEntry, needle: &str) -> bool {

@@ -20,6 +20,12 @@ pub(crate) const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 30;
 /// Maximum identifier length for skill/plugin slugs.
 pub(crate) const MAX_SLUG_LEN: usize = 64;
 
+/// Maximum retry attempts when an exclusive lock file is displaced while waiting.
+const MAX_LOCK_RETRIES: usize = 5;
+
+/// Brief pause between retries when a displaced lock path is temporarily a symlink.
+const LOCK_SYMLINK_RETRY_DELAY: Duration = Duration::from_millis(25);
+
 /// Atomically write `bytes` to `path` with owner-only `0600` permissions on Unix.
 ///
 /// Refuses symlink targets, ensures parent directories exist with `0700` permissions,
@@ -249,18 +255,100 @@ pub(crate) const fn unix_nofollow_nonblock_flags() -> i32 {
     FLAGS
 }
 
-/// Acquire an exclusive advisory file lock on `lock_path` without following symlinks.
-///
-/// Creates parent directories with `0700` permissions, opens `lock_path` with `0600` mode and
-/// `O_NOFOLLOW | O_NONBLOCK` on Unix, verifies the opened descriptor is a regular file matching
-/// the directory entry's `dev`/`ino`, and acquires [`File::lock`].
-pub(crate) fn acquire_exclusive_lock(lock_path: &Path, kind: &str) -> HermesResult<File> {
-    if let Some(parent) = lock_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        ensure_private_dir(parent)?;
+enum LockCheck {
+    Matches,
+    Displaced,
+    Symlink,
+}
+
+enum OpenLockOutcome {
+    Opened(File),
+    RetryDisplaced,
+    RetrySymlink,
+}
+
+fn symlink_lock_error(lock_path: &Path, kind: &str) -> HermesError {
+    HermesError::Security(format!("refusing symlink {kind} '{}'", lock_path.display()))
+}
+
+#[cfg(unix)]
+fn is_nofollow_errno(code: Option<i32>) -> bool {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+    ))]
+    const CODES: &[i32] = &[62]; // ELOOP
+
+    #[cfg(target_os = "freebsd")]
+    const CODES: &[i32] = &[62, 31]; // ELOOP, EMLINK
+
+    #[cfg(target_os = "netbsd")]
+    const CODES: &[i32] = &[62, 79]; // ELOOP, EFTYPE
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "mips", target_arch = "mips64")
+    ))]
+    const CODES: &[i32] = &[90]; // ELOOP
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    const CODES: &[i32] = &[62]; // ELOOP
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64",
+        ))
+    ))]
+    const CODES: &[i32] = &[40]; // ELOOP
+
+    code.is_some_and(|raw| CODES.contains(&raw))
+}
+
+#[cfg(unix)]
+fn is_symlink_open_error(lock_path: &Path, err: &std::io::Error) -> bool {
+    is_nofollow_errno(err.raw_os_error())
+        || std::fs::symlink_metadata(lock_path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+#[cfg(not(unix))]
+fn is_symlink_open_error(lock_path: &Path, _err: &std::io::Error) -> bool {
+    std::fs::symlink_metadata(lock_path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+fn open_exclusive_lock_once(
+    lock_path: &Path,
+    kind: &str,
+    allow_symlink_retry: bool,
+    allow_not_found_retry: bool,
+) -> HermesResult<OpenLockOutcome> {
+    match std::fs::symlink_metadata(lock_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if allow_symlink_retry {
+                return Ok(OpenLockOutcome::RetrySymlink);
+            }
+            return Err(symlink_lock_error(lock_path, kind));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(HermesError::Security(format!(
+                "{kind} '{}' is not a regular file",
+                lock_path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
     }
-    reject_symlink(lock_path)?;
 
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -271,16 +359,38 @@ pub(crate) fn acquire_exclusive_lock(lock_path: &Path, kind: &str) -> HermesResu
             .mode(0o600)
             .custom_flags(unix_nofollow_nonblock_flags());
     }
-    let file = options.open(lock_path)?;
-    let link_meta = std::fs::symlink_metadata(lock_path)?;
-    if link_meta.file_type().is_symlink() {
-        return Err(HermesError::Security(format!(
-            "refusing symlink {kind} '{}'",
-            lock_path.display()
-        )));
+    match options.open(lock_path) {
+        Ok(file) => Ok(OpenLockOutcome::Opened(file)),
+        Err(err) if is_symlink_open_error(lock_path, &err) => {
+            if allow_symlink_retry {
+                Ok(OpenLockOutcome::RetrySymlink)
+            } else {
+                Err(symlink_lock_error(lock_path, kind))
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && allow_not_found_retry => {
+            Ok(OpenLockOutcome::RetryDisplaced)
+        }
+        Err(err) => Err(err.into()),
     }
-    let fmeta = file.metadata()?;
-    if !link_meta.is_file() || !fmeta.is_file() {
+}
+
+fn check_lock_path(
+    lock_path: &Path,
+    opened_meta: &std::fs::Metadata,
+    kind: &str,
+) -> HermesResult<LockCheck> {
+    let link_meta = match std::fs::symlink_metadata(lock_path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LockCheck::Displaced);
+        }
+        Err(err) => return Err(err.into()),
+    };
+    if link_meta.file_type().is_symlink() {
+        return Ok(LockCheck::Symlink);
+    }
+    if !link_meta.is_file() {
         return Err(HermesError::Security(format!(
             "{kind} '{}' is not a regular file",
             lock_path.display()
@@ -289,15 +399,115 @@ pub(crate) fn acquire_exclusive_lock(lock_path: &Path, kind: &str) -> HermesResu
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if link_meta.dev() != fmeta.dev() || link_meta.ino() != fmeta.ino() {
+        if link_meta.dev() != opened_meta.dev() || link_meta.ino() != opened_meta.ino() {
+            return Ok(LockCheck::Displaced);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = opened_meta;
+    Ok(LockCheck::Matches)
+}
+
+/// Acquire an exclusive advisory file lock on `lock_path` without following symlinks.
+///
+/// Creates parent directories with `0700` permissions, opens `lock_path` with `0600` mode and
+/// `O_NOFOLLOW | O_NONBLOCK` on Unix, acquires [`File::lock`], and verifies both before and after
+/// acquiring the lock that `lock_path` still refers to a regular file matching the opened
+/// descriptor's `dev`/`ino` (on Unix). If the lock file is unlinked, rotated, or swapped to a
+/// symlink while waiting, the stale descriptor is dropped and acquisition is retried up to
+/// `MAX_LOCK_RETRIES` times before failing closed with [`HermesError::Security`]. A symlink
+/// already present on the initial open fails closed immediately without waiting or opening its
+/// target.
+pub(crate) fn acquire_exclusive_lock(lock_path: &Path, kind: &str) -> HermesResult<File> {
+    let mut displaced_after_open = false;
+    let mut saw_symlink = false;
+
+    for attempt in 0..=MAX_LOCK_RETRIES {
+        if let Some(parent) = lock_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            ensure_private_dir(parent)?;
+        }
+        let has_retries_left = attempt < MAX_LOCK_RETRIES;
+        let file = match open_exclusive_lock_once(
+            lock_path,
+            kind,
+            displaced_after_open && has_retries_left,
+            has_retries_left,
+        )? {
+            OpenLockOutcome::Opened(file) => file,
+            OpenLockOutcome::RetryDisplaced => {
+                displaced_after_open = true;
+                saw_symlink = false;
+                continue;
+            }
+            OpenLockOutcome::RetrySymlink => {
+                saw_symlink = true;
+                std::thread::sleep(LOCK_SYMLINK_RETRY_DELAY);
+                continue;
+            }
+        };
+
+        let opened_meta = file.metadata()?;
+        if !opened_meta.is_file() {
             return Err(HermesError::Security(format!(
-                "{kind} '{}' changed during open",
+                "{kind} '{}' is not a regular file",
                 lock_path.display()
             )));
         }
+        match check_lock_path(lock_path, &opened_meta, kind)? {
+            LockCheck::Matches => {}
+            LockCheck::Displaced => {
+                drop(file);
+                displaced_after_open = true;
+                saw_symlink = false;
+                continue;
+            }
+            LockCheck::Symlink => {
+                drop(file);
+                displaced_after_open = true;
+                saw_symlink = true;
+                if has_retries_left {
+                    std::thread::sleep(LOCK_SYMLINK_RETRY_DELAY);
+                }
+                continue;
+            }
+        }
+
+        file.lock()?;
+
+        let locked_meta = file.metadata()?;
+        if !locked_meta.is_file() {
+            return Err(HermesError::Security(format!(
+                "{kind} '{}' is not a regular file",
+                lock_path.display()
+            )));
+        }
+        match check_lock_path(lock_path, &locked_meta, kind)? {
+            LockCheck::Matches => return Ok(file),
+            LockCheck::Displaced => {
+                drop(file);
+                displaced_after_open = true;
+                saw_symlink = false;
+            }
+            LockCheck::Symlink => {
+                drop(file);
+                displaced_after_open = true;
+                saw_symlink = true;
+                if has_retries_left {
+                    std::thread::sleep(LOCK_SYMLINK_RETRY_DELAY);
+                }
+            }
+        }
     }
-    file.lock()?;
-    Ok(file)
+
+    if saw_symlink {
+        return Err(symlink_lock_error(lock_path, kind));
+    }
+    Err(HermesError::Security(format!(
+        "{kind} '{}' was displaced while waiting to acquire lock",
+        lock_path.display()
+    )))
 }
 
 #[cfg(unix)]
@@ -755,6 +965,119 @@ mod tests {
             super::acquire_exclusive_lock(&link, "test lock"),
             Err(HermesError::Security(_))
         ));
+        let target_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&target)
+            .unwrap();
+        assert!(target_file.try_lock().is_ok());
+
+        let missing = temp.path().join("never-created");
+        let dangling = temp.path().join("dangling.symlink");
+        std::os::unix::fs::symlink(&missing, &dangling).unwrap();
+        assert!(matches!(
+            super::acquire_exclusive_lock(&dangling, "test lock"),
+            Err(HermesError::Security(_))
+        ));
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn acquire_exclusive_lock_reacquires_after_displacement() {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let temp = tempdir().unwrap();
+        let lock_path = temp.path().join("displaced.lock");
+        let first = super::acquire_exclusive_lock(&lock_path, "test lock").unwrap();
+        let first_meta = first.metadata().unwrap();
+        let first_id = (first_meta.dev(), first_meta.ino());
+
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let wait_path = lock_path.clone();
+        let waiter = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            super::acquire_exclusive_lock(&wait_path, "test lock")
+        });
+
+        ready_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+
+        // Displace the lock file while holding `first` so its inode cannot be reused yet.
+        std::fs::remove_file(&lock_path).unwrap();
+        std::fs::write(&lock_path, b"fresh").unwrap();
+        let replacement_meta = std::fs::symlink_metadata(&lock_path).unwrap();
+        let replacement_id = (replacement_meta.dev(), replacement_meta.ino());
+        assert_ne!(first_id, replacement_id);
+
+        drop(first);
+
+        let acquired = waiter.join().unwrap().unwrap();
+        let acquired_meta = acquired.metadata().unwrap();
+        assert_eq!((acquired_meta.dev(), acquired_meta.ino()), replacement_id);
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        assert!(probe.try_lock().is_err());
+    }
+
+    #[test]
+    fn acquire_exclusive_lock_handles_symlink_swap_while_waiting() {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let temp = tempdir().unwrap();
+        let outside = temp.path().join("outside-missing");
+
+        // Swapped to a persistent symlink while waiting: fails closed without creating target.
+        let lock_fail = temp.path().join("swap-fail.lock");
+        let first = super::acquire_exclusive_lock(&lock_fail, "test lock").unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let wait_path = lock_fail.clone();
+        let waiter = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            super::acquire_exclusive_lock(&wait_path, "test lock")
+        });
+        ready_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::remove_file(&lock_fail).unwrap();
+        std::os::unix::fs::symlink(&outside, &lock_fail).unwrap();
+        drop(first);
+        let err = waiter.join().unwrap().unwrap_err();
+        assert!(matches!(err, HermesError::Security(_)), "{err}");
+        assert!(!outside.exists());
+
+        // Swapped to a symlink while waiting, then replaced by a fresh regular file: succeeds.
+        let lock_recover = temp.path().join("swap-recover.lock");
+        let first = super::acquire_exclusive_lock(&lock_recover, "test lock").unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let wait_path = lock_recover.clone();
+        let waiter = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            super::acquire_exclusive_lock(&wait_path, "test lock")
+        });
+        ready_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::remove_file(&lock_recover).unwrap();
+        std::os::unix::fs::symlink(&outside, &lock_recover).unwrap();
+        drop(first);
+        std::thread::sleep(Duration::from_millis(15));
+        std::fs::remove_file(&lock_recover).unwrap();
+        std::fs::write(&lock_recover, b"recovered").unwrap();
+
+        let acquired = waiter.join().unwrap().unwrap();
+        let acquired_meta = acquired.metadata().unwrap();
+        let current_meta = std::fs::symlink_metadata(&lock_recover).unwrap();
+        assert!(current_meta.is_file());
+        assert_eq!(
+            (acquired_meta.dev(), acquired_meta.ino()),
+            (current_meta.dev(), current_meta.ino())
+        );
+        assert!(!outside.exists());
     }
 
     #[test]

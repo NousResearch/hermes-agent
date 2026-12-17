@@ -9,14 +9,16 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use hermes_core::{HermesError, HermesResult, SecretScope, ensure_private_dir};
+use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_security::Redactor;
 use hermes_tools::{Tool, ToolContext, ToolResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::support::{atomic_write_private, read_to_string_bounded, reject_symlink};
+use crate::support::{
+    acquire_exclusive_lock, atomic_write_private, read_to_string_bounded, reject_symlink,
+};
 
 /// Current Kanban board persistence schema version.
 pub const KANBAN_SCHEMA_VERSION: u32 = 1;
@@ -478,62 +480,8 @@ fn board_lock_path(path: &Path) -> (PathBuf, PathBuf) {
 }
 
 fn lock_file(path: &Path) -> HermesResult<File> {
-    let (parent, lock_path) = board_lock_path(path);
-    if !parent.as_os_str().is_empty() {
-        ensure_private_dir(&parent)?;
-    }
-    reject_symlink(&lock_path)?;
-    let file = open_lock_file(&lock_path)?;
-    let link_metadata = std::fs::symlink_metadata(&lock_path)?;
-    if link_metadata.file_type().is_symlink() {
-        return Err(HermesError::Security(format!(
-            "refusing symlink kanban lock file '{}'",
-            lock_path.display()
-        )));
-    }
-    if !link_metadata.is_file() || !file.metadata()?.is_file() {
-        return Err(HermesError::Security(format!(
-            "kanban lock file '{}' is not a regular file",
-            lock_path.display()
-        )));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = file.metadata()?;
-        if link_metadata.dev() != metadata.dev() || link_metadata.ino() != metadata.ino() {
-            return Err(HermesError::Security(format!(
-                "kanban lock file '{}' changed during open",
-                lock_path.display()
-            )));
-        }
-    }
-    file.lock()?;
-    Ok(file)
-}
-
-#[cfg(unix)]
-fn open_lock_file(path: &Path) -> std::io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(crate::support::unix_nofollow_nonblock_flags())
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn open_lock_file(path: &Path) -> std::io::Result<File> {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
+    let (_, lock_path) = board_lock_path(path);
+    acquire_exclusive_lock(&lock_path, "kanban lock file")
 }
 
 /// Hermes [`Tool`] exposing persistent Kanban CRUD operations (`list`, `create`, `move`,

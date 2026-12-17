@@ -932,7 +932,7 @@ mod cli_tests {
     }
 
     #[tokio::test]
-    async fn gateway_platforms_reports_all_six_platforms_pairing_and_delivery_ledger() {
+    async fn gateway_platforms_reports_all_eight_platforms_pairing_and_delivery_ledger() {
         let home = tempdir().unwrap();
         let mut scope = SecretScope::load(&home.path().join(".env"), false).unwrap();
         scope.set("WHATSAPP_PHONE_NUMBER_ID", "1234567890").unwrap();
@@ -966,10 +966,10 @@ mod cli_tests {
         assert!(!raw.contains("wa-secret-token"));
         assert!(!raw.contains("ms-secret-token"));
         let report = decoded(&raw);
-        assert_eq!(report["count"], 6);
+        assert_eq!(report["count"], 8);
         let platforms = report["platforms"].as_array().unwrap();
         for name in [
-            "telegram", "discord", "slack", "whatsapp", "msgraph", "webhook",
+            "telegram", "discord", "slack", "whatsapp", "msgraph", "webhook", "ntfy", "matrix",
         ] {
             assert!(
                 platforms.iter().any(|entry| entry["platform"] == name),
@@ -986,8 +986,75 @@ mod cli_tests {
             .find(|entry| entry["platform"] == "msgraph")
             .unwrap();
         assert_eq!(mg["configured"], true);
+        // ntfy and matrix stay unconfigured without secrets in scope and
+        // report only presence flags, never raw URLs or tokens.
+        let ntfy = platforms
+            .iter()
+            .find(|entry| entry["platform"] == "ntfy")
+            .unwrap();
+        assert_eq!(ntfy["configured"], false);
+        assert_eq!(ntfy["has_server_url"], false);
+        assert_eq!(ntfy["has_auth_token"], false);
+        assert_eq!(ntfy["validation_error"], Value::Null);
+        let matrix = platforms
+            .iter()
+            .find(|entry| entry["platform"] == "matrix")
+            .unwrap();
+        assert_eq!(matrix["configured"], false);
+        assert_eq!(matrix["has_homeserver_url"], false);
+        assert_eq!(matrix["has_access_token"], false);
+        assert_eq!(matrix["validation_error"], Value::Null);
         assert_eq!(report["delivery_ledger"]["persisted"], true);
         assert_eq!(report["delivery_ledger"]["entries"], 1);
+
+        // Invalid plaintext-HTTP endpoints report `configured: false` with a
+        // redacted validation error that leaks neither URL nor token.
+        let bad_home = tempdir().unwrap();
+        let mut bad_scope = SecretScope::load(&bad_home.path().join(".env"), false).unwrap();
+        bad_scope
+            .set("NTFY_SERVER_URL", "http://ntfy.example.invalid")
+            .unwrap();
+        bad_scope
+            .set("NTFY_AUTH_TOKEN", "ntfy-secret-token")
+            .unwrap();
+        bad_scope
+            .set("MATRIX_HOMESERVER_URL", "http://matrix.example.invalid")
+            .unwrap();
+        bad_scope
+            .set("MATRIX_ACCESS_TOKEN", "mtrx-secret-token")
+            .unwrap();
+        bad_scope.save_atomic().unwrap();
+
+        let raw = invoke(&bad_home, &["gateway", "platforms"]).await;
+        assert!(!raw.contains("ntfy-secret-token"));
+        assert!(!raw.contains("mtrx-secret-token"));
+        assert!(!raw.contains("http://ntfy.example.invalid"));
+        assert!(!raw.contains("http://matrix.example.invalid"));
+        let report = decoded(&raw);
+        assert_eq!(report["count"], 8);
+        let platforms = report["platforms"].as_array().unwrap();
+        let ntfy = platforms
+            .iter()
+            .find(|entry| entry["platform"] == "ntfy")
+            .unwrap();
+        assert_eq!(ntfy["configured"], false);
+        assert_eq!(ntfy["has_server_url"], true);
+        assert_eq!(ntfy["has_auth_token"], true);
+        assert!(
+            ntfy["validation_error"].as_str().is_some(),
+            "missing redacted ntfy validation error"
+        );
+        let matrix = platforms
+            .iter()
+            .find(|entry| entry["platform"] == "matrix")
+            .unwrap();
+        assert_eq!(matrix["configured"], false);
+        assert_eq!(matrix["has_homeserver_url"], true);
+        assert_eq!(matrix["has_access_token"], true);
+        assert!(
+            matrix["validation_error"].as_str().is_some(),
+            "missing redacted matrix validation error"
+        );
     }
 
     #[tokio::test]

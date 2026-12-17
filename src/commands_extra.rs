@@ -20,8 +20,8 @@ use hermes_media::{
     split_tts_sentences,
 };
 use hermes_platforms::{
-    DeliveryLedger, MAX_LEDGER_ENTRIES, MsGraphAdapter, MsGraphConfig, WhatsAppAdapter,
-    WhatsAppConfig,
+    DeliveryLedger, MAX_LEDGER_ENTRIES, MatrixAdapter, MatrixConfig, MsGraphAdapter, MsGraphConfig,
+    NtfyAdapter, NtfyConfig, WhatsAppAdapter, WhatsAppConfig,
 };
 use hermes_security::{PairingGate, SsrfPolicy};
 use serde_json::{Value, json};
@@ -949,7 +949,7 @@ fn count_assets(assets_dir: &Path) -> usize {
     std::fs::read_dir(assets_dir).map_or(0, |entries| entries.filter_map(Result::ok).count())
 }
 
-/// Dispatch `hermes gateway platforms` listing all 6 supported chat platforms,
+/// Dispatch `hermes gateway platforms` listing all 8 supported chat platforms,
 /// pairing readiness, and `DeliveryLedger` state.
 pub(crate) fn run_gateway_platforms(cli: &Cli, printer: &mut Printer<'_>) -> HermesResult<()> {
     let environment = Environment::load(cli)?;
@@ -957,6 +957,8 @@ pub(crate) fn run_gateway_platforms(cli: &Cli, printer: &mut Printer<'_>) -> Her
 
     let whatsapp_status = inspect_whatsapp(&environment.secrets);
     let msgraph_status = inspect_msgraph(&environment.secrets);
+    let ntfy_status = inspect_ntfy(&environment.secrets);
+    let matrix_status = inspect_matrix(&environment.secrets);
 
     let ledger_path = environment.home.root().join("delivery-ledger.json");
     let (ledger, persisted) = load_delivery_ledger(&ledger_path)?;
@@ -992,6 +994,8 @@ pub(crate) fn run_gateway_platforms(cli: &Cli, printer: &mut Printer<'_>) -> Her
             "configured": environment.secrets.get("HERMES_GATEWAY_WEBHOOK_SECRET").is_some(),
             "auth": "HMAC-SHA256 + PairingGate",
         }),
+        ntfy_status,
+        matrix_status,
     ];
 
     let value = json!({
@@ -1021,7 +1025,7 @@ pub(crate) fn run_gateway_platforms(cli: &Cli, printer: &mut Printer<'_>) -> Her
                 "  {:<10} {:<18} {:<44} configured={}",
                 item["platform"].as_str().unwrap_or(""),
                 item["crate"].as_str().unwrap_or(""),
-                item["webhook"].as_str().unwrap_or(""),
+                item["webhook"].as_str().unwrap_or("outbound-only"),
                 item["configured"].as_bool().unwrap_or(false)
             ))?;
         }
@@ -1122,6 +1126,76 @@ fn inspect_msgraph(secrets: &SecretScope) -> Value {
         "api_base": api_base,
         "validation_error": validation_error,
         "auth": "validationToken + clientState + PairingGate",
+    })
+}
+
+fn inspect_ntfy(secrets: &SecretScope) -> Value {
+    let server_url = secrets.get("NTFY_SERVER_URL");
+    let auth_token = secrets.get("NTFY_AUTH_TOKEN");
+
+    // The raw server URL (which may be private or credential-bearing) and
+    // the token are never emitted; only their presence is reported.
+    let (configured, validation_error) = match (server_url.as_deref(), auth_token.as_deref()) {
+        (Some(url), token) => {
+            let result = NtfyConfig::new()
+                .with_server_url(url)
+                .and_then(|config| match token {
+                    Some(token) => config.with_auth_token(token),
+                    None => Ok(config),
+                })
+                .and_then(NtfyAdapter::new);
+            match result {
+                Ok(adapter) => (adapter.platform() == "ntfy", None),
+                Err(error) => (
+                    false,
+                    Some(redact_display_text(&error.to_string(), secrets)),
+                ),
+            }
+        }
+        (None, _) => (false, None),
+    };
+
+    json!({
+        "platform": "ntfy",
+        "crate": "hermes-platforms",
+        "webhook": Value::Null,
+        "configured": configured,
+        "has_server_url": server_url.is_some(),
+        "has_auth_token": auth_token.is_some(),
+        "validation_error": validation_error,
+        "auth": "Optional Bearer token (outbound-only)",
+    })
+}
+
+fn inspect_matrix(secrets: &SecretScope) -> Value {
+    let homeserver_url = secrets.get("MATRIX_HOMESERVER_URL");
+    let access_token = secrets.get("MATRIX_ACCESS_TOKEN");
+
+    // The raw homeserver URL and access token are never emitted; only their
+    // presence is reported.
+    let (configured, validation_error) = match (homeserver_url.as_deref(), access_token.as_deref())
+    {
+        (Some(url), Some(token)) => {
+            match MatrixConfig::new(url, token).and_then(MatrixAdapter::new) {
+                Ok(adapter) => (adapter.platform() == "matrix", None),
+                Err(error) => (
+                    false,
+                    Some(redact_display_text(&error.to_string(), secrets)),
+                ),
+            }
+        }
+        _ => (false, None),
+    };
+
+    json!({
+        "platform": "matrix",
+        "crate": "hermes-platforms",
+        "webhook": Value::Null,
+        "configured": configured,
+        "has_homeserver_url": homeserver_url.is_some(),
+        "has_access_token": access_token.is_some(),
+        "validation_error": validation_error,
+        "auth": "Bearer access token (outbound-only)",
     })
 }
 

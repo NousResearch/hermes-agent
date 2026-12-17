@@ -206,7 +206,7 @@ impl MatrixConfig {
         allow_private: bool,
     ) -> HermesResult<Self> {
         let homeserver_url = normalize_homeserver_url(homeserver_url.as_ref(), allow_private)?;
-        let access_token = Zeroizing::new(validate_access_token(access_token.as_ref())?);
+        let access_token = Zeroizing::new(validate_access_token(access_token.as_ref())?.to_owned());
         Ok(Self {
             homeserver_url,
             access_token,
@@ -270,7 +270,7 @@ fn normalize_homeserver_url(raw: &str, allow_private: bool) -> HermesResult<Stri
     }
     let url = SsrfPolicy::validate_url(trimmed, allow_private)
         .map_err(|error| sanitize_url_error(error, trimmed))?;
-    if trimmed.chars().any(|ch| matches!(ch, '\r' | '\n' | '\t')) {
+    if trimmed.chars().any(char::is_control) {
         return Err(HermesError::Validation(
             "matrix homeserver URL must not contain control characters".to_owned(),
         ));
@@ -299,17 +299,20 @@ fn normalize_homeserver_url(raw: &str, allow_private: bool) -> HermesResult<Stri
     Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
-/// Validate a required, bounded, header-safe homeserver access token.
+/// Validate a required, bounded, header-safe homeserver access token in place.
 ///
 /// The token must round-trip through [`HeaderValue::from_str`] as
 /// `Bearer {token}` so it can never inject headers or fail later during
-/// request construction; the token value itself is never echoed.
+/// request construction; the token value itself is never echoed. The trimmed
+/// slice is borrowed from the caller's buffer, so callers wrap it in
+/// [`Zeroizing`] only when storing it and no unzeroized copy of the secret is
+/// ever created.
 ///
 /// # Errors
 /// Returns a validation error for empty, oversized, control-character-bearing
 /// tokens (header injection) and tokens with non-ASCII or otherwise
 /// header-invalid characters.
-fn validate_access_token(raw: &str) -> HermesResult<String> {
+fn validate_access_token(raw: &str) -> HermesResult<&str> {
     validate_identity_field("matrix access token", raw, MAX_TOKEN_CHARS)?;
     let trimmed = raw.trim();
     let header = Zeroizing::new(format!("Bearer {trimmed}"));
@@ -318,7 +321,7 @@ fn validate_access_token(raw: &str) -> HermesResult<String> {
             "matrix access token must contain only valid HTTP header characters".to_owned(),
         ));
     }
-    Ok(trimmed.to_owned())
+    Ok(trimmed)
 }
 
 /// Matrix Client-Server adapter implementing [`PlatformAdapter`].
@@ -340,7 +343,8 @@ impl MatrixAdapter {
     pub fn new(mut config: MatrixConfig) -> HermesResult<Self> {
         config.homeserver_url =
             normalize_homeserver_url(config.homeserver_url.as_str(), config.allow_private)?;
-        config.access_token = Zeroizing::new(validate_access_token(config.access_token.as_str())?);
+        config.access_token =
+            Zeroizing::new(validate_access_token(config.access_token.as_str())?.to_owned());
         Ok(Self {
             config,
             txn_counter: Arc::new(AtomicU64::new(0)),
@@ -414,13 +418,16 @@ impl MatrixAdapter {
         let base =
             normalize_homeserver_url(&self.config.homeserver_url, self.config.allow_private)?;
         validate_access_token(self.config.access_token.as_str())?;
-        if text.trim().is_empty() {
-            return Ok(());
-        }
+        // The byte bound is checked before the whitespace no-op so an
+        // oversized whitespace-only body fails closed with a validation
+        // error instead of silently being dropped (matching the ntfy adapter).
         if text.len() > MAX_OUTBOUND_BYTES {
             return Err(HermesError::Validation(format!(
                 "matrix outbound text must be at most {MAX_OUTBOUND_BYTES} bytes"
             )));
+        }
+        if text.trim().is_empty() {
+            return Ok(());
         }
         let chunks = chunk_platform_text(text, MATRIX_MAX_MESSAGE_CHARS);
         if chunks.len() > MAX_OUTBOUND_CHUNKS {
@@ -850,6 +857,75 @@ mod tests {
         assert!(!rendered.contains("test-matrix-token"), "{rendered}");
         assert!(!rendered.contains("super-secret-matrix-body"), "{rendered}");
         assert_eq!(captured.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cloned_adapter_shares_txn_counter() {
+        let adapter = MatrixAdapter::new(
+            MatrixConfig::new("https://matrix.example.org", "matrix-token").unwrap(),
+        )
+        .unwrap();
+        // Clones share the Arc-backed transaction counter, so ids issued
+        // through the original and its clone never collide.
+        let clone = adapter.clone();
+        let first = adapter.next_txn_id();
+        let second = clone.next_txn_id();
+        assert_ne!(first, second);
+        assert_ne!(adapter.next_txn_id(), clone.next_txn_id());
+    }
+
+    #[tokio::test]
+    async fn oversized_whitespace_and_chunk_overflow_fail_before_network() {
+        let (address, captured) = spawn_matrix_mock(StatusCode::OK, "{}").await;
+        let adapter = loopback_adapter(&address);
+
+        // An oversized whitespace-only body fails closed with a validation
+        // error instead of silently becoming a no-op.
+        let oversized_whitespace = " ".repeat(MAX_OUTBOUND_BYTES + 1);
+        let error = adapter
+            .send_text("!abc123:example.org", &oversized_whitespace)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+
+        // 32 full 4096-character chunks plus one more character stay under
+        // the byte budget but exceed the chunk budget.
+        let too_many_chunks = "a".repeat(MATRIX_MAX_MESSAGE_CHARS * MAX_OUTBOUND_CHUNKS + 1);
+        let error = adapter
+            .send_text("!abc123:example.org", &too_many_chunks)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        assert!(error.to_string().contains("chunks"), "{error}");
+
+        // Neither rejection touched the network.
+        assert_eq!(captured.lock().unwrap().len(), 0);
+
+        // Control characters beyond CR/LF/TAB in the homeserver URL are
+        // rejected with a static message that never echoes the URL.
+        let error = MatrixConfig::new("https://matrix.example.org/a\u{1}b", "t").unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        let rendered = error.to_string();
+        assert!(rendered.contains("control characters"), "{rendered}");
+        assert!(!rendered.contains("example.org"), "{rendered}");
+    }
+
+    #[test]
+    fn build_message_url_preserves_non_root_base_path() {
+        let url = MatrixAdapter::build_message_url(
+            "https://example.org/sub/matrix/",
+            "!abc123:example.org",
+            "hermes-1-0",
+        )
+        .unwrap();
+        assert_eq!(url.scheme(), "https");
+        assert_eq!(url.domain(), Some("example.org"));
+        // The Client-Server API route is appended below the base path
+        // instead of replacing it.
+        assert_eq!(
+            url.path(),
+            "/sub/matrix/_matrix/client/v3/rooms/!abc123:example.org/send/m.room.message/hermes-1-0"
+        );
     }
 
     #[test]

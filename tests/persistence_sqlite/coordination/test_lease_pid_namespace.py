@@ -82,6 +82,14 @@ def test_held_flock_with_an_out_of_range_holder_pid_defers(tmp_path, pid_text) -
             "an unprovable holder's lock must not be broken (a break unlinks and recreates the file)"
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("start_ticks", ["bad", [], 1.5, True])
+def test_a_live_holder_with_a_malformed_start_time_is_not_provably_dead(start_ticks) -> None:
+    """Only an int start time that differs from the live process's proves the PID was recycled."""
+    record = {"pid": os.getpid(), "pidns": _OURS, "start_ticks": start_ticks}
+    assert state_common._lock_holder_provably_dead(record) is False
+
+
 @pytest.mark.platforms("posix")
 def test_a_huge_holder_timestamp_still_defers_the_fts_rebuild(tmp_path) -> None:
     """The deferral warning describes the holder; an acquired_at past float range must not raise there."""

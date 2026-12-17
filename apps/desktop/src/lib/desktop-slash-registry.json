@@ -51,6 +51,7 @@
   "/model": "hidden",
   "/mute": "messaging",
   "/new": null,
+  "/nolearn": null,
   "/palette": null,
   "/paste": "terminal",
   "/pause": null,

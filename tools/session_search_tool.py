@@ -568,9 +568,11 @@ def _search_rows(persistence, query: str, role_filter: Optional[list[str]], scan
 def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: int, sort: Optional[str],
               detail: str, current_session_id: str | None = None, link_profile: str | None = None,
               after_ts: Optional[int] = None, before_ts: Optional[int] = None,
-              exclude_session_ids: Optional[list[str]] = None, relaxed_from: Optional[str] = None) -> str:
+              exclude_session_ids: Optional[list[str]] = None, relaxed_from: Optional[str] = None,
+              hidden_ids: frozenset[str] = frozenset()) -> str:
     """Discovery shape: FTS5 plus adaptive or full result hydration. ``relaxed_from`` is set on the
-    one any-term retry and names the query that matched only rows already in context."""
+    one any-term retry and names the query that matched only rows already in context. ``hidden_ids``
+    (no-learn chats) never match."""
     current_lineage_root = _resolve_lineage(persistence, current_session_id) if current_session_id else None
     excluded_roots = _excluded_lineage_roots(persistence, exclude_session_ids or [])
     title_result = _title_match_result(persistence, query, current_lineage_root)
@@ -580,7 +582,7 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         title_sid, title_root = title_result["session_id"], title_result.get("_lineage_root") or title_result["session_id"]
         title_meta = _get_session_meta(persistence, title_root) or _get_session_meta(persistence, title_sid)
         title_started = _coerce_started_ts(title_meta.started_at if title_meta else None)
-        if {title_sid, title_root} & excluded_roots or not _in_time_window(title_started, after_ts, before_ts):
+        if {title_sid, title_root} & excluded_roots or title_sid in hidden_ids or not _in_time_window(title_started, after_ts, before_ts):
             title_result = None
     raw_results, err = _loud(lambda: _search_rows(
         persistence, query, role_filter, _DISCOVER_SCAN_LIMIT, sort, after_ts, before_ts,
@@ -615,7 +617,7 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         if len(seen_sessions) >= limit:
             break
         raw_sid, resolved_sid = r.session_id, _resolve_lineage(persistence, r.session_id)
-        if raw_sid in excluded_roots or resolved_sid in excluded_roots:
+        if raw_sid in excluded_roots or resolved_sid in excluded_roots or raw_sid in hidden_ids:
             continue
         # Skip the current session lineage — UNLESS the hit's transcript has left live context. Three
         # sub-cases: Legacy compression rotation: the FTS hit lives in a session that itself ended with
@@ -658,7 +660,8 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     if not seen_sessions and not title_result and not hidden_rows and relaxed_from is None and (
             any_term := _quiet(lambda: persistence.search.any_term_query(query), None, "any-term rewrite failed")):
         return _discover(persistence, any_term, role_filter, limit, sort, detail, current_session_id,
-                         link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query)
+                         link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query,
+                         hidden_ids=hidden_ids)
     for lineage_root, hit in seen_sessions.items():
         if hit is None:
             continue
@@ -835,7 +838,8 @@ def _derived_preview(preview: Any) -> str:
     return redact_derived_text(text)
 
 
-def _list_recent_sessions(persistence, limit: int, current_session_id: str | None = None, link_profile: str | None = None) -> str:
+def _list_recent_sessions(persistence, limit: int, current_session_id: str | None = None, link_profile: str | None = None,
+                          hidden_ids: frozenset[str] = frozenset()) -> str:
     """Browse shape: metadata for the most recent sessions (no LLM, no FTS5)."""
     def _browse():
         # Never use the rich session listing ordered by last activity here: it walks every
@@ -850,7 +854,7 @@ def _list_recent_sessions(persistence, limit: int, current_session_id: str | Non
             _resolve_to_parent(persistence, current_session_id) if current_session_id else (None, False))
         # Compression continuation: the root was summarised into the live child, so hide
         # it. /new-reset children carry no transcript — keep that root browsable.
-        hidden = {current_session_id, current_root if has_compression_hop and current_root else None}
+        hidden = {current_session_id, current_root if has_compression_hop and current_root else None, *hidden_ids}
         results = [{
             "session_id": s.session_id, "link": _session_link(s.session_id, link_profile),
             "title": redact_derived_text(s.title) or None,
@@ -963,6 +967,13 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
               "means you've hit that end of the session."), **extra)
 
 
+def _no_learn_ids(persistence, current_session_id: str | None) -> frozenset[str]:
+    """No-learn chats (``/nolearn``) other than the asking chat's own lineage: recall never returns them."""
+    from agent.learning_policy import protected_session_ids
+    return frozenset(s for s in protected_session_ids(persistence)
+                     if not (current_session_id and _same_lineage(persistence, s, current_session_id)))
+
+
 def _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
               around_message_id, window, sort, profile, detail,
               after=None, before=None, exclude_session_ids=None) -> str:
@@ -970,6 +981,9 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     query with a session_id searches inside that session instead of reading it whole."""
     sid = session_id.strip() if isinstance(session_id, str) else ""
     has_query = isinstance(query, str) and bool(query.strip())
+    hidden_ids = _no_learn_ids(persistence, current_session_id)
+    if sid in hidden_ids:
+        return tool_error(f"session_id not found: {sid}", success=False)
     if sid and around_message_id is not None:
         return _scroll(persistence, sid, around_message_id, window, current_session_id)
     if sid and not has_query:
@@ -977,7 +991,7 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     # Browse lists enough recent sessions to pick from; discovery returns a few ranked hits.
     limit = _clamp_int(limit, 3 if has_query else 10, 1, 10)
     if not has_query:
-        return _list_recent_sessions(persistence, limit, current_session_id, link_profile=profile)
+        return _list_recent_sessions(persistence, limit, current_session_id, link_profile=profile, hidden_ids=hidden_ids)
     sort_norm = sort.strip().lower() if isinstance(sort, str) else None
     try:
         after_ts, before_ts = _parse_iso_bound(after), _parse_iso_bound(before)
@@ -992,7 +1006,7 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     return _discover(
         persistence=persistence, query=query.strip(), limit=limit, sort=sort_norm, role_filter=roles, detail=detail,
         current_session_id=current_session_id, link_profile=profile, after_ts=after_ts, before_ts=before_ts,
-        exclude_session_ids=_normalize_exclude_session_ids(exclude_session_ids))
+        exclude_session_ids=_normalize_exclude_session_ids(exclude_session_ids), hidden_ids=hidden_ids)
 
 
 def session_search(query: str = "", role_filter: str | None = None, limit: int | None = None, db=None,

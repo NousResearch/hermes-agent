@@ -3167,6 +3167,8 @@ def _publish_rotated_compaction(
     new_session_id = mint_session_id()
     from agent.context_compressor import _DB_PERSISTED_MARKER
     from approval.yolo import with_session_yolo
+    from agent.learning_policy import is_no_learn
+    is_no_learn(agent)  # seeds the init config from the row, so the continuation keeps /nolearn
     child = dict(
         source=_compression_child_source(agent, old_session_id), model=agent.model,
         model_config=with_session_yolo(agent._session_init_model_config, old_session_id),

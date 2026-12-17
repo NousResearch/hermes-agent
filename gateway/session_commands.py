@@ -35,7 +35,7 @@ _PROMPT_COMMANDS = frozenset({'plan', 'learn', 'init', 'moa', 'blueprint'})
 # Per-session settings: the messaging handler itself, made session-correct for a local session
 # (gateway/session_setting_commands.py). Admission-fenced like any control.
 _SETTING_COMMANDS = frozenset({'reasoning', 'voice', 'approvals', 'footer', 'busy', 'verbose',
-                               'yolo', 'fast', 'personality'})
+                               'yolo', 'nolearn', 'fast', 'personality'})
 # Typed `/approve` / `/deny`: the messaging handler resolves THIS session's waiting approval (its
 # route is the session key), the same waiter `approval.respond` answers by prompt id.
 _APPROVAL_COMMANDS = frozenset({'approve', 'deny'})

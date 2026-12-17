@@ -706,6 +706,9 @@ def _dispatch_authorized_once(
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
     if block_message is None:
+        from agent.learning_policy import tool_refusal
+        block_message, block_error_type = tool_refusal(agent, ref.name), "no_learn_refused"
+    if block_message is None:
         block_error_type = "plugin_block"
         resolve = lambda: _pre_tool_block(agent, ref)
         block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)

@@ -920,9 +920,11 @@ class AIAgent(
         if getattr(self, "_memory_provider_shutdown", False):
             return
         self._memory_provider_shutdown = True
+        from agent.learning_policy import is_no_learn
         if self._memory_manager and self._memory_manager.claim_teardown(session_end=True):
             try:
-                self._memory_manager.on_session_end(messages or [])
+                if not is_no_learn(self):  # a /nolearn chat is never extracted
+                    self._memory_manager.on_session_end(messages or [])
             except Exception as e:
                 logger.warning("Memory provider on_session_end failed during shutdown: %s", e, exc_info=True)
             _quietly(lambda: self._memory_manager.shutdown_all())
@@ -931,7 +933,8 @@ class AIAgent(
     def commit_memory_session(self, messages: list | None = None) -> None:
         """Flush end-of-session extraction on session_id rotation (/new, compression) without tearing providers
         down."""
-        if self._memory_manager:
+        from agent.learning_policy import is_no_learn
+        if self._memory_manager and not is_no_learn(self):  # a /nolearn chat is never extracted
             _quietly(lambda: self._memory_manager.on_session_end(messages or []))
         _notify_context_engine_session_end(self, messages)
 

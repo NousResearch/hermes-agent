@@ -283,6 +283,45 @@ describe('artifacts store', () => {
     expect(record.versions[selectionIndex!]!.hash).toBe(pinnedHash)
   })
 
+  it('keeps a pinned version on its content when the version cap rolls the oldest off (#171786)', () => {
+    const result = upsertArtifact('session-1', HTML_DETECTION, '<html>v1</html>')!
+
+    for (let n = 2; n <= 20; n += 1) {
+      upsertArtifact('session-1', HTML_DETECTION, `<html>v${n}</html>`)
+    }
+
+    // Pin v6 (index 5): the hash is what notes bind to.
+    selectArtifactVersion(result.artifactId, 5)
+    const pinnedHash = getArtifact(result.artifactId)!.versions[5]!.hash
+
+    // v21 rolls v1 off the 20-version cap; v6 moves to index 4.
+    upsertArtifact('session-1', HTML_DETECTION, '<html>v21</html>')
+
+    const record = getArtifact(result.artifactId)!
+    const index = $artifactVersionSelection.get()[result.artifactId]!
+
+    expect(record.versions).toHaveLength(20)
+    expect(record.versions[0]!.content).toBe('<html>v2</html>')
+    expect(index).toBe(4)
+    expect(record.versions[index]!.hash).toBe(pinnedHash)
+    expect(record.versions[index]!.content).toBe('<html>v6</html>')
+  })
+
+  it('drops a pin whose version rolled off instead of landing on its neighbour (#171786)', () => {
+    const result = upsertArtifact('session-1', HTML_DETECTION, '<html>v1</html>')!
+
+    for (let n = 2; n <= 20; n += 1) {
+      upsertArtifact('session-1', HTML_DETECTION, `<html>v${n}</html>`)
+    }
+
+    selectArtifactVersion(result.artifactId, 0)
+    upsertArtifact('session-1', HTML_DETECTION, '<html>v21</html>')
+
+    // v1 is gone: absent = newest, never the shifted-in v2.
+    expect(result.artifactId in $artifactVersionSelection.get()).toBe(false)
+    expect(getArtifact(result.artifactId)!.versions.some(version => version.content === '<html>v1</html>')).toBe(false)
+  })
+
   it('keeps a session id reused by another gateway or profile apart from the original chat', () => {
     const local = upsertArtifact('session-1', HTML_DETECTION, '<html>local</html>')!
 

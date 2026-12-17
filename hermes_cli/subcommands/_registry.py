@@ -377,6 +377,12 @@ def _reg_clipboard(sp, _p, _h: CliHandlers) -> None:
     build_clipboard_parser(sp)
 
 
+def _reg_evidence(sp, _p, _h: CliHandlers) -> None:
+    from hermes_cli.subcommands.evidence import build_evidence_parser
+
+    build_evidence_parser(sp)
+
+
 def _reg_journey(sp, _p, _h: CliHandlers) -> None:
     from hermes_cli.subcommands.journey import build_journey_parser
 
@@ -535,6 +541,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("hooks",), _reg_hooks),
     SubcommandEntry(("doctor",), _reg_doctor),
     SubcommandEntry(("verify",), _reg_verify),
+    SubcommandEntry(("evidence",), _reg_evidence),
     SubcommandEntry(("security",), _reg_security),
     SubcommandEntry(("approvals",), _reg_approvals),
     SubcommandEntry(("dump",), _reg_dump),

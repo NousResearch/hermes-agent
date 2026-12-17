@@ -44,8 +44,33 @@ _DM_DIR_NAME = "hermes-dm"
 _DM_STALE_SECONDS = 24 * 60 * 60
 _LIVE_WAIT_SECONDS = 300
 # A live owner may run a turn past one wait window, but each waiting runner holds ~46 MB and the
-# sender's notify slot: past this the runner reports pending (do not resend) and exits.
+# sender's notify slot: past this the runner reports pending (do not resend) and exits. The
+# receipt (and the target's eventual reply) stays durable, so this is only the sender's wake
+# budget. Local models can take tens of minutes behind one slot; override with
+# ``bot_mode.live_wait_max_seconds`` (seconds, 0 = no time cap; an unreachable owner is still
+# bounded by the per-window probe).
 _LIVE_WAIT_MAX_SECONDS = 30 * 60
+
+
+def _live_wait_max_seconds() -> float:
+    """Configured ``bot_mode.live_wait_max_seconds``, else the module default.
+
+    The module constant remains the fallback so callers/tests that patch it keep working; a
+    non-positive config value removes the time cap (the owner probe still ends the wait).
+    """
+    try:
+        from bots.relay import _bot_mode_cfg
+
+        raw = _bot_mode_cfg("live_wait_max_seconds", loader="load_config")
+    except Exception:
+        raw = None
+    if raw is None:
+        return float(_LIVE_WAIT_MAX_SECONDS)
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        logger.warning("Invalid bot_mode.live_wait_max_seconds %r; using %s", raw, _LIVE_WAIT_MAX_SECONDS)
+        return float(_LIVE_WAIT_MAX_SECONDS)
 
 # '<peer>/<agent>' — peer names are lowercase (``hermes peer`` normalizes them).
 _PEER_TARGET_RE = re.compile(r"^([a-z0-9][a-z0-9_-]{0,63})/([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})$")
@@ -492,11 +517,17 @@ def _wait_live_dm(home: str, delivery_id: str, *, dm_file: str | os.PathLike | N
     from bots.failure_reasons import RUNTIME_OFFLINE
     from bots.live_delivery import await_delivery, cancel_queued_delivery, owner_holds_delivery
 
-    deadline = time.monotonic() + _LIVE_WAIT_MAX_SECONDS
+    max_wait = _live_wait_max_seconds()
+    deadline = None if max_wait <= 0 else time.monotonic() + max_wait
     missed, unreachable = 0, False
     while True:
-        record = await_delivery(home, delivery_id, max(0.0, min(_LIVE_WAIT_SECONDS, deadline - time.monotonic())))
-        if record is None or record["status"] not in ("queued", "claimed") or time.monotonic() >= deadline:
+        budget = _LIVE_WAIT_SECONDS
+        if deadline is not None:
+            budget = min(budget, max(0.0, deadline - time.monotonic()))
+        record = await_delivery(home, delivery_id, budget)
+        if record is None or record["status"] not in ("queued", "claimed"):
+            break
+        if deadline is not None and time.monotonic() >= deadline:
             break
         try:
             held = owner_holds_delivery(home, record)

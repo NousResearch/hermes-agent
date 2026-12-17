@@ -841,6 +841,7 @@ def test_live_dm_runner_retry_never_reexecutes_failed_admission(tmp_path, monkey
     # The authority still holds the admission, so the runner waits to its absolute deadline.
     monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_SECONDS", 0.01)
     monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_MAX_SECONDS", 0.05)
+    monkeypatch.setattr(bot_mode_dm, "_live_wait_max_seconds", lambda: 0.05)
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("must not launch a model turn"))
     dm_file = tmp_path / "message.txt"
     dm_file.write_text("hello", encoding="utf-8")
@@ -887,12 +888,44 @@ def test_live_dm_wait_reports_reply_after_initial_wait_budget(tmp_path, monkeypa
     assert (notice["status"], notice["reply"]) == ("settled", "PONG")
 
 
+def test_live_wait_max_seconds_reads_bot_mode_config(monkeypatch):
+    """The live-owner waiter ceiling is bot_mode.live_wait_max_seconds when present.
+    Invalid values and an absent key fall back to the module constant; 0 means no time cap."""
+    monkeypatch.setattr(bot_relay, "_bot_mode_cfg",
+                        lambda key, **kwargs: 14400 if key == "live_wait_max_seconds" else None)
+    assert bot_mode_dm._live_wait_max_seconds() == 14400.0
+    monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_MAX_SECONDS", 1800)
+    monkeypatch.setattr(bot_relay, "_bot_mode_cfg", lambda key, **kwargs: None)
+    assert bot_mode_dm._live_wait_max_seconds() == 1800.0
+    monkeypatch.setattr(bot_relay, "_bot_mode_cfg", lambda key, **kwargs: "nonsense")
+    assert bot_mode_dm._live_wait_max_seconds() == 1800.0
+    monkeypatch.setattr(bot_relay, "_bot_mode_cfg", lambda key, **kwargs: 0)
+    assert bot_mode_dm._live_wait_max_seconds() == 0.0
+
+
+def test_live_dm_wait_honors_configured_cap_beyond_module_default(tmp_path, monkeypatch, capsys):
+    """A configured no-cap wait outlives the module default and still delivers the late reply."""
+    _live, authority, record = _admitted_live_dm(tmp_path, monkeypatch, "4" * 32)
+    monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_MAX_SECONDS", 0.05)
+    monkeypatch.setattr(bot_mode_dm, "_live_wait_max_seconds", lambda: 0.0)
+    settling = threading.Timer(0.2, lambda: authority.settle(record["delivery_id"], status="settled", reply="LATE"))
+    settling.start()
+    try:
+        exit_code = bot_mode_dm._wait_live_dm(str(tmp_path), record["delivery_id"])
+    finally:
+        settling.join(timeout=2)
+    notice = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert (notice["status"], notice["reply"]) == ("settled", "LATE")
+
+
 @pytest.mark.parametrize("lookup", ["raises", "holds"])
 def test_live_dm_wait_is_bounded_and_never_cancels_an_admission(tmp_path, monkeypatch, capsys, lookup):
     """An authority that cannot be confirmed, or one that never settles, releases the runner with a
     do-not-resend pending notice; the admitted receipt is never cancelled (main a6509d6b8fd)."""
     live, _authority, record = _admitted_live_dm(tmp_path, monkeypatch, "2" * 32)
     monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_MAX_SECONDS", 0.1)
+    monkeypatch.setattr(bot_mode_dm, "_live_wait_max_seconds", lambda: 0.1)
     if lookup == "raises":
         def lookup_fails(_home):
             raise ValueError("profile authority is not ready")

@@ -1902,6 +1902,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # before failing with a structured 'target_busy' error. Deliveries are serialized per
         # profile with a cross-process file lock.
         "turn_wait_seconds": 120,
+        # How long the sender's background delivery runner waits for a local teammate's reply
+        # before it reports the request as still running and exits (seconds). The receipt and the
+        # target's eventual reply stay durable, so this bounds the sender's wake budget only:
+        # local models behind one slot can take tens of minutes. 0 = no time cap (an unreachable
+        # target is still detected by the owner probe).
+        "live_wait_max_seconds": 1800,
     },
     "code_execution": {  # execute_code settings (programmatic tool calls).
         # project = run in the session cwd with the active venv/conda python so project deps and

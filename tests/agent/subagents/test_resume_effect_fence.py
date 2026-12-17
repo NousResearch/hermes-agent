@@ -77,3 +77,23 @@ def test_readback_proving_absence_allows_the_replay(remote):
     effect_fence.register_readback("remote_submit", lambda args: "absent" if remote["writes"] == 0 else "present")
     assert effect_fence.reconcile(SID, OWNER, SESSION, _killed_after_write()) == []
     assert _call({"ticket": "T-1"})["ok"] is True and remote["writes"] == 1
+
+
+def test_bridged_call_fenced_and_write_file_readback(remote, tmp_path):
+    """The crash shape a real child leaves (probe: SIGKILL mid-tool): the deferred tool ran through the
+    ``tool_call`` bridge, so the transcript names the wrapper; the fence binds the underlying call. ``write_file``
+    is read back: a file not holding the content proves absence, so that replay is allowed."""
+    target = tmp_path / "out.txt"
+    wrapped = {"calls": [{"name": "remote_submit", "arguments": {"ticket": "A1"}}]}
+    history = [{"role": "user", "content": "go"}, {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "tool_call", "arguments": json.dumps(wrapped)}},
+        {"id": "c2", "type": "function", "function": {"name": "write_file",
+                                                     "arguments": json.dumps({"path": str(target), "content": "v1"})}},
+    ]}]
+    fenced = effect_fence.reconcile(SID, OWNER, SESSION, history)
+    assert [o["tool"] for o in fenced] == ["remote_submit"]
+    direct = json.loads(handle_function_call("remote_submit", {"ticket": "A1"}, session_id=SESSION))
+    bridged = json.loads(handle_function_call("tool_call", wrapped, session_id=SESSION))
+    assert direct["status"] == bridged["status"] == "blocked" and remote["writes"] == 0
+    target.write_text("v1", encoding="utf-8")
+    assert effect_fence._readback("write_file", {"path": str(target), "content": "v1"}) == effect_fence.PRESENT

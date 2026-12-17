@@ -116,25 +116,29 @@ def _signed_out(ws: WebSocket, info: dict) -> bool:
     return False
 
 
-async def _open_rfb(profile_home: Path):
-    """``(reader, writer, relay)`` for THIS profile's Xvnc. Gateway-hosted screen: its unix socket. Screen inside
-    the terminal backend: a ``docker exec`` / ``ssh`` relay whose stdio IS the RFB stream (``relay`` is that
-    Popen; None for a socket). Raises OSError / RuntimeError when nothing is reachable.
-
-    Runs under the profile's whole scope (home, secrets, terminal policy), the one every ``display.*`` RPC
-    gets: with the home alone the sandbox was looked up under the launch process's terminal settings, missed
-    the container ``display.start`` registered, and the viewer stayed black."""
+def _dial_sandbox(profile_home: Path):
+    """The sandbox relay Popen for ``profile_home``'s screen, or None when the screen is gateway-hosted. Runs
+    under the profile's whole scope (home, secrets, terminal policy), the one every ``display.*`` RPC gets:
+    with the home alone the sandbox was looked up under the launch process's terminal settings, missed the
+    container ``display.start`` registered, and the viewer stayed black. Blocking (config reads, ``docker
+    inspect``, a re-attach), so the caller runs it off the event loop."""
     from agent.runtime_scope import bind_profile_scope
     from bots.desktop import runtime as _bd_runtime
     with bind_profile_scope(profile_home, hydrate_secrets=False):
-        if _bd_runtime.sandbox_screen_running():
-            relay = _bd_runtime.open_rfb_stream()
-        else:
-            sock = profile_home / "bot-desktop" / "rfb.sock"
-            if not sock.exists():
-                raise OSError("rfb.sock missing")
-            reader, writer = await asyncio.open_unix_connection(str(sock))
-            return reader, writer, None
+        return _bd_runtime.open_rfb_stream() if _bd_runtime.sandbox_screen_running() else None
+
+
+async def _open_rfb(profile_home: Path):
+    """``(reader, writer, relay)`` for THIS profile's Xvnc. Gateway-hosted screen: its unix socket. Screen inside
+    the terminal backend: a ``docker exec`` / ``ssh`` relay whose stdio IS the RFB stream (``relay`` is that
+    Popen; None for a socket). Raises OSError / RuntimeError when nothing is reachable."""
+    relay = await asyncio.to_thread(_dial_sandbox, profile_home)  # to_thread copies the context
+    if relay is None:
+        sock = profile_home / "bot-desktop" / "rfb.sock"
+        if not sock.exists():
+            raise OSError("rfb.sock missing")
+        reader, writer = await asyncio.open_unix_connection(str(sock))
+        return reader, writer, None
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), relay.stdout)

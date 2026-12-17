@@ -734,8 +734,10 @@ function StoredSessionRow({
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
   const archived = archivedRowMark(row, props.markArchived, t)
+  // Drafts are keyed like the composer keys them: by the chat's lineage root, which outlives a
+  // compression that moves `row.id` to the new tip.
   const draftLabel = useStoreSelector($draftTitles, titles =>
-    !selected && titles[row.id] ? t.sidebar.row.draft : undefined
+    !selected && titles[sessionPinId(row)] ? t.sidebar.row.draft : undefined
   )
   const spokenName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
   const rowAccessibleName = [archived.spoken(spokenName), draftLabel].filter(Boolean).join(', ')

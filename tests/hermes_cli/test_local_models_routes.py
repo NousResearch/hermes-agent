@@ -422,6 +422,49 @@ def test_catalog_download_restarts_the_selected_engine(client, recovery_profile,
     assert events == ["stop", "cuda"]
 
 
+def test_stop_during_catalog_refresh_leaves_the_shared_server_off(client, recovery_profile, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from hermes_cli.web_routers import local_models as lm
+    from pm.filesystem import lock_path
+
+    # Pause the restart until Stop has either finished or queued behind the refresh.
+    attempted = Event()
+    stops = []
+    restarts = []
+
+    def observe_contention(path, *, timeout, create_dir):
+        fd = lock_path(path, timeout=0, create_dir=create_dir)
+        if fd is not None:
+            return fd
+        attempted.set()
+        return lock_path(path, timeout=timeout, create_dir=create_dir)
+
+    def stop():
+        response = client.post("/api/local-models/server?profile=work", json={"action": "stop"})
+        attempted.set()
+        return response.status_code
+
+    def restart(config, force):
+        stops.append(pool.submit(stop))
+        if attempted.wait(5):
+            restarts.append(config["local_runtime"]["backend"])
+            monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", object())
+        return lm.bootstrap.get_supervisor()
+
+    monkeypatch.setattr(lm, "lock_path", observe_contention)
+    monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", object())
+    monkeypatch.setattr(lm.bootstrap, "shutdown_local_runtime", lambda: setattr(lm.bootstrap, "_SUPERVISOR", None))
+    monkeypatch.setattr(lm.bootstrap, "ensure_local_runtime", restart)
+    monkeypatch.setattr(lm, "_terminate_state_pid", lambda: None)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        lm._refresh_runtime("catalog refresh failed", "work")
+        assert stops[0].result(timeout=5) == 200
+    assert restarts == ["cuda"]
+    assert lm.bootstrap.get_supervisor() is None
+
+
 def test_download_unknown_model_404s(client):
     r = client.post("/api/local-models/download", json={"model_id": "nope"})
     assert r.status_code == 404

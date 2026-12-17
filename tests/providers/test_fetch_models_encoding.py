@@ -24,6 +24,7 @@ class _EncodedModelHandler(BaseHTTPRequestHandler):
 
     encoding = "gzip"
     omit_encoding = False
+    plain_body = False
     models = [{"id": "k3.1-pro"}, {"id": "k3-256k"}]
 
     def do_GET(self):
@@ -32,7 +33,9 @@ class _EncodedModelHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         raw = json.dumps({"data": self.models}).encode()
-        if self.encoding in ("gzip", "x-gzip"):
+        if self.plain_body:
+            body = raw
+        elif self.encoding in ("gzip", "x-gzip"):
             body = gzip.compress(raw)
         elif self.encoding == "deflate":
             body = zlib.compress(raw)
@@ -50,7 +53,7 @@ class _EncodedModelHandler(BaseHTTPRequestHandler):
         pass  # suppress noise
 
 
-def _start_server(encoding, models=None, *, omit_encoding=False):
+def _start_server(encoding, models=None, *, omit_encoding=False, plain_body=False):
     handler = type(
         "_Handler",
         (_EncodedModelHandler,),
@@ -58,6 +61,7 @@ def _start_server(encoding, models=None, *, omit_encoding=False):
             "encoding": encoding,
             "models": models or _EncodedModelHandler.models,
             "omit_encoding": omit_encoding,
+            "plain_body": plain_body,
         },
     )
     server = HTTPServer(("127.0.0.1", 0), handler)
@@ -66,8 +70,8 @@ def _start_server(encoding, models=None, *, omit_encoding=False):
     return server, server.server_address[1]
 
 
-def _fetch(encoding, models=None, *, omit_encoding=False):
-    server, port = _start_server(encoding, models, omit_encoding=omit_encoding)
+def _fetch(encoding, models=None, *, omit_encoding=False, plain_body=False):
+    server, port = _start_server(encoding, models, omit_encoding=omit_encoding, plain_body=plain_body)
     try:
         profile = ProviderProfile(name="test", base_url=f"http://127.0.0.1:{port}")
         return profile.fetch_models(base_url=f"http://127.0.0.1:{port}")
@@ -103,3 +107,12 @@ class TestFetchModelsCompressedResponse:
         instead of handing the compressed bytes to UTF-8.
         """
         assert _fetch("gzip", omit_encoding=True) == ["k3.1-pro", "k3-256k"]
+
+    @pytest.mark.parametrize("encoding", ["gzip", "x-gzip"])
+    def test_plain_json_mislabelled_as_gzip_still_parses(self, encoding):
+        """A server may label an uncompressed JSON body as gzip.
+
+        The header alone must not send plain JSON into ``gzip.decompress``; the magic
+        number decides, so a mislabelled body is parsed as-is.
+        """
+        assert _fetch(encoding, plain_body=True) == ["k3.1-pro", "k3-256k"]

@@ -609,12 +609,13 @@ class ProviderProfile:
                 # straight as UTF-8 raises on the gzip magic bytes, which used to be swallowed
                 # below and silently degraded the picker to the static curated catalog.
                 encoding = (resp.headers.get("Content-Encoding") or "").strip().lower()
-                # Some intermediaries forward the compressed bytes but drop the header, so fall
-                # back to the gzip magic number when nothing was advertised.
-                if encoding in ("gzip", "x-gzip") or (not encoding and body[:2] == b"\x1f\x8b"):
-                    body = gzip.decompress(body)
-                elif encoding == "deflate":
+                # Trust the gzip magic number over the header: some intermediaries forward the
+                # compressed bytes but drop the header, and some servers label a plain JSON body
+                # as gzip. A body that really is gzip always starts with 0x1f 0x8b.
+                if encoding == "deflate":
                     body = zlib.decompress(body)
+                elif encoding in ("", "gzip", "x-gzip") and body[:2] == b"\x1f\x8b":
+                    body = gzip.decompress(body)
                 data = json.loads(body.decode())
             items = data if isinstance(data, list) else data.get("data", [])
             from hermes_cli.chat_catalog import chat_catalog_ids

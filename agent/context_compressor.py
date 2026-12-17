@@ -63,7 +63,7 @@ from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CON
 from tools.todo_tool import TODO_INJECTION_HEADER
 from tools.builtin.files.v4a import patch_shape
 from tools.results import strip_archive_list
-from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker, user_originated_turn_view
+from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker, summary_carrier_segments, user_originated_turn_view
 from session_rules.turns import (
     _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
     _DB_PERSISTED_MARKER,
@@ -3853,10 +3853,10 @@ Write only the summary body. Do not include any preamble or prefix."""
     @staticmethod
     def _strip_summary_prefix(summary: str) -> str:
         """Return the summary body without the current, legacy, or any historical prefix."""
-        text = (summary or "").strip()
-        # Drop merged prior-tail content up to the delimiter so it never leaks into the next prompt.
-        if _MERGED_SUMMARY_DELIMITER in text:
-            text = text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].strip()
+        # Keep only the handoff region at the shared carrier boundary: merged prior-tail content before
+        # the delimiter, and a user-leading carrier's live ask (which may quote the delimiter), never leak.
+        text = "".join(t for _, kind, t in summary_carrier_segments((summary or "").strip())
+                       if kind == "handoff" and t).strip()
         # Exact prefixes first; the bare marker last catches an adopted paraphrased echo (#132934).
         for prefix in (SUMMARY_PREFIX, LEGACY_SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES, _HANDOFF_MARKER_PREFIX):
             if text.startswith(prefix):

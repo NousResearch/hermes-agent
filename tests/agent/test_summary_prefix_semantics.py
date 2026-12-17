@@ -232,3 +232,40 @@ def test_frozen_prefix_generations_match_historical_tuple():
     )
 
 
+
+def _fold_summary(row, summary, user_leading):
+    from agent.context_compressor import ContextCompressor
+    compressor = object.__new__(ContextCompressor)
+    compressor._summary_has_user_turn = True
+    compressor._merge_summary_into_tail_row(row, summary, "user", user_leading)
+    return row
+
+
+def test_user_leading_carrier_summary_survives_a_live_ask_quoting_the_delimiter():
+    """A live ask after a user-leading handoff may quote the merge delimiter: the summary readers must
+    still return the summary, never the ask's tail after that quoted delimiter."""
+    from agent.compaction_display import compaction_summary
+    from agent.context_compressor import ContextCompressor
+    from session_rules.turns import _MERGED_SUMMARY_DELIMITER
+    row = _fold_summary({"role": "user", "content": f"what does {_MERGED_SUMMARY_DELIMITER} mean? tail-secret-9"},
+                        f"{SUMMARY_PREFIX}\n- Bucket s3://older-1.", True)
+    assert (compaction_summary(row) or {}).get("summary") == "- Bucket s3://older-1."
+    (_, found), = ContextCompressor._find_context_summaries([row], 0, 1)
+    assert found == "- Bucket s3://older-1."
+
+
+def test_summary_strip_keeps_merged_nested_and_legacy_carriers():
+    """Merged carriers (repeated folds too), nested user-leading folds and historical-prefix carriers
+    keep returning the summary the compressor folded first."""
+    from agent.context_compressor import LEGACY_SUMMARY_PREFIX, ContextCompressor
+    from session_rules.turns import _MERGED_SUMMARY_DELIMITER
+    strip = ContextCompressor._strip_summary_prefix
+    s1, s2 = f"{SUMMARY_PREFIX}\n- s3://older-1.", f"{SUMMARY_PREFIX}\n- s3://newer-2."
+    merged = _fold_summary({"role": "user", "content": "kept tail"}, s1, False)
+    assert strip(merged["content"]) == "- s3://older-1."
+    assert strip(_fold_summary(merged, s2, False)["content"]) == "- s3://older-1."
+    nested = _fold_summary(_fold_summary({"role": "user", "content": "ask"}, s1, True), s2, True)
+    assert strip(nested["content"]) == "- s3://newer-2."
+    legacy = f"kept {_MERGED_SUMMARY_DELIMITER} {LEGACY_SUMMARY_PREFIX}\n- legacy body"
+    assert strip(legacy) == "- legacy body"
+    assert strip(f"quoted {_MERGED_SUMMARY_DELIMITER} tail") == "tail"

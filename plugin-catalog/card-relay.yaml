@@ -1,0 +1,26 @@
+name: card-relay
+repo: https://github.com/percyhendrux123-prog/hermes-card-relay
+sha: "8e4a9f481e0d0834b69f6fd88ff53158f6e8f308"
+version: "0.1.0"
+title: "Card Relay"
+description: "Keeps long Kanban cards going across worker sessions. When a dispatcher-spawned worker passes a share of its model's context window (60% by default), the next tool result asks it to finish the step it is on and post one comment on its card whose first line is <CODE>hd<N> · RELAY, with Done, Open, Next step and Files+SHAs lines. Once that comment posts, the card is reclaimed with hermes kanban reclaim and the dispatcher starts a fresh session, which is pointed at the latest RELAY comment. After 4 relays (setting) the worker blocks the card for a human instead. Chats, cron runs and delegate children are untouched. Disclosure — observer hooks pre_api_request and post_api_request and the transform hook transform_tool_result (appends the relay instruction to tool results in Kanban worker sessions only); reads the worker's own card with the kanban_show tool through ctx.dispatch_tool; per relay starts one detached standard-library Python helper (requeue.py) that runs two hermes CLI commands as argument lists, kanban show <id> --json and kanban reclaim <id> --reason ..., releasing only the worker's own card and never starting a Hermes chat or agent session; writes events.log (task ids, hops, token counts, decisions, never comment text) and helper.out only under <HERMES_HOME>/plugin-data/card-relay/; imports no Hermes internals; makes no network calls, stores no credentials, approves nothing and sends no telemetry."
+maintainer: percyhendrux123-prog
+tier: community
+category: automation
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/percyhendrux123-prog/hermes-card-relay/blob/8e4a9f481e0d0834b69f6fd88ff53158f6e8f308/README.md
+readme: true
+platforms: [macos, linux]
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_api_request
+    - post_api_request
+    - transform_tool_result
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "The plugin asks; it cannot force. A worker that ignores the relay instruction runs on until Hermes compression or its own limits apply."
+  - "The re-queue needs the hermes CLI on the worker's PATH. Without it, the worker is told the re-queue could not start and to close or block the card normally."
+  - "Checked on Hermes v1.0.4. On an older release whose kanban_show output lacks current_run_id, the re-queue does not start and the worker is told to close or block the card normally."
+  - "This public-surface release (kanban_show + hermes kanban CLI) has not yet relayed a real card. The author's earlier local build, which used Hermes internals for the same steps, relayed and re-queued a real card end to end."

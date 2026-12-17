@@ -199,6 +199,20 @@ def activity_frame_interval(frame):
     return None
 
 
+def where_ran_asked(frame):
+    """True when the owner asked for this execution's where-ran observations in the hydrated request: an
+    older owner rejects unknown frames, so it never asks and never receives one."""
+    return json.loads(frame['policy'].get('request_json') or '{}').get('where_ran_v1') is True
+
+
+def send_where_ran(channel, frame, session_ids):
+    """Before the result frame: one snapshot of what this fresh process observed for its session (and the ids
+    the agent continued under), which the owner adds to the session it verified."""
+    if where_ran_asked(frame):
+        from agent.where_ran import export_observations
+        channel.send('where_ran', observations=export_observations(session_ids))
+
+
 _INTERRUPTED = object()
 # The owner's control pipe closing under a live worker means the owner died (a closing owner
 # signals the worker itself). The agent is interrupted at once; cooperative tools get this long.
@@ -492,6 +506,7 @@ def execute(frame, channel, controls_in=None):
             turn_done.set()
             result['_turn_input_tokens'] = max(0, (getattr(agent, 'session_prompt_tokens', 0) or 0) - before[0])
             result['_turn_output_tokens'] = max(0, (getattr(agent, 'session_completion_tokens', 0) or 0) - before[1])
+            observed_ids = (scope['session_id'], str(getattr(agent, 'session_id', '') or ''))
             retire_agent(agent)
             agent = None
             # The auto-title thread bills through this store from a daemon thread; a title landing
@@ -501,6 +516,7 @@ def execute(frame, channel, controls_in=None):
             store.flush_token_counts()
             if result.get('final_response') is None and (result.get('interrupted') or result.get('failed')):
                 result['final_response'] = ''
+            send_where_ran(channel, frame, observed_ids)
             channel.send('result', result=result_frame(result))
             if not controls.finish.wait(30):
                 raise ValueError('managed_finish_timeout')

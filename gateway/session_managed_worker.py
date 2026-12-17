@@ -87,6 +87,8 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     # This owner consumes the worker's ACTIVITY_FRAME, often enough for its wedge timeout.
     from gateway.run import _float_env
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
+    # ...and one where-ran snapshot before the result (``accept_where_ran``).
+    request['where_ran_v1'] = True
     config = _worker_config(authority, policy)
     hydrated = replace(policy, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
                        request_json=json.dumps(request), terminal_json=json.dumps(terminal),
@@ -98,6 +100,23 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
             'user_id': live.source.user_id, 'chat_id': live.source.chat_id,
             'turn_author': row_turn_author(policy, row),
             'safe_mode': policy.safe_mode, 'ignore_user_config': policy.ignore_user_config}
+
+
+def accept_where_ran(session_id, worker, frame, accepted):
+    """The worker's one ``where_ran`` frame of an execution, before its result: its observations join
+    *session_id*, the session this owner verified for the execution (the frame names none, so a worker can
+    never add to another session or profile). A second frame is a protocol error; a malformed snapshot is
+    dropped (that work stays unrecorded on the receipt) rather than failing the turn. False for other frames."""
+    if frame.get('type') != 'where_ran':
+        return False
+    if set(frame) != {'type', 'observations'} or worker.where_ran_taken or accepted is not None:
+        raise AuthorityRefusal('invalid_worker_frame')
+    worker.where_ran_taken = True
+    from agent.where_ran import merge_observations
+    if not merge_observations(session_id, frame['observations']):
+        import logging
+        logging.getLogger(__name__).warning('Managed worker sent malformed where-ran observations; dropped')
+    return True
 
 
 def _worker_config(authority, policy):
@@ -191,6 +210,8 @@ class ManagedWorker:
         self.stderr_drain = None
         # Exact secrets this worker was handed; the stderr sink scrubs them besides the patterns.
         self.secrets = []
+        # This execution's one where-ran snapshot was taken (``accept_where_ran``).
+        self.where_ran_taken = False
 
     def _write_controls(self):
         try:
@@ -754,7 +775,8 @@ async def execute_managed(authority, ref, row, policy):
             if kind == 'delta' and set(frame) == {'type', 'text'} and isinstance(frame['text'], str):
                 authority.publish_execution(ref.session_id, row['generation'], 'message.delta', {'text': frame['text']})
                 continue
-            if publish_worker_tool_event(authority, ref.session_id, row['generation'], frame):
+            if (publish_worker_tool_event(authority, ref.session_id, row['generation'], frame)
+                    or accept_where_ran(ref.session_id, worker, frame, accepted)):
                 continue
             if kind == 'result' and set(frame) == {'type', 'result'} and accepted is None:
                 try:

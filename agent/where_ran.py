@@ -383,3 +383,90 @@ def session_receipt(session_id: str, messages: Iterable[Any]) -> Receipt:
 def agent_receipt_lines(agent: Any, messages: Iterable[Any]) -> list[str]:
     """The block for a live agent's session, checked against its transcript."""
     return receipt_lines(session_receipt(str(getattr(agent, "session_id", "") or ""), messages))
+
+
+# --- Managed-worker transport -------------------------------------------------------------------------
+# A managed session's agent runs in a worker process with its own ledger. The worker sends one snapshot of
+# what it observed (``export_observations``) before its result frame; the owner adds it to the session of the
+# execution it verified (``merge_observations``). The frame names no session: a worker can only add to its own.
+
+_WIRE_VERSION = 1
+_WIRE_MAX_STEPS = 256
+_WIRE_MAX_TEXT = 512
+_WIRE_KINDS = frozenset(_KIND_LABELS)
+_WIRE_STEP_FIELDS = frozenset({"kind", "name", "host", "place", "task", "calls", "failed", "cost_usd", "included"})
+
+
+def _wire_step(step: Step) -> dict:
+    return {"kind": step.kind, "name": step.name[:_WIRE_MAX_TEXT], "host": step.host[:_WIRE_MAX_TEXT],
+            "place": step.place.value, "task": step.task[:_WIRE_MAX_TEXT], "calls": step.calls,
+            "failed": step.failed, "cost_usd": step.cost_usd, "included": step.included}
+
+
+def export_observations(session_ids: Iterable[str]) -> dict:
+    """Worker side: what this process observed for *session_ids* (a session and the ids it continued under),
+    subagents folded in as ``subagent`` steps. Each ledger is read once, so a session reachable twice (listed
+    and linked as a child) is never counted twice."""
+    seen: set[str] = set()
+    steps: list[Step] = []
+    observed_tools = 0
+    with _lock:
+        for sid in dict.fromkeys(s for s in session_ids if s):
+            if sid in seen:
+                continue
+            ledger = _ledgers.get(sid)
+            steps += _collect(sid, "", seen)
+            # Parent-added ``_Ledger.observed_tools`` (top-level tools incl. in-process ones), when present.
+            observed_tools += int(getattr(ledger, "observed_tools", 0) or 0) if ledger is not None else 0
+    return {"v": _WIRE_VERSION, "steps": [_wire_step(s) for s in steps[:_WIRE_MAX_STEPS]],
+            "observed_tools": observed_tools}
+
+
+def _count(value: Any) -> bool:
+    return type(value) is int and 0 <= value < 1 << 31
+
+
+def _accept_wire_step(raw: Any) -> Optional[Step]:
+    if not isinstance(raw, dict) or set(raw) != _WIRE_STEP_FIELDS or raw["kind"] not in _WIRE_KINDS:
+        return None
+    if any(not isinstance(raw[k], str) or len(raw[k]) > _WIRE_MAX_TEXT for k in ("name", "host", "task", "place")):
+        return None
+    cost = raw["cost_usd"]
+    if (not _count(raw["calls"]) or not _count(raw["failed"]) or type(raw["included"]) is not bool
+            or type(cost) not in (int, float) or not 0 <= cost < 1e9):
+        return None
+    try:
+        place = Place(raw["place"])
+    except ValueError:
+        return None
+    return Step(kind=raw["kind"], name=raw["name"], host=raw["host"], place=place, task=raw["task"],
+                calls=raw["calls"], failed=raw["failed"], cost_usd=float(cost), included=raw["included"])
+
+
+def merge_observations(session_id: str, payload: Any) -> bool:
+    """Owner side: add a worker's ``export_observations`` snapshot to *session_id*'s ledger. All or nothing:
+    a malformed snapshot adds nothing (the receipt then reports that work as unrecorded) and returns False."""
+    if not session_id or not isinstance(payload, dict) or set(payload) != {"v", "steps", "observed_tools"}:
+        return False
+    raw_steps = payload["steps"]
+    if (payload["v"] != _WIRE_VERSION or not isinstance(raw_steps, list) or len(raw_steps) > _WIRE_MAX_STEPS
+            or not _count(payload["observed_tools"])):
+        return False
+    incoming = [_accept_wire_step(raw) for raw in raw_steps]
+    if any(step is None for step in incoming):
+        return False
+    with _lock:
+        ledger = _ledger(session_id)
+        for step in incoming:
+            key = (step.kind, step.task, step.name, step.host)
+            entry = ledger.steps.get(key)
+            if entry is None:
+                ledger.steps[key] = step
+                continue
+            entry.calls += step.calls
+            entry.failed += step.failed
+            entry.cost_usd += step.cost_usd
+            entry.included = entry.included or step.included
+        if payload["observed_tools"] and hasattr(ledger, "observed_tools"):
+            ledger.observed_tools += payload["observed_tools"]
+    return True

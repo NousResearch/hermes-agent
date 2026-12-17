@@ -1868,7 +1868,9 @@ runpy.run_path(script, run_name="__main__")
           if [ "$(cat "$H_HOME/config.yaml")" != "$H_ORIG" ]; then
             fail "H: config bytes changed after a failed merge"
           fi
-          if ls "$H_HOME"/config.yaml.*.tmp >/dev/null 2>&1; then
+          # find and not ls: under nullglob, a glob with no match is
+          # dropped, and ls without arguments then succeeds.
+          if [ -n "$(find "$H_HOME" -name 'config.yaml.*.tmp')" ]; then
             fail "H: temporary file left behind after a failed merge"
           fi
           echo "PASS: Scenario H"

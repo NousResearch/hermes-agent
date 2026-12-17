@@ -501,7 +501,7 @@ class _Controls:
         from persistence.core.errors import AuthorityRefusal
         if not self.subscribed:
             raise AuthorityRefusal("permission_denied")
-        return SimpleNamespace(ref=ref, params=params)
+        return SimpleNamespace(ref=ref, params=params, interrupt_admission_id=None)
 
     async def authority_submit(self, actor, request, queue_while_restarting=False):
         self.submitted = request
@@ -824,7 +824,7 @@ class TestAuthorityWiring(unittest.TestCase):
         actor = SimpleNamespace(subject="owner-1")
         ref = SimpleNamespace(session_id="s1")
         request = SimpleNamespace(ref=ref, request_id="r1", intent="queue",
-                                  payload=dict(payload))
+                                  payload=dict(payload), interrupt_admission_id=None)
 
         async def fake_tracked_write(self_, admit, then=None, after=None, ordered=True, refused=None):
             return admit()

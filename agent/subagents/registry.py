@@ -179,19 +179,22 @@ def _close_subagent_steering(subagent_id: str, agent: Any) -> Optional[str]:
             return None
         return pending if isinstance(pending, str) and pending.strip() else None
 
-def _request_stop(subagent_id: str) -> tuple[bool, bool]:
+def _request_stop(subagent_id: str, *, agent: Any = None, surface: str = "TUI") -> tuple[bool, bool]:
     """``(stopped, never_starts)``. The stop flag is set under the registry lock, so ``never_starts`` is a
     guarantee: the record was still queued and its run had not claimed its start (:func:`_claim_queued_start`),
-    so that run will see the flag and never start."""
+    so that run will see the flag and never start. A starting run (claimed, still leasing its credential) is
+    refused by :func:`_register_subagent` instead. *agent*: the child the caller resolved; a record now holding
+    another child (a recycled id) is not stopped."""
     with _active_subagents_lock:
         record = _active_subagents.get(subagent_id) or {}
-        agent = record.get("agent")
-        if agent is None:
+        found = record.get("agent")
+        if found is None or (agent is not None and found is not agent):
             return False, False
+        agent = found
         agent._delegate_stop_requested = True  # read where a run that never started settles its record
         never_starts = record.get("status") == "queued" and not record.get("start_claimed")
     try:
-        ok = bool(request_hard_interrupt(agent, f"Interrupted via TUI ({subagent_id})"))
+        ok = bool(request_hard_interrupt(agent, f"Interrupted via {surface} ({subagent_id})"))
     except Exception as exc:  # the child's own interrupt hook: any failure leaves the stop flag set
         logger.debug("interrupt_subagent(%s) failed: %s", subagent_id, exc, exc_info=True)
         ok = False

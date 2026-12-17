@@ -27,3 +27,6 @@ def test_desktop_subagent_steer_and_stop_reach_only_this_sessions_children(tmp_p
                                   'stop': {'found': False, 'subagent_id': 'sibling'}}, receipt
     assert receipt['delivered'] == {'owned': [['check owned'], 1], 'sibling': [[], 0]}, receipt
     assert receipt['late']['status'] == 'rejected', receipt
+    # Stopped while leasing its credential: found, and it never starts; a recycled id's new child is untouched.
+    assert receipt['starting'] == {'stop': {'found': True, 'subagent_id': 'starting'}, 'started': False,
+                                   'stale_identity': [False, False]}, receipt

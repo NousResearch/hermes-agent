@@ -52,11 +52,12 @@ async def subagent_control(connection, ref, params, *, steer):
     with live.event_stream.lock:
         _require_current_route(connection.authority, ref, target=target)
         child = next((r['agent'] for r in _owner_objects(connection.authority, ref)[1] if r.get('subagent_id') == sub), None)
-    if not steer:
-        from agent.interrupt_compat import request_hard_interrupt
-        return {'found': child is not None and bool(request_hard_interrupt(child, f'Interrupted via Desktop ({sub})')),
-                'subagent_id': sub}
     from agent.subagents import registry
+    if not steer:
+        # The registry's stop fence, not a bare interrupt: a child still leasing its credential clears an
+        # interrupt when its turn starts, but its promotion to running refuses once this flag is set.
+        return {'found': child is not None and registry._request_stop(sub, agent=child, surface='Desktop')[0],
+                'subagent_id': sub}
     with registry._active_subagents_lock:  # linearized with the child's final steer drain
         record = registry._active_subagents.get(sub)
         queued = bool(child is not None and record and record.get('agent') is child and record.get('accepting_steer')

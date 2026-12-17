@@ -1070,6 +1070,12 @@ def _dispatch_admitted(
     # reservation too: the stall monitor may finalize its registry record before it really exits.
     retirement.acquire()
     job = propagate_context_to_thread(_worker)  # the dispatcher's context, even when a lane starts it later
+    dispatch_context = record["_context"]
+
+    def settle_unstarted(why: str, status: str) -> None:
+        """Settle a handed-out unit whose runner never ran. Its cleanup and completion run under the dispatcher's
+        Context (its profile's store): a lane releaser or pool callback thread carries another unit's, or none."""
+        dispatch_context.copy().run(lambda: _finalize(delegation_id, never_ran(why), status))
 
     def never_ran(why: str) -> dict[str, Any]:
         if never_started is not None:
@@ -1083,7 +1089,7 @@ def _dispatch_admitted(
         try:
             lease.release()
             if completed.cancelled():
-                _finalize(delegation_id, never_ran("Worker cancelled before start"), "interrupted")
+                settle_unstarted("Worker cancelled before start", "interrupted")
         finally:
             _uncount()
             retirement.release()
@@ -1098,7 +1104,7 @@ def _dispatch_admitted(
             # A unit that waited in its call's lane was already handed out: settle it instead of dropping it.
             retirement.release()
             lease.release()
-            _finalize(delegation_id, never_ran(f"Failed to schedule async delegation{label}: {exc}"), "error")
+            settle_unstarted(f"Failed to schedule async delegation{label}: {exc}", "error")
             raise
         future.add_done_callback(worker_done)
 

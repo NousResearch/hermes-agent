@@ -33,6 +33,22 @@ export function regionFromCorners(a: Point, b: Point): null | QuickEntryRegion {
 export function QuickEntryRegionSelect({
   attachment,
   onCancel,
+  onCropped,
+  open
+}: {
+  attachment: null | QuickEntryWindowAttachment
+  onCancel: () => void
+  onCropped: (attachment: QuickEntryWindowAttachment) => void
+  open: boolean
+}) {
+  return open && attachment ? (
+    <RegionSelector attachment={attachment} onCancel={onCancel} onCropped={onCropped} />
+  ) : null
+}
+
+function RegionSelector({
+  attachment,
+  onCancel,
   onCropped
 }: {
   attachment: QuickEntryWindowAttachment
@@ -203,5 +219,57 @@ export function QuickEntryRegionSelect({
         </button>
       </div>
     </div>
+  )
+}
+
+/** The reviewed capture next to Send to: thumbnail, source label, Region… and remove. */
+export function QuickEntryWindowChip({
+  attachment,
+  busy,
+  onRegion,
+  onRemove
+}: {
+  attachment: QuickEntryWindowAttachment
+  busy: boolean
+  onRegion: () => void
+  onRemove: () => void
+}) {
+  const copy = useI18n().t.settings.quickEntry
+  const { label, region } = attachment
+
+  return (
+    <span
+      data-slot="quick-entry-window"
+      style={{ alignItems: 'center', display: 'flex', gap: 6, maxWidth: 300, minWidth: 0 }}
+    >
+      <img
+        alt=""
+        src={attachment.preview}
+        style={{
+          border: '1px solid var(--ui-stroke-secondary, rgba(127,127,127,0.35))',
+          borderRadius: 4,
+          height: 24
+        }}
+      />
+      <span
+        style={{
+          color: 'var(--foreground, #eee)',
+          fontSize: 11,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap'
+        }}
+      >
+        {region ? `${label} · ${region.width}×${region.height}` : label}
+      </span>
+      {window.hermesDesktop?.quickEntry?.cropWindow && !region ? (
+        <button disabled={busy} onClick={onRegion} style={QUICK_ENTRY_SMALL_BUTTON_STYLE} type="button">
+          {copy.regionSelect}
+        </button>
+      ) : null}
+      <button aria-label={copy.windowRemove} onClick={onRemove} style={QUICK_ENTRY_SMALL_BUTTON_STYLE} type="button">
+        ×
+      </button>
+    </span>
   )
 }

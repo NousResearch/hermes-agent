@@ -153,3 +153,24 @@ def test_retiring_profile_rooms_are_not_listed(group_host):
     _room(sibling, 'second')
     sibling.retiring = True
     assert _list_all(primary)['result'] == {'rooms': [], 'next_offset': None, 'unread_profiles': []}
+
+
+def test_separate_gateways_read_only_configured_local_rooms(group_host):
+    primary, sibling = group_host
+    primary.runner = SimpleNamespace(session_authorities=None)
+    homes = {'writer': sibling.profile_id, 'offline': primary.profile_id + '/profiles/offline',
+             'alias': sibling.profile_id}
+    primary.hosted_room_service = SimpleNamespace(profile_homes=lambda: homes)
+    subject = principal_subject({'user_id': 'reader'})
+    for auth, name in ((primary, 'A'), (sibling, 'B')):
+        epoch = auth.persistence.runtime.begin_epoch(instance_id=auth.instance_id)
+        _room(auth, name, owner=HostedOwnerClaim(epoch=epoch, actor=subject, rule=None))
+    _room(sibling, 'other', owner=HostedOwnerClaim(epoch=epoch, actor='another', rule=None))
+    _room(sibling, 'unclaimed')
+
+    result = _list_all(primary)['result']
+    assert [(r['room_id'], r['profile']) for r in result['rooms']] == [('A', 'default'), ('B', 'writer')]
+    assert result['unread_profiles'] == ['offline', 'alias']
+    assert _list_all(primary, limit=1, offset=1)['result']['rooms'][0]['room_id'] == 'B'
+    assert 'error' in _list_all(primary, host_scope=False)
+    assert sibling.persistence.hosted_rooms.owner('unclaimed') is None

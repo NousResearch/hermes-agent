@@ -29,7 +29,7 @@
     "@tauri-apps/plugin-dialog": "2.9.0",
     "@tauri-apps/plugin-opener": "2.7.3",
     "@tauri-apps/plugin-process": "2.4.0",
-    "@tauri-apps/plugin-shell": "2.4.1",
+    "@tauri-apps/plugin-shell": "2.6.0",
     "@vscode/codicons": "0.0.45",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",

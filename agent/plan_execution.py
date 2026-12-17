@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 from urllib.parse import urlsplit, urlunsplit
 
+from agent.subagents.auto_resume import waiting_on_resume
 from hermes_constants import get_hermes_home
 from utils.files import atomic_json_write
 
@@ -101,8 +102,9 @@ class ExecutionRecord:
     executor: str
     executor_route: dict[str, str]
     planner_route: dict[str, str]
-    state: str = "proposed"  # proposed | rejected | running | finished | failed
+    state: str = "proposed"  # proposed | rejected | dispatching | running | finished | failed
     delegation_id: str = ""
+    subagent_id: str = ""  # set while the executor waits on its promised automatic resume
     error: str = ""
     claims: list[dict[str, str]] = field(default_factory=list)
     executor_cost: dict[str, Any] = field(default_factory=dict)
@@ -270,10 +272,14 @@ def _require(ctx: ExecuteContext) -> ExecutionRecord:
 
 def _reject(ctx: ExecuteContext, _arg: str) -> str:
     record = _require(ctx)
-    if record.state not in ("proposed", "failed"):
+    if record.state not in ("proposed", "failed", "dispatching"):
         raise ValueError(f"Nothing to reject: the handoff is {record.state}.")
+    unknown = record.state == "dispatching"
     record.state = "rejected"
     save_record(ctx.session_id, record)
+    if unknown:
+        return (f"Rejected {Path(record.plan_path).name}. The interrupted executor may still have started; "
+                "if it did, its result can still arrive in this chat.")
     return f"Rejected. No executor was started for {Path(record.plan_path).name}."
 
 
@@ -291,8 +297,18 @@ def build_executor_context(record: ExecutionRecord, plan_text: str) -> str:
     )
 
 
+_DISPATCH_UNKNOWN = ("A previous accept was interrupted before the executor reported back: it may have started. "
+                     "Check /execute status, or /execute reject to close this handoff before starting another.")
+_WAITING = ("The executor stopped and will resume automatically; its result returns to this chat. "
+            "Accepting again would run the plan twice.")
+
+
 def _accept(ctx: ExecuteContext, _arg: str) -> str:
     record = _require(ctx)
+    if record.state == "dispatching":
+        raise ValueError(_DISPATCH_UNKNOWN)
+    if record.state == "running" and record.subagent_id:
+        raise ValueError(_WAITING)
     if record.state not in ("proposed", "failed"):
         raise ValueError(f"Nothing to accept: the handoff is {record.state}.")
     plan = Path(record.plan_path)
@@ -308,15 +324,21 @@ def _accept(ctx: ExecuteContext, _arg: str) -> str:
                          "and propose again. Nothing was sent.")
     # fallback_providers=[]: the chosen route or nothing. A failure is reported, never re-run elsewhere.
     credentials = {**route, "fallback_providers": []}
+    # Saved before the dispatch: an accept interrupted mid-dispatch may have started the executor, so it must not
+    # read as proposed or failed (which would accept again and run the plan twice).
+    record.state, record.error, record.subagent_id = "dispatching", "", ""
+    save_record(ctx.session_id, record)
     # delegate_task reports an unusable route as a tool error, never by raising.
     result = ctx.spawn(goal=f"Execute plan {plan.name}", context=build_executor_context(record, text),
                        output_schema=CLAIM_SCHEMA, credentials_cfg=credentials)
     if result.get("error"):
         return _mark_failed(ctx, record, str(result["error"]))
     record.state, record.error = "running", ""
+    # An inline (joined) result also carries its live-transcript id as delegation_id: only a dispatch handle
+    # means the result is still to come.
     record.delegation_id = str(result.get("delegation_id") or "")
     record.claims, record.executor_cost = [], {}
-    if not record.delegation_id:  # a surface without async completions ran it inline
+    if result.get("status") != "dispatched":
         _absorb_result(record, result)
     save_record(ctx.session_id, record)
     if record.state != "running":
@@ -343,6 +365,11 @@ def _absorb_result(record: ExecutionRecord, result: Mapping[str, Any]) -> None:
     results = result.get("results")
     entries: list[Any] = results if isinstance(results, list) else [result]
     entry: Mapping[str, Any] = next((e for e in entries if isinstance(e, Mapping)), {})
+    if waiting_on_resume(dict(entry)):  # stopped with a promised automatic resume: its own result comes later
+        record.state, record.error = "running", ""
+        record.subagent_id = str(entry.get("subagent_id") or "")
+        return
+    record.subagent_id = ""
     status = str(entry.get("status") or "")
     raw_tokens = entry.get("tokens")
     tokens: Mapping[str, Any] = raw_tokens if isinstance(raw_tokens, Mapping) else {}
@@ -412,16 +439,52 @@ def _cost_lines(record: ExecutionRecord, chat_usage: Mapping[str, Any]) -> list[
     return [f"Cost: executor run {executor} · this chat {chat}"]
 
 
-def _status(ctx: ExecuteContext, _arg: str) -> str:
-    record = _require(ctx)
-    if record.state == "running" and record.delegation_id:
+def _follow_resume(ctx: ExecuteContext, record: ExecutionRecord) -> None:
+    """A waiting executor reports once: its resumed run's unit (a new delegation id on its subagent record), or ONE
+    give-up failure on its own ledger row. A resume nobody will run any more ends the handoff as failed."""
+    from agent.subagents.auto_resume import gave_up_delegation_id
+    sid = record.subagent_id
+    doc = ctx.resume_record(sid)
+    if not isinstance(doc, Mapping):
+        return
+    unit = str(doc.get("unit_id") or "")
+    if reason := doc.get("auto_gave_up"):
+        saved = ctx.lookup(gave_up_delegation_id(unit, sid)) if unit else None
+        if saved and isinstance(saved.get("result"), Mapping):
+            _absorb_result(record, saved["result"])
+        if record.state == "running":
+            record.state, record.error, record.subagent_id = "failed", f"automatic resume {reason}", ""
+    elif unit and unit != record.delegation_id:
+        record.delegation_id, record.subagent_id = unit, ""
+    elif str(doc.get("state") or "") in ("stopped", "superseded", "expired"):
+        note = doc.get("auto_note") or doc.get("state")
+        record.state, record.error, record.subagent_id = "failed", f"it will not resume automatically ({note})", ""
+
+
+def _refresh(ctx: ExecuteContext, record: ExecutionRecord) -> None:
+    if record.state != "running":
+        return
+    if record.subagent_id:
+        _follow_resume(ctx, record)
+    if record.state == "running" and record.delegation_id and not record.subagent_id:
         saved = ctx.lookup(record.delegation_id)
         if saved and isinstance(saved.get("result"), Mapping):
             _absorb_result(record, saved["result"])
-            save_record(ctx.session_id, record)
+
+
+def _status(ctx: ExecuteContext, _arg: str) -> str:
+    record = _require(ctx)
+    before = asdict(record)
+    _refresh(ctx, record)
+    if asdict(record) != before:
+        save_record(ctx.session_id, record)
     plan = Path(record.plan_path)
     head = [f"Plan {plan.name} · executor '{record.executor}' ({_route_label(record.executor_route)}) · "
             f"this chat on {_route_label(record.planner_route)}", f"State: {record.state}"]
+    if record.state == "dispatching":
+        return "\n".join(head + [_DISPATCH_UNKNOWN])
+    if record.state == "running" and record.subagent_id:
+        head.append(_WAITING)
     if record.state == "failed":
         return "\n".join(head + [_failure_prompt(record)] + _cost_lines(record, ctx.chat_usage()))
     if record.state in ("proposed", "rejected"):
@@ -443,6 +506,8 @@ class ExecuteContext:
     spawn: Callable[..., dict[str, Any]]
     lookup: Callable[[str], Optional[dict[str, Any]]]
     chat_usage: Callable[[], Mapping[str, Any]] = dict
+    # A subagent's resumable record (its current ``unit_id``, ``auto_gave_up``, ``state``), or None.
+    resume_record: Callable[[str], Optional[Mapping[str, Any]]] = lambda _sid: None
     proposer: str = ""
     saved_only: bool = False
 
@@ -473,7 +538,8 @@ def _run_locked(ctx: ExecuteContext, arg: str) -> str:
     verb, _, rest = arg.partition(" ")
     handler = _VERBS.get(verb.lower())
     previous = load_record(ctx.session_id)
-    if previous and previous.proposer != ctx.proposer and (handler or not arg or previous.state in ("proposed", "running")):
+    if previous and previous.proposer != ctx.proposer and (
+            handler or not arg or previous.state in ("proposed", "running", "dispatching")):
         return "This handoff belongs to another participant. Ask them to finish or reject it first."
     try:
         if handler is not None:
@@ -482,6 +548,8 @@ def _run_locked(ctx: ExecuteContext, arg: str) -> str:
             return handler(ctx, rest)
         if not arg:
             return _status(ctx, "") if load_record(ctx.session_id) else USAGE
+        if previous and previous.state == "dispatching":
+            return _DISPATCH_UNKNOWN
         if previous and previous.state == "running":
             _status(ctx, "")
             if _require(ctx).state == "running":
@@ -519,6 +587,10 @@ def context_for_agent(agent: Any, cwd: Path, config: Mapping[str, Any]) -> Execu
 
     session_id = str(getattr(agent, "session_id", "") or "")
 
+    def resume_record(subagent_id: str) -> Optional[Mapping[str, Any]]:
+        from agent.subagents.resumable import _db_path_for, _row, _write
+        return _write(_db_path_for(agent), lambda ledger: _row(ledger, subagent_id))
+
     def chat_usage() -> Mapping[str, Any]:
         # The chat's own session row: on a gateway-backed CLI the turns run in the gateway, not this agent object.
         from persistence_assembly import open_persistence_reader
@@ -535,4 +607,4 @@ def context_for_agent(agent: Any, cwd: Path, config: Mapping[str, Any]) -> Execu
     return ExecuteContext(
         session_id=session_id, cwd=cwd, config=config,
         planner_route={"provider": str(getattr(agent, "provider", "") or ""), "model": str(getattr(agent, "model", "") or "")},
-        spawn=spawn, lookup=lookup, chat_usage=chat_usage)
+        spawn=spawn, lookup=lookup, chat_usage=chat_usage, resume_record=resume_record)

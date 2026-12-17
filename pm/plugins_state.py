@@ -6,6 +6,9 @@ Plugin admission owns writes; discovery never edits a profile's selection.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
+import os
 from pathlib import Path
 from typing import Any, Optional
 import logging
@@ -23,17 +26,22 @@ def _profiles_root() -> Path:
     return dependency_home_root() / "profiles"
 
 
+def _file_backend_selected() -> bool:
+    """Whether config is the local ``config.yaml`` (the default backend), not a remote config backend."""
+    from hermes_cli import config_backend
+
+    return os.environ.get(config_backend.BACKEND_ENV, "").strip().lower() in ("", config_backend.FileBackend.name)
+
+
 def _selection_readers(config_path: Path):
     """``(version(path), read(path), local)`` for a home's selection; *local*: it is read from the file at
     *path*. PM's dependency runtime reads the LOCAL file it publishes to and compare-and-swaps
     (``pm.publication``): it has neither the remote config backend's client nor the plane credential, so a
     remote deployment never fails PM closed there. Every other process reads through the selected config
     backend; a file deployment never asks whether this is PM's runtime (the selector is all it needs)."""
-    import os
-
     from hermes_cli import config_backend
 
-    if os.environ.get(config_backend.BACKEND_ENV, "").strip().lower() in ("", "file"):
+    if _file_backend_selected():
         return config_backend.config_version, config_backend.read_config_doc, True
     from pm.package import InstallError
     from pm.runtime import is_runtime
@@ -133,8 +141,6 @@ def _selection_cache_path() -> Path:
 
 
 def _load_selection_cache() -> dict[str, Any]:
-    import json
-
     try:
         data = json.loads(_selection_cache_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -144,26 +150,16 @@ def _load_selection_cache() -> dict[str, Any]:
 
 
 def _store_selection_cache(homes: dict[str, Any]) -> None:
-    import json
-    import os
-    import tempfile
-
     from hermes_constants import mkdir_under_hermes_home
+    from pm.filesystem import durable_write_bytes
 
     path = _selection_cache_path()
+    payload = json.dumps({"version": _SELECTION_CACHE_VERSION, "homes": homes}).encode("utf-8")
     try:
-        payload = json.dumps({"version": _SELECTION_CACHE_VERSION, "homes": homes})
         mkdir_under_hermes_home(path.parent)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-            os.replace(tmp, path)
-        except BaseException:
-            os.unlink(tmp)
-            raise
-    except (OSError, TypeError, ValueError):
-        pass  # an unwritable or non-JSON selection just costs the parse next time
+        durable_write_bytes(path, payload)
+    except OSError:
+        pass  # an unwritable home just costs the parse next time
 
 
 def _selection_fields(config: dict[str, Any]) -> dict[str, Any]:
@@ -178,38 +174,51 @@ def _selection_fields(config: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
-def _read_selection_cached(home: Path) -> Optional[dict[str, Any]]:
-    """``read_home_selection(home)``, without the YAML parse when config.yaml is byte-for-byte the file
-    a previous launch already parsed.
+class _SelectionCache:
+    """One selection pass's view of the cross-launch cache: loaded once, written at most once.
 
     Every launch checks the venv against EVERY profile's selection, and PM's runtime parses YAML in pure
     Python (~30 ms per config), so nine profiles cost a quarter of a second each time. The key is a digest
     of the file's bytes, as :func:`read_home_selection`'s own cache compares bytes: a stat signature can
     stay equal across a same-size rewrite on a coarse-timestamp filesystem, and this cache outlives the
-    process. Only a read that is provably of those bytes is stored; a remote config backend, an unreadable
-    file or any cache problem takes the full read, which is also what raises for a broken config."""
-    import hashlib
-    import os
+    process. A remote config backend never uses it.
+    """
 
-    from hermes_cli import config_backend
+    def __init__(self) -> None:
+        self._homes = _load_selection_cache() if _file_backend_selected() else None
+        self._changed = False
 
-    if os.environ.get(config_backend.BACKEND_ENV, "").strip().lower() not in ("", "file"):
-        return read_home_selection(home)
-    config_path = home / "config.yaml"
-    seen = _bytes_or_none(config_path)
-    if seen is None:
-        return read_home_selection(home)  # no config.yaml, or a read error that read_home_selection reports
-    digest = hashlib.sha256(seen).hexdigest()
-    homes = _load_selection_cache()
-    entry = homes.get(str(home))
-    if isinstance(entry, dict) and entry.get("digest") == digest and isinstance(entry.get("selection"), dict):
-        return entry["selection"]
-    config = read_home_selection(home)
-    if config is not None and _bytes_or_none(config_path) == seen:  # the parse is of *seen*
-        homes = {key: value for key, value in homes.items() if Path(key).is_dir()}  # a deleted profile drops out
-        homes[str(home)] = {"digest": digest, "selection": _selection_fields(config)}
-        _store_selection_cache(homes)
-    return config
+    def read(self, home: Path) -> Optional[dict[str, Any]]:
+        """The selection fields of ``read_home_selection(home)``, without the YAML parse when config.yaml
+        is byte-for-byte the file a previous launch parsed. A parse is stored only when the file's bytes
+        were the same before and after it; an unreadable file takes the full read, which is also what
+        raises for a broken config."""
+        config_path = home / "config.yaml"
+        homes = self._homes
+        seen = None if homes is None else _bytes_or_none(config_path)
+        if homes is None or seen is None:  # a remote backend, no config.yaml, or a read error read_home_selection reports
+            config = read_home_selection(home)
+            return None if config is None else _selection_fields(config)
+        digest = hashlib.sha256(seen).hexdigest()
+        entry = homes.get(str(home))
+        if isinstance(entry, dict) and entry.get("digest") == digest and isinstance(entry.get("selection"), dict):
+            return entry["selection"]
+        config = read_home_selection(home)
+        if config is None:
+            return None
+        fields = _selection_fields(config)
+        if _bytes_or_none(config_path) == seen:
+            homes[str(home)] = {"digest": digest, "selection": fields}
+            self._changed = True
+        return fields
+
+    def store(self, homes: list[Path]) -> None:
+        """Write the cache if this pass parsed anything, keeping only *homes* (the pass's live homes):
+        a deleted or tombstoned profile's entry goes with the next write."""
+        if self._homes is None or not self._changed:
+            return
+        live = {str(home) for home in homes}
+        _store_selection_cache({key: value for key, value in self._homes.items() if key in live})
 
 
 def _enabled_from_config(config: dict[str, Any], plugins_dir: Optional[Path] = None,
@@ -310,11 +319,12 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
     from hermes_cli.plugin_identity import one_bundled_walk
     out: dict[Path, list[tuple[str, Optional[Path]]]] = {}
     homes = dependency_homes()
+    cache = _SelectionCache()
     with one_bundled_walk():  # every home's flat trees are judged against one walk of the bundled dir
         for home in homes:
             # ONE parse per home feeds both queries (enabled + provider).
             try:
-                config = _read_selection_cached(home)
+                config = cache.read(home)
             except ValueError as exc:
                 if not skip_invalid_secondary or home == homes[0]:
                     raise
@@ -334,6 +344,7 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
                     selected_trees.add(tree)
             if selected:
                 out[home / "plugins"] = selected
+    cache.store(homes)
     return out
 
 

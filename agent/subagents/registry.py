@@ -260,6 +260,24 @@ def _resolve_session_lineage(session_id: Optional[str], parent_agent: Any) -> st
     except Exception:
         return sid
 
+def durable_owner_id(session_id: Optional[str], parent_agent: Any, store: Any = None) -> str:
+    """The durable identity of the conversation *session_id* belongs to: the root of its compression chain, read from
+    *store* (else the parent's own storage handle). Only validated compression hops are walked, so a fork, branch,
+    delegate child or another conversation is its own root and never inherits this one's children; the id itself
+    when no lineage is readable."""
+    sid = str(session_id or "")
+    if not sid:
+        return ""
+    try:
+        if store is None:
+            from agent.agent_init_session import agent_interface
+            store = agent_interface(parent_agent)
+        chain = tuple(store.lineage.lineage(sid)) if store is not None else ()
+    except Exception:
+        logger.debug("compression lineage lookup failed for %s", sid, exc_info=True)
+        chain = ()
+    return str(chain[0]) if chain else sid
+
 def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
     """True when *parent_agent*'s conversation owns this live-child record.
 

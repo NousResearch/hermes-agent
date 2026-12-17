@@ -194,7 +194,11 @@ def _start(
         err = _oneshot_spawn_budget(parent_agent, 1)
         if err:
             return None, err
-        message += effect_fence_note(db, sid, str(getattr(parent_agent, "session_id", "") or ""), session_id)
+        # The fence's owner is the parent's conversation (its compression-chain root), not its current segment: a
+        # continue after the parent compacted, and the scheduler's stand-in on the dispatch-time segment, are one owner.
+        from agent.subagents.registry import durable_owner_id
+        owner = durable_owner_id(getattr(parent_agent, "session_id", None), parent_agent, store=db)
+        message += effect_fence_note(db, sid, owner, session_id)
         task_list = [{"goal": message}]  # the run's user turn; the system prompt is rebuilt from the original goal
         live_home = _parent_live_home(parent_agent)
         live_id, writers, paths = create_live_transcripts(

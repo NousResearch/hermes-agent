@@ -93,7 +93,7 @@ def test_assignee_dotenv_local_endpoint_defers_in_dispatch_and_owner(
 
 
 def _card(**kw):
-    return SimpleNamespace(**{"id": "t_x", "assignee": "worker", "model_override": None, "provider_override": None, **kw})
+    return SimpleNamespace(**{"id": "t_x", "assignee": "worker", "model_override": None, "provider_override": None, "context_isolation": "none", **kw})
 
 
 _LAB_ENTRY = [{"name": "lab", "base_url": "https://lab.example.test/v1", "model": "entry-model"}]
@@ -263,7 +263,7 @@ def test_preflight_never_imports_the_gateway_runner(tmp_path):
         "import os, sys\n"
         "from types import SimpleNamespace\n"
         "from hermes_cli.kanban_worker_preflight import refuse_unresolved_model\n"
-        "card = SimpleNamespace(id='t_fresh', assignee='worker', model_override=None, provider_override=None)\n"
+        "card = SimpleNamespace(id='t_fresh', assignee='worker', model_override=None, provider_override=None, context_isolation='none')\n"
         "try:\n"
         "    refuse_unresolved_model(card, '.', None)\n"
         "except RuntimeError as exc:\n"

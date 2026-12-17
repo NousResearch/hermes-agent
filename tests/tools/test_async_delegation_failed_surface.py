@@ -170,6 +170,24 @@ def test_the_durable_parent_id_claims_rows_after_a_reload_remints_the_ui_session
     assert [r["delegation_id"] for r in ad.failed_delegations_for_session("ui-reminted", "agent-1")] == ["d-fail"]
 
 
+def test_outcomes_never_return_part_of_a_call(monkeypatch):
+    """A full row read leaves out every call that may have units past it, so a card never settles half a call."""
+    monkeypatch.setattr(ad, "_OUTCOME_ROW_LIMIT", 3)
+    now = time.time()
+    for did, dispatched, completed in (("deleg_old-1", 100, 200), ("deleg_old-2", 100, 400),
+                                       ("deleg_new-1", 450, 500), ("deleg_new-2", 450, 600)):
+        ad._persist_dispatch({"delegation_id": did, "session_key": "", "origin_ui_session_id": "ui-1",
+                              "dispatched_at": now - 1000 + dispatched, "is_batch": True, "goals": ["a", "b"],
+                              "task_indexes": [int(did[-1]) - 1]})
+        ad._persist_completion({"delegation_id": did, "status": "completed", "completed_at": now - 1000 + completed},
+                               {"results": [{"task_index": int(did[-1]) - 1, "status": "completed"}]})
+
+    failed, outcomes = ad.delegation_outcomes_for_session("ui-1")
+    assert failed == []
+    assert outcomes == [{"delegation_id": "deleg_new-2", "task_index": 1, "status": "completed"},
+                        {"delegation_id": "deleg_new-1", "task_index": 0, "status": "completed"}]
+
+
 def test_other_sessions_and_old_failures_stay_out():
     _delegation("d-other", status="error", goal="x", ui="ui-2", parent="agent-2", result={"status": "error"})
     _delegation("d-old", status="error", goal="y", completed_at=time.time() - 3 * 86400, result={"status": "error"})

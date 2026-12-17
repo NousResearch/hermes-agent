@@ -15,6 +15,7 @@ from session_rules.api_payloads import compacted_api_payload
 from session_rules.automation import folded_payload
 
 from ._runtime import (
+    _execution_rows,
     ADMISSION_PREFIX,
     RESULT_PREFIX,
     _admission,
@@ -214,7 +215,10 @@ def _mark_unknown(holder, *, epoch, admission_id, generation, transfers=None):
             return current['status']
         if current['status'] != 'started':
             raise AuthorityRefusal('stale_generation')
-        conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=?", (admission_id,))
+        # Every started member of the execution goes with it: one lost turn, one operator resolution.
+        for member in _execution_rows(conn, current):
+            conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? AND status='started'",
+                         (member['admission_id'],))
         # A steer it carried is never replayed: interrupted if delivered, else queued again.
         settle_steer_transfers(conn, epoch=epoch, generation=generation,
                                transfers=transfers, outcome='unknown')

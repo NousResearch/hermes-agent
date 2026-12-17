@@ -423,7 +423,7 @@ export function useSessionTileDelegate({
         await removeSession(storedSessionId)
       },
       executeSlash: async (rawCommand, sessionId, options) => {
-        await executeSlashCommand(rawCommand, { sessionId, ...options })
+        return await executeSlashCommand(rawCommand, { ...options, sessionId })
       },
       // The picker's wire (config.set model), always --session (never the profile default), with a
       // guarded target asked through the ONE shared confirm flow and awaited: true only once the switch

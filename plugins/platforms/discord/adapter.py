@@ -694,6 +694,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     _SPLIT_THRESHOLD = 1900  # near the 2000-char split point
     supports_code_blocks = True  # Discord markdown renders fenced code blocks natively
     allow_from_covers_groups = True  # no group_allow_from: allow_from is the one user allowlist
+    # Flat cron briefs are continuable: a native reply is never auto-threaded and keys the flat
+    # channel session; a thread opened on the brief has chat_id == thread_id (the companion seed).
+    supports_inchannel_continuable = True
     splits_long_messages = True  # send() chunks via truncate_message(MAX_MESSAGE_LENGTH)
     # A reply needing more messages goes out as one .md file (#152012; the #86581 flood was 31 messages).
     # If that upload fails the reply is still sent in full, paced by discord.py's rate-limit buckets.
@@ -4910,6 +4913,40 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             logger.warning(
                 "[%s] Handoff thread: both create paths failed for parent %s: %s",
                 self.name, parent_chat_id, fallback_error,
+            )
+            return None
+
+    async def create_message_thread(self, parent_chat_id: str, message_id: str, name: str) -> Optional[str]:
+        """Open a reply thread anchored on an existing message; thread id or ``None`` (never raises).
+        Discord gives a message-anchored thread the anchor message's id, so it keys like that message."""
+        if not self._client or not DISCORD_AVAILABLE:
+            return None
+        try:
+            parent_id = int(parent_chat_id)
+            anchor_id = int(message_id)
+        except (TypeError, ValueError):
+            return None
+        try:
+            parent = self._client.get_channel(parent_id)
+            if parent is None:
+                parent = await self._client.fetch_channel(parent_id)
+            message = await parent.fetch_message(anchor_id)
+        except Exception as exc:
+            logger.debug(
+                "[%s] Message thread: cannot resolve message %s in %s: %s",
+                self.name, message_id, parent_chat_id, exc,
+            )
+            return None
+        thread_name = (name or "handoff").strip()[:80] or "handoff"
+        try:
+            thread = await message.create_thread(
+                name=thread_name, auto_archive_duration=1440, reason="Hermes cron report",
+            )
+            return str(thread.id)
+        except Exception as exc:
+            logger.warning(
+                "[%s] Message thread: create failed on message %s in %s: %s",
+                self.name, message_id, parent_chat_id, exc,
             )
             return None
 

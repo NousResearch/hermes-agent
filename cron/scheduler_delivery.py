@@ -283,14 +283,39 @@ def _open_continuable_cron_thread(job: dict, adapter, chat_id: str, loop) -> Opt
         return None
 
 
+def _open_anchored_cron_thread(job: dict, adapter, chat_id, message_id, loop) -> Optional[str]:
+    """Open a reply thread anchored on the delivered brief via ``adapter.create_message_thread``.
+    Returns the thread_id, or ``None`` (no primitive / failed); never raises."""
+    create_thread = getattr(adapter, "create_message_thread", None)
+    if not callable(create_thread) or loop is None:
+        return None
+    thread_name = f"Hermes — {_cron_display_name(job)}"
+    try:
+        from agent.async_utils import safe_schedule_threadsafe
+        coro = create_thread(str(chat_id), str(message_id), thread_name)
+        future = safe_schedule_threadsafe(coro, loop)  # type: ignore[arg-type]
+        if future is None:
+            return None
+        new_thread_id = future.result(timeout=30)
+        return str(new_thread_id) if new_thread_id else None
+    except Exception as e:
+        logger.debug(
+            "Job '%s': create_message_thread failed on %s for message %s: %s",
+            job.get("id", "?"), getattr(adapter, "name", "?"), message_id, e)
+        return None
+
+
 def _seed_cron_session(
     job: dict, adapter, platform_name: str, chat_id: str, text: str, *, thread_id: Optional[str],
     chat_type: str, user_id: Optional[str], user_name: Optional[str] = None,
     chat_name: Optional[str], scope_id: Optional[str], discord_keys_on_thread: bool = False,
+    hide_until_reply: bool = False,
 ) -> bool:
     """Create the session row (so the mirror has a target) and mirror the brief as a USER turn.
     The seeded key must equal the reply's ``build_session_key``: chat_type, user_id, thread_id and
-    scope_id (Slack team id) are all part of it, so callers pass exactly what the reply carries."""
+    scope_id (Slack team id) are all part of it, so callers pass exactly what the reply carries.
+    ``hide_until_reply`` hides a row this seed CREATED (never a pre-existing one) until a human
+    reply unhides it (``SessionStore.unhide_session_for_reply``)."""
     from gateway.config import Platform
     from gateway.session import SessionSource
     from gateway.mirror import mirror_to_session
@@ -314,10 +339,27 @@ def _seed_cron_session(
                 chat_type=chat_type,
                 user_id=user_id, user_name=user_name, thread_id=thread_id,
                 scope_id=str(scope_id) if scope_id else None)
+            # Only a row this seed creates may be hidden — never re-hide a live conversation.
+            existed = True
+            if hide_until_reply:
+                try:
+                    _key = session_store._generate_session_key(dest_source)
+                    _lookup = getattr(session_store, "lookup_by_session_key", None)
+                    existed = bool(_lookup(_key)) if callable(_lookup) else True
+                except Exception as e:
+                    logger.debug("Job '%s': cannot probe seed key: %s", job.get("id", "?"), e)
             # Create the row and pass its exact id to the mirror — origin-heuristic rediscovery
             # bails on populated chats.
             _entry = session_store.get_or_create_session(dest_source)
             seeded_session_id = getattr(_entry, "session_id", None)
+            _set_hidden = getattr(session_store, "set_session_hidden", None)
+            if hide_until_reply and not existed and seeded_session_id and callable(_set_hidden):
+                try:
+                    _set_hidden(getattr(_entry, "session_key", None) or _key, seeded_session_id, True)
+                except Exception as e:
+                    logger.warning(
+                        "Job '%s': hiding seeded session %s failed: %s",
+                        job.get("id", "?"), seeded_session_id, e)
     return mirror_to_session(
         platform_name, str(chat_id), _cron_mirror_message(job, text),
         source_label="cron", thread_id=thread_id, user_id=user_id, role="user",
@@ -344,7 +386,8 @@ def _seed_cron_thread_session(
             thread_id=str(thread_id),
             chat_type="dm" if is_dm else _THREAD_REPLY_CHAT_TYPE.get(platform_name.lower(), "thread"),
             user_id="system:cron", user_name="Cron", chat_name=chat_name, scope_id=scope_id,
-            discord_keys_on_thread=True)
+            discord_keys_on_thread=True,
+            hide_until_reply=(str(platform_name).lower() == "discord"))
         if ok:
             logger.info(
                 "Job '%s': opened continuable thread %s on %s:%s and seeded the brief",
@@ -380,6 +423,7 @@ def _seed_cron_channel_session(
             thread_id=None,  # flat — the whole-channel/DM session
             chat_type=chat_type, user_id=str(user_id) if user_id else None,
             chat_name=chat_name, scope_id=scope_id,
+            hide_until_reply=(str(platform_name).lower() == "discord"),
         )
         if ok:
             logger.info(
@@ -1526,6 +1570,18 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
                 "Job '%s': in_channel seed did NOT land on %s:%s "
                 "— a plain reply will not see this brief",
                 job["id"], t.platform_name, t.chat_id)
+        # Discord: also open a reply thread anchored on the delivered brief so the continuation
+        # surface is visible; the brief itself stays flat in the channel. Discord gives a
+        # message-anchored thread the message's id, so the companion seed below keys it.
+        if delivered_message_id and callable(
+                getattr(t.runtime_adapter, "create_message_thread", None)):
+            anchored_thread_id = _open_anchored_cron_thread(
+                job, t.runtime_adapter, t.chat_id, delivered_message_id, t.loop)
+            if anchored_thread_id:
+                logger.info(
+                    "Job '%s': opened anchored reply thread %s on message %s (%s:%s)",
+                    job["id"], anchored_thread_id, delivered_message_id,
+                    t.platform_name, t.chat_id)
         # Companion THREAD seed: a reply in the brief's own thread keys to (chat, thread=<ts>),
         # which the flat seed never touches. Seed it too so BOTH reply surfaces continue the job.
         if delivered_message_id:
@@ -1731,7 +1787,8 @@ def _prepare_target_delivery(
     # Continuable surface (D1/D2/D6) from platform config ``extra``; default "thread".
     # ``in_channel`` delivers FLAT so a plain channel reply continues via the shared session
     # ``(platform, chat_id, None)``. Unsupported adapters fail SAFE to thread.
-    in_channel_surface = _resolve_cron_surface_mode(pconfig, platform_name) == "in_channel"
+    # A Discord thread target (chat_id == thread_id) has no flat session: replies stay in the thread.
+    in_channel_surface = _resolve_cron_surface_mode(pconfig, platform_name) == "in_channel" and str(thread_id) != str(chat_id)
     if (
         in_channel_surface
         and runtime_adapter is not None

@@ -1035,9 +1035,19 @@ rolling conversation. That is inherent to "flat in a channel" and is the same
 tradeoff `reply_in_thread: false` users already accept; use the default
 `thread` surface when you want each delivery's follow-up isolated.
 
-This is a Slack capability today. Other platforms accept the key but fall back
-to the `thread` surface (their continuation primitives differ); the choice is
-per-platform, set under each platform's config. It's a gateway-side config flag
+Discord supports the same surface (`platforms.discord.extra.cron_continuable_surface:
+in_channel`) with no pairing setting: the brief posts flat in the channel and
+Hermes opens a reply thread anchored on it for continuation. Answer the brief
+with Discord's **Reply** in the channel or post in that thread; replies are never
+auto-threaded, and the reply ping counts as a mention (keep the ping on, or make
+the channel free-response; mention the bot in a thread unless the channel is
+free-response). A fresh `@mention` that is not a reply still auto-threads as
+usual. The seeded channel and reply-thread sessions start hidden and appear in
+the chat list only once a human replies in them.
+
+Other platforms accept the key but fall back to the `thread` surface (their
+continuation primitives differ); the choice is per-platform, set under each
+platform's config. It's a gateway-side config flag
 — a `/restart` picks it up; no Slack app reinstall is needed.
 
 :::note[1:1 DMs]

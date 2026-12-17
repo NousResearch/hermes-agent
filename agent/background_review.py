@@ -853,8 +853,12 @@ _USAGE_COUNTERS = (
 
 def _snapshot_review_usage(review_agent: Any) -> dict[str, Any]:
     """Snapshot in-memory usage counters from a review fork (pre-close)."""
+    from agent.turn_usage import billing_provider
     return {
-        **{key: getattr(review_agent, key, None) for key in ("model", "provider", "base_url")},
+        **{key: getattr(review_agent, key, None) for key in ("model", "base_url")},
+        # Billing identity (custom:<entry> for a named endpoint, else the runtime provider):
+        # the fork's bare runtime provider is `custom`, which prices as unknown/$0.
+        "provider": billing_provider(review_agent) or getattr(review_agent, "provider", None),
         **{key: int(getattr(review_agent, f"session_{key}", 0) or 0) for key in _USAGE_COUNTERS},
         "estimated_cost_usd": getattr(review_agent, "session_estimated_cost_usd", None),
     }
@@ -1093,7 +1097,13 @@ def build_cache_parity_fork(
     if voice:
         from agent.route_verdicts import apply_route_verdicts
         apply_route_verdicts(review_agent, copy.deepcopy(voice["verdicts"]))
-    # A same-route fork shares the parent's warmed prefix; a routed fork's own prefix is never warmed.
+    if not _routed:
+        # A same-route fork inherits the parent's billing identity (custom:<entry> for a named
+        # endpoint); its own init only knows the bare runtime provider `custom`, which prices as
+        # unknown/$0. Leave a parent with no identity or a bare `custom` untouched.
+        _pid = getattr(agent, "billing_provider_id", None)
+        if _pid and _pid != "custom":
+            review_agent.billing_provider_id = _pid    # A same-route fork shares the parent's warmed prefix; a routed fork's own prefix is never warmed.
     review_agent._skip_prompt_cache_warming = True
     if _routed and getattr(review_agent, "_cache_ttl", None) == "1h":
         # A routed fork's cache is cold and nobody pauses between its calls: 1h writes buy nothing (#104168).

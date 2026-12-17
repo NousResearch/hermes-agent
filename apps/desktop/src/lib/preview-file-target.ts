@@ -4,6 +4,14 @@ const HTML_EXTENSIONS = new Set(['.htm', '.html'])
 const IMAGE_EXTENSIONS = new Set(['.bmp', '.gif', '.jpeg', '.jpg', '.png', '.svg', '.webp'])
 const PDF_EXTENSIONS = new Set(['.pdf'])
 
+// Same set as PREVIEW_DOCUMENT_EXTENSIONS in electron/main.ts. Kept here so the
+// renderer's own fallback classification (main process bridge absent, or a
+// remote backend whose paths live elsewhere) types these as `document` too.
+const DOCUMENT_EXTENSIONS = new Set([
+  '.docx', '.docm', '.xlsx', '.xlsm', '.xlsb', '.pptx', '.pptm', '.ppsx', '.ppsm',
+  '.doc', '.ppt', '.pps', '.pot', '.xls', '.odt', '.ods', '.odp', '.rtf', '.epub'
+])
+
 const LANGUAGE_BY_EXT: Record<string, string> = {
   '.c': 'c',
   '.conf': 'ini',
@@ -56,10 +64,17 @@ export function fileExtension(value: string): string {
   return idx > 0 ? base.slice(idx).toLowerCase() : ''
 }
 
+/** True for the Office/OpenDocument/EPUB bodies the backend can extract to
+ *  markdown. Extension-only on purpose: the rail must treat them as documents
+ *  even when the file came from a remote backend that typed it `binary`. */
+export function isDocumentFile(path: string): boolean {
+  return DOCUMENT_EXTENSIONS.has(fileExtension(path))
+}
+
 export function classifyLocalPreviewFile(path: string): {
   label: string
   language: string
-  previewKind: 'html' | 'image' | 'pdf' | 'text'
+  previewKind: 'document' | 'html' | 'image' | 'pdf' | 'text'
 } {
   const ext = fileExtension(path)
   const previewKind = HTML_EXTENSIONS.has(ext)
@@ -68,7 +83,9 @@ export function classifyLocalPreviewFile(path: string): {
       ? 'image'
       : PDF_EXTENSIONS.has(ext)
         ? 'pdf'
-        : 'text'
+        : DOCUMENT_EXTENSIONS.has(ext)
+          ? 'document'
+          : 'text'
 
   return {
     label: fileBasename(path),

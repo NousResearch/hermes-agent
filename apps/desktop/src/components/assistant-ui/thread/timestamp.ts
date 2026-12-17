@@ -1,7 +1,6 @@
 import { fmtClock, fmtDayTime } from '@/lib/time'
 
 const fmtTimelineClock = new Intl.DateTimeFormat(undefined, {
-  fractionalSecondDigits: 3,
   hour: 'numeric',
   minute: '2-digit',
   second: '2-digit'

@@ -1,4 +1,5 @@
-import { fileUrlToNativePath } from '@hermes/shared'
+// health: allow FILE_LINES -- preview surface: document extraction fallback and original-open were added to the existing preview component
+import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
 import type {
@@ -11,7 +12,8 @@ import type {
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from 'streamdown'
 
-import { getApiRequestConnection } from '@/api/client'
+import { getApiRequestConnection, sessionFileOwnerScope } from '@/api/client'
+import { extractDocument } from '@/api/documents'
 import { requestComposerFocus, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
 import { HERMES_PATHS_MIME } from '@/app/chat/hooks/use-composer-actions'
@@ -29,6 +31,7 @@ import {
   desktopFsCacheKey,
   desktopFsRequestRouteKey,
   desktopGitRoot,
+  isDesktopFsRemoteMode,
   isReadFileErrorResult,
   readDesktopFileText,
   writeDesktopFileText
@@ -40,6 +43,8 @@ import { isComposerChord } from '@/lib/keybinds/chords'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { normalizeFilePreviewMath } from '@/lib/markdown-preprocess'
+import { downloadGatewayMediaFile } from '@/lib/media'
+import { isDocumentFile } from '@/lib/preview-file-target'
 import {
   decodeHashFragment,
   noteDirectory,
@@ -50,6 +55,7 @@ import {
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { cn } from '@/lib/utils'
 import { getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
+import { notifyError } from '@/store/notifications'
 import {
   isPreviewTargetRetargeted,
   isRenamedPreviewTarget,
@@ -179,6 +185,8 @@ interface LocalPreviewState {
   dataUrl?: string
   /** Working-tree-vs-HEAD unified diff, when the file has uncommitted changes. */
   diff?: string
+  /** Set for `previewKind: 'document'` — the extension the extractor rendered. */
+  documentFormat?: string
   error?: string
   language?: string
   /** The read confirmed the file is gone (not a transient failure) — renders
@@ -214,6 +222,21 @@ function filePathForTarget(target: PreviewTarget) {
   }
 
   return fileUrlToNativePath(target.url) ?? target.url
+}
+
+/** A gateway media attachment arrives as `<session-id>:file:///abs/path`. The
+ *  read bridge understands that spec, but the extractor endpoint needs the
+ *  native path — it answers "Path must be absolute" for the spec. */
+function nativeFilePath(path: string) {
+  const at = path.indexOf('file://')
+
+  if (at > 0) {
+    const url = path.slice(at)
+
+    return fileUrlToNativePath(url) ?? url
+  }
+
+  return path
 }
 
 function formatBytes(bytes: number | undefined) {
@@ -980,6 +1003,7 @@ async function loadOptionalFileDiff(filePath: string): Promise<string> {
   }
 }
 
+// health: allow CC FUNC_LINES -- preview surface: document extraction and original-open joined the existing preview component (over target on main)
 export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, target }: {
   autoReloadKey?: number
   initialSource?: boolean
@@ -1028,8 +1052,48 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const renameAbortErrorRef = useRef(false)
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
+  // Office/OpenDocument/EPUB bodies are binary, but the backend renders them to
+  // markdown on request — so they never take the "binary file" refusal path and
+  // never enter the spot editor (the extract is a read-only projection).
+  // Extension is authoritative: a remote backend can type the same file
+  // `binary`, and the rail must still route it through the extractor.
+  const isDocument = target.previewKind === 'document' || isDocumentFile(filePath)
 
   useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
+
+  // "Open original" for an extracted document. A remote backend's absolute path
+  // is not a file on this machine — save it through the session's connection
+  // first and open the local copy. Locally, openPath goes through shell.openPath
+  // (openExternal on a file:// URL only reveals the enclosing folder).
+  async function openOriginalFile() {
+    const bridge = window.hermesDesktop
+
+    if (!bridge) {
+      return
+    }
+
+    let targetPath = nativeFilePath(filePath)
+
+    if (isDesktopFsRemoteMode()) {
+      try {
+        const result = await downloadGatewayMediaFile(filePath, sessionId ? { sessionId } : undefined)
+        if (!result.saved || !result.path) {
+          return
+        }
+        targetPath = result.path
+      } catch (error) {
+        notifyError(error, t.preview.unavailable)
+        return
+      }
+    }
+
+    if (bridge.openPath) {
+      void bridge.openPath(targetPath)
+      return
+    }
+
+    void bridge.openExternal?.(pathToFileUrl(targetPath))
+  }
 
   useInPlaceRenameReset(
     filePath,
@@ -1065,14 +1129,54 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // when the file is forcibly previewed past the binary refusal screen.
   const isText = target.previewKind === 'text' || target.previewKind === 'binary' || target.previewKind === 'html'
 
-  const blockedByTarget = !isImage && !isPdf && !forcePreview && (target.binary || target.large)
+  const blockedByTarget = !isImage && !isPdf && !isDocument && !forcePreview && (target.binary || target.large)
 
   useEffect(() => {
     let active = true
 
+    // health: allow CC -- load effect branches by preview kind (document extraction, text read, binary refusal)
     async function load() {
       if (blockedByTarget) {
         setState({ loading: false })
+
+        return
+      }
+
+      // Documents bypass the text path entirely: their bytes are a zip package,
+      // so `readTextPreview` would refuse them. Ask the backend extractor for a
+      // markdown projection instead; a 415 (format unsupported by this build's
+      // anydoc) or 422 (corrupt package) falls through to the refusal card.
+      if (isDocument) {
+        setState({ loading: true })
+
+        try {
+          // The extractor endpoint wants a native absolute path; the read bridge
+          // above keeps the `<session>:file://` spec it understands. Scope the
+          // request to the session's own owner so a document from another
+          // profile/connection resolves on the backend that holds it.
+          const owner = sessionId ? sessionFileOwnerScope(sessionId) : null
+          const result = await extractDocument(
+            nativeFilePath(filePath),
+            owner ? { profile: owner } : undefined
+          )
+
+          if (active) {
+            setState({
+              documentFormat: result.format,
+              language: 'markdown',
+              loading: false,
+              text: result.markdown,
+              truncated: result.truncated
+            })
+          }
+        } catch (error) {
+          if (active) {
+            setState({
+              error: error instanceof Error ? error.message : String(error),
+              loading: false
+            })
+          }
+        }
 
         return
       }
@@ -1146,6 +1250,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     filePath,
     forcePreview,
     fsCacheKey,
+    isDocument,
     isImage,
     isPdf,
     isText,
@@ -1407,6 +1512,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   if (
     !isImage &&
     !isPdf &&
+    !isDocument &&
     !forcePreview &&
     (target.binary || target.large || state.binary || (state.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES)
   ) {
@@ -1448,6 +1554,31 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   if (isPdf && state.dataUrl) {
     return <PageLoader label={t.preview.loading} />
+  }
+
+  if (isDocument && state.text !== undefined) {
+    return (
+      <div className="flex h-full flex-col overflow-hidden bg-transparent">
+        {state.truncated && (
+          <div className="border-b border-border/60 bg-muted/35 px-3 py-1.5 text-[0.68rem] text-muted-foreground">
+            {t.preview.truncated}
+          </div>
+        )}
+        <div className="min-h-0 flex-1 overflow-auto">
+          <MarkdownPreview filePath={filePath} text={state.text} />
+        </div>
+        <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/25 px-3 py-1 text-[0.65rem] text-muted-foreground">
+          <span>{t.preview.documentNotice(state.documentFormat || target.label)}</span>
+          <button
+            className="text-[0.65rem] font-medium underline underline-offset-4 hover:text-foreground"
+            onClick={() => void openOriginalFile()}
+            type="button"
+          >
+            {t.preview.openOriginal}
+          </button>
+        </div>
+      </div>
+    )
   }
 
   if (isText && state.text !== undefined) {

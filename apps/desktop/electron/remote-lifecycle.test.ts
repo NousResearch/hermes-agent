@@ -1,3 +1,4 @@
+// health: allow FILE_LINES -- remote lifecycle suite: added coverage for registry primary remote candidates; test file already over both targets on main
 import assert from 'node:assert/strict'
 import { exec as execCallback, spawn } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
@@ -1820,7 +1821,12 @@ test('connect removes the token file when a fresh backend fails after returning 
     [/kill -0 999/, 'DEAD']
   ])
 
-  await assert.rejects(() => connect(connectDeps(ssh)), /Timed out waiting for the remote dashboard/i)
+  // The READY wait is handed isAlive, so a daemon that already died is reported as
+  // exited (immediately) instead of burning the whole ready timeout first.
+  await assert.rejects(
+    () => connect(connectDeps(ssh)),
+    /Remote dashboard process exited before announcing its port/i
+  )
   assert.ok(ssh.calls.some(command => /rm -f .*\.token/.test(command)))
 })
 

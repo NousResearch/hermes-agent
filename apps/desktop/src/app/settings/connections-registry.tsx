@@ -26,6 +26,7 @@ import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { useCloudRegistryWiring } from './cloud-machines-panel'
+import { ConnectionDiagnostics } from './connection-diagnostics'
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
 import { disconnectSavedConnection } from './disconnect-connection'
@@ -734,6 +735,8 @@ export function ConnectionsRegistrySection({
         </p>
 
         {searchField}
+
+        <ConnectionDiagnostics />
 
         <SettingsCard>{connectionRows}</SettingsCard>
 

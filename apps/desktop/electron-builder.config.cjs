@@ -278,7 +278,11 @@ module.exports = {
   win: {
     executableName: windowsExecutableName,
     legalTrademarks: displayName,
-    target: ['msix'],
+    // NSIS only: one installer that runs on Win10 1909+ without App Installer, store
+    // policy or sideloading. The msix target stays configured below (and the signing
+    // hook still knows how to sign one) so a store/sideload build can be requested by
+    // switching this list back — but it is not produced by default.
+    target: ['nsis'],
     // The updaters' relaunch waiter is PowerShell run outside the package. The
     // sealed payload's snapshot omits scripts/, so it ships as a resource
     // (RELAUNCH_WAITER_SCRIPT in electron/updater/relaunch-waiter.ts).
@@ -288,6 +292,15 @@ module.exports = {
       ...(autoUpdateFeed ? [{ from: 'build/Update.appinstaller', to: 'Update.appinstaller' }] : [])
     ],
     ...windowsSigning()
+  },
+  nsis: {
+    oneClick: false,
+    perMachine: false,
+    allowToChangeInstallationDirectory: true,
+    createDesktopShortcut: true,
+    createStartMenuShortcut: true,
+    shortcutName: displayName,
+    deleteAppDataOnUninstall: false
   },
   msix: {
     // A store build uses the Partner Center packaging identity (the Store

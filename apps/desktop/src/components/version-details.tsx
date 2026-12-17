@@ -5,10 +5,9 @@ import type { DesktopVersionInfo, RuntimeSource } from '@/global'
 import { useI18n } from '@/i18n'
 import { distributionLabelKey } from '@/lib/distribution-label'
 import { ExternalLink } from '@/lib/external-link'
-import { shortVersion } from '@/lib/version-label'
+import { buildStampLabel, shortVersion } from '@/lib/version-label'
 import { $backendUpdateStatus, $updateStatus, type UpdateTarget } from '@/store/updates'
 import { sourceUpdateTrack, type SourceUpdateTrack } from '@/store/updates-channel'
-
 /**
  * Human label for an external build's runtime source: the resolution rung
  * plus the location it resolved from, when there is one.
@@ -107,6 +106,7 @@ function VersionRows({ show, version }: { show: boolean; version: DesktopVersion
         <dt className="text-muted-foreground">{u.versionDetailsVersion}</dt>
         <dd>
           {version.appVersion ? `v${shortVersion(version.appVersion)}` : u.versionUnavailable}
+          {buildStampLabel(version.builtAt) && <span className="text-muted-foreground"> · {buildStampLabel(version.builtAt)}</span>}
           {version.dirty && <span className="text-warning"> (!)</span>}
         </dd>
       </div>

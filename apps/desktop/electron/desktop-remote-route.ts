@@ -260,3 +260,59 @@ export function registryPrimaryBootRoute(registry: ConnectionRegistry): DesktopR
 
   return resolveRegistryPrimaryRoute(registry)
 }
+
+/** Reachability probe for a remote entry's status endpoint. */
+export type RemoteReachableProbe = (url: string) => Promise<boolean>
+
+export interface PreferredPrimary {
+  /** Set when the primary was unreachable and `lastUsed` took over this boot. */
+  fallbackFrom?: { id: string; label: string }
+  registry: ConnectionRegistry
+}
+
+/**
+ * Boot on a reachable target: when the user's primary is a remote gateway that does not
+ * answer, dial the connection that last worked instead of sitting on "connecting" until
+ * the UI gives up. Only the primary-launch mode is affected — a local primary still
+ * spawns locally, and nothing here is written back to the registry (the user's primary
+ * stays what they chose; this is a per-boot routing decision).
+ */
+export async function preferReachablePrimary(
+  registry: ConnectionRegistry,
+  probe: RemoteReachableProbe
+): Promise<PreferredPrimary> {
+  if (!registry || registry.launchMode !== 'primary') {
+    return { registry }
+  }
+
+  const entries = Array.isArray(registry.connections) ? registry.connections : []
+  const primary = entries.find(entry => entry.id === registry.primary)
+  const primaryUrl = primary && (primary.kind === 'remote' || primary.kind === 'cloud') ? String(primary.url || '') : ''
+
+  if (!primary || !primaryUrl) {
+    return { registry }
+  }
+
+  let reachable = false
+  try {
+    reachable = await probe(primaryUrl)
+  } catch {
+    reachable = false
+  }
+  if (reachable) {
+    return { registry }
+  }
+
+  const lastUsed = entries.find(
+    entry => entry.id === registry.lastUsed && entry.id !== primary.id && (entry.kind === 'remote' || entry.kind === 'cloud') && entry.url
+  )
+
+  if (!lastUsed || !(await probe(String(lastUsed.url)))) {
+    return { registry }
+  }
+
+  return {
+    fallbackFrom: { id: primary.id, label: String(primary.label || primary.id) },
+    registry: { ...registry, primary: lastUsed.id }
+  }
+}

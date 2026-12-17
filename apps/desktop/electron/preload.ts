@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
 
 import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop-profile'
+import type { DownloadOptions, DownloadProgress } from './download-manager'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
 import { customWindowControlsEnabled } from './window-controls'
@@ -303,6 +304,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   saveConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:save', payload),
   applyConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:apply', payload),
   testConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:test', payload),
+  // One plain-text block for support: probes the saved targets at copy time.
+  connectionDiagnostics: () => ipcRenderer.invoke('hermes:connection-diagnostics'),
+  resetConnectionsToDefault: () => ipcRenderer.invoke('hermes:connections:reset-bundled-default'),
   // Plugin SDK host.setProfileBackend / clearProfileBackend: main confirms
   // natively before a plugin's backend serves, or stops serving, a profile.
   setProfileBackend: payload => ipcRenderer.invoke('hermes:profile-backend:set', payload),
@@ -494,6 +498,23 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   dropPreviewSigninsForProfile: (request: { profile: string }) =>
     ipcRenderer.invoke('hermes:preview-signins:profile-deleted', request),
   openExternal: url => ipcRenderer.invoke('hermes:openExternal', url),
+  downloads: {
+    start: (payload: DownloadOptions & { url: string }) =>
+      ipcRenderer.invoke('hermes:download:start', payload) as Promise<DownloadProgress>,
+    pause: (id: string) => ipcRenderer.invoke('hermes:download:pause', id) as Promise<DownloadProgress | null>,
+    resume: (id: string) => ipcRenderer.invoke('hermes:download:resume', id) as Promise<DownloadProgress | null>,
+    cancel: (id: string) => ipcRenderer.invoke('hermes:download:cancel', id) as Promise<DownloadProgress | null>,
+    list: () => ipcRenderer.invoke('hermes:download:list') as Promise<DownloadProgress[]>,
+    dismiss: (id: string) => ipcRenderer.invoke('hermes:download:dismiss', id) as Promise<boolean>,
+    openFile: (id: string) => ipcRenderer.invoke('hermes:download:open-file', id) as Promise<boolean>,
+    reveal: (id: string) => ipcRenderer.invoke('hermes:download:reveal', id) as Promise<boolean>,
+    onProgress: (callback: (progress: DownloadProgress) => void) => {
+      const listener = (_event: unknown, payload: DownloadProgress) => callback(payload)
+      ipcRenderer.on('hermes:download:progress', listener)
+
+      return () => ipcRenderer.removeListener('hermes:download:progress', listener)
+    }
+  },
   freeTierChallenge: {
     // Load the account service's challenge page in a hidden window (revealed
     // only if the page asks for the human). Resolves with how it ended.
@@ -550,6 +571,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   readDir: dirPath => ipcRenderer.invoke('hermes:fs:readDir', dirPath),
   gitRoot: startPath => ipcRenderer.invoke('hermes:fs:gitRoot', startPath),
   revealPath: targetPath => ipcRenderer.invoke('hermes:fs:reveal', targetPath),
+  openPath: targetPath => ipcRenderer.invoke('hermes:fs:openPath', targetPath),
   openDir: dirPath => ipcRenderer.invoke('hermes:fs:openDir', dirPath),
   desktopPluginsRoot: () => ipcRenderer.invoke('hermes:fs:desktopPluginsRoot'),
   reconcileDesktopPlugins: async () => (await ipcRenderer.invoke('hermes:fs:reconcileDesktopPlugins')).published,

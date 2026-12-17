@@ -11,11 +11,14 @@ import type * as PreviewStore from '@/store/preview'
 // re-downloading, a remote-backend file keeps the gateway-backed actions, and a
 // missing path reports instead of fabricating a preview tab.
 
-const { isDesktopFsRemoteMode, notifyError, openPreview } = vi.hoisted(() => ({
+const { downloadGatewayMediaFile, isDesktopFsRemoteMode, notifyError, openPreview } = vi.hoisted(() => ({
+  downloadGatewayMediaFile: vi.fn(),
   isDesktopFsRemoteMode: vi.fn(() => false),
   notifyError: vi.fn(),
   openPreview: vi.fn()
 }))
+
+vi.mock('@/lib/media', () => ({ downloadGatewayMediaFile }))
 
 vi.mock('@/lib/desktop-fs', () => ({
   isDesktopFsRemoteMode,
@@ -46,17 +49,24 @@ function fileTarget(path: string, previewKind = 'text') {
   }
 }
 
-function mountDesktopStub(normalizePreviewTarget: (target: string, baseDir?: string) => unknown) {
+function mountDesktopStub(
+  normalizePreviewTarget: (target: string, baseDir?: string) => unknown,
+  options: { withOpenPath?: boolean } = {}
+) {
   const openDir = vi.fn(async () => ({ ok: true }))
+  const openExternal = vi.fn(async () => true)
   const revealPath = vi.fn(async () => true)
+  const openPath = vi.fn(async () => true)
 
   window.hermesDesktop = {
     normalizePreviewTarget: vi.fn(normalizePreviewTarget),
     openDir,
-    revealPath
+    openExternal,
+    revealPath,
+    ...(options.withOpenPath === false ? {} : { openPath })
   } as never
 
-  return { openDir, revealPath }
+  return { openDir, openExternal, revealPath, openPath }
 }
 
 async function buttons() {
@@ -106,13 +116,22 @@ describe('PreviewAttachment local target classification (#101683)', () => {
     expect(openPreview).not.toHaveBeenCalled()
   })
 
-  it('reveals an existing local file in the file manager instead of offering Download', async () => {
-    const { openDir, revealPath } = mountDesktopStub(() => fileTarget('/work/report.md'))
+  it('opens an existing local file with the OS default handler, and still reveals it', async () => {
+    const { openDir, openExternal, openPath, revealPath } = mountDesktopStub(() => fileTarget('/work/report.md'))
 
     render(<PreviewAttachment target="/work/report.md" />)
 
-    await screen.findByRole('button', { name: 'Open containing folder' })
-    expect(await buttons()).toEqual(['Open containing folder', 'Open preview'])
+    await screen.findByRole('button', { name: 'Open file' })
+    expect(await buttons()).toEqual(['Open file', 'Open containing folder', 'Open preview'])
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Open file' }))
+    })
+
+    // `openExternal` with a file:// URL only revealed the folder in main, so the
+    // button "opened the directory" instead of the file.
+    expect(openPath).toHaveBeenCalledWith('/work/report.md')
+    expect(openExternal).not.toHaveBeenCalled()
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Open containing folder' }))
@@ -120,6 +139,29 @@ describe('PreviewAttachment local target classification (#101683)', () => {
 
     expect(revealPath).toHaveBeenCalledWith('/work/report.md')
     expect(openDir).not.toHaveBeenCalled()
+  })
+
+  it('opens the copy the user saved (renamed in the save dialog), not the original target', async () => {
+    const { openPath } = mountDesktopStub(() => fileTarget('/work/report.md', 'missing'))
+
+    downloadGatewayMediaFile.mockResolvedValue({ saved: true, path: '/Users/me/改名报告.md' })
+
+    render(<PreviewAttachment target="/work/report.md" />)
+
+    const download = await screen.findByRole('button', { name: 'Download' })
+
+    await act(async () => {
+      fireEvent.click(download)
+    })
+
+    const openFile = await screen.findByRole('button', { name: 'Open file' })
+
+    await act(async () => {
+      fireEvent.click(openFile)
+    })
+
+    // The renamed destination is what the user expects, not the source path.
+    expect(openPath).toHaveBeenCalledWith('/Users/me/改名报告.md')
   })
 
   it('keeps Download and the preview action for a remote-backend file', async () => {

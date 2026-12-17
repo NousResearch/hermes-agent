@@ -26,7 +26,11 @@ DEFAULT_INDICATOR_STYLE: str = "kaomoji"
 # as a base64 data URL for the normal remote attachment RPC. Keep the upload
 # and read-back boundaries identical so a successful picker/drop can always be
 # attached afterward.
-WEBAPP_ATTACHMENT_MAX_BYTES: int = 16 * 1024 * 1024
+# Ceiling is set by the encoding, not by disk: base64 inflates 4/3, and V8 caps a
+# single string near 5.1e8 chars — above ~380 MiB of raw bytes every data URL
+# throws `RangeError: Invalid string length` instead of attaching. 256 MiB keeps
+# large installers inside that ceiling.
+WEBAPP_ATTACHMENT_MAX_BYTES: int = 256 * 1024 * 1024
 
 
 def set_hermes_home_override(path: str | Path | None):

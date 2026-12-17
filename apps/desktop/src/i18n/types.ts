@@ -3995,6 +3995,26 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       moreProjects: string
       cacheHitRateTitle: string
       tokensPerSecondTitle: string
+      toggleSessionTokens: string
+      toggleSessionCost: string
+      sessionTokensTitle: string
+      sessionCostTitle: string
+      costIncluded: string
+      sessionUsagePanel: {
+        title: string
+        subtitle: string
+        input: string
+        output: string
+        total: string
+        cacheRead: string
+        cacheWrite: string
+        cacheHit: string
+        calls: string
+        cost: string
+        costIncluded: string
+        costUnknown: string
+        costNote: string
+      }
       togglePlanUsage: string
       planUsageTitle: (used: string, resetsIn: string) => string
       agents: string
@@ -4073,8 +4093,27 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   rightSidebar: RightSidebarTranslations
 
+  downloads: {
+    heading: (count: number) => string
+    activeHeading: (count: number) => string
+    connections: (count: number) => string
+    singleStream: string
+    completed: string
+    paused: string
+    canceled: string
+    failed: string
+    pause: string
+    resume: string
+    cancel: string
+    dismiss: string
+    showInFolder: string
+    openFile: string
+  }
   preview: {
     tab: string
+    openFile: string
+    documentNotice: (format: string) => string
+    openOriginal: string
     pin: string
     unpin: string
     closePane: string

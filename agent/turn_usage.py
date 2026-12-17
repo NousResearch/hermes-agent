@@ -44,6 +44,14 @@ def agent_session_source(agent: Any) -> str:
     return session_source_for(getattr(agent, "platform", None))
 
 
+def billing_provider(agent: Any) -> str:
+    """Billing identity resolved at init (``custom:<entry>`` for a named custom endpoint, else the
+    runtime provider): a ``providers.<name>`` route runs as ``custom``, so the bare runtime id
+    cannot tell api.deepseek.com from a relay and every cost lookup came back unknown. Read off the
+    agent, never recomputed here — per-response accounting must not touch the config."""
+    return str(getattr(agent, "billing_provider_id", "") or getattr(agent, "provider", "") or "")
+
+
 def cache_clock_column(event: Any) -> dict[str, str]:
     """``prompt_cache_clock`` kwarg for the token batch: only when this response moved the clock."""
     if event is None:
@@ -292,11 +300,11 @@ def record_response_usage(
 
     # MoA: agent.model/provider are the virtual preset/"moa" with no pricing entry, silently
     # dropping aggregator spend. Price at the REAL model/provider from the aggregator slot.
-    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = agent.model, agent.provider, agent.base_url
+    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = agent.model, billing_provider(agent), agent.base_url
     _agg_slot = getattr(_moa_client, "last_aggregator_slot", None) if _moa_client is not None else None
     if _agg_slot and _agg_slot.get("model"):
         _agg_cost_model = _agg_slot["model"]
-        _agg_cost_provider = _agg_slot.get("provider") or agent.provider
+        _agg_cost_provider = _agg_slot.get("provider") or billing_provider(agent)
         _agg_cost_base_url = _agg_slot.get("base_url") or agent.base_url
     from agent.prompt_cache_clock import record_cache_response, response_upstream
     from agent.prompt_cache_lifecycle.warmer import fold_reply
@@ -345,7 +353,7 @@ def record_response_usage(
                 estimated_cost_usd=_cost_delta,
                 cost_status=cost_result.status,
                 cost_source=cost_result.source,
-                billing_provider=agent.provider,
+                billing_provider=billing_provider(agent),
                 billing_base_url=agent.base_url,
                 billing_mode="subscription_included"
                 if cost_result.status == "included" else None,

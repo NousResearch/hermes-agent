@@ -14,6 +14,30 @@ from agent.usage_pricing import (
 )
 
 
+def test_billing_provider_id_never_double_prefixes_a_custom_entry():
+    """`custom:custom:<name>` matches no pricing route, so every call was recorded as unknown
+    and the session cost read $0. The identity echoes `custom:<name>` when the runtime arrives
+    prefixed; the prefix must be stripped before it is added back."""
+    from agent.custom_entry_pool import billing_provider_id
+
+    assert billing_provider_id("custom:deepseek", "custom:deepseek", "https://api.deepseek.com/v1") == "custom:deepseek"
+    assert billing_provider_id("custom", "custom:deepseek", "https://api.deepseek.com/v1") == "custom:deepseek"
+
+
+def test_prefixed_custom_entry_on_the_vendors_own_api_is_priced():
+    """The route must resolve to a real price, not `unknown` — the second half of the $0 bug."""
+    route = resolve_billing_route("deepseek-flash", provider="custom:deepseek", base_url="https://api.deepseek.com/v1")
+    assert route.provider == "deepseek"
+
+    cost = estimate_usage_cost(
+        "deepseek-flash",
+        CanonicalUsage(input_tokens=1_000_000, output_tokens=1_000_000),
+        provider="custom:deepseek",
+        base_url="https://api.deepseek.com/v1",
+    )
+    assert cost.amount_usd > 0
+
+
 def test_astra_whole_request_price_tier_includes_cache_writes():
     below = estimate_usage_cost(
         "gpt-6-astra",
@@ -70,6 +94,21 @@ def test_direct_first_party_route_prices_models_missing_from_snapshot(models_dev
     cost = estimate_usage_cost(model, _USAGE, provider=provider, base_url=base_url)
 
     assert (cost.status, cost.amount_usd) == expected
+
+
+def test_named_custom_endpoint_on_the_vendors_own_host_prices_first_party():
+    """``providers.deepseek`` runs as provider ``custom``; recording the entry's name as
+    ``custom:deepseek`` lets the vendor's own API price, instead of every turn reading unknown
+    because a bare ``custom`` id cannot be told from a relay."""
+    on_vendor = estimate_usage_cost(
+        "deepseek-flash", _USAGE, provider="custom:deepseek", base_url="https://api.deepseek.com/v1")
+    on_relay = estimate_usage_cost(
+        "deepseek-flash", _USAGE, provider="custom:deepseek", base_url="https://relay.example.com/v1")
+
+    assert on_vendor.status == "estimated"
+    assert on_vendor.amount_usd == Decimal("0.753")
+    # The name alone is not the vendor: elsewhere it bills whatever that endpoint charges.
+    assert (on_relay.status, on_relay.amount_usd) == ("unknown", None)
 
 
 def test_normalize_usage_reads_deepseek_native_cache_hit_tokens():

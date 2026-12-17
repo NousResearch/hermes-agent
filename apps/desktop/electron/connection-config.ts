@@ -92,6 +92,14 @@ function normalizeRemoteBaseUrl(rawUrl) {
     throw new Error(`Remote gateway URL must be http:// or https://, got ${parsed.protocol}`)
   }
 
+  // Credentials embedded in the URL (`https://user:pass@host`) are not how the gateway
+  // authenticates — it uses its own token/cookie. Keeping them meant they were written
+  // verbatim to connections.json and copied into logs and bug reports.
+  if (parsed.username || parsed.password) {
+    parsed.username = ''
+    parsed.password = ''
+  }
+
   parsed.hash = ''
   parsed.search = ''
   parsed.pathname = parsed.pathname.replace(/\/+$/, '')
@@ -209,8 +217,50 @@ function gatewayTicketFailure(error, authMessage, transportMessage) {
 /**
  * Retry a one-shot mint/fetch that can flap on brief network blips.
  * Auth rejections (401/403 / needsOauthLogin) fail immediately — retrying those
- * just hammers a dead session. Transport/server failures retry with short delays.
+ * just hammers a dead session. Only genuinely transient failures retry: a 4xx or a
+ * hostname that does not resolve fails identically on the last attempt, so retrying
+ * only flickered the dialog through "retrying" and delayed the real error.
  */
+const RETRYABLE_STATUS_CODES = new Set([408, 425, 429, 500, 502, 503, 504])
+const RETRYABLE_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EPIPE',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT'
+])
+
+function isTransientGatewayError(error: unknown): boolean {
+  if (isGatewayAuthRejection(error)) {
+    return false
+  }
+
+  const statusCode = readStatusCode(error)
+
+  // readStatusCode answers NaN when the error carries no status.
+  if (Number.isFinite(statusCode)) {
+    return RETRYABLE_STATUS_CODES.has(statusCode)
+  }
+
+  const directCode = error && typeof error === 'object' ? (error as any).code : undefined
+
+  // `fetch` rejects with `TypeError: fetch failed` and hangs the real code (ENOTFOUND,
+  // UND_ERR_CONNECT_TIMEOUT, cert errors) off `cause`. Reading only the top-level `code`
+  // made every transport failure look like "unknown shape" and burn the extra attempts.
+  const causeCode = error && typeof error === 'object' ? (error as any).cause?.code : undefined
+  const code = typeof directCode === 'string' && directCode ? directCode : causeCode
+
+  if (typeof code === 'string') {
+    return RETRYABLE_ERROR_CODES.has(code)
+  }
+
+  // Unknown shape (no status, no code): keep the old behaviour of one more attempt.
+  return true
+}
+
 async function withTransientRetries(run, options: any = {}) {
   const attempts = Number.isInteger(options.attempts) && options.attempts > 0 ? options.attempts : 3
   const delaysMs = Array.isArray(options.delaysMs) && options.delaysMs.length > 0 ? options.delaysMs : [250, 750]
@@ -221,7 +271,7 @@ async function withTransientRetries(run, options: any = {}) {
       : (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
   const isRetryable =
-    typeof options.isRetryable === 'function' ? options.isRetryable : (error: unknown) => !isGatewayAuthRejection(error)
+    typeof options.isRetryable === 'function' ? options.isRetryable : isTransientGatewayError
 
   let lastError: unknown
 
@@ -349,9 +399,26 @@ function resolveRemoteSshDashboardProfile(configuredRemoteProfile, poolOrProfile
   return requested
 }
 
+function defaultWarn(message: string): void {
+  console.warn(message)
+}
+
 // Coerce a remote auth mode to one of the two supported values ('token' default).
-function normAuthMode(mode): 'oauth' | 'token' {
-  return mode === 'oauth' ? 'oauth' : 'token'
+// An unknown value used to be coerced quietly: a gateway that switched modes then kept
+// receiving token auth and answered 401 with nothing in the logs to explain why. The
+// coercion stays (older configs must still load) but it is now reported.
+function normAuthMode(mode: unknown, warn: (message: string) => void = defaultWarn): 'oauth' | 'token' {
+  if (mode === 'oauth') {
+    return 'oauth'
+  }
+
+  if (mode === undefined || mode === null || mode === '' || mode === 'token') {
+    return 'token'
+  }
+
+  warn(`[connection-config] unknown authMode ${JSON.stringify(mode)}; falling back to token`)
+
+  return 'token'
 }
 
 const REMOTE_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
@@ -1292,6 +1359,7 @@ export {
   hostLabelFromBaseUrl,
   isGatewayAuthRejection,
   isSessionTokenCookieName,
+  isTransientGatewayError,
   localProfileEntry,
   modeIsRemoteLike,
   normalizeLauncherUrl,

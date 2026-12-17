@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- desktop preview: /api/files/extract renders Office/EPUB documents through the existing extractor; the router sits at its cap on main and the endpoint is minimal
 """Managed-files, chat image upload, /api/media and /api/fs dashboard routes.
 
 Helpers/state that tests monkeypatch on ``web_server`` stay there and are
@@ -1240,6 +1241,47 @@ async def upload_managed_file_stream(
         write_failed="Could not write file",
     )
     return _managed_write_result(policy, target, display_path)
+
+
+@router.post("/api/files/extract")
+def extract_managed_document(request: Request, path: str, max_chars: int = 400_000):
+    """Extract a document's text as markdown for the desktop preview rail.
+
+    Office/OpenDocument/EPUB/RTF bodies are binary, so the preview target
+    classifies them as ``binary`` and the rail can only offer a download. This
+    endpoint renders them through the same extractor ``read_file`` already uses
+    (``tools/read_extract``), so the rail can show content without adding a
+    rendering library to the desktop bundle.
+    """
+    from tools.read_extract import (
+        ExtractionError,
+        extract_document_markdown,
+        is_extractable_document,
+    )
+
+    policy, target, display_path, max_bytes, mime_type = _managed_readable_file(request, path)
+    _managed_file_size(target, max_bytes)
+    if not is_extractable_document(str(target)):
+        raise HTTPException(status_code=415, detail="Unsupported document type")
+    _refuse_live_database(target)
+    try:
+        text = extract_document_markdown(str(target))
+    except ExtractionError as exc:
+        raise HTTPException(status_code=422, detail=f"Could not extract document: {exc}")
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not read document: {exc}")
+    truncated = max_chars > 0 and len(text) > max_chars
+    return JSONResponse({
+        "name": target.name,
+        "path": display_path,
+        "size": target.stat().st_size,
+        "mime_type": mime_type,
+        "format": target.suffix.lower().lstrip("."),
+        "markdown": text[:max_chars] if truncated else text,
+        "chars": len(text),
+        "truncated": truncated,
+        **_managed_response_meta(policy),
+    })
 
 
 @router.post("/api/files/mkdir")

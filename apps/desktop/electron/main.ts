@@ -1,5 +1,7 @@
+// health: allow FILE_LINES -- desktop feature batch (download routing, preview extractor, connection recovery, attachment admission); main.ts is the existing chokepoint, extracting them is a follow-up
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
+import { createDownloadManager, isRehostableDownload } from './download-manager'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import type { GatewayEndpoint } from './local-gateway'
@@ -135,6 +137,7 @@ import {
   readBundleSwapStamp,
   relaunchIntoSwappedBundle
 } from './bundle-swap'
+import { resetToBundledDefault } from './bundled-default'
 import { CHALLENGE_PARTITION } from './challenge-window'
 import { registerChallengeWindowIpc } from './challenge-window-ipc'
 import { readClipboardImagePng } from './clipboard-image'
@@ -154,6 +157,13 @@ import {
   sshInventoryAttemptedAt,
   sshRosterCache
 } from './connection-caches'
+import {
+  buildCandidateChain,
+  buildDiagnosticsText,
+  candidateSourceLabel,
+  type ConnectionCandidate,
+  resolveCandidateChain
+} from './connection-candidates'
 import {
   apiRequestRegistryConnectionId,
   authModeFromStatus,
@@ -247,7 +257,7 @@ import {
   resolveDesktopConnectionRequest,
   resolveDesktopWindowLaunch
 } from './desktop-profile'
-import { registryPrimaryBootRoute, resolveDesktopRemoteRoute, v1SshTerminalPoolKey } from './desktop-remote-route'
+import { preferReachablePrimary, registryPrimaryBootRoute, resolveDesktopRemoteRoute, v1SshTerminalPoolKey } from './desktop-remote-route'
 import { type DesktopSharedMetrics, registerDesktopSharedMetrics } from './desktop-shared-metrics'
 import { type DesktopSshBudgets, readDesktopSshBudgets } from './desktop-ssh-budgets'
 import {
@@ -298,7 +308,14 @@ import type {
   GatewaySaveDialogOptions,
   GatewaySaveDialogResult
 } from './gateway-file-download'
-import { finalizeGatewayDownload, gatewayFilePath, gatewayFileRequestPaths, resolveGatewayFileBackend, saveGatewayDownload } from './gateway-file-download'
+import {
+  finalizeGatewayDownload,
+  gatewayFilePath,
+  gatewayFileRequestPaths,
+  resolveGatewayFileBackend,
+  saveDialogFilters,
+  saveGatewayDownload
+} from './gateway-file-download'
 import { downloadViaOauthSessionToFile, downloadViaTokenToFile } from './gateway-file-download-transport'
 import { registerLocalGatewayService } from './gateway-service'
 import { stopGatewayBeforeUpdate } from './gateway-stop-before-update'
@@ -810,6 +827,55 @@ const APP_ROOT = app.getAppPath()
 // Device-local preference: block F12 from opening DevTools.
 // Set dynamically via IPC from the renderer Settings → Advanced.
 let f12Blocked = false
+
+/** Why this boot is not on the registry primary, when it fell back (shown in diagnostics). */
+let bootFallbackNotice: null | string = null
+
+/**
+ * Is a gateway actually answering at `url`? A 401/403 counts: the point is whether the
+ * address routes to a live gateway, not whether this build holds a token for it.
+ * The detail string is what the connection page shows, so it names the hop that failed.
+ */
+async function probeGateway(url: string, timeoutMs = 3000): Promise<{ detail: string; ok: boolean }> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const startedAt = Date.now()
+
+  try {
+    const base = url.endsWith('/') ? url : `${url}/`
+    // Relative on purpose: a leading '/' resolves from the origin and drops any path prefix,
+    // so a gateway behind `https://host/hermes/` would be probed at `https://host/api/status`.
+    const response = await fetch(new URL('api/status', base), { signal: controller.signal })
+    const elapsed = Date.now() - startedAt
+
+    if (response.ok) {
+      return { detail: `HTTP ${response.status} +${elapsed}ms`, ok: true }
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      return { detail: `HTTP ${response.status}（需登录）+${elapsed}ms`, ok: true }
+    }
+
+    return { detail: `HTTP ${response.status} +${elapsed}ms`, ok: false }
+  } catch (error) {
+    const elapsed = Date.now() - startedAt
+    const err = error as { cause?: { code?: string }; code?: string; name?: string }
+
+    if (err?.name === 'AbortError') {
+      return { detail: `超时 ${timeoutMs}ms`, ok: false }
+    }
+
+    const code = err?.cause?.code || err?.code
+
+    return { detail: code ? `${code} +${elapsed}ms` : `连接失败 +${elapsed}ms`, ok: false }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function probeGatewayStatus(url: string): Promise<boolean> {
+  return (await probeGateway(url)).ok
+}
 
 // Preload must be plain JS — Electron's sandbox can't run .ts, and tsx's
 // ESM loader is broken on Electron 40's Node (ERR_INVALID_RETURN_PROPERTY_VALUE).
@@ -1683,6 +1749,16 @@ const MEDIA_MIME_TYPES = {
 
 const PREVIEW_HTML_EXTENSIONS = new Set(['.html', '.htm'])
 const PREVIEW_PDF_EXTENSIONS = new Set(['.pdf'])
+
+// Document bodies are binary, so without this set they land on `binary` and the
+// rail can only offer a download. Mirrors tools/read_extract.py: the stdlib
+// extractor covers the first line with zero dependencies, anydoc covers the
+// rest when installed. The backend is authoritative — a 415 from
+// /api/files/extract falls back to the refusal card.
+const PREVIEW_DOCUMENT_EXTENSIONS = new Set([
+  '.docx', '.docm', '.xlsx', '.xlsm', '.xlsb', '.pptx', '.pptm', '.ppsx', '.ppsm',
+  '.doc', '.ppt', '.pps', '.pot', '.xls', '.odt', '.ods', '.odp', '.rtf', '.epub'
+])
 const PREVIEW_WATCH_DEBOUNCE_MS = 120
 const TEXT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
 
@@ -5432,6 +5508,7 @@ function decodedPathIfMissing(resolvedPath) {
   return decoded !== resolvedPath ? decoded : null
 }
 
+// health: allow CC -- adds the save-dialog download and original-open branches to the existing target resolver
 async function previewFileTarget(rawTarget, baseDir) {
   const raw = String(rawTarget || '').trim()
   const base = baseDir ? path.resolve(expandUserPath(baseDir)) : resolveHermesCwd()
@@ -5510,7 +5587,19 @@ async function previewFileTarget(rawTarget, baseDir) {
   const isHtml = PREVIEW_HTML_EXTENSIONS.has(ext)
   const isImage = mimeType.startsWith('image/')
   const isPdf = PREVIEW_PDF_EXTENSIONS.has(ext) || mimeType === 'application/pdf'
-  const previewKind = isHtml ? 'html' : isImage ? 'image' : isPdf ? 'pdf' : metadata.binary ? 'binary' : 'text'
+  const isDocument = PREVIEW_DOCUMENT_EXTENSIONS.has(ext)
+
+  const previewKind = isHtml
+    ? 'html'
+    : isImage
+      ? 'image'
+      : isPdf
+        ? 'pdf'
+        : isDocument
+          ? 'document'
+          : metadata.binary
+            ? 'binary'
+            : 'text'
 
   return {
     binary: metadata.binary,
@@ -6480,8 +6569,52 @@ function installContextMenuBridge(window: BrowserWindow) {
 // opens in the process cwd (win-unpacked in packaged installs) with whatever name
 // the URL carried. Route every download to Downloads, name hermes-media:// saves
 // after the file, and guarantee a MIME-derived extension.
+const downloadManager = createDownloadManager({ defaultDir: () => app.getPath('downloads') })
+
+function broadcastDownloadProgress(progress: ReturnType<typeof downloadManager.list>[number]) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send('hermes:download:progress', progress)
+    }
+  }
+}
+
+downloadManager.on('progress', broadcastDownloadProgress)
+downloadManager.on('failed', broadcastDownloadProgress)
+downloadManager.on('completed', broadcastDownloadProgress)
+
 function installDownloadHandling() {
-  session.defaultSession.on('will-download', (_event, item) => {
+  session.defaultSession.on('will-download', (event, item) => {
+    const itemUrl = item.getURL()
+
+    // Re-host plain http(s) downloads on the segmented manager so the renderer
+    // gets a real bar, rate, ETA and connection count, and a dropped link
+    // resumes instead of restarting. Cookies are copied from this session —
+    // a re-fetch does not inherit Chromium's jar. blob:/data: URLs only exist
+    // inside the renderer, so they keep Chromium's native path.
+    if (isRehostableDownload(itemUrl)) {
+      event.preventDefault()
+
+      void (async () => {
+        try {
+          const cookies = await session.defaultSession.cookies.get({ url: itemUrl })
+          const cookieHeader = cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
+
+          await downloadManager.start(itemUrl, {
+            filename: item.getFilename() || undefined,
+            headers: cookieHeader ? { cookie: cookieHeader } : undefined
+          })
+        } catch (error) {
+          console.warn(`[download] re-host failed, offering the original URL: ${String(error)}`)
+          // The Chromium item is already canceled, so the fallback is to hand
+          // the URL to the OS browser rather than silently losing the file.
+          void shell.openExternal(itemUrl).catch(() => undefined)
+        }
+      })()
+
+      return
+    }
+
     const suggested = mediaProtocolDownloadName(item.getURL()) || item.getFilename() || 'download'
     const hasExtension = Boolean(path.extname(suggested))
     const extension = hasExtension ? '' : extensionForMimeType(item.getMimeType())
@@ -6502,6 +6635,94 @@ function installDownloadHandling() {
     } catch {
       // No Downloads directory to offer — keep Chromium's default prompt.
     }
+  })
+}
+
+/**
+ * Download tray IPC. `start` returns the initial snapshot (status `probing`);
+ * every later state change arrives as a `hermes:download:progress` event, so
+ * the renderer never polls.
+ */
+function installDownloadIpc() {
+  ipcMain.handle('hermes:download:start', async (_event, payload) => {
+    const url = String(payload?.url || '')
+
+    if (!isRehostableDownload(url)) {
+      throw new Error('Only http(s) downloads can be managed')
+    }
+
+    return downloadManager.start(url, {
+      connections: Number(payload?.connections) || 4,
+      filename: payload?.filename ? String(payload.filename) : undefined,
+      headers: payload?.headers && typeof payload.headers === 'object' ? payload.headers : undefined,
+      savePath: payload?.savePath ? String(payload.savePath) : undefined
+    })
+  })
+
+  ipcMain.handle('hermes:download:pause', async (_event, id) => {
+    await downloadManager.pause(String(id))
+
+    return downloadManager.get(String(id)) ?? null
+  })
+
+  ipcMain.handle('hermes:download:resume', async (_event, id) => {
+    await downloadManager.resume(String(id))
+
+    return downloadManager.get(String(id)) ?? null
+  })
+
+  ipcMain.handle('hermes:download:cancel', async (_event, id) => {
+    await downloadManager.cancel(String(id))
+
+    return downloadManager.get(String(id)) ?? null
+  })
+
+  ipcMain.handle('hermes:download:list', () => downloadManager.list())
+
+  ipcMain.handle('hermes:download:dismiss', (_event, id) => {
+    downloadManager.dismiss(String(id))
+
+    return true
+  })
+
+  // A finished download nobody can open is a dead end: the tray offers both
+  // doors. `open-file` hands the path to the OS (default app) and falls back to
+  // revealing it when no association exists — Windows archives are the common
+  // case; `reveal` selects the file in Finder/Explorer.
+  ipcMain.handle('hermes:download:open-file', async (_event, id) => {
+    const target = downloadManager.get(String(id))?.savePath
+
+    if (!target) {
+      return false
+    }
+
+    const errorMessage = await shell.openPath(target)
+
+    if (!errorMessage) {
+      return true
+    }
+
+    rememberLog(`[download] openPath failed: ${errorMessage}; path=${target}; revealing instead`)
+
+    try {
+      shell.showItemInFolder(target)
+    } catch {
+      // Nothing further to offer — the tray stays as it is.
+    }
+
+    return false
+  })
+
+  ipcMain.handle('hermes:download:reveal', (_event, id) => {
+    const target = downloadManager.get(String(id))?.savePath
+
+    if (!target) {
+      return false
+    }
+
+    shell.showItemInFolder(target)
+
+    return true
   })
 }
 
@@ -7198,6 +7419,102 @@ function gatewayFileRequestPath(
     : pathWithGlobalRemoteProfile(requestPath, profile, profileRouteOptions(profile))
 }
 
+// Multi-connection transfer for the token / native-gateway file downloads: hand
+// the URL and its auth headers to the shared download manager, so the tray runs
+// a segmented (Range) transfer instead of one stream. Returns null when this
+// connection has no plain-header credentials (OAuth keeps its cookie transport).
+async function downloadViaDownloadManager(
+  url: string,
+  context: GatewayFileSaveContext,
+  connection: GatewayFileConnection,
+  connectionId: null | string,
+  remoteHeaders: Record<string, string>,
+  showSaveDialog: (options: GatewaySaveDialogOptions) => Promise<GatewaySaveDialogResult>
+): Promise<GatewayFileSaveResult | null> {
+  const descriptor = connection.authMode !== 'oauth' && connection.gatewayEndpoint
+    ? { baseUrl: connection.baseUrl, gatewayEndpoint: connection.gatewayEndpoint }
+    : null
+  const token = connection.token ?? ''
+  let authHeaders: Record<string, string> = token ? { 'X-Hermes-Session-Token': token } : {}
+  let cookieProvider: (() => Promise<Record<string, string>>) | undefined
+
+  if (connection.authMode === 'oauth') {
+    // The cookie transport cannot be reused by the manager (no session jar);
+    // a native bearer token is a plain header, so use it when the gateway
+    // hands one out. Otherwise feed the session cookies per request.
+    const bearer = await ensureNativeAccessToken(connection.baseUrl).catch(() => null)
+
+    if (bearer) {
+      authHeaders = { Authorization: `Bearer ${bearer}` }
+    } else {
+      const oauthSession = getOauthSessionForUrl(url, { connectionId: connectionId ?? '' })
+
+      if (!oauthSession?.cookies) {
+        return null
+      }
+
+      cookieProvider = async (): Promise<Record<string, string>> => {
+        await warmOauthCookieStore(url).catch(() => undefined)
+
+        const cookies: Array<{ name: string; value: string }> = await oauthSession.cookies.get({ url })
+
+        return cookies.length
+          ? { ...remoteHeaders, cookie: cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ') }
+          : { ...remoteHeaders }
+      }
+    }
+  } else if (!descriptor && !token) {
+    return null
+  }
+
+  const defaultName = context.suggested || context.fallbackName
+  const result = await showSaveDialog({
+    defaultPath: defaultName,
+    filters: saveDialogFilters(defaultName),
+    title: 'Save File'
+  })
+
+  if (result.canceled || !result.filePath) {
+    return { canceled: true, saved: false }
+  }
+
+  // A native gateway grant authorizes exactly one HTTP request, so the manager
+  // must mint headers per probe / segment instead of reusing one set.
+  const nativeProvider = descriptor
+    ? async (method: string): Promise<Record<string, string>> => ({
+        ...remoteHeaders,
+        ...(await nativeGatewayHttpHeaders(descriptor, url, undefined, method))
+      })
+    : undefined
+  const started = await downloadManager.start(url, {
+    connections: 4,
+    // resolveSavePath rejects a savePath outside `directory`; the dialog can
+    // point anywhere, so pin the directory to the chosen folder.
+    directory: path.dirname(result.filePath),
+    filename: defaultName,
+    headers: { ...remoteHeaders, ...authHeaders },
+    headersProvider: cookieProvider ?? nativeProvider,
+    savePath: result.filePath
+  })
+
+  const outcome = await downloadManager.waitFor(started.id)
+
+  if (outcome?.status === 'completed') {
+    return { path: result.filePath, saved: true }
+  }
+
+  // Keep the 404 signal: saveGatewayDownload keys its data-URL fallback on it.
+  const message = outcome?.error || 'Download failed'
+  const error = new Error(message) as Error & { statusCode?: number }
+  const code = /HTTP (\d{3})/.exec(message)
+
+  if (code) {
+    error.statusCode = Number(code[1])
+  }
+
+  throw error
+}
+
 async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<GatewayFileSaveResult> {
   const filePath = gatewayFilePath(payload.path)
 
@@ -7221,21 +7538,52 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
     payload.downloadPath
   )
 
+  // One tray row per save: this path streams its own bytes (token / session
+  // scope), so it reports progress into the manager instead of leaving the user
+  // watching a save dialog close and then nothing until the file lands.
+  let tracked: null | ReturnType<typeof downloadManager.track> = null
   const deps: GatewayFileSaveDeps = {
+    onSaveDone: info => {
+      tracked?.complete(info.totalBytes)
+      tracked = null
+    },
+    onSaveFailed: error => {
+      tracked?.fail(error instanceof Error ? error.message : String(error))
+      tracked = null
+    },
+    onSaveProgress: (receivedBytes, totalBytes) => tracked?.update(receivedBytes, totalBytes),
+    onSaveStart: info => {
+      tracked = downloadManager.track({
+        filename: info.filename,
+        savePath: info.savePath,
+        totalBytes: info.totalBytes,
+        url: filePath
+      })
+    },
     showSaveDialog: (options: GatewaySaveDialogOptions): Promise<GatewaySaveDialogResult> =>
       mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)
   }
 
-  return saveGatewayDownload(requestPaths, ctx, {
+  const result = await saveGatewayDownload(requestPaths, ctx, {
     ...deps,
     download: async (requestPath: string, context: GatewayFileSaveContext): Promise<GatewayFileSaveResult> => {
       const url: string = joinBackendApiUrl(connection.baseUrl, requestPath)
+      const remoteHeaders = headersForRemoteRequest(url)
+
+      // Local token / native-gateway connections, and OAuth connections that
+      // can hand over a bearer token or session cookies, go through the shared
+      // download manager: a segmented (Range) transfer with 4 connections.
+      const managed = await downloadViaDownloadManager(url, context, connection, connectionId, remoteHeaders, deps.showSaveDialog)
+
+      if (managed) {
+        return managed
+      }
 
       if (connection.authMode === 'oauth') {
         return requestWithOauthFallback(connection.baseUrl, {
           ensureNativeAccessToken,
           requestWithBearer: (bearer: string): Promise<GatewayFileSaveResult> =>
-            downloadViaTokenToFile(url, null, context, deps, { bearer, remoteHeaders: headersForRemoteRequest(url) }),
+            downloadViaTokenToFile(url, null, context, deps, { bearer, remoteHeaders }),
           requestWithCookie: (): Promise<GatewayFileSaveResult> =>
             downloadViaOauthSessionToFile<Session>(url, context, {
               ...deps,
@@ -7263,10 +7611,24 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
         )
       }
 
-      return downloadViaTokenToFile(url, connection.token ?? null, context, deps, { remoteHeaders: headersForRemoteRequest(url) })
+      return downloadViaTokenToFile(url, connection.token ?? null, context, deps, { remoteHeaders })
     },
     readDataUrl: (requestPath: string): Promise<string> => readGatewayFileDataUrl(connection, requestPath)
   })
+
+  // The data-URL fallback (no streaming endpoint) writes without a tracker;
+  // give that save its finished row too. A managed (segmented) transfer already
+  // has its own row, so don't add a second one for the same path.
+  const alreadyListed =
+    result.saved && result.path ? downloadManager.list().some(row => row.savePath === result.path) : false
+
+  if (result.saved && result.path && !tracked && !alreadyListed) {
+    downloadManager.adoptCompleted({ filename: fallbackName, savePath: result.path, url: filePath })
+  }
+
+  tracked = null
+
+  return result
 }
 
 async function readGatewayFileDataUrl(connection: GatewayFileConnection, requestPath: string): Promise<string> {
@@ -9143,6 +9505,7 @@ function persistSshConnectionToken(profile, source, token, registryConnectionId 
 //   3. global remote (connection.json `mode: 'remote'`)
 // A null/empty profile resolves the env/global remote, so legacy callers and
 // the connection test (which pass no profile) are unchanged.
+// health: allow CC -- adds the registry-primary remote candidate branch (the pool reasons are in the inline comments)
 async function resolveRemoteBackend(
   profile,
   options: { forceRegistryPrimary?: boolean; poolKey?: string; primary?: boolean } = {}
@@ -9198,7 +9561,19 @@ async function resolveRemoteBackend(
   }
 
   const config = readDesktopConnectionConfig()
-  const registry = readDesktopConnectionsRegistry()
+  // Boot on a reachable target: a stale primary used to hold the window on "connecting"
+  // even when the last working connection sat right next to it in the same registry.
+  const boot = await preferReachablePrimary(readDesktopConnectionsRegistry(), probeGatewayStatus)
+  const registry = boot.registry
+
+  if (boot.fallbackFrom) {
+    bootFallbackNotice = `${boot.fallbackFrom.label} 连不上，本次已回退到上次使用的连接`
+    console.warn(`[boot] ${bootFallbackNotice}`)
+  } else {
+    // Module-level state: a later successful resolve must not keep serving the previous
+    // boot's "已回退" line in the diagnostics panel.
+    bootFallbackNotice = null
+  }
 
   const route = options.forceRegistryPrimary
     ? registryPrimaryBootRoute(registry)
@@ -13749,6 +14124,57 @@ ipcMain.handle('hermes:secret-storage:set', async (_event: any, on: any) => appl
 // the registry lands separately; these handlers only manage the persisted
 // list, so they are safe to ship ahead of the switchover.
 ipcMain.handle('hermes:connections:list', async () => sanitizeConnectionsRegistry())
+// The connection page's "复制诊断信息": probe the saved targets right now and hand back one
+// plain-text block. Fixed key: value lines, host+path only — it is meant to be pasted into a
+// chat, so it must never carry a token or a URL password.
+ipcMain.handle('hermes:connection-diagnostics', async () => {
+  const registry = readDesktopConnectionsRegistry()
+  const entries = registry.connections || []
+
+  const candidateFor = (id: string, source: 'last-used' | 'primary') => {
+    const entry = entries.find((item: { id: string }) => item.id === id)
+
+    if (!entry || (entry.kind !== 'remote' && entry.kind !== 'cloud') || !entry.url) {
+      return null
+    }
+
+    try {
+      return { label: String(entry.label || entry.id), source, url: normalizeRemoteBaseUrl(String(entry.url)) }
+    } catch {
+      return null
+    }
+  }
+
+  const chain = buildCandidateChain(
+    candidateFor(registry.primary, 'primary'),
+    candidateFor(registry.lastUsed, 'last-used'),
+    null
+  )
+
+  const resolution = await resolveCandidateChain(chain, async (candidate: ConnectionCandidate) =>
+    probeGateway(candidate.url)
+  )
+  const text = buildDiagnosticsText({
+    build: app.getVersion(),
+    configPath: gatewayConnectionsStore.file,
+    resolution
+  })
+
+  return {
+    configPath: gatewayConnectionsStore.file,
+    fallbackNotice: bootFallbackNotice,
+    source: resolution.winner ? candidateSourceLabel(resolution.winner.source) : null,
+    text
+  }
+})
+ipcMain.handle('hermes:connections:reset-bundled-default', async () => {
+  // "恢复默认连接": put back exactly the row the installer ships with, keep everything the
+  // user added, and make it the primary so the next launch dials it.
+  const next = resetToBundledDefault(readDesktopConnectionsRegistry())
+  writeDesktopConnectionsRegistry(next)
+
+  return { ok: true, registry: sanitizeConnectionsRegistry(next) }
+})
 ipcMain.handle('hermes:connections:save', async (_event, payload) => {
   const saved = await saveRegistryConnection(payload)
 
@@ -13990,9 +14416,21 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
   // hung >30s in live repro). Bound each source's enumeration; a timeout is
   // reported like any other unreachable source and retried on the next poll.
 
+  // Remote-primary desktops own the whole roster: the registry always injects a
+  // synthetic local entry, and once anything pools a local backend (auth host,
+  // an earlier "This device" click) shouldDeferLocalEnumeration stops deferring
+  // and a phantom `default` agent reappears next to the real one. Drop the local
+  // source outright while the primary names a remote/cloud/ssh gateway; flip the
+  // primary to local and the entry works exactly as before.
+  const remotePrimaryRoster = registryPrimaryIsRemote()
+  const rosterConnections: typeof registry.connections = remotePrimaryRoster
+    ? registry.connections.filter(c => c.kind !== 'local')
+    : registry.connections
+
   return withoutInteractiveOauthLogin(() =>
     Promise.all(
-      registry.connections.map(async connection => {
+      // health: allow CC -- per-connection agent source enumeration walks local, ssh and remote shapes
+      rosterConnections.map(async connection => {
         let sourceFailureDetail = ''
 
         let raw: {
@@ -14067,7 +14505,12 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
 
             // The root HERMES_HOME is an agent too; enumerations that omit it
             // (older backends list only named profiles) still get a default row.
-            if (!profiles.includes('default')) {
+            // Remote backends own their profile list: a tenancy-scoped backend
+            // (single-profile deployment) returns exactly what it serves, so
+            // injecting `default` there re-exposes a profile the server never
+            // offered. Only the local backend keeps the legacy courtesy.
+            const remoteOwnedRoster = connection.kind !== 'local'
+            if (!remoteOwnedRoster && !profiles.includes('default')) {
               profiles.unshift('default')
             }
 
@@ -15936,6 +16379,15 @@ registerChallengeWindowIpc({
   rememberLog
 })
 
+// `hermes:fs:openPath` — open a saved file with the OS default handler. The
+// preview card's 「打开文件」 used `hermes:openExternal` with a file:// URL, which
+// main routes to openExternalFile (= reveal in folder), so the click appeared to
+// open the directory instead of the file. openLocalFilesystemPath keeps the
+// launchable-type guard: installers/scripts are revealed, never executed.
+ipcMain.handle('hermes:fs:openPath', async (_event, targetPath) =>
+  openLocalFilesystemPath(String(targetPath || ''))
+)
+
 ipcMain.handle('hermes:openExternal', async (_event, url) => {
   const result = await openExternalUrl(url)
 
@@ -16264,7 +16716,9 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
 
   return {
     ...desktopVersionInfo(INSTALL_STAMP, { backend, client }, app.getVersion()),
-    electronVersion: process.versions.electron,
+    // When the source identity is unknowable (a non-git build directory), the
+    // build clock is the only thing that tells two installers apart.
+    builtAt: INSTALL_STAMP?.builtAt ?? null,    electronVersion: process.versions.electron,
     nodeVersion: process.versions.node,
     platform: process.platform,
     hermesRoot: resolveUpdateRoot(),
@@ -16922,6 +17376,7 @@ app.whenReady().then(async () => {
 
   installMediaPermissions()
   installDownloadHandling()
+  installDownloadIpc()
   registerMediaProtocol()
   installEmbedReferer()
   installRemoteHeaderRules()

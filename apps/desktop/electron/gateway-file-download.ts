@@ -53,6 +53,8 @@ export interface PumpDeps {
   // Test seam: pick the temp path deterministically so a regression can seed
   // it and prove a pre-open collision leaves the seeded file untouched.
   tempPathFor?: (destPath: string) => string
+  // Bytes written so far; the caller throttles and forwards them to the tray.
+  onProgress?: (receivedBytes: number) => void
 }
 
 // Production deps: exclusive create on the real filesystem. Shared by the
@@ -187,6 +189,7 @@ export function pumpStreamToFile(res: ReadableLike, destPath: string, deps: Pump
     const tempPath = (deps.tempPathFor ?? downloadTempPath)(destPath)
     const ws = deps.createWriteStream(tempPath)
     let failed = false
+    let received = 0
 
     // Ownership gate. An exclusive open can fail BEFORE this pump has created
     // anything at `tempPath` (EEXIST on a collision, EACCES, a missing parent);
@@ -293,6 +296,8 @@ export function pumpStreamToFile(res: ReadableLike, destPath: string, deps: Pump
 
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
       const ok = ws.write(buffer)
+      received += buffer.length
+      deps.onProgress?.(received)
 
       // Backpressure: pause the source until the file stream drains so we never
       // accumulate the whole payload in memory.
@@ -418,6 +423,13 @@ export interface GatewaySaveDialogOptions {
 export interface GatewayFileSaveDeps {
   showSaveDialog: (options: GatewaySaveDialogOptions) => Promise<GatewaySaveDialogResult>
   pump?: PumpDeps
+  /** Live progress for the download tray. This path streams its own bytes (auth
+   *  headers, session scope), so these hooks are its only way into the manager's
+   *  progress events — without them a large save is a silent wait. */
+  onSaveStart?: (info: { filename: string; savePath: string; totalBytes: number }) => void
+  onSaveProgress?: (receivedBytes: number, totalBytes: number) => void
+  onSaveDone?: (info: { savePath: string; receivedBytes: number; totalBytes: number }) => void
+  onSaveFailed?: (error: unknown) => void
 }
 
 export interface GatewayDownloadResponse extends ReadableLike {
@@ -507,7 +519,27 @@ export async function finalizeGatewayDownload(
       throw responseError
     }
 
-    await pumpStreamToFile(response, result.filePath, deps.pump ?? fsPumpDeps())
+    const headerLength = Number(
+      response.headers['content-length'] ?? response.headers['Content-Length'] ?? ''
+    )
+    const totalBytes = Number.isFinite(headerLength) && headerLength > 0 ? headerLength : 0
+    deps.onSaveStart?.({ filename, savePath: result.filePath, totalBytes })
+    let received = 0
+
+    try {
+      await pumpStreamToFile(response, result.filePath, {
+        ...(deps.pump ?? fsPumpDeps()),
+        onProgress: bytes => {
+          received = bytes
+          deps.onSaveProgress?.(bytes, totalBytes)
+        }
+      })
+    } catch (pumpError) {
+      deps.onSaveFailed?.(pumpError)
+      throw pumpError
+    }
+
+    deps.onSaveDone?.({ savePath: result.filePath, receivedBytes: received, totalBytes })
 
     return { path: result.filePath, saved: true }
   } catch (error) {

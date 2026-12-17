@@ -1750,6 +1750,10 @@ async function connect(deps) {
     // requests verify the daemon through the established connection.
     remotePort = await scrapeReadyPort(ssh, logPath, {
       timeoutMs: readyTimeoutMs,
+      // Without this the READY wait cannot tell "still booting" from "the daemon
+      // already died", so a crashed remote serve burns the whole readyTimeout
+      // and surfaces as a generic timeout instead of the real failure.
+      isAlive: () => remotePidAlive(ssh, pid),
       signal
     })
     assertBootstrapNotSuperseded(signal)

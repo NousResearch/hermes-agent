@@ -139,6 +139,8 @@ export function createBrowserConnectionBridge({
   | 'oauthLogoutConnectionConfig'
   | 'refreshServedProfile'
   | 'revalidateConnection'
+  | 'connectionDiagnostics'
+  | 'resetConnectionsToDefault'
   | 'testConnectionConfig'
 > {
   const served = createServedProfiles(api)

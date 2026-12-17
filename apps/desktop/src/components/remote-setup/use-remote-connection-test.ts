@@ -6,6 +6,27 @@ import type { NotificationInput } from '@/store/notifications'
 
 import type { RemoteSetupHost } from './use-remote-setup'
 
+// A main-process IPC that never settles leaves the Test button spinning forever — the
+// "stuck on CONNECTING" report. Main bounds its own HTTP calls, so this is a backstop:
+// the UI must always recover and be able to say why.
+const TEST_IPC_DEADLINE_MS = 20_000
+
+function withDeadline<T>(promise: Promise<T>, fallbackMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(fallbackMessage)), TEST_IPC_DEADLINE_MS)
+    promise.then(
+      value => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      error => {
+        clearTimeout(timer)
+        reject(error)
+      }
+    )
+  })
+}
+
 interface RemoteConnectionTestOptions {
   host: RemoteSetupHost
   url: string
@@ -53,13 +74,17 @@ export function useRemoteConnectionTest(options: RemoteConnectionTestOptions): R
 
   // A retargeted probe drops the verdict but keeps the last error visible.
   const clearTestOutcome = (): void => {
+    testSeq.current += 1
     setTesting(false)
     setTestedKey(null)
     setSuccess(null)
   }
 
   const reportError = (err: unknown, title: string = g.testFailed, kind: 'error' | 'warning' = 'error'): void => {
-    const message: string = err instanceof Error ? err.message : String(err || g.testFailed)
+    const raw: string = err instanceof Error ? err.message : String(err || '')
+    // An Error with an empty message (Windows can surface those, e.g. a wrapped
+    // AggregateError) must still produce the generic failure copy, not a blank toast.
+    const message: string = raw.trim() || title
     setError(message)
     notify({ kind, title, message })
   }
@@ -87,7 +112,10 @@ export function useRemoteConnectionTest(options: RemoteConnectionTestOptions): R
 
     try {
       if (!authResolved) {
-        const result = await window.hermesDesktop.probeConnectionConfig(url)
+        const result = await withDeadline(
+          window.hermesDesktop.probeConnectionConfig(url),
+          g.testFailed
+        )
 
         if (current()) {
           acceptProbe(result)
@@ -100,7 +128,10 @@ export function useRemoteConnectionTest(options: RemoteConnectionTestOptions): R
         return
       }
 
-      const result = await window.hermesDesktop.testConnectionConfig(payload)
+      const result = await withDeadline(
+        window.hermesDesktop.testConnectionConfig(payload),
+        g.testFailed
+      )
 
       if (!current()) {
         return
@@ -122,7 +153,9 @@ export function useRemoteConnectionTest(options: RemoteConnectionTestOptions): R
         reportError(err)
       }
     } finally {
-      if (current()) {
+      // The spinner belongs to the newest test, not to the payload it started with: an
+      // edit mid-flight used to leave `testing` true forever (stuck "CONNECTING").
+      if (seq === testSeq.current) {
         setTesting(false)
       }
     }

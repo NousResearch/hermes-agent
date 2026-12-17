@@ -161,7 +161,6 @@ async def attach_file(connection, ref, params):
     policy = policy_for_source(authority.runner, source)
     # The staging helpers are bound onto the sidecar module's globals (method_ctx.bind_module).
     from tui_gateway import server
-
     def stage():
         if policy is None:
             from tools.session_search_tool import _cross_profile_reads_confined

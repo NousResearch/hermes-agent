@@ -17,6 +17,7 @@ import { useCompactConversation } from '@/app/shell/hooks/use-compact-conversati
 import { useContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { rowOnOtherGateway, useFocusedSessionRow } from '@/app/shell/hooks/use-focused-session-row'
 import { usePromptCacheStatusbarItem } from '@/app/shell/prompt-cache-statusbar'
+import { SessionUsagePanel } from '@/app/shell/session-usage-panel'
 import { useSystemResourcesStatusbarItem } from '@/app/shell/system-resources-statusbar'
 import { useWorkspaceStatusbarItem } from '@/app/shell/workspace-statusbar-item'
 import { $paneVisible } from '@/components/pane-shell/tree/store'
@@ -32,6 +33,7 @@ import {
   AlertCircle,
   Clock,
   Command,
+  CreditCard,
   Globe,
   Hash,
   Layers3,
@@ -44,11 +46,12 @@ import { planGaugeFromPlanUsage } from '@/lib/plan-gauge'
 import { queryClient } from '@/lib/query-client'
 import { type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { resolveSessionTimerSince } from '@/lib/session-timer-since'
-import { cacheHitLabel, contextBarLabel, LiveDuration, tokensPerSecondLabel, usageContextLabel } from '@/lib/statusbar'
+import { cacheHitLabel, contextBarLabel, LiveDuration, sessionCostLabel, sessionTokensLabel, tokensPerSecondLabel, usageContextLabel } from '@/lib/statusbar'
 import { rollbackSentence } from '@/lib/update-copy'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { buildStampLabel } from '@/lib/version-label'
 import { resolveVersionStatus } from '@/lib/version-status'
 import { $backendTransitions, backendTransitionLabel, transitionProfileKey } from '@/store/backend-transition'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
@@ -503,6 +506,10 @@ export function useStatusbarItems({
   const planGauge = currentUsage.plan_gauge ?? accountPlanGauge
   const planUsed = planGauge ? Math.min(1, Math.max(0, planGauge.used_bp / 10_000)) : 0
   const tokensPerSecond = tokensPerSecondLabel(currentUsage)
+  // Session-cumulative token and spend readouts: same streamed payload, no poll. Both open the
+  // detail panel on click.
+  const sessionTokens = sessionTokensLabel(currentUsage)
+  const sessionCost = sessionCostLabel(currentUsage, copy.costIncluded)
 
   // The active socket is part of the route: `default` on Box and `default` on
   // This device share a name, so the profile alone would not re-read the mode.
@@ -582,11 +589,17 @@ export function useStatusbarItems({
       version: desktopVersion?.appVersion
     })
 
+    // A build with no sha of its own is indistinguishable from any other build
+    // of the same source; the build clock is what makes a screenshot verifiable.
+    const stamp = buildStampLabel(desktopVersion?.builtAt)
+    const labelled = stamp && !status.unknown ? { ...status, label: `${status.label} · ${stamp}` } : status
+
     // A Webapp served by Hermes Cloud: Cloud updates it, so there is no version/update pill to open.
-    return versionItem('client', status, applying, copy.toggleVersion, cloudOwnsUpdates.client)
+    return versionItem('client', labelled, applying, copy.toggleVersion, cloudOwnsUpdates.client)
   }, [
     cloudOwnsUpdates.client,
     desktopVersion?.appVersion,
+    desktopVersion?.builtAt,
     connection?.mode,
     copy,
     updateApply.applying,
@@ -836,6 +849,33 @@ export function useStatusbarItems({
         variant: 'text'
       },
       {
+        icon: <Hash className="size-3" />,
+        id: 'session-tokens',
+        // '0', not STATUSBAR_WAITING: statusBarItems drops any item whose label equals '—',
+        // which would make a brand-new session self-hide even when the user opted in.
+        label: sessionTokens || '0',
+        menuAlign: 'end',
+        menuClassName: 'w-auto border-(--ui-stroke-secondary) p-0',
+        menuContent: <SessionUsagePanel usage={currentUsage} />,
+        title: copy.sessionTokensTitle,
+        toggleLabel: copy.toggleSessionTokens,
+        variant: 'menu'
+      },
+      {
+        icon: <CreditCard className="size-3" />,
+        id: 'session-cost',
+        // Money for this session so far; '¥0' before the first call, because '—' is the
+        // "waiting" marker that statusBarItems drops (the readout would vanish on a new session).
+        // An unpriced model still reads ¥0 rather than a made-up figure.
+        label: sessionCost || '¥0',
+        menuAlign: 'end',
+        menuClassName: 'w-auto border-(--ui-stroke-secondary) p-0',
+        menuContent: <SessionUsagePanel usage={currentUsage} />,
+        title: copy.sessionCostTitle,
+        toggleLabel: copy.toggleSessionCost,
+        variant: 'menu'
+      },
+      {
         detail: <LiveDuration since={sessionStartedAt} />,
         hidden: !sessionStartedAt,
         id: 'session-timer',
@@ -900,7 +940,9 @@ export function useStatusbarItems({
       contextBreakdownLoading,
       contextUsage,
       copy,
-      currentUsage.compressions,
+      currentUsage,
+      sessionCost,
+      sessionTokens,
       gaugeUsage,
       sessionStartedAt,
       gatewayState,

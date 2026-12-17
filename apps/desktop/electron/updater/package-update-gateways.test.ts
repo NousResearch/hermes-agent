@@ -54,3 +54,42 @@ test('each quitting app names its own pause record, so concurrent installs never
   assert.deepEqual(records, [packageGatewayPauseRecord(77), packageGatewayPauseRecord(78)])
   assert.notEqual(records[0], records[1])
 })
+
+test('waitForExitSeconds passes --wait-seconds, raises timeout, and succeeds once all gateways exit', async (): Promise<void> => {
+  const seen: { args?: readonly string[]; timeoutMs?: number }[] = []
+
+  const run = (async (_python: string, _module: string, options: { args?: readonly string[]; timeoutMs?: number }) => {
+    seen.push({ args: options.args, timeoutMs: options.timeoutMs })
+
+    return { code: 0, stdout: '{"gateways": [{"pid": 41, "exited": true}], "all_exited": true}' }
+  }) as unknown as typeof runAppInstallerChecker
+
+  await packageUpdateGateways({
+    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 91,
+    log: () => {}, run, record: 'C:\\Temp\\pause.json', waitForExitSeconds: 60,
+    teardown: () => {}, restore: async () => {}
+  }).teardown()
+
+  assert.deepEqual(seen, [{
+    args: ['pause', '--owner-pid', '91', '--wait-seconds', '60', '--record', 'C:\\Temp\\pause.json'],
+    timeoutMs: 80_000
+  }])
+})
+
+test('waitForExitSeconds fails closed when a package gateway stays alive or the helper fails', async (): Promise<void> => {
+  for (const response of [
+    { code: 0, stdout: '{"gateways": [{"pid": 41, "exited": false}], "all_exited": false}' },
+    { code: 1, stdout: '' }
+  ]) {
+    const run = (async () => response) as unknown as typeof runAppInstallerChecker
+
+    await assert.rejects(
+      () => packageUpdateGateways({
+        python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 92,
+        log: () => {}, run, record: 'C:\\Temp\\pause.json', waitForExitSeconds: 60,
+        teardown: () => {}, restore: async () => {}
+      }).teardown(),
+      /background Hermes gateway is still running/
+    )
+  }
+})

@@ -25,6 +25,12 @@ export interface PackageUpdateGatewaysDeps {
   restore: () => Promise<void>
   run?: typeof runAppInstallerChecker
   record?: string
+  /**
+   * When set (e.g. Microsoft Store updates, which run installation before the app quits and
+   * therefore before the relaunch waiter runs Wait-PackageRelease), wait up to this many seconds
+   * for paused package gateways to exit and fail closed if any remain alive.
+   */
+  waitForExitSeconds?: number
 }
 
 export interface PackageUpdateHandoff {
@@ -34,26 +40,64 @@ export interface PackageUpdateHandoff {
   restore: () => Promise<void>
 }
 
+interface PauseHelperResult {
+  all_exited?: unknown
+}
+
+function parsePauseHelperResult(stdout: string): PauseHelperResult | null {
+  try {
+    const parsed: unknown = JSON.parse(stdout)
+
+    return parsed && typeof parsed === 'object' ? (parsed as PauseHelperResult) : null
+  } catch {
+    return null
+  }
+}
+
 export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageUpdateHandoff {
   const run = deps.run ?? runAppInstallerChecker
   const record = deps.record ?? packageGatewayPauseRecord(deps.ownerPid)
+  const waitForExitSeconds =
+    typeof deps.waitForExitSeconds === 'number' && Number.isFinite(deps.waitForExitSeconds) && deps.waitForExitSeconds > 0
+      ? deps.waitForExitSeconds
+      : undefined
 
-  const call = async (verb: 'pause' | 'cancel', args: string[]): Promise<void> => {
+  const call = async (verb: 'pause' | 'cancel', args: string[], timeoutMs?: number): Promise<{ code: number; stdout: string }> => {
     const result = await run(deps.python, PACKAGE_UPDATE_GATEWAYS_MODULE, {
       args: [verb, ...args, '--record', record],
       env: { ...deps.env, PYTHONPATH: deps.pythonPath, HERMES_HOME: deps.hermesHome },
-      timeoutMs: PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS[verb],
+      timeoutMs: timeoutMs ?? PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS[verb],
       waitForExit: true,
       onStderr: stderr => deps.log(`[updates] gateway ${verb} stderr: ${stderr.slice(0, 400)}`)
     })
 
     deps.log(`[updates] gateway ${verb} for the package update: exit ${result.code} ${result.stdout.trim().slice(0, 2000)}`)
+
+    return result
   }
 
   return {
     teardown: async () => {
       await deps.teardown()
-      await call('pause', ['--owner-pid', String(deps.ownerPid)])
+      const pauseArgs = ['--owner-pid', String(deps.ownerPid)]
+      let timeoutMs: number = PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS.pause
+
+      if (waitForExitSeconds !== undefined) {
+        pauseArgs.push('--wait-seconds', String(waitForExitSeconds))
+        timeoutMs = Math.max(timeoutMs, Math.ceil((waitForExitSeconds + 20) * 1000))
+      }
+
+      const result = await call('pause', pauseArgs, timeoutMs)
+
+      if (waitForExitSeconds !== undefined) {
+        const parsed = parsePauseHelperResult(result.stdout)
+
+        if (result.code !== 0 || parsed?.all_exited !== true) {
+          throw new Error(
+            "A background Hermes gateway is still running from this package. Wait for active work to finish or run 'hermes gateway stop', then retry the update."
+          )
+        }
+      }
     },
     restore: async () => {
       await call('cancel', [])

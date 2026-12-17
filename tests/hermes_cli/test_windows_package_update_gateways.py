@@ -259,3 +259,91 @@ def test_cancel_leaves_a_gateway_that_went_back_to_its_own_planned_restart(tmp_p
     assert release.cancel(record) == {"gateways": [{"pid": 41, "cancelled": False, "plan_restored": True}]}
     assert touched == []
     assert not record.exists()
+
+
+def test_pause_wait_seconds_waits_for_exits_and_ignores_reused_pids(tmp_path, monkeypatch):
+    import psutil
+
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_exe", lambda pid: PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_started", lambda pid: 1000.0 + pid)
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
+        _gateway(41, "default", tmp_path / "default"),
+        _gateway(42, "work", tmp_path / "work"),
+    ])
+    monkeypatch.setattr(gateway.control_socket, "pause_gateway_for_update",
+                        lambda home: {"pausing": True, "waiting_on": []})
+
+    waited = []
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def create_time(self):
+            # pid 41 matches the gateway's birth time; pid 42 was reused by an unrelated process.
+            return 1041.0 if self.pid == 41 else 9999.0
+
+        def wait(self, timeout=None):
+            waited.append((self.pid, timeout))
+
+    monkeypatch.setattr(psutil, "Process", FakeProc)
+    record = tmp_path / "pause.json"
+
+    out = release.pause(4242, record, wait_seconds=15.0)
+
+    assert out["all_exited"] is True
+    assert [(g["pid"], g["exited"]) for g in out["gateways"]] == [(41, True), (42, True)]
+    assert [pid for pid, _ in waited] == [41]
+    assert waited[0][1] > 0
+    # The on-disk pause record keeps the same schema for cancel/relaunch-waiter.
+    saved = json.loads(record.read_text(encoding="utf-8"))
+    assert "exited" not in saved["gateways"][0]
+
+
+def test_pause_wait_seconds_reports_all_exited_false_when_a_gateway_stays_alive(tmp_path, monkeypatch):
+    import psutil
+
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_exe", lambda pid: PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_started", lambda pid: 1000.0 + pid)
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
+        _gateway(41, "default", tmp_path / "default"),
+    ])
+    monkeypatch.setattr(gateway.control_socket, "pause_gateway_for_update",
+                        lambda home: {"pausing": True, "waiting_on": [{"kind": "turn"}]})
+
+    class BusyProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def create_time(self):
+            return 1041.0
+
+        def wait(self, timeout=None):
+            raise psutil.TimeoutExpired(timeout)
+
+    monkeypatch.setattr(psutil, "Process", BusyProc)
+    record = tmp_path / "pause.json"
+
+    out = release.pause(4242, record, wait_seconds=2.0)
+
+    assert out["all_exited"] is False
+    assert [(g["pid"], g["exited"]) for g in out["gateways"]] == [(41, False)]
+
+
+def test_cli_pause_forwards_wait_seconds(tmp_path, monkeypatch, capsys):
+    seen = []
+
+    def fake_pause(owner_pid, record, *, wait_seconds=0.0):
+        seen.append((owner_pid, record, wait_seconds))
+        return {"package": OLD, "gateways": [], "all_exited": True}
+
+    monkeypatch.setattr(release, "pause", fake_pause)
+    record = tmp_path / "pause.json"
+
+    assert release.main(["pause", "--owner-pid", "77", "--record", str(record), "--wait-seconds", "60"]) == 0
+    assert seen == [(77, record, 60.0)]
+    assert json.loads(capsys.readouterr().out)["all_exited"] is True

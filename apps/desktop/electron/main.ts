@@ -3373,7 +3373,10 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 
     if (storeMod) {
       const payload: PayloadInfo = requireBundledPayload(mechanism)
-      const handoff = packageUpdateHandoff(payload)
+      // StoreContext runs installation while Electron is still alive, before the relaunch waiter
+      // enters Wait-PackageRelease. Wait for paused package gateways to exit before Store swaps
+      // the MSIX so the detached gateway does not hold the package open (0x80073D02).
+      const handoff = packageUpdateHandoff(payload, { waitForExitSeconds: 60 })
 
       return storeMod.createStoreStrategy({
         python: payload.storePython, module: 'hermes_cli.windows_store_update',
@@ -3531,10 +3534,11 @@ async function teardownBundledBackend(): Promise<void> {
   }
 }
 
-function packageUpdateHandoff(payload: PayloadInfo): PackageUpdateHandoff {
+function packageUpdateHandoff(payload: PayloadInfo, opts?: { waitForExitSeconds?: number }): PackageUpdateHandoff {
   return packageUpdateGateways({
     python: payload.storePython, pythonPath: payloadPythonPath(payload), env: process.env, hermesHome: HERMES_HOME,
-    ownerPid: process.pid, log: rememberLog, teardown: teardownBundledBackend, restore: restoreBundledBackend
+    ownerPid: process.pid, log: rememberLog, teardown: teardownBundledBackend, restore: restoreBundledBackend,
+    waitForExitSeconds: opts?.waitForExitSeconds
   })
 }
 

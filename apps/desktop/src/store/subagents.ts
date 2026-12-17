@@ -370,6 +370,27 @@ function progressStatus(payload: SubagentPayload, prev: SubagentProgress | undef
     : asStatus(payload.status, eventType === 'subagent.complete')
 }
 
+type ProgressUsage = Pick<
+  SubagentProgress,
+  'costUsd' | 'durationSeconds' | 'inputTokens' | 'outputTokens' | 'toolCount'
+>
+
+/** Usage counters: a frame's value when it carries one, else the previous frame's. */
+function progressUsage(payload: SubagentPayload, prev: SubagentProgress | undefined): ProgressUsage {
+  return {
+    durationSeconds: num(payload.duration_seconds) ?? prev?.durationSeconds,
+    costUsd: num(payload.cost_usd) ?? prev?.costUsd,
+    inputTokens: num(payload.input_tokens) ?? prev?.inputTokens,
+    outputTokens: num(payload.output_tokens) ?? prev?.outputTokens,
+    toolCount: num(payload.tool_count) ?? prev?.toolCount
+  }
+}
+
+/** A child's clock starts when it leaves the queue: time spent waiting for a slot is not time it ran. */
+function progressStartedAt(prev: SubagentProgress | undefined, status: SubagentStatus, at: number): number {
+  return prev && !(prev.status === 'queued' && status !== 'queued') ? prev.startedAt : at
+}
+
 function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined, eventType = ''): SubagentProgress {
   const at = Date.now()
   const status = progressStatus(payload, prev, eventType)
@@ -388,17 +409,11 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     status,
     taskCount: num(payload.task_count) ?? prev?.taskCount ?? 1,
     taskIndex: num(payload.task_index) ?? prev?.taskIndex ?? 0,
-    // A child's clock starts when it leaves the queue: time spent waiting for a
-    // slot is not time it ran.
-    startedAt: prev && !(prev.status === 'queued' && status !== 'queued') ? prev.startedAt : at,
+    startedAt: progressStartedAt(prev, status, at),
     updatedAt: at,
-    durationSeconds: num(payload.duration_seconds) ?? runPrev?.durationSeconds,
-    costUsd: num(payload.cost_usd) ?? runPrev?.costUsd,
-    inputTokens: num(payload.input_tokens) ?? runPrev?.inputTokens,
-    outputTokens: num(payload.output_tokens) ?? runPrev?.outputTokens,
-    toolCount: num(payload.tool_count) ?? runPrev?.toolCount,
-    filesRead: filesRead.length ? filesRead : (runPrev?.filesRead ?? []),
-    filesWritten: filesWritten.length ? filesWritten : (runPrev?.filesWritten ?? []),
+    ...progressUsage(payload, prev),
+    filesRead: filesRead.length ? filesRead : (prev?.filesRead ?? []),
+    filesWritten: filesWritten.length ? filesWritten : (prev?.filesWritten ?? []),
     stream,
     summary: str(payload.summary) || timeoutSummary(payload) || runPrev?.summary || undefined,
     currentTool: TERMINAL.has(status) ? undefined : tool || runPrev?.currentTool

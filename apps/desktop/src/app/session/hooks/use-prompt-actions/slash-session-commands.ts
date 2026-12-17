@@ -54,7 +54,8 @@ interface SlashOutput {
 export interface SessionCommandEnv<C extends { arg: string }> {
   activeSessionIdRef: MutableRefObject<null | string>
   busyRef: MutableRefObject<boolean>
-  destination: SubmissionDestination
+  /** Read when used: the slash may rebind it onto a chat its own create minted. */
+  readonly destination: SubmissionDestination
   requestGateway: GatewayRequest
   /** Legacy (non-owner) gateways still serve these through the slash worker. */
   runExec: (ctx: C) => Promise<void>
@@ -158,7 +159,7 @@ export function truncateRewoundMessages(messages: ChatMessage[], rowId: number, 
 }
 
 export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCommandEnv<C>) {
-  const { activeSessionIdRef, busyRef, destination, requestGateway, submitPromptText, updateSessionState } = env
+  const { activeSessionIdRef, busyRef, requestGateway, submitPromptText, updateSessionState } = env
 
   // Rewind the Nth newest user turn on the owner. Resolves to the receipt's rewound text, or
   // undefined after it already rendered why nothing was rewound.
@@ -276,7 +277,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
     const { sessionId, storedSessionId } = out
 
     if (serverOwnsComposerQueue(storedSessionId ?? sessionId)) {
-      return submitPromptText(text, { destination, fromQueue: true, sessionId, storedSessionId })
+      return submitPromptText(text, { destination: env.destination, fromQueue: true, sessionId, storedSessionId })
     }
 
     return Boolean(enqueueQueuedPrompt(queueKeyFor(out), { attachments: [], text }))
@@ -348,7 +349,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
           return out.render(copy().retryNothing)
         }
 
-        await submitPromptText(text, { destination, sessionId: out.sessionId, storedSessionId: out.storedSessionId })
+        await submitPromptText(text, { destination: env.destination, sessionId: out.sessionId, storedSessionId: out.storedSessionId })
       } catch (err) {
         out.render(rewindErrorText(err, 'retry'))
       }

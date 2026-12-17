@@ -1646,7 +1646,7 @@ export interface LocalRuntimeJob {
   kind: 'model-activate' | 'model-download' | 'quickstart' | 'runtime-install'
   target: string
   model_id: string | null
-  status: 'done' | 'error' | 'paused' | 'running'
+  status: 'done' | 'error' | 'paused' | 'cancelled' | 'running'
   phase: string
   detail: string
   total_bytes: number | null
@@ -1665,6 +1665,9 @@ export interface LocalRuntimeJob {
    * (server start, default assignment, non-download quickstart legs). */
   can_pause?: boolean
   can_resume?: boolean
+  /** Cancel is available for a download-phase job that is running or paused; the job then settles as
+   * `cancelled`. Partial bytes stay on disk, so a later download resumes them. */
+  can_cancel?: boolean
   /** The backend has accepted a pause request; the status flips when the
    * downloader actually parks. */
   pause_requested?: boolean

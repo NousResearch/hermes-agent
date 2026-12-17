@@ -721,7 +721,7 @@ async function resolveConnectionForProfile(profile: string): Promise<HermesConne
       `Timed out resolving the connection descriptor for profile "${profile}"`
     )
   } catch (err) {
-    console.warn(`[profile] descriptor lookup for "${profile}" failed; keeping the previous connection`, err)
+    console.warn('[profile] descriptor lookup for "%s" failed; keeping the previous connection', profile, err)
 
     return null
   }

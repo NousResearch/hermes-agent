@@ -427,3 +427,61 @@ def test_a_refresh_moves_the_clock_and_the_next_one_is_due_from_its_new_deadline
     assert warmer._run.next_warm_at == pytest.approx(after.guaranteed_until - 50, rel=0, abs=0.5)
     (row,) = booked
     assert row["task"] == "cache_warm" and json.loads(row["prompt_cache_clock"])["read_tokens"] == 119_997
+
+
+def test_openrouter_preset_arms_warmer_and_preserves_wire_model_id(tmp_path, monkeypatch):
+    """#167670: through the real pricing path (no ``priced`` fixture), an explicit
+    ``<model>@preset/<slug>`` OpenRouter id resolves base catalog rates so the warmer
+    arms and replays with the full preset-qualified wire id intact; bare presets and
+    routing variants fail closed with ``cache economics unavailable``."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        "agent.usage_pricing.fetch_model_metadata",
+        lambda: {
+            "anthropic/claude-fable-5.2": {
+                "pricing": {
+                    "prompt": "0.000005",
+                    "completion": "0.000025",
+                    "input_cache_read": "0.0000005",
+                    "input_cache_write": "0.00000625",
+                }
+            }
+        },
+    )
+
+    def _or_request(model_id):
+        return {
+            "model": model_id, "max_tokens": 8192, "stream": True,
+            "stream_options": {"include_usage": True},
+            "messages": [{"role": "system", "content": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]}],
+        }
+
+    preset_model = "anthropic/claude-fable-5.2@preset/fable-google"
+    for provider in ("openrouter", "custom"):
+        agent = _agent(
+            api_mode="chat_completions",
+            provider=provider,
+            base_url="https://openrouter.ai/api/v1",
+            model=preset_model,
+            client=_Client(),
+        )
+        warmer = pcw.get_prompt_cache_warmer(agent)
+        assert _arm(agent, _or_request(preset_model), _RESPONSE) is None
+        assert warmer.status["state"] == "scheduled"
+        _fire(warmer)
+        (sent,) = agent.client.calls
+        assert sent["model"] == preset_model
+        assert sent["max_tokens"] == 1 and "stream" not in sent
+
+    for unpriced_model in ("@preset/fable-google", "anthropic/claude-fable-5.2:nitro"):
+        agent = _agent(
+            api_mode="chat_completions",
+            provider="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            model=unpriced_model,
+            client=_Client(),
+        )
+        warmer = pcw.get_prompt_cache_warmer(agent)
+        assert _arm(agent, _or_request(unpriced_model), _RESPONSE) == "cache economics unavailable"
+        assert warmer.status["state"] == "inactive"
+        assert agent.client.calls == []

@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from utils import atomic_json_write, atomic_write_text
 
-from hermes_constants import openrouter_variant_base
+from hermes_constants import openrouter_catalog_base
 
 import requests
 
@@ -597,7 +597,7 @@ def _catalog_lookup_aliases(provider: str, model: str) -> list[str]:
     candidates: list[str] = []
     prov = (provider or "").strip().lower()
     if prov in _OPENROUTER_CATALOG_PROVIDERS:
-        if (routed_base := openrouter_variant_base(model)) is not None:
+        if (routed_base := openrouter_catalog_base(model)) is not None:
             candidates.append(routed_base)
     elif prov in _VERTEX_CATALOG_PROVIDERS:
         if model.lower().startswith("google/") and "/" in model:

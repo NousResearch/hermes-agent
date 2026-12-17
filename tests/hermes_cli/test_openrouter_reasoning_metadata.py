@@ -162,6 +162,17 @@ class TestOpenRouterModelReasoningCapabilities:
         # Default (allow_fetch=False) → cache-only, no HTTP even when cold.
         assert openrouter_model_reasoning_capabilities("a/b") is None
 
+    def test_preset_and_routing_variant_resolve_base_capabilities(self, monkeypatch):
+        from hermes_cli.models_reasoning_caps import openrouter_model_reasoning_capabilities
+
+        base_caps = {"supports_reasoning": True, "supported_efforts": ["low", "high"], "mandatory": False}
+        self._prime_cache(monkeypatch, {"anthropic/claude-fable-5.2": base_caps})
+        assert openrouter_model_reasoning_capabilities("anthropic/claude-fable-5.2@preset/fable-google") == base_caps
+        assert openrouter_model_reasoning_capabilities("anthropic/claude-fable-5.2:nitro") == base_caps
+        assert openrouter_model_reasoning_capabilities("anthropic/claude-fable-5.2:nitro@preset/fable-google") == base_caps
+        assert openrouter_model_reasoning_capabilities("@preset/fable-google") is None
+        assert openrouter_model_reasoning_capabilities("anthropic/claude-fable-5.2@preset/a/b") is None
+
 
 class TestSupportsReasoningExtraBodyMetadataGate:
     """AIAgent._supports_reasoning_extra_body: metadata-first with fallback."""

@@ -726,7 +726,11 @@ def _find_skill_dir(skill_name: str) -> Optional[Path]:
         if not base.exists():
             continue
         found = _match_skill_dir(
-            (p for p in iter_skill_index_files(base, "SKILL.md") if not is_external_skill_path(p)),
+            (
+                p for p in iter_skill_index_files(base, "SKILL.md")
+                if (base != create_dir or p.parent.resolve().is_relative_to(base))
+                and not is_external_skill_path(p)
+            ),
             skill_name,
         )
         if found is not None:

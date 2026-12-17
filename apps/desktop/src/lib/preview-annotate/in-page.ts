@@ -13,6 +13,11 @@
 import { secretKit } from '../preview-secret'
 import type { SecretKit } from '../preview-secret'
 
+import { annotateAdjustKit } from './adjust-kit'
+import type { AnnotateAdjustRequest, AnnotateAdjustResult, AnnotateAdjustValues } from './adjust-kit'
+
+export type { AnnotateAdjustRequest, AnnotateAdjustResult, AnnotateAdjustValues } from './adjust-kit'
+
 export const ANNOTATE_HOST_TAG = 'hermes-annotate'
 
 export interface AnnotatePageRect {
@@ -45,13 +50,16 @@ export interface AnnotatePinChrome {
 }
 
 export interface AnnotateInPage {
+  adjust: (request: AnnotateAdjustRequest) => AnnotateAdjustResult
   beginCapture: () => Promise<boolean>
+  commitAdjust: (number: number) => void
   endCapture: () => void
   getMarkerNumbers: () => number[]
   getOutlineColor: () => string
   hideDraft: () => void
   install: () => void
   isInstalled: () => boolean
+  readAdjust: () => AnnotateAdjustValues | null
   relocate: () => void
   showDraft: (rect: AnnotatePageRect, number: number) => void
   showPins: (pins: AnnotatePinChrome[]) => void
@@ -61,10 +69,10 @@ export interface AnnotateInPage {
 
 /** In-process entry point (tests, the host). Not stringified, free to import. */
 export function annotateInPage(doc: Document): AnnotateInPage {
-  return annotateInPageCore(doc, secretKit())
+  return annotateInPageCore(doc, secretKit(), annotateAdjustKit)
 }
 
-function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
+function annotateInPageCore(doc: Document, secrets: SecretKit, makeAdjust: typeof annotateAdjustKit): AnnotateInPage {
   const win = doc.defaultView
   // Literals, not imports: this function is stringified into the guest page.
   const blue = '#2F80ED'
@@ -386,6 +394,25 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
     }
   }
 
+  /** Plain text the Adjust panel may offer: a text-only element that echoes no secret. */
+  const plainText = (el: Element): string | undefined => {
+    const tag = el.tagName.toLowerCase()
+    const blockedTags = ['input', 'textarea', 'select', 'option', 'script', 'style']
+
+    if (el.children.length || blockedTags.indexOf(tag) >= 0 || isSecretControl(el)) {
+      return undefined
+    }
+
+    const live = el.textContent || ''
+    const clone = redactClone(el)
+
+    // A label echoing a password is redacted in the clone; never offer it for editing.
+    return clone && (clone.textContent || '') === live ? live : undefined
+  }
+
+  const adjuster = makeAdjust(win, doc, plainText)
+  const pickedEl = () => (liveDraft ? liveDraft.el : null)
+
   const underPoint = (x: number, y: number): Element | null => {
     if (!host) {
       return doc.elementFromPoint(x, y)
@@ -624,6 +651,9 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
       style(marquee, { display: 'none' })
     }
 
+    // A new pick abandons the unsaved one, so its try-out goes too.
+    adjuster.dropDraft()
+
     if (isArea) {
       const rect = {
         height: Math.max(8, height),
@@ -648,7 +678,8 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
     const rect = box(hit)
     liveDraft = { el: hit, page: toPage(rect) }
     lastDraftKey = ''
-    emit({ identity: identityOf(hit), rect, type: 'pick-element' })
+    // Markup and styles as the page has them, without a saved try's overrides.
+    emit({ identity: adjuster.pristine(hit, () => identityOf(hit)), rect, type: 'pick-element' })
   }
 
   const onWheel = (event: WheelEvent) => {
@@ -734,6 +765,9 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
     pinsLayer.replaceChildren()
     livePins = []
 
+    // A removed or flushed pin takes its adjustment with it.
+    adjuster.keepOnly(pins.map(pin => pin.number))
+
     for (const pin of pins) {
       let el: Element | null = null
       const old = previous.find(item => item.number === pin.number)
@@ -790,6 +824,8 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
   }
 
   const hideDraft = () => {
+    // Cancel: an adjustment that was never saved with a comment goes back.
+    adjuster.dropDraft()
     liveDraft = null
     lastDraftKey = ''
 
@@ -851,6 +887,7 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
   }
 
   const teardown = () => {
+    adjuster.restoreAll()
     unbind()
     emit({ type: 'end' })
     host?.remove()
@@ -868,7 +905,9 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
   }
 
   return {
+    adjust: request => adjuster.adjust(pickedEl(), request),
     beginCapture,
+    commitAdjust: number => adjuster.commit(number),
     endCapture,
     getMarkerNumbers: () => {
       if (!shadow) {
@@ -891,6 +930,7 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
       ensureLoop()
     },
     isInstalled: () => Boolean(host && host.isConnected),
+    readAdjust: () => adjuster.read(pickedEl()),
     relocate,
     showDraft,
     showPins,
@@ -909,5 +949,5 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
 
 /** Source for `executeJavaScript` — the guest page has no module graph. */
 export function annotateInPageSource(): string {
-  return `(${annotateInPageCore.toString()})(document, (${secretKit.toString()})())`
+  return `(${annotateInPageCore.toString()})(document, (${secretKit.toString()})(), (${annotateAdjustKit.toString()}))`
 }

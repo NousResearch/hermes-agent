@@ -57,9 +57,11 @@ import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
 import { previewPartitionForProfile } from '../../../../electron/preview-guest-throttle'
 
+import { PreviewAnnotateAdjustPanel, usePreviewAnnotateAdjust } from './preview-annotate-adjust'
 import { placeAnnotateCard, PreviewAnnotateCard } from './preview-annotate-card'
 import {
   captureAnnotateCrop,
+  commitAnnotateAdjust,
   createPreviewAnnotateGuest,
   hideAnnotateDraft,
   installAnnotateOverlay,
@@ -468,7 +470,11 @@ export function PreviewPane({
   const annotateRef = useRef(annotate)
   const annotateLoopRef = useRef<AbortController | null>(null)
   const annotateConversationRef = useRef(selectedStoredSessionId)
+  // Which draft a Save belongs to: a new pick or a save moves it on (a reposition does not).
+  const draftGenerationRef = useRef(0)
+  const draftNoteRef = useRef(draftNote)
   annotateRef.current = annotate
+  draftNoteRef.current = draftNote
 
   const renderMode = target.renderMode
 
@@ -595,12 +601,16 @@ export function PreviewPane({
   )
 
   const annotateGuest = useCallback(() => createPreviewAnnotateGuest(webviewRef.current), [])
+  const adjust = usePreviewAnnotateAdjust(annotateGuest)
+  const resetAdjust = adjust.reset
+  const settleAdjust = adjust.settle
 
   const stopAnnotate = useCallback(() => {
     annotateLoopRef.current?.abort()
     setDraftNote('')
+    resetAdjust()
     setAnnotate(endAnnotateMode)
-  }, [])
+  }, [resetAdjust])
 
   // Not an atom mirror: the ref records the last conversation the annotate
   // stack was reset for, so the reset runs once per switch. Extracted into a
@@ -609,8 +619,9 @@ export function PreviewPane({
     annotateConversationRef.current = sessionId
     annotateLoopRef.current?.abort()
     setDraftNote('')
+    resetAdjust()
     setAnnotate(emptyAnnotateSession())
-  }, [])
+  }, [resetAdjust])
 
   useEffect(() => {
     if (annotateConversationRef.current !== selectedStoredSessionId) {
@@ -619,20 +630,34 @@ export function PreviewPane({
   }, [resetAnnotateForConversation, selectedStoredSessionId])
 
   const saveAnnotateDraft = useCallback(async () => {
-    const session = annotateRef.current
-
-    if (!session.draft) {
+    if (!annotateRef.current.draft) {
       return
     }
 
-    const draft = { ...session.draft, note: draftNote.trim() }
+    const generation = draftGenerationRef.current
+    // An edit still on its way to the page is part of what the user is saving.
+    const tried = await settleAdjust()
+    const session = annotateRef.current
+
+    // Cancelled, re-picked or already saved while that edit landed: this Save has nothing left to save.
+    if (!session.draft || generation !== draftGenerationRef.current) {
+      return
+    }
+
+    draftGenerationRef.current += 1
+    const draft = { ...session.draft, ...(tried ? { adjust: tried } : {}), note: draftNoteRef.current.trim() }
     const guest = annotateGuest()
 
     const stack = addAnnotatePin(session.stack, draft)
     setAnnotate({ ...session, draft: null, stack })
     setDraftNote('')
+    resetAdjust()
 
     if (guest) {
+      if (tried) {
+        await commitAnnotateAdjust(guest, session.stack.nextNumber).catch(() => undefined)
+      }
+
       await syncAnnotatePins(
         guest,
         stack.pins.map(pin => ({
@@ -644,10 +669,11 @@ export function PreviewPane({
       ).catch(() => undefined)
       await hideAnnotateDraft(guest).catch(() => undefined)
     }
-  }, [annotateGuest, draftNote])
+  }, [annotateGuest, resetAdjust, settleAdjust])
 
   const cancelAnnotateDraft = useCallback(async () => {
     setDraftNote('')
+    resetAdjust()
     setAnnotate(session => ({ ...session, draft: null }))
 
     const guest = annotateGuest()
@@ -655,7 +681,7 @@ export function PreviewPane({
     if (guest) {
       await hideAnnotateDraft(guest).catch(() => undefined)
     }
-  }, [annotateGuest])
+  }, [annotateGuest, resetAdjust])
 
   const flushComments = useCallback(async () => {
     const pins = annotateRef.current.stack.pins
@@ -696,12 +722,13 @@ export function PreviewPane({
 
     setAnnotate(session => ({ ...session, draft: null, stack: clearAnnotatePins(session.stack) }))
     setDraftNote('')
+    resetAdjust()
 
     if (guest) {
       await hideAnnotateDraft(guest).catch(() => undefined)
       await syncAnnotatePins(guest, []).catch(() => undefined)
     }
-  }, [annotateGuest, copy.annotate, currentUrl, tabId])
+  }, [annotateGuest, copy.annotate, currentUrl, resetAdjust, tabId])
 
   const startAnnotate = useCallback(async () => {
     const guest = annotateGuest()
@@ -767,6 +794,8 @@ export function PreviewPane({
         continue
       }
 
+      // The guest already dropped the old draft's try-out: a Save still waiting on it is void.
+      draftGenerationRef.current += 1
       const page = guestPage(webviewRef.current, liveUrlRef.current)
       const nextNumber = annotateRef.current.stack.nextNumber
       await showAnnotateDraft(guest, event.rect, nextNumber).catch(() => undefined)
@@ -794,9 +823,10 @@ export function PreviewPane({
       }
 
       setDraftNote('')
+      resetAdjust()
       setAnnotate(session => ({ ...session, draft }))
     }
-  }, [annotateGuest, copy.annotate, copy.annotateFailed, copy.annotateNeedPage, stopAnnotate])
+  }, [annotateGuest, copy.annotate, copy.annotateFailed, copy.annotateNeedPage, resetAdjust, stopAnnotate])
 
   const toggleAnnotate = useCallback(() => {
     if (annotateRef.current.mode) {
@@ -1560,6 +1590,7 @@ export function PreviewPane({
           )}
 
           <PreviewAnnotateAndConsoleOverlays
+            adjust={adjust}
             advanced={advanced}
             annotate={annotate}
             consoleBodyRef={consoleBodyRef}
@@ -1586,7 +1617,11 @@ export function PreviewPane({
   )
 }
 
+/** Card height with the Adjust panel open, so placement keeps the whole card inside the pane. */
+const ANNOTATE_ADJUST_CARD_HEIGHT = 392
+
 function PreviewAnnotateAndConsoleOverlays({
+  adjust,
   advanced,
   annotate,
   consoleBodyRef,
@@ -1607,9 +1642,10 @@ function PreviewAnnotateAndConsoleOverlays({
   startConsoleResize,
   usesWebview
 }: {
+  adjust: ReturnType<typeof usePreviewAnnotateAdjust>
   advanced: boolean
   annotate: {
-    draft: { rect: { height: number; width: number; x: number; y: number } } | null
+    draft: { kind: 'area' | 'element'; rect: { height: number; width: number; x: number; y: number } } | null
     mode: boolean
     stack: { nextNumber: number; pins: readonly unknown[] }
   }
@@ -1636,10 +1672,29 @@ function PreviewAnnotateAndConsoleOverlays({
       {isWebPreview && annotate.draft ? (
         <PreviewAnnotateCard
           {...placeAnnotateCard({
+            clearTarget: adjust.state.open,
+            height: adjust.state.open ? ANNOTATE_ADJUST_CARD_HEIGHT : undefined,
             paneHeight: previewContentRef.current?.clientHeight || 360,
             paneWidth: previewContentRef.current?.clientWidth || 360,
             rect: annotate.draft.rect
           })}
+          adjust={
+            annotate.draft.kind === 'element'
+              ? {
+                  label: copy.adjust,
+                  onToggle: () => void adjust.toggle(),
+                  open: adjust.state.open,
+                  panel: (
+                    <PreviewAnnotateAdjustPanel
+                      copy={copy}
+                      onChange={(name, value) => void adjust.change(name, value)}
+                      onReset={() => void adjust.restore()}
+                      state={adjust.state}
+                    />
+                  )
+                }
+              : undefined
+          }
           note={draftNote}
           number={annotate.stack.nextNumber}
           onCancel={onCancelDraft}

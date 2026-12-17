@@ -3,6 +3,9 @@ export { type AnnotateGroup, annotateSplitDepth, groupAnnotations } from './grou
 export { compactIdentity, type CompactIdentity, type ElementSnapshot, formatIdentityLine } from './identity'
 export {
   ANNOTATE_HOST_TAG,
+  type AnnotateAdjustRequest,
+  type AnnotateAdjustResult,
+  type AnnotateAdjustValues,
   annotateInPage,
   type AnnotateInPage,
   annotateInPageSource,
@@ -19,6 +22,7 @@ export {
 } from './pack'
 export {
   addAnnotatePin,
+  type AnnotateAdjustment,
   type AnnotateIdentity,
   type AnnotatePin,
   type AnnotatePinDraft,
@@ -46,6 +50,7 @@ export {
   ANNOTATE_HTML_BUDGET,
   ANNOTATE_MARKER_SIZE,
   ANNOTATE_OUTLINE_WIDTH,
+  ANNOTATE_PILL_ATTENTION,
   ANNOTATE_PILL_BG,
   ANNOTATE_PILL_FG,
   ANNOTATE_PILL_SEND

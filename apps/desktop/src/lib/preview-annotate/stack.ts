@@ -1,4 +1,5 @@
 import type { CompactIdentity } from './identity'
+import type { AnnotateAdjustValues } from './in-page'
 
 /**
  * Numbered pin stack for comment mode. Saving a pin only appends — it never
@@ -18,7 +19,16 @@ export interface AnnotateRect {
 /** What a pin knows about its element. One shape, owned by `identity`. */
 export type AnnotateIdentity = CompactIdentity
 
+/** A preview-only try-out on the pinned element: the page's values and the ones the user tried. */
+export interface AnnotateAdjustment {
+  after: AnnotateAdjustValues
+  before: AnnotateAdjustValues
+  /** The element re-rendered after this was tried, so the page no longer shows it. */
+  stale?: boolean
+}
+
 export interface AnnotatePin {
+  adjust?: AnnotateAdjustment
   id: string
   identity?: AnnotateIdentity
   imageDataUrl: string

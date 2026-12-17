@@ -105,6 +105,26 @@ describe('packageAnnotatePin', () => {
     expect(packed.prompt).not.toContain('HTML:')
     expect(packed.prompt).not.toContain('Styles:')
   })
+
+  it('names each tried value before and after, says nothing was saved, and flags a re-rendered target', () => {
+    const adjust = {
+      after: { styles: { color: 'rgb(24, 24, 24)', 'font-size': '18px' }, text: 'Choose plan' },
+      before: { styles: { color: 'rgb(24, 24, 24)', 'font-size': '14px' }, text: 'Select plan' }
+    }
+
+    const packed = packageAnnotatePin(pin({ adjust }))
+    const line = packed.prompt.split('\n').find(entry => entry.startsWith('Tried in preview'))
+
+    expect(line).toBe(
+      'Tried in preview (not saved to any file): font-size: 14px → 18px; text: "Select plan" → "Choose plan"'
+    )
+    expect(packageAnnotatePin(pin({ adjust: { ...adjust, stale: true } })).prompt).toContain(
+      'the element re-rendered after this was tried'
+    )
+    expect(packageAnnotatePin(pin({ adjust: { after: adjust.before, before: adjust.before } })).prompt).not.toContain(
+      'Tried in preview'
+    )
+  })
 })
 
 describe('compactIdentity', () => {

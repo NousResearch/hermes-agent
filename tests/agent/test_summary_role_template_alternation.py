@@ -313,3 +313,27 @@ class TestForcedUserGuardsStillWin:
         assert "new ask" in str(out[1].get("content"))
         assert "internal" in (out[1].get("data_use") or ())
         assert _mistral_alternation_ok(out)
+
+    def test_stale_head_handoff_still_advances_window_past_pre_user_tool_rounds(self, compressor):
+        """#121880: when the protected head contains a standalone handoff row that assembly
+        will strip (leaving a system-only head), _user_leading_tail_cut must inspect the
+        stripped head so pre-user tool rounds are summarized instead of skipped at assembly."""
+        from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, _SUMMARY_END_MARKER
+
+        c = compressor
+        c.protect_first_n = 1
+        messages = [
+            {"role": "system", "content": "system prompt"},
+            {
+                "role": "user",
+                "content": f"{SUMMARY_PREFIX}\nprior handoff\n\n{_SUMMARY_END_MARKER}",
+                COMPRESSED_SUMMARY_METADATA_KEY: True,
+            },
+            *_tool_turns(0, 6),
+            {"role": "user", "content": "latest user ask"},
+        ]
+        # compress_start=2 includes the standalone handoff row in messages[:2],
+        # which _assemble_head strips to [system].
+        cut = c._user_leading_tail_cut(messages, compress_start=2, compress_end=2)
+        assert cut == len(messages) - 1
+        assert messages[cut]["role"] == "user"

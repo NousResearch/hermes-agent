@@ -465,10 +465,11 @@ def load_runtime_pool(
     config, so an edit can't reassign the endpoint or drop the entry's declared credential. A named
     identity whose snapshot recorded no owner gets None and keeps the snapshot's own credential."""
     from agent.credential_pool import _pool_keys_for_custom_entry, load_pool, resolve_runtime_pool_key
+    from hermes_cli.named_accounts import for_model
     custom, name = _custom_identity(provider, requested_provider, base_url)
     if not custom:
         key = resolve_runtime_pool_key(provider, base_url)
-        return load_pool(key) if key else None
+        return for_model(load_pool(key)) if key else None
     owner = (snapshot or {}).get(SNAPSHOT_OWNER_KEY)
     if snapshot is not None and name and not owner:
         return None
@@ -476,7 +477,7 @@ def load_runtime_pool(
     if name and match is None:
         return None  # a named identity off its entry's address has no pool to borrow (fail closed)
     key = (_pool_keys_for_custom_entry(*match) or [""])[0] if match and (name or owner) else resolve_runtime_pool_key(provider, base_url)
-    return entry_scoped_pool(load_pool(key), key, match[1] if match else None, base_url) if key else None
+    return for_model(entry_scoped_pool(load_pool(key), key, match[1] if match else None, base_url)) if key else None
 
 
 def load_route_pool(provider: Optional[str], base_url: Optional[str], requested_provider: Optional[str] = None) -> Any:
@@ -485,4 +486,5 @@ def load_route_pool(provider: Optional[str], base_url: Optional[str], requested_
     from agent.credential_pool import load_pool
     if _custom_identity(provider, requested_provider, base_url)[0]:
         return load_runtime_pool(provider, base_url, requested_provider)
-    return load_pool(str(provider or "").strip().lower())
+    from hermes_cli.named_accounts import for_model
+    return for_model(load_pool(str(provider or "").strip().lower()))

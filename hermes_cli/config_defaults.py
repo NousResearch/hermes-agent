@@ -1282,6 +1282,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max parallel children per batch AND concurrent background units (async beyond it runs sync). Floor 1.
         "max_concurrent_children": 10,
         "prefix_stagger_seconds": 0,  # max s a cache group waits for its 1st child's 1st chunk; 0 = off
+        "allowed_accounts": {},  # provider -> pool row IDs selectable by delegate_task; empty disables overrides
         # Return one message per call unless each task (or group) should wake the orchestrator separately.
         "independent_completions": False,
         "gateway_mode": "auto",  # gateway: inline (join in the turn) | background | auto = inline where interim msgs are off

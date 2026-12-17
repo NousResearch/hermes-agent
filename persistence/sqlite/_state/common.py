@@ -226,8 +226,8 @@ def _lock_holder_provably_dead(record) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
-    except OSError:
-        return False  # PermissionError et al.: PID exists (or unknowable) — closed
+    except (OSError, OverflowError):  # PermissionError: PID exists; OverflowError: malformed record — closed
+        return False
     recorded_ticks = record.get("start_ticks")
     if recorded_ticks is None:
         return False

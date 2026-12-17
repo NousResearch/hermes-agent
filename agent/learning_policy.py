@@ -17,6 +17,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from agent.agent_init_session import agent_interface
+
 logger = logging.getLogger(__name__)
 
 NO_LEARN_KEY = "no_learn"
@@ -39,7 +41,6 @@ def _init_config(agent) -> Optional[dict]:
 def _read_flag(agent, session_id: str) -> bool:
     """The stored flag through the agent's own store: its writer handle, else its session store (a
     client of the owner in a managed worker or the classic CLI), else a reader."""
-    from agent.agent_init_session import agent_interface
     if (store := agent_interface(agent)) is not None:
         return bool(store.sessions.get_model_config_value(session_id, NO_LEARN_KEY))
     if (db := getattr(agent, "_session_db", None)) is not None:
@@ -50,7 +51,6 @@ def _read_flag(agent, session_id: str) -> bool:
 
 
 def _write_flag(agent, session_id: str, enabled: bool) -> None:
-    from agent.agent_init_session import agent_interface
     value = True if enabled else None  # None removes the key
     if (store := agent_interface(agent)) is not None:
         store.sessions.patch_model_config_at_tip(session_id, {NO_LEARN_KEY: value})
@@ -86,6 +86,14 @@ def set_no_learn(agent, enabled: bool) -> bool:
         except Exception:
             logger.warning("failed to persist no-learn=%s for %s", enabled, session_id, exc_info=True)
     return bool(enabled)
+
+
+def continuation_model_config(agent, old_session_id: str) -> Optional[dict]:
+    """``model_config`` for a compression continuation row: the init config with this chat's /nolearn
+    (read back from the row first, so a resumed chat keeps it) and a live /yolo."""
+    from approval.yolo import with_session_yolo  # health: allow PLC0415 -- same lazy import compression used
+    is_no_learn(agent)
+    return with_session_yolo(agent._session_init_model_config, old_session_id)
 
 
 def tool_refusal(agent, tool_name: str) -> Optional[str]:

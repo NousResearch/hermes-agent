@@ -21,6 +21,7 @@ from pathlib import Path
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
+from agent.learning_policy import protected_session_ids
 from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
 from hermes_time import safe_strftime
@@ -969,7 +970,6 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
 
 def _no_learn_ids(persistence, current_session_id: str | None) -> frozenset[str]:
     """No-learn chats (``/nolearn``) other than the asking chat's own lineage: recall never returns them."""
-    from agent.learning_policy import protected_session_ids
     return frozenset(s for s in protected_session_ids(persistence)
                      if not (current_session_id and _same_lineage(persistence, s, current_session_id)))
 

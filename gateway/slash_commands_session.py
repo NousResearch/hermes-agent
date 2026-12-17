@@ -1192,10 +1192,10 @@ class GatewaySessionCommandsMixin:
         from agent.learning_policy import NO_LEARN_KEY, is_no_learn, set_no_learn
         from gateway.run import _cached_agent_for_hygiene
         source = event.source
-        session_id = (await self.async_session_store.get_or_create_session(source)).session_id
-        if (store := self.persistence) is None:
-            return self._session_db_unavailable_reply()
-        agent = _cached_agent_for_hygiene(self, self._session_key_for_source(source))
+        session_id = (await self.async_session_store.get_or_create_session(source)).session_id  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if (store := self.persistence) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return self._session_db_unavailable_reply()  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        agent = _cached_agent_for_hygiene(self, self._session_key_for_source(source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if getattr(agent, "session_id", None) != session_id:  # no live agent: act on the row alone
             agent = SimpleNamespace(session_id=session_id, persistence=store, _session_db=store,
                                     _session_init_model_config={})

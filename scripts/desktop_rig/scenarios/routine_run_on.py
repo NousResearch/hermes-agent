@@ -8,8 +8,12 @@ copy of the Weekly review template's skill is moved aside. Records what each hom
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/routine_run_on.py \\
         --expect "head.run_on_offered=True" --expect "head.create_blocked_by_gap=True" \\
-        --expect "head.machine_new_after_create=1" --expect "head.copy_paused=True" \\
-        --expect "head.original_unchanged=True" --expect "main.run_on_offered=False"
+        --expect "head.save_paused_blocked_by_gap=True" --expect "head.machine_new_after_create=1" \\
+        --expect "head.copy_paused=True" --expect "head.original_unchanged=True" \\
+        --expect "main.run_on_offered=False"
+
+The paused copy goes through the paused-creation route (draft id + target fence), so ``copy_paused``
+also reads the machine's ``next_run_at``: a paused copy is never scheduled.
 """
 
 import json
@@ -32,7 +36,7 @@ def _jobs(home: Path) -> list[dict]:
     path = home / ".hermes" / "cron" / "jobs.json"
     if not path.exists():
         return []
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
     return data.get("jobs", []) if isinstance(data, dict) else data
 
 
@@ -45,10 +49,10 @@ def _homes(leg) -> tuple[Path, Path]:
 def _stage_gaps(local_home: Path, machine_home: Path) -> None:
     """This device has a provider and a skill the machine lacks (idempotent)."""
     config = local_home / ".hermes" / "config.yaml"
-    text = config.read_text()
+    text = config.read_text(encoding="utf-8-sig")
     if "studio-llm" not in text:
         base_url = next(line.split(":", 1)[1].strip() for line in text.splitlines() if "base_url:" in line)
-        config.write_text(text.rstrip("\n") + "\n" + STUDIO_PROVIDER.format(base_url=base_url))
+        config.write_text(text.rstrip("\n") + "\n" + STUDIO_PROVIDER.format(base_url=base_url), encoding="utf-8")
     skill = machine_home / ".hermes" / "skills" / SKILL[0] / SKILL[1]
     if skill.exists():
         skill.rename(machine_home / ".hermes" / f"{SKILL[1]}.moved-aside")
@@ -134,6 +138,7 @@ def run(leg):
     leg.record("gap_text", leg.eval(
         "[...document.querySelectorAll('.routines-host-gaps li')].map(e => e.innerText.trim())"))
     leg.record("create_blocked_by_gap", _button_disabled(leg, "Create routine"))
+    leg.record("save_paused_blocked_by_gap", _button_disabled(leg, "Save paused"))
     leg.shot("04-gaps-on-machine")
     leg.click("Use the agent’s model there")
     leg.record("create_blocked_after_model_fix", _button_disabled(leg, "Create routine"))
@@ -175,7 +180,8 @@ def run(leg):
     leg.shot("09-copied")
     copied = [job for job in _jobs(machine_home) if job["id"] not in machine_ids]
     leg.record("machine_new_after_copy", len(copied))
-    leg.record("copy_paused", len(copied) == 1 and copied[0].get("enabled") is False and copied[0].get("state") == "paused")
+    leg.record("copy_paused", len(copied) == 1 and copied[0].get("enabled") is False
+               and copied[0].get("state") == "paused" and copied[0].get("next_run_at") is None)
     leg.record("copy_prompt_matches", len(copied) == 1 and copied[0].get("prompt") == original.get("prompt"))
     after = _jobs(local_home)
     leg.record("original_unchanged", [(j["id"], j.get("enabled"), j.get("state")) for j in before]

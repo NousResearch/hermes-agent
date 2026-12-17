@@ -452,14 +452,16 @@ there, before anything is saved:
   channels.
 
 Each gap is listed under the field with the one change that corrects it (use the agent's model
-there, run without the missing skills, stop sending to that channel), and **Create** stays disabled
-until every gap is corrected, while the machine is being checked, and when it cannot be checked
-(with **Retry**). The new routine is created on that machine and appears in its Routines list;
+there, run without the missing skills, stop sending to that channel), and **Create** and
+**Save paused** stay disabled until every gap is corrected, while the machine is being checked,
+and when it cannot be checked (with **Retry**). The new routine is created on that machine and appears in its Routines list;
 the toast says where it went.
 
 **Editing never moves a routine.** Picking another machine while editing turns **Save** into
-**Make paused copy**: it creates a separate routine there, created paused (see above), and leaves
-the original unchanged. Resume the copy on that machine when it is ready. A copy carries the
+**Make paused copy**: it creates a separate routine there, created paused through the same request
+as **Save paused** (see above), and leaves the original unchanged. If the answer is lost, saving
+again retries the same copy on the same machine rather than making a second one; Run on is locked
+until the sheet closes. Resume the copy on that machine when it is ready. A copy carries the
 instruction, schedule, channels, model, skills, run limit, missed-run choice, toolset limits and
 time zone; nothing secret travels with it. What only this machine has is never carried over or
 dropped silently:

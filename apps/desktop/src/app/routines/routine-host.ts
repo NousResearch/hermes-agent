@@ -1,7 +1,7 @@
 import type { ModelOptionsResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import type { DesktopAgentRoster, DesktopConnectionsRegistry } from '@/global'
 import { type CronDeliveryTarget, type CronJob, getGlobalModelOptions, getOwnerCronDeliveryTargets, getSkills, type SkillInfo } from '@/hermes'
@@ -212,4 +212,44 @@ export function useHostCheck(draft: RoutineDraft, localOnly: LocalOnly): HostChe
 /** Save goes ahead only on the sheet's own machine or once the chosen one has answered with no gaps. */
 export function hostBlocksSave(check: HostCheck): boolean {
   return check.state === 'checking' || check.state === 'failed' || (check.state === 'checked' && hasGaps(check.gaps))
+}
+
+export interface RunOn {
+  choices: RunOnChoice[]
+  check: HostCheck
+  /** The chosen machine (the sheet's own when none is). */
+  host: RunOnChoice | undefined
+  /** Editing with another machine chosen: saving makes a paused copy there. */
+  copying: boolean
+  blocked: boolean
+  pick: (choice: RunOnChoice) => void
+  dropLocalOnly: () => void
+}
+
+/** Run on for one sheet: the choices, the chosen machine's check, and picking (which moves the draft's
+ *  agent to one that machine has, and back to the sheet's own agent on this machine). */
+export function useRunOn(
+  job: CronJob | null,
+  draft: RoutineDraft,
+  set: (patch: Partial<RoutineDraft>) => void,
+  windowLabel: string
+): RunOn {
+  const choices = useRunOnChoices(windowLabel)
+  const [homeProfile] = useState(draft.profile)
+  const [localOnly, setLocalOnly] = useState(() => localOnlyOf(job))
+  const check = useHostCheck(draft, localOnly)
+
+  return {
+    blocked: hostBlocksSave(check),
+    check,
+    choices,
+    copying: Boolean(job) && draft.connectionId !== null,
+    dropLocalOnly: () => setLocalOnly({ chained: [], workdir: null }),
+    host: choices.find(choice => choice.connectionId === draft.connectionId) ?? choices[0],
+    pick: choice =>
+      set({
+        connectionId: choice.connectionId,
+        profile: choice.connectionId === null ? homeProfile : agentOnHost(draft.profile, choice.profiles)
+      })
+  }
 }

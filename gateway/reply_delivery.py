@@ -31,11 +31,17 @@ async def settle_stale_local_reply(runner, result, kind, expected):
 
 
 async def settle_queued_local_reply(runner, context, result, text, original, candidate):
+    from gateway.response_filters import is_intentional_silence_response, strip_trailing_silence_marker
     silent = local_silence_verdict(result, context.persist_user_display_kind, context.reply_expected, candidate=candidate)
     if not silent and not text:
         from gateway.run import _normalize_empty_agent_response
         text = _normalize_empty_agent_response(result, '', history_len=0)
     await settle_local_reply_for_runner(runner, result, silent)
+    # LocalSessionAdapter.send only acknowledges. Keep the released text for the actual
+    # handoff: if the follow-up is discarded, the opener still owns message.complete.
+    if result.get('silence_turn_id') and not silent and not result.get('response_previewed'):
+        if not is_intentional_silence_response(text):
+            context.queued_held_reply = strip_trailing_silence_marker(text)
     if isinstance(original, dict):
         original['silenced'] = silent
         if silent:
@@ -43,7 +49,6 @@ async def settle_queued_local_reply(runner, context, result, text, original, can
         elif runner._silence_allowed_for_source(
             context.source, context.persist_user_display_kind, context.reply_expected, result,
         ):
-            from gateway.response_filters import strip_trailing_silence_marker
             original['final_response'] = strip_trailing_silence_marker(original.get('final_response'))
     return silent, text
 

@@ -7,6 +7,7 @@ this module keeps the pieces that path and the gateway's CLI turns reuse: the ex
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 from pathlib import Path
@@ -108,6 +109,38 @@ def _oneshot_exit_code(response: Optional[str], result: dict) -> int:
     if not (response or "").strip():
         return 1
     return 0
+
+
+def load_output_schema(path: Optional[str]) -> tuple[Optional[dict], Optional[str]]:
+    """``--output-schema``: the JSON Schema at *path*, checked before any turn runs.
+
+    ``(None, None)`` without a path, else ``(schema, None)`` or ``(None, error)``. Refused: an
+    unreadable or undecodable file, invalid JSON, anything but an object (``null`` included: it must
+    never silently turn validation off), an invalid schema, a non-local ``$ref`` (validation never
+    fetches anything) and a missing ``jsonschema`` (no unvalidated pass-through).
+    """
+    if not path:
+        return None, None
+    try:
+        raw = json.loads(Path(path).expanduser().read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"cannot read --output-schema {path}: {exc}"
+    except ValueError as exc:
+        return None, f"--output-schema {path} is not valid JSON: {exc}"
+    if not isinstance(raw, dict):
+        return None, f"--output-schema {path} must hold a JSON Schema object, got {type(raw).__name__}"
+    if importlib.util.find_spec("jsonschema") is None:
+        return None, "--output-schema needs the jsonschema package; install it or drop the flag"
+    from agent.subagents.output_schema import coerce_output_schema
+    from tools.deferral import _schema_has_external_ref
+
+    schema, error = coerce_output_schema(raw)
+    if error:
+        return None, f"--output-schema {path}: {error}"
+    if _schema_has_external_ref(schema):
+        return None, (f'--output-schema {path}: every "$ref" must be local ("#/$defs/<name>"); '
+                      "remote references are never fetched")
+    return schema, None
 
 
 def _normalize_toolsets(toolsets: object = None) -> list[str] | None:

@@ -23,8 +23,16 @@ PRE_ARGPARSE_INHERITED_FLAGS: list[tuple[str, bool]] = [("--profile", True), ("-
 _VALUE_FLAGS_FALLBACK: frozenset[str] = frozenset({
     "-z", "--oneshot", "-m", "--model", "--provider", "--reasoning", "-t", "--toolsets",
     "-r", "--resume", "-s", "--skills", "--usage-file", "--in", "--cpu-profile",
+    "--output-schema",
 })
 _OPTIONAL_VALUE_FLAGS_FALLBACK: frozenset[str] = frozenset({"-c", "--continue"})
+
+
+_OUTPUT_SCHEMA_HELP = (
+    "One-shot runs (-z, chat -q -Q/--oneshot/--format stream-json): validate the final answer against "
+    "the local JSON Schema in PATH. A mismatch gets one corrective turn; a second mismatch prints "
+    "nothing on stdout and exits nonzero (stream-json: error_type output_schema_mismatch). Remote "
+    "$ref targets are refused, never fetched.")
 
 
 def _cfg_path() -> str:
@@ -158,6 +166,7 @@ def _add_top_level_flags(parser: argparse.ArgumentParser) -> None:
         "(estimated cost, token counts, model, api_calls) to PATH. "
         "The report is written even when the run fails, so pipelines "
         "can always account for spend. No effect outside -z/--oneshot."))
+    add("--output-schema", metavar="PATH", default=None, help=_OUTPUT_SCHEMA_HELP)
     add("--cpu-profile", metavar="PATH", default=None, help=(
         "Profile this process with cProfile and write PATH (pstats) plus PATH.txt (top functions) "
         "on exit. A relative PATH goes under the profile's logs/profiles/. Adds overhead for as "
@@ -274,6 +283,7 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
     add("-v", "--verbose", action="store_true", default=SUPPRESS, help="Verbose output")
     add("-Q", "--quiet", action="store_true",
         help="Quiet mode for programmatic use: suppress banner, spinner, and tool previews. Only output the final response and session info.")
+    add("--output-schema", metavar="PATH", default=SUPPRESS, help=_OUTPUT_SCHEMA_HELP)
     add("--format", choices=["text", "stream-json"], default="text", dest="output_format", help=(
         "Output format for single-query mode (-q). 'text' prints the final response as plain text (default). "
         "'stream-json' emits newline-delimited JSON events (JSONL), implies --quiet, and cannot be combined with --tui."))

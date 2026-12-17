@@ -47,7 +47,7 @@ _ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str, str, bool]] = {
         "payload_too_large",
         "❌ Max compression attempts ({cap}) reached for payload-too-large error.",
         "%s413 compression failed after %d attempts.",
-        False,
+        True,  # history-bloat 413 (#167519); _recover_payload_too_large keeps the session when the new turn dominates
     ),
     "context_overflow": (
         "context_overflow",
@@ -137,9 +137,10 @@ class _Recovery(OverflowVerdict):
     ) -> OverflowVerdict:
         """End the turn as failed/partial. ``notices`` flush the buffered retry trace
         first so the user sees what compression attempts were made. Within overflow
-        recovery, only a context overflow that compression could not shrink passes
-        ``compression_exhausted``: the gateway moves future input off the session on it,
-        so every other overflow-recovery failure (413, summariser timeout, output cap)
+        recovery, only an overflow of the session's history that compression could not shrink
+        passes ``compression_exhausted`` (a context overflow, or a 413 whose bytes are mostly
+        prior turns): the gateway moves future input off the session on it, so every other
+        overflow-recovery failure (an oversized new turn, summariser timeout, output cap)
         keeps the session."""
         agent = self.agent
         if notices:
@@ -167,7 +168,7 @@ class _Recovery(OverflowVerdict):
 
     def count_attempt(self, kind: _AttemptKind) -> Optional[OverflowVerdict]:
         """Bump ``compression_attempts``; return the terminal verdict once the cap is exceeded
-        (only ``kind='context_overflow'`` sets ``compression_exhausted``)."""
+        (``context_overflow`` and history-bloat ``payload_too_large`` set ``compression_exhausted``)."""
         self.compression_attempts += 1
         cap = self.max_compression_attempts
         if self.compression_attempts <= cap:

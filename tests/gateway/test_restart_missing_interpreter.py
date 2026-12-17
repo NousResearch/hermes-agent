@@ -23,7 +23,11 @@ from gateway import restart_launch
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_shutdown import GatewayShutdownMixin
 from hermes_cli._launchers import live_restart_runtime
-from tests.gateway.restart_test_helpers import make_restart_runner, make_restart_source
+from tests.gateway.restart_test_helpers import (
+    RestartTestAdapter,
+    make_restart_runner,
+    make_restart_source,
+)
 
 PACKAGE = "NousResearchInc.HermesAgent"
 PUBLISHER = "sznbd6dv1j3v4"
@@ -213,8 +217,19 @@ async def test_launch_detached_restart_command_returns_false_without_plan(monkey
 
 @pytest.mark.asyncio
 async def test_a_detached_restart_that_cannot_spawn_keeps_serving():
-    """No helper outlives the process, so the restart is dropped instead of stopping for good."""
-    runner, _adapter = make_restart_runner()
+    """No helper outlives the process, so the restart is dropped and the bot keeps receiving."""
+
+    class PollingAdapter(RestartTestAdapter):
+        polling = True
+
+        async def settle_inbound_for_restart(self):
+            self.polling = False
+            return True
+
+        async def resume_inbound_after_restart(self):
+            self.polling = True
+
+    runner, adapter = make_restart_runner(PollingAdapter())
     runner.stop = AsyncMock()
     runner._scale_to_zero_status = MagicMock()
     runner._launch_detached_restart_command = AsyncMock(return_value=False)
@@ -223,5 +238,8 @@ async def test_a_detached_restart_that_cannot_spawn_keeps_serving():
     await asyncio.wait_for(runner._restart_task, timeout=5.0)
 
     runner.stop.assert_not_awaited()
+    runner._launch_detached_restart_command.assert_awaited_once()
+    assert adapter.polling  # the settled updater is polling again, so the next message lands
+    assert runner._draining is False
     assert runner._restart_requested is False
     assert runner._restart_task_started is False

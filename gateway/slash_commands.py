@@ -674,9 +674,13 @@ class GatewaySlashCommandsMixin(
         from gateway.restart import is_container_restart_context, is_gateway_supervisor_process
         via_service = is_gateway_supervisor_process() or is_container_restart_context()
         if not via_service:
+            # Bound before the probe: if the probe's own import is what fails (the package was
+            # replaced on disk), the refusal below still has its message.
+            refusal = None
             try:
                 from gateway.restart_launch import plan_detached_restart, restart_abort_message
                 from gateway.run import _resolve_hermes_bin
+                refusal = restart_abort_message
                 viable = plan_detached_restart(
                     _resolve_hermes_bin(), windows=sys.platform == "win32")
             except Exception:
@@ -687,7 +691,11 @@ class GatewaySlashCommandsMixin(
                     "Aborted /restart: no live Hermes interpreter or launcher is reachable (the "
                     "install was likely updated or moved while the gateway was running); the "
                     "gateway keeps running")
-                return restart_abort_message()
+                if refusal is None:
+                    return ("⚠️ /restart was not started: this install could not verify a working "
+                            "copy of Hermes to relaunch itself with. The gateway is still up and "
+                            "serving.")
+                return refusal()
 
         async def _write_marker(name: str, build, label: str) -> None:
             try:

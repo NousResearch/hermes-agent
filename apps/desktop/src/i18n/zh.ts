@@ -36,6 +36,12 @@ import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
 
 export const zhOverrides = {
+  connectorsPage: {
+    tools: {
+      needsAuthTitle: (name: string) => `登录 ${name} 以加载可用工具`,
+      unavailableLine: '暂时无法获取工具列表。'
+    }
+  },
   githubPrLink: {
     stateMerged: '已合并',
     stateOpen: '开放',

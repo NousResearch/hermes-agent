@@ -185,3 +185,5 @@ export const setMcpBearerToken = (scope: ProfileScope, name: string, value: stri
 export const listMcpServers = (scope: ProfileScope) => call(scope, 'mcp.servers.list', {})
 
 export const mcpServerStatus = (scope: ProfileScope) => call(scope, 'mcp.servers.status', {})
+
+export const reloadPluginServers = (scope: ProfileScope) => call(scope, 'reload.mcp', { confirm: true }, 'foreground')

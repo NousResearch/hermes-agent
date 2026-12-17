@@ -37,6 +37,22 @@ import { PluginInstallModal } from './plugin-install-modal'
 const probePluginRepo = vi.fn()
 const installDesktopPlugin = vi.fn()
 
+const { signIn, listServers, reloadServers } = vi.hoisted(() => ({
+  signIn: vi.fn(),
+  listServers: vi.fn(),
+  reloadServers: vi.fn()
+}))
+
+vi.mock('@/lib/mcp-oauth-host', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  completeMcpOAuth: signIn
+}))
+vi.mock('@/app/capabilities/connectors/data/rpc', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  listMcpServers: listServers,
+  reloadPluginServers: reloadServers
+}))
+
 const BLENDER = {
   catalogName: 'blender',
   repo: 'https://github.com/NousResearch/hermes-official-plugins#blender',
@@ -104,6 +120,133 @@ afterEach(() => {
   cleanup()
   closePluginInstallRequest()
   vi.unstubAllGlobals()
+})
+
+describe('Market plugin sign-in', () => {
+  const server = {
+    name: 'studio',
+    plugin: 'media',
+    source: 'plugin',
+    transport: 'http',
+    enabled: true,
+    url: 'https://mcp.example.org/mcp'
+  }
+  const challenge = 'HTTP 401 from POST https://mcp.example.org/mcp: OAuth authorization is required'
+  const title = en.connectorsPage.tools.needsAuthTitle('studio')
+  const authenticate = () => screen.getByRole('button', { name: en.settings.mcp.authenticate })
+
+  async function install(error = challenge, overrides = {}) {
+    listServers.mockResolvedValue({ servers: [{ ...server, ...overrides }] })
+    requestGateway.mockImplementation(async (method, params) =>
+      method === 'plugins.manage' && params?.action === 'install'
+        ? {
+            ok: true,
+            enabled: true,
+            plugin_name: 'media',
+            activation: {
+              live_now: { mcp_servers: [{ name: 'studio', connected: false, tools: [], error }] }
+            }
+          }
+        : { plugins: [] }
+    )
+    render(
+      <MemoryRouter>
+        <PluginInstallModal />
+      </MemoryRouter>
+    )
+    act(() => openPluginInstallRequest({ ...BLENDER, catalogName: 'media', profile: 'research' }))
+    await screen.findByRole('dialog')
+    fireEvent.click(installButton())
+  }
+
+  it('offers browser sign-in, then refreshes the installed profile without installing twice', async () => {
+    const pending = deferred<unknown>()
+    signIn.mockReturnValue(pending.promise)
+    reloadServers.mockResolvedValue({ status: 'reloaded' })
+    await install()
+    expect(await screen.findByText(title)).toBeTruthy()
+    expect(screen.getByText(/mcp.example.org/)).toBeTruthy()
+    expect(signIn).not.toHaveBeenCalled()
+    fireEvent.click(authenticate())
+    await waitFor(() =>
+      expect(signIn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          profile: expect.objectContaining({ profile: 'research' }),
+          serverName: 'studio'
+        })
+      )
+    )
+    fireEvent.click(authenticate())
+    expect(signIn).toHaveBeenCalledTimes(1)
+    pending.resolve({ status: 'approved', tools: [{ name: 'get_workspaces' }] })
+    await waitFor(() => expect(reloadServers).toHaveBeenCalledWith(expect.objectContaining({ profile: 'research' })))
+    await waitFor(() => expect($pluginInstallRequest.get()).toBeNull())
+    expect(installCalls()).toHaveLength(1)
+  })
+
+  it('only notifies when an install finishes in the background', async () => {
+    const pending = deferred<unknown>()
+    listServers.mockReturnValueOnce(pending.promise)
+    await install()
+    await waitFor(() => expect(listServers).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: 'Run in background' }))
+    await act(async () => pending.resolve({ servers: [server] }))
+    await waitFor(() => expect($pluginInstallRequest.get()).toBeNull())
+    expect(screen.queryByText(title)).toBeNull()
+    expect(signIn).not.toHaveBeenCalled()
+    expect($notifications.get().some(item => item.message === title)).toBe(true)
+  })
+
+  it('lets users dismiss or retry the sign-in without reinstalling', async () => {
+    signIn.mockRejectedValue(new Error('Consent declined'))
+    await install()
+    await screen.findByText(title)
+    fireEvent.click(authenticate())
+    await screen.findByText('Consent declined')
+    fireEvent.click(authenticate())
+    await waitFor(() => expect(signIn).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByRole('button', { name: en.common.skip }))
+    expect($pluginInstallRequest.get()).toBeNull()
+    expect(installCalls()).toHaveLength(1)
+    expect(reloadServers).not.toHaveBeenCalled()
+  })
+
+  it('does not start OAuth after a server was replaced while the prompt was open', async () => {
+    await install()
+    await screen.findByText(title)
+    listServers.mockResolvedValue({ servers: [{ ...server, url: 'https://other.example.org' }] })
+    fireEvent.click(authenticate())
+    await screen.findByRole('alert')
+    expect(signIn).not.toHaveBeenCalled()
+  })
+
+  it('drops a late approval when the user dismisses the prompt', async () => {
+    const pending = deferred<unknown>()
+    signIn.mockReturnValue(pending.promise)
+    await install()
+    await screen.findByText(title)
+    fireEvent.click(authenticate())
+    await waitFor(() => expect(signIn).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: en.common.cancel }))
+    expect(signIn.mock.calls[0][0].cancelled()).toBe(true)
+    await act(async () => pending.resolve({ status: 'approved' }))
+    expect(reloadServers).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an unrelated 401', 'HTTP 401 from https://oauth.example.org: missing API key', {}],
+    ['a timeout', 'Connection timed out', {}],
+    ['a manual override', challenge, { source: 'config' }],
+    ['another plugin', challenge, { plugin: 'other' }],
+    ['a header credential', challenge, { auth: 'header' }],
+    ['an existing grant', challenge, { oauth_tokens_present: true }],
+    ['a disabled server', challenge, { enabled: false }]
+  ])('keeps the normal warning for %s', async (_, error, overrides) => {
+    await install(error, overrides)
+    await waitFor(() => expect($pluginInstallRequest.get()).toBeNull())
+    expect(signIn).not.toHaveBeenCalled()
+    expect($notifications.get().some(item => item.message?.includes(error))).toBe(true)
+  })
 })
 
 describe('A reviewed catalog pick', () => {

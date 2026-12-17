@@ -52,6 +52,26 @@ def bind_process_owner(owner_task_id: Optional[str], *, machine_id: Optional[str
             _process_owner.reset(owner_tok)
 
 
+_protected: dict[str, dict[str, str]] = {}  # device env key -> protected-file handle -> path on the user's computer
+
+
+def add_protected_handle(env_task: str, handle: str, path: str) -> None:
+    """Record *handle* for *env_task*'s chat; from now on that chat is :func:`chat_locked`."""
+    with _lock:
+        _protected.setdefault(env_task, {})[handle] = path
+
+
+def protected_handle_path(env_task: str, handle: str) -> Optional[str]:
+    with _lock:
+        return _protected.get(env_task, {}).get(handle)
+
+
+def chat_locked(env_task: str) -> bool:
+    """True once *env_task*'s chat opened a protected file: its raw ``device="user"`` calls are refused."""
+    with _lock:
+        return bool(_protected.get(env_task))
+
+
 def bind_turn_route(task_id: str, route: DeviceRoute) -> tuple:
     """Route *task_id*'s ``device="user"`` calls to *route*; returns the token to unbind with."""
     key = _qualify_task_key(str(task_id))

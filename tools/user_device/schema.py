@@ -72,6 +72,11 @@ def apply_device_parameter(agent: Any, tools: list[dict], selected: Optional[Cal
             and "computer_use" in selected() and (schema := registry.get_schema("computer_use"))):
         tools = [*tools, _with_device({"type": "function", "function": dict(schema)},
                                       device_property(device, agent_side=False))]
+    # A protected file is read only on the user's computer: offered with its file tools, never without a device.
+    if device and "read_file" in names and "protected_file" not in names and (schema := registry.get_schema("protected_file")):
+        tools = [*tools, {"type": "function", "function": dict(schema)}]
+    elif not device and "protected_file" in names:
+        tools = [tool for tool in tools if (tool.get("function") or {}).get("name") != "protected_file"]
     out = []
     for tool in tools:
         name = (tool.get("function") or {}).get("name")

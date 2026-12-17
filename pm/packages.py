@@ -938,11 +938,11 @@ class Venv(StatePackage):
         h.update(_layout_digest(self.project_root()))
         h.update(",".join(sorted(extras)).encode())
         h.update(json.dumps(python).encode())
-        # Plugin members union into the venv — a changed member set must
-        # re-sync even when extras and core lock are unchanged.
-        from pm.workspace import build_member_dirs, members_stamp
-
-        h.update(members_stamp(build_member_dirs(extras) if plugin_dirs is None else plugin_dirs).encode())
+        # Plugin members and host overrides alter the venv even when extras and core lock are unchanged.
+        from pm import workspace as ws
+        members = ws.build_member_dirs(extras) if plugin_dirs is None else plugin_dirs
+        h.update(ws.members_stamp(members).encode())
+        h.update(",".join(ws.host_override_dependencies(None if members else self.project_root() / "uv.lock")).encode())
         return h.hexdigest()
 
     def apply(self, extras: list[str], *, plugin_dirs=None, repair: bool = False, explicit: bool = False,
@@ -953,11 +953,11 @@ class Venv(StatePackage):
         is left out (the caller reports it) instead of refusing the whole graph.
         """
         import uuid
+        from pm import workspace as ws
         from pm.environments import install_state_dir, mark_generation, runtime_facts_path
         from pm.environment import managed_environment  # noqa: TID251
         from pm.lock import Facts
         from pm.native_build import source_build_environment
-        from pm.workspace import CORE_LOCK_RECORD, build_member_dirs, core_lock_upgrades, lock_and_sync
 
         project = self.project_root()
         generation = install_state_dir(project) / "environments" / uuid.uuid4().hex
@@ -970,8 +970,8 @@ class Venv(StatePackage):
             # An update does evict them, loudly: it must not fail on another profile's config.
             from pm.plugins_state import enabled_plugins_ordered
             enabled_plugins_ordered(skip_invalid_secondary=skip_invalid_secondary)
-        members = [] if repair else (build_member_dirs(extras, environment.python) if plugin_dirs is None
-                                     else plugin_dirs)
+        members = [] if repair else (ws.build_member_dirs(extras, environment.python) if plugin_dirs is None else plugin_dirs)
+        overrides = () if repair else ws.host_override_dependencies(None if members else project / "uv.lock")
         try:
             generation.mkdir(parents=True)
             mark_generation(generation, complete=False)
@@ -988,17 +988,17 @@ class Venv(StatePackage):
                         or not recorded.is_file()):
                     raise InstallError(self.name, "recorded dependency lock is missing; refusing to drop plugins")
                 replay = recorded.parent
-            seed = (Path(prior["resolved_lock"]) if members and prior.get("resolved_lock")
+            seed = (Path(prior["resolved_lock"]) if (members or overrides) and prior.get("resolved_lock")
                     else project / "uv.lock")
-            upgrade = (core_lock_upgrades(project / "uv.lock", seed, python=environment.python)
-                       if seed != project / "uv.lock" else [])
-            lock_and_sync(members, extras, root=generation / "workspace",
-                          seed_lock=seed, frozen=repair or not members, replay=replay,
-                          source=project, environment=environment, upgrade=upgrade)
+            upgrade = (ws.core_lock_upgrades(project / "uv.lock", seed, python=environment.python,
+                                             excluded_overrides=overrides) if seed != project / "uv.lock" else [])
+            ws.lock_and_sync(members, extras, root=generation / "workspace", seed_lock=seed,
+                             frozen=repair or not (members or overrides), replay=replay, source=project,
+                             environment=environment, upgrade=upgrade, host_overrides=overrides)
             resolved_lock = generation / "workspace" / "uv.lock"
             if replay is None:
                 # What core's lock held for this build: the next one moves only the pins core moves.
-                shutil.copyfile(project / "uv.lock", resolved_lock.with_name(CORE_LOCK_RECORD))
+                shutil.copyfile(project / "uv.lock", resolved_lock.with_name(ws.CORE_LOCK_RECORD))
             environment.check(resolved_lock)
             if repair:
                 from pm.environments import venv_command

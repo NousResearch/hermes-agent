@@ -1961,7 +1961,7 @@ def _rescope_fallback_extra_body(agent, old_model: str, old_provider: str, old_b
 
 
 def _plugin_skips_fallback(agent, provider: str, model: str, reason: FailoverReason | None) -> bool:
-    """A plugin may decline an otherwise usable candidate, never add one or force a switch."""
+    """Return whether a plugin declines this candidate before client binding."""
     from hermes_cli.plugins import invoke_hook
     replies = invoke_hook(
         "filter_fallback_candidate",

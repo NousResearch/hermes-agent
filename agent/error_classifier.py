@@ -1221,7 +1221,7 @@ def classify_api_error(
     api_key: Any = None,
     session_id: str = "", retry_count: int = 0, max_retries: int = 0,
 ) -> ClassifiedError:
-    """Classify an API error into a structured recovery recommendation (see ``_STAGES``).
+    """Classify an API error into the recovery recommendation.
 
     ``base_url`` (optional) is the route the call went to; the Nous welcome tier keys its
     dark-tier 403 on it because that refusal carries no distinguishing message.

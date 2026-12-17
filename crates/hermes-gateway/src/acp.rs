@@ -31,6 +31,10 @@ const MAX_ACP_PROMPT_BYTES: usize = 256 * 1024;
 const MAX_ACP_SESSIONS: usize = 128;
 /// Maximum UTF-8 bytes accepted for an ACP model identifier.
 const MAX_ACP_MODEL_ID_BYTES: usize = 128;
+/// ACP mode identifier for normal read/write agent operation.
+const ACP_MODE_STANDARD: &str = "standard";
+/// ACP mode identifier for read-only planning.
+const ACP_MODE_PLAN: &str = "plan";
 /// Bounded capacity of the outgoing ACP JSON-RPC writer channel.
 const ACP_OUTGOING_CHANNEL_CAPACITY: usize = 256;
 /// Maximum time an ACP prompt task or writer waits on a stalled output stream.
@@ -41,8 +45,8 @@ const ACP_EOF_CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 /// Serve Agent Client Protocol JSON-RPC over arbitrary asynchronous I/O.
 ///
 /// Supported methods are `initialize`, `session/new`, `session/list`,
-/// `session/get_model`, `session/set_model`, `session/prompt`, and
-/// `session/cancel`. Assistant text is emitted as `session/update`
+/// `session/get_model`, `session/set_model`, `session/get_mode`, `session/set_mode`,
+/// `session/prompt`, and `session/cancel`. Assistant text is emitted as `session/update`
 /// notifications carrying `agent_message_chunk` updates. Invalid JSON receives
 /// a JSON-RPC parse-error response, and EOF closes the transport cleanly.
 ///
@@ -528,6 +532,25 @@ async fn handle_request(
             has_response_id,
             secret_ref,
         ),
+        "session/get_mode" => handle_get_mode(
+            agent,
+            sessions,
+            *initialized,
+            &params,
+            response_id,
+            has_response_id,
+            secret_ref,
+        ),
+        "session/set_mode" => handle_set_mode(
+            agent,
+            sessions,
+            active_sessions,
+            *initialized,
+            &params,
+            response_id,
+            has_response_id,
+            secret_ref,
+        ),
         "session/cancel" => {
             handle_cancel(
                 agent,
@@ -806,6 +829,92 @@ fn handle_get_model(
     })
 }
 
+fn handle_set_mode(
+    agent: &Arc<dyn GatewayAgent>,
+    sessions: &Arc<Mutex<HashSet<SessionId>>>,
+    active_sessions: &ActiveSessions,
+    initialized: bool,
+    params: &Value,
+    response_id: Value,
+    has_response_id: bool,
+    secrets: Option<&SecretScope>,
+) -> Option<Value> {
+    method_response(response_id, has_response_id, secrets, || {
+        ensure_initialized(initialized)?;
+        ensure_object_params(params, &["sessionId", "modeId"])?;
+        let session_id = required_session(params, sessions)?;
+        let raw_id = params
+            .get("modeId")
+            .and_then(Value::as_str)
+            .ok_or((-32602, "modeId is required"))?;
+        let plan_enabled = parse_acp_mode_id(raw_id).map_err(|message| (-32602, message))?;
+        let has_active_turn = {
+            let guard = active_sessions
+                .lock()
+                .map_err(|_| (-32603, "Session registry is unavailable"))?;
+            !guard.is_empty()
+        };
+        if has_active_turn {
+            return Err((-32009, "Mode change conflicts with active turn"));
+        }
+        agent
+            .set_plan_mode_enabled(plan_enabled)
+            .map_err(|error| match error {
+                HermesError::Validation(_) => (-32602, "Mode switching is not supported"),
+                HermesError::Conflict(_) => (-32009, "Mode change conflicts with active turn"),
+                _ => (-32603, "Failed to update mode"),
+            })?;
+        Ok(json!({
+            "sessionId": session_id.as_str(),
+            "modeId": mode_id_for_plan(agent.plan_mode_enabled()),
+            "scope": "agent"
+        }))
+    })
+}
+
+fn handle_get_mode(
+    agent: &Arc<dyn GatewayAgent>,
+    sessions: &Arc<Mutex<HashSet<SessionId>>>,
+    initialized: bool,
+    params: &Value,
+    response_id: Value,
+    has_response_id: bool,
+    secrets: Option<&SecretScope>,
+) -> Option<Value> {
+    method_response(response_id, has_response_id, secrets, || {
+        ensure_initialized(initialized)?;
+        ensure_object_params(params, &["sessionId"])?;
+        let session_id = required_session(params, sessions)?;
+        let available_modes: &[&str] = if agent.plan_mode_configured() {
+            &[ACP_MODE_STANDARD, ACP_MODE_PLAN]
+        } else {
+            &[ACP_MODE_STANDARD]
+        };
+        Ok(json!({
+            "sessionId": session_id.as_str(),
+            "modeId": mode_id_for_plan(agent.plan_mode_enabled()),
+            "availableModes": available_modes,
+            "scope": "agent"
+        }))
+    })
+}
+
+fn mode_id_for_plan(plan_enabled: bool) -> &'static str {
+    if plan_enabled {
+        ACP_MODE_PLAN
+    } else {
+        ACP_MODE_STANDARD
+    }
+}
+
+fn parse_acp_mode_id(raw: &str) -> Result<bool, &'static str> {
+    match raw {
+        ACP_MODE_STANDARD => Ok(false),
+        ACP_MODE_PLAN => Ok(true),
+        _ => Err("Invalid or unsupported modeId"),
+    }
+}
+
 fn handle_session_list(
     sessions: &Arc<Mutex<HashSet<SessionId>>>,
     initialized: bool,
@@ -1069,6 +1178,8 @@ fn rpc_error(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::assert_is_empty, clippy::too_many_lines)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use async_trait::async_trait;
     use hermes_core::TokenUsage;
     use tokio::io::BufReader;
@@ -1083,10 +1194,19 @@ mod tests {
         Conflict,
     }
 
+    #[derive(Clone, Copy)]
+    enum ModeFailure {
+        Validation(&'static str),
+        Conflict(&'static str),
+        Other(&'static str),
+    }
+
     struct RecordingAgent {
         stopped: Arc<Mutex<Vec<String>>>,
         model: Arc<Mutex<String>>,
         model_failure: Arc<Mutex<Option<ModelFailure>>>,
+        plan_mode: Arc<AtomicBool>,
+        mode_failure: Arc<Mutex<Option<ModeFailure>>>,
         started: Option<Arc<Notify>>,
         hold_prompt: Option<String>,
         emit_delta: Option<String>,
@@ -1098,6 +1218,8 @@ mod tests {
                 stopped: Arc::new(Mutex::new(Vec::new())),
                 model: Arc::new(Mutex::new("hermes".to_owned())),
                 model_failure: Arc::new(Mutex::new(None)),
+                plan_mode: Arc::new(AtomicBool::new(false)),
+                mode_failure: Arc::new(Mutex::new(None)),
                 started: None,
                 hold_prompt: None,
                 emit_delta: None,
@@ -1154,6 +1276,33 @@ mod tests {
             Ok(())
         }
 
+        fn plan_mode_configured(&self) -> bool {
+            true
+        }
+
+        fn plan_mode_enabled(&self) -> bool {
+            self.plan_mode.load(Ordering::Acquire)
+        }
+
+        fn set_plan_mode_enabled(&self, enabled: bool) -> HermesResult<()> {
+            let failure = *self.mode_failure.lock().unwrap();
+            if let Some(failure) = failure {
+                return Err(match failure {
+                    ModeFailure::Validation(detail) => {
+                        HermesError::Validation(format!("backend rejected {detail}"))
+                    }
+                    ModeFailure::Conflict(detail) => {
+                        HermesError::Conflict(format!("backend rejected {detail}"))
+                    }
+                    ModeFailure::Other(detail) => {
+                        HermesError::Provider(format!("backend rejected {detail}"))
+                    }
+                });
+            }
+            self.plan_mode.store(enabled, Ordering::Release);
+            Ok(())
+        }
+
         fn stop_session(&self, session_id: &SessionId, _reason: &str) -> HermesResult<usize> {
             self.stopped
                 .lock()
@@ -1161,6 +1310,439 @@ mod tests {
                 .push(session_id.as_str().to_owned());
             Ok(1)
         }
+    }
+
+    struct AcpTestContext {
+        agent: Arc<dyn GatewayAgent>,
+        sessions: Arc<Mutex<HashSet<SessionId>>>,
+        active_sessions: ActiveSessions,
+        controls: Arc<TurnControls>,
+        outgoing: mpsc::Sender<Value>,
+        _outgoing_rx: mpsc::Receiver<Value>,
+        tasks: JoinSet<()>,
+        initialized: bool,
+        secrets: Option<Arc<SecretScope>>,
+    }
+
+    impl AcpTestContext {
+        fn new(agent: Arc<dyn GatewayAgent>) -> Self {
+            let (outgoing, outgoing_rx) = mpsc::channel(8);
+            Self {
+                agent,
+                sessions: Arc::new(Mutex::new(HashSet::new())),
+                active_sessions: Arc::new(Mutex::new(HashMap::new())),
+                controls: Arc::new(TurnControls::default()),
+                outgoing,
+                _outgoing_rx: outgoing_rx,
+                tasks: JoinSet::new(),
+                initialized: false,
+                secrets: None,
+            }
+        }
+
+        async fn request(&mut self, id: Option<i64>, method: &str, params: Value) -> Option<Value> {
+            let mut request = json!({
+                "jsonrpc": "2.0",
+                "method": method,
+                "params": params,
+            });
+            if let Some(id) = id {
+                request["id"] = json!(id);
+            }
+            handle_request(
+                &request,
+                &self.agent,
+                &self.sessions,
+                &self.active_sessions,
+                &self.controls,
+                &self.outgoing,
+                self.secrets.as_ref(),
+                &mut self.tasks,
+                &mut self.initialized,
+            )
+            .await
+        }
+
+        async fn initialize_and_create_session(&mut self) -> String {
+            let initialized = self
+                .request(Some(0), "initialize", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(
+                initialized["result"]["agentCapabilities"]["loadSession"],
+                false
+            );
+            let created = self
+                .request(Some(1), "session/new", json!({}))
+                .await
+                .unwrap();
+            created["result"]["sessionId"].as_str().unwrap().to_owned()
+        }
+    }
+
+    struct DefaultModeAgent;
+
+    #[async_trait]
+    impl GatewayAgent for DefaultModeAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &str,
+            _events: Option<EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<TurnOutput> {
+            Ok(TurnOutput {
+                content: String::new(),
+                usage: TokenUsage::default(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn mode_methods_require_initialization_and_owned_sessions() {
+        let mut context = AcpTestContext::new(Arc::new(RecordingAgent::new()));
+        let get_before = context
+            .request(
+                Some(10),
+                "session/get_mode",
+                json!({ "sessionId": "telegram-42" }),
+            )
+            .await
+            .unwrap();
+        let set_before = context
+            .request(
+                Some(11),
+                "session/set_mode",
+                json!({ "sessionId": "telegram-42", "modeId": "plan" }),
+            )
+            .await
+            .unwrap();
+        for response in [get_before, set_before] {
+            assert_eq!(response["error"]["code"], -32002);
+        }
+
+        let session_id = context.initialize_and_create_session().await;
+        let foreign_get = context
+            .request(
+                Some(12),
+                "session/get_mode",
+                json!({ "sessionId": "telegram-42" }),
+            )
+            .await
+            .unwrap();
+        let foreign_set = context
+            .request(
+                Some(13),
+                "session/set_mode",
+                json!({ "sessionId": "telegram-42", "modeId": "plan" }),
+            )
+            .await
+            .unwrap();
+        for response in [foreign_get, foreign_set] {
+            assert_eq!(response["error"]["code"], -32602);
+            assert_eq!(response["error"]["message"], "Unknown sessionId");
+        }
+
+        let unknown_get = context
+            .request(
+                Some(14),
+                "session/get_mode",
+                json!({ "sessionId": session_id, "extra": true }),
+            )
+            .await
+            .unwrap();
+        let unknown_set = context
+            .request(
+                Some(15),
+                "session/set_mode",
+                json!({ "sessionId": session_id, "modeId": "plan", "extra": true }),
+            )
+            .await
+            .unwrap();
+        for response in [unknown_get, unknown_set] {
+            assert_eq!(response["error"]["code"], -32602);
+            assert_eq!(response["error"]["message"], "params contain unknown keys");
+        }
+        assert!(!context.agent.plan_mode_enabled());
+    }
+
+    #[tokio::test]
+    async fn mode_methods_toggle_and_strictly_validate_mode_ids() {
+        let mut context = AcpTestContext::new(Arc::new(RecordingAgent::new()));
+        let session_id = context.initialize_and_create_session().await;
+        let initial = context
+            .request(
+                Some(20),
+                "session/get_mode",
+                json!({ "sessionId": session_id }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(initial["result"]["sessionId"], session_id);
+        assert_eq!(initial["result"]["modeId"], ACP_MODE_STANDARD);
+        assert_eq!(
+            initial["result"]["availableModes"],
+            json!([ACP_MODE_STANDARD, ACP_MODE_PLAN])
+        );
+        assert_eq!(initial["result"]["scope"], "agent");
+
+        let plan = context
+            .request(
+                Some(21),
+                "session/set_mode",
+                json!({ "sessionId": session_id, "modeId": "plan" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(plan["result"]["modeId"], ACP_MODE_PLAN);
+        assert_eq!(plan["result"]["scope"], "agent");
+        let current = context
+            .request(
+                Some(22),
+                "session/get_mode",
+                json!({ "sessionId": session_id }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(current["result"]["modeId"], ACP_MODE_PLAN);
+
+        let standard = context
+            .request(
+                Some(23),
+                "session/set_mode",
+                json!({ "sessionId": session_id, "modeId": "standard" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(standard["result"]["modeId"], ACP_MODE_STANDARD);
+        assert!(!context.agent.plan_mode_enabled());
+
+        let invalid = [
+            json!({ "modeId": "plan" }),
+            json!({ "sessionId": session_id }),
+            json!({ "sessionId": session_id, "modeId": null }),
+            json!({ "sessionId": session_id, "modeId": "" }),
+            json!({ "sessionId": session_id, "modeId": "PLAN" }),
+            json!({ "sessionId": session_id, "modeId": "admin" }),
+            json!({ "sessionId": session_id, "modeId": " plan" }),
+            json!({ "sessionId": session_id, "modeId": "plan " }),
+            json!({ "sessionId": session_id, "modeId": 123 }),
+            json!([]),
+        ];
+        for (id, params) in (30_i64..).zip(invalid) {
+            let rejected = context
+                .request(Some(id), "session/set_mode", params)
+                .await
+                .unwrap();
+            assert_eq!(rejected["error"]["code"], -32602, "{rejected}");
+        }
+        let secret_mode = "sk-invalid-mode-secret-999";
+        let secret_rejected = context
+            .request(
+                Some(49),
+                "session/set_mode",
+                json!({ "sessionId": session_id, "modeId": secret_mode }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            secret_rejected["error"]["code"], -32602,
+            "{secret_rejected}"
+        );
+        assert!(
+            !secret_rejected.to_string().contains(secret_mode),
+            "{secret_rejected}"
+        );
+        assert!(!context.agent.plan_mode_enabled());
+    }
+
+    #[tokio::test]
+    async fn mode_methods_hide_backend_errors_and_suppress_notifications() {
+        let secret = "sk-acp-mode-secret-42";
+        let mut scope = SecretScope::in_memory();
+        scope.set("ACP_MODE_SECRET", secret).unwrap();
+        let mock = RecordingAgent::new();
+        let failure = Arc::clone(&mock.mode_failure);
+        let plan_mode = Arc::clone(&mock.plan_mode);
+        let mut context = AcpTestContext::new(Arc::new(mock));
+        context.secrets = Some(Arc::new(scope));
+        let session_id = context.initialize_and_create_session().await;
+
+        for (kind, code, message) in [
+            (
+                ModeFailure::Validation(secret),
+                -32602,
+                "Mode switching is not supported",
+            ),
+            (
+                ModeFailure::Conflict(secret),
+                -32009,
+                "Mode change conflicts with active turn",
+            ),
+            (ModeFailure::Other(secret), -32603, "Failed to update mode"),
+        ] {
+            *failure.lock().unwrap() = Some(kind);
+            let rejected = context
+                .request(
+                    Some(code),
+                    "session/set_mode",
+                    json!({ "sessionId": session_id, "modeId": "plan" }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(rejected["error"]["code"], code);
+            assert_eq!(rejected["error"]["message"], message);
+            assert!(rejected["error"].get("data").is_none());
+            assert!(!rejected.to_string().contains(secret), "{rejected}");
+            assert!(!rejected.to_string().contains("backend rejected"));
+        }
+        assert!(!plan_mode.load(Ordering::Acquire));
+
+        *failure.lock().unwrap() = None;
+        let set_notification = context
+            .request(
+                None,
+                "session/set_mode",
+                json!({ "sessionId": session_id, "modeId": "plan" }),
+            )
+            .await;
+        assert!(set_notification.is_none());
+        assert!(plan_mode.load(Ordering::Acquire));
+        let get_notification = context
+            .request(None, "session/get_mode", json!({ "sessionId": session_id }))
+            .await;
+        assert!(get_notification.is_none());
+    }
+
+    #[tokio::test]
+    async fn default_mode_backend_fails_closed() {
+        let agent: Arc<dyn GatewayAgent> = Arc::new(DefaultModeAgent);
+        let mut context = AcpTestContext::new(Arc::clone(&agent));
+        let session_id = context.initialize_and_create_session().await;
+        let current = context
+            .request(
+                Some(49),
+                "session/get_mode",
+                json!({ "sessionId": session_id }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(current["result"]["modeId"], ACP_MODE_STANDARD);
+        assert_eq!(
+            current["result"]["availableModes"],
+            json!([ACP_MODE_STANDARD])
+        );
+        let rejected = context
+            .request(
+                Some(50),
+                "session/set_mode",
+                json!({ "sessionId": session_id, "modeId": "plan" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected["error"]["code"], -32602);
+        assert_eq!(
+            rejected["error"]["message"],
+            "Mode switching is not supported"
+        );
+        assert!(!agent.plan_mode_enabled());
+    }
+
+    #[tokio::test]
+    async fn mode_set_rejects_active_turn_and_covers_sibling_and_param_edges() {
+        let mut context = AcpTestContext::new(Arc::new(RecordingAgent::new()));
+        let first_session = context.initialize_and_create_session().await;
+        let second_session = context
+            .request(Some(2), "session/new", json!({}))
+            .await
+            .unwrap()["result"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let guard =
+            ActiveSessionGuard::acquire(&context.active_sessions, SessionId(first_session.clone()));
+        for (id, target) in [(10, &first_session), (11, &second_session)] {
+            let conflict = context
+                .request(
+                    Some(id),
+                    "session/set_mode",
+                    json!({ "sessionId": target, "modeId": "plan" }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(conflict["error"]["code"], -32009, "{conflict}");
+            assert_eq!(
+                conflict["error"]["message"],
+                "Mode change conflicts with active turn"
+            );
+            assert!(!context.agent.plan_mode_enabled());
+        }
+
+        drop(guard);
+        assert_eq!(context.active_sessions.lock().unwrap().len(), 0);
+
+        let updated = context
+            .request(
+                Some(12),
+                "session/set_mode",
+                json!({ "sessionId": second_session, "modeId": "plan" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated["result"]["modeId"], ACP_MODE_PLAN);
+        assert!(context.agent.plan_mode_enabled());
+
+        let sibling_read = context
+            .request(
+                Some(13),
+                "session/get_mode",
+                json!({ "sessionId": first_session }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sibling_read["result"]["modeId"], ACP_MODE_PLAN);
+        assert_eq!(
+            sibling_read["result"]["availableModes"],
+            json!([ACP_MODE_STANDARD, ACP_MODE_PLAN])
+        );
+
+        for (id, bad_params) in [
+            (20, Value::Null),
+            (21, json!([])),
+            (22, json!("not-an-object")),
+            (23, json!(42)),
+        ] {
+            let rejected = context
+                .request(Some(id), "session/get_mode", bad_params)
+                .await
+                .unwrap();
+            assert_eq!(rejected["error"]["code"], -32602, "{rejected}");
+        }
+        let omitted = handle_request(
+            &json!({ "jsonrpc": "2.0", "id": 24, "method": "session/get_mode" }),
+            &context.agent,
+            &context.sessions,
+            &context.active_sessions,
+            &context.controls,
+            &context.outgoing,
+            context.secrets.as_ref(),
+            &mut context.tasks,
+            &mut context.initialized,
+        )
+        .await
+        .unwrap();
+        assert_eq!(omitted["error"]["code"], -32602, "{omitted}");
+
+        let invalid_notification = context
+            .request(
+                None,
+                "session/set_mode",
+                json!({ "sessionId": first_session, "modeId": "sk-invalid-notify-secret" }),
+            )
+            .await;
+        assert!(invalid_notification.is_none());
+        assert!(context.agent.plan_mode_enabled());
     }
 
     #[tokio::test]

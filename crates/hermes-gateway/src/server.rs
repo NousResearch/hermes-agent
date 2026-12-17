@@ -746,6 +746,26 @@ pub(crate) trait GatewayAgent: Send + Sync {
         ))
     }
 
+    /// Return whether read-only plan mode is configured on this backend.
+    fn plan_mode_configured(&self) -> bool {
+        false
+    }
+
+    /// Return whether read-only plan mode is currently enabled on this backend.
+    fn plan_mode_enabled(&self) -> bool {
+        false
+    }
+
+    /// Enable or disable read-only plan mode for subsequent turns on this backend.
+    ///
+    /// Because plan mode is shared across sessions on the backend, callers must
+    /// ensure no turn is active if mid-turn toggles are disallowed.
+    fn set_plan_mode_enabled(&self, _enabled: bool) -> HermesResult<()> {
+        Err(HermesError::Validation(
+            "mode switching is not supported by this backend".to_owned(),
+        ))
+    }
+
     /// Return sorted `(toolset, sorted tool names)` entries exposed by `GET /v1/toolsets`.
     fn toolset_catalog(&self) -> Vec<(String, Vec<String>)> {
         Vec::new()
@@ -880,6 +900,18 @@ impl GatewayAgent for AIAgent {
 
     fn set_model(&self, model: &str) -> HermesResult<()> {
         AIAgent::set_model(self, model)
+    }
+
+    fn plan_mode_configured(&self) -> bool {
+        self.plan_mode().is_some()
+    }
+
+    fn plan_mode_enabled(&self) -> bool {
+        AIAgent::plan_mode_enabled(self)
+    }
+
+    fn set_plan_mode_enabled(&self, enabled: bool) -> HermesResult<()> {
+        AIAgent::set_plan_mode_enabled(self, enabled)
     }
 
     fn toolset_catalog(&self) -> Vec<(String, Vec<String>)> {

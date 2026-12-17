@@ -131,8 +131,9 @@ export function answeredByVoice(context: LiveTranscriptFragment[], filed: LiveTr
 /** Turn transcript fragments into the Hermes turn: `prompt` is what the user
  *  said for this request (the persisted user row), `context` the recent spoken
  *  exchange that rides the model input only (see speech/voice/live.py). `said`
- *  is the user's words alone ('' when there are none: `prompt` then falls back
- *  to the transcript's tail). `delegatedThrough` is the last user fragment
+ *  is the user's words alone, and so is `prompt`: '' when there are none, never
+ *  the transcript (GPT-Live opens hand-offs for monologues of its own, and its
+ *  lines filed as the request were answered as the user's). `delegatedThrough` is the last user fragment
  *  someone already handled (an earlier delegation, a card answer, a cancel, a
  *  status question the voice answered); `through` is the one this turn takes.
  *
@@ -176,13 +177,14 @@ export function delegationPrompt(
 
   const through = context.findLast(fragment => fragment.speaker === 'user') ?? delegatedThrough
 
-  return { context: transcript, prompt: prompt || transcript.slice(-400), said: prompt, through }
+  return { context: transcript, prompt, said: prompt, through }
 }
 
 /**
  * What a delegation's turn says. Once the transport has every word the user said (`settled`), the
  * chat shows those words and the voice's restated `request` rides the model-only context as an
- * extra line; until then the request stands in for them, and with neither, the transcript does.
+ * extra line; until then the request stands in for them. With neither, the prompt is '' and no
+ * turn is filed: a hand-off carries only words the user's input transcription produced.
  */
 export function delegationTurn(
   heard: { prompt: string; said: string },

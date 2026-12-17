@@ -5,7 +5,7 @@ import { stableRecord } from '@/lib/stable-array'
 import { parseTodoRevision, parseTodos, type TodoItem } from '@/lib/todos'
 
 import { $sessions, lineageAliases } from './session'
-import { $sessionStates } from './session-states'
+import { $storedIdByRuntime } from './stored-id-by-runtime'
 
 /**
  * Live todo list per runtime session, rendered by the composer status stack
@@ -33,8 +33,8 @@ let todoProgress: Readonly<Record<string, string>> = {}
  *  count toward either side of the fraction. Values are the rendered "X/Y"
  *  string — primitives, so stableRecord can suppress no-op emits. */
 export const $todoProgressBySession = computed(
-  [$todosBySession, $sessionStates, $sessions],
-  (todosMap, states, sessions) => {
+  [$todosBySession, $storedIdByRuntime, $sessions],
+  (todosMap, bindings, sessions) => {
     const next: Record<string, string> = {}
 
     for (const [runtimeId, todos] of Object.entries(todosMap)) {
@@ -46,7 +46,7 @@ export const $todoProgressBySession = computed(
 
       const progress = `${counted.filter(t => t.status === 'completed').length}/${counted.length}`
 
-      for (const alias of lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, sessions)) {
+      for (const alias of lineageAliases(bindings[runtimeId] ?? runtimeId, sessions)) {
         next[alias] = progress
       }
     }

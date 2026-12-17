@@ -420,6 +420,15 @@ async def _set_command_setting(connection, ref, params):
         if await asyncio.to_thread(is_key_managed, 'agent.reasoning_effort'):
             raise _managed_refusal('agent.reasoning_effort')
     live, runner = connection.authority.sessions[ref.session_id], connection.authority.runner
+    from hermes_cli.reasoning_persistent import is_persistent, persistent_rejection
+    if is_persistent(value):
+        # Refused before anything commits: the handler's own refusal came only after the pin landed.
+        def route():
+            with _profile_runtime_scope(Path(connection.authority.profile_id)):
+                return runner._reasoning_route(live.route)
+        provider, model, api_mode, base_url = await asyncio.to_thread(route)
+        if (refusal := persistent_rejection(value, provider, model, base_url, api_mode)) is not None:
+            raise AuthorityRefusal('invalid_params', field='value', detail=refusal)
     from gateway.session_setting_commands import commit_reasoning_command
     await commit_reasoning_command(connection.authority, connection.actor, ref, value, scope == 'global')
 

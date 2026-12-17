@@ -7,6 +7,8 @@ import { cutMicFrames, openUncancelled } from './voice-talk-over'
  */
 
 export interface RealtimeMic {
+  /** The echo-cancelled capture (what the user hears themselves say), for level meters. */
+  readonly stream: MediaStream
   setMuted(muted: boolean): void
   close(): void
 }
@@ -32,6 +34,7 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
   let muted = false
 
   const mic: RealtimeMic = {
+    stream: cancelled,
     close: () => {
       if (node) {
         node.onaudioprocess = null

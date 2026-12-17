@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Mapping, MutableMapping, Optional, Set, Tuple
 
@@ -51,7 +51,7 @@ from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists,
-    get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
+    get_config_backend, path_write_lock as _path_write_lock, probe_config_readable, read_config_doc, refuse_ignored_write,
     supports_file_tooling, user_config_ignored, versioned_cache_entry, versioned_cache_value,
     write_config_document)
 from hermes_cli.config_read_errors import (
@@ -400,8 +400,8 @@ def get_container_exec_info() -> Optional[dict]:
     which decides for the module's own home, is read by ``main_container.container_exec_info``).
     Written by the NixOS module when container.enable = true; tells the host CLI to
     exec into the container instead of running locally. None when container mode is off, when
-    already inside the container, or when HERMES_DEV=1 is set at launch. Only FileNotFoundError is
-    swallowed; other errors (permissions, malformed data) propagate."""
+    already inside the container, or when HERMES_DEV=1 is set at launch. A missing file, or a home path
+    through a regular file, means no container mode; other errors propagate."""
     from hermes_cli.main_container import parse_container_mode, routing_off_at_launch
 
     if routing_off_at_launch():
@@ -409,15 +409,17 @@ def get_container_exec_info() -> Optional[dict]:
     try:
         with open(get_hermes_home() / ".container-mode", "r", encoding="utf-8-sig") as f:
             return parse_container_mode(f)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
 # ---- Config paths / HERMES_HOME skeleton ----
+from hermes_cli.home_layout import HomeLayout
+
 
 def get_config_path() -> Path:
     """Get the main config file path."""
-    return get_hermes_home() / "config.yaml"
+    return HomeLayout.for_home(get_hermes_home()).config_file
 
 
 def require_parseable_user_config(*, ignore_user_config: bool = False) -> None:
@@ -457,7 +459,7 @@ def require_parseable_user_config(*, ignore_user_config: bool = False) -> None:
 
 def get_env_path() -> Path:
     """Get the .env file path (for API keys)."""
-    return get_hermes_home() / ".env"
+    return HomeLayout.for_home(get_hermes_home()).env_file
 
 
 def get_project_root() -> Path:
@@ -546,26 +548,14 @@ def _ensure_default_soul_md(home: Path) -> None:
 # Home paths whose directory skeleton was created this process. Only successful passes are
 # recorded, so a raised managed-mode/missing-profile error keeps re-checking on later loads.
 _HERMES_HOME_ENSURED: set = set()
-_HERMES_HOME_SUBDIRS = (
-    "cron", "sessions", "logs", "logs/curator", "memories",
-    "pairing", "hooks", "image_cache", "audio_cache", "skills")
+_HERMES_HOME_SUBDIRS = HomeLayout.REQUIRED_SUBDIRS
 
 
 def ensure_hermes_home():
     """Ensure the ~/.hermes directory skeleton exists with secure permissions.
     Memoized per home path: this runs on EVERY ``load_config()`` and the ~14 mkdir/chmod syscalls
     made repeated loads the dominant cost of hot read paths."""
-    home = get_hermes_home()
-    key = str(home)
-
-    # Named profiles must be created explicitly. Check tombstones BEFORE the memo so a stale
-    # empty shell cannot skip the deleted-profile guard.
-    from hermes_constants import assert_named_profile_home_live
-    assert_named_profile_home_live(home)
-    if key in _HERMES_HOME_ENSURED and home.is_dir():
-        return
-    from hermes_cli.config_home import initialize_home
-    initialize_home(home, _HERMES_HOME_SUBDIRS, _HERMES_HOME_ENSURED)
+    HomeLayout.for_home(get_hermes_home()).initialize(_HERMES_HOME_ENSURED)
 
 
 # ---- Config loading/saving ----
@@ -1046,11 +1036,13 @@ def validate_config_structure(config: Optional[dict[str, Any]] = None) -> list[C
             from hermes_cli.config_home import config_load_issue
             return [config_load_issue(exc)]
 
+    from hermes_cli.config_schema import validate_registered_sections
     from hermes_cli.config_value_checks import (
         _validate_quoted_containers, _validate_timezone, _validate_voice)
     issues: list[ConfigIssue] = []
     _validate_voice(config, issues)
     _validate_timezone(config, issues)
+    issues.extend(validate_registered_sections(config))
     cp = config.get("custom_providers")
     fb = config.get("fallback_model")
     for value, validator in ((cp, _validate_custom_providers), (fb, _validate_fallback_model)):
@@ -1167,8 +1159,7 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
 
     stamp_missing_config()  # a missing config.yaml reads as current below: stamp its legacy browser settings
     # Validate before any side effect: sanitize_env_file() rewrites .env, never for refused (malformed) YAML.
-    stamp, latest_ver = read_config_version_stamp(raise_on_parse_error=True)
-    current_ver = 0 if stamp is None else stamp
+    read_config_version_stamp(raise_on_parse_error=True)
 
     try:
         fixes = sanitize_env_file()
@@ -1177,44 +1168,34 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
     except Exception:
         pass  # best-effort; never block migration on sanitize failure
 
-    # Auto-migration support floor (v12): an EXPLICIT on-disk ``_config_version`` below the floor is
-    # left untouched (deep-merge supplies defaults). Unversioned configs get legacy-key steps + stamp.
     from hermes_cli.config_migrations import (
-        MIGRATIONS, SUPPORT_FLOOR_VERSION, commit_migration, disable_suspicious_mcp_servers,
-        finish_migration_effects, run_migrations, support_floor_message)
+        _execute_migration_pass, commit_migration, finish_migration_effects,
+        prepare_readonly_home_for_migration_lock)
 
-    has_explicit_version = stamp is not None
-    floor_refused = has_explicit_version and current_ver < SUPPORT_FLOOR_VERSION and current_ver < latest_ver
-    newer = has_explicit_version and current_ver > latest_ver  # newer build's stamp: leave untouched
     effects = []
-    # Serialize the non-interactive read -> ladder -> effects -> write pass under _CONFIG_LOCK so
-    # in-process saves cannot land in the gap (_CONFIG_LOCK -> _env_write_lock is one-directional).
+    # Lock order: _CONFIG_LOCK -> _path_write_lock(config.yaml) -> _path_write_lock(.env).
+    cfg_path = get_config_path()
     with _CONFIG_LOCK:
-        original = read_raw_config()
-        unreadable = isinstance(original, FailedConfigRead)  # fallback doc: migrating it would wipe the file
-        config = copy.deepcopy(original)
-        if floor_refused or newer or unreadable:
-            msg = (f"config.yaml could not be read, so it was not migrated: {original.read_error}" if unreadable
-                   else newer_stamp_message(current_ver) if newer else support_floor_message())
-            results["warnings"].append(msg)
-            if unreadable:
-                results["failed_step"] = next((ver for ver, _ in MIGRATIONS if ver > current_ver), latest_ver)
-                results["failed_warning"] = msg
-            sys.stderr.write(f"⚠ hermes config: {msg}\n")
-            if not quiet:
-                print(f"  ⚠ {msg}")
-        else:
-            config = run_migrations(current_ver, results, quiet, config=config, effects=effects,
-                                    unversioned=not has_explicit_version)
-        failed = results.get("failed_step")
-        stamp_to = latest_ver if failed is None else (max(current_ver, failed - 1) if has_explicit_version else None)
-        if not (newer or unreadable):
-            disable_suspicious_mcp_servers(config, results, quiet, effects=effects)
-        finish_migration_effects(effects, results)
-        refused = floor_refused or unreadable  # below the floor: no stamp, but the MCP check's disables land
-        written = commit_migration(config, original, None if floor_refused else stamp_to, current_ver, unreadable)
+        take_file_lock = prepare_readonly_home_for_migration_lock(cfg_path)
+        with (_path_write_lock(cfg_path, "config") if take_file_lock else nullcontext()):
+            stamp, latest_ver = read_config_version_stamp(raise_on_parse_error=True)
+            current_ver = 0 if stamp is None else stamp
+            newer = stamp is not None and current_ver > latest_ver
+            original = read_raw_config()
+            unreadable = isinstance(original, FailedConfigRead)
+            config, stamp_to, refused_reason = _execute_migration_pass(
+                original, current_ver, latest_ver,
+                has_explicit_version=stamp is not None,
+                read_error=str(original.read_error) if unreadable else None,
+                results=results, effects=effects, quiet=quiet)
+            if refused_reason is not None:
+                sys.stderr.write(f"⚠ hermes config: {refused_reason}\n")
+                if not quiet:
+                    print(f"  ⚠ {refused_reason}")
+            finish_migration_effects(effects, results)
+            written = commit_migration(config, original, stamp_to, current_ver, unreadable)
     _warn_invalid_platform_toolsets(config, results, quiet)
-    if written and stamp_to is not None and current_ver < stamp_to and not quiet and not refused:
+    if written and stamp_to is not None and current_ver < stamp_to and not quiet:
         print(f"Config version: {current_ver} → {stamp_to}")
 
     missing_env = get_missing_env_vars(required_only=True)
@@ -1815,13 +1796,12 @@ def _ensure_dict(parent: dict[str, Any], key: str) -> dict[str, Any]:
 
 def write_platform_config_field(
     platform_key: str, field_key: str, value: Any, *, raw: bool = False) -> None:
-    """Persist one scalar field under ``platforms.<platform_key>``.
-    ``raw=True`` (CLI setup flows) edits only the user's raw file; dashboard routes use the
-    default loaded-config path to keep their profile-scoped ``load_config`` behavior."""
-    config = read_raw_config() if raw else load_config()
-    platforms = _ensure_dict(config, "platforms")
-    _ensure_dict(platforms, platform_key)[field_key] = value
-    save_config(config)
+    """Persist one scalar field under ``platforms.<platform_key>`` via key-level write."""
+    del raw  # kept for caller compatibility; key-level write edits only the target field in place
+    if is_managed():
+        managed_error("save configuration")
+        return
+    ConfigStore.active().set_key(f"platforms.{platform_key}.{field_key}", value)
 
 
 # Canonical terminal.* -> TERMINAL_* surface lives in hermes_cli.terminal_env.
@@ -2117,35 +2097,37 @@ def save_config(
             return
 
         config_path, source_config = get_config_path(), config
-        _refuse_failed_read(config_path, config)
-        config = _strip_managed_keys_for_save(config)
+        file_lock = _path_write_lock(config_path, "config") if supports_file_tooling() else nullcontext()
+        with file_lock:
+            _refuse_failed_read(config_path, config)
+            config = _strip_managed_keys_for_save(config)
 
-        ensure_hermes_home()
-        # Explicit paths come from the fail-closed raw read so _strip_default_values keeps user-set defaults (#113301).
-        from hermes_cli.config_backend import keeping_read_base
-        _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
-        from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
-        config = rebase_for_save(config, _raw_for_paths, merge_existing)
-        normalized = current_normalized = _canonicalize_config(config)
-        canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
-        if _raw_for_paths:
-            normalized = _preserve_env_ref_templates(
-                normalized, canonical_raw, _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
+            ensure_hermes_home()
+            # Explicit paths come from the fail-closed raw read so _strip_default_values keeps user-set defaults (#113301).
+            from hermes_cli.config_backend import keeping_read_base
+            _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
+            from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
+            config = rebase_for_save(config, _raw_for_paths, merge_existing)
+            normalized = current_normalized = _canonicalize_config(config)
+            canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
+            if _raw_for_paths:
+                normalized = _preserve_env_ref_templates(
+                    normalized, canonical_raw, _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
 
-        if strip_defaults:
-            effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())
-            normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
+            if strip_defaults:
+                effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())
+                normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
 
-        _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
-        note_first_stamp(config_path.parent, _raw_for_paths, normalized)
-        from hermes_cli.config_backups import backup_before_shrink
-        backup_before_shrink(config_path, canonical_raw, normalized)
-        normalized = EmptyConfigRead.carry(source_config, normalized)
-        atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
-        _mark_empty_read_saved(source_config)
-        _secure_file(config_path)
-        _RAW_CONFIG_CACHE.pop(str(config_path), None)
-        _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)
+            _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
+            note_first_stamp(config_path.parent, _raw_for_paths, normalized, preserve_keys=preserve_keys)
+            from hermes_cli.config_backups import backup_before_shrink
+            backup_before_shrink(config_path, canonical_raw, normalized)
+            normalized = EmptyConfigRead.carry(source_config, normalized)
+            atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
+            _mark_empty_read_saved(source_config)
+            _secure_file(config_path)
+            _RAW_CONFIG_CACHE.pop(str(config_path), None)
+            _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)
     from hermes_cli.observability.shared_metrics_disabled import record_config_saved
     record_config_saved(_raw_for_paths, current_normalized)
 
@@ -2227,45 +2209,30 @@ def _read_env_lines(env_path: Path) -> list:
         return _sanitize_env_lines(f.readlines())
 
 
-_ENV_WRITE_LOCK_HOLDERS: dict[str, Any] = {}
-_ENV_WRITE_LOCK_HOLDERS_GUARD = threading.Lock()
-
-
-def _env_write_lock_holder(env_path: Path) -> Any:
-    """Reentrancy tracker for one canonical ``.env`` path (mirrors auth's
-    ``_auth_lock_holder_for``): multiplexed profiles each get their own tracker."""
-    key = str(env_path)
-    with _ENV_WRITE_LOCK_HOLDERS_GUARD:
-        return _ENV_WRITE_LOCK_HOLDERS.setdefault(key, threading.local())
+@contextmanager
+def user_config_edit(config_path: Path):
+    """Serialize raw edits without blocking other profiles' readers on a busy file."""
+    if not supports_file_tooling():
+        yield require_readable_config_before_write(config_path)
+        return
+    # save_config and patch_keys take _CONFIG_LOCK first. Never wait for it with the file
+    # held: let that writer finish, then retry before reading anything or applying effects.
+    while True:
+        with _path_write_lock(config_path, "config"):
+            if _CONFIG_LOCK.acquire(blocking=False):
+                try:
+                    yield require_readable_config_before_write(config_path)
+                finally:
+                    _CONFIG_LOCK.release()
+                return
+        with _CONFIG_LOCK:
+            pass  # wait without holding the file lock
 
 
 @contextmanager
 def _env_write_lock(env_path: Path):
-    """Serialize a whole ``.env`` read-modify-write cycle (#77187).
-
-    ``save_env_value`` / ``remove_env_value`` / ``sanitize_env_file`` read the file,
-    rewrite it in memory, then atomically replace it. Without a lock, two
-    concurrent writers (setup wizard + dashboard save, gateway + CLI) both
-    snapshot the pre-write file and the loser's replace silently drops the
-    winner's key. ``_CONFIG_LOCK`` cannot help: it guards in-memory config only.
-
-    Reuses ``hermes_cli.auth._file_lock`` (fcntl flock / msvcrt byte lock,
-    cross-process, reentrant per thread) rather than growing a second kernel-lock
-    implementation. The import is call-time: ``hermes_cli.auth`` imports this
-    module at import time, so a module-level import would be circular. Nothing
-    under this lock takes other locks, and the only nesting direction that exists
-    (credential_lifecycle takes ``_auth_store_lock`` around its own auth-store
-    writes, NOT around ``save_env_value``) keeps a single ordering — no cycle.
-    Without flock it degrades to a depth-only guard (as auth's locks do), never to a crash.
-    """
-    from hermes_cli.auth import _file_lock
-
-    with _file_lock(
-        env_path.with_name(env_path.name + ".lock"),
-        _env_write_lock_holder(env_path),
-        15.0,
-        f"Timed out waiting for the environment file lock ({env_path})",
-    ):
+    """Serialize a whole ``.env`` read-modify-write cycle (#77187)."""
+    with _path_write_lock(env_path, "environment"):
         yield
 
 
@@ -2537,19 +2504,11 @@ def get_env_value(key: str) -> Optional[str]:
 
 
 def get_env_value_prefer_dotenv(key: str) -> Optional[str]:
-    """Resolve a Hermes-managed credential preferring ``~/.hermes/.env`` over ``os.environ``, so a
-    deliberate .env edit beats a stale value inherited from the parent shell.
-
-    An unresolved ``op://`` reference left in .env yields to the already-resolved value from the
-    active secret scope (set by the 1Password secret source) — otherwise a provider auth attempt
-    would receive a URL instead of a key. Same carve-out as
-    ``agent.credential_pool.get_env_prefer_dotenv``."""
-    raw = load_env().get(key) or ""
-    if str(raw).lstrip().startswith("op://"):
-        scoped = _scoped_environ_get(key)
-        if scoped:
-            return scoped
-    return raw or _scoped_environ_get(key)
+    """``key`` from the current profile's secret snapshot (``hermes_cli.secret_snapshot``: the load's precedence,
+    so a deliberate ``.env`` edit beats a stale value inherited from the parent shell); else the scoped environ."""
+    from hermes_cli.secret_snapshot import current_profile_secret_snapshot, prefer_profile_value
+    load_env()  # notes the profile's redaction policy for the log formatter (``_note_policy``)
+    return prefer_profile_value(key, current_profile_secret_snapshot().values, _scoped_environ_get)
 
 
 # ---- Config display ----
@@ -2923,15 +2882,16 @@ def _exit_if_key_managed(key: str, action: str) -> None:
     """A key pinned by the managed layer cannot be set/unset (the next load would reinstate it):
     hard-reject and name the source. Distinct from ``is_managed()``; env-shaped keys route to the
     .env writers, which carry their own guard."""
-    if managed_scope.is_key_managed(key):
-        print(
-            f"Cannot {action} '{key}': it is managed by your administrator ({_managed_source('config.yaml')}) "
-            f"and cannot be changed. Contact your administrator to modify it.", file=sys.stderr)
-        sys.exit(1)
-    level = get_config_backend().locked(get_config_path().parent, key)  # remote locks, prefix-aware (D7)
-    if level:
-        print(f"Cannot {action} '{key}': it is locked by the {level} level of Remote Config and cannot be "
-              "changed from this agent.", file=sys.stderr)
+    from hermes_cli.config_backend import ConfigLockedError
+    from hermes_cli.config_store import check_key_write_locks
+
+    try:
+        if action == "unset":
+            check_key_write_locks(get_config_path().parent, unsets=(key,))
+        else:
+            check_key_write_locks(get_config_path().parent, sets=(key,))
+    except ConfigLockedError as exc:
+        print(str(exc), file=sys.stderr)
         sys.exit(1)
 
 
@@ -2998,12 +2958,10 @@ def set_config_value(key: str, value: str, force: bool = False):
         managed_error("set configuration values")
         return
     # Empty segments (``"agent."``) would write config["agent"][""] into a live schema section.
-    if key != key.strip() or not key.strip():
-        _exit_invalid(f"✗ Invalid config key: {key!r} (empty or surrounding whitespace).")
-    if "" in _split_key_path(key):
-        _exit_invalid(
-            f"✗ Invalid config key: {key!r} — contains an empty path segment "
-            "(leading, trailing, or doubled '.').")
+    from hermes_cli.config_store import invalid_config_key_reason
+
+    if reason := invalid_config_key_reason(key):
+        _exit_invalid(f"✗ {reason}")
     _exit_if_key_managed(key, "set")
     if _is_env_config_key(key):
         from hermes_cli.credential_lifecycle import save_provider_env_credential
@@ -3050,9 +3008,30 @@ def set_config_value(key: str, value: str, force: bool = False):
         if language_error:
             _exit_invalid(language_error)
 
-    # Read the RAW user config (not merged) so defaults are never dumped back; fail-closed.
+    from hermes_cli.config_secret_refs import masked_display_value
     config_path = get_config_path()
-    user_config = require_readable_config_before_write(config_path)
+    with user_config_edit(config_path) as user_config:
+        key, value, _route_notice = _set_user_key(config_path, user_config, key, value, legacy_key, force)
+
+    # Keep .env in sync: terminal_tool reads TERMINAL_ENV etc. directly from env vars.
+    env_var = terminal_config_env_var_for_key(key)
+    if env_var and key != "terminal.cwd":
+        save_env_value(env_var, _terminal_env_value(value))
+
+    _touch_skin_file(key, value)
+    if key == "display.language":
+        from agent.i18n import reset_language_cache
+        reset_language_cache()
+
+    print(f"✓ Set {key} = {masked_display_value(key, value)} in {config_destination(config_path)}")
+    if _route_notice:
+        print(_route_notice)
+    if not is_known and not force:
+        _print_unknown_key_notice(key, suggestion)
+
+
+def _set_user_key(config_path: Path, user_config: dict, key: str, value: str,
+                  legacy_key: str | None, force: bool) -> tuple[str, Any, str]:
     value = _coerce_config_set_value(key, value)
     # A scalar ``model`` shorthand must become a dict before writing sub-keys, or _set_nested
     # replaces it with an empty dict and the model id is lost.
@@ -3062,7 +3041,7 @@ def set_config_value(key: str, value: str, force: bool = False):
     from hermes_cli.config_section_guard import _guard_section_overwrite
     key = _guard_section_overwrite(key, value, user_config, force)
     value = _refuse_container_type_mismatch(key, value, user_config, force)
-    from hermes_cli.config_secret_refs import config_set_secret_value, masked_display_value
+    from hermes_cli.config_secret_refs import config_set_secret_value
     value = config_set_secret_value(key, value, user_config)
     # A provider switch re-points its block at a new route; the old provider's base_url/api_mode
     # must not survive it (#113719, #40862 for ``model``; #141832 for ``auxiliary.<task>``, where
@@ -3088,25 +3067,7 @@ def set_config_value(key: str, value: str, force: bool = False):
     from hermes_cli.config_backend import pinning_keys
     with pinning_keys(key):  # an explicit set is stored even when it equals the inherited value
         _write_user_config(config_path, user_config)
-
-    # Keep .env in sync: terminal_tool reads TERMINAL_ENV etc. directly from env vars.
-    env_var = terminal_config_env_var_for_key(key)
-    if env_var and key != "terminal.cwd":
-        save_env_value(env_var, _terminal_env_value(value))
-
-    _touch_skin_file(key, value)
-    if key == "display.language":
-        from agent.i18n import reset_language_cache
-        reset_language_cache()
-
-    print(f"✓ Set {key} = {masked_display_value(key, value)} in {config_destination(config_path)}")
-    if _route_notice:
-        print(_route_notice)
-
-    # Post-write unknown-key notice (#34067): value IS saved, but tell the user the runtime may never read
-    # it and suggest the likely-intended path.
-    if not is_known and not force:
-        _print_unknown_key_notice(key, suggestion)
+    return key, value, _route_notice
 
 
 def get_config_value(key: str, *, as_json: bool = False, raw: bool = False):
@@ -3194,8 +3155,12 @@ def unset_config_value(key: str):
         return
 
     config_path = get_config_path()
-    user_config = require_readable_config_before_write(config_path)
+    with user_config_edit(config_path) as user_config:
+        key = _unset_user_key(config_path, user_config, key)
+    print(f"✓ Unset {key} from {config_destination(config_path)}")
 
+
+def _unset_user_key(config_path: Path, user_config: dict, key: str) -> str:
     legacy_key = _legacy_gateway_platforms_key(key)
     key, _redirect_note = _redirect_platform_display_key(key)
     if _redirect_note:
@@ -3214,7 +3179,7 @@ def unset_config_value(key: str):
         _exit_invalid(f"Config key not set: {key}")
 
     _write_user_config(config_path, user_config)
-    print(f"✓ Unset {key} from {config_destination(config_path)}")
+    return key
 
 
 # ---- Command handler ----

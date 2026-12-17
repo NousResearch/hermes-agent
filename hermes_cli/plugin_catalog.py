@@ -22,6 +22,7 @@ import logging
 import re
 import threading
 import time
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -42,13 +43,17 @@ DEFAULT_TIERS = frozenset({"official", "verified"})
 # Browse taxonomy for the catalog page / picker. Entries without one land on the Desktop shelf
 # (the common case for community submissions); "general" is for plugins that fit no shelf.
 CATALOG_CATEGORIES = ("desktop", "memory", "platform", "web", "tools", "voice", "automation", "models", "general")
-LIVE_CATALOG_URL = "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json"
+# Tried in order. deploy-site.yml mirrors the docs feed to hermes-assets after every Pages deploy.
+LIVE_CATALOG_URLS = (
+    "https://hermes-assets.nousresearch.com/api/plugin-catalog.json",
+    "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json",
+)
 LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60
 # Offline pins expire, but cached removals remain a permanent kill list.
 LIVE_CATALOG_MAX_STALE_SECONDS = 24 * 60 * 60
 LIVE_CATALOG_FAILURE_TTL_SECONDS = 60.0
 _REQUEST_TIMEOUT = 5.0
-# One wall-clock budget for all redirects, response headers and the streamed body.
+# One wall-clock budget for all mirrors, redirects, response headers and the streamed body.
 _TOTAL_DOWNLOAD_TIMEOUT = 15.0
 # The published doc passed 2 MiB on 2026-11-09 (2,109,306 bytes for 1,268 entries, about 1.7 KB each), and a
 # client that refuses it silently installs its own in-tree pins and misses newer removals. 16 MiB leaves
@@ -57,7 +62,8 @@ _MAX_LIVE_BYTES = 16 * 1024 * 1024
 # The docs host 301s the document to GitHub Pages. A redirect anywhere else (or to plain http) is
 # refused: the document names the repo + sha every catalog install clones, so its integrity rests on
 # HTTPS to hosts Nous publishes to, and an open redirect must not extend that trust to a third host.
-_LIVE_CATALOG_HOSTS = frozenset({"hermes-agent.nousresearch.com", "nousresearch.github.io"})
+_LIVE_CATALOG_HOSTS = frozenset({
+    "hermes-assets.nousresearch.com", "hermes-agent.nousresearch.com", "nousresearch.github.io"})
 _MAX_LIVE_REDIRECTS = 5
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -497,25 +503,56 @@ def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
 
 
 async def _download_live_catalog(httpx: Any) -> bytes:
-    """Fetch the bounded body, following HTTPS redirects only onto the catalog hosts."""
+    """Fetch the first valid catalog from :data:`LIVE_CATALOG_URLS` within one shared deadline."""
     import asyncio
 
-    url = LIVE_CATALOG_URL
     deadline = time.monotonic() + _TOTAL_DOWNLOAD_TIMEOUT
+    failure: Exception = ValueError("live catalog: no URL configured")
     # HTTPX resets its read timeout on each socket read, even inside a single response header.
     async with asyncio.timeout(_TOTAL_DOWNLOAD_TIMEOUT), httpx.AsyncClient(
         headers={"Accept-Encoding": "gzip"}, timeout=_REQUEST_TIMEOUT, follow_redirects=False,
     ) as client:
-        for _hop in range(_MAX_LIVE_REDIRECTS + 1):
-            async with client.stream("GET", url) as resp:
-                if resp.next_request is not None:
-                    target = resp.next_request.url
-                    if target.scheme != "https" or target.host not in _LIVE_CATALOG_HOSTS:
-                        raise ValueError(f"live catalog redirected off the catalog hosts: {target}")
-                    url = str(target)
-                    continue
-                resp.raise_for_status()
-                return await _read_capped(resp, deadline)
+        for url in LIVE_CATALOG_URLS:
+            try:
+                body = await _download_from(client, url, deadline)
+                # A mirror answering 200 with a broken document must not stop the next URL being tried.
+                _check_live_payload(body)
+                _check_download_deadline(deadline)
+                return body
+            except (httpx.HTTPError, OSError, ValueError, zlib.error) as exc:
+                if time.monotonic() >= deadline:
+                    raise
+                logger.debug("Plugin catalog: %s failed: %s", url, exc)
+                failure = exc
+    raise failure
+
+
+def _check_download_deadline(deadline: float) -> None:
+    # Buffered redirects and chunks can be consumed without yielding to the asyncio timeout.
+    if time.monotonic() >= deadline:
+        raise TimeoutError(f"live catalog download exceeded {_TOTAL_DOWNLOAD_TIMEOUT:g}s")
+
+
+def _check_live_payload(body: bytes) -> None:
+    """Raise ValueError unless *body* is a catalog document: a JSON object with an ``entries`` list."""
+    data = json.loads(body)
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+        raise ValueError("unexpected live catalog payload")
+
+
+async def _download_from(client: Any, url: str, deadline: float) -> bytes:
+    """Follow HTTPS redirects only onto catalog hosts and cap the decoded body."""
+    for _hop in range(_MAX_LIVE_REDIRECTS + 1):
+        _check_download_deadline(deadline)
+        async with client.stream("GET", url) as resp:
+            if resp.next_request is not None:
+                target = resp.next_request.url
+                if target.scheme != "https" or target.host not in _LIVE_CATALOG_HOSTS:
+                    raise ValueError(f"live catalog redirected off the catalog hosts: {target}")
+                url = str(target)
+                continue
+            resp.raise_for_status()
+            return await _read_capped(resp, deadline)
     raise ValueError("live catalog: too many redirects")
 
 
@@ -527,8 +564,6 @@ async def _read_capped(resp: Any, deadline: float) -> bytes:
     encodings, so a 64 KB gzip chunk could expand to 64 MiB before any size check. The raw bytes are
     inflated here with a ``max_length`` bound instead; only ``identity`` and one ``gzip`` layer (all
     we ask for) are accepted."""
-    import zlib
-
     encoding = resp.headers.get("content-encoding", "identity").strip().lower()
     if encoding not in ("identity", "gzip"):
         raise ValueError(f"live catalog: unsupported content-encoding {encoding!r}")
@@ -544,9 +579,7 @@ async def _read_capped(resp: Any, deadline: float) -> bytes:
             chunk = inflate.unconsumed_tail
         if len(body) > _MAX_LIVE_BYTES or raw_len > _MAX_LIVE_BYTES:
             raise ValueError("live catalog payload too large")
-        # Buffered chunks can be consumed without yielding to the asyncio timeout.
-        if time.monotonic() >= deadline:
-            raise TimeoutError(f"live catalog download exceeded {_TOTAL_DOWNLOAD_TIMEOUT:g}s")
+        _check_download_deadline(deadline)
     if inflate is not None and not inflate.eof:
         raise ValueError("live catalog: truncated gzip body")
     return bytes(body)
@@ -677,7 +710,7 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
     if not isinstance(raw_entries, list) or not raw_entries:
         return None
     entries = [e for i, raw in enumerate(raw_entries)
-               if (e := entry_from_mapping(raw, f"{LIVE_CATALOG_URL}#{i}")) is not None]
+               if (e := entry_from_mapping(raw, f"{LIVE_CATALOG_URLS[0]}#{i}")) is not None]
     if not entries:
         return None
     in_tree = {e.name: e for e in load_catalog()}

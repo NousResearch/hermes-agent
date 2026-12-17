@@ -27,6 +27,8 @@ from tools import registry as tools_registry
 def _isolated_live_catalog(monkeypatch, tmp_path):
     monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0, raising=False)
     monkeypatch.setattr(pc, "_live_cache_path", lambda: tmp_path / "cache" / "plugin-catalog.json")
+    # One URL, so each attempt below is one whole fetch; trying the fallback URLs is tested elsewhere.
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", pc.LIVE_CATALOG_URLS[:1])
     tools_registry.invalidate_check_fn_cache()
     _web_server_dashboard._invalidate_plugins_hub_cache()
 

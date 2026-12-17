@@ -25,11 +25,11 @@ from typing import Any, Callable, NamedTuple, Optional
 # Several of these look unused here but are resolved BARE by split-module bodies rebound onto this
 # namespace (method_ctx.bind_module) — deleting one breaks a handler at call time, not import time.
 from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
+from approval.slash_confirm import Choice, mcp_reload_opt_out
 from hermes_constants import (
     get_hermes_home, get_hermes_home_override, get_process_hermes_home, profile_name_for_home,
     reset_hermes_home_override, set_hermes_home_override)
-from hermes_cli import config_backend as _config_backend
-from hermes_cli.config_backend import Changes, ConfigBackendUnavailable, config_exists, supports_file_tooling
+from hermes_cli.config_backend import ConfigBackendUnavailable, config_exists
 from hermes_cli.env_loader import load_hermes_dotenv
 # The slash-worker client (slash_worker_client.py) runs on these globals; tests patch them here.
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
@@ -55,7 +55,7 @@ from tui_gateway.user_messages import (
     AGENT_BUILD_ABANDONED, AGENT_MISSING_FOR_TURN, AGENT_STILL_STARTING, agent_init_failed_message, busy_message,
     resume_failed_message, turn_error_text)
 from tui_gateway.transport import (FanoutTransport, StdioTransport, Transport, bind_transport,
-                                   current_transport, reset_transport)
+                                   current_transport, reset_transport, write_stamped)
 from hermes_cli._startup_fast import project_root_str
 
 logger = logging.getLogger(__name__)
@@ -201,7 +201,8 @@ _LONG_HANDLERS = frozenset({
     "projects.record_repos", "projects.for_cwd", "projects.tree", "projects.project_sessions",
     "setup.runtime_check", "setup.status", "free_tier.provision", "voice.toggle", "voice.record", "voice.tts", "wake.start",
     "wake.status", "session.active_list", "session.branch", "session.compress", "session.list",
-    "session.resume", "session.save", "session.workspace.move", "shell.exec", "skills.manage", "slash.exec",
+    "session.resume", "session.save", "session.undo", "session.workspace.move", "shell.exec", "skills.manage", "slash.exec",
+    "subagent.list", "subagent.tail",
     "onboarding.start", "onboarding.state", "onboarding.set_run", "subagent.roster",
     "command.dispatch",  # /goal draft invokes the auxiliary model; never block the RPC reader
     "shared_metrics.set",  # consent reconcile waits on the metrics store's write lock
@@ -562,7 +563,7 @@ def write_json(obj: dict) -> bool:
     Every event frame gets a per-session monotonic ``seq`` + replay-ring entry so ``session.events.since`` can resume."""
     from tui_gateway.event_replay import _stamp_event
     from tui_gateway.hosted_room_member_activity import project_room_member_activity
-    _stamp_event(obj)
+    line = _stamp_event(obj)
     params = obj.get("params")
     if obj.get("method") == "event" or (isinstance(obj.get("id"), str) and "method" in obj):
         # Event notifications AND server→client requests carry ``params.session_id``; both route to the
@@ -571,8 +572,8 @@ def write_json(obj: dict) -> bool:
         project_room_member_activity(obj, _sessions)
         sid = ((params or {}).get("session_id")) if isinstance(params, dict) else ""
         if sid and (t := (_sessions.get(sid) or {}).get("transport")) is not None:
-            return t.write(obj)
-    return (current_transport() or _stdio_transport).write(obj)
+            return write_stamped(t, obj, line)
+    return write_stamped(current_transport() or _stdio_transport, obj, line)
 
 
 def _event_frame(event: str, sid: str, payload: dict | None = None) -> dict:
@@ -1208,13 +1209,12 @@ def _append_model_switch_marker(session: dict | None, *, model: str, provider: s
 
 
 def _write_config_changes(sets: dict, unsets: tuple = ()) -> None:
-    """Explicit keyed edits through a config backend without a file (remote): ONE write that sets
-    and unsets exactly these dotted keys and refuses a locked one (ConfigLockedError) instead of
-    the bulk save's silent omission, so a setter never reports a refused value as saved. Nothing is
-    applied when it raises. The file backend keeps its raw round-trip (callers branch on
-    ``supports_file_tooling()``)."""
+    """Explicit keyed edits through :class:`ConfigStore`: ONE atomic write that sets and unsets
+    exactly these dotted keys and refuses a managed/locked one before anything changes."""
+    from hermes_cli.config_store import ConfigStore
+
     try:
-        _config_backend.write_changes(_active_config_path(), Changes(set=dict(sets), unset=tuple(unsets)))
+        ConfigStore.for_path(_active_config_path()).patch_keys(set_keys=sets, unset_keys=unsets)
     finally:
         _drop_cfg_cache()
 
@@ -1224,22 +1224,10 @@ def _write_config_key(key_path: str, value):
 
 
 def _write_config_keys(updates: dict) -> None:
-    """Set related dotted keys in ONE write (remote: one backend write; file: one raw save): a refused key changes none."""
+    """Set related dotted keys in ONE atomic write: a refused key changes none."""
     from .methods_config_set import _refuse_managed_keys
-    _refuse_managed_keys(*updates)  # an administrator-pinned key: refused whole, nothing written
-    if not supports_file_tooling():
-        _write_config_changes(updates)
-        return
-    cfg = _load_cfg_raw()  # write-back round-trip: raw, never the overlaid/expanded view
-    for key_path, value in updates.items():
-        current = cfg
-        *parents, leaf = key_path.split(".")
-        for key in parents:
-            if not isinstance(current.get(key), dict):
-                current[key] = {}
-            current = current[key]
-        current[leaf] = value
-    _save_cfg(cfg)
+    _refuse_managed_keys(*updates)  # raises ManagedKeyError (4030) before touching disk/backend
+    _write_config_changes(updates)
 
 
 _STATUSBAR_MODES = frozenset({"off", "top", "bottom"})
@@ -1903,15 +1891,17 @@ def _compute_mcp_rev() -> str:
     return ""
 
 
-def _finish_reload(rid, params: dict, *, coalesced: bool) -> dict:
-    """Shared tail for both reload paths: honor ``always`` (persist the confirm opt-out) and return the ok payload."""
-    if bool(params.get("always", False)):
-        try:
-            from cli import save_config_value
-            save_config_value("approvals.mcp_reload_confirm", False)
-        except Exception as _exc:
-            logger.warning("Failed to persist mcp_reload_confirm=false: %s", _exc)
-    return _ok(rid, {"status": "reloaded", "loaded_rev": _mcp_reload_loaded_rev, **({"coalesced": True} if coalesced else {})})
+def _finish_reload(rid, consent: Choice | None, *, coalesced: bool) -> dict:
+    """Shared tail for both reload paths (inside the caller's profile scope): honor ``always`` (persist the
+    confirm opt-out) and return the ok payload with what did not connect. Discovery logs a failed connect
+    instead of raising, so the summary is the only place a reload that reached no server says so."""
+    from tools.mcp.manager import mcp_reload_notes, mcp_reload_outcome  # health: allow PLC0415 -- keep mcp lazy on startup
+    ready, failed = mcp_reload_outcome()
+    opted_out, line = mcp_reload_opt_out(consent)  # a saved opt-out is the client's own opted_out line
+    message = "\n".join(mcp_reload_notes(bool(ready), failed, "" if opted_out else line))
+    return _ok(rid, {"status": "reloaded", "loaded_rev": _mcp_reload_loaded_rev, **({"coalesced": True} if coalesced else {}),
+                     **({"message": message} if message else {}), **({"unavailable": failed} if failed else {}),
+                     **({"opted_out": True} if opted_out else {})})
 
 
 # Commands that queue onto _pending_input in the CLI; the slash worker has no reader for that queue, so

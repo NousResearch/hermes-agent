@@ -20,6 +20,11 @@ COMMIT_BUILD_UPDATE_MESSAGE = (
     "This build doesn't get updates. Ask the developer who gave it to you for a new build."
 )
 
+LAUNCHER_ENVIRONMENT_UPDATE_MESSAGE = (
+    "✗ This Hermes runs on the Python environment its launcher chose (HERMES_INSTALL_STATE_DIR is set),\n"
+    "  and an update would move the code without its dependencies. Update from Hermes started outside that launcher."
+)
+
 
 def is_commit_build(project_root: Path) -> bool:
     from hermes_cli.steward import read_install_stamp
@@ -31,7 +36,7 @@ def is_commit_build(project_root: Path) -> bool:
 class UpdateRefusal:
     """Why an in-place update is refused, and what to run instead."""
 
-    code: str              # image-marker | image-marker-invalid | docker | nix | apt | desktop-app | <steward>
+    code: str              # image-marker | image-marker-invalid | docker | nix | apt | desktop-app | launcher-environment | <steward>
     message: str           # full user-facing text (multi-line ok)
     update_command: str    # the one-line remediation command
 
@@ -143,6 +148,16 @@ def evaluate_update_admission(project_root: Path) -> Optional[UpdateRefusal]:
             return _refusal(method if method == "apt" else "nix", method)
     except Exception as exc:
         logger.debug("Install-method admission check failed: %s", exc)
+
+    # Last: a sealed install keeps its own guidance. Otherwise its dependency sync is refused
+    # (pm.environments.refuse_dependency_change), and only after the pull.
+    try:
+        from pm.environments import named_install_state_dir
+
+        if named_install_state_dir() is not None:
+            return UpdateRefusal("launcher-environment", LAUNCHER_ENVIRONMENT_UPDATE_MESSAGE, "")
+    except ImportError as exc:  # a process booted before the name existed imports this module after a pull
+        logger.debug("Launcher-environment check failed: %s", exc)
     return None
 
 

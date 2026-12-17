@@ -30,6 +30,47 @@ def _bind_local(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
 
 
+def test_cell_can_follow_line_pages_without_skipping_or_looping(monkeypatch, tmp_path):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "array.json"
+    path.write_text(json.dumps(list(range(7)), indent=2), encoding="utf-8")
+    assert "next_offset" not in _j(read_file_tool(str(path), limit=3))
+    chunks = []
+    pos = 1
+    with file_tools_read_tracking.programmatic_file_read():
+        while pos:
+            page = _j(read_file_tool(str(path), offset=pos, limit=3))
+            chunks.append(page["text"])
+            pos = page.get("next_offset")
+            assert not pos or pos == 1 + 3 * len(chunks) <= 9
+    assert json.loads("\n".join(chunks)) == list(range(7))
+
+
+def test_extracted_notebook_pages_keep_blank_rows_and_flag_clipped_lines(monkeypatch, tmp_path):
+    """Paging an extracted .ipynb must rebuild it exactly: a blank last row of a page
+    (or a blank-only page) was dropped while next_offset moved past it (#170199)."""
+    from tools.builtin.files.extract import extract_document_bytes
+    from tools.results import get_max_line_length
+    _bind_local(monkeypatch, tmp_path)
+    nb = tmp_path / "nb.ipynb"
+    nb.write_text(json.dumps({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
+        {"cell_type": "markdown", "metadata": {}, "source": ["alpha\n", "\n", "beta\n", "gamma\n", "\n", "last"]}]}))
+    expected = extract_document_bytes(nb.read_bytes(), str(nb)).splitlines()
+    assert _j(read_file_tool(str(nb), offset=6, limit=1))["content"] == "6|"
+    chunks, pos = [], 1
+    with file_tools_read_tracking.programmatic_file_read():
+        while pos:
+            page = _j(read_file_tool(str(nb), offset=pos, limit=2))
+            chunks.append(page["text"])
+            pos = page.get("next_offset")
+    assert "\n".join(chunks).split("\n") == expected
+
+    long_nb = tmp_path / "long.ipynb"
+    long_nb.write_text(json.dumps({"nbformat": 4, "cells": [
+        {"cell_type": "markdown", "source": ["x" * (get_max_line_length() + 10)]}]}))
+    assert _j(read_file_tool(str(long_nb)))["truncated_lines"] is True
+
+
 @settings(max_examples=12)
 @given(
     lines=st.lists(st.text(alphabet="abcdefghij012345 ", min_size=0, max_size=24), min_size=1, max_size=25),
@@ -96,6 +137,13 @@ def test_utf16_and_binary_disclosure_and_raw_read_cap(tmp_path, monkeypatch, nat
         r = ops.read_file(str(p))
         assert r.error is None, (name, r.error)
         assert r.content == expected, (name, r.content)
+        assert r.total_lines == 2 and not r.truncated, (name, r.total_lines)  # final newline is no phantom row
+
+    # A selected blank last row keeps its gutter, like the UTF-8 read paths (#170199).
+    blank_tail = tmp_path / "blank_tail.txt"
+    blank_tail.write_bytes("a\nb\n\n".encode("utf-16"))
+    page = ops.read_file(str(blank_tail), offset=2, limit=2)
+    assert (page.content, page.total_lines) == ("2|b\n3|", 3)
 
     # Binary magic detection & lying extension disclosure.
     assert "PNG" in identify_binary_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)

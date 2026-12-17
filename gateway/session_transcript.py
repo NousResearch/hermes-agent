@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 from agent.turn_context import extract_api_content_sidecar
+from gateway.session_routing_state import SessionStoreHost
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 if TYPE_CHECKING:
@@ -93,16 +94,9 @@ def transcript_append_kwargs(session_id: str, message: dict[str, Any], *, fallba
     return kwargs
 
 
-class SessionTranscriptMixin:
+class SessionTranscriptMixin(SessionStoreHost):
     """SessionStore transcript I/O: SQLite append with a per-session retry queue,
     compression-reroute following, FTS corruption recovery, rewrite/rewind/load."""
-
-    if TYPE_CHECKING:
-        _entries: dict[str, SessionEntry]
-        def _persistence_for_key(self, session_key: Optional[str]) -> Any: ...
-        def _ensure_loaded(self) -> None: ...
-        def _routing_save_locked(self, *replaced: str) -> tuple[dict[str, Any], int]: ...
-        def _persist_routing_data(self, data: dict[str, Any], generation: int) -> bool: ...
 
     _MAX_PENDING_PER_SESSION = 200  # in-memory pending messages per session (DB broken)
     # Cooldown between FTS5 rebuild attempts (see _rebuild_fts_once); avoids permanently
@@ -283,7 +277,7 @@ class SessionTranscriptMixin:
                 self._entries[key].session_id = child_id
             save = self._routing_save_locked(*repointed)
         self._persist_routing_data(*save)
-        (getattr(self, "_session_owner_hints", None) or {}).pop(child_id, None)
+        self._session_owner_hints.pop(child_id, None)
 
     def _append_to_transcript_serialized(self, session_id: str, message: dict[str, Any]) -> None:
         """Append a message to a session's transcript (SQLite), draining the per-session retry
@@ -332,7 +326,7 @@ class SessionTranscriptMixin:
                         # Record the child's owner BEFORE writing to it (the reroute is published
                         # only after the write succeeds — load-bearing for backlog order).
                         if _owner_key:
-                            self._lazy("_session_owner_hints", dict)[child_id] = _owner_key
+                            self._session_owner_hints[child_id] = _owner_key
                         try:
                             self._append_transcript_message(child_id, msg)
                         except Exception as reroute_exc:

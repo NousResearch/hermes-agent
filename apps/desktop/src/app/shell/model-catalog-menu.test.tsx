@@ -43,6 +43,9 @@ beforeAll(() => {
   Element.prototype.releasePointerCapture = vi.fn()
 })
 
+const startManualProviderOAuth = vi.hoisted(() => vi.fn())
+vi.mock('@/store/onboarding', () => ({ startManualProviderOAuth }))
+
 const getGlobalModelOptions = vi.fn()
 const closeMenu = vi.fn()
 
@@ -495,6 +498,25 @@ function renderMenu(current: Partial<ModelMenuController['current']> = {}, host:
   return select
 }
 
+it.each(['click', 'keyboard'])('replaces expired models and favorites with a sign-in action via %s', async input => {
+  $favoriteModels.set([favoriteModelKey('google-ai-ultra', 'gemini-3.1-pro')])
+  getGlobalModelOptions.mockResolvedValue({ providers: [{ models: ['gemini-3.1-pro'], name: 'Google AI Ultra plan',
+    reauth_email: 'test@gmail.com', reauth_required: true, slug: 'google-ai-ultra' }] })
+  const select = renderMenu()
+  const action = await screen.findByRole('menuitem', { name: /Session expired.*Sign in again/ })
+  expect(action.textContent).toContain('test@gmail.com')
+  expect(screen.queryByText('Gemini 3.1 Pro')).toBeNull()
+  if (input === 'click') {
+    fireEvent.click(action)
+  } else {
+    const search = screen.getByRole('textbox', { name: 'Search models' })
+    fireEvent.change(search, { target: { value: 'google' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+  }
+  expect(select).not.toHaveBeenCalled()
+  expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', expect.objectContaining({ profile: 'default' }))
+})
+
 // Curation is ONE global preference, so it belongs to the catalog rather than
 // to whichever surface mounted it. If a host had to opt in, the composer and
 // the kanban board would end up disagreeing about what "my models" means —
@@ -524,6 +546,24 @@ describe('the catalog owns model curation', () => {
       // row renders as <mark>Gemini 3.1</mark> + ' Pro'.
       expect(screen.getByText('Gemini 3.1', { selector: 'mark' })).toBeDefined()
     })
+  })
+
+  it('keeps Enter on the first search match when a refresh inserts a model above it', async () => {
+    getGlobalModelOptions.mockResolvedValueOnce({
+      providers: [{ models: ['gemini-2.5-flash'], name: 'Google', slug: 'google' }]
+    })
+    const select = renderMenu()
+    await screen.findByText('Gemini 2.5')
+    const input = screen.getByRole('textbox', { name: 'Search models' })
+
+    fireEvent.change(input, { target: { value: 'gemini' } })
+    await act(() => queryClient.invalidateQueries({ queryKey: ['model-options'] }))
+    await screen.findByText(/3\.1 Pro/i)
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+
+    expect(select).toHaveBeenCalledWith('gemini-2.5-flash', 'google', undefined)
   })
 
   it('offers Edit Models without the host wiring it up', async () => {

@@ -298,6 +298,25 @@ describe('SessionActionsMenu', () => {
     expect(within(contextItem).getByText('Already open')).toBeTruthy()
   })
 
+  it('keeps O dead while the chat is already a tab', async () => {
+    windowState.canOpenSessionWindow = true
+    $selectedStoredSessionId.set('s1')
+    vi.mocked(openSession).mockClear()
+
+    renderMenu()
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    await screen.findByRole('menuitem', { name: 'Open in new tab, unavailable, already open' })
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'o' })
+    expect(openSession).not.toHaveBeenCalled()
+    expect(screen.getByRole('menu')).toBeTruthy()
+  })
+
   it('omits Open in new tab entirely from a tab surface menu', async () => {
     windowState.canOpenSessionWindow = true
 
@@ -351,6 +370,68 @@ describe('SessionActionsMenu', () => {
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'a' })
 
     expect(onArchive).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['s', 'Appearance'],
+    ['m', 'Move to project']
+  ])('chips the %s submenu row and opens it with focus inside, leaving A inert there', async (key, label) => {
+    const onArchive = vi.fn()
+
+    render(
+      <SessionActionsMenu onArchive={onArchive} sessionId="s1" title="My session">
+        <button aria-label="Session actions" type="button">
+          ⋮
+        </button>
+      </SessionActionsMenu>
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    const menu = await screen.findByRole('menu')
+    const row = screen.getByRole('menuitem', { name: label })
+
+    // The chip advertises the key without joining the accessible name.
+    expect(within(row).getByText(key.toUpperCase())).toBeTruthy()
+    expect(row.getAttribute('aria-keyshortcuts')).toBe(key.toUpperCase())
+
+    fireEvent.keyDown(menu, { key })
+
+    await waitFor(() => expect(screen.getAllByRole('menu')).toHaveLength(2))
+    const submenu = screen.getAllByRole('menu')[1]
+
+    // The key opens the submenu and lands focus inside it so arrows and Enter work.
+    expect(submenu.contains(globalThis.document.activeElement)).toBe(true)
+
+    // `A` belongs to the parent menu's Archive row: inside the submenu it must
+    // not reach the chat behind it.
+    fireEvent.keyDown(submenu, { key: 'a' })
+    expect(onArchive).not.toHaveBeenCalled()
+    expect(screen.getAllByRole('menu')).toHaveLength(2)
+  })
+
+  it('chips both submenu rows in the right-click menu and opens them from the keyboard', async () => {
+    render(
+      <SessionContextMenu sessionId="s1" title="My session">
+        <button aria-label="Session row" type="button">
+          Row
+        </button>
+      </SessionContextMenu>
+    )
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Session row' }))
+
+    const appearance = await screen.findByRole('menuitem', { name: 'Appearance' })
+    const moveToProject = screen.getByRole('menuitem', { name: 'Move to project' })
+    expect(within(appearance).getByText('S')).toBeTruthy()
+    expect(within(moveToProject).getByText('M')).toBeTruthy()
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 's' })
+    await waitFor(() => expect(screen.getAllByRole('menu')).toHaveLength(2))
+    expect(screen.getAllByRole('menu')[1].contains(globalThis.document.activeElement)).toBe(true)
   })
 
   it('opens the rename dialog focused on its input, not the row trigger', async () => {

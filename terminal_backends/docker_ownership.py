@@ -298,13 +298,29 @@ def open_sandbox_media(host_path: str, find_docker: Callable[[], str | None]) ->
     return None
 
 
+def _open_parent(path: Path, stack: ExitStack) -> int | None:
+    parent = None
+    for part in path.parts[:-1]:
+        parent = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        stack.callback(os.close, parent)
+    return parent
+
+
+def regular_file_in_place(host_path: str) -> bool:
+    """Whether ``host_path`` is still a regular file reached without following any link."""
+    path = Path(host_path)
+    try:
+        with ExitStack() as stack:
+            parent = _open_parent(path, stack)
+            return stat.S_ISREG(os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
 def _open_regular(path: Path) -> BinaryIO | None:
     # The live container can still replace entries. Don't follow links or block on a FIFO.
     with ExitStack() as stack:
-        parent = None
-        for part in path.parts[:-1]:
-            parent = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-            stack.callback(os.close, parent)
+        parent = _open_parent(path, stack)
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             os.close(fd)

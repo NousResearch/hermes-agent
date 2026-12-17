@@ -57,10 +57,10 @@ def workspace(request, monkeypatch, tmp_path):
     monkeypatch.setattr(docker_ownership.subprocess, "run", no_docker)
     monkeypatch.setattr(docker_env, "find_docker", lambda: None)
 
-    def swap():  # what a process inside the container can do to its own bind mount
+    def swap(link_target=elsewhere):  # what a process inside the container can do to its own bind mount
         out = host / "out"
         out.rename(host / "out.old")
-        out.symlink_to(elsewhere)
+        out.symlink_to(link_target)
     return swap
 
 
@@ -81,13 +81,15 @@ async def test_transport_reads_the_approved_file_after_a_later_directory_swap(wo
 
 
 @pytest.mark.asyncio
-async def test_path_changed_between_validation_and_pinning_is_not_sent(workspace, monkeypatch):
+@pytest.mark.parametrize("link_to", ["elsewhere", "nothing_yet"])
+async def test_path_changed_between_validation_and_pinning_is_not_sent(workspace, monkeypatch, tmp_path, link_to):
     validate = BasePlatformAdapter.filter_media_delivery_paths
 
     def validate_then_swap(*args, **kwargs):
         kept = validate(*args, **kwargs)
         assert kept, "the workspace file must pass validation"
-        workspace()
+        # "nothing_yet": a dangling link now, which the container can point anywhere before upload.
+        workspace(tmp_path / "elsewhere" if link_to == "elsewhere" else tmp_path / "later")
         return kept
     monkeypatch.setattr(BasePlatformAdapter, "filter_media_delivery_paths", staticmethod(validate_then_swap))
 

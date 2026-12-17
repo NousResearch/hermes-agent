@@ -20,8 +20,9 @@ use hermes_media::{
     split_tts_sentences,
 };
 use hermes_platforms::{
-    DeliveryLedger, MAX_LEDGER_ENTRIES, MatrixAdapter, MatrixConfig, MsGraphAdapter, MsGraphConfig,
-    NtfyAdapter, NtfyConfig, WhatsAppAdapter, WhatsAppConfig,
+    DeliveryLedger, MAX_LEDGER_ENTRIES, MatrixAdapter, MatrixConfig, MattermostAdapter,
+    MattermostConfig, MsGraphAdapter, MsGraphConfig, NtfyAdapter, NtfyConfig, WhatsAppAdapter,
+    WhatsAppConfig,
 };
 use hermes_security::{PairingGate, SsrfPolicy};
 use serde_json::{Value, json};
@@ -949,7 +950,7 @@ fn count_assets(assets_dir: &Path) -> usize {
     std::fs::read_dir(assets_dir).map_or(0, |entries| entries.filter_map(Result::ok).count())
 }
 
-/// Dispatch `hermes gateway platforms` listing all 8 supported chat platforms,
+/// Dispatch `hermes gateway platforms` listing all 9 supported chat platforms,
 /// pairing readiness, and `DeliveryLedger` state.
 pub(crate) fn run_gateway_platforms(cli: &Cli, printer: &mut Printer<'_>) -> HermesResult<()> {
     let environment = Environment::load(cli)?;
@@ -959,6 +960,7 @@ pub(crate) fn run_gateway_platforms(cli: &Cli, printer: &mut Printer<'_>) -> Her
     let msgraph_status = inspect_msgraph(&environment.secrets);
     let ntfy_status = inspect_ntfy(&environment.secrets);
     let matrix_status = inspect_matrix(&environment.secrets);
+    let mattermost_status = inspect_mattermost(&environment.secrets);
 
     let ledger_path = environment.home.root().join("delivery-ledger.json");
     let (ledger, persisted) = load_delivery_ledger(&ledger_path)?;
@@ -996,6 +998,7 @@ pub(crate) fn run_gateway_platforms(cli: &Cli, printer: &mut Printer<'_>) -> Her
         }),
         ntfy_status,
         matrix_status,
+        mattermost_status,
     ];
 
     let value = json!({
@@ -1196,6 +1199,37 @@ fn inspect_matrix(secrets: &SecretScope) -> Value {
         "has_access_token": access_token.is_some(),
         "validation_error": validation_error,
         "auth": "Bearer access token (outbound-only)",
+    })
+}
+
+fn inspect_mattermost(secrets: &SecretScope) -> Value {
+    let server_url = secrets.get("MATTERMOST_URL");
+    let bot_token = secrets.get("MATTERMOST_TOKEN");
+
+    // The raw server URL (which may be private or credential-bearing) and the
+    // bot token are never emitted; only their presence is reported.
+    let (configured, validation_error) = match (server_url.as_deref(), bot_token.as_deref()) {
+        (Some(url), Some(token)) => {
+            match MattermostConfig::new(url, token).and_then(MattermostAdapter::new) {
+                Ok(adapter) => (adapter.platform() == "mattermost", None),
+                Err(error) => (
+                    false,
+                    Some(redact_display_text(&error.to_string(), secrets)),
+                ),
+            }
+        }
+        _ => (false, None),
+    };
+
+    json!({
+        "platform": "mattermost",
+        "crate": "hermes-platforms",
+        "webhook": Value::Null,
+        "configured": configured,
+        "has_server_url": server_url.is_some(),
+        "has_bot_token": bot_token.is_some(),
+        "validation_error": validation_error,
+        "auth": "Bearer bot token (outbound-only)",
     })
 }
 

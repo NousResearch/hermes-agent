@@ -932,7 +932,7 @@ mod cli_tests {
     }
 
     #[tokio::test]
-    async fn gateway_platforms_reports_all_eight_platforms_pairing_and_delivery_ledger() {
+    async fn gateway_platforms_reports_all_nine_platforms_pairing_and_delivery_ledger() {
         let home = tempdir().unwrap();
         let mut scope = SecretScope::load(&home.path().join(".env"), false).unwrap();
         scope.set("WHATSAPP_PHONE_NUMBER_ID", "1234567890").unwrap();
@@ -966,10 +966,18 @@ mod cli_tests {
         assert!(!raw.contains("wa-secret-token"));
         assert!(!raw.contains("ms-secret-token"));
         let report = decoded(&raw);
-        assert_eq!(report["count"], 8);
+        assert_eq!(report["count"], 9);
         let platforms = report["platforms"].as_array().unwrap();
         for name in [
-            "telegram", "discord", "slack", "whatsapp", "msgraph", "webhook", "ntfy", "matrix",
+            "telegram",
+            "discord",
+            "slack",
+            "whatsapp",
+            "msgraph",
+            "webhook",
+            "ntfy",
+            "matrix",
+            "mattermost",
         ] {
             assert!(
                 platforms.iter().any(|entry| entry["platform"] == name),
@@ -1031,7 +1039,7 @@ mod cli_tests {
         assert!(!raw.contains("http://ntfy.example.invalid"));
         assert!(!raw.contains("http://matrix.example.invalid"));
         let report = decoded(&raw);
-        assert_eq!(report["count"], 8);
+        assert_eq!(report["count"], 9);
         let platforms = report["platforms"].as_array().unwrap();
         let ntfy = platforms
             .iter()
@@ -1055,6 +1063,93 @@ mod cli_tests {
             matrix["validation_error"].as_str().is_some(),
             "missing redacted matrix validation error"
         );
+    }
+
+    fn mattermost_status(report: &Value) -> &Value {
+        report["platforms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["platform"] == "mattermost")
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn gateway_platforms_reports_mattermost_configuration_states() {
+        let unconfigured_home = tempdir().unwrap();
+        let report = decoded(&invoke(&unconfigured_home, &["gateway", "platforms"]).await);
+        assert_eq!(report["count"], 9);
+        let mattermost = mattermost_status(&report);
+        assert_eq!(mattermost["configured"], false);
+        assert_eq!(mattermost["has_server_url"], false);
+        assert_eq!(mattermost["has_bot_token"], false);
+        assert_eq!(mattermost["validation_error"], Value::Null);
+
+        let invalid_home = tempdir().unwrap();
+        let mut invalid_scope =
+            SecretScope::load(&invalid_home.path().join(".env"), false).unwrap();
+        let invalid_url = "http://mattermost-user:mm-url-secret@mattermost.example.invalid/private";
+        let invalid_token = "mm-invalid-secret-token";
+        invalid_scope.set("MATTERMOST_URL", invalid_url).unwrap();
+        invalid_scope
+            .set("MATTERMOST_TOKEN", invalid_token)
+            .unwrap();
+        invalid_scope.save_atomic().unwrap();
+
+        let raw = invoke(&invalid_home, &["gateway", "platforms"]).await;
+        assert!(!raw.contains(invalid_url));
+        assert!(!raw.contains("mm-url-secret"));
+        assert!(!raw.contains(invalid_token));
+        let report = decoded(&raw);
+        let mattermost = mattermost_status(&report);
+        assert_eq!(mattermost["configured"], false);
+        assert_eq!(mattermost["has_server_url"], true);
+        assert_eq!(mattermost["has_bot_token"], true);
+        assert!(
+            mattermost["validation_error"].as_str().is_some(),
+            "missing redacted mattermost validation error"
+        );
+
+        let valid_home = tempdir().unwrap();
+        let mut valid_scope = SecretScope::load(&valid_home.path().join(".env"), false).unwrap();
+        let valid_url = "https://mattermost.example.com";
+        let valid_token = "mm-valid-secret-token";
+        valid_scope.set("MATTERMOST_URL", valid_url).unwrap();
+        valid_scope.set("MATTERMOST_TOKEN", valid_token).unwrap();
+        valid_scope.save_atomic().unwrap();
+
+        let raw = invoke(&valid_home, &["gateway", "platforms"]).await;
+        assert!(!raw.contains(valid_url));
+        assert!(!raw.contains(valid_token));
+        let report = decoded(&raw);
+        let mattermost = mattermost_status(&report);
+        assert_eq!(mattermost["configured"], true);
+        assert_eq!(mattermost["has_server_url"], true);
+        assert_eq!(mattermost["has_bot_token"], true);
+        assert_eq!(mattermost["validation_error"], Value::Null);
+
+        for (server_url, bot_token) in [(Some(valid_url), None), (None, Some(valid_token))] {
+            let partial_home = tempdir().unwrap();
+            let mut partial_scope =
+                SecretScope::load(&partial_home.path().join(".env"), false).unwrap();
+            if let Some(url) = server_url {
+                partial_scope.set("MATTERMOST_URL", url).unwrap();
+            }
+            if let Some(token) = bot_token {
+                partial_scope.set("MATTERMOST_TOKEN", token).unwrap();
+            }
+            partial_scope.save_atomic().unwrap();
+
+            let raw = invoke(&partial_home, &["gateway", "platforms"]).await;
+            assert!(!raw.contains(valid_url));
+            assert!(!raw.contains(valid_token));
+            let report = decoded(&raw);
+            let mattermost = mattermost_status(&report);
+            assert_eq!(mattermost["configured"], false);
+            assert_eq!(mattermost["has_server_url"], server_url.is_some());
+            assert_eq!(mattermost["has_bot_token"], bot_token.is_some());
+            assert_eq!(mattermost["validation_error"], Value::Null);
+        }
     }
 
     #[tokio::test]

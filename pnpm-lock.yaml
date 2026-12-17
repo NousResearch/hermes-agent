@@ -276,8 +276,8 @@ importers:
         specifier: 1.14.0
         version: 1.14.0
       electron-updater:
-        specifier: 6.8.10
-        version: 6.8.10(supports-color@11.0.0)
+        specifier: 6.8.12
+        version: 6.8.12(supports-color@11.0.0)
       emojibase-data:
         specifier: 16.0.3
         version: 16.0.3(emojibase@17.0.0)
@@ -3633,8 +3633,8 @@ packages:
     resolution: {integrity: sha512-ofrNMSQ2E5iUgWPyywWme5Mm55kMqq0Yz/wJ6iEuXdWt7pdr4hIL2FPuY8OVHD4LuPMUyGszPERsqVnD1zkZ4g==}
     engines: {node: '>=22.12.0'}
 
-  builder-util-runtime@9.7.0:
-    resolution: {integrity: sha512-g/kR520giAFYkSXTzcmF3kqQq7wi8F6N6SzeDgZrqTBN+VHdmgWOyTdD1yD7AATDId/yXLvuP34CxW46/BwCdw==}
+  builder-util-runtime@9.7.1:
+    resolution: {integrity: sha512-LLAn0Ddqz0YIyysCysBkg18qEdAzMASiADSZl5G8gpxsqu1RJrdFAqoAW9suwg0GHKMqrycISFSD/9RqSm5d6g==}
     engines: {node: '>=12.0.0'}
 
   builder-util@27.0.0-alpha.6:
@@ -4109,8 +4109,8 @@ packages:
   electron-to-chromium@1.5.452:
     resolution: {integrity: sha512-cVvk1YBSj6571VmV6hdJTqj94Y79xSu8cj6Y9t6ae4Y4431z8/7EJFvu3rVp90xhfuv9BpPKUmaLfTo4+FOGBg==}
 
-  electron-updater@6.8.10:
-    resolution: {integrity: sha512-6ZSwTUoBNtI1f9Pp8y6zCigD8LKV18Rb1+1A7sZzvKvA17o2sqSqKmm0t6uvKeF+HZqA4vsmw4qq0JSS241USQ==}
+  electron-updater@6.8.12:
+    resolution: {integrity: sha512-AK17iWH8zXu5Qqw2f2P0v+Fx4tAF9dWWOYAe2jgURpNz6i2LQc9ZX3hBq4K7iP9qjNnaDzRHKn8455+MEwlrbw==}
 
   electron-winstaller@5.4.0:
     resolution: {integrity: sha512-bO3y10YikuUwUuDUQRM4KfwNkKhnpVO7IPdbsrejwN9/AABJzzTQ4GeHwyzNSrVO+tEH3/Np255a3sVZpZDjvg==}
@@ -9623,7 +9623,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  builder-util-runtime@9.7.0(supports-color@11.0.0):
+  builder-util-runtime@9.7.1(supports-color@11.0.0):
     dependencies:
       debug: 4.4.3(supports-color@11.0.0)
       sax: 1.6.1
@@ -10157,9 +10157,9 @@ snapshots:
 
   electron-to-chromium@1.5.452: {}
 
-  electron-updater@6.8.10(supports-color@11.0.0):
+  electron-updater@6.8.12(supports-color@11.0.0):
     dependencies:
-      builder-util-runtime: 9.7.0(supports-color@11.0.0)
+      builder-util-runtime: 9.7.1(supports-color@11.0.0)
       fs-extra: 10.1.0
       js-yaml: 4.3.2
       lazy-val: 1.0.5

@@ -23,6 +23,10 @@ def _cfg(guardrail: str = "enforced_pre_dispatch") -> dict[str, Any]:
             },
             "tool_policy": {"mode": "forbidden_only"},
             "runtime_guardrail": guardrail,
+            "full_invariant": True,
+            "lane_header_policy": "header_plus_model_allowlist",
+            "tool_boundary": "tool_executor",
+            "moa_allowed_for_p0": False,
             "worker_lane_map": {},
         },
         "delegation": {

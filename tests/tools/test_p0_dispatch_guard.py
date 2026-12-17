@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 import hermes_yaml as yaml
 
-from tools.p0_dispatch_guard import check_route, decide
+from tools.p0_dispatch_guard import check_route, check_tool_policy, decide
 
 
 def _cfg(**overrides) -> dict:
@@ -75,6 +75,10 @@ def _cfg(**overrides) -> dict:
             "tool_policy": {"mode": "forbidden_only"},
             "require_explicit_lane": True,
             "runtime_guardrail": "enforced_pre_dispatch",
+            "full_invariant": True,
+            "lane_header_policy": "header_plus_model_allowlist",
+            "tool_boundary": "tool_executor",
+            "moa_allowed_for_p0": False,
         },
     }
     cfg.update(overrides)
@@ -244,6 +248,137 @@ def test_check_route_writes_one_jsonl_decision_per_call(tmp_path):
     assert lines[0]["lane"] == "agy1-deep" and lines[0]["allowed"] is True
     assert lines[1]["lane"] == "fast" and lines[1]["allowed"] is False
     assert all("api_key" not in line for line in lines)
+
+
+def test_decide_denies_moa_provider_for_p0():
+    cfg = _cfg()
+    option = cfg["delegation"]["backends"]["model_map"]["options"][0]
+    option["provider"] = "moa"
+    option["model"] = "default"
+    result = decide(cfg, "agy1-deep", None)
+    assert result["allowed"] is False
+    assert "MoA provider" in result["reason"]
+
+
+def test_decide_denies_free_model_suffix_for_p0():
+    cfg = _cfg()
+    option = cfg["delegation"]["backends"]["model_map"]["options"][0]
+    option["fallback_providers"] = [{"provider": "openrouter", "model": "gemini-2.0-flash:free"}]
+    result = decide(cfg, "agy1-deep", None)
+    assert result["allowed"] is False
+    assert "Tier-0 free model" in result["reason"]
+
+
+def test_check_tool_policy_denies_forbidden_plugin_tool_for_p0_parent():
+    result = check_tool_policy(_cfg(), _P0Parent(), "delegate_to_agy")
+    assert result["allowed"] is False and result["exit"] == 2
+    assert "forbidden P0 tool" in result["reason"]
+
+
+def test_check_tool_policy_allows_non_p0_parent_and_unknown_tools():
+    assert check_tool_policy(_cfg(), _NonP0Parent(), "delegate_to_agy")["allowed"] is True
+    assert check_tool_policy(_cfg(), _NonP0Parent(), "terminal")["allowed"] is True
+
+
+def test_check_tool_policy_uses_explicit_lane_for_shared_model():
+    class _SharedModelNonP0Parent(_NonP0Parent):
+        _lane_id = "code_reviewer"
+        model = "vertex/gemini-3.1-pro"
+        provider = "hybrid-proxy"
+
+    # Same model/provider as P0 agy4, but the parent's own lane is non-P0.
+    result = check_tool_policy(_cfg(), _SharedModelNonP0Parent(), "delegate_to_agy")
+    assert result["allowed"] is True and result["p0"] is False
+
+
+def test_check_tool_policy_full_invariant_missing_tool_boundary_denies():
+    cfg = _cfg()
+    cfg["p0_policy"].pop("tool_boundary")
+    result = check_tool_policy(cfg, _P0Parent(), "terminal")
+    assert result["allowed"] is False and result["exit"] == 3
+    assert "tool_boundary" in result["reason"]
+
+
+def test_check_tool_policy_full_invariant_missing_header_denies():
+    cfg = _cfg()
+    cfg["p0_policy"].pop("lane_header_policy")
+    result = check_tool_policy(cfg, _P0Parent(), "terminal")
+    assert result["allowed"] is False and result["exit"] == 3
+    assert "lane_header_policy" in result["reason"]
+
+
+def test_check_route_log_includes_route_and_resolved_fallback(tmp_path):
+    log = tmp_path / "guard.jsonl"
+    route = {
+        "label": "agy1-deep",
+        "provider": "aipass-web-bridge",
+        "model": "gpt-6.1-sol",
+        "fallback_providers": [{"provider": "aipass-web-bridge", "model": "gpt-6.1-sol"}],
+    }
+    check_route(_cfg(), route, _NonP0Parent(), log_path=log)
+    record = json.loads(log.read_text().splitlines()[0])
+    assert record["route"]["label"] == "agy1-deep"
+    assert record["resolved_route"][0]["model"] == "gpt-6.1-sol"
+
+
+def test_global_free_fallback_is_not_inherited_into_p0_lane():
+    cfg = _cfg()
+    cfg["fallback_providers"] = [{"provider": "openrouter", "model": "openrouter/free"}]
+    # agy1-deep has an explicit safe fallback; the global chain must not be used.
+    result = decide(cfg, "agy1-deep", None)
+    assert result["allowed"] is True and result["exit"] == 0
+
+
+def test_node6_worker_id_does_not_mask_route_label():
+    class _Node6Parent(_P0Parent):
+        _lane_id = "node6_7b"
+        delegate_route = {"label": "agy1-deep"}
+
+    result = check_route(_cfg(), {"label": "fast"}, _Node6Parent())
+    assert result["allowed"] is False and result["p0"] is True and result["exit"] == 2
+
+
+def test_check_route_denies_moa_route_for_p0():
+    cfg = _cfg()
+    option = cfg["delegation"]["backends"]["model_map"]["options"][0]
+    option["provider"] = "moa"
+    option["model"] = "default"
+    result = check_route(cfg, {"label": "agy1-deep"}, _NonP0Parent())
+    assert result["allowed"] is False and result["p0"] is True
+    assert "MoA provider" in result["reason"]
+
+
+def test_check_route_full_invariant_missing_tool_boundary_denies():
+    cfg = _cfg()
+    cfg["p0_policy"].pop("tool_boundary")
+    result = check_route(cfg, {"label": "agy1-deep"}, _NonP0Parent())
+    assert result["allowed"] is False and result["exit"] == 3
+    assert "tool_boundary" in result["reason"]
+
+
+def test_check_route_full_invariant_false_denies():
+    cfg = _cfg()
+    cfg["p0_policy"]["full_invariant"] = False
+    result = check_route(cfg, {"label": "agy1-deep"}, _NonP0Parent())
+    assert result["allowed"] is False and result["exit"] == 3
+    assert "full_invariant" in result["reason"]
+
+
+def test_check_route_default_route_label_falls_back_to_known_lane_id():
+    class _DefaultRouteParent(_P0Parent):
+        _lane_id = "agy1-deep"
+        delegate_route = {"label": "default"}
+
+    result = check_route(_cfg(), {"label": "fast"}, _DefaultRouteParent())
+    assert result["allowed"] is False and result["p0"] is True and result["exit"] == 2
+
+
+def test_check_route_full_invariant_missing_header_denies():
+    cfg = _cfg()
+    cfg["p0_policy"].pop("lane_header_policy")
+    result = check_route(cfg, {"label": "agy1-deep"}, _NonP0Parent())
+    assert result["allowed"] is False and result["exit"] == 3
+    assert "lane_header_policy" in result["reason"]
 
 
 def test_resolve_task_routes_denies_p0_route_before_child_construction(monkeypatch):

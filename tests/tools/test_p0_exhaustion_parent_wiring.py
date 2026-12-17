@@ -72,6 +72,10 @@ def _write_config(tmp_path, guardrail: str = "enforced_pre_dispatch") -> None:
   tool_policy:
     mode: forbidden_only
   runtime_guardrail: enforced_pre_dispatch
+  full_invariant: true
+  lane_header_policy: header_plus_model_allowlist
+  tool_boundary: tool_executor
+  moa_allowed_for_p0: false
   worker_lane_map: {}
 delegation:
   backends:

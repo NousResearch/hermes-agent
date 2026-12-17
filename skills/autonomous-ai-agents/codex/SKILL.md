@@ -38,6 +38,21 @@ standalone Codex CLI, a valid CLI OAuth session may live under
 `~/.codex/auth.json`; do not treat a missing `OPENAI_API_KEY` alone as proof
 that Codex auth is missing.
 
+## Live steering or a follow-up?
+
+Choose before launching. A PTY can echo text sent to `codex exec` without
+Codex receiving it as a user message. Check the result, not just the echo.
+
+- **Change the current turn:** Start interactive `codex 'Review the diff'`
+  with `background=true, pty=true` in `terminal`. Inspect the terminal before
+  sending input: a trust or approval prompt is not the message composer.
+  While Codex is working, type the correction in the composer and press
+  **Enter** to steer, or **Tab** to queue it for the next turn.
+- **Continue after exit:** For a saved, non-ephemeral run, use
+  `codex exec resume <SESSION_ID> 'Now check the edge cases'` in the same
+  project. Replace `<SESSION_ID>` with the Codex session ID from the run,
+  not the Hermes process ID. This starts another turn, not a live correction.
+
 ## One-Shot Tasks
 
 ```
@@ -59,9 +74,6 @@ terminal(command="codex exec --sandbox workspace-write 'Refactor the auth module
 # Monitor progress
 process(action="poll", session_id="<id>")
 process(action="log", session_id="<id>")
-
-# Send input if Codex asks a question
-process(action="submit", session_id="<id>", data="yes")
 
 # Kill if needed
 process(action="kill", session_id="<id>")

@@ -16,9 +16,11 @@ Guards, each answering a way a waiting hook goes wrong:
   new firing replaces the previous run, so a hook on a per-turn event never piles up one waiting
   process per turn. A replaced run that already exited 2 still wakes.
 - Each file edit that fires a hook gets a revision of that file in its session. A failure delivered
-  after a newer edit of the same file reads as stale and names the newer revision
-  (``superseded_by``, asked when the wake is rendered, so a wake waiting for the turn to end is judged
-  against the edits that turn made).
+  after a newer edit of the same file reads as stale and names the newer revision. The wake only
+  starts a turn between turns, but a surface may render it as soon as it is queued, so a failure that
+  lands while its session's turn still runs is held until that turn ends (``on_session_end``) and
+  judged then against every edit the turn made (``superseded_by``, stamped into the event and asked
+  again at render time).
 - A checkpoint after ``max_consecutive_wakes`` wakes with no message from the user: that wake asks the
   model to summarize for the user and ask them to confirm or correct, and the hook is not started again
   until the user replies, so whatever it waits on stays at its source. A run already waiting at the
@@ -93,6 +95,8 @@ _quiet_skips: set = set()  # hook keys whose firing under another session's bind
 _loop_ticks_taken: dict[str, int] = {}  # session id -> the last /loop tick a turn was attributed to
 # (route, edited path) -> (latest revision, the tool call that made it): hooks firing on one edit share it
 _revisions: dict[tuple, tuple[int, str]] = {}
+_turns_running: set = set()  # routes whose turn is running: a file-edit wake waits for its end
+_held: dict[str, list] = {}  # route -> file-edit wakes held until that turn ends
 # A tick fired before this process started had its turn in the process that fired it.
 _STARTED_AT = time.time()
 _atexit_installed = False
@@ -158,6 +162,7 @@ def superseded_by(event: dict[str, Any]) -> int:
         return 0
     with _lock:
         latest = _revisions.get((str(event.get("session_key") or ""), path), (0, ""))[0]
+    latest = max(latest, int(event.get("superseded_by") or 0))  # stamped where the edits were counted
     return latest if latest > revision else 0
 
 
@@ -248,11 +253,24 @@ def _count_wake(spec: Any, run: _Run) -> int:
 
 
 def _deliver(spec: Any, event: dict[str, Any], result: dict[str, Any]) -> None:
-    from terminal_backends.process_registry import process_registry  # ~320 ms a process that never wakes never needs
     logger.info("async_rewake hook exited %d: waking session %s (event=%s command=%s, wake %d)", WAKE_EXIT_CODE,
                 event["session_key"], spec.event, spec.command, event["wake_number"])
-    process_registry.completion_queue.put({**event, "output": wake_output(result),
-                                           "elapsed": int(result["elapsed_seconds"])})
+    event = {**event, "output": wake_output(result), "elapsed": int(result["elapsed_seconds"])}
+    with _lock:
+        if event.get("edit_path") and event["session_key"] in _turns_running:
+            held = _held.setdefault(event["session_key"], [])
+            held.append(event)
+            del held[:-MAX_LIVE_RUNS]  # bounded: at most as many as could be waiting at once
+            return
+    _enqueue([event])
+
+
+def _enqueue(events: list) -> None:
+    from terminal_backends.process_registry import process_registry  # ~320 ms a process that never wakes never needs
+    for event in events:
+        if newer := superseded_by(event):
+            event["superseded_by"] = newer
+        process_registry.completion_queue.put(event)
 
 
 def _log_quiet_end(spec: Any, result: dict[str, Any]) -> None:
@@ -355,6 +373,10 @@ def cancel_session(session_ids: Iterable[Any]) -> int:
     """Stop every run fired for one of ``session_ids``. Ids only: a teardown can run under another
     session's bound key (a gateway sweep), so the key would name the wrong conversation."""
     ids = frozenset(str(s) for s in session_ids if s)
+    with _lock:  # a held failure of a session that ended is never delivered either
+        for route in [r for r, held in _held.items() if any(e["parent_session_id"] in ids for e in held) or r in ids]:
+            del _held[route]
+            _turns_running.discard(route)
     return _stop_where(lambda run: bool(run.session_ids & ids), ids)
 
 
@@ -369,6 +391,7 @@ def stop_all(*, fence: bool = True) -> int:
         _closed = _closed or fence
         doomed = list(_runs.values())
         _runs.clear()
+        _held.clear()
         for run in doomed:
             run.stopped = True
         procs = {run.proc for run in doomed if run.proc is not None} | set(_stopping)
@@ -393,6 +416,7 @@ def reset_for_tests() -> None:
     with _lock:
         _streaks.clear()
         _revisions.clear()
+        _turns_running.clear()
         _quiet_skips.clear()
         _loop_ticks_taken.clear()
         _closed = False
@@ -441,6 +465,11 @@ def _on_compaction(**kwargs: Any) -> None:
             _streaks[(key[0], new) if key[1] == old else key] = (streak, ids | {new})
         for key in [key for key in _revisions if key[0] == old]:  # edits keep counting under the new id
             _revisions[(new, key[1])] = _revisions.pop(key)
+        if old in _held:
+            _held.setdefault(new, []).extend({**e, "session_key": new} for e in _held.pop(old))
+        if old in _turns_running:
+            _turns_running.discard(old)
+            _turns_running.add(new)
         if old in _loop_ticks_taken:  # the loop migrates with the session, ticks counted on
             _loop_ticks_taken[new] = _loop_ticks_taken.pop(old)
     for run in displaced:
@@ -451,10 +480,13 @@ def _on_turn_start(**kwargs: Any) -> None:
     """A turn the user started ends every wake streak of its session. Hermes' own turns (a heartbeat,
     a background-process or delegation notice, another hook wake) do not: they are no sign of a
     person, and a heartbeat would otherwise keep the budget from ever stopping a loop."""
+    route = _route(kwargs)
+    if route is not None:
+        with _lock:
+            _turns_running.add(route[1] or route[0])
     text = _turn_text(str(kwargs.get("user_message") or ""))
     if not _from_the_user(text):
         return
-    route = _route(kwargs)
     if route is None or _taken_by_loop_tick(route[0], text):
         return
     routes = {route[1] or route[0], route[0]}
@@ -511,8 +543,22 @@ def _from_the_user(text: str) -> bool:
                                or re.match(control_frame, text, re.IGNORECASE) or text.startswith(recurring))
 
 
+def _on_turn_end(**kwargs: Any) -> None:
+    """The turn ended: deliver the file-edit failures held during it, each judged against every edit
+    the turn made."""
+    route = _route(kwargs)
+    if route is None:
+        return
+    with _lock:
+        _turns_running.discard(route[1] or route[0])
+        held = _held.pop(route[1] or route[0], [])
+    if held:
+        _enqueue(held)
+
+
 _HOUSEKEEPING = {"on_session_finalize": _on_finalize, "on_session_reset": _on_reset,
-                 "post_compaction": _on_compaction, "pre_llm_call": _on_turn_start}
+                 "post_compaction": _on_compaction, "pre_llm_call": _on_turn_start,
+                 "on_session_end": _on_turn_end}
 
 
 def install_housekeeping(manager: Any) -> None:

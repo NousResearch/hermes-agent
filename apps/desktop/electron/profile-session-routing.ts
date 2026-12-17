@@ -1,8 +1,15 @@
+import { mapWithConcurrency } from './map-with-concurrency'
+
 interface SessionListResponse {
   sessions: unknown[]
   total: number
   [key: string]: unknown
 }
+
+// How many per-profile reads may be in flight at once. Each is one request on
+// the shared 50-socket JSON pool (api-transport.ts); a gateway stall on a
+// multi-profile account used to take the whole pool in one fan-out.
+const PROFILE_READ_CONCURRENCY = 4
 
 /** HTTP status an error carries (the REST helpers stamp `err.statusCode`), NaN when none. */
 function httpStatusOf(error: unknown): number {
@@ -109,6 +116,20 @@ export function tagPrimarySessionRows(
     }
   }
 
+  const rawErrors = data && typeof data === 'object' ? (data as { errors?: unknown }).errors : null
+
+  if (Array.isArray(rawErrors)) {
+    for (const entry of rawErrors) {
+      if (entry && typeof entry === 'object') {
+        const error = entry as Record<string, unknown>
+
+        if (typeof error.connection_id !== 'string' || !error.connection_id.trim()) {
+          error.connection_id = owner
+        }
+      }
+    }
+  }
+
   return data
 }
 
@@ -182,6 +203,21 @@ function profileSessionId(row: unknown): string | null {
   return `${profile}\0${id}`
 }
 
+function connectionProfileSessionId(row: unknown): string | null {
+  const base = profileSessionId(row)
+
+  if (!base) {
+    return null
+  }
+
+  const conn =
+    row && typeof row === 'object' && 'connection_id' in row && typeof row.connection_id === 'string'
+      ? row.connection_id.trim()
+      : ''
+
+  return `${conn}\0${base}`
+}
+
 export function mergeProfileSessionWindow(rows: unknown[], offset: number, limit: number): unknown[] {
   const window = rows.slice(offset, offset + limit)
   const seenRows = new Set(window)
@@ -208,6 +244,48 @@ export function mergeProfileSessionWindow(rows: unknown[], offset: number, limit
   }
 
   return window
+}
+
+/** Keep up to `limit` recency rows per gateway connection (plus pinned backfill)
+ *  so an active local gateway never evicts a secondary remote gateway's unpinned
+ *  profiles out of the resting sidebar. Single-connection inputs match
+ *  `mergeProfileSessionWindow(rows, 0, limit)` verbatim. */
+export function mergePerConnectionSessionWindow(rows: unknown[], limit: number): unknown[] {
+  const cap = Math.max(1, limit)
+  const kept: unknown[] = []
+  const pinnedBackfill: unknown[] = []
+  const countByConn = new Map<string, number>()
+  const seenIds = new Set<string>()
+  const seenRows = new Set<unknown>()
+
+  for (const row of rows) {
+    const id = connectionProfileSessionId(row)
+
+    if ((id && seenIds.has(id)) || (!id && seenRows.has(row))) {
+      continue
+    }
+
+    if (id) {
+      seenIds.add(id)
+    } else {
+      seenRows.add(row)
+    }
+
+    const conn =
+      row && typeof row === 'object' && 'connection_id' in row && typeof row.connection_id === 'string'
+        ? row.connection_id.trim()
+        : ''
+    const used = countByConn.get(conn) ?? 0
+
+    if (used < cap) {
+      countByConn.set(conn, used + 1)
+      kept.push(row)
+    } else if (isPinned(row)) {
+      pinnedBackfill.push(row)
+    }
+  }
+
+  return [...kept, ...pinnedBackfill]
 }
 
 export interface SidebarSessionSliceParams {
@@ -1266,7 +1344,7 @@ export function composeUnifiedSessionResponse(
   total: number,
   profileTotals: Record<string, number>,
   extraErrors: Array<{ profile: string; error: string }>,
-  options: { archivedOnly?: boolean } = {}
+  options: { archivedOnly?: boolean; perConnectionWindow?: boolean } = {}
 ) {
   const baseErrors = Array.isArray((base as { errors?: unknown })?.errors)
     ? (base as { errors: Array<{ profile: string; error: string }> }).errors
@@ -1276,7 +1354,11 @@ export function composeUnifiedSessionResponse(
 
   return {
     ...(base as Record<string, unknown>),
-    sessions: options.archivedOnly ? archivedOnlyWindow(merged, offset, limit) : mergeProfileSessionWindow(merged, offset, limit),
+    sessions: options.archivedOnly
+      ? archivedOnlyWindow(merged, offset, limit)
+      : options.perConnectionWindow && offset === 0
+        ? mergePerConnectionSessionWindow(merged, limit)
+        : mergeProfileSessionWindow(merged, offset, limit),
     total,
     profile_totals: profileTotals,
     limit,
@@ -1306,14 +1388,14 @@ export async function findRemoteOwnerProfileForSession(
   params.set('limit', '200')
   params.set('offset', '0')
 
-  const matches = await Promise.all(
-    remoteProfiles.map(async profile => {
-      const list = await listForProfile(profile, params).catch(() => null)
-      const rows = Array.isArray(list?.sessions) ? (list.sessions as Array<Record<string, unknown>>) : []
+  // Bounded: each lookup is one socket from the shared 50-slot JSON pool, so a
+  // stalled multi-profile gateway must not consume the whole pool in one scan.
+  const matches = await mapWithConcurrency(remoteProfiles, PROFILE_READ_CONCURRENCY, async profile => {
+    const list = await listForProfile(profile, params).catch(() => null)
+    const rows = Array.isArray(list?.sessions) ? (list.sessions as Array<Record<string, unknown>>) : []
 
-      return rows.some(row => row?.id === sessionId || row?._lineage_root_id === sessionId) ? profile : null
-    })
-  )
+    return rows.some(row => row?.id === sessionId || row?._lineage_root_id === sessionId) ? profile : null
+  })
 
   return matches.find(profile => profile !== null) ?? null
 }
@@ -1349,15 +1431,17 @@ async function readEachProfile(
   profiles: readonly string[],
   read: (profile: string) => Promise<unknown>
 ): Promise<ProfileRead[]> {
-  return Promise.all(
-    profiles.map(async profile => {
-      try {
-        return { profile, data: (await read(profile)) as any }
-      } catch (error) {
-        return { profile, error: errorMessage(error) }
-      }
-    })
-  )
+  // Bounded: a sidebar refresh fans out over every remote profile, and each
+  // read holds one of the shared JSON pool's 50 sockets; unbounded, one stalled
+  // gateway burst starved every interactive call (#HADESK-916). Order is the
+  // profiles order, as `Promise.all` gave.
+  return mapWithConcurrency(profiles, PROFILE_READ_CONCURRENCY, async profile => {
+    try {
+      return { profile, data: (await read(profile)) as any }
+    } catch (error) {
+      return { profile, error: errorMessage(error) }
+    }
+  })
 }
 
 /** One scope's rows from offset 0 through `want`, in backend-sized pages.

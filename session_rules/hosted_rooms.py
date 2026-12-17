@@ -9,12 +9,16 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
+from itertools import chain
 from typing import Any
 
-from persistence.gateway.hosted_rooms import AuthorityHistoryError, HostedRoomError, ReplicaError, ReplicaGapError
+from persistence.gateway.hosted_rooms import (
+    AuthorityHistoryError, HostedRoomError, ReplicaError, ReplicaGapError, RoomMembershipIdentityError,
+    RoomMembershipLeadError, RoomMembershipPeerError,
+)
 
 
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
@@ -208,6 +212,44 @@ def _legacy_members_match(existing_json: str, proposed: list[dict[str, Any]]) ->
     return True
 
 
+def _kept_seat_gains_local_target(old: Mapping[str, Any], member: Mapping[str, Any]) -> bool:
+    """An older seat stored without a target may only gain its own local target, never a peer's."""
+    return old.get("target") in (None, {}) and {**old, "target": {"kind": "local", "profile": old["profile"]}} == member
+
+
+def check_member_edit(members: list[dict[str, Any]], previous: list[dict[str, Any]],
+                      former_rosters: Iterable[list[dict[str, Any]]], context: Mapping[str, str]) -> None:
+    """Refuse a roster edit that changes a kept seat, adds or drops a peer seat, gives a former
+    member's handle or id to a different Bot, or removes the lead. ``former_rosters`` is each
+    earlier ``room.members_changed`` event's ``previous_members``."""
+    proposed = {member["member_id"].casefold(): member for member in members}
+    retained = {member["member_id"].casefold(): member for member in previous}
+    for member_id, member in proposed.items():
+        old = retained.get(member_id)
+        if old == member:
+            continue
+        if (member.get("target") or {}).get("kind") == "peer" and (
+                old is None or (old.get("target") or {}).get("kind") != "peer"):
+            raise RoomMembershipPeerError("Adding a Bot from another gateway is only available when creating a room.")
+        if old is not None and not _kept_seat_gains_local_target(old, member):
+            raise RoomMembershipIdentityError("Existing member identities must be kept unchanged.")
+    if any((member.get("target") or {}).get("kind") == "peer" and member_id not in proposed
+           for member_id, member in retained.items()):
+        raise RoomMembershipPeerError("A Bot from another gateway cannot be removed from this room yet.")
+    added = {key: member for key, member in proposed.items() if key not in retained}
+    added_handles = {member["handle"].casefold(): member["member_id"] for member in added.values()}
+    for old in chain(previous, *former_rosters) if added else ():
+        owner = added_handles.get(old["handle"].casefold())
+        if owner is not None and owner != old["member_id"]:
+            raise RoomMembershipIdentityError("A former member's handle cannot be reused for a different Bot.")
+        if (member := added.get(old["member_id"].casefold())) is not None and (
+                old["member_id"] != member["member_id"] or old["profile"] != member["profile"]
+                or (old.get("target") and old["target"] != member.get("target")) or old["handle"] != member["handle"]):
+            raise RoomMembershipIdentityError("A former member's identity cannot be reused for a different Bot.")
+    if context["routing"] == "lead" and context["lead_member_id"] not in {member["member_id"] for member in members}:
+        raise RoomMembershipLeadError("Change the room's lead before removing it.")
+
+
 def room_tool_name(name: str) -> str:
     """A tool's name as a room's shared log may record it. An MCP tool is registered as
     ``mcp__<server>__<tool>``; the server is the member's own configuration, so only the last ``__``
@@ -359,9 +401,6 @@ MAX_BYTES = 128 * 1024
 MAX_STORE_BYTES = 4 * 1024 * 1024
 MAX_STORE_ROWS = 512
 SOURCE_TABLE = "hosted_room_work_records_source"
-TARGET_TABLE = "hosted_room_work_records_target"
-PENDING_TABLE = "hosted_room_work_records_pending"
-BLOCKED_DELIVERY_STATUSES = {"rejected", "needs_reauthorization", "invalid_ack", "unsupported_lineage", "invalid_work_evidence"}
 LIMITATIONS = ["process_local_approvals_not_captured", "field_journals_not_captured",
                "external_effects_not_captured", "absent_record_is_not_non_admission", "not_execution_checkpoint"]
 _PHASES = {"queued", "running", "indeterminate", "stopping", "deferred", "settled", "failed", "cancelled"}
@@ -539,7 +578,7 @@ INVALID_TABLE = "hosted_room_work_records_invalid"
 def retained_fields(table):
     fields = ["room_id", "revision", "digest", "record_json"]
     fields += ["source_table"] if table == INVALID_TABLE else ["producer_gateway_id", "producer_epoch"]
-    if table in (PENDING_TABLE, INVALID_TABLE):
+    if table == INVALID_TABLE:
         fields += ["target_install_id", "route_generation", "status"]
     return fields
 

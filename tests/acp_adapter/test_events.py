@@ -309,3 +309,67 @@ class TestToolCallsAlwaysReachATerminalStatus:
             progress("tool.completed", "terminal", None, None, is_error=True,
                      result="[Tool execution cancelled — terminal was skipped. User sent a new message]")
         assert [c.args[1].status for c in mock_conn.session_update.call_args_list] == ["failed"]
+
+
+class TestEditSnapshotFollowsSessionBackend:
+    """ACP turns run with task_id=session_id: the edit-preview snapshot resolves through it."""
+
+    @pytest.fixture
+    def terminal_state(self, monkeypatch):
+        from tools import terminal_tool
+
+        for name in ("_active_environments", "_last_activity", "_creation_locks", "_task_env_overrides",
+                     "_session_cwd", "_container_aliases"):
+            monkeypatch.setattr(terminal_tool, name, {})
+        return monkeypatch
+
+    def _start_write(self, mock_conn, loop, path):
+        meta = {}
+        with patch("acp_adapter.events._send_update"):
+            cb = make_tool_progress_cb(mock_conn, "acp-session", loop, {}, meta)
+            cb("tool.started", "write_file", None, {"path": path, "content": "new"})
+        return next(iter(meta.values()))["snapshot"]
+
+    def test_non_local_backend_takes_no_host_snapshot(self, mock_conn, event_loop_fixture, terminal_state, tmp_path):
+        terminal_state.setenv("TERMINAL_ENV", "docker")
+        host_file = tmp_path / "canary.txt"
+        host_file.write_text("host canary\n", encoding="utf-8")
+
+        assert self._start_write(mock_conn, event_loop_fixture, str(host_file)) is None
+
+    def test_local_backend_snapshots_the_file_in_the_session_cwd(
+        self, mock_conn, event_loop_fixture, terminal_state, tmp_path,
+    ):
+        from tools.terminal_tool import register_task_env_overrides
+
+        terminal_state.setenv("TERMINAL_ENV", "local")
+        project, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+        project.mkdir()
+        elsewhere.mkdir()
+        (project / "notes.txt").write_text("project copy\n", encoding="utf-8")
+        (elsewhere / "notes.txt").write_text("process cwd copy\n", encoding="utf-8")
+        terminal_state.chdir(elsewhere)
+        register_task_env_overrides("acp-session", {"cwd": str(project)})
+
+        snapshot = self._start_write(mock_conn, event_loop_fixture, "notes.txt")
+
+        assert list(snapshot.before.values()) == ["project copy\n"]
+
+    def test_auto_approved_start_diff_omits_the_host_before_state_for_a_non_local_backend(
+        self, mock_conn, event_loop_fixture, terminal_state, tmp_path,
+    ):
+        from tools.terminal_tool import register_task_env_overrides
+
+        # Only this session's task runs elsewhere; the process default stays local.
+        terminal_state.setenv("TERMINAL_ENV", "local")
+        register_task_env_overrides("acp-session", {"env_type": "docker"})
+        host_file = tmp_path / "canary.txt"
+        host_file.write_text("host canary\n", encoding="utf-8")
+
+        with patch("acp_adapter.events._send_update"), patch("acp_adapter.events.build_tool_start") as start:
+            cb = make_tool_progress_cb(mock_conn, "acp-session", event_loop_fixture, {}, {},
+                                       edit_approval_policy_getter=lambda: ("session", None))
+            cb("tool.started", "write_file", None, {"path": str(host_file), "content": "new"})
+
+        proposal = start.call_args.kwargs["edit_diff"]
+        assert proposal is not None and proposal.old_text is None

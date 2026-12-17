@@ -640,19 +640,26 @@ class BackupAdmin(AdminFile):
         try:
             if not _safe_copy_db(source, staged):
                 raise RuntimeError("SQLite safe copy failed; previous emergency snapshots were retained")
-            connection = sqlite3.connect(str(staged))  # health: allow HX015 -- staged copy written by this function
-            try:
-                result = connection.execute("PRAGMA quick_check").fetchall()
-                if result != [("ok",)]:
-                    raise RuntimeError(f"SQLite snapshot integrity check failed: {result}")
-            finally:
-                connection.close()
             size = staged.stat().st_size
+            if size > DEFAULT_INTEGRITY_CHECK_MAX_BYTES:
+                verdict = verify_sqlite_integrity(staged, run_pragma=False, max_bytes=DEFAULT_INTEGRITY_CHECK_MAX_BYTES)
+                if verdict["valid"] is not True:
+                    raise RuntimeError(f"SQLite snapshot integrity check failed: {verdict['message']}")
+            else:
+                connection = sqlite3.connect(str(staged))  # health: allow HX015 -- staged copy written by this function
+                try:
+                    result = connection.execute("PRAGMA quick_check").fetchall()
+                    if result != [("ok",)]:
+                        raise RuntimeError(f"SQLite snapshot integrity check failed: {result}")
+                finally:
+                    connection.close()
             os.replace(staged, destination)
         finally:
             staged.unlink(missing_ok=True)
-            # A copy stopped mid-write leaves the staging copy's rollback journal behind too.
-            Path(f"{staged}-journal").unlink(missing_ok=True)
+            # A copy stopped mid-write leaves the staging copy's rollback journal behind too, and the
+            # read-only probe of a WAL-mode copy leaves its -wal/-shm.
+            for sidecar in ("-journal", "-wal", "-shm"):
+                Path(f"{staged}{sidecar}").unlink(missing_ok=True)
         for old in sorted(home.glob(f"{prefix}*.bak"), reverse=True)[2:]:
             try:
                 old.unlink()

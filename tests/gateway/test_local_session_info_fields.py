@@ -71,6 +71,39 @@ async def test_an_unresolved_route_provider_is_left_out_not_sent_empty(tmp_path,
         await owner.close()
         store.close_all_db_handles()
 
+
+@pytest.mark.asyncio
+async def test_session_info_reports_the_frozen_terminal_backend(tmp_path, monkeypatch):
+    """Regression for #150273: clients gate Files/Git on ``terminal_backend == 'local'``, so the gateway
+    reports it from the session's frozen terminal policy, never the gateway process's own backend."""
+    import dataclasses
+    import json
+
+    from gateway.session_contract import SessionRef
+    from gateway.session_local import local_session_info
+    from tests.gateway.test_session_create_tier_cwd import _owner
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv('TERMINAL_ENV', raising=False)
+    store, runner, authority, owner = _owner(tmp_path / 'owner', monkeypatch, {'model': {'default': 'm'}})
+    try:
+        created = await owner.dispatch({'id': 'c1', 'method': 'session.create', 'params': {
+            'request_id': 'c1', 'source': 'gui', 'cwd': str(tmp_path), 'toolsets': [],
+        }})
+        ref = SessionRef(authority.profile_id, created['result']['session_id'])
+        monkeypatch.setenv('TERMINAL_ENV', 'ssh')  # the gateway host's backend must not leak in
+        assert local_session_info(authority, ref)['terminal_backend'] == 'local'
+        policies = runner.adapters[Platform.LOCAL].policies
+        chat_id = authority.sessions[ref.session_id].source.chat_id
+        policies[chat_id] = dataclasses.replace(policies[chat_id], terminal_json=json.dumps({'TERMINAL_ENV': 'Docker'}))
+        info = local_session_info(authority, ref)
+        assert info['terminal_backend'] == 'docker'
+        from tui_gateway.contracts.registry import CANONICAL_METHODS
+        CANONICAL_METHODS['session.info'].result.model_validate({**info, 'profile_name': 'default'})
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
 @pytest.mark.asyncio
 async def test_local_viewer_title_republishes_session_info(monkeypatch):
     import asyncio

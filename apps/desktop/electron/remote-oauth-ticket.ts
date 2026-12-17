@@ -1,4 +1,5 @@
 import { makeNousCloudBackendDownError } from './backend-health'
+import { isCloudMachineNotRunning, isCloudSignInRequired } from './cloud-auth-errors'
 import { gatewayTicketFailure, gatewayTicketTransportMessage } from './connection-config'
 import { oauthTicketFailureAuthMessage } from './native-auth-decisions'
 
@@ -27,6 +28,13 @@ export async function resolveRemoteOauthTicket(
   try {
     return await deps.mintGatewayWsTicket(baseUrl, headers)
   } catch (error) {
+    // A Cloud machine's refused Nous login reaches the renderer as itself (the one sign-in prompt),
+    // never reworded as a hand-added gateway's own "not signed in"; a stopped one, never as a
+    // "could not reach" the renderer would wait out as a cold start.
+    if (isCloudSignInRequired(error) || isCloudMachineNotRunning(error)) {
+      throw error
+    }
+
     // Transport faults keep one headline ("could not reach") but the copy now
     // names the actual failure class — timeout/DNS vs connection refused vs
     // an HTTP fault — so fleet logs stop hiding three different upstream
@@ -35,5 +43,22 @@ export async function resolveRemoteOauthTicket(
       makeNousCloudBackendDownError(baseUrl, error) ??
       gatewayTicketFailure(error, oauthTicketFailureAuthMessage(hadNativeSession), gatewayTicketTransportMessage(error))
     )
+  }
+}
+
+export async function withRosterEnumerationDeadline<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('roster enumeration timed out')), timeoutMs)
+      })
+    ])
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer)
+    }
   }
 }

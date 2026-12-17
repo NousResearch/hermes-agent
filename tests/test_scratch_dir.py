@@ -84,6 +84,82 @@ def _idle_entry(scratch: Path, name: str) -> Path:
     return entry
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("running_service", [False, True], ids=["booting", "running-service"])
+def test_prune_leaves_no_zombie_with_a_launcher_that_never_spawns_again(tmp_path, running_service):
+    """A long-lived launcher must not need another Popen to reap its completed prune, whether the
+    pass was handed to init (a booting process) or kept and waited for (a running service)."""
+    scratch = get_scratch_dir(tmp_path, prune=False)
+    doomed = _idle_entry(scratch, "idle")
+    launcher = """
+import sys
+from pathlib import Path
+import psutil
+from hermes_constants_scratch_detach import spawn_prune
+from tests.waiting import wait_until
+
+scratch, doomed = map(Path, sys.argv[1:3])
+log_file = scratch.parent.parent / "logs" / "scratch-prune.log"
+spawn_prune(scratch, running_service=sys.argv[3] == "True")
+wait_until(lambda: log_file.exists() and f"removed {str(doomed)!r} (" in
+           log_file.read_text(encoding="utf-8-sig"), timeout=60, what="the idle entry removal")
+
+def child_states():
+    states = []
+    for child in psutil.Process().children():
+        try:
+            states.append(child.status())
+        except psutil.NoSuchProcess:  # collected between the listing and this read
+            pass
+    return states
+
+wait_until(lambda: all(state == psutil.STATUS_ZOMBIE for state in child_states()),
+           timeout=60, what="the prune child exiting")
+# A finished child is a zombie for an instant before it is collected: bounded, never forever.
+wait_until(lambda: not child_states(), timeout=15, what="the completed prune child being collected, it is still a zombie")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", launcher, str(scratch), str(doomed), str(running_service)],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "HERMES_HOME": str(tmp_path)},
+        capture_output=True, text=True, timeout=150, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not doomed.exists()
+
+
+@pytest.mark.platforms("posix")
+def test_a_launcher_that_replaces_itself_right_after_a_boot_pass_keeps_no_zombie(tmp_path):
+    """The container case: `hermes gateway run` starts the boot-time pass and at once replaces
+    itself with `sleep infinity`. A thread cannot wait across that replacement and `sleep` never
+    collects a child, so the pass must not be this process's child when it ends."""
+    scratch = get_scratch_dir(tmp_path, prune=False)
+    doomed = _idle_entry(scratch, "idle")
+    log_file = tmp_path / "logs" / "scratch-prune.log"
+    launcher = ("import os, sys; from pathlib import Path; "
+                "from hermes_constants_scratch_detach import spawn_prune; "
+                "spawn_prune(Path(sys.argv[1])); os.execvp('sleep', ['sleep', '600'])")
+    with open(tmp_path / "launcher.err", "wb") as err:
+        proc = subprocess.Popen([sys.executable, "-c", launcher, str(scratch)],
+                                cwd=Path(__file__).resolve().parents[1],
+                                env={**os.environ, "HERMES_HOME": str(tmp_path)},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+    try:
+        replaced = psutil.Process(proc.pid)
+        wait_until(lambda: proc.poll() is not None or replaced.name() == "sleep", timeout=60,
+                   what="the launcher replacing itself with sleep")
+        assert proc.poll() is None, (tmp_path / "launcher.err").read_text(encoding="utf-8", errors="replace")
+        wait_until(lambda: log_file.exists() and f"removed {str(doomed)!r} (" in
+                   log_file.read_text(encoding="utf-8-sig"), timeout=60, what="the idle entry removal")
+        # The pass ends a moment after its removal line. Left as a child of `sleep` it stays there for good.
+        wait_until(lambda: not replaced.children(), timeout=15,
+                   what="the finished pass leaving the replaced launcher's children, it is a zombie there")
+        assert proc.poll() is None and not doomed.exists()
+    finally:
+        proc.kill()
+        proc.wait()
+
+
 def test_a_short_lived_process_still_completes_its_due_prune(tmp_path):
     """A `hermes` command that exits right after boot still gets its pass: the detached child
     removes the idle entry of the (routed) home the command resolved, after the command is gone,

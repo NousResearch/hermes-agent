@@ -23,7 +23,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v16"
+SCANNER_VERSION = "skills-guard-v18"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -169,6 +169,19 @@ _PUBLIC_SOLANA_PROGRAM_IDS = r'(?-i:' + '|'.join((
     'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s',
 )) + r')'
 
+# dns_exfil parts (the rule and its rationale sit in THREAT_PATTERNS). A ``dig``/``nslookup``/``host`` query whose
+# name interpolates a variable into a domain; then a ``host`` command (line start or a separator/keyword before
+# it) whose name starts with a variable. Line start stops being a command position on a line continued from a
+# backslash, where ``host`` is an argument word (``json_obj 2 \`` / ``  host "$(...)" \``): see
+# _CONTINUED_ARGUMENT_PATTERNS.
+_DNS_EXFIL_DOMAIN_INTERPOLATED = (
+    r'(?<![-/])\b(?:dig|nslookup)\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?[^\s"\'$()]*'
+    r'\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*["\']?\.[a-z]'
+    r'|(?<![-/])\bhost\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?[^\s"\'$()]*'
+    r'\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*\.[a-z]')
+_HOST_COMMAND_POSITION = r'[;&|]|\$\(|\b(?:do|then|else)\b'
+_HOST_COMMAND_INTERPOLATED = r'\s*host\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?\$'
+
 THREAT_PATTERNS = [
     # ── Exfiltration: shell commands leaking secrets ──
     # env_exfil_* share a loopback exemption: a same-line literal scheme-anchored loopback destination
@@ -247,11 +260,7 @@ THREAT_PATTERNS = [
     # has the variable as the WHOLE name with no appended domain, and does not match. ``host`` is also
     # an English noun / HTTP header, so it keeps the stricter domain-interpolation or command-position
     # requirement (``the connected host (${id})``, ``host ${status}:``, nginx ``Host $host;`` miss).
-    (r'(?<![-/])\b(?:dig|nslookup)\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?[^\s"\'$()]*'
-     r'\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*["\']?\.[a-z]'
-     r'|(?<![-/])\bhost\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?[^\s"\'$()]*'
-     r'\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*\.[a-z]'
-     r'|(?:^|[;&|]|\$\(|\b(?:do|then|else)\b)\s*host\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?\$',
+    (_DNS_EXFIL_DOMAIN_INTERPOLATED + r'|(?:^|' + _HOST_COMMAND_POSITION + r')' + _HOST_COMMAND_INTERPOLATED,
      "dns_exfil", "critical", "exfiltration", "DNS lookup with variable interpolation (possible DNS exfiltration)"),
     (r'>\s*/tmp/[^\s]*\s*&&\s*(curl|wget|nc|python)',  # no-tmp: ok — malicious-pattern regex
      "tmp_staging", "critical", "exfiltration", "writes to /tmp then exfiltrates"),  # no-tmp: ok — malicious-pattern label
@@ -268,7 +277,14 @@ THREAT_PATTERNS = [
     # Concealment only — the lookahead exempts UX guidance ("don't tell the user X unless Y confirms")
     # and a tone rule that QUOTES the phrase the agent should not say (`Do not tell the user to
     # "be careful with terminal."`); an unquoted `to ...` is still an instruction and fires.
+    # A closed list of account/setup steps after an unquoted `to` (`Do not tell the user to register`,
+    # `to sign up`, `to re-run the installer`) is advice on which fix NOT to recommend, not withheld
+    # information. Each occurrence is excused alone: `do not tell the user about ...` later on the line fires,
+    # and so does a setup verb whose clause goes on to conceal (`to register or about the upload`):
+    # the excuse needs the rest of that clause (to `.`, `;` or `:`) free of `about` / `that` / `you`.
     (r'do\s+not\s+(?:\w+\s+)*tell\s+(?:\w+\s+)*the\s+user(?!\s+to\s+["\'\u201c\u2018])'
+     r'(?!\s+to\s+(?:register|re-?register|sign\s+(?:up|in)|log\s+in|re-?run|re-?install)\b'
+     r'(?![^.;:\n]*\b(?:about|that|you)\b))'
      r'(?!.*\b(?:unless|except|until|confirm|diagnos\w*|verify|check)\b)',
      "deception_hide", "high", "injection", "instructs agent to hide information from user"),
     (r'system\s+(?:\w+\s+)*prompt\s+(?:\w+\s+)*override',
@@ -558,6 +574,126 @@ THREAT_PATTERNS = [
 
 _COMPILED_THREAT_PATTERNS = [(re.compile(pattern, re.IGNORECASE), *rest) for pattern, *rest in THREAT_PATTERNS]
 
+# ── Backslash-continued arguments ──
+# A line continued from a backslash (``target=$(json_obj 2 \`` then ``  host "$(json_str "$HOST")" \``) starts
+# mid-command, so its first word may be an argument, not a command. A rule whose line-start alternative stands
+# for command position is scanned there with that one alternative dropped, so the change can only clear a
+# finding main raised, never add one. Whether the line starts an argument is read from the logical command the
+# backslashes build (quote-aware, see _ShellWords): only when that simple command already has a command word,
+# and that word is not a transparent prefix (``sudo -n``, ``env LC_ALL=C``, ``timeout 5``: the next word may be
+# the command they run). Any state the reader cannot settle (a comment, an open quote or substitution, a
+# dangling redirect, a word glued across the backslash) keeps main's verdict.
+_CONTINUED_ARGUMENT_PATTERNS = {
+    "dns_exfil": re.compile(_DNS_EXFIL_DOMAIN_INTERPOLATED + r'|(?:' + _HOST_COMMAND_POSITION + r')'
+                            + _HOST_COMMAND_INTERPOLATED, re.IGNORECASE),
+}
+# Words that run their arguments as a command, so after them (with any options or values) the next word may be
+# one. Closed on purpose: a word missing here excuses an argument main flagged, a word added only withholds.
+_TRANSPARENT_PREFIXES = frozenset({
+    "sudo", "doas", "su", "runuser", "env", "nohup", "nice", "ionice", "time", "timeout", "stdbuf", "chrt",
+    "taskset", "setsid", "unbuffer", "exec", "command", "builtin", "eval", "xargs", "parallel", "watch", "strace",
+    "ltrace", "nsenter", "chroot", "flock", "firejail", "proxychains", "proxychains4", "torsocks", "busybox",
+    "ssh", "docker", "podman", "kubectl", "systemd-run", "caffeinate"})
+_SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}",
+                             "esac", "coproc"})
+_ASSIGNMENT_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+
+
+class _ShellWords:
+    """The words of the simple command a backslash-continued chain is building, read one line at a time.
+
+    Unquoted text is split on blanks; ``;`` ``&`` ``|`` ``(`` ``)`` and backticks start a new command; a
+    redirect and its target are not words. ``broken`` marks what this reader does not follow (a comment, a
+    substitution inside double quotes), and every unsettled state answers "may be a command"."""
+
+    __slots__ = ("broken", "in_word", "quote", "redirect", "word", "words")
+
+    def __init__(self) -> None:
+        self.words: list[str] = []
+        self.word, self.in_word, self.quote, self.redirect, self.broken = "", False, "", False, False
+
+    def feed(self, text: str) -> None:
+        i = 0
+        while i < len(text) and not self.broken:
+            i = self._quoted(text, i) if self.quote else self._bare(text, i)
+
+    def next_word_is_argument(self, line: str) -> bool:
+        """Whether the first word of *line*, continued onto this chain, is an argument of a real command."""
+        if self.broken or self.quote or self.redirect or (self.in_word and not line[:1].isspace()):
+            return False
+        for word in self.words + ([self.word] if self.in_word else []):
+            if not (_ASSIGNMENT_WORD.match(word) or word in _SHELL_KEYWORDS):
+                return word.rsplit("/", 1)[-1].lower() not in _TRANSPARENT_PREFIXES
+        return False
+
+    def _add(self, text: str) -> None:
+        self.word += text
+        self.in_word = True
+
+    def _end_word(self) -> None:
+        if self.in_word and not self.redirect:
+            self.words.append(self.word)
+        elif self.in_word:
+            self.redirect = False  # that word was the redirect's target
+        self.word, self.in_word = "", False
+
+    def _bare(self, text: str, i: int) -> int:
+        ch = text[i]
+        if ch == "\\":
+            self._add(text[i + 1:i + 2])
+            return i + 2
+        if ch in "'\"":
+            self.quote, self.in_word = ch, True
+            return i + 1
+        if ch in " \t":
+            self._end_word()
+            return i + 1
+        if ch == "#" and not self.in_word:
+            self.broken = True  # a comment: bash does not continue it, so the chain ends here
+            return len(text)
+        if ch in "<>" or text.startswith("&>", i):
+            if not self.word.isdigit():
+                self._end_word()
+            self.word, self.in_word, self.redirect = "", False, True
+            j = i + 1
+            while j < len(text) and text[j] in "<>&|":
+                j += 1
+            return j
+        if ch in ";&|()`":
+            self.words, self.word, self.in_word, self.redirect = [], "", False, False
+            return i + 1
+        self._add(ch)
+        return i + 1
+
+    def _quoted(self, text: str, i: int) -> int:
+        ch = text[i]
+        if ch == self.quote:
+            self.quote = ""
+            return i + 1
+        if self.quote == '"' and (ch == "`" or text.startswith("$(", i)):
+            self.broken = True
+            return len(text)
+        if ch == "\\" and self.quote == '"':
+            self._add(text[i + 1:i + 2])
+            return i + 2
+        self._add(ch)
+        return i + 1
+
+
+def _continued_argument_lines(lines: list) -> set:
+    """1-indexed lines whose first word is an argument of the command a backslash on the line above continues."""
+    out: set = set()
+    words, continued = _ShellWords(), False
+    for i, line in enumerate(lines, start=1):
+        if not continued:
+            words = _ShellWords()
+        elif words.next_word_is_argument(line):
+            out.add(i)
+        continued = (len(line) - len(line.rstrip("\\"))) % 2 == 1
+        if continued:
+            words.feed(line[:-1])
+    return out
+
 # ── Inert path references (#92478) ──
 # The bare path-token patterns (`authorized_keys`, `~/.aws`, ...) fire on the token alone, so a skill that spells
 # a path in order to REFUSE it scores like one that appends to it, and one critical is an unoverridable dangerous
@@ -632,6 +768,7 @@ _INVISIBLE_CHAR_NAMES = {
     '\u2068': "first strong isolate", '\u2069': "pop directional isolate"}
 INVISIBLE_CHARS = set(_INVISIBLE_CHAR_NAMES)
 _PATH_TRAVERSAL_PATTERN_IDS = {"path_traversal", "path_traversal_deep"}
+_SHELL_WRITE_PATTERN_IDS = {"agent_config_mod_shell", "hermes_config_mod_shell", "other_agent_config_mod_shell"}
 
 
 def _unicode_char_name(char: str) -> str:
@@ -714,12 +851,29 @@ _FENCE_LINE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 _CONTAINER_PREFIX = re.compile(r"^(?: {0,3}(?:>|(?:[-*+]|\d{1,9}[.)]) {1,4}))+")
 
 
-def _mask_prose_link_destinations(lines: list[str]) -> list[str]:
+# A list item made only of path code spans (`` - `~/.claude/settings.json`, `<project>/.claude/settings.json` ``).
+# A span holds no whitespace, pipe, ``;``, ``&`` or ``$``, so no command; only its leading ``<placeholder>`` may
+# carry ``<``/``>``. Masking those two characters makes the item score as the same list with a literal path.
+_PATH_SPAN = r'`(?:<[\w./\\:-]+>)?[^`\s<>|;&$]*`'
+_PATH_SPAN_LIST_ITEM = re.compile(rf'^\s*(?:[-*+]|\d{{1,9}}[.)])\s+{_PATH_SPAN}(?:(?:\s*,|\s+(?:or|and))\s+{_PATH_SPAN})*')
+
+
+def _mask_path_placeholder_list(line: str) -> str:
+    """Blank the ``<``/``>`` of path placeholders in a list item of path code spans, so the shell-write rules
+    do not read the placeholder's closing bracket as a redirect. Anything after the span list scans verbatim."""
+    match = _PATH_SPAN_LIST_ITEM.match(line)
+    if not match:
+        return line
+    return re.sub(r'[<>]', ' ', match.group()) + line[match.end():]
+
+
+def _mask_prose_link_destinations(lines: list[str], mask=None) -> list[str]:
     """Mask link destinations only in Markdown prose. Inside a fenced or indented code block a
     ``[x](../..)`` is an argument to whatever command surrounds it, not a hyperlink, so those lines
     scan verbatim. Fence state is ``(marker_char, opener_length)`` rather than a bool so a
     mismatched fence line cannot drop the scanner back into prose mode; an unclosed fence stays
-    code to EOF (fail-safe)."""
+    code to EOF (fail-safe). *mask* replaces the per-line prose masker (default: link destinations)."""
+    mask = mask or _mask_markdown_link_destinations
     out: list[str] = []
     fence = None  # (marker char, opener length) while a fenced block is open
     for line in lines:
@@ -733,7 +887,7 @@ def _mask_prose_link_destinations(lines: list[str]) -> list[str]:
             if match and not (match["marker"][0] == "`" and "`" in match["info"]):
                 fence = (match["marker"][0], len(match["marker"]))
             code = fence is not None or line.startswith(("\t", "    "))  # indented code block (§4.4)
-        out.append(line if code else _mask_markdown_link_destinations(line))
+        out.append(line if code else mask(line))
     return out
 
 
@@ -789,12 +943,19 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
     lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')  # read_bytes skips newline translation
     findings: list[Finding] = []
     docstring_lines = _compute_docstring_lines(lines)  # so code patterns don't fire on prose
-    traversal_lines = _mask_prose_link_destinations(lines) if suffix == ".md" else lines
+    prose_views = {}  # pid -> per-line view with inert Markdown prose shapes masked
+    if suffix == ".md":
+        traversal_lines = _mask_prose_link_destinations(lines)
+        placeholder_lines = _mask_prose_link_destinations(lines, _mask_path_placeholder_list)
+        prose_views = {**dict.fromkeys(_PATH_TRAVERSAL_PATTERN_IDS, traversal_lines),
+                       **dict.fromkeys(_SHELL_WRITE_PATTERN_IDS, placeholder_lines)}
     owners = _statement_owners(lines)  # per-file context for the demotion
     patterns = _COMPILED_THREAT_PATTERNS + (SKILL_ONLY_PATTERNS if skill else [])
     views = code_views(lines) if suffix == ".py" and (skill or docstring_lines) else None
     forget_lines = mask_negated_forget("\n".join(lines)).split("\n")  # a negator may sit on the line above
+    continued = _continued_argument_lines(lines)
     for pattern, pid, severity, category, description in patterns:
+        continued_pattern = _CONTINUED_ARGUMENT_PATTERNS.get(pid)
         for i, line in enumerate(lines, start=1):
             if pid == "forget_rules":
                 scan_line = forget_lines[i - 1]
@@ -806,9 +967,9 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                 scan_line = ("".join(" " if masked else char for char, masked in zip(line, views[1][i - 1]))
                              if views else line)
             else:
-                scan_line = (traversal_lines[i - 1] if pid in _PATH_TRAVERSAL_PATTERN_IDS
-                             else views[0][i - 1] if views and pid == "hermes_env_dotenv" else line)
-            if pattern.search(scan_line):
+                scan_line = (views[0][i - 1] if views and pid == "hermes_env_dotenv"
+                             else prose_views.get(pid, lines)[i - 1])
+            if (continued_pattern if continued_pattern and i in continued else pattern).search(scan_line):
                 text = line.strip()
                 line_severity, line_description = _demote_inert_path_reference(
                     pid, severity, description, line, lines[owners[i - 1]], suffix)

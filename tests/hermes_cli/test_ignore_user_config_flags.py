@@ -134,10 +134,11 @@ class TestIgnoreUserConfigDelegationDefault:
     delegation reader must give the same cap as ``DEFAULT_CONFIG``."""
 
     def test_builtin_delegation_default_matches_the_delegate_tool_default(self):
-        """The shared default a `--ignore-user-config` run uses is the delegate tool's own default."""
-        from agent.subagents.spawn import DEFAULT_MAX_ITERATIONS
+        """The shared default a `--ignore-user-config` run uses resolves like the delegate tool's own reader."""
+        from hermes_cli.config import resolve_turn_limit
+        from agent.subagents.config import _get_max_iterations
 
-        assert DEFAULT_MAX_ITERATIONS == _default("delegation", "max_iterations")
+        assert _get_max_iterations() == resolve_turn_limit(_default("delegation", "max_iterations"))
 
     def test_ignore_user_config_resolves_the_shared_iteration_cap(self, tmp_path):
         """Fresh startup sees the user cap without the flag and the shared cap with it."""
@@ -175,10 +176,10 @@ class TestIgnoreUserConfigDelegationDefault:
 
         body = (Path(__file__).resolve().parents[2] / "cli-config.yaml.example").read_text(
             encoding="utf-8")
-        documented = re.search(r"max_iterations: (\d+)\s+#.*\(default: (\d+)\)", body)
+        documented = re.search(r"max_iterations: (\w+)\s+#.*\(default: (\w+)", body)
         assert documented is not None
         default = _default("delegation", "max_iterations")
-        assert [int(n) for n in documented.groups()] == [default, default]
+        assert [None if n == "null" else int(n) for n in documented.groups()] == [default, default]
 
 
 class TestSharedDefaults:
@@ -193,7 +194,7 @@ class TestSharedDefaults:
 
     def test_classic_cli_defaults_are_the_shared_defaults(self, tmp_path, monkeypatch):
         """An empty config.yaml gives ``hermes chat`` the turn cap and subagent cap that load_config
-        (gateway, TUI, dashboard) gives: unlimited and 250."""
+        (gateway, TUI, dashboard) gives: both unlimited."""
         from hermes_cli.config import load_config
 
         self._home(tmp_path, monkeypatch)

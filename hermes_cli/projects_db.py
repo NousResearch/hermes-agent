@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Optional
 
+from agent.session_worktrees import git_toplevel, main_checkout
+from hermes_cli import profiles
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing, open_db, write_txn
 from hermes_constants import get_hermes_home
 
@@ -285,6 +287,28 @@ def is_active_project_id(home: Path | str, project_id: str) -> bool:
         conn.close()
 
 
+def active_project_primary_path(home: Path | str, project_id: str) -> Optional[str]:
+    """The primary folder of the unarchived project *project_id* in ``<home>/projects.db`` when it is
+    an existing directory, else None. Read-only, like :func:`is_active_project_id`."""
+    if not isinstance(project_id, str) or not project_id.strip():
+        return None
+    db_path = Path(home) / "projects.db"
+    if not db_path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return None
+    try:
+        row = conn.execute("SELECT primary_path FROM projects WHERE id = ? AND archived = 0", (project_id,)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    path = row[0] if row else None
+    return path if isinstance(path, str) and path and os.path.isdir(path) else None
+
+
 def get_project(conn: sqlite3.Connection, id_or_slug: str) -> Optional[Project]:
     """Look up a project by id first, then by slug."""
     row = (
@@ -292,6 +316,66 @@ def get_project(conn: sqlite3.Connection, id_or_slug: str) -> Optional[Project]:
         or conn.execute("SELECT * FROM projects WHERE slug = ?", (str(id_or_slug).lower(),)).fetchone()
     )
     return None if row is None else _load_project(conn, row)
+
+
+_PROFILE_PROJECT_COLUMNS = "id, slug, name, primary_path"
+
+
+def _profile_project_rows(profile: str, where: str, params: tuple) -> list[sqlite3.Row]:
+    """``projects`` rows (identity + primary path ONLY) from another agent's store, read-only.
+
+    The one cross-profile read Kanban needs: a board is shared by every agent while projects are
+    per-agent, so the picker and a board's recorded owner name a project in a store other than the
+    request's. Nothing else of that profile is opened, bound or returned, and a missing, invalid or
+    unreadable store reads as no projects (never created, never migrated).
+    """
+    if not profiles.profile_exists(profile):
+        return []
+    db_path = profiles.get_profile_dir(profile) / "projects.db"
+    if not db_path.is_file():
+        return []
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return []
+    conn.row_factory = sqlite3.Row
+    try:
+        return conn.execute(f"SELECT {_PROFILE_PROJECT_COLUMNS} FROM projects WHERE {where}", params).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def _profile_project(row: sqlite3.Row) -> Project:
+    return Project(id=row["id"], slug=row["slug"], name=row["name"], created_at=0,
+                   primary_path=row["primary_path"] or None)
+
+
+def list_profile_projects(profile: str) -> list[Project]:
+    """Live projects of agent ``profile`` (id, slug, name, primary path only)."""
+    rows = _profile_project_rows(profile, "archived = 0 ORDER BY created_at ASC", ())
+    return [_profile_project(r) for r in rows]
+
+
+def list_agent_projects() -> list[tuple[str, Project]]:
+    """``(agent, project)`` for every agent's live projects, ``default`` first."""
+    return [(name, p) for name in profiles.list_profile_names() for p in list_profile_projects(name)]
+
+
+def canonical_agent(name: str) -> str:
+    """The canonical agent (profile) name a project owner is stored under; ValueError if invalid."""
+    return profiles.normalize_profile_name(name)
+
+
+def get_profile_project(profile: str, id_or_slug: str) -> Optional[Project]:
+    """Agent ``profile``'s live project by id, then slug (id, slug, name, primary path only)."""
+    ref = str(id_or_slug or "").strip()
+    if not ref:
+        return None
+    rows = (_profile_project_rows(profile, "archived = 0 AND id = ?", (ref,))
+            or _profile_project_rows(profile, "archived = 0 AND slug = ?", (ref.lower(),)))
+    return _profile_project(rows[0]) if rows else None
 
 
 def update_project(
@@ -453,19 +537,27 @@ def clear_discovered_repos(conn: sqlite3.Connection, *, policy_key: Optional[str
         _clear_repos_locked(conn, True, policy_key)
 
 
+class DiscoveryPolicyChanged(RuntimeError):
+    """The discovery cache was reconciled to another policy while a scan for this one ran."""
+
+
 def record_discovered_repos(
     conn: sqlite3.Connection, repos: Iterable[tuple[str, Optional[str]]], *, replace: bool = False,
-    policy_key: Optional[str] = None,
+    policy_key: Optional[str] = None, only_if_current_policy: bool = False,
 ) -> int:
     """Persist scanned ``(root, label)`` repo roots (normalized; label falls back to basename) and
     return the row count. ``replace`` = authoritative fresh scan: stale rows are deleted first so old
-    eval/worktree noise doesn't live forever."""
+    eval/worktree noise doesn't live forever. ``only_if_current_policy``: the rows come from a scan
+    of ``policy_key``, so raise :class:`DiscoveryPolicyChanged` and write nothing when the cache was
+    reconciled to another policy meanwhile (checked inside the write transaction)."""
     now = _now()
     rows = [
         (norm, label or os.path.basename(norm) or norm, now)
         for norm, label in ((_normalize_path(root), label) for root, label in repos) if norm
     ]
     with write_txn(conn):
+        if only_if_current_policy and get_discovery_policy_key(conn) not in (None, policy_key):
+            raise DiscoveryPolicyChanged(policy_key)
         if replace:
             conn.execute("DELETE FROM discovered_repos")
         if rows:
@@ -483,22 +575,46 @@ def list_discovered_repos(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT root, label, last_seen FROM discovered_repos ORDER BY last_seen DESC").fetchall()]
 
 
+def _main_clone_path(target: str, folders: Iterable[str]) -> Optional[str]:
+    """``target`` translated into its repository's main clone when it sits in a linked worktree
+    (``<main>/<same relative path>``), else None. Read from the worktree's own git metadata (its
+    ``commondir``), never from a remote URL, so a separate clone of the same remote never maps here."""
+    top = git_toplevel(target)
+    if top is None:
+        return None
+    main = main_checkout(top, folders=folders)
+    if os.path.normcase(main) == os.path.normcase(top):
+        return None
+    rel = os.path.relpath(os.path.realpath(target), top)
+    return _normalize_path(main if rel == os.curdir else os.path.join(main, rel))
+
+
 def project_for_path(conn: sqlite3.Connection, path: str, *, include_archived: bool = False) -> Optional[Project]:
     """Return the project owning ``path``: a folder owns it when equal or an ancestor, and the longest
-    folder wins so nested projects resolve to the innermost one."""
+    folder wins so nested projects resolve to the innermost one. A linked git worktree outside every
+    folder resolves as the same path inside its main clone, so a project keeps its chats across
+    ``git worktree add``/``remove`` wherever the worktree lives."""
     if not str(path or "").strip():
         return None
+    rows = conn.execute(
+        "SELECT pf.project_id AS pid, pf.path AS folder, p.archived FROM project_folders pf "
+        "JOIN projects p ON p.id = pf.project_id"
+    ).fetchall()
+    folders = [(r["folder"], r["pid"]) for r in rows if include_archived or not r["archived"]]
+
+    def owner(target: str, candidates: Iterable[tuple[str, str]]) -> Optional[str]:
+        matches = ((folder, pid) for folder, pid in candidates
+                   if target == folder or target.startswith(folder.rstrip("/\\") + os.sep))
+        return max(matches, key=lambda match: len(match[0]), default=("", None))[1]
+
     target = _normalize_path(path)
-    sql = "SELECT pf.project_id AS pid, pf.path AS folder FROM project_folders pf JOIN projects p ON p.id = pf.project_id"
-    if not include_archived:
-        sql += " WHERE p.archived = 0"
-
-    def owns(folder: str) -> bool:
-        stem = folder.rstrip("/\\")
-        return target == folder or target.startswith(stem + os.sep) or target.startswith(stem + "/")
-
-    owners = [row for row in conn.execute(sql).fetchall() if owns(row["folder"])]
-    return get_project(conn, max(owners, key=lambda r: len(r["folder"]))["pid"]) if owners else None
+    pid = owner(target, folders)
+    if not pid and folders:
+        # Archived checkout pointers still identify the repo, but cannot win the lookup.
+        main_path = _main_clone_path(target, (r["folder"] for r in rows))
+        if main_path:
+            pid = owner(main_path, ((os.path.realpath(folder), pid) for folder, pid in folders))
+    return get_project(conn, pid) if pid else None
 
 
 def branch_name_for(project: Project, task_id: str, *, title: str = "") -> str:

@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -55,11 +56,17 @@ async function renderQr(payload: string): Promise<string> {
 }
 
 export interface TelegramQrSetupProps {
+  /** The sheet's footer element the ready-state actions render into (HADESK-411). */
+  actionsSlot?: HTMLElement | null
   /** Called after the backend wrote the token + allowlist; receives the restart outcome. */
   onApplied: (result: TelegramOnboardingApplyResponse) => void
+  /** The pairing reached "Bot created": the sheet hides its generic Save footer. */
+  onReadyChange?: (ready: boolean) => void
   platform: MessagingPlatformInfo
   /** Request-shaped profile scope (undefined → active profile). */
   scopeProfile: ProfileScope | undefined
+  /** The 640px drawer hides the QR once the bot exists and portals its actions to the footer. */
+  variant?: 'classic' | 'sheet'
 }
 
 /**
@@ -68,7 +75,14 @@ export interface TelegramQrSetupProps {
  * review the allowlist, and apply. Mirrors the dashboard's Channels flow so
  * the Desktop no longer sends users to @BotFather by hand.
  */
-export function TelegramQrSetup({ onApplied, platform, scopeProfile }: TelegramQrSetupProps) {
+export function TelegramQrSetup({
+  actionsSlot = null,
+  onApplied,
+  onReadyChange,
+  platform,
+  scopeProfile,
+  variant = 'classic'
+}: TelegramQrSetupProps) {
   const { t } = useI18n()
   const q = t.messaging.telegramQr
   const [setup, setSetup] = useState<null | TelegramOnboardingStartResponse>(null)
@@ -178,6 +192,13 @@ export function TelegramQrSetup({ onApplied, platform, scopeProfile }: TelegramQ
     [setup, tick]
   )
 
+  const ready = phase === 'ready' || phase === 'applying'
+  const sheet = variant === 'sheet'
+
+  useEffect(() => {
+    onReadyChange?.(ready)
+  }, [onReadyChange, ready])
+
   const start = async () => {
     setPhase('starting')
     setError('')
@@ -250,20 +271,111 @@ export function TelegramQrSetup({ onApplied, platform, scopeProfile }: TelegramQ
     }
   }
 
+  const readyActions = (
+    <div className="flex flex-wrap gap-2">
+      <Button disabled={phase === 'applying'} onClick={() => void cancel()} size="sm" variant="ghost">
+        {t.common.cancel}
+      </Button>
+      <Button disabled={phase === 'applying'} onClick={() => void apply()} size="sm">
+        <Save />
+        {phase === 'applying' ? q.applying : q.saveAndRestart}
+      </Button>
+    </div>
+  )
+
   const content = (
+    <>
+      <TelegramIntroPanel
+        configured={platform.configured}
+        connectedBot={connectedBot}
+        error={error}
+        onStart={() => void start()}
+        phase={phase}
+        sheet={sheet}
+      />
+
+      {setup && qrDataUrl && (
+        <div
+          className={cn(
+            'mt-3 grid gap-4 border-t border-(--ui-stroke-secondary) pt-3',
+            !(sheet && ready) && 'lg:grid-cols-[minmax(0,1fr)_240px]'
+          )}
+        >
+          <div className="grid content-start gap-3">
+            {phase === 'waiting' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="warn">{q.waiting}</Badge>
+                <span className="text-xs text-muted-foreground">{q.scanHint}</span>
+              </div>
+            )}
+
+            {(phase === 'ready' || phase === 'applying') && (
+              <TelegramReadyPanel
+                actions={sheet ? null : readyActions}
+                addAllowedId={addAllowedId}
+                allowedIds={allowedIds}
+                botUsername={botUsername}
+                detectedOwnerId={detectedOwnerId}
+                newAllowedId={newAllowedId}
+                onNewAllowedId={setNewAllowedId}
+                onRemoveAllowedId={id => setAllowedIds(ids => ids.filter(existing => existing !== id))}
+                sentenceCase={sheet}
+              />
+            )}
+          </div>
+
+          {sheet && ready ? null : (
+            <TelegramQrPanel
+              deepLink={setup.deep_link}
+              expiresIn={expiresIn}
+              onCancel={() => void cancel()}
+              phase={phase}
+              qrDataUrl={qrDataUrl}
+            />
+          )}
+        </div>
+      )}
+      {sheet && ready && actionsSlot ? createPortal(readyActions, actionsSlot) : null}
+    </>
+  )
+
+  return <TelegramQrSetupShell variant={variant}>{content}</TelegramQrSetupShell>
+}
+
+
+interface TelegramIntroPanelProps {
+  configured: boolean
+  connectedBot: null | string
+  error: string
+  onStart: () => void
+  phase: Phase
+  /** The 640px drawer carries "Quick setup" as the section head above this card. */
+  sheet: boolean
+}
+
+/** Quick setup's copy, its Create with QR action, and the idle-state notices. */
+function TelegramIntroPanel({ configured, connectedBot, error, onStart, phase, sheet }: TelegramIntroPanelProps) {
+  const { t } = useI18n()
+  const q = t.messaging.telegramQr
+
+  return (
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[length:var(--conversation-text-font-size)] font-medium">{q.quickSetup}</span>
-            <Badge variant="success">{q.recommended}</Badge>
-          </div>
-          <p className="mt-1 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
+          {!sheet && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[length:var(--conversation-text-font-size)] font-medium">{q.quickSetup}</span>
+              <Badge variant="success">{q.recommended}</Badge>
+            </div>
+          )}
+          <p
+            className={`${sheet ? '' : 'mt-1 '}text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)`}
+          >
             {q.quickHelp}
           </p>
         </div>
         {phase === 'idle' && (
-          <Button onClick={() => void start()} size="sm">
+          <Button onClick={onStart} size="sm">
             <QrCode />
             {q.createWithQr}
           </Button>
@@ -282,120 +394,149 @@ export function TelegramQrSetup({ onApplied, platform, scopeProfile }: TelegramQ
         </div>
       )}
 
-      {platform.configured && phase === 'idle' && !connectedBot && (
+      {configured && phase === 'idle' && !connectedBot && (
         <p className="mt-2 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-muted-foreground">
           {q.replaceWarning}
         </p>
       )}
 
       {error && <ErrorBanner className="mt-3">{error}</ErrorBanner>}
-
-      {setup && qrDataUrl && (
-        <div className="mt-3 grid gap-4 border-t border-(--ui-stroke-secondary) pt-3 lg:grid-cols-[minmax(0,1fr)_240px]">
-          <div className="grid content-start gap-3">
-            {phase === 'waiting' && (
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="warn">{q.waiting}</Badge>
-                <span className="text-xs text-muted-foreground">{q.scanHint}</span>
-              </div>
-            )}
-
-            {(phase === 'ready' || phase === 'applying') && (
-              <>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="success">{q.ready}</Badge>
-                  {botUsername && <span className="font-mono text-xs text-muted-foreground">@{botUsername}</span>}
-                </div>
-
-                <div className="grid gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                      {q.allowedUsers}
-                    </span>
-                    {detectedOwnerId && allowedIds.includes(detectedOwnerId) && (
-                      <Badge variant="success">{q.ownerDetected}</Badge>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {allowedIds.map(id => (
-                      <button
-                        aria-label={`${t.common.remove} ${id}`}
-                        className={cn(
-                          'inline-flex items-center gap-1 rounded-md border border-(--ui-stroke-secondary) px-2 py-1 font-mono text-xs',
-                          'hover:border-destructive/50 hover:text-destructive'
-                        )}
-                        key={id}
-                        onClick={() => setAllowedIds(ids => ids.filter(existing => existing !== id))}
-                        type="button"
-                      >
-                        {id}
-                        <X className="size-3" />
-                      </button>
-                    ))}
-                    {allowedIds.length === 0 && (
-                      <span className="text-xs text-muted-foreground">{q.addAtLeastOne}</span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      className={CREDENTIAL_CONTROL_CLASS}
-                      onChange={event => setNewAllowedId(event.target.value)}
-                      onKeyDown={event => {
-                        if (isSubmitEnter(event)) {
-                          event.preventDefault()
-                          addAllowedId()
-                        }
-                      }}
-                      placeholder={q.userIdPlaceholder}
-                      value={newAllowedId}
-                    />
-                    <Button onClick={addAllowedId} size="sm" variant="secondary">
-                      <Check />
-                      {q.add}
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  <Button disabled={phase === 'applying'} onClick={() => void apply()} size="sm">
-                    <Save />
-                    {phase === 'applying' ? q.applying : q.saveAndRestart}
-                  </Button>
-                  <Button disabled={phase === 'applying'} onClick={() => void cancel()} size="sm" variant="ghost">
-                    {t.common.cancel}
-                  </Button>
-                </div>
-              </>
-            )}
-          </div>
-
-          <div className="flex flex-col items-center gap-2">
-            <img alt="Telegram setup QR code" className="size-56 rounded-md bg-white p-2" src={qrDataUrl} />
-            <Badge variant={expiresIn ? 'outline' : 'destructive'}>
-              {expiresIn ? q.expiresIn(expiresIn) : q.expired}
-            </Badge>
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button onClick={() => openExternalLink(setup.deep_link)} size="sm" variant="secondary">
-                <ExternalLink />
-                {q.openTelegram}
-              </Button>
-              {phase === 'waiting' && (
-                <Button onClick={() => void cancel()} size="sm" variant="ghost">
-                  {t.common.cancel}
-                </Button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </>
   )
-
-  return <TelegramQrSetupShell>{content}</TelegramQrSetupShell>
 }
 
-function TelegramQrSetupShell({ children }: { children: ReactNode }) {
+interface TelegramQrPanelProps {
+  deepLink: string
+  expiresIn: null | string
+  onCancel: () => void
+  phase: Phase
+  qrDataUrl: string
+}
+
+/** The scan code, its expiry and the deep link into Telegram. */
+function TelegramQrPanel({ deepLink, expiresIn, onCancel, phase, qrDataUrl }: TelegramQrPanelProps) {
+  const { t } = useI18n()
+  const q = t.messaging.telegramQr
+
+  return (
+    <div className="flex flex-col items-center gap-2">
+      <img alt="Telegram setup QR code" className="size-56 rounded-md bg-white p-2" src={qrDataUrl} />
+      <Badge variant={expiresIn ? 'outline' : 'destructive'}>
+        {expiresIn ? q.expiresIn(expiresIn) : q.expired}
+      </Badge>
+      <div className="flex flex-wrap justify-center gap-2">
+        <Button onClick={() => openExternalLink(deepLink)} size="sm" variant="secondary">
+          <ExternalLink />
+          {q.openTelegram}
+        </Button>
+        {phase === 'waiting' && (
+          <Button onClick={onCancel} size="sm" variant="ghost">
+            {t.common.cancel}
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+interface TelegramReadyPanelProps {
+  actions: ReactNode
+  addAllowedId: () => void
+  allowedIds: string[]
+  botUsername: null | string
+  detectedOwnerId: null | string
+  newAllowedId: string
+  onNewAllowedId: (value: string) => void
+  onRemoveAllowedId: (id: string) => void
+  /** The drawer writes sentence-case labels; classic keeps the tracked caption. */
+  sentenceCase: boolean
+}
+
+/** "Bot created": the detected owner, the allowlist editor, and the sheet's footer actions. */
+function TelegramReadyPanel({
+  actions,
+  addAllowedId,
+  allowedIds,
+  botUsername,
+  detectedOwnerId,
+  newAllowedId,
+  onNewAllowedId,
+  onRemoveAllowedId,
+  sentenceCase
+}: TelegramReadyPanelProps) {
+  const { t } = useI18n()
+  const q = t.messaging.telegramQr
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant="success">{q.ready}</Badge>
+        {botUsername && <span className="font-mono text-xs text-muted-foreground">@{botUsername}</span>}
+      </div>
+
+      <div className="grid gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={cn(
+              'text-xs font-semibold text-muted-foreground',
+              !sentenceCase && 'uppercase tracking-[0.14em]'
+            )}
+          >
+            {q.allowedUsers}
+          </span>
+          {detectedOwnerId && allowedIds.includes(detectedOwnerId) && (
+            <Badge variant="success">{q.ownerDetected}</Badge>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {allowedIds.map(id => (
+            <button
+              aria-label={`${t.common.remove} ${id}`}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md border border-(--ui-stroke-secondary) px-2 py-1 font-mono text-xs',
+                'hover:border-destructive/50 hover:text-destructive'
+              )}
+              key={id}
+              onClick={() => onRemoveAllowedId(id)}
+              type="button"
+            >
+              {id}
+              <X className="size-3" />
+            </button>
+          ))}
+          {allowedIds.length === 0 && <span className="text-xs text-muted-foreground">{q.addAtLeastOne}</span>}
+        </div>
+        <div className="flex items-center gap-2">
+          <Input
+            className={CREDENTIAL_CONTROL_CLASS}
+            onChange={event => onNewAllowedId(event.target.value)}
+            onKeyDown={event => {
+              if (isSubmitEnter(event)) {
+                event.preventDefault()
+                addAllowedId()
+              }
+            }}
+            placeholder={q.userIdPlaceholder}
+            value={newAllowedId}
+          />
+          <Button onClick={addAllowedId} size="sm" variant="secondary">
+            <Check />
+            {q.add}
+          </Button>
+        </div>
+      </div>
+
+      {actions}
+    </>
+  )
+}
+
+function TelegramQrSetupShell({ children, variant = 'classic' }: { children: ReactNode; variant?: 'classic' | 'sheet' }) {
   const portal = usePortalShell()
+
+  if (variant === 'sheet') {
+    return <>{children}</>
+  }
 
   if (portal) {
     return <PageCard bleed={false}>{children}</PageCard>

@@ -16,16 +16,17 @@ from persistence import AuthorityRefusal, JsonValue, SessionId
 from persistence.authority.vocabulary import OwnerRule
 from persistence.conversation.sessions import TitleConflict, sanitize_title
 from persistence.gateway.hosted_rooms import (
-    AuthorityConflictError, EventConflictError, EventCursorConflictError, HostedMemberGuard, HostedOwnerClaim,
-    HostedPlacement, HostedRoomError, HostedRoomRefusal, RoomConflictError, RoomHeldGrantsPendingError,
-    RoomHistoryExpiredError, RoomNotFoundError, RoomProbeUnavailableError,
+    AuthorityConflictError, AuthoritySupersededError, EventConflictError, EventCursorConflictError, HostedMemberGuard,
+    HostedOwnerClaim, HostedPlacement, HostedRoomError, HostedRoomRefusal, RoomConflictError, RoomHeldGrantsPendingError,
+    RoomHistoryExpiredError, RoomMembershipBusyError, RoomMembershipConflictError, RoomNotFoundError, RoomProbeUnavailableError,
 )
 from session_rules.hosted_rooms import (
     CONTEXT_EVENT_KIND, CONTROL_EVENT_BYTE_RESERVE, CONTROL_EVENT_COUNT_RESERVE, DISBANDED_ROOM_RETENTION_SECONDS,
     IDENTIFIER_RE, MAX_ACTIVE_ROOMS, MAX_DISBANDED_ROOM_TOMBSTONES, MAX_EVENTS_PER_ROOM, MAX_GATEWAY_EVENT_BYTES,
     MAX_LOG_PAGE_BYTES, MAX_ROOM_EVENT_BYTES, _CONTEXT_ACTOR, _CONTROL_EVENT_KINDS, _EMPTY_CONTEXT, _actor_id,
     _actor_json, _claim_payload_json, _control_event, _legacy_members_match, _payload_json, _room_id,
-    _system_actor_json, _validate_members, _validate_room_name, clock as _now, context_from_payload, retry_fields,
+    _system_actor_json, _validate_members, _validate_room_name, check_member_edit, clock as _now, context_from_payload,
+    retry_fields,
     utf8_len, validate_context,
 )
 from session_rules.legacy_local import same_owner
@@ -688,6 +689,51 @@ class SQLiteHostedRoomRepository:
         with translated():
             return self._files._hosted_write(placement, write, immediate=True)
 
+    def replace_members(self, *, placement: HostedPlacement, room_id: str, event_id: str,
+                        members: list[dict[str, JsonValue]], expected_revision: int, expected_latest_seq: int,
+                        authority_gateway_id: str, authority_epoch: int, ready: bool) -> Mapping[str, JsonValue]:
+        members, members_json = _validate_members(members)
+        now = _now(None)
+        kind = "room.members_changed"
+        actor = {"kind": "system", "id": "room-control"}
+        actor_json = _actor_json(actor)
+
+        def write(conn: sqlite3.Connection) -> dict[str, Any]:
+            room = _room_row(conn, _SELECT_ROOM, (room_id,), room_id)
+            if room["disbanded_at"] is not None:
+                raise RoomNotFoundError("hosted room not found")
+            _require_authority(room, authority_gateway_id, authority_epoch, "stale hosted room authority")
+            if (existing := _load_event(conn, room_id, event_id)) is not None:
+                payload = json.loads(existing["payload_json"])
+                if existing["kind"] != kind or payload.get("members") != members or (
+                        payload.get("expected_revision") != expected_revision):
+                    raise EventConflictError("event_id already exists with different immutable content")
+                return _room_from_row(room, idempotent=True)
+            if room["revision"] != expected_revision or room["next_seq"] - 1 != expected_latest_seq:
+                raise RoomMembershipConflictError("This Group Chat changed. Reopen Manage members and try again.")
+            previous = json.loads(room["members_json"])
+            if previous == members:
+                # An unchanged roster must not fence Continue on a paused discussion.
+                return _room_from_row(room)
+            if not ready:
+                raise RoomMembershipBusyError("Finish the current Group Chat work before editing members.")
+            former = (json.loads(row["payload_json"])["previous_members"] for row in conn.execute(
+                """SELECT payload_json FROM hosted_room_events
+                   WHERE room_id=? AND kind='room.members_changed' ORDER BY seq DESC""", (room_id,)))
+            check_member_edit(members, previous, former,
+                              context_from_payload(_latest_payload(conn, room_id, CONTEXT_EVENT_KIND, None)))
+            _append_locked(
+                conn, room_id=room_id, event_id=event_id, kind=kind, actor=actor, actor_json=actor_json,
+                payload_json=_payload_json({"previous_members": previous, "members": members,
+                                            "expected_revision": expected_revision}),
+                authority_gateway_id=authority_gateway_id, authority_epoch=authority_epoch,
+                expected_latest_seq=expected_latest_seq, control_reserve=False, now=now)
+            conn.execute("UPDATE hosted_rooms SET members_json=?, revision=revision+1 WHERE room_id=?",
+                         (members_json, room_id))
+            return _room_from_row(_reload(conn, _SELECT_ROOM, (room_id,), "updated room could not be reloaded"))
+        with translated():
+            return self._files._hosted_write(placement, write, immediate=True)
+
     # The caller validates the event first. Appends it under the room's authority; the same id and content replays.
     def append_event(self, *, placement: HostedPlacement, room_id: str, event_id: str, kind: str, actor: Mapping[str, str], payload: Mapping[str, JsonValue], authority_gateway_id: str, authority_epoch: int, expected_latest_seq: int | None = None, control_reserve: bool = False, now: float | None = None) -> Mapping[str, JsonValue]:
         normalized_actor = dict(actor)
@@ -717,8 +763,11 @@ class SQLiteHostedRoomRepository:
             context = validate_context(
                 purpose, notes, current["routing"] if routing is None else routing,
                 current["lead_member_id"] if lead_member_id is None else lead_member_id)
-            if first is None and context["routing"] == "lead" and context["lead_member_id"] not in seated:
-                raise HostedRoomError("the lead must be a member of this Group Chat")
+            if first is None and context["routing"] == "lead":
+                room = _room_row(conn, _SELECT_ROOM, (room_id,), room_id)
+                active = {member["member_id"] for member in json.loads(room["members_json"])}
+                if context["lead_member_id"] not in seated & active:
+                    raise HostedRoomError("the lead must be a member of this Group Chat")
             payload = context if original is None else retry_fields(context, original)
             event = _append_locked(
                 conn, room_id=room_id, event_id=event_id, kind=CONTEXT_EVENT_KIND, actor=actor, actor_json=actor_json,
@@ -761,6 +810,52 @@ class SQLiteHostedRoomRepository:
                 conn, _SELECT_EVENT, (room_id, "system:room-disbanded"), "room disband event could not be reloaded")
             _prune_disbanded_rooms_locked(conn, now=now, max_gateway_event_bytes=MAX_GATEWAY_EVENT_BYTES)
             return {"room_id": room_id, "disbanded_at": now, "idempotent": False, "event": _event_from_row(event)}
+        with translated():
+            return self._files._hosted_write(placement, write, immediate=True)
+
+    # Fences a verified authority transfer behind a compare-and-swap epoch; replays idempotently until superseded.
+    def claim_authority(
+        self, *, placement: HostedPlacement, room_id: str, expected_gateway_id: str, expected_epoch: int,
+        new_gateway_id: str, event_id: str, now: float | None = None,
+    ) -> Mapping[str, JsonValue]:
+        now = _now(now)
+        target_epoch = expected_epoch + 1
+        claim_actor_json = _system_actor_json("authority-control")
+        claim_payload_json = _claim_payload_json(expected_gateway_id, new_gateway_id, target_epoch)
+
+        def write(conn: sqlite3.Connection) -> dict[str, Any]:
+            row = _room_row(
+                conn, """SELECT authority_gateway_id, authority_epoch, next_seq, event_bytes
+                    FROM hosted_rooms WHERE room_id=? AND disbanded_at IS NULL""", (room_id,), room_id)
+            existing_event = _load_event(conn, room_id, event_id)
+            idempotent = existing_event is not None
+            if idempotent:
+                if _event_content(existing_event) != (
+                    "authority.claimed", claim_actor_json, target_epoch, claim_payload_json):
+                    raise EventConflictError("event_id already exists with different content")
+                if str(row["authority_gateway_id"]) != new_gateway_id or int(row["authority_epoch"]) != target_epoch:
+                    raise AuthoritySupersededError("authority claim succeeded but was later superseded")
+            else:
+                _require_authority(row, expected_gateway_id, expected_epoch, "hosted room authority changed")
+                claim_bytes = _insert_event(
+                    conn, row, room_id, int(row["next_seq"]), event_id, "authority.claimed", claim_actor_json,
+                    target_epoch, claim_payload_json, now, allow_control=True)
+                _fenced_update(conn, """UPDATE hosted_rooms SET authority_gateway_id=?,
+                authority_epoch=authority_epoch+1, next_seq=next_seq+1,
+                event_bytes=event_bytes+?, revision=revision+1, updated_at=? WHERE room_id=?
+                AND disbanded_at IS NULL AND authority_gateway_id=? AND authority_epoch=?""",
+                    (new_gateway_id, claim_bytes, now, room_id, expected_gateway_id, expected_epoch),
+                    AuthorityConflictError("hosted room authority changed"))
+                existing_event = _load_event(conn, room_id, event_id)
+            state_row = _reload(
+                conn, """SELECT room_id, name, members_json, authority_gateway_id, authority_epoch, next_seq,
+                    revision, created_at, updated_at FROM hosted_rooms WHERE room_id=?""", (room_id,),
+                "claimed room could not be reloaded")
+            if existing_event is None:  # pragma: no cover - both claim paths set it
+                raise RuntimeError("authority claim event could not be reloaded")
+            return {
+                **_room_from_row(state_row, idempotent=idempotent),
+                "claim_event": _event_from_row(existing_event, idempotent=idempotent)}
         with translated():
             return self._files._hosted_write(placement, write, immediate=True)
 

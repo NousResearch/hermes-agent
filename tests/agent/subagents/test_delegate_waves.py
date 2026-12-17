@@ -411,6 +411,51 @@ def test_queued_child_is_stoppable_by_id_from_the_dispatch_handle(monkeypatch):
     assert "sa-2" not in _active_subagents
 
 
+def test_units_the_scheduler_refuses_after_waiting_release_their_children_with_keyed_errors(monkeypatch):
+    """Detached units queued in their call's lane: the pool shuts down before the lane hands them a worker. Each
+    such unit still completes with one keyed, not-started error per task, and its children end their card row,
+    leave the registry and close instead of staying registered as queued."""
+    from agent.daemon_pool import DaemonThreadPoolExecutor
+    from agent.subagents import background as bg
+    from agent.subagents.registry import _active_subagents
+    from tests.tools.test_async_delegation import _drain_one
+
+    pool, first_running, first_may_finish = DaemonThreadPoolExecutor(max_workers=4), threading.Event(), threading.Event()
+    monkeypatch.setattr(bg, "_get_executor", lambda max_workers: pool)
+    events, closed, parent = [], [], _parent()
+
+    def build(**kw):
+        child = _Child(kw["task_index"])
+        child.close = lambda: closed.append(kw["task_index"])
+        child.tool_progress_callback = lambda event, *a, **payload: events.append((kw["task_index"], event))
+        return child
+
+    def run(task_index, **kw):
+        first_running.set()
+        assert first_may_finish.wait(30)
+        return _entry(task_index)
+
+    _install(monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 3, "independent_completions": True},
+             run)
+    monkeypatch.setattr(dt, "_build_child_agent", build)
+    handle = json.loads(dt.delegate_task(tasks=_tasks(3), background=True, parent_agent=parent))
+    assert handle["status"] == "dispatched" and len(handle["units"]) == 3, handle
+    assert first_running.wait(30)
+    pool.shutdown(wait=False)  # the units still waiting in the lane can no longer get a worker
+    first_may_finish.set()
+
+    task_of = {u["delegation_id"]: u["task_indexes"][0] for u in handle["units"]}
+    units = {task_of[evt["delegation_id"]]: evt for evt in (_drain_one(30), _drain_one(30), _drain_one(30))}
+    assert units[0]["results"][0]["status"] == "completed"
+    for i in (1, 2):
+        (entry,) = units[i]["results"]
+        assert entry["status"] == "error" and entry["not_started"] is True and entry["key"] == f"item-{i}"
+        assert "Failed to schedule" in entry["error"]
+        assert f"sa-{i}" not in _active_subagents and (i, "subagent.complete") in events
+    assert sorted(closed) == [1, 2]
+    assert bg._lanes == {}
+
+
 def test_stop_landing_before_the_run_prevents_its_start_and_drops_the_registration():
     """No slot gate in the way (a call within its window): a stop by id on the queued registration still wins over
     the later run, which never begins a turn, closes the child and forgets it."""

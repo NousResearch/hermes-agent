@@ -5002,6 +5002,7 @@ export const zhOverrides = {
       statusRecovered: '已恢复',
       statusDone: '完成',
       resultUnavailable: '结果不可用',
+      mcpAppUnavailable: '此应用视图无法在此显示；上方的文本结果就是模型看到的内容。',
       resultInterrupted: '已中断',
       memoryWriteNoted: '已记下记忆写入',
       previewSummary: size => `当前为预览（共 ${size}）`,

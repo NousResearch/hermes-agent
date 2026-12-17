@@ -5066,6 +5066,7 @@ export const en: Translations = {
       statusRecovered: 'Recovered',
       statusDone: 'Done',
       resultUnavailable: 'Result unavailable',
+      mcpAppUnavailable: "This app view can't be shown here; the text result above is what the model saw.",
       resultInterrupted: 'Interrupted',
       memoryWriteNoted: 'Memory write noted',
       previewSummary: size => `Showing preview (${size} total)`,

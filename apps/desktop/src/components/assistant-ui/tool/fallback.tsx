@@ -89,6 +89,7 @@ import {
   type ToolTitleAction,
   type ToolView
 } from './fallback-model'
+import { McpAppSlot } from './mcp-app-card'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 import {
   ToolOutputPreviewBar,
@@ -552,6 +553,7 @@ function ToolEntry({ part }: ToolEntryProps) {
   )
 
   const isPending = messageRunning && effectiveResult === undefined && completedAt === undefined
+  const mcpApp = toolResultMetadata?.mcp_app
   const inlineDiff = inlineDiffFromResult(toolResultRecord(stablePart))
   const isFileEdit = useIsDrawnFileEdit(toolName)
   // A file edit showing its inline diff is the deliverable, not activity: it
@@ -818,6 +820,7 @@ function ToolEntry({ part }: ToolEntryProps) {
           view={view}
         />
       </ToolDrawerBody>
+      {mcpApp && !isPending && <McpAppSlot mcpApp={mcpApp} />}
     </div>
   )
 }

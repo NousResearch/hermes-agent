@@ -465,6 +465,7 @@
     "assistant.tool.failedOne",
     "assistant.tool.loadFullOutputFailed",
     "assistant.tool.loadingFullOutput",
+    "assistant.tool.mcpAppUnavailable",
     "assistant.tool.memoryWriteNoted",
     "assistant.tool.notRecordedCalls",
     "assistant.tool.outputAlt",

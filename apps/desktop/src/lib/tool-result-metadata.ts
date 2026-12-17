@@ -8,6 +8,26 @@ export interface ToolResultMetadata {
   preview?: string
   summary?: string
   todos?: unknown
+  /** Live-only MCP App view capability (absent after a history reload). */
+  mcp_app?: McpAppRef
+}
+
+/** `tool.complete`'s `mcp_app`: an unguessable per-view token and the UI resource it renders. */
+export interface McpAppRef {
+  resource_uri: string
+  view_token: string
+}
+
+export function mcpAppRef(value: unknown): McpAppRef | undefined {
+  if (!value || typeof value !== 'object') {
+    return undefined
+  }
+
+  const record = value as Record<string, unknown>
+
+  return typeof record.view_token === 'string' && record.view_token !== '' && typeof record.resource_uri === 'string'
+    ? { resource_uri: record.resource_uri, view_token: record.view_token }
+    : undefined
 }
 
 export interface ToolResultSource {

@@ -5734,6 +5734,7 @@ export const frOverrides = {
       statusRecovered: 'Récupéré',
       statusDone: 'Terminé',
       resultUnavailable: 'Résultat indisponible',
+      mcpAppUnavailable: "Cette vue d'application ne peut pas être affichée ici ; le résultat texte ci-dessus est ce que le modèle a vu.",
       resultInterrupted: 'Interrompu',
       memoryWriteNoted: 'Écriture en mémoire enregistrée',
       previewSummary: size => `Aperçu (${size} au total)`,

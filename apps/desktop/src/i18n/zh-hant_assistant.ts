@@ -430,6 +430,7 @@ export const zhHantAssistant = {
       statusRecovered: '已復原',
       statusDone: '完成',
       resultUnavailable: '結果無法使用',
+      mcpAppUnavailable: '此應用程式檢視無法在此顯示；上方的文字結果就是模型看到的內容。',
       resultInterrupted: '已中斷',
       memoryWriteNoted: '已記下記憶寫入',
       previewSummary: size => `目前為預覽（共 ${size}）`,

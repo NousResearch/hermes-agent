@@ -43,6 +43,7 @@ from agent.turn_retry_state import TurnRetryState
 from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
 # skewed phase mid-turn.
+from agent.local_inference import close_escalation_turn, open_escalation_turn
 from agent.turn_api_call import attempt_guard, handle_api_interrupt, local_inference_guard, perform_api_call
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import build_api_request
@@ -1829,6 +1830,7 @@ def run_conversation(
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
     turn_tool_tally.reset(agent)
+    open_escalation_turn(agent)
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
@@ -1851,6 +1853,7 @@ def run_conversation(
                 prelude=prelude,
             )
         finally:
+            close_escalation_turn(agent)  # a one-turn cloud exception ends with its turn
             end_voice_turn_route(agent)
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).

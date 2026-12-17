@@ -4044,6 +4044,11 @@ shared:
     leg_model: "modellje"
     leg_fallback: "tartalékmodellje"
     leg_compression: "tömörítési modellje"
+    # privacy.cloud_escalation: ask: the one-turn exception question and its two answers.
+    escalation_question: "A csak helyi következtetés be van kapcsolva. Elküldöd ezt a kört a(z) {model} modellnek a(z) {provider} szolgáltatón át ({host}), ezen a gépen kívülre? Az eddigi beszélgetés is vele megy. Ez csak erre a körre engedélyezi a modellt."
+    escalation_allow: "Engedélyezés egyszer"
+    escalation_keep: "Maradjon helyi"
+    kept_local: "Helyi maradt: a(z) {model} ({provider}, {host}) nem lett meghívva, semmi sem lett elküldve. Az üzeneted mentve van; küldd el újra, vagy válassz helyi modellt a /model paranccsal."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ A visszavont körökben módosított fájlok: {files}. Futtasd a /rollback parancsot az ellenőrzőpontok listázásához és egy visszaállításához."

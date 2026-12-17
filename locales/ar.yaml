@@ -4027,6 +4027,11 @@ shared:
     leg_model: "النموذج"
     leg_fallback: "النموذج الاحتياطي"
     leg_compression: "نموذج الضغط"
+    # privacy.cloud_escalation: ask: the one-turn exception question and its two answers.
+    escalation_question: "وضع الاستدلال المحلي فقط مفعّل. هل تريد إرسال هذا الدور إلى {model} عبر {provider} على {host}، خارج هذا الجهاز؟ ستُرسل المحادثة حتى الآن معه. يسمح هذا بذلك النموذج لهذا الدور فقط."
+    escalation_allow: "السماح مرة واحدة"
+    escalation_keep: "البقاء محليًا"
+    kept_local: "بقي محليًا: لم يُستدعَ {model} عبر {provider} على {host} ولم يُرسل أي شيء. رسالتك محفوظة؛ أرسلها مرة أخرى أو اختر نموذجًا محليًا عبر /model."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ الملفات التي تغيّرت في الأدوار التي تم التراجع عنها: {files}. شغّل /rollback لعرض نقاط الحفظ واستعادة إحداها."

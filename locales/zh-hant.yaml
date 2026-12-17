@@ -4027,6 +4027,11 @@ shared:
     leg_model: "模型"
     leg_fallback: "備援模型"
     leg_compression: "壓縮模型"
+    # privacy.cloud_escalation: ask: the one-turn exception question and its two answers.
+    escalation_question: "已開啟僅本機推論。要將本輪傳送到本機之外 {host} 上經由 {provider} 的 {model} 嗎?目前為止的對話會一併傳送。此許可僅適用於本輪。"
+    escalation_allow: "僅允許一次"
+    escalation_keep: "保持本機"
+    kept_local: "已保持本機:未呼叫 {host} 上經由 {provider} 的 {model},未傳送任何內容。你的訊息已儲存;可再次傳送,或用 /model 選擇本機模型。"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 已復原回合中變更的檔案：{files}。執行 /rollback 列出檢查點並還原其中一個。"

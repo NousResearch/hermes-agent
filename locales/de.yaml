@@ -4027,6 +4027,11 @@ shared:
     leg_model: "Modell"
     leg_fallback: "Fallback-Modell"
     leg_compression: "Komprimierungsmodell"
+    # privacy.cloud_escalation: ask: the one-turn exception question and its two answers.
+    escalation_question: "Nur lokale Inferenz ist aktiv. Diesen Turn an {model} über {provider} auf {host} senden, außerhalb dieses Rechners? Der bisherige Gesprächsverlauf geht mit. Das erlaubt dieses Modell nur für diesen Turn."
+    escalation_allow: "Einmal erlauben"
+    escalation_keep: "Lokal bleiben"
+    kept_local: "Lokal geblieben: {model} über {provider} auf {host} wurde nicht aufgerufen, es wurde nichts gesendet. Deine Nachricht ist gespeichert; sende sie erneut oder wähle mit /model ein lokales Modell."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ In den rückgängig gemachten Turns geänderte Dateien: {files}. Führe /rollback aus, um Checkpoints aufzulisten und einen wiederherzustellen."

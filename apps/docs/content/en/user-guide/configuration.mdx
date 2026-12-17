@@ -2758,6 +2758,20 @@ When `local_inference_only` is `true`, Hermes checks the address of every model 
 
 The lock is read when it is used, so turning it on applies to the next request. A session that started with it on keeps it until the session ends, and so do its subagents: turning it off takes a new session (`/new`).
 
+#### Local with exceptions
+
+```yaml
+privacy:
+  local_inference_only: true
+  cloud_escalation: ask  # default: off (locked: always refuse)
+```
+
+With `cloud_escalation: ask`, a main-model request the lock would refuse (a cloud fallback after your local server fails, or a cloud model picked with `/model`) is offered to you as one question instead: send this turn to `<model>` via `<provider>` at `<host>`, **Allow once** or **Keep local**.
+
+- **Allow once** lets that exact provider, model and host answer this turn only. The conversation so far goes with the request. The permission is held in memory and is gone when the turn ends; it is never saved. Your next message asks again, and so does a different provider or model in the same turn.
+- **Keep local**, no answer before the question times out, or a run with nobody to ask (`hermes chat -q`, cron, subagents) sends nothing. The turn ends with a "Kept local" message and your message stays in the session.
+- Helper tasks (titles, vision, compression and the rest) and subagents are never asked: they stay refused under the lock.
+
 Limits: the check is on the address Hermes connects to. A proxy you run on this machine that forwards to a cloud model (a LiteLLM server, for example) is a local address, and Hermes cannot see past it. Hosted models reached through a local helper process (`process://` providers) and mixture-of-agents presets are treated as not local. Web, browser and MCP tools are not model requests and are not covered; turn those toolsets off separately if they must stay local too.
 
 ### OpenAI Codex request identity

@@ -1045,11 +1045,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "privacy": {
         "redact_pii": False,  # hash user IDs and strip phone numbers from LLM context
         "local_inference_only": False,  # true: refuse any model request that would leave this machine
+        "cloud_escalation": "off",  # with the lock on, "ask": one Allow once / Keep local question per turn
     },
-    # Text-to-speech. Each provider accepts an optional `max_text_length:` override for the
-    # per-request input-character cap; omit to use the provider's documented limit (OpenAI 4096, xAI
-    # 15000, MiniMax 10000, ElevenLabs 5k-40k model-aware, Gemini 32000, Edge 5000, Mistral 4000,
-    # NeuTTS/KittenTTS 2000).
+    # Text-to-speech. Each provider accepts an optional `max_text_length:` override for the per-request
+    # input-character cap; omit to use the provider's documented limit (OpenAI 4096, xAI 15000, MiniMax 10000,
+    # ElevenLabs 5k-40k model-aware, Gemini 32000, Edge 5000, Mistral 4000, NeuTTS/KittenTTS 2000).
     "tts": {
         # "edge" (free) | "elevenlabs" (premium) | "openai" | "xai" | "minimax" | "mistral" |
         # "gemini" | "deepinfra" | "neutts" (local) | "kittentts" (local) | "piper" (local)

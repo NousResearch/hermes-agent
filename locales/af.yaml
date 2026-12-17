@@ -4027,6 +4027,11 @@ shared:
     leg_model: "model"
     leg_fallback: "terugvalmodel"
     leg_compression: "kompressiemodel"
+    # privacy.cloud_escalation: ask: the one-turn exception question and its two answers.
+    escalation_question: "Slegs plaaslike inferensie is aan. Stuur hierdie beurt na {model} via {provider} by {host}, buite hierdie masjien? Die gesprek tot dusver gaan saam. Dit laat daardie model slegs vir hierdie beurt toe."
+    escalation_allow: "Laat een keer toe"
+    escalation_keep: "Hou plaaslik"
+    kept_local: "Plaaslik gehou: {model} via {provider} by {host} is nie geroep nie en niks is gestuur nie. Jou boodskap is gestoor; stuur dit weer, of kies 'n plaaslike model met /model."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Lêers wat in die ongedane beurte verander is: {files}. Voer /rollback uit om kontrolepunte te lys en een te herstel."

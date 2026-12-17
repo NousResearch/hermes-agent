@@ -156,3 +156,67 @@ def test_a_retry_after_backoff_reads_the_lock_again():
         result = agent.run_conversation("secret")
     assert len(calls) == 1
     assert result["failed"] is True and "api.example.com" in result["error"]
+
+
+def _ask_mode():
+    (get_hermes_home() / "config.yaml").write_text("privacy:\n  local_inference_only: true\n  cloud_escalation: ask\n")
+
+
+def _cloud_agent(answer):
+    """A locked session on a cloud model whose user answers the escalation question with ``answer``
+    (a choice string, or a non-submitted outcome such as ``timed_out``)."""
+    agent = _agent(base_url="https://api.example.com/v1", model="gpt")
+    agent.compression_enabled, agent._fallback_chain = False, []
+    agent.client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="cloud reply", tool_calls=None), finish_reason="stop")],
+        model="gpt", usage=None)
+    asked = []
+
+    def _clarify(questions):
+        asked.append(questions)
+        if answer in ("timed_out", "undelivered", "cancelled"):
+            return {"answers": {}, "outcome": answer}
+        return {"answers": {questions[0]["qid"]: questions[0]["choices"][0 if answer == "allow" else 1]},
+                "outcome": "submitted"}
+
+    agent.clarify_callback = _clarify
+    return agent, asked
+
+
+def test_allow_once_sends_that_turn_only_and_asks_again_next_turn():
+    """Local with exceptions: one question per turn; Allow once lets exactly that destination answer
+    this turn, the next turn asks afresh, and another model in a granted turn is asked about again."""
+    _ask_mode()
+    agent, asked = _cloud_agent("allow")
+    first = agent.run_conversation("look up the weather")
+    assert first["final_response"] == "cloud reply" and len(asked) == 1
+    assert "api.example.com" in asked[0][0]["question"] and len(asked[0][0]["choices"]) == 2
+    assert agent.client.chat.completions.create.call_count == 1
+
+    agent.run_conversation("now look up the news")  # a new query: fresh consent, never carried over
+    assert len(asked) == 2 and agent.client.chat.completions.create.call_count == 2
+
+    local_inference.open_escalation_turn(agent)
+    local_inference.check_route("custom", "gpt", "https://api.example.com/v1", agent=agent)  # asks: granted
+    local_inference.check_route("custom", "gpt", "https://api.example.com/v1", agent=agent)  # held: no ask
+    assert len(asked) == 3
+    local_inference.check_route("openrouter", "other", "https://openrouter.ai/api/v1", agent=agent)
+    assert len(asked) == 4  # a different provider/model is a different grant
+    local_inference.close_escalation_turn(agent)
+    with pytest.raises(LocalInferenceRefused):  # outside a turn nothing is asked or allowed
+        local_inference.check_route("custom", "gpt", "https://api.example.com/v1", agent=agent)
+    assert len(asked) == 4
+
+
+@pytest.mark.parametrize("answer", ["keep", "timed_out", "undelivered"])
+def test_keep_local_or_no_answer_sends_nothing_and_keeps_the_message(answer):
+    _ask_mode()
+    agent, asked = _cloud_agent(answer)
+    result = agent.run_conversation("private notes")
+    agent.client.chat.completions.create.assert_not_called()
+    assert len(asked) == 1 and result["failed"] is True and result["error"].startswith("Kept local")
+    assert any(m.get("role") == "user" and m.get("content") == "private notes" for m in result["messages"])
+
+    _set_lock(True)  # locked Local (no cloud_escalation): never asks
+    agent.run_conversation("again")
+    assert len(asked) == 1

@@ -4027,6 +4027,11 @@ shared:
     leg_model: "samhail"
     leg_fallback: "samhail chúltaca"
     leg_compression: "samhail chomhbhrúite"
+    # privacy.cloud_escalation: ask: the one-turn exception question and its two answers.
+    escalation_question: "Tá tátal áitiúil amháin ar siúl. An seolfar an seal seo chuig {model} trí {provider} ag {host}, lasmuigh den ríomhaire seo? Téann an comhrá go dtí seo leis. Ní cheadaítear an tsamhail sin ach don seal seo."
+    escalation_allow: "Ceadaigh uair amháin"
+    escalation_keep: "Coinnigh áitiúil"
+    kept_local: "Coinníodh áitiúil: níor glaodh ar {model} trí {provider} ag {host} agus níor seoladh aon rud. Tá do theachtaireacht sábháilte; seol arís í, nó roghnaigh samhail áitiúil le /model."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Comhaid a athraíodh sna seal a cealaíodh: {files}. Rith /rollback chun seicphointí a liostú agus ceann a athchóiriú."

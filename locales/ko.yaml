@@ -4027,6 +4027,11 @@ shared:
     leg_model: "모델"
     leg_fallback: "대체 모델"
     leg_compression: "압축 모델"
+    # privacy.cloud_escalation: ask: the one-turn exception question and its two answers.
+    escalation_question: "로컬 추론 전용이 켜져 있습니다. 이 턴을 이 컴퓨터 밖의 {host}에 있는 {provider}의 {model}(으)로 보낼까요? 지금까지의 대화도 함께 전송됩니다. 이 모델은 이번 턴에만 허용됩니다."
+    escalation_allow: "한 번만 허용"
+    escalation_keep: "로컬 유지"
+    kept_local: "로컬로 유지함: {host}의 {provider} {model}은(는) 호출되지 않았고 아무것도 전송되지 않았습니다. 메시지는 저장되었습니다. 다시 보내거나 /model 로 로컬 모델을 선택하세요."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 취소한 턴에서 변경된 파일: {files}. /rollback 으로 체크포인트 목록을 보고 하나를 복원하세요."

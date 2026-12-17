@@ -4027,6 +4027,11 @@ shared:
     leg_model: "modeli"
     leg_fallback: "yedek modeli"
     leg_compression: "sıkıştırma modeli"
+    # privacy.cloud_escalation: ask: the one-turn exception question and its two answers.
+    escalation_question: "Yalnızca yerel çıkarım açık. Bu tur bu makinenin dışındaki {host} üzerindeki {provider} aracılığıyla {model} modeline gönderilsin mi? Şimdiye kadarki konuşma da birlikte gider. Bu, o modele yalnızca bu tur için izin verir."
+    escalation_allow: "Bir kez izin ver"
+    escalation_keep: "Yerel kal"
+    kept_local: "Yerel kalındı: {host} üzerindeki {provider} aracılığıyla {model} çağrılmadı ve hiçbir şey gönderilmedi. Mesajın kaydedildi; yeniden gönder ya da /model ile yerel bir model seç."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Geri alınan turlarda değişen dosyalar: {files}. Kontrol noktalarını listelemek ve birini geri yüklemek için /rollback çalıştırın."

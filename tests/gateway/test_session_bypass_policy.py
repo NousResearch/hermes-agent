@@ -30,6 +30,26 @@ def test_bypass_policy_is_typed_frozen_and_safe_implies_ignore(tmp_path):
         restore_policy({**asdict(safe), 'ignore_user_config': False})  # implication must hold in cold receipts too
 
 
+def test_budgeted_job_freezes_only_for_an_explicit_finite_cli_launch(tmp_path):
+    from dataclasses import asdict
+    from gateway.session_policy import build_policy, restore_policy
+    from persistence.core.errors import AuthorityRefusal
+
+    cfg = {"platform_toolsets": {"cli": ["terminal"]}}
+    base = {"cwd": str(tmp_path), "source": "cli", "toolsets": ["terminal"]}
+    ordinary = build_policy(base, cfg)
+    job = build_policy(dict(base, budgeted_job=True, run_budget=30), cfg)
+    assert not ordinary.budgeted_job
+    assert restore_policy(asdict(job)).budgeted_job
+    assert job.toolsets == ordinary.toolsets
+    for invalid in (
+        {"run_budget": None}, {"run_budget": float("inf")}, {"run_budget": 0},
+        {"run_budget": 30, "source": "desktop"}, {"run_budget": 30, "budgeted_job": "true"},
+    ):
+        with pytest.raises(AuthorityRefusal, match="invalid_params"):
+            build_policy({**base, "budgeted_job": True, **invalid}, cfg)
+
+
 def test_bypass_session_freezes_code_defaults_without_reading_profile(tmp_path, monkeypatch):
     """The frozen snapshot of a bypass session is code defaults + explicit options; the profile's
     (possibly malformed) config.yaml, .env and plugin toolsets are never consulted."""

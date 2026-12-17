@@ -1359,10 +1359,17 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 try:
                     if turn_abandoned(ctx):  # history and attachment preparation can outlive the turn
                         raise TurnAbandoned(ctx.session_key)
-                    from agent.anthropic_credentials import capture_claude_code_refusal
-                    with capture_claude_code_refusal() as claude_refused:
-                        result = agent.run_conversation(api_message, **kwargs)
-                        _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
+                    if ctx.budget_expired():
+                        from gateway.session_finite import budget_exhausted_result
+                        result = budget_exhausted_result()
+                    else:
+                        from agent.anthropic_credentials import capture_claude_code_refusal
+                        with capture_claude_code_refusal() as claude_refused:
+                            if ctx.job_progress is not None:
+                                result = ctx.job_progress.run(agent, api_message, **kwargs)
+                            else:
+                                result = agent.run_conversation(api_message, **kwargs)
+                            _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
                 finally:
                     agent._silence_marker_needs_reply = False
             if captured is not None:

@@ -24,6 +24,21 @@ def _no_delegations():
     delegation._reset_for_tests()
 
 
+@pytest.mark.asyncio
+async def test_budgeted_job_records_background_completion_without_another_turn(tmp_path, monkeypatch):
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch, budgeted_job=True, run_budget=60)
+    try:
+        target = _target(runner, authority, ref)
+        authority.sessions[ref.session_id].subscribers["viewer"] = object()
+        seen = _turns(runner, authority, target)
+        await _deliver(runner, authority, ref, _PROCESS)
+        await authority._drain(ref)
+        assert seen == []
+        assert len(_notes(authority, target)) == 1
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
 def _human(authority, ref, request_id, text):
     return admission_row(authority.persistence.admissions.admit(
         epoch=authority.epoch, principal_id='test-owner', session_id=ref.session_id, request_id=request_id,

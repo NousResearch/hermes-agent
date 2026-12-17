@@ -1,0 +1,95 @@
+"""A wave slot belongs to the child's real worker: a timed-out child reports at once, but the next queued child only
+starts once the abandoned worker has unwound and its deferred teardown ran (bounded, so a wedged worker cannot
+starve the queue forever)."""
+
+from __future__ import annotations
+
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from agent.subagents import spawn, waves
+from agent.subagents.waves import WaveGate
+
+
+class _SlowUnwindingChild:
+    """Real ``_run_single_child`` double: its turn ignores the timeout until the test lets it unwind."""
+
+    def __init__(self) -> None:
+        self.tool_progress_callback = None
+        self._credential_pool = None
+        self._delegate_saved_tool_names = []
+        self._delegate_role = "leaf"
+        self._delegate_depth = 1
+        self._subagent_id = None
+        self._interrupt_requested = False
+        self.model = "test-model"
+        self.session_prompt_tokens = self.session_completion_tokens = 0
+        self.session_estimated_cost_usd = 0.0
+        self.session_cost_status = "unknown"
+        self.started, self.allow_finish, self.closed = threading.Event(), threading.Event(), threading.Event()
+
+    def run_conversation(self, **_kwargs):
+        self.started.set()
+        assert self.allow_finish.wait(timeout=30)
+        self.session_estimated_cost_usd = 0.75  # a paid call the wait never saw
+        return {"final_response": "", "completed": False, "interrupted": True, "api_calls": 1, "messages": []}
+
+    def hard_interrupt(self, _reason=None):
+        pass
+
+    def get_activity_summary(self):
+        return {"api_call_count": 1}
+
+    def close(self):
+        self.closed.set()
+
+
+def _gate_two_children(monkeypatch):
+    monkeypatch.setattr("agent.subagents.child_run._get_child_timeout", lambda: 0.5)
+    monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: False)
+    slow, nxt = _SlowUnwindingChild(), SimpleNamespace(_interrupt_requested=False)
+    parent = SimpleNamespace(session_id="wave-slot", _current_task_id=None, _active_children=[slow],
+                             _active_children_lock=threading.Lock())
+    gate = WaveGate([{"goal": "a"}, {"goal": "b"}], [slow, nxt], 1, None, False)
+    second_started = threading.Event()
+
+    def run(i, child, start):
+        return gate.run((i,), i, child, start, parent=None, release_unstarted=lambda _c: None)
+
+    results: list = []
+    first = threading.Thread(target=lambda: results.append(run(0, slow, lambda: spawn._run_single_child(
+        task_index=0, goal="never settles in time", child=slow, parent_agent=parent))), daemon=True)
+    first.start()
+    assert slow.started.wait(10)
+    second = threading.Thread(target=lambda: run(1, nxt, lambda: second_started.set() or {"task_index": 1}),
+                              daemon=True)
+    second.start()
+    first.join(15)
+    assert results and results[0]["status"] == "timeout", results  # the entry did not wait for the worker
+    return gate, slow, second_started, second
+
+
+def test_queued_child_waits_for_the_timed_out_worker_and_its_teardown(monkeypatch):
+    gate, slow, second_started, second = _gate_two_children(monkeypatch)
+    assert not second_started.wait(2.0), "next child started while the timed-out worker still ran"
+    slow.allow_finish.set()
+    assert second_started.wait(10)
+    assert slow.closed.is_set(), "slot freed before the deferred teardown closed the child"
+    assert gate._spent == pytest.approx(0.75)  # the abandoned worker's late spend is charged on release
+    second.join(10)
+
+
+def test_a_wedged_worker_frees_its_slot_after_the_hold_bound(monkeypatch):
+    monkeypatch.setattr(waves, "_ABANDONED_SLOT_HOLD_S", 2.0)
+    began = time.monotonic()
+    _gate, slow, second_started, second = _gate_two_children(monkeypatch)
+    try:
+        assert second_started.wait(10), "a wedged worker held its slot forever"
+        assert time.monotonic() - began >= 2.0
+        assert not slow.closed.is_set()  # released by the bound, not by a teardown that never happened
+    finally:
+        slow.allow_finish.set()
+    second.join(10)

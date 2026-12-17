@@ -52,6 +52,27 @@ def _runner(length=100_000):
     return runner
 
 
+@pytest.mark.asyncio
+async def test_proxy_never_forwards_a_new_or_carried_account_choice_as_plain_text(directory):
+    runner = _runner()
+    runner._get_proxy_url = lambda: "http://127.0.0.1"
+    forwarded = []
+
+    async def remote(**kwargs):
+        forwarded.append(kwargs["message"])
+        return {"final_response": "done"}
+
+    runner._run_agent_via_proxy = remote
+    source = SessionSource(platform=Platform.WHATSAPP, chat_id="c1")
+    text, event = await _turn(runner, source.platform, "use @app:googledrive/home")
+    for message, sid, proposal in [(text, ROTATED, event._gateway_app_pins), ("continue", SID, None)]:
+        result = await runner._run_agent_inner(message, "", [], source, sid, app_pins=proposal)
+        assert not forwarded and "@app:" in result["final_response"]
+    assert _alias() == "work" and _alias(ROTATED) is None
+    await runner._run_agent_inner("ordinary", "", [], source, ROTATED)
+    assert forwarded == ["ordinary"]
+
+
 async def _turn(runner, platform, text):
     event = SimpleNamespace(message_id=None, text=text)
     source = SessionSource(platform=platform, chat_id="c1")

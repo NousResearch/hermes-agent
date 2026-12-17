@@ -1968,6 +1968,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         Keys: "final_response", "messages", "api_calls", "completed"."""
         if self._get_proxy_url():
+            # The proxy transmits chat text, not the local account binding. A model instruction
+            # cannot constrain the remote connector, even on a follow-up with no new mention.
+            from tools.connectors import account_pin
+            if app_pins is not None or await asyncio.to_thread(account_pin.pins_for, session_id):
+                return self._proxy_error_result(
+                    "This proxy cannot enforce @app: account choices. Nothing was sent. "
+                    "Open the chat on the machine running the agent to use the selected account."
+                )
             result = await self._run_agent_via_proxy(
                 message=message, context_prompt=context_prompt, history=history, source=source,
                 session_id=session_id, session_key=session_key, run_generation=run_generation,

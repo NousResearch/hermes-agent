@@ -109,6 +109,29 @@ async def test_a_viewer_new_resets_the_session_on_the_owner_after_finalize(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_ink_new_names_its_held_replacement_and_the_reset_carries_it(tmp_path, monkeypatch):
+    db, authority, calls = await _owner(tmp_path, monkeypatch)
+    viewer, subscription = await _open(db, authority, tmp_path)
+    route = authority.sessions['chat'].route
+    seed_session(db, 'next', 'cli', model='fake-model', cwd=str(tmp_path))
+    held = await _call(viewer, 'session.resume', session_id='next')
+
+    # A replacement this connection does not hold is refused before anything detaches.
+    refused = await viewer.dispatch({'id': 2, 'method': 'session.detach', 'params': {
+        'session_id': 'chat', 'subscription_id': subscription, 'end_reason': 'tui_close',
+        'reset_to_session_id': 'someone-elses'}})
+    assert 'error' in refused and calls == []
+
+    await _call(viewer, 'session.detach', session_id='chat', subscription_id=subscription,
+                end_reason='tui_close', reset_to_session_id='next')
+    assert calls == [('commit', route),
+                     ('finalize', {'session_id': 'chat', 'platform': 'cli', 'reason': 'tui_close', 'session_key': route}),
+                     ('on_session_reset', {'session_id': 'next', 'reason': 'new_session', 'platform': 'cli',
+                                           'old_session_id': 'chat', 'new_session_id': 'next'})]
+    assert held['subscription_id'] in authority.sessions['next'].subscribers
+
+
+@pytest.mark.asyncio
 async def test_close_while_a_turn_is_queued_completes_when_the_fifo_goes_idle(tmp_path, monkeypatch):
     from gateway.session_contract import SessionRef
 

@@ -101,9 +101,9 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
 
 def is_request_scoped(authority: Any) -> bool:
     """True for an approval raised in a chat several people share (not a DM) under a narrowed
-    ``approvals.approvers`` (or ``approvers_only``): its answer belongs to this one request, so it
-    must not become a permanent grant every later member inherits. A blank chat type (relay frames,
-    host surfaces) is not treated as shared."""
+    ``approvals.approvers`` (or ``approvers_only``): its card names who may answer, and with
+    ``approvals.shared_chat_always: false`` it offers no permanent grant. A blank chat type (relay
+    frames, host surfaces) is not treated as shared."""
     from gateway.slash_access import _DM_CHAT_TYPES, _coerce_id_list
 
     if not isinstance(authority, dict):

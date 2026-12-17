@@ -162,3 +162,28 @@ def test_preflight_compaction_stores_the_current_ask_without_its_timestamp(sessi
     assert agent._last_compaction_in_place is True
     stored = [m for m in _resume(db)[0] if m["role"] == "user"][-1]
     assert (stored["content"], stored.get("api_content")) == (ask, sent)
+
+
+def test_compaction_stores_a_folded_user_anchor_without_its_rendered_timestamp():
+    from agent.conversation_compression import _insert_real_user_anchor
+    from agent.conversation_compression_archive import (
+        GATEWAY_TIMESTAMP_RENDERING,
+        compaction_storage_message,
+    )
+    from gateway.message_timestamps import render_user_content_with_timestamp
+
+    ask = "Please check the latest log"
+    sent = render_user_content_with_timestamp(ask, 1_800_000_000.0)
+    anchor = {
+        "role": "user",
+        "content": sent,
+        GATEWAY_TIMESTAMP_RENDERING: (sent, ask),
+    }
+    scaffold = {"role": "user", "content": "[todo snapshot]"}
+    compressed = [scaffold]
+
+    assert _insert_real_user_anchor(compressed, anchor) == "merged"
+    assert len(compressed) == 1
+    stored = compaction_storage_message(compressed[0])
+    assert stored["content"] == f"{ask}\n\n[todo snapshot]"
+    assert stored["api_content"] == f"{sent}\n\n[todo snapshot]"

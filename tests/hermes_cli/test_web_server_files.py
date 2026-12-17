@@ -1301,6 +1301,9 @@ def test_managed_writes_refuse_a_dangling_symlink_whose_target_is_outside_the_ro
     link.symlink_to(outside)
 
     assert _refused_writes(client, link) == (403, 403)
+    assert not outside.exists()
+    assert link.is_symlink()
+
     saved = client.post("/api/fs/write-text", json={"path": str(link), "content": "EVIL"})
     assert saved.status_code == 403
     assert not outside.exists()

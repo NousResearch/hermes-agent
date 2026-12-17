@@ -24,6 +24,14 @@ _ISSUE_SAMPLE = (
     f"</{P}DSML{P}invoke> </{P}DSML{P}tool_calls>"
 )
 
+def _v41(prefix, wrapper="calls"):
+    o, c = f"<{prefix}", f"</{prefix}"
+    return (
+        f'{o}{wrapper}>\n{o}invoke name="create_event">\n'
+        f'{o}parameter name="title" string="true">demo{c}parameter>\n{c}invoke>\n{c}{wrapper}>'
+    )
+
+
 _STRIPPERS = (_strip_reasoning_tags, lambda text: strip_think_blocks(None, text))
 
 
@@ -46,6 +54,28 @@ def test_dsml_leak_stripped_on_both_strippers(text, expected):
     # markup is gone and the prose survives in order.
     for strip in _STRIPPERS:
         assert "".join(strip(text).split()) == "".join(expected.split())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _v41(f"{P}DSML{P} "),  # V4.1: space before the tag name, ``calls`` wrapper (#167626)
+        _v41(f"{P}DSML{P}"),  # ``calls`` wrapper without the space
+        _v41(f"{P}{P}DSML{P}{P} "),  # doubled bars (#119261)
+        f'<{P}DSML{P} invoke name="create_event">\n<{P}DSML{P} parameter name="title">par',  # cut off
+        f"<{P}DSML{P} calls",  # opener cut before its ``>``
+    ],
+)
+def test_v41_dialect_leak_strips_to_empty(text):
+    # Empty is what hands the turn to the existing empty-response retry.
+    for strip in _STRIPPERS:
+        assert strip(text).strip() == ""
+
+
+def test_bare_calls_tag_untouched():
+    text = "The XML has a <calls> element."
+    for strip in _STRIPPERS:
+        assert strip(text) == text
 
 
 def test_plain_prose_mentioning_dsml_untouched():

@@ -387,6 +387,8 @@ def _bot_mode_parts(agent: Any) -> list[str]:
                               else _sdb.get_session_title(_sid)) or "").strip()
         if _title != BOT_CHAT_TITLE:
             return parts
+        # Remember a title read from storage even before the first display name is saved.
+        agent._session_title_hint = BOT_CHAT_TITLE
         # A fresh build must not stamp a process-cached, pre-rename name with today's epoch.
         _bot_section = get_bot_mode_protocol_section(_agent_home(agent), force_refresh=True)
         if _bot_section:

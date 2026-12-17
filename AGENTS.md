@@ -52,6 +52,18 @@ Resumo para não esquecer; o texto que vale é o da spec.
 - Todo número de custo, saldo e preço sai de uma tool (CA-19b).
 - Nenhuma chave de API no repositório; credenciais por variável de ambiente, com `.env.example` (RNF-07).
 
+## Commit, push e pull request de uma fatia
+
+Cada fatia é uma branch `feat/fatia-N-<nome>` ([plano](docs/plano-de-implementacao.md)) e vira um pull request para `main`. Ao fazer commit e push de uma fatia, abra o PR ou atualize o que já existe. A descrição do PR precisa dizer o que foi feito naquela fatia, para quem revisa entender a entrega sem abrir o diff:
+
+1. **Resumo.** Qual fatia é (F0, F1…), o objetivo e os critérios da spec que ela cobre (CA-xx, RNF-xx).
+2. **O que entrou.** Núcleo, tools do servidor MCP, skills, `.hermes.md`, roteiros e docs, um item por mudança.
+3. **Provas do critério de pronto.** A situação das três: pytest do núcleo (quantos testes e se passam), checklist de conversa real e roteiro automatizado. O que não rodou aparece como pendente, com o motivo.
+4. **Decisões para o dono confirmar.** As decisões de implementação tomadas na fatia e os ADRs criados ou alterados.
+5. **Pendências.** O que ficou para depois ou depende de algo externo, como uma chave de API.
+
+O conteúdo sai da seção "Situação da FN" do plano de implementação, que é atualizada no mesmo push. A cada novo push na branch de um PR aberto, comente no PR o que aquele push acrescentou ou atualize a descrição. Mensagens de commit seguem `<tipo>: <descrição> (fatia N)`.
+
 ---
 
 # Hermes Agent - Development Guide

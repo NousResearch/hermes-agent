@@ -16,7 +16,7 @@ Geocode, POIs, routes, timezones via OpenStreetMap/OSRM.
 |---|---|
 | Source | Bundled (installed by default) |
 | Path | `skills/productivity/maps` |
-| Version | `1.2.0` |
+| Version | `1.3.0` |
 | Author | Mibayy |
 | License | MIT |
 | Platforms | linux, macos, windows |
@@ -49,6 +49,7 @@ functionality is covered by the `nearby` command below, with the same
 - User wants turn-by-turn directions between two places → `directions`
 - User wants timezone information for a location → `timezone`
 - User wants to search for POIs within a geographic area → `area` + `bbox`
+- User is narrowing down several places and wants them on a map → `shortlist_map.py`
 
 ## Prerequisites
 
@@ -155,6 +156,48 @@ python $MAPS bbox 40.75 -74.00 40.77 -73.98 restaurant --limit 20
 
 Finds POIs within a geographic rectangle. Use `area` first to get the
 bounding box coordinates for a named place.
+
+### Shortlist map — pins and list from the same rows
+
+When the user is choosing between places (dinner spots, venues, hotels) and
+the shortlist will change, keep it in a shortlist JSON file and render it
+with `shortlist_map.py` instead of hand-writing an HTML preview. Copy the
+format from `templates/shortlist-example.json`: each venue row has `id`,
+`name`, `status`, `location`, `travel` (`mode`, `minutes`), `hours`,
+`last_lookup` and `source` (which result or message it came from).
+
+```bash
+SHORTLIST=~/.hermes/skills/maps/scripts/shortlist_map.py
+python $SHORTLIST shortlist.json --out shortlist.html
+```
+
+- Every numbered pin and every list row comes from the same venue row. To
+  revise, edit the JSON (set `"status": "closed"`, change hours, confirm a
+  location) and render again; the closed venue leaves both the map and the
+  list and is named once under "Left off because closed".
+- A venue is pinned only when `location` has `lat`/`lon` and is not
+  `"confirmed": false`. Several `candidates` (two "Market Street" matches)
+  or no coordinates keeps it under "Not placed yet" with the reason. Ask the
+  user which match they mean, write the chosen `lat`/`lon` with
+  `"confirmed": true`, and render again. Never pick a candidate yourself.
+- Keyboard: Tab moves through the pins in list order; Enter (or Space) on a
+  pin selects and focuses its list row. Each row has a "Show on map" link
+  back to its pin. The page works offline and needs no script to follow the
+  links.
+- Hours and travel times go stale: refresh them and update `last_lookup`
+  before calling something open.
+- Ask before sending a private location (a home, a friend's address) to a
+  geocoder such as `search`. The renderer itself never geocodes or calls
+  any service; it only draws coordinates already in the file.
+- Map tiles are off by default (pins on a plain background). Add a tile
+  background only from a server whose usage policy allows it, and pass its
+  attribution, for example
+  `--tiles "https://tile.openstreetmap.org/{z}/{x}/{y}.png" --tile-attribution "© OpenStreetMap contributors"`
+  for light personal use under the OpenStreetMap tile policy. The page then
+  loads those tiles when opened.
+
+The script prints `placed`, `unplaced` and `hidden_closed` ids as JSON, so
+you can tell the user what changed between revisions.
 
 ## Working With Telegram Location Pins
 

@@ -435,10 +435,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if local_viewer_route:
             def seal_streamed_reply() -> None:
                 nonlocal segment_has_deltas
-                if segment_has_deltas and ctx._run_still_current():
-                    # Seal only what viewers already saw. The follow-up owns message.complete.
-                    self._publish_execution("message.interim", {"text": "", "already_streamed": True})
+                if (segment_has_deltas or ctx.queued_held_reply) and ctx._run_still_current():
+                    # The follow-up owns message.complete. Seal streamed text or show the released reply once.
+                    self._publish_execution("message.interim", {
+                        "text": "" if segment_has_deltas else ctx.queued_held_reply, "already_streamed": segment_has_deltas})
                     segment_has_deltas = False
+                    ctx.queued_held_reply = ""
 
             ctx.seal_streamed_reply = seal_streamed_reply
 

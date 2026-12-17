@@ -282,3 +282,76 @@ async def test_local_viewer_silence(case, tmp_path, monkeypatch, record_property
             runner._clear_plugin_message_injector()
             runner.session_store.close_all_db_handles()
             plugins._reset_plugin_managers_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('first', [PROSE, SILENT, PROSE + '\nNO_REPLY', 'transformed', 'human'])
+async def test_late_steer_seals_only_the_visible_first_reply(first, tmp_path, monkeypatch):
+    """Two replies share one completion: a held first answer needs its own interim, not a local send."""
+    from types import SimpleNamespace
+    from gateway.session_busy_controls import correct
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr('gateway.run._hermes_home', tmp_path)
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-fake-e2e')
+    plugins._reset_plugin_managers_for_tests()
+    loop = asyncio.get_running_loop()
+    frames, steers = [], []
+    human = first == 'human'
+    second = 'Next human reply.'
+
+    def respond(_request):
+        if steers:
+            return Text(second, chunk_chars=4)
+        # The provider has the final request: the steer cannot be consumed by another tool batch.
+        params = {'session_id': ref.session_id, 'text': 'Extra instruction',
+                  'execution_generation': authority.executing[ref.session_id]}
+        steer = correct(SimpleNamespace(authority=authority, actor=actor), ref, params, verb='steer')
+        steers.append(asyncio.run_coroutine_threadsafe(steer, loop).result(timeout=10)['status'])
+        return Text(PROSE if human or first == 'transformed' else first, chunk_chars=4)
+
+    with FakeLLMServer(respond) as model:
+        write_hermes_home(tmp_path, model.base_url, extra_config=(
+            'platform_toolsets: {tui: [todo]}\ntools: {tool_search: {enabled: "off"}}\n'
+            f'plugins: {{entries: {{{PLUGIN}: {{allow_gateway_injection: true}}}}}}\n'))
+        runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / 'sessions', streaming=StreamingConfig()))
+        runner._running = True
+        runner._gateway_loop = loop
+        authority = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id='fixture')
+        try:
+            actor = SessionActor('fixture', authority.profile_id, CAPABILITIES | {'session:control'}, 'fixture')
+            ref = create_local_session(authority, actor, {
+                'request_id': 'create', 'source': 'tui', 'cwd': str(tmp_path), 'model': MODEL_ID, 'toolsets': ['todo'],
+            })
+            live = authority.sessions[ref.session_id]
+            live.event_stream.observers.add(lambda frame: frames.append(frame['params']))
+            if human:
+                await authority.submit(actor, Submission('prompt', ref, {'text': WAKE}, 'queue'))
+            else:
+                runner._install_plugin_message_injector()
+                plugins.discover_plugins()
+                ctx = plugins.PluginContext(plugins.PluginManifest(name=PLUGIN, key=PLUGIN, source='user'),
+                                            plugins.get_plugin_manager())
+                if first == 'transformed':
+                    rewrites = iter([SILENT, None])
+                    ctx.register_hook('transform_llm_output', lambda **_: next(rewrites, None))
+                assert ctx.inject_message(WAKE, session_key=live.route)
+            await async_wait_until(lambda: any(f['type'] == 'message.complete' for f in frames), timeout=20)
+            await asyncio.wait_for(asyncio.shield(live.task), timeout=10)
+            events = [(f['type'], f['payload'].get('text'), f['payload'].get('already_streamed'))
+                      for f in frames if f['type'] in ('message.delta', 'message.interim', 'message.complete')]
+            assert steers == ['queued']
+            assert [e for e in events if e[0] == 'message.complete'] == [('message.complete', second, None)]
+            assert ''.join(text or '' for kind, text, _ in events if kind == 'message.delta') == (
+                PROSE + second if human else second)
+            interims = [e for e in events if e[0] == 'message.interim']
+            if first in (SILENT, 'transformed'):
+                assert not interims
+            elif human:
+                assert interims == [('message.interim', '', True)]
+            else:
+                assert interims == [events[0]] == [('message.interim', PROSE, False)]
+        finally:
+            runner._clear_plugin_message_injector()
+            runner.session_store.close_all_db_handles()
+            plugins._reset_plugin_managers_for_tests()

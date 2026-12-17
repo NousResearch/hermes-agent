@@ -21,7 +21,7 @@ from persistence.conversation.sessions import (
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
     SessionCountQuery, SessionCwdUsage, SessionEdge, SessionExists, SessionFacetEntry, SessionLifecycleStatus,
     SessionLineageKind, SessionListEntry, SessionListRow, SessionOrder, SessionQuery, SessionRecencyEntry,
-    SessionRecord, SessionWindow, SkillScaffoldedSession, TitleConflict, TitleSource, is_corrupt_model_config,
+    SessionRecord, SessionTitleRef, SessionWindow, SkillScaffoldedSession, TitleConflict, TitleSource, is_corrupt_model_config,
 )
 from session_rules import onboarding_flow
 from session_rules.legacy_local import same_owner
@@ -784,6 +784,23 @@ class SQLiteSessionRepository:
         with refusals(holder), holder._read_ctx() as conn:
             row = conn.execute("SELECT id FROM sessions WHERE title = ? AND id != ?", (title, excluding)).fetchone()
         return SessionId(row[0]) if row else None
+
+    def title_by_id_or_key(self, *, session_id: Optional[SessionId] = None,
+                           session_key: Optional[str] = None) -> Optional[SessionTitleRef]:
+        holder = self._store.holder()
+        if not session_id and not session_key:
+            return None
+        with refusals(holder), holder._read_ctx() as conn:
+            row = None
+            if session_id:
+                row = conn.execute("SELECT id, title FROM sessions WHERE id = ? LIMIT 1", (session_id,)).fetchone()
+            if row is None and session_key:
+                row = conn.execute(
+                    "SELECT id, title FROM sessions WHERE session_key = ? "
+                    "ORDER BY COALESCE(last_activity_at, started_at) DESC LIMIT 1",
+                    (session_key,),
+                ).fetchone()
+        return SessionTitleRef(session_id=SessionId(row[0]), title=row[1]) if row else None
 
     def get_model_config_value(self, session_id: SessionId, key: str, default: Any = None) -> Any:
         holder = self._store.holder()

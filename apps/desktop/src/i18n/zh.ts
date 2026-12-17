@@ -4422,6 +4422,8 @@ export const zhOverrides = {
       promptCacheLiveTitle: until =>
         `提示缓存有效至 ${until} — 下一条消息会复用它，更便宜也更快开始`,
       promptCacheColdTitle: '提示缓存已失效 — 下一条消息会按全价重新处理完整提示',
+      promptCacheEstimated: '缓存可能有效',
+      promptCacheEstimatedTitle: until => `提示缓存可能在 ${until} 前有效（按计时器估算）— 上一条回复未确认读取缓存，下一条消息可能会重新处理提示`,
       togglePromptCache: '提示缓存',
       hideTerminal: '隐藏终端',
       gateway: '网关',

@@ -384,6 +384,7 @@ class SessionUsagePayload(Payload):
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
     prompt_cache_warm_until: float | None = None
+    prompt_cache_evidence: str | None = None
 
 
 event("session.usage", SessionUsagePayload, doc="Mid-turn usage tick; message.complete carries the authoritative final usage.")

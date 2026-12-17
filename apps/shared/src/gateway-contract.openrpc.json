@@ -44194,6 +44194,18 @@
             ],
             "default": null,
             "title": "Prompt Cache Warm Until"
+          },
+          "prompt_cache_evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt Cache Evidence"
           }
         },
         "required": [
@@ -44781,6 +44793,18 @@
             ],
             "default": null,
             "title": "Prompt Cache Warm Until"
+          },
+          "prompt_cache_evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt Cache Evidence"
           }
         },
         "title": "SessionUsagePayload",
@@ -45031,6 +45055,18 @@
             ],
             "default": null,
             "title": "Cache Warm Until"
+          },
+          "cache_evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cache Evidence"
           },
           "credits_lines": {
             "anyOf": [
@@ -51724,6 +51760,18 @@
             ],
             "default": null,
             "title": "Cache Warm Until"
+          },
+          "cache_evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cache Evidence"
           }
         },
         "title": "Usage",

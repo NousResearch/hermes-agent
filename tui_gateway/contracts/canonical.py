@@ -293,6 +293,8 @@ class SessionStats(Result):
     plan_gauge: PlanGauge | None = None
     # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
     prompt_cache_warm_until: float | None = None
+    # ``prompt_cache_evidence``: ``confirmed`` (the last reply read the cache) or ``estimated`` (the TTL clock only).
+    prompt_cache_evidence: str | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,

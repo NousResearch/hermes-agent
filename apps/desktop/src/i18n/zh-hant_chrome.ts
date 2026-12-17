@@ -436,6 +436,8 @@ export const zhHantChrome = {
       promptCacheLiveTitle: until =>
         `提示快取有效至 ${until} — 下一則訊息會重用它，更便宜也更快開始`,
       promptCacheColdTitle: '提示快取已失效 — 下一則訊息會以全價重新處理完整提示',
+      promptCacheEstimated: '快取可能有效',
+      promptCacheEstimatedTitle: until => `提示快取可能在 ${until} 前有效（依計時器估算）— 上一則回覆未確認讀取快取，下一則訊息可能會重新處理提示`,
       togglePromptCache: '提示快取',
       hideTerminal: '隱藏終端機',
       gateway: '閘道',

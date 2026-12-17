@@ -5030,6 +5030,8 @@ export const deOverrides = {
       promptCacheLiveTitle: until =>
         `Der Prompt-Cache ist bis ${until} aktiv — deine nächste Nachricht nutzt ihn, kostet weniger und startet schneller`,
       promptCacheColdTitle: 'Der Prompt-Cache ist kalt — deine nächste Nachricht verarbeitet den ganzen Prompt zum vollen Preis neu',
+      promptCacheEstimated: 'Cache vermutlich aktiv',
+      promptCacheEstimatedTitle: until => `Der Prompt-Cache ist vermutlich bis ${until} aktiv, geschätzt nach seinem Timer — die letzte Antwort hat keinen Cache-Treffer bestätigt, deine nächste Nachricht verarbeitet den Prompt eventuell neu`,
       togglePromptCache: 'Prompt-Cache',
       hideTerminal: 'Terminal ausblenden',
       gateway: 'Gateway',

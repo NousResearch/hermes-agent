@@ -5014,6 +5014,8 @@ export const esOverrides = {
       promptCacheLiveTitle: until =>
         `La caché del prompt sigue activa hasta las ${until}: tu próximo mensaje la reutiliza, cuesta menos y empieza antes`,
       promptCacheColdTitle: 'La caché del prompt está fría: tu próximo mensaje vuelve a procesar todo el prompt a precio completo',
+      promptCacheEstimated: 'Caché probablemente activa',
+      promptCacheEstimatedTitle: until => `La caché del prompt probablemente está activa hasta las ${until}, estimado por su temporizador: la última respuesta no confirmó una lectura de caché, así que tu próximo mensaje puede volver a procesar el prompt`,
       togglePromptCache: 'Caché del prompt',
       hideTerminal: 'Ocultar terminal',
       gateway: 'Gateway',

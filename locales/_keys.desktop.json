@@ -6583,6 +6583,8 @@
     "shell.statusbar.planUsageTitle",
     "shell.statusbar.promptCacheCold",
     "shell.statusbar.promptCacheColdTitle",
+    "shell.statusbar.promptCacheEstimated",
+    "shell.statusbar.promptCacheEstimatedTitle",
     "shell.statusbar.promptCacheLive",
     "shell.statusbar.promptCacheLiveTitle",
     "shell.statusbar.providerModelTitle",

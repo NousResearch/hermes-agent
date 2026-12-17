@@ -284,3 +284,27 @@ def test_the_live_cold_indicator_ends_with_the_window_and_reads_cold_once_the_pr
     agent.context_compressor.compression_count = 0
     agent.base_url = "https://proxy.example/v1"  # another endpoint has never seen this prefix
     assert prompt_cache_warm_until(agent) == 0.0
+
+
+def test_the_live_claim_is_confirmed_only_by_a_reported_cache_read_on_the_latest_reply(monkeypatch):
+    """A write-only reply, a later reply naming no cache counters, or a saved window has only the TTL
+    clock behind it: ``estimated``. Only a reply that read the prefix makes it ``confirmed``; an
+    unknown or rewritten window has no evidence at all."""
+    from agent.prompt_cache_clock import event_to_json, prompt_cache_evidence, stored_prompt_cache_evidence
+
+    agent = _agent("anthropic", "https://api.anthropic.com", "claude-sonnet-4-6", api_mode="anthropic_messages")
+    assert prompt_cache_evidence(agent) is None
+    write = {"input_tokens": 5, "output_tokens": 1, "cache_creation_input_tokens": 4096,
+             "cache_creation": {"ephemeral_5m_input_tokens": 4096, "ephemeral_1h_input_tokens": 0}}
+    _turn(agent, _marked_request("5m"), write, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert prompt_cache_evidence(agent) == "estimated"
+    read = {"input_tokens": 5, "output_tokens": 1, "cache_read_input_tokens": 4096}
+    _turn(agent, _marked_request("5m"), read, sent_at=1_100.0, monkeypatch=monkeypatch)
+    assert prompt_cache_evidence(agent) == "confirmed"
+    saved = event_to_json(agent._prompt_cache_clock)
+    _turn(agent, _marked_request("5m"), {"input_tokens": 5, "output_tokens": 1}, sent_at=1_200.0,
+          monkeypatch=monkeypatch)
+    assert prompt_cache_evidence(agent) == "estimated"  # the window stands, its confirmation does not
+    assert stored_prompt_cache_evidence(saved, session_id="s1", generation=None) == "estimated"
+    agent.context_compressor.compression_count = 1
+    assert prompt_cache_evidence(agent) is None  # a certain rewrite: cold, no live claim to back

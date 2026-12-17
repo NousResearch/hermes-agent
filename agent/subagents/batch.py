@@ -734,7 +734,10 @@ def _refuse_detached_only(batch: _Batch, why: str) -> str:
     """A detached-only batch that cannot detach: nothing ran, its children are released."""
     from tools.registry import tool_error
     for _, _, child in batch.children:
-        _release_refused_child(batch, child)
+        # The scheduler refunds this refusal. A separate hand-back would clear its claim first.
+        if getattr(child, "_delegate_stop_requested", False) is not True:
+            child._delegate_claim = None
+        _release_unstarted_child(batch, child, why)
     return tool_error(f"Not continued: {why}.")
 
 

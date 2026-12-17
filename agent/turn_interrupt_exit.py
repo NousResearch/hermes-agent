@@ -100,7 +100,7 @@ def interruptible_backoff_sleep(
             )
         if time.time() >= sleep_end:
             break
-        time.sleep(min(_SLEEP_SLICE_S, max(0.0, sleep_end - time.time())))
+        time.sleep(_SLEEP_SLICE_S)
         _touch_counter += 1
         if _touch_counter % _TOUCH_EVERY_SLICES == 0:
             agent._touch_activity(f"{activity_label}, {int(sleep_end - time.time())}s remaining")

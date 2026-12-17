@@ -42,15 +42,12 @@ logger = logging.getLogger("agent.conversation_loop")
 _RETRY_HINT = "   💡 Try /new to start a fresh conversation, or /compress to retry compression."
 
 _AttemptKind = Literal["payload_too_large", "context_overflow"]
-_ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str, str]] = {
+_ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str]] = {
     "payload_too_large": (
-        "payload_too_large",
         "❌ Max compression attempts ({cap}) reached for payload-too-large error.",
         "%s413 compression failed after %d attempts.",
     ),
-    "context_overflow": (
-        "context_overflow", "❌ Max compression attempts ({cap}) reached.", "%sContext compression failed after %d attempts.",
-    ),
+    "context_overflow": ("❌ Max compression attempts ({cap}) reached.", "%sContext compression failed after %d attempts."),
 }
 
 # A provider "context exceeded" whose request (incl. the output reservation) is under this share
@@ -179,9 +176,9 @@ class _Recovery(OverflowVerdict):
         cap = self.max_compression_attempts
         if self.compression_attempts <= cap:
             return None
-        copy_key, notice_tpl, log_tpl = _ATTEMPT_EXHAUSTED[kind]
+        notice_tpl, log_tpl = _ATTEMPT_EXHAUSTED[kind]
         return self.fail_turn(
-            site_copy(copy_key, model=self.agent.model),
+            site_copy(kind, model=self.agent.model),
             notices=(notice_tpl.format(cap=cap), _RETRY_HINT),
             log=(log_tpl, self.agent.log_prefix, cap),
             compression_exhausted=compression_exhausted, **verdict,

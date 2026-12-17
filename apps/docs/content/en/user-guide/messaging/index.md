@@ -717,6 +717,8 @@ display:
 | `error` | Only the final status message with the output tail when the exit code is non-zero |
 | `off` | No process watcher messages at all. Also honored by the CLI, TUI and Desktop: background-process completions and heartbeats no longer wake the agent (subagent results still do) |
 
+A background completion (a `delegate_task` result or a finished background process) normally starts its agent turn as soon as it arrives. If it lands right after a reply, the two turns run back-to-back, which can hide the earlier reply in Desktop (#166435). `display.completion_settle_seconds` holds such a turn until that many seconds have passed since the last reply in the same chat (default `0`, off; `30`–`60` suits chats with long-running background workers). `display.completion_settle_cap_seconds` (default `120`) bounds how long one completion can be held while replies keep coming.
+
 You can also set this via environment variable:
 
 ```bash

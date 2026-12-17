@@ -7,9 +7,20 @@ methods so a subclass (the local session adapter) can opt out of ledgering.
 """
 import asyncio
 import logging
+import time
 from typing import Any, Awaitable, Callable, Optional
 
 from hermes_cli.observability.shared_metrics_gateway import stop_reply_clock
+
+# Monotonic time of the last final reply delivered per session key. Read by the completion settle window
+# (#166435): a background-completion wake turn that starts back-to-back with a reply can hide that reply in
+# Desktop. In-memory on purpose: after a restart there is no recent reply to protect.
+_LAST_FINAL_REPLY_AT: dict[str, float] = {}
+
+
+def last_final_reply_at(session_key: str) -> Optional[float]:
+    """Monotonic time of the last final reply delivered to ``session_key``, or None."""
+    return _LAST_FINAL_REPLY_AT.get(session_key)
 
 logger = logging.getLogger("gateway.platforms.base")
 
@@ -44,6 +55,8 @@ async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_c
         result = await delivery_adapter._send_with_retry(
             chat_id=event.source.chat_id, content=text_content, reply_to=reply_to, metadata=send_metadata)
         stop_reply_clock(delivery_adapter, event.source.chat_id, result)
+        if session_key and getattr(result, "success", False):
+            _LAST_FINAL_REPLY_AT[session_key] = time.monotonic()
         return result
 
     return await ledger_bracket(adapter, event, session_key, text_content, _send, metadata=metadata,

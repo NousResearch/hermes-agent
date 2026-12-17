@@ -112,3 +112,62 @@ def test_foreground_created_skill_is_in_journey_before_first_use(tmp_path):
 
     assert "fresh-learn-skill" in skill_nodes
     assert "hand-written" not in skill_nodes
+
+
+def _cards_by_title(home):
+    token = set_hermes_home_override(home)
+    try:
+        return {c["title"]: c for c in learning_graph.build_learning_graph()["memory"]}
+    finally:
+        reset_hermes_home_override(token)
+
+
+def test_memory_card_dates_follow_the_entry_not_the_file(tmp_path, monkeypatch):
+    """Correcting one fact re-dates only that fact: an old untouched address keeps the day it
+    was learned, and the corrected preference keeps its first-seen day beside the new one."""
+    from tools.memory_tool import MemoryStore
+
+    home = tmp_path / ".hermes"
+    token = set_hermes_home_override(home)
+    clock = {"now": 1_500_000_000.0}
+    monkeypatch.setattr("tools.memory_tool_store.time.time", lambda: clock["now"])
+    try:
+        store = MemoryStore()
+        store.add("user", "Lives at 12 Oak Street")
+        clock["now"] = 1_600_000_000.0
+        store.add("user", "Prefers tea in the morning")
+        clock["now"] = 1_700_000_000.0
+        assert store.patch("user", "tea", "coffee")["success"]
+    finally:
+        reset_hermes_home_override(token)
+
+    cards = _cards_by_title(home)
+    address, drink = cards["Lives at 12 Oak Street"], cards["Prefers coffee in the morning"]
+    assert address["timestamp"] == 1_500_000_000
+    assert (address["firstSeen"], address["corrected"], address["confirmed"]) == (1_500_000_000, None, 1_500_000_000)
+    assert (drink["firstSeen"], drink["corrected"], drink["confirmed"]) == (1_600_000_000, 1_700_000_000, 1_700_000_000)
+
+
+def test_memory_entries_with_no_recorded_date_stay_unknown(tmp_path, monkeypatch):
+    """Entries already in the file (written by hand, imported, or saved before dates were kept)
+    report no date, even after another entry is written; saving one again confirms it today."""
+    from tools.memory_tool import MemoryStore
+
+    home = tmp_path / ".hermes"
+    (home / "memories").mkdir(parents=True)
+    (home / "memories" / "USER.md").write_text("Lives at 12 Oak Street\n§\nHas a dog", encoding="utf-8")
+    token = set_hermes_home_override(home)
+    monkeypatch.setattr("tools.memory_tool_store.time.time", lambda: 1_700_000_000.0)
+    try:
+        store = MemoryStore()
+        store.add("user", "Works remotely")
+        # Already stored: saving it again (the model's batch shape) confirms it, adds nothing.
+        assert store.apply_batch("user", [{"action": "add", "content": "Has a dog"}])["success"]
+    finally:
+        reset_hermes_home_override(token)
+
+    cards = _cards_by_title(home)
+    assert cards["Lives at 12 Oak Street"]["timestamp"] is None
+    assert cards["Lives at 12 Oak Street"]["firstSeen"] is None
+    assert (cards["Has a dog"]["firstSeen"], cards["Has a dog"]["confirmed"]) == (None, 1_700_000_000)
+    assert cards["Works remotely"]["firstSeen"] == 1_700_000_000

@@ -162,22 +162,27 @@ def _memory_cards() -> list[dict[str, Any]]:
     """``MEMORY.md`` / ``USER.md`` entries as the memory tool parses them; every
     entry becomes one card (MEMORY.md cards first, then USER.md)."""
     from tools.memory_tool import MemoryStore
+    from tools.memory_tool_store import entry_dates
 
     base = get_hermes_home() / "memories"
     cards: list[dict[str, Any]] = []
     for fname, source in (("MEMORY.md", "memory"), ("USER.md", "profile")):
         path = base / fname
-        try:
-            file_ts = _to_int_ts(path.stat().st_mtime)
-        except OSError:
+        if not path.is_file():
             continue
         # The store's own parser (utf-8-sig, same delimiter): a hand-rolled split kept a Notepad
         # BOM glued to the first entry, so its fingerprint never matched the store's and the card
         # was "stale" forever.
-        for chunk_idx, chunk in enumerate(MemoryStore._read_file(path)):
+        chunks = MemoryStore._read_file(path)
+        for chunk, dates in zip(chunks, entry_dates(path, chunks)):
             first = chunk.splitlines()[0].strip().lstrip("# ").strip()
+            dates = dates or {}
             cards.append({
-                "source": source, "timestamp": file_ts + chunk_idx if file_ts is not None else None,
+                # Each entry's own last-confirmed day; None (unknown) for entries saved before
+                # dates were kept, never the file's save time (one write re-dated every entry).
+                "source": source, "timestamp": dates.get("confirmed"),
+                "firstSeen": dates.get("first_seen"), "corrected": dates.get("corrected"),
+                "confirmed": dates.get("confirmed"),
                 "title": (first[:80] + "…") if len(first) > 80 else first, "body": chunk[:1200],
                 # Digest the WHOLE chunk, not the truncated ``body`` a long memory renders with.
                 "fingerprint": memory_fingerprint(chunk),

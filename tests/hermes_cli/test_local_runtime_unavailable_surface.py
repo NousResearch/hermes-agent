@@ -16,6 +16,10 @@ from hermes_constants import get_hermes_home
 @pytest.fixture
 def llamacpp_home(monkeypatch):
     from hermes_cli.local_runtime import detect
+    from tui_gateway import server
+
+    # The TUI captures its launch home at import; each parametrized case has a fresh home.
+    monkeypatch.setattr(server, "_hermes_home", get_hermes_home())
 
     def write(local_runtime: dict, **config_overrides) -> None:
         home = get_hermes_home()
@@ -52,45 +56,140 @@ def test_resolution_uses_configured_fallback_when_local_server_is_down(llamacpp_
     assert runtime["base_url"] == backup["base_url"]
 
 
-def _tui_model(backup):
+_BACKUP = {
+    "provider": "custom",
+    "model": "backup-model",
+    "base_url": "http://127.0.0.1:43210/v1",
+    "api_key": "backup-key",
+}
+_DEAD_LOCAL = {"provider": "llamacpp", "model": "dead-backup"}
+
+
+def _tui_route():
     from tui_gateway import server
 
-    return server._resolve_agent_model_runtime(None, None)[0]
+    return server._resolve_agent_model_runtime(None, None)
 
 
-def _cli_model(backup):
-    from types import SimpleNamespace
-
+def _cli_shell(chain):
     from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
 
-    shell = SimpleNamespace(_fallback_model=[backup])
-    CLIAgentSetupMixin._resolve_fallback_runtime(shell, _resolution_error_without_fallback())
-    return shell.model
+    shell = CLIAgentSetupMixin.__new__(CLIAgentSetupMixin)
+    shell._fallback_model = chain
+    shell.model = "local-qwen"
+    shell.requested_provider = shell.provider = "llamacpp"
+    shell._explicit_api_key = shell.api_key = "primary-key"
+    shell._explicit_base_url = None
+    shell.base_url = "http://127.0.0.1:43209/v1"
+    shell.api_mode = "chat_completions"
+    shell.acp_command, shell.acp_args = None, []
+    shell.agent = None
+    shell.tool_progress_mode = "off"
+    # The fallback route is the contract here, not reasoning/default-model normalization.
+    shell._explicit_reasoning_config = {"effort": "medium"}
+    shell._normalize_model_for_provider = lambda provider: False
+    return shell
 
 
-def _cron_model(backup):
+def _cron_route(job=None):
     from cron.scheduler import _CronJobConfig, _resolve_job_runtime
     from hermes_cli.config import load_config
 
     config = load_config()
-    return _resolve_job_runtime({}, "job", _CronJobConfig(config, "local-qwen", config["model"], ""))[1]
+    runtime, model = _resolve_job_runtime(
+        job or {}, "job", _CronJobConfig(config, "local-qwen", config["model"], ""))
+    return model, runtime
 
 
-def _resolution_error_without_fallback():
-    from hermes_cli.runtime_provider import resolve_runtime_provider
+def _assert_backup_route(model, runtime):
+    assert model == _BACKUP["model"]
+    assert runtime["provider"] == _BACKUP["provider"]
+    assert runtime["base_url"] == _BACKUP["base_url"]
+    assert runtime["api_key"] == _BACKUP["api_key"]
 
-    with pytest.raises(ValueError) as caught:
-        resolve_runtime_provider(requested="llamacpp", target_model="local-qwen")
-    return caught.value
 
+@pytest.mark.parametrize("surface", ["tui", "cli", "cron"])
+@pytest.mark.parametrize("enabled", [True, False], ids=["down", "off"])
+@pytest.mark.parametrize("dead_first", [False, True], ids=["backup", "dead-rung-first"])
+def test_every_surface_walks_the_chain_when_local_server_is_down(
+        llamacpp_home, surface, enabled, dead_first, caplog):
+    chain = [_DEAD_LOCAL, _BACKUP] if dead_first else [_BACKUP]
+    llamacpp_home({"enabled": enabled}, fallback_providers=chain)
 
-@pytest.mark.parametrize("surface_model", [_tui_model, _cli_model, _cron_model])
-def test_every_surface_walks_the_chain_when_local_server_is_down(llamacpp_home, surface_model, caplog):
-    backup = {"provider": "custom", "model": "backup-model", "base_url": "http://127.0.0.1:43210/v1"}
-    llamacpp_home({"enabled": True}, fallback_providers=[backup])
+    if surface == "cli":
+        shell = _cli_shell(chain)
+        assert shell._ensure_runtime_credentials() is True
+        assert shell.requested_provider == _BACKUP["provider"]
+        _assert_backup_route(shell.model, vars(shell))
+    else:
+        model, runtime = _tui_route() if surface == "tui" else _cron_route()
+        _assert_backup_route(model, runtime)
 
-    assert surface_model(backup) == "backup-model"
     assert "auth failed" not in caplog.text
+
+
+@pytest.mark.parametrize("surface", ["tui", "cli", "cron"])
+@pytest.mark.parametrize("dead_backup", [False, True], ids=["no-backup", "dead-backup"])
+def test_every_surface_preserves_local_failure_when_no_backup_resolves(
+        llamacpp_home, surface, dead_backup, capsys):
+    from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+
+    chain = [_DEAD_LOCAL] if dead_backup else []
+    llamacpp_home({"enabled": True}, fallback_providers=chain)
+
+    if surface == "cli":
+        shell = _cli_shell(chain)
+        assert shell._ensure_runtime_credentials() is False
+        assert (shell.requested_provider, shell.model) == ("llamacpp", "local-qwen")
+        assert shell.api_key == "primary-key"
+        assert not shell._credentials_terminal
+        assert not shell._credentials_rate_limited
+        assert "local model server isn't running" in capsys.readouterr().err
+    elif surface == "tui":
+        with pytest.raises(LocalRuntimeUnavailableError, match="local model server isn't running") as caught:
+            _tui_route()
+        assert caught.value.retryable is True
+    else:
+        with pytest.raises(RuntimeError, match="local model server isn't running") as caught:
+            _cron_route()
+        assert isinstance(caught.value.__cause__, LocalRuntimeUnavailableError)
+        assert caught.value.__cause__.retryable is True
+
+
+@pytest.mark.parametrize("job", [{"provider": "llamacpp"}, {"model": "local-qwen"}],
+                         ids=["provider-pin", "model-pin"])
+def test_pinned_cron_job_does_not_use_global_fallback(llamacpp_home, job):
+    from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+
+    llamacpp_home({"enabled": True}, fallback_providers=[_BACKUP])
+
+    with pytest.raises(RuntimeError, match="local model server isn't running") as caught:
+        _cron_route(job)
+    assert isinstance(caught.value.__cause__, LocalRuntimeUnavailableError)
+
+
+def test_cli_explicit_switch_does_not_use_fallback(llamacpp_home, capsys):
+    llamacpp_home({"enabled": True}, fallback_providers=[_BACKUP])
+    shell = _cli_shell([_BACKUP])
+
+    assert shell._ensure_runtime_credentials(allow_fallback=False) is False
+    assert (shell.requested_provider, shell.model) == ("llamacpp", "local-qwen")
+    assert shell.api_key == "primary-key"
+    assert "local model server isn't running" in capsys.readouterr().err
+
+
+def test_tui_fallback_does_not_reuse_session_endpoint_or_key(llamacpp_home):
+    from tui_gateway import server
+
+    llamacpp_home({"enabled": True}, fallback_providers=[_BACKUP])
+    model, runtime = server._resolve_agent_model_runtime({
+        "provider": "llamacpp",
+        "model": "local-qwen",
+        "base_url": "http://127.0.0.1:43209/v1",
+        "api_key": "primary-key",
+    }, None)
+
+    _assert_backup_route(model, runtime)
 
 
 @pytest.mark.parametrize("enabled", [False, True])

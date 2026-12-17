@@ -2,11 +2,15 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
+from hypothesis import given, settings, strategies as st
 import pytest
 
+from hermes_cli.update_channel import STABLE_TAG_RE
 from hermes_cli.version_info import (
     VersionInfo,
+    _calver_release_version,
     _derived_version,
     _git_version_info,
     _reset_version_info_cache,
@@ -300,3 +304,60 @@ def test_a_timed_out_status_probe_never_strands_index_lock(tmp_path):
     _git_version_info(tmp_path, include_untracked=True)
 
     assert not (tmp_path / ".git" / "index.lock").exists()
+
+
+_HISTORY_TAGS = ("v0.21.4", "v0.21.5", "v1.0.0", "v1.0.6", "v1.1.0", "v0.21.4+canary.20260925T065930Z", "v2026.9.24")
+
+
+@st.composite
+def _tagged_histories(draw) -> tuple[list[tuple[tuple[int, ...], int]], dict[str, int], int]:
+    """(parents, committer date) per commit, tag -> commit, and the HEAD commit. Dates are drawn
+    out of order on purpose: describe's walk is date-ordered, the merged-tag walk is not."""
+    size = draw(st.integers(1, 8))
+    commits = []
+    for index in range(size):
+        parents = () if index == 0 else tuple(draw(st.sets(st.integers(0, index - 1), min_size=1, max_size=2)))
+        commits.append((parents, draw(st.integers(0, 10 * 86400))))
+    tags = draw(st.dictionaries(st.sampled_from(_HISTORY_TAGS), st.integers(0, size - 1)))
+    return commits, tags, draw(st.integers(0, size - 1))
+
+
+@given(history=_tagged_histories())
+@settings(max_examples=40)
+def test_the_release_lookup_names_the_newest_merged_stable_tag_on_any_history(history):
+    """Whatever path answers, the release is the newest stable tag merged into HEAD and the
+    distance is the commits since it: the full merged-tag walk is the reference."""
+    commits, tags, head = history
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        env = {**os.environ, "HOME": tmp, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+               "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+        def git(*args: str, **extra: str) -> str:
+            return subprocess.run(["git", *args], cwd=repo, env={**env, **extra}, text=True,
+                                  capture_output=True, check=True).stdout.strip()
+
+        git("init", "-q")
+        tree = git("hash-object", "-t", "tree", "-w", "--stdin")
+        shas: list[str] = []
+        for index, (parents, date) in enumerate(commits):
+            parent_args = [arg for parent in parents for arg in ("-p", shas[parent])]
+            stamp = f"@{1_700_000_000 + date} +0000"
+            shas.append(git("commit-tree", tree, "-m", f"c{index}", *parent_args,
+                            GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp))
+        for tag, index in tags.items():
+            git("tag", tag, shas[index])
+        git("update-ref", "--no-deref", "HEAD", shas[head])
+
+        merged = [tag[1:] for tag in git("tag", "--merged", "HEAD", "--list", "v[0-9]*").splitlines()
+                  if STABLE_TAG_RE.fullmatch(tag)]
+        if merged:
+            newest = max(merged, key=lambda version: tuple(map(int, version.split("."))))
+            expected = (newest, int(git("rev-list", "--count", f"v{newest}..HEAD")))
+        else:
+            expected = _calver_release_version(repo) or ("unknown", None)
+
+        info = _git_version_info(repo)
+
+    assert (info.base_version, info.distance) == expected

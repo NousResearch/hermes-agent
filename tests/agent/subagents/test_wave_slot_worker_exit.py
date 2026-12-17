@@ -82,14 +82,16 @@ def test_queued_child_waits_for_the_timed_out_worker_and_its_teardown(monkeypatc
     second.join(10)
 
 
-def test_a_wedged_worker_frees_its_slot_after_the_hold_bound(monkeypatch):
+def test_a_wedged_worker_cancels_waiters_without_reusing_a_live_slot(monkeypatch):
     monkeypatch.setattr(waves, "_ABANDONED_SLOT_HOLD_S", 2.0)
     began = time.monotonic()
     _gate, slow, second_started, second = _gate_two_children(monkeypatch)
     try:
-        assert second_started.wait(10), "a wedged worker held its slot forever"
+        second.join(10)
+        assert not second.is_alive(), "a wedged worker held the queue forever"
+        assert not second_started.is_set(), "the timeout must not increase live concurrency"
         assert time.monotonic() - began >= 2.0
-        assert not slow.closed.is_set()  # released by the bound, not by a teardown that never happened
+        assert not slow.closed.is_set()
     finally:
         slow.allow_finish.set()
     second.join(10)

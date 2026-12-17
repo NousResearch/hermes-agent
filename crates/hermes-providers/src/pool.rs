@@ -170,12 +170,51 @@ pub struct PooledCredential {
     last_auth_error: Option<CredentialAuthError>,
 }
 
+/// Returns `raw` with URL userinfo, query, fragment, and embedded secret patterns
+/// or credential values scrubbed so debug output cannot leak secrets.
+fn debug_redacted_base_url(raw: &str, key: &str) -> String {
+    let rendered = if let Ok(mut parsed) = url::Url::parse(raw) {
+        if parsed.host().is_none() && raw.contains('@') {
+            return "[REDACTED]".to_owned();
+        }
+        if (!parsed.username().is_empty() || parsed.password().is_some())
+            && (parsed.set_password(None).is_err() || parsed.set_username("").is_err())
+        {
+            return "[REDACTED]".to_owned();
+        }
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        parsed.to_string()
+    } else {
+        if raw.contains('@') {
+            return "[REDACTED]".to_owned();
+        }
+        raw.to_owned()
+    };
+    let trimmed = key.trim();
+    let mut secrets: Vec<&str> = Vec::with_capacity(2);
+    if !trimmed.is_empty() {
+        secrets.push(key);
+        if trimmed != key {
+            secrets.push(trimmed);
+        }
+        secrets.sort_unstable_by(|left, right| {
+            right.len().cmp(&left.len()).then_with(|| left.cmp(right))
+        });
+    }
+    redact_pass(&rendered, &secrets)
+}
+
 impl std::fmt::Debug for PooledCredential {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let base_url = self
+            .base_url
+            .as_deref()
+            .map(|url| debug_redacted_base_url(url, self.key.as_str()));
         formatter
             .debug_struct("PooledCredential")
             .field("key", &"[REDACTED]")
-            .field("base_url", &self.base_url)
+            .field("base_url", &base_url)
             .field("opted_out", &self.opted_out)
             .field("auth_type", &self.auth_type)
             .field("dead", &self.dead)
@@ -243,6 +282,8 @@ impl PooledCredential {
 pub struct CredentialPool {
     /// Credential entries and rotation cursor.
     state: Mutex<PoolState>,
+    /// Monotonic and wall-clock anchor used by instant-based state and summary queries.
+    clock_origin: ClockOrigin,
 }
 
 impl std::fmt::Debug for CredentialPool {
@@ -259,8 +300,6 @@ struct PoolState {
     entries: Vec<CredentialEntry>,
     /// Index of the next candidate to inspect.
     cursor: usize,
-    /// Monotonic and wall-clock anchor used by state and summary queries.
-    clock_origin: ClockOrigin,
 }
 
 /// Pair of monotonic and wall-clock readings captured when a pool was created.
@@ -367,6 +406,13 @@ impl CredentialEntry {
     }
 }
 
+/// Records a sanitized terminal failure on `entry` and clears any active cooldown.
+fn apply_dead_entry(entry: &mut CredentialEntry, auth_error: CredentialAuthError) {
+    entry.last_auth_error = Some(auth_error);
+    entry.dead = true;
+    entry.cooldown_until = None;
+}
+
 impl CredentialPool {
     /// Creates an endpoint-unconstrained pool from the supplied API keys.
     pub fn new(keys: Vec<Zeroizing<String>>) -> Self {
@@ -389,11 +435,8 @@ impl CredentialPool {
             .collect();
 
         Self {
-            state: Mutex::new(PoolState {
-                entries,
-                cursor: 0,
-                clock_origin: ClockOrigin::now(),
-            }),
+            state: Mutex::new(PoolState { entries, cursor: 0 }),
+            clock_origin: ClockOrigin::now(),
         }
     }
 
@@ -554,11 +597,74 @@ impl CredentialPool {
             let secrets = collect_pool_secrets(&state.entries);
             CredentialAuthError::sanitized(reason, &secrets, merged_relogin)
         };
-        let entry = &mut state.entries[index];
-        entry.last_auth_error = Some(auth_error);
-        entry.dead = true;
-        entry.cooldown_until = None;
+        apply_dead_entry(&mut state.entries[index], auth_error);
         true
+    }
+
+    /// Marks every credential whose key exactly equals `key` permanently dead.
+    ///
+    /// The reason is sanitized once against all pool credentials and recorded on
+    /// every matching slot. Marking a credential dead clears its cooldown, and an
+    /// already-dead slot retains a previously recorded `relogin_required` flag.
+    /// Empty keys and unknown keys are ignored.
+    ///
+    /// Returns the number of matching slots updated.
+    #[must_use]
+    pub fn mark_dead_by_key(&self, key: &str, reason: &str, relogin_required: bool) -> usize {
+        if key.is_empty() {
+            return 0;
+        }
+        let mut state = self.lock_state();
+        let matching_indices: Vec<usize> = state
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.key.as_str() == key)
+            .map(|(index, _)| index)
+            .collect();
+        if matching_indices.is_empty() {
+            return 0;
+        }
+        let (relogin_error, terminal_error) = {
+            let secrets = collect_pool_secrets(&state.entries);
+            (
+                CredentialAuthError::sanitized(reason, &secrets, true),
+                CredentialAuthError::sanitized(reason, &secrets, false),
+            )
+        };
+        let mut updated: usize = 0;
+        for index in matching_indices {
+            let Some(entry) = state.entries.get_mut(index) else {
+                continue;
+            };
+            let merged_relogin = relogin_required
+                || (entry.dead
+                    && entry
+                        .last_auth_error
+                        .as_ref()
+                        .is_some_and(|error| error.relogin_required));
+            let auth_error = if merged_relogin {
+                relogin_error.clone()
+            } else {
+                terminal_error.clone()
+            };
+            apply_dead_entry(entry, auth_error);
+            updated = updated.saturating_add(1);
+        }
+        updated
+    }
+
+    /// Returns a cloned copy of the last authentication failure for `index`.
+    ///
+    /// Returns `None` when `index` is out of bounds or the credential has no
+    /// recorded authentication failure.
+    #[must_use]
+    pub fn last_auth_error_of(&self, index: usize) -> Option<CredentialAuthError> {
+        let state = self.lock_state();
+        state
+            .entries
+            .get(index)
+            .and_then(|entry| entry.last_auth_error.clone())
     }
 
     /// Revives the credential at `index` after re-login, rotation, or reload.
@@ -580,12 +686,16 @@ impl CredentialPool {
 
     /// Returns the lifecycle state of the credential at `index` at monotonic instant `now`.
     ///
+    /// The instant is resolved through the pool's creation-time `ClockOrigin`
+    /// monotonic and wall-clock anchor, preserving deterministic tests.
+    ///
     /// Returns `None` when `index` is out of bounds.
     #[must_use]
     pub fn state_of(&self, index: usize, now: Instant) -> Option<CredentialState> {
+        let evaluated_at = self.clock_origin.utc_at(now);
         let state = self.lock_state();
         let entry = state.entries.get(index)?;
-        Some(entry.state_at(state.clock_origin.utc_at(now)))
+        Some(entry.state_at(evaluated_at))
     }
 
     /// Returns the authentication scheme configured for the credential at `index`.
@@ -616,23 +726,34 @@ impl CredentialPool {
         !state.entries.is_empty() && state.entries.iter().all(|entry| entry.dead)
     }
 
-    /// Returns aggregate health counts evaluated at the current instant.
+    /// Returns aggregate health counts evaluated at live `Utc::now()`.
+    ///
+    /// Cooldowns are compared against the live wall clock, matching
+    /// [`Self::next_key`] and [`Self::mark_rate_limited`]. Use
+    /// [`Self::summary_at`] for deterministic monotonic-instant queries.
     #[must_use]
     pub fn summary(&self) -> CredentialPoolSummary {
-        self.summary_at(Instant::now())
+        self.summary_at_utc(Utc::now())
     }
 
     /// Returns aggregate health counts evaluated at monotonic instant `now`.
+    ///
+    /// The instant is resolved through the pool's creation-time `ClockOrigin`
+    /// monotonic and wall-clock anchor, preserving deterministic tests.
     #[must_use]
     pub fn summary_at(&self, now: Instant) -> CredentialPoolSummary {
+        self.summary_at_utc(self.clock_origin.utc_at(now))
+    }
+
+    /// Returns aggregate health counts evaluated at wall-clock time `now`.
+    fn summary_at_utc(&self, now: DateTime<Utc>) -> CredentialPoolSummary {
         let state = self.lock_state();
-        let evaluated_at = state.clock_origin.utc_at(now);
         let mut summary = CredentialPoolSummary {
             total: state.entries.len(),
             ..CredentialPoolSummary::default()
         };
         for entry in &state.entries {
-            match entry.state_at(evaluated_at) {
+            match entry.state_at(now) {
                 CredentialState::Active => summary.active = summary.active.saturating_add(1),
                 CredentialState::Exhausted => {
                     summary.exhausted = summary.exhausted.saturating_add(1);
@@ -911,6 +1032,137 @@ mod tests {
         let dup_only = CredentialPool::from_credentials(vec![azure("key-az"), azure("key-az")]);
         dup_only.mark_rate_limited("key-az", Duration::from_secs(600));
         assert!(dup_only.next_key_for_endpoint(SESSION).is_none());
+    }
+
+    #[test]
+    fn last_auth_error_of_reports_sanitized_dead_record_and_clears_on_revival() {
+        let pool = CredentialPool::from_credentials(vec![
+            PooledCredential::new(key("primary-secret")),
+            PooledCredential::new(key("sibling-secret")),
+        ]);
+        assert!(pool.last_auth_error_of(0).is_none());
+        assert!(pool.last_auth_error_of(2).is_none());
+        assert!(pool.last_auth_error_of(usize::MAX).is_none());
+
+        assert!(pool.mark_dead(0, "rejected sibling-secret", true));
+        let error = pool.last_auth_error_of(0).unwrap();
+        assert_eq!(error.reason, "rejected [REDACTED]");
+        assert!(error.relogin_required);
+        assert!(error.recorded_at_epoch_secs > 0);
+
+        assert!(pool.clear_dead(0));
+        assert!(pool.last_auth_error_of(0).is_none());
+    }
+
+    #[test]
+    fn mark_dead_by_key_updates_duplicates_and_preserves_relogin() {
+        let pool = CredentialPool::from_credentials(vec![
+            PooledCredential::new(key("duplicate-key")),
+            azure("untouched"),
+            PooledCredential::new(key("duplicate-key")),
+            PooledCredential::new(key("sibling-secret")),
+        ]);
+        pool.mark_rate_limited("duplicate-key", Duration::from_secs(600));
+        {
+            let state = pool.lock_state();
+            assert!(state.entries[0].cooldown_until.is_some());
+            assert!(state.entries[2].cooldown_until.is_some());
+        }
+
+        assert_eq!(pool.mark_dead_by_key("", "ignored", true), 0);
+        assert_eq!(pool.mark_dead_by_key("missing", "ignored", true), 0);
+        assert_eq!(
+            pool.mark_dead_by_key("duplicate-key", "revoked sibling-secret", true),
+            2
+        );
+        {
+            let state = pool.lock_state();
+            for index in [0, 2] {
+                let entry = &state.entries[index];
+                assert!(entry.dead);
+                assert!(entry.cooldown_until.is_none());
+                let error = entry.last_auth_error.as_ref().unwrap();
+                assert_eq!(error.reason, "revoked [REDACTED]");
+                assert!(error.relogin_required);
+            }
+            assert!(!state.entries[1].dead);
+            assert!(!state.entries[3].dead);
+        }
+        assert_eq!(
+            pool.state_of(1, Instant::now()),
+            Some(CredentialState::Active)
+        );
+
+        assert_eq!(
+            pool.mark_dead_by_key("duplicate-key", "still revoked", false),
+            2
+        );
+        {
+            let state = pool.lock_state();
+            let error = state.entries[0].last_auth_error.as_ref().unwrap();
+            assert_eq!(error.reason, "still revoked");
+            assert!(error.relogin_required);
+        }
+    }
+
+    #[test]
+    fn debug_redacts_url_userinfo_and_preserves_plain_base_urls() {
+        let credential = PooledCredential::new(key("debug-key"))
+            .with_base_url("https://user:secretpass@proxy.example/v1");
+        let rendered = format!("{credential:?}");
+        assert!(!rendered.contains("user"));
+        assert!(!rendered.contains("secretpass"));
+        assert!(rendered.contains("proxy.example"));
+        assert!(rendered.contains("https://proxy.example/v1"));
+
+        let plain = PooledCredential::new(key("debug-key")).with_base_url("https://api.example/v1");
+        let rendered = format!("{plain:?}");
+        assert!(rendered.contains("https://api.example/v1"));
+
+        assert_eq!(
+            debug_redacted_base_url("not-a-url:secret@host", "debug-key"),
+            "[REDACTED]"
+        );
+
+        let user_only =
+            PooledCredential::new(key("debug-key")).with_base_url("https://user@proxy.example/v1");
+        let rendered = format!("{user_only:?}");
+        assert!(!rendered.contains("user"));
+        assert!(rendered.contains("https://proxy.example/v1"));
+
+        let pass_only = PooledCredential::new(key("debug-key"))
+            .with_base_url("https://:secretpass@proxy.example/v1");
+        let rendered = format!("{pass_only:?}");
+        assert!(!rendered.contains("secretpass"));
+        assert!(rendered.contains("https://proxy.example/v1"));
+
+        let query = PooledCredential::new(key("debug-key"))
+            .with_base_url("https://api.example/v1?api_key=supersecret123");
+        let rendered = format!("{query:?}");
+        assert!(!rendered.contains("supersecret123"));
+        assert!(!rendered.contains("api_key"));
+        assert!(rendered.contains("api.example"));
+        assert!(rendered.contains("https://api.example/v1"));
+
+        let full = PooledCredential::new(key("debug-key"))
+            .with_base_url("https://user:pass@proxy.example/v1?token=secret123456#fragsecret");
+        let rendered = format!("{full:?}");
+        for leaked in ["user", "pass", "secret123456", "fragsecret"] {
+            assert!(!rendered.contains(leaked), "{leaked} leaked in {rendered}");
+        }
+        assert!(rendered.contains("https://proxy.example/v1"));
+
+        let path_key = PooledCredential::new(key("opaque-cred-xyz-99"))
+            .with_base_url("https://api.example/opaque-cred-xyz-99/v1");
+        let rendered = format!("{path_key:?}");
+        assert!(!rendered.contains("opaque-cred-xyz-99"));
+        assert!(rendered.contains("https://api.example/[REDACTED]/v1"));
+
+        let padded_key = PooledCredential::new(key("  opaque-cred-xyz-99  "))
+            .with_base_url("https://api.example/opaque-cred-xyz-99/v1");
+        let rendered = format!("{padded_key:?}");
+        assert!(!rendered.contains("opaque-cred-xyz-99"));
+        assert!(rendered.contains("https://api.example/[REDACTED]/v1"));
     }
 
     #[test]

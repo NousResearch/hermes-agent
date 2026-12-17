@@ -571,7 +571,16 @@ pub(crate) fn exhausted_pool_error(pool: &CredentialPool, endpoint: &str) -> Pro
             retry_after: Some(retry_after),
         }
     } else {
-        ProviderError::Auth("no eligible credentials are available for this endpoint".to_owned())
+        let summary = pool.summary();
+        if summary.relogin_required {
+            ProviderError::Auth("all credentials are dead and require re-login".to_owned())
+        } else if summary.total > 0 && summary.dead == summary.total {
+            ProviderError::Auth("all credentials are disabled or revoked".to_owned())
+        } else {
+            ProviderError::Auth(
+                "no eligible credentials are available for this endpoint".to_owned(),
+            )
+        }
     }
 }
 
@@ -792,6 +801,59 @@ mod tests {
                 .map(|key| Zeroizing::new((*key).to_owned()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn exhausted_pool_error_distinguishes_relogin_disabled_and_endpoint_scarcity() {
+        const ENDPOINT: &str = "https://api.example.test/v1";
+
+        let relogin = pool(&["dead-relogin"]);
+        assert!(relogin.mark_dead(0, "revoked", true));
+        let error = exhausted_pool_error(&relogin, ENDPOINT);
+        assert!(matches!(&error, ProviderError::Auth(_)), "{error:?}");
+        assert!(error.to_string().contains("re-login"), "{error}");
+
+        let disabled = pool(&["dead-terminal"]);
+        assert!(disabled.mark_dead(0, "disabled", false));
+        let error = exhausted_pool_error(&disabled, ENDPOINT);
+        assert!(matches!(&error, ProviderError::Auth(_)), "{error:?}");
+        assert!(error.to_string().contains("disabled or revoked"), "{error}");
+
+        let empty = pool(&[]);
+        let error = exhausted_pool_error(&empty, ENDPOINT);
+        assert!(matches!(&error, ProviderError::Auth(_)), "{error:?}");
+        assert!(
+            error.to_string().contains("no eligible credentials"),
+            "{error}"
+        );
+
+        let mixed = CredentialPool::from_credentials(vec![
+            PooledCredential::new(Zeroizing::new("dead-a".to_owned()))
+                .with_base_url("https://a.example.test/v1"),
+            PooledCredential::new(Zeroizing::new("active-b".to_owned()))
+                .with_base_url("https://b.example.test/v1"),
+        ]);
+        assert!(mixed.mark_dead(0, "revoked", true));
+        let error = exhausted_pool_error(&mixed, "https://a.example.test/v1");
+        assert!(matches!(&error, ProviderError::Auth(_)), "{error:?}");
+        assert!(
+            error.to_string().contains("no eligible credentials"),
+            "{error}"
+        );
+
+        let cooling = pool(&["cooling"]);
+        cooling.mark_rate_limited("cooling", Duration::from_secs(600));
+        let error = exhausted_pool_error(&cooling, ENDPOINT);
+        assert!(
+            matches!(
+                &error,
+                ProviderError::RateLimited {
+                    retry_after: Some(_),
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
     }
 
     fn retry() -> RetryConfig {

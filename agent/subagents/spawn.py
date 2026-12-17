@@ -388,8 +388,10 @@ def _build_child_agent(
 
     _attach_child(parent_agent, child)  # interrupt propagation
     # spawn_requested now — the child may queue for seconds when the pool is
-    # saturated — then the subagent_start lifecycle hook.
-    _safe_progress(child_progress_cb, "subagent.spawn_requested", preview=goal)
+    # saturated, or for a long while behind a fan-out's rolling window, so it is
+    # announced queued: only ``subagent.start`` makes it running. Then the
+    # subagent_start lifecycle hook.
+    _safe_progress(child_progress_cb, "subagent.spawn_requested", preview=goal, status="queued")
     with _quiet("subagent_start hook invocation failed", exc_info=True):
         from hermes_cli.lifecycle import invoke_hook as _invoke_hook
         _invoke_hook(

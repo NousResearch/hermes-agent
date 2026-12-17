@@ -153,6 +153,30 @@ def test_spend_ceiling_stops_launching_queued_items_with_a_receipt_each(monkeypa
         assert "max_cost_usd_per_call" in by_index[i]["error"]
 
 
+
+def test_never_started_children_send_their_card_a_terminal_event(monkeypatch):
+    """A child the spend ceiling refuses was announced to the card (spawn_requested) but never runs, so its own relay
+    must still end its row, and before it leaves the parent's children."""
+    events, parent = [], _parent()
+
+    def build(**kw):
+        child = _Child(kw["task_index"])
+        parent._active_children.append(child)  # what the real build does (_attach_child)
+        child.tool_progress_callback = lambda event, *a, **payload: events.append(
+            (kw["task_index"], event, payload.get("status"), payload.get("summary"),
+             any(c is child for c in parent._active_children)))
+        return child
+
+    _install(monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 4, "max_cost_usd_per_call": 0.5},
+             lambda task_index, **kw: _entry(task_index, cost=0.3))
+    monkeypatch.setattr(dt, "_build_child_agent", build)
+    dt.delegate_task(tasks=_tasks(4), parent_agent=parent)
+
+    ends = sorted(e for e in events if e[1] == "subagent.complete")
+    assert [(i, status) for i, _, status, _, _ in ends] == [(2, "interrupted"), (3, "interrupted")]
+    assert all("max_cost_usd_per_call" in summary and attached for *_, summary, attached in ends)
+
+
 def test_fail_fast_preserves_finished_work_stops_the_writers_and_names_the_trigger(monkeypatch):
     """Concurrency 3: item 0 completes (item 3 takes its slot), item 2 and 3 are mid-write, item 1 fails, item 4
     is queued. 0 is kept, 2 and 3 are asked to stop, 4 never starts, and the result names item 1."""

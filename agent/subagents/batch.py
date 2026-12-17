@@ -19,7 +19,8 @@ from agent.subagents.background import _new_delegation_id, record_unit_child
 from agent.subagents.child_run import _attach_child, _close_child, _detach_child, _fabricated_entry, _signal_child_stop
 from agent.subagents.config import _get_max_async_children
 from agent.subagents.progress import (
-    SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, describe_subagent_failure, format_batch_tag,
+    SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, _safe_progress, describe_subagent_failure,
+    format_batch_tag,
 )
 from agent.subagents.registry import _capture_gateway_steer_authority
 from agent.subagents.results import _finalize_child_results
@@ -142,9 +143,13 @@ def _waiting_on_resume(entry: dict[str, Any]) -> bool:
     return waiting_on_resume(entry)
 
 
-def _release_unstarted_child(batch: _Batch, child: Any) -> None:
-    """Teardown for a child whose run never started (``_run_single_child``'s finally never runs for it)."""
+def _release_unstarted_child(batch: _Batch, child: Any, why: str) -> None:
+    """Teardown for a child whose run never started (``_run_single_child``'s finally never runs for it). Its card row
+    was announced queued, so it gets the one terminal event a run would have sent, through the child's own relay
+    (owner identity stamped) and while it is still attached to its parent."""
     from agent.subagents.resumable import release_unstarted
+    _safe_progress(getattr(child, "tool_progress_callback", None), "subagent.complete", preview=why,
+                   status="interrupted", summary=why, duration_seconds=0)
     release_unstarted(child)
     _detach_child(batch.parent_agent, child)
     _close_child(child, "Failed to close a subagent that never started")
@@ -157,18 +162,24 @@ def _run_gated(batch: _Batch, gate: Any, honor_parent_interrupt: bool, i: int, t
     entry = gate.run(child, lambda: batch.run_child(i, task, child), parent=parent)
     if entry is not None:
         return entry
-    _release_unstarted_child(batch, child)
-    return _fabricated_entry(i, "interrupted", "Stopped while waiting for the batch's shared prompt cache", child)
+    why = "Stopped while waiting for the batch's shared prompt cache"
+    _release_unstarted_child(batch, child, why)
+    return _fabricated_entry(i, "interrupted", why, child)
 
 def _run_waved(batch: _Batch, run: Any, honor_parent_interrupt: bool, i: int, task: dict[str, Any],
                child: Any) -> dict[str, Any]:
-    """``run`` once the call's wave gate gives the child a slot (or the entry saying why it never started)."""
+    """``run`` once the call's wave gate gives the child a slot (or the entry saying why it never started). The gate
+    hands back an unstarted child before it says why, so its teardown waits for the entry's reason."""
     assert batch.waves is not None
-    return batch.waves.run(
+    unstarted: list[Any] = []
+    entry = batch.waves.run(
         batch.unit_key, i, child, lambda: run(i, task, child),
         parent=batch.parent_agent if honor_parent_interrupt else None,
-        release_unstarted=partial(_release_unstarted_child, batch),
+        release_unstarted=unstarted.append,
     )
+    for never_ran in unstarted:
+        _release_unstarted_child(batch, never_ran, str(entry.get("error") or "Never started"))
+    return entry
 
 def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interrupt: bool) -> None:
     """Run the batch's children in parallel, appending entries to ``results`` (sorted by task_index on return, one
@@ -242,7 +253,7 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
         executor.shutdown(wait=not interrupted, cancel_futures=interrupted)
         for future, idx in futures.items() if interrupted else ():
             if future.cancelled():  # queued behind max_concurrent_children: never started, so never cleaned up
-                _release_unstarted_child(batch, _child_by_index.get(idx))
+                _release_unstarted_child(batch, _child_by_index.get(idx), "Parent agent interrupted before this task started")
     results.sort(key=lambda r: r["task_index"])  # match input order
 
 def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True) -> dict:

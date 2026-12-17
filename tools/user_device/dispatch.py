@@ -21,7 +21,7 @@ from tools.context import is_interrupted
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import registry, tool_error
 from tools.terminal_tool import clear_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides
-from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names
+from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names, is_agent_device
 from tools.user_device.binding import (
     bind_machine_shell, bind_process_owner, device_env_key, register_env_route, route_for_task,
     ssh_machine_env_key, ssh_machine_shell_chain)
@@ -196,7 +196,7 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
             return call(args, kwargs)
     args = dict(args)
     device = args.pop("device")
-    if device in (None, "", "agent"):
+    if is_agent_device(device):
         return call(args, kwargs)
     if device != "user":
         return _dispatch_ssh_machine(name, str(device), args, kwargs, call)

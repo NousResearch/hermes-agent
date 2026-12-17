@@ -272,10 +272,11 @@ def _prepared_args_view(args):
     ``device_dispatch`` pops ``device`` from every built-in call before the
     registry handler runs, so a prepared snapshot that spelled out the default
     (``device: "agent"``, ``""`` or ``null``) reaches the guard without that
-    key. Compare in that shape; any other argument change must still be refused
-    (#171805).
+    key. Compare in that shape, by dispatch's own rule; any other argument
+    change must still be refused (#171805).
     """
-    if isinstance(args, dict) and args.get("device") in (None, "", "agent"):
+    from tools.user_device.descriptor import is_agent_device  # health: allow PLC0415 -- leaf descriptor helper
+    if isinstance(args, dict) and "device" in args and is_agent_device(args["device"]):
         return {key: value for key, value in args.items() if key != "device"}
     return args
 

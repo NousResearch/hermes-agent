@@ -415,7 +415,8 @@ def test_desktop_terminal_approval_batch_does_not_prepare_named_machine_calls(mo
         validate_prepared_terminal({"command": "hostname"})
 
 
-def test_desktop_terminal_approval_batch_accepts_the_explicit_default_device():
+@pytest.mark.parametrize("default", ["agent", "", None])
+def test_desktop_terminal_approval_batch_accepts_the_explicit_default_device(default):
     """An explicit ``device: "agent"`` is the default, not a different command.
 
     ``device_dispatch`` strips the key before the registry handler runs, so a prepared batch slot
@@ -426,7 +427,7 @@ def test_desktop_terminal_approval_batch_accepts_the_explicit_default_device():
     from agent.terminal_approval_batch import validate_prepared_terminal
 
     slot = SimpleNamespace(
-        args={"command": "hostname", "device": "agent"},
+        args={"command": "hostname", "device": default},
         decision={"approved": True},
         check_cancelled=lambda: None,
     )
@@ -437,13 +438,13 @@ def test_desktop_terminal_approval_batch_accepts_the_explicit_default_device():
             return "ok"
 
         # device_dispatch strips "device" before registry.dispatch: the batch must run.
-        assert device_dispatch("terminal", {"command": "hostname", "device": "agent"}, {}, "c1",
+        assert device_dispatch("terminal", {"command": "hostname", "device": default}, {}, "c1",
                                registry_dispatch) == "ok"
         assert slot.decision == {"approved": True}
 
         # A genuinely different command still invalidates the prepared decision.
         with pytest.raises(RuntimeError, match="Terminal arguments changed after approval preparation"):
-            device_dispatch("terminal", {"command": "rm -rf build", "device": "agent"}, {}, "c1",
+            device_dispatch("terminal", {"command": "rm -rf build", "device": default}, {}, "c1",
                             registry_dispatch)
         assert slot.decision is None
     finally:

@@ -52,7 +52,15 @@ export const arArtifacts = {
     openInBrowser: 'فتح في المتصفح',
     openInBrowserFailed: 'تعذّر الفتح في المتصفح',
     missingTitle: 'الناتج غير متاح',
-    missingBody: 'لم يعد هذا الناتج موجودًا في السجل المحلي.'
+    missingBody: 'لم يعد هذا الناتج موجودًا في السجل المحلي.',
+    notes: 'ملاحظات',
+    notesHint: 'انقر على عنصر أو حدّد نصًا أو اسحب منطقة مع Shift لتدوين تعديل.',
+    notePlaceholder: 'صف التعديل…',
+    addNote: 'إضافة ملاحظة',
+    removeNote: 'إزالة الملاحظة',
+    clearNotes: 'مسح',
+    sendNotes: count => `إضافة ${count} إلى المحرر`,
+    notesNoComposer: 'افتح محادثة لاستلام الملاحظات.'
   },
   preview: {
     tab: 'معاينة',

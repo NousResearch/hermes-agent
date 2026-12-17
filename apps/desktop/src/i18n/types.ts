@@ -2986,6 +2986,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     openInBrowserFailed: string
     missingTitle: string
     missingBody: string
+    notes: string
+    notesHint: string
+    notePlaceholder: string
+    addNote: string
+    removeNote: string
+    clearNotes: string
+    sendNotes: (count: number) => string
+    notesNoComposer: string
   }
 
   sidebar: {

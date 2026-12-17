@@ -3358,7 +3358,15 @@ export const zhOverrides = {
     openInBrowser: '在浏览器中打开',
     openInBrowserFailed: '无法在浏览器中打开',
     missingTitle: '产物不可用',
-    missingBody: '此产物已不在本地注册表中。'
+    missingBody: '此产物已不在本地注册表中。',
+    notes: '备注',
+    notesHint: '点击元素、选择文本或按住 Shift 拖动区域来记录修改。',
+    notePlaceholder: '描述修改…',
+    addNote: '添加备注',
+    removeNote: '移除备注',
+    clearNotes: '清除',
+    sendNotes: count => `将 ${count} 条添加到输入框`,
+    notesNoComposer: '请打开一个聊天以接收备注。'
   },
 
   sidebar: {

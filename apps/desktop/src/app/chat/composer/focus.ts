@@ -421,6 +421,22 @@ export const requestComposerInsert = (
   dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolve(target, 'insert'), text: trimmed })
 }
 
+/** Stage review text (preview edit notes) in the active visible composer for
+ *  the user to read and send. Never submits. Returns false — fail closed —
+ *  when no composer is visible to receive it. */
+export const stageComposerReview = (text: string): boolean => {
+  const target = resolve('active', 'insert')
+
+  if (!text.trim() || !queryVisible<HTMLElement>(`[data-composer-target="${cssEscape(target)}"]`)) {
+    return false
+  }
+
+  requestComposerInsert(text, { mode: 'block', target })
+  requestComposerFocus(target)
+
+  return true
+}
+
 /** Acked insert for the plugin SDK (`host.composer.insertText`).
  *
  *  Same trim + deferred dispatch as {@link requestComposerInsert}, plus a

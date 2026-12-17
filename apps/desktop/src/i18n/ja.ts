@@ -2507,7 +2507,15 @@ export const jaOverrides = {
     openInBrowser: 'ブラウザで開く',
     openInBrowserFailed: 'ブラウザで開けませんでした',
     missingTitle: 'アーティファクトを利用できません',
-    missingBody: 'このアーティファクトはローカルレジストリに存在しません。'
+    missingBody: 'このアーティファクトはローカルレジストリに存在しません。',
+    notes: 'メモ',
+    notesHint: '要素をクリック、テキストを選択、または Shift+ドラッグで範囲を指定して編集メモを付けます。',
+    notePlaceholder: '編集内容を入力…',
+    addNote: 'メモを追加',
+    removeNote: 'メモを削除',
+    clearNotes: 'クリア',
+    sendNotes: count => `${count} 件をコンポーザーに追加`,
+    notesNoComposer: 'メモを受け取るチャットを開いてください。'
   },
 
   sidebar: {

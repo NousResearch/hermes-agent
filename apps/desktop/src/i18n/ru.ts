@@ -2715,7 +2715,15 @@ export const ruOverrides = {
     openInBrowser: 'Открыть в браузере',
     openInBrowserFailed: 'Не удалось открыть в браузере',
     missingTitle: 'Артефакт недоступен',
-    missingBody: 'Этот артефакт больше нет в локальном реестре.'
+    missingBody: 'Этот артефакт больше нет в локальном реестре.',
+    notes: 'Заметки',
+    notesHint: 'Нажмите на элемент, выделите текст или выделите область с Shift, чтобы оставить заметку.',
+    notePlaceholder: 'Опишите правку…',
+    addNote: 'Добавить заметку',
+    removeNote: 'Удалить заметку',
+    clearNotes: 'Очистить',
+    sendNotes: count => `Добавить ${count} в поле ввода`,
+    notesNoComposer: 'Откройте чат, чтобы получить заметки.'
   },
   sidebar: {
     profileRail: 'Панель профилей',

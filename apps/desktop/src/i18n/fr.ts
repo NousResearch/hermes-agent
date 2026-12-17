@@ -3912,7 +3912,15 @@ export const frOverrides = {
     openInBrowser: 'Ouvrir dans le navigateur',
     openInBrowserFailed: "Impossible d'ouvrir dans le navigateur",
     missingTitle: 'Artefact indisponible',
-    missingBody: 'Cet artefact ne figure plus dans le registre local.'
+    missingBody: 'Cet artefact ne figure plus dans le registre local.',
+    notes: 'Notes',
+    notesHint: 'Cliquez sur un élément, sélectionnez du texte ou Maj+glissez une zone pour noter une modification.',
+    notePlaceholder: 'Décrivez la modification…',
+    addNote: 'Ajouter la note',
+    removeNote: 'Retirer la note',
+    clearNotes: 'Effacer',
+    sendNotes: count => `Ajouter ${count} au compositeur`,
+    notesNoComposer: 'Ouvrez une discussion pour recevoir les notes.'
   },
   sidebar: {
     filter: {

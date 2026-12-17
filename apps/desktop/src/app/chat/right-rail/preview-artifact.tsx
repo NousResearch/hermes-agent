@@ -1,7 +1,7 @@
 import { pathToFileUrl } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import DOMPurify from 'dompurify'
-import { useEffect, useMemo, useState } from 'react'
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 
 import { CopyButton } from '@/components/ui/copy-button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
@@ -9,11 +9,13 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { artifactDownloadName, type ArtifactKind } from '@/lib/artifact-detect'
 import { downloadTextFile } from '@/lib/download-text'
-import { ChevronLeft, ChevronRight, Download, ExternalLink } from '@/lib/icons'
+import { ChevronLeft, ChevronRight, Download, ExternalLink, MessageSquarePlus } from '@/lib/icons'
 import { $artifactRegistry, $artifactVersionSelection, findArtifact, selectArtifactVersion } from '@/store/artifacts'
 import { notifyError } from '@/store/notifications'
 import type { PreviewTarget } from '@/store/preview'
 
+import { withArtifactNotePicker } from './preview-artifact-notes'
+import { ArtifactNotesPanel, useArtifactNoteChannel } from './preview-artifact-notes-panel'
 import { PreviewEmptyState, PreviewModeSwitcher, type PreviewViewMode, SourceView } from './preview-file'
 
 const MIME_BY_KIND = { code: 'text/plain', html: 'text/html', svg: 'image/svg+xml' } as const
@@ -81,7 +83,20 @@ async function openHtmlInBrowser(content: string): Promise<void> {
  * form submission out of the frame. The parent app is unreachable. SVG is
  * DOMPurify-sanitized with the same profile as the inline ```svg embed.
  */
-function ArtifactLiveView({ content, kind, title }: { content: string; kind: ArtifactKind; title: string }) {
+function ArtifactLiveView({
+  content,
+  frameRef,
+  kind,
+  notes,
+  title
+}: {
+  content: string
+  frameRef?: RefObject<HTMLIFrameElement | null>
+  kind: ArtifactKind
+  /** Present while notes mode is armed: picker bound to this nonce + version hash. */
+  notes?: { hash: string; nonce: string }
+  title: string
+}) {
   const svgClean = useMemo(
     () => (kind === 'svg' ? DOMPurify.sanitize(content, { USE_PROFILES: { svg: true, svgFilters: true } }) : ''),
     [content, kind]
@@ -98,8 +113,13 @@ function ArtifactLiveView({ content, kind, title }: { content: string; kind: Art
   return (
     <PreviewDocumentFrame
       className="block size-full border-0 bg-white"
+      frameRef={frameRef}
       sandbox="allow-scripts"
-      srcDoc={composeArtifactHtml(content)}
+      srcDoc={
+        notes
+          ? withArtifactNotePicker(composeArtifactHtml(content), notes.nonce, notes.hash)
+          : composeArtifactHtml(content)
+      }
       // Deliberately raw white + forced light scheme: the frame hosts foreign
       // generated HTML that assumes a light canvas, so it renders deterministically
       // light in both app themes instead of inheriting theme tokens it can't see.
@@ -181,13 +201,23 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   const registry = useStore($artifactRegistry)
   const versionSelection = useStore($artifactVersionSelection)
   const [userMode, setUserMode] = useState<PreviewViewMode | null>(null)
+  const [notesArmed, setNotesArmed] = useState(false)
+  const frameRef = useRef<HTMLIFrameElement>(null)
 
   // Reset the explicit mode when the pane is reused for another artifact.
   useEffect(() => {
     setUserMode(null)
+    setNotesArmed(false)
   }, [artifactId])
 
   const record = useMemo(() => findArtifact(registry, artifactId), [artifactId, registry])
+  const versionCount = record?.versions.length ?? 0
+  const versionIndex = Math.min(versionSelection[artifactId] ?? versionCount - 1, versionCount - 1)
+  const version = record?.versions[versionIndex]
+  const notesSupported = record?.kind === 'html'
+  const armed = notesArmed && notesSupported && (userMode ?? 'rendered') === 'rendered'
+
+  const channel = useArtifactNoteChannel({ armed, frameRef, hash: version?.hash ?? '' })
 
   if (!record) {
     return (
@@ -202,8 +232,9 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   const renderable = record.kind === 'html' || record.kind === 'svg'
   const modes: PreviewViewMode[] = renderable ? ['rendered', 'source'] : ['source']
   const mode = userMode && modes.includes(userMode) ? userMode : modes[0]!
-  const versionIndex = Math.min(versionSelection[artifactId] ?? record.versions.length - 1, record.versions.length - 1)
-  const version = record.versions[versionIndex]!
+  if (!version) {
+    return null
+  }
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-transparent">
@@ -242,6 +273,22 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
                 <Download className="size-3" />
               </button>
             </Tip>
+            {notesSupported && (
+              <Tip label={copy.notes}>
+                <button
+                  aria-label={copy.notes}
+                  aria-pressed={notesArmed}
+                  className={HEADER_BUTTON_CLASS + (notesArmed ? ' bg-accent text-foreground' : '')}
+                  onClick={() => {
+                    setNotesArmed(value => !value)
+                    setUserMode('rendered')
+                  }}
+                  type="button"
+                >
+                  <MessageSquarePlus className="size-3" />
+                </button>
+              </Tip>
+            )}
             {record.kind === 'html' && window.hermesDesktop && (
               <Tip label={copy.openInBrowser}>
                 <button
@@ -261,11 +308,27 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
       />
       <div className="min-h-0 flex-1 overflow-hidden">
         {mode === 'rendered' && renderable ? (
-          <ArtifactLiveView content={version.content} kind={record.kind} title={record.title} />
+          <ArtifactLiveView
+            content={version.content}
+            frameRef={frameRef}
+            kind={record.kind}
+            notes={armed ? { hash: version.hash, nonce: channel.nonce } : undefined}
+            title={record.title}
+          />
         ) : (
           <SourceView language={SOURCE_LANGUAGE_BY_KIND[record.kind] ?? record.language} text={version.content} />
         )}
       </div>
+      {armed && (
+        <ArtifactNotesPanel
+          artifactId={artifactId}
+          clearPick={channel.clearPick}
+          hash={version.hash}
+          pick={channel.pick}
+          title={record.title}
+          versionNumber={versionIndex + 1}
+        />
+      )}
     </div>
   )
 }

@@ -3896,7 +3896,15 @@ export const esOverrides = {
     openInBrowser: 'Abrir en el navegador',
     openInBrowserFailed: 'No se pudo abrir en el navegador',
     missingTitle: 'Artefacto no disponible',
-    missingBody: 'Este artefacto ya no está en el registro local.'
+    missingBody: 'Este artefacto ya no está en el registro local.',
+    notes: 'Notas',
+    notesHint: 'Haz clic en un elemento, selecciona texto o Mayús+arrastra un área para anotar un cambio.',
+    notePlaceholder: 'Describe el cambio…',
+    addNote: 'Añadir nota',
+    removeNote: 'Quitar nota',
+    clearNotes: 'Borrar',
+    sendNotes: count => `Añadir ${count} al editor`,
+    notesNoComposer: 'Abre un chat para recibir las notas.'
   },
   sidebar: {
     filter: {

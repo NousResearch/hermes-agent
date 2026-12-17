@@ -3386,7 +3386,15 @@ export const en: Translations = {
     openInBrowser: 'Open in browser',
     openInBrowserFailed: 'Could not open in browser',
     missingTitle: 'Artifact unavailable',
-    missingBody: 'This artifact is no longer in the local registry.'
+    missingBody: 'This artifact is no longer in the local registry.',
+    notes: 'Notes',
+    notesHint: 'Click an element, select text, or Shift+drag an area to note an edit.',
+    notePlaceholder: 'Describe the edit…',
+    addNote: 'Add note',
+    removeNote: 'Remove note',
+    clearNotes: 'Clear',
+    sendNotes: count => `Add ${count} to composer`,
+    notesNoComposer: 'Open a chat to receive the notes.'
   },
 
   sidebar: {

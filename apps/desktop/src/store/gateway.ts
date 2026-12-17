@@ -765,7 +765,7 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
 
     // Permanent refusals stay parked until an explicit open, recovery signal or connection edit.
     if (isPermanentLocalGatewayEnsureError(error)) {
-      console.warn(`[gateway] parking scope="${entry.scope}": local gateway ensure refused permanently`, error)
+      console.warn('[gateway] parking scope="%s": local gateway ensure refused permanently', entry.scope, error)
       resetDialBudget(entry, false)
     } else if (isStalledDialError(error)) {
       // Fast failures between stalls must not refill the budget.

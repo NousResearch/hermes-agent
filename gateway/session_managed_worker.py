@@ -1,6 +1,6 @@
 """Admission-owned production exec; observers never own the worker lifetime."""
 import asyncio
-from contextlib import contextmanager, suppress
+from contextlib import AsyncExitStack, contextmanager, nullcontext, suppress
 from collections import deque
 from dataclasses import asdict, replace
 from functools import partial
@@ -716,16 +716,34 @@ def _commit_app_pins(authority, ref, proposal):
     session_context_refs.commit_app_pins(proposal, ref.session_id, profile)
 
 
+async def _staged_turn_text(authority, ref, row, policy):
+    """``((text, refusal), app_pins)`` for the admitted text, expanded for THIS session under the
+    OWNING profile: the drain binds no profile, so ``@app:`` would otherwise read the launch
+    profile's portal account and turned-off apps. Choices are only staged, never committed."""
+    from gateway.session_context import scoped_current_session_id
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    owner, text = getattr(authority, 'profile_id', None), (row.get('payload') or {}).get('text')
+    scope = nullcontext()
+    if isinstance(text, str) and '@' in text and owner and Path(str(owner)).is_absolute():
+        from gateway.profile_scope_prefetch import prepared_profile_runtime_scope
+        scope = prepared_profile_runtime_scope(Path(str(owner)))
+    async with AsyncExitStack() as stack:
+        try:
+            await stack.enter_async_context(scope)
+        except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- an unreadable owner scope refuses an @app: turn, never resolves it as another profile
+            import logging
+            logging.getLogger(__name__).warning('@ context reference expansion failed', exc_info=True)
+            return session_context_refs._failed(text), None
+        with scoped_current_session_id(ref.session_id):
+            return await session_context_refs._staged(session_context_refs.managed_turn_text(authority, row, policy))
+
+
 async def execute_managed(authority, ref, row, policy):
     from gateway.run_turn_progress import publish_worker_tool_event
     # This route never passes the inbound prepare step, so the worker would read ``@`` tokens as typed.
-    from gateway.session_context import scoped_current_session_id
     _mark_spawning(authority, ref, row)
     try:
-        # ``@app:`` choices resolve for THIS session (the owner's task binds none) and are only staged.
-        with scoped_current_session_id(ref.session_id):
-            (text, refusal), app_pins = await session_context_refs._staged(
-                session_context_refs.managed_turn_text(authority, row, policy))
+        (text, refusal), app_pins = await _staged_turn_text(authority, ref, row, policy)
     except BaseException:
         authority._managed_spawning.pop(ref.session_id, None)
         raise

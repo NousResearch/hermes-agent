@@ -522,15 +522,58 @@ def _final_result(saved: Optional[Mapping[str, Any]]) -> Optional[Mapping[str, A
     return result if isinstance(result, Mapping) and not result.get("partial") else None
 
 
+_UNVERIFIED = "Could not verify that the next report came from an automatic resume of this plan."
+
+
+def _run_after(doc: Mapping[str, Any], unit: str) -> Optional[Mapping[str, Any]]:
+    """The run the child's start order (``run_units``, durable per run) puts right after *unit*'s run, ``{}`` when
+    none started yet, or None when that order is unknown or does not hold *unit* (nothing can be credited then)."""
+    runs = doc.get("run_units")
+    if not isinstance(runs, list) or not unit:
+        return None
+    units = [str(r.get("unit") or "") if isinstance(r, Mapping) else "" for r in runs]
+    if unit not in units:
+        return None
+    nxt = len(units) - units[::-1].index(unit)
+    return runs[nxt] if nxt < len(runs) and isinstance(runs[nxt], Mapping) else {}
+
+
+def _continued_by_hand(record: ExecutionRecord, sid: str) -> None:
+    record.state, record.subagent_id = "failed", ""
+    record.error = (f"subagent {sid} was continued by hand, so its next result answers that message, not this "
+                    "plan, and it will not resume automatically")
+
+
+def _follow_start_order(record: ExecutionRecord, doc: Mapping[str, Any]) -> bool:
+    """Settle the wait from the child's durable start order; False while no run has followed the stop yet."""
+    successor = _run_after(doc, record.delegation_id)
+    if not successor:
+        if successor is None:
+            record.state, record.error, record.subagent_id = "failed", _UNVERIFIED, ""
+        return successor is None
+    if successor.get("origin") == "auto" and successor.get("unit"):
+        record.delegation_id, record.subagent_id = str(successor["unit"]), ""
+    elif successor.get("origin") == "continue":
+        _continued_by_hand(record, record.subagent_id)
+    else:
+        record.state, record.error, record.subagent_id = "failed", _UNVERIFIED, ""
+    return True
+
+
 def _follow_resume(ctx: ExecuteContext, record: ExecutionRecord) -> None:
-    """A waiting executor reports once: the unit of a run the scheduler started (``run_origin: auto`` on its
-    subagent record), or ONE give-up failure on its own ledger row. A run its parent continued by hand
-    (``run_origin: continue``, joined with no unit or dispatched as a new one) answers that parent's own message,
-    not this plan, and ends automatic resumes, so the handoff fails. So does a resume nobody will run any more."""
+    """A waiting executor reports once: from the run the scheduler started right after the stop that promised
+    the resume, or with ONE give-up failure on its own ledger row. The child's durable start order (``run_units``)
+    says which run followed which and who started it, so a later run replacing its current unit (a parent's own
+    continue) never hides an automatic run that already reported. A run its parent continued by hand answers that
+    parent's own message, not this plan, and ends automatic resumes, so the handoff fails. So does a resume nobody
+    will run any more, and a successor whose provenance cannot be read back."""
     from agent.subagents.auto_resume import gave_up_delegation_id
     sid = record.subagent_id
     doc = ctx.resume_record(sid)
     if not isinstance(doc, Mapping):
+        return
+    ordered = "run_units" in doc  # absent only on a record written before runs were ordered
+    if ordered and _follow_start_order(record, doc):
         return
     unit = str(doc.get("unit_id") or "")
     origin = str(doc.get("run_origin") or "")
@@ -541,13 +584,10 @@ def _follow_resume(ctx: ExecuteContext, record: ExecutionRecord) -> None:
         if record.state == "running":
             record.state, record.error, record.subagent_id = "failed", f"automatic resume {reason}", ""
     elif origin == "continue":
-        record.state, record.subagent_id = "failed", ""
-        record.error = (f"subagent {sid} was continued by hand, so its next result answers that message, not this "
-                        "plan, and it will not resume automatically")
+        _continued_by_hand(record, sid)
     elif unit and unit != record.delegation_id:
-        if origin != "auto":
-            record.state, record.subagent_id = "failed", ""
-            record.error = "Could not verify that the next report came from an automatic resume of this plan."
+        if ordered or origin != "auto":
+            record.state, record.error, record.subagent_id = "failed", _UNVERIFIED, ""
             return
         record.delegation_id, record.subagent_id = unit, ""
     elif str(doc.get("state") or "") in ("stopped", "superseded", "expired"):

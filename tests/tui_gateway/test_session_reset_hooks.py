@@ -66,13 +66,15 @@ def test_explicit_new_finalizes_then_emits_one_reset_with_actual_stored_ids(life
     assert len(resets(lifecycle)) == 1  # a repeated close cannot duplicate it either
 
 
-@pytest.mark.parametrize("replacement", ["missing", "self", "same-key", "other-profile", "other-client", "other-user"])
+@pytest.mark.parametrize("replacement", ["missing", "empty", "self", "same-key", "other-profile", "other-client", "other-user"])
 def test_invalid_replacement_does_not_close_or_reset(lifecycle, replacement):
     old_sid, key = "old-runtime", "old-stored"
     server._init_session(old_sid, key, SimpleNamespace(session_id=key), [], source="tui")
     target = "replacement-runtime"
     if replacement == "self":
         target = old_sid
+    elif replacement == "empty":
+        target = ""  # never read as "no replacement": a /new that lost its id must not plain-close
     elif replacement != "missing":
         server._init_session(target, key if replacement == "same-key" else "new-stored",
                              SimpleNamespace(session_id=key if replacement == "same-key" else "new-stored"), [], source="tui")

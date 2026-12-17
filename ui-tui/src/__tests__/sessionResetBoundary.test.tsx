@@ -10,7 +10,7 @@ import { useSessionLifecycle } from '../app/useSessionLifecycle.js'
 
 const noop = () => {}
 
-it.each(['reset', 'keep', 'initial', 'failed-create'] as const)('legacy new-session boundary: %s', async mode => {
+it.each(['reset', 'old-backend', 'keep', 'initial', 'failed-create'] as const)('legacy new-session boundary: %s', async mode => {
   resetUiState()
   patchUiState({ sid: mode === 'initial' ? null : 'old-runtime', storedSid: 'old-stored' })
   const sys = vi.fn()
@@ -27,13 +27,27 @@ it.each(['reset', 'keep', 'initial', 'failed-create'] as const)('legacy new-sess
     return mode === 'failed-create' ? null : { session_id: 'new-runtime', stored_session_id: 'new-stored', info: null }
   })
 
+  // The linked close goes straight to the gateway (an older backend's refusal is not an error line);
+  // the replacement must already be the adopted session when the predecessor's slow finalize runs.
+  const sidAtLinkedClose: (null | string)[] = []
+
+  const request = vi.fn(async (method: string) => {
+    sidAtLinkedClose.push(getUiState().sid)
+
+    if (mode === 'old-backend') {
+      throw new Error(`invalid params for ${method}: reset_to_session_id: Extra inputs are not permitted`)
+    }
+
+    return { closed: true, messages: ['finalized predecessor'] }
+  })
+
   let lifecycle!: ReturnType<typeof useSessionLifecycle>
 
   function Probe() {
     lifecycle = useSessionLifecycle({
       colsRef: { current: 80 },
       composerActions: { setComposerTokens: noop },
-      gw: { isCanonical: false },
+      gw: { isCanonical: false, request },
       rpc,
       scrollRef: { current: null },
       panel: noop,
@@ -67,14 +81,22 @@ it.each(['reset', 'keep', 'initial', 'failed-create'] as const)('legacy new-sess
       await lifecycle.newSession()
     }
 
-    if (mode === 'reset') {
-      expect(rpc.mock.calls).toEqual([
-        ['setup.status', {}],
-        ['session.create', expect.objectContaining({ cols: 80 })],
+    if (mode === 'reset' || mode === 'old-backend') {
+      expect(request.mock.calls).toEqual([
         ['session.close', { session_id: 'old-runtime', reset_to_session_id: 'new-runtime' }]
       ])
+      expect(sidAtLinkedClose).toEqual(['new-runtime'])
+      expect(rpc.mock.calls.slice(0, 2)).toEqual([
+        ['setup.status', {}],
+        ['session.create', expect.objectContaining({ cols: 80 })]
+      ])
+      // A backend refusing the field still closes the predecessor, plainly (no reset claimed).
+      expect(rpc.mock.calls.slice(2)).toEqual(
+        mode === 'old-backend' ? [['session.close', { session_id: 'old-runtime' }]] : []
+      )
       expect(sys).toHaveBeenCalledWith('finalized predecessor')
     } else {
+      expect(request).not.toHaveBeenCalled()
       expect(rpc.mock.calls.some(([method]) => method === 'session.close')).toBe(false)
     }
 

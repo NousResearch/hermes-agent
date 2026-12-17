@@ -232,7 +232,8 @@ def test_spawn_failure_omits_launcher_details(home, monkeypatch, action, failure
     response = _client(home, monkeypatch).post(f"/api/gateway/migrate/backends/{action}")
     assert response.status_code == 500
     body = response.json()
-    assert body["ok"] is False and body["error"] == "spawn_failed" and body["message"]
+    assert body["ok"] is False and body["error"] == "spawn_failed"
+    assert ("move" if action == "apply" else "undo") in body["message"]
     assert "private launcher diagnostic" not in response.text
 
 

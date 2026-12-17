@@ -1,0 +1,151 @@
+"""``@app:<slug>/<alias>``: the user names one hosted account for an app, and the session's connector
+calls for that app run under that account only.
+
+The mention is a turn constraint, not a prompt hint. Expanding it records a pin (the account's
+``connection_id`` and ``updated_at`` as read from the agent's scoped account directory) for the
+session; every connector call for that app then passes ``check_call`` at the execute boundary
+(``gateway.bridge.run_remote``), which injects the pinned alias when the model left it out, refuses
+any other alias, and refuses when the account was reconnected, retired or removed since it was
+picked (the user must pick it again). A composer completion carries ``:<connection_id>.<stamp>`` so
+a reconnect between picking and sending is caught before the turn starts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import threading
+from dataclasses import dataclass
+from typing import Any, Callable, Optional
+
+__all__ = ["AppPin", "bind", "check_call", "clear", "completion_items", "pins_for", "resolve_mention"]
+
+# ``slug/alias`` plus an optional ``:<connection_id>.<stamp>`` the composer completion appends.
+_MENTION = re.compile(r"^(?P<slug>[A-Za-z0-9_.-]+)/(?P<alias>[A-Za-z0-9_.-]+)(?::(?P<cid>[^.\s]+)\.(?P<stamp>[0-9a-f]{8}))?$")
+
+@dataclass(frozen=True)
+class AppPin:
+    slug: str
+    alias: str
+    connection_id: str
+    updated_at: str
+
+
+_lock = threading.Lock()
+_pins: dict[str, dict[str, AppPin]] = {}
+
+
+def stamp(updated_at: str) -> str:
+    return hashlib.sha256(updated_at.encode("utf-8")).hexdigest()[:8]
+
+
+def _default_accounts() -> list[dict[str, Any]]:
+    from tools.connectors.managed import portal_accounts
+
+    return portal_accounts()
+
+
+def scoped_accounts(read: Optional[Callable[[], list[dict[str, Any]]]] = None) -> list[dict[str, Any]]:
+    """Named, selectable accounts this agent may use: retired accounts and apps the active
+    profile turned off are left out."""
+    from tools.connectors.gateway.client import agent_off
+
+    off = agent_off()
+    return [row for row in (read or _default_accounts)()
+            if row.get("alias") and not row.get("disabled") and row.get("connector") not in off]
+
+
+def _find(rows: list[dict[str, Any]], slug: str, alias: str) -> Optional[dict[str, Any]]:
+    return next((r for r in rows if r.get("connector") == slug and r.get("alias") == alias), None)
+
+
+def resolve_mention(target: str, read: Optional[Callable[[], list[dict[str, Any]]]] = None
+                    ) -> tuple[Optional[AppPin], Optional[str]]:
+    """``(pin, None)`` or ``(None, refusal)`` for an ``@app:`` value."""
+    match = _MENTION.match(target or "")
+    if match is None:
+        return None, "expected @app:<app>/<account>"
+    slug, alias = match["slug"], match["alias"]
+    try:
+        row = _find(scoped_accounts(read), slug, alias)
+    except Exception as exc:  # a failed read must not fall through to an unpinned turn
+        return None, f"could not read connected accounts ({exc}); nothing was sent"
+    if row is None:
+        return None, f"no connected {slug} account named '{alias}' is available to this agent"
+    connection_id, updated_at = str(row.get("connectionId") or ""), str(row.get("updatedAt") or "")
+    if match["cid"] and (match["cid"] != connection_id or match["stamp"] != stamp(updated_at)):
+        return None, (f"the {slug} account '{alias}' was reconnected or replaced after you picked it; "
+                      "pick it again to confirm it is the account you mean")
+    if row.get("status") != "active":
+        return None, f"the {slug} account '{alias}' is {row.get('status')}; reconnect it first"
+    return AppPin(slug, alias, connection_id, updated_at), None
+
+
+def bind(session_id: str, pin: AppPin) -> None:
+    with _lock:
+        _pins.setdefault(session_id, {})[pin.slug] = pin
+
+
+def pins_for(session_id: Optional[str]) -> dict[str, AppPin]:
+    if not session_id:
+        return {}
+    with _lock:
+        return dict(_pins.get(session_id, {}))
+
+
+def clear(session_id: str) -> None:
+    with _lock:
+        _pins.pop(session_id, None)
+
+
+def current_session_id() -> str:
+    from gateway.session_context import get_session_env
+
+    return get_session_env("HERMES_SESSION_ID", "")
+
+
+def _refusal(plan: Any, code: str, message: str) -> dict[str, Any]:
+    return {"index": plan.position, "name": plan.name,
+            "error": {"code": code, "connector": plan.connector, "message": message,
+                      "hint": "Do not retry with another account. Ask the user to name the account again "
+                              "with @app:<app>/<account>."}}
+
+
+def check_call(plan: Any, session_id: Optional[str] = None,
+               read: Optional[Callable[[], list[dict[str, Any]]]] = None) -> tuple[Any, Optional[dict[str, Any]]]:
+    """``(plan to send, None)`` or ``(plan, refusal entry)`` for one planned connector call."""
+    from dataclasses import replace
+
+    pin = pins_for(session_id if session_id is not None else current_session_id()).get(plan.connector)
+    if pin is None:
+        return plan, None
+    asked = plan.arguments.get("connector_alias")
+    if asked not in (None, "", pin.alias):
+        return plan, _refusal(plan, "ACCOUNT_PINNED",
+                              f"The user chose the {pin.slug} account '{pin.alias}' for this conversation; "
+                              f"'{asked}' is a different account and was not used.")
+    try:
+        row = next((r for r in scoped_accounts(read) if r.get("connectionId") == pin.connection_id), None)
+    except Exception as exc:
+        return plan, _refusal(plan, "ACCOUNT_RECONFIRM_REQUIRED",
+                              f"Could not confirm the chosen {pin.slug} account ({exc}); nothing was sent.")
+    if row is None or row.get("alias") != pin.alias or str(row.get("updatedAt") or "") != pin.updated_at \
+            or row.get("status") != "active":
+        return plan, _refusal(plan, "ACCOUNT_RECONFIRM_REQUIRED",
+                              f"The {pin.slug} account '{pin.alias}' the user chose was reconnected, renamed or "
+                              "removed since; it was not used and no other account was substituted.")
+    return replace(plan, arguments={**plan.arguments, "connector_alias": pin.alias}), None
+
+
+def completion_items(query: str, read: Optional[Callable[[], list[dict[str, Any]]]] = None) -> list[dict[str, str]]:
+    """``@app:`` composer rows, one per named account, carrying the account's id and stamp."""
+    q = (query or "").lower()
+    items = []
+    for row in scoped_accounts(read):
+        handle = f"{row['connector']}/{row['alias']}"
+        if q and not handle.lower().startswith(q) and q not in handle.lower():
+            continue
+        token = f"@app:{handle}:{row['connectionId']}.{stamp(str(row.get('updatedAt') or ''))}"
+        items.append({"text": token, "display": f"@app:{handle}",
+                      "meta": f"{row.get('label') or row['connector']} ({row.get('status')})"})
+    return items

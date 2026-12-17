@@ -139,6 +139,16 @@ def run_remote(
             code="TOOL_NOT_FOUND",
         )
 
+    # An app the user pinned to one account with ``@app:`` runs under that account or not at all.
+    from tools.connectors.account_pin import check_call
+    checked = [check_call(plan) for plan in planned]
+    refused = {slot: entry for slot, (_, entry) in enumerate(checked) if entry is not None}
+    if refused:
+        allowed = [slot for slot in range(len(planned)) if slot not in refused]
+        ran = iter(run_remote([checked[slot][0] for slot in allowed], dispatch_id, availability=lambda: True,
+                              client_factory=client_factory, turn_id=turn_id, task_id=task_id) if allowed else [])
+        return [refused[slot] if slot in refused else next(ran) for slot in range(len(planned))]
+    planned = [plan for plan, _ in checked]
     # Try the conventional prefix first; only confirmed misses get a literal retry.
     sent = [dataclass_replace(plan, tool=vendor_slug_candidates(plan.connector, plan.tool)[0]) for plan in planned]
     connect = functools.cache(client_factory or functools.partial(

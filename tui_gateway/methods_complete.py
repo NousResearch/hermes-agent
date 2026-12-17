@@ -23,10 +23,11 @@ _registry = HandlerRegistry()
 method = _registry.method
 _profile_scoped = _registry.profile_scoped
 
-_BUILTIN_AT_PREFIXES = frozenset({"file", "folder", "url", "git", "diff", "staged"})
+_BUILTIN_AT_PREFIXES = frozenset({"file", "folder", "url", "git", "diff", "staged", "app"})
 _AT_DIRECTIVE_HINTS = [
     ("@diff", "git diff"), ("@staged", "staged diff"), ("@file:", "attach file"),
-    ("@folder:", "attach folder"), ("@url:", "fetch url"), ("@git:", "git log")]
+    ("@folder:", "attach folder"), ("@url:", "fetch url"), ("@git:", "git log"),
+    ("@app:", "use one app account")]
 def _item(text: str, meta: str, display: str | None = None) -> dict:
     return {"text": text, "display": display if display is not None else text, "meta": meta}
 
@@ -271,6 +272,12 @@ def _path_completion_items(word: str, root: str, session_key: str | None, local:
         pfx, _, qval = query.partition(":")
         if pfx not in _BUILTIN_AT_PREFIXES and (plugin_items := _plugin_reference_items(pfx, qval)) is not None:
             return plugin_items
+    if is_context and query.startswith("app:"):
+        from tools.connectors.account_pin import completion_items
+        try:
+            return completion_items(query[4:])
+        except Exception:
+            return []
     # Bare `@folder` lists as soon as the keyword is typed (the static `@folder:` hint is not accepted).
     if is_context and (query in {"file", "folder"} or query.startswith(("file:", "folder:"))):
         prefix_tag, _, path_part = query.partition(":")

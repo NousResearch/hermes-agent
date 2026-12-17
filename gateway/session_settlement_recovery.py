@@ -439,6 +439,12 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
         from gateway.session_ingress import deliver_settled, fire_post_delivery
         await deliver_settled(authority, admission_id)
         await fire_post_delivery(authority, admission_id)
+        for sibling in row.get('batch_ids', ()):
+            # Only the head sends the answer. Release every other adapter waiting for this turn.
+            authority.native_waiters.discard(sibling)
+            authority.take_admission_raw(sibling)
+            drop_producer_turn(authority, sibling)
+            await authority._resolve_settled_waiter(sibling, None)
         await authority._resolve_settled_waiter(admission_id, response)
         return True
     finally:
@@ -470,6 +476,7 @@ def release_media_after_delivery(authority, row):
     if queue is None:
         queue = authority._media_release_queue = []
     queue.append(row['admission_id'])
+    queue.extend(row.get('batch_ids', ()))
     task = getattr(authority, '_media_release_task', None)
     if task is None or task.done():
         from gateway.session_runtime_workers import track_mutation

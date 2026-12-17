@@ -727,7 +727,7 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
         # The user opted out of process-driven agent wakes: the status row above is the whole
         # delivery. Subagent results are not process notifications and still land.
         return True
-    if evt_type == "completion" and completions is not None:
+    if completions is not None and evt_type in ("completion", "async_delegation", "watch_match", "watch_disabled"):
         completions.append((evt, text))
         return True
     if not _notif_claim_turn(session):
@@ -751,6 +751,9 @@ def _notif_dispatch_completions(sid, session, notifications, registry, deferred)
             (deferred.append if deferred is not None else registry.completion_queue.put)(event)
         if deferred is None:
             time.sleep(0.25)
+        return
+    if len(notifications) == 1 and notifications[0][0].get("type", "completion") != "completion":
+        _notif_dispatch_event(sid, session, *notifications[0])
         return
     claimed: list = []
     try:
@@ -793,7 +796,7 @@ def _notif_handle_ready(sid, session, events, emitted, registry, fmt, deferred, 
     completions = []
     hand_back = deferred.append if deferred is not None else registry.completion_queue.put
     for index, event in enumerate(events):
-        if event.get("type", "completion") != "completion":
+        if event.get("type", "completion") not in ("completion", "async_delegation", "watch_match", "watch_disabled"):
             _notif_dispatch_completions(sid, session, completions, registry, deferred)
             completions = []
         try:

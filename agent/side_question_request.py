@@ -24,6 +24,8 @@ import weakref
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from hermes_cli.middleware import ModelCallBlocked
+
 logger = logging.getLogger(__name__)
 
 SIDE_QUESTION_ORIGIN = "side_question"
@@ -339,6 +341,7 @@ def ask_text_only(
             audit.outcome = "refused:runtime_changed"
             return None
         # Plugin side questions skip run_conversation(), but still fire auxiliary hooks.
+        fork._model_call_aux_task = audit.task  # pre_model_call_policy reports it as auxiliary
         with bind_detached_fork_origin(SIDE_QUESTION_ORIGIN):
             assistant_message = _send(fork, capture, prompt, audit, reasoning_effort, skip_cache_write)
         if assistant_message is None:
@@ -346,6 +349,9 @@ def ask_text_only(
         answer = _answer_text(fork, assistant_message)
         audit.outcome = "ok" if answer else "empty"
         return answer
+    except ModelCallBlocked:
+        audit.outcome = "refused:policy"
+        return None
     except Exception:
         # Boundary: a plugin's side question returns None, it never raises into the plugin.
         audit.outcome = "timeout" if timed_out.is_set() else "error"

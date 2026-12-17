@@ -133,6 +133,80 @@ def apply_tool_request_middleware(
     )
 
 
+MODEL_CALL_POLICY_HOOK = "pre_model_call_policy"
+_DEFAULT_MODEL_CALL_BLOCK_MESSAGE = "Model request blocked by policy."
+
+
+class ModelCallBlocked(BaseException):
+    """A ``pre_model_call_policy`` block: this provider attempt was never sent.
+
+    ``BaseException`` on purpose: provider retry, credential rotation and fallback handlers catch
+    ``Exception``, and a policy denial must never be retried on another route. The turn loop ends
+    the turn with it; public auxiliary entry points re-raise it as :class:`ModelCallDenied`."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class ModelCallDenied(RuntimeError):
+    """What an auxiliary caller (``call_llm``) sees when a policy blocked its request."""
+
+
+def _model_call_policy_payload(request: Any, **context: Any) -> dict[str, Any]:
+    """Minimal attempt metadata: identity, route and request shape. No message content, no
+    credentials, no full URL; the request itself is never handed over, so nothing can mutate it."""
+    from urllib.parse import urlsplit
+
+    request = request if isinstance(request, dict) else {}
+    messages = request.get("messages")
+    if not isinstance(messages, list):
+        messages = request.get("input") if isinstance(request.get("input"), list) else []
+    last = messages[-1] if messages else None
+    try:
+        host = urlsplit(str(context.pop("base_url", "") or "")).hostname or ""
+    except ValueError:
+        host = ""
+    payload = {
+        "call_kind": "conversation", "aux_task": "", "session_id": "", "parent_session_id": "",
+        "task_id": "", "turn_id": "", "api_request_id": "", "retry_count": 0, "platform": "",
+        "provider": "", "api_mode": "",
+    }
+    payload.update({k: v for k, v in context.items() if v is not None})
+    payload.update(
+        model=str(request.get("model") or context.get("model") or ""), base_url_host=host,
+        message_count=len(messages), tool_count=len(request.get("tools") or []),
+        last_message_role=str(last.get("role") or "") if isinstance(last, dict) else "",
+    )
+    return payload
+
+
+def gate_model_call(request: Any, **context: Any) -> None:
+    """Ask ``pre_model_call_policy`` plugins about ONE provider attempt; raise
+    :class:`ModelCallBlocked` on the first ``{"action": "block", "message": ...}``.
+
+    No registered callback = no work and no behaviour change. A callback that raises or times out
+    blocks (the dispatcher's fail-closed set); so does a dispatcher failure."""
+    from hermes_cli import lifecycle
+
+    try:
+        if not lifecycle.has_hook(MODEL_CALL_POLICY_HOOK):
+            return
+    except Exception:
+        logger.warning("Unable to inspect %s; sending the request", MODEL_CALL_POLICY_HOOK, exc_info=True)
+        return
+    try:
+        results = lifecycle.invoke_hook(MODEL_CALL_POLICY_HOOK, **_model_call_policy_payload(request, **context))
+    except Exception as exc:
+        logger.warning("%s dispatch failed; blocking the request", MODEL_CALL_POLICY_HOOK, exc_info=True)
+        raise ModelCallBlocked(f"{MODEL_CALL_POLICY_HOOK} could not be evaluated: {type(exc).__name__}") from None
+    for result in results:
+        if isinstance(result, dict) and result.get("action") == "block":
+            message = result.get("message")
+            message = message.strip()[:500] if isinstance(message, str) else ""
+            raise ModelCallBlocked(message or _DEFAULT_MODEL_CALL_BLOCK_MESSAGE)
+
+
 def run_llm_execution_middleware(
     request: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any) -> Any:
     """Run provider execution through registered LLM execution middleware."""

@@ -20,6 +20,7 @@ from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
 from agent.stream_diag import bind_turn_trace
 from agent.turn_failure_copy import site_copy, stamp_failure
+from hermes_cli.middleware import ModelCallBlocked, gate_model_call
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -102,6 +103,17 @@ def perform_api_call(
                 next_api_kwargs, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
                 sanitize_harmony_tokens=agent._is_codex_backend(),
             )
+        # The final request (after execution middleware and preflight): a policy block raises
+        # ModelCallBlocked here, so no Relay call opens and no provider sees it.
+        _loop_aux = getattr(agent, "_loop_aux_task", None)
+        _aux_task = _loop_aux[0] if _loop_aux else getattr(agent, "_model_call_aux_task", "")
+        gate_model_call(
+            next_api_kwargs, call_kind="auxiliary" if _aux_task else "conversation", aux_task=_aux_task or "",
+            session_id=agent.session_id or "", parent_session_id=getattr(agent, "_parent_session_id", None) or "",
+            task_id=effective_task_id or "", turn_id=turn_id or "", api_request_id=api_request_id or "",
+            retry_count=retry_count, platform=agent.platform or "", provider=agent.provider or "",
+            model=agent.model or "", base_url=agent.base_url or "", api_mode=agent.api_mode or "",
+        )
         if _use_streaming:
             return agent._interruptible_streaming_api_call(
                 next_api_kwargs, on_first_delta=_stop_spinner
@@ -214,6 +226,43 @@ def handle_api_interrupt(
         final_response = f"{INTERRUPT_WAITING_FOR_MODEL_PREFIX}{api_elapsed:.1f}s elapsed)."
     agent._persist_session(messages, conversation_history)
     return ApiInterruptVerdict("break", thinking_spinner, interrupted, final_response)
+
+
+MODEL_POLICY_BLOCK_EXIT_REASON = "blocked_by_plugin_pre_model_call_policy"
+
+
+@dataclass
+class ModelCallBlockedVerdict:
+    """Always ``action == "return"``: the turn ends with the policy's message; ``failed`` is set."""
+
+    action: str
+    thinking_spinner: Any
+    final_response: Any
+    failed: Any
+    _turn_exit_reason: Any
+
+
+def handle_model_call_blocked(
+    agent: Any, *, blocked: ModelCallBlocked, thinking_spinner: Any, effective_task_id: Any, turn_id: Any,
+    api_request_id: Any, api_call_count: Any, api_start_time: Any, api_kwargs: Any, retry_count: Any,
+) -> ModelCallBlockedVerdict:
+    """A ``pre_model_call_policy`` block: the attempt never left the host. Close what the attempt
+    opened (the ``pre_api_request`` observer pair, a session fork's auxiliary pair, the deferred
+    Relay logical call) and end the turn: no retry, no compression, no fallback route."""
+    from agent import relay_llm
+    from agent.auxiliary_hooks import end_loop_aux_attempt
+
+    thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
+    end_loop_aux_attempt(agent, error=blocked)
+    agent._invoke_api_request_error_hook(
+        task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
+        api_call_count=api_call_count, api_start_time=api_start_time, api_kwargs=api_kwargs,
+        error_type="ModelCallBlocked", error_message=blocked.message, retry_count=retry_count,
+        retryable=False, reason=MODEL_POLICY_BLOCK_EXIT_REASON,
+    )
+    relay_llm.complete_logical_call(api_request_id, outcome="failed")
+    agent._vprint(f"{agent.log_prefix}⛔ {blocked.message}", force=True)
+    return ModelCallBlockedVerdict("return", thinking_spinner, blocked.message, True, MODEL_POLICY_BLOCK_EXIT_REASON)
 
 
 @dataclass

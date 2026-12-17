@@ -116,6 +116,14 @@ VALID_HOOKS: set[str] = {
     "pre_tool_call", "on_tool_start", "post_tool_call", "transform_terminal_output", "transform_tool_result",
     # transform_llm_output: return a replacement string (first non-None wins) or None.
     "transform_llm_output", "pre_llm_call", "post_llm_call",
+    # pre_model_call_policy: once per physical provider attempt (turn, subagent, compression and every
+    # auxiliary request) right before it is sent. Return None to allow or {"action": "block", "message"}
+    # to stop it: the turn ends with the message, an auxiliary call raises ModelCallDenied, no retry or
+    # fallback runs. Fails closed on a raise/timeout. Kwargs (no message content): call_kind
+    # ("conversation"|"auxiliary"), aux_task, session_id, parent_session_id, task_id, turn_id,
+    # api_request_id, retry_count, platform, model, provider, base_url_host, api_mode, message_count,
+    # tool_count, last_message_role. hermes_cli/middleware.py::gate_model_call.
+    "pre_model_call_policy",
     # Streaming observers (agent.plugin_stream_hooks), off the token path; payloads are immutable
     # normalized text/lifecycle and cannot transform the stream.
     "on_stream_start", "on_stream_delta", "on_stream_end", "on_interim_message",
@@ -227,7 +235,9 @@ VALID_HOOKS: set[str] = {
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {
+    "transform_api_error_classification", "pre_background_review", "pre_model_call_policy",
+}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 

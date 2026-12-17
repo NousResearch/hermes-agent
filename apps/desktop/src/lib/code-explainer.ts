@@ -64,24 +64,48 @@ const MAX_SAMPLE = 2000
 // Masked before the length cap, so a cap can never cut a secret out of reach
 // of the masker.
 function text(value: unknown, max = MAX_TEXT): string {
-  return typeof value === 'string' ? redactCredentialText(value).trim().slice(0, max) : ''
+  return typeof value === 'string' ? maskText(value).trim().slice(0, max) : ''
 }
 
 function sensitiveLabel(label: unknown): boolean {
   return typeof label === 'string' && isSensitiveObjectKey(label.trim())
 }
 
-function maskValue(value: unknown, key?: string): unknown {
-  if (key && isSensitiveObjectKey(key)) {
+// Samples can themselves be JSON strings. Mask their structure before clipping;
+// text-only masking misses numeric credentials and label/value pairs.
+function maskText(value: string, depth = 0): string {
+  const input = value.trimStart()
+
+  if (!input.startsWith('{') && !input.startsWith('[')) {
+    return redactCredentialText(value)
+  }
+
+  if (depth >= 32) {
+    return BROWSER_LOG_REDACTED
+  }
+
+  try {
+    const masked = JSON.stringify(maskValue(JSON.parse(input), undefined, depth + 1))
+    const display = redactCredentialText(value)
+
+    // Keep sample formatting only if it represents the same masked values.
+    return JSON.stringify(JSON.parse(display)) === masked ? display : masked
+  } catch {
+    return BROWSER_LOG_REDACTED
+  }
+}
+
+function maskValue(value: unknown, key?: string, depth = 0): unknown {
+  if (depth >= 32 || (key && isSensitiveObjectKey(key.trim()))) {
     return BROWSER_LOG_REDACTED
   }
 
   if (typeof value === 'string') {
-    return redactCredentialText(value)
+    return maskText(value, depth)
   }
 
   if (Array.isArray(value)) {
-    return value.map(item => maskValue(item))
+    return value.map(item => maskValue(item, undefined, depth + 1))
   }
 
   const obj = record(value)
@@ -92,17 +116,16 @@ function maskValue(value: unknown, key?: string): unknown {
 
   const hideValue = sensitiveLabel(obj.label)
 
-  return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, hideValue && k === 'value' ? BROWSER_LOG_REDACTED : maskValue(v, k)]))
+  return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, hideValue && k === 'value' ? BROWSER_LOG_REDACTED : maskValue(v, k, depth + 1)]))
 }
 
 /** The explainer fence as the rail's source view, copy and download show it:
- *  every string masked the same way `parseExplainer` masks it. Text that is
- *  not JSON is masked as plain text. */
+ *  never export the raw fence if parsing or masking fails. */
 export function maskExplainerSource(code: string): string {
   try {
     return JSON.stringify(maskValue(JSON.parse(code.trim())), null, 2)
   } catch {
-    return redactCredentialText(code)
+    return BROWSER_LOG_REDACTED
   }
 }
 

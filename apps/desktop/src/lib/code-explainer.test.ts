@@ -127,6 +127,25 @@ const SECRET_TRACE = {
 }
 
 describe('masking', () => {
+  it('masks nested JSON request strings in both the trace and exported source', () => {
+    const value = '{"user":"ada","password":12345678,"token":["private-item"]}'
+    const code = JSON.stringify({ ...LOGIN_TRACE, samples: [{ label: 'body', value }] })
+
+    for (const shown of [parseExplainer(code)!.samples[0]!.value, maskExplainerSource(code)]) {
+      expect(shown).not.toMatch(/12345678|private-item/)
+      expect(shown).toContain('ada')
+    }
+  })
+
+  it('never falls back to raw label/value pairs when a panel has excessive nesting', () => {
+    const spec = { ...LOGIN_TRACE, placement: 'panel', samples: [{ label: 'password', value: 'example-pass' }] }
+    const code = JSON.stringify(spec).slice(0, -1) + ',"extra":' + '['.repeat(5000) + '0' + ']'.repeat(5000) + '}'
+
+    expect(parseExplainer(code)?.samples[0]?.value).toBe('[REDACTED]')
+    expect(maskExplainerSource(code)).not.toContain('example-pass')
+    expect(maskExplainerSource('{"label":"password","value":"example-pass')).not.toContain('example-pass')
+  })
+
   it('masks credentials the same way in the parsed spec, the outline and the rail source', () => {
     const spec = parseExplainer(JSON.stringify(SECRET_TRACE))!
     const outline = explainerOutline({ ...spec, renderer: 'atlas-genui' }, LABELS)

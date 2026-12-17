@@ -37,6 +37,7 @@ import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/messa
 import { ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
 import { ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
 import { useResponseHover } from '@/components/assistant-ui/thread/response-hover'
+import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
@@ -560,7 +561,11 @@ const SettledChangedFiles: FC = () => {
     s.message.status?.type !== 'running' && s.thread.messages.at(-1)?.id !== s.message.id ? s.message.id : null
   )
 
-  return pastReplyId ? <PastTurnReview replyId={pastReplyId} /> : <ChangedFilesCard parts={settledParts} />
+  // Hydration replaces the stream ID with the stored row ID. The transcript already
+  // tracks that binding without guessing from the prompt or position.
+  const keys = useContext(TranscriptRowKeysContext)
+
+  return pastReplyId ? <PastTurnReview replyId={keys.keyFor(pastReplyId)} /> : <ChangedFilesCard parts={settledParts} />
 }
 
 /**

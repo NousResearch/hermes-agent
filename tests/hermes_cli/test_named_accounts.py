@@ -172,3 +172,27 @@ def test_duplicate_seeded_labels_need_id(rows):
         accounts.set_default("openrouter", "Twin")
     accounts.set_default("openrouter", "row1")
     assert accounts.default_id("openrouter") == "row1"
+
+def test_labels_cannot_expose_sibling_credentials(rows):
+    with pytest.raises(accounts.AccountError):
+        accounts.rename_account("openrouter", "row1", "copy fixture-key-0")
+    rows[0]["label"] = rows[1]["access_token"]
+    write_credential_pool("openrouter", rows)
+    assert "fixture-key" not in repr(accounts.list_accounts("openrouter"))
+
+
+def test_delegated_account_cannot_change_after_permission_revoked(rows):
+    from agent.subagents.accounts import bind_account
+    runtime = {"provider": "openrouter", "base_url": rows[0]["base_url"], "model": "test/model"}
+    with pytest.raises(accounts.AccountError, match="authorized"):
+        bind_account(runtime, "row1", {})
+    assert "api_key" not in runtime
+
+
+def test_delegation_schema_no_private_labels(rows, monkeypatch):
+    from agent.subagents import config
+    from tools.delegate_task_tool import _build_dynamic_schema_overrides
+    accounts.rename_account("openrouter", "row1", "Private label")
+    monkeypatch.setattr(config, "_load_config", lambda: {"allowed_accounts": {"openrouter": ["row1"]}})
+    fields = _build_dynamic_schema_overrides()["parameters"]["properties"]["tasks"]["items"]["properties"]
+    assert "account" in fields and "Private label" not in repr(fields) and "fixture-key" not in repr(fields)

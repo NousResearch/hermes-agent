@@ -26,7 +26,7 @@ class TestMalformedToolArguments:
         self._setup_agent(agent)
         agent.client.chat.completions.create.side_effect = responses
         with (
-            patch("model_tools.handle_function_call", return_value="search result") as dispatch,
+            patch("tools.calls.handle_function_call", return_value="search result") as dispatch,
             patch.object(agent, "_persist_session") as self.persist,
             patch.object(agent, "_save_trajectory"),
             patch.object(agent, "_cleanup_task_resources"),

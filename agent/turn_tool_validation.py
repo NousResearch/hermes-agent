@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from agent import turn_retry_receipt
 from agent.message_metadata import append_message
 from agent.message_sanitization import (
     close_interrupted_tool_sequence,
@@ -172,6 +173,8 @@ def validate_tool_calls(
     from agent.conversation_loop import _invalid_tool_name_error_content
 
     tool_calls = assistant_message.tool_calls
+    # A response reached validation, so any provider retry wait before it paid off.
+    turn_retry_receipt.resolve(agent, "provider_delay", turn_retry_receipt.REPAIRED)
     # The reserved client video_read tool is never offered as a function; only its Responses items produce it.
     from agent.transports.video_read import VIDEO_READ_TOOL
     valid_names = {*agent.valid_tool_names, VIDEO_READ_TOOL}
@@ -211,6 +214,7 @@ def validate_tool_calls(
     )
     if _mixed_invalid_batch:
         agent._invalid_tool_retries = 0
+        turn_retry_receipt.resolve(agent, "invalid_tool_name", turn_retry_receipt.REPAIRED)
         _n_valid = sum(1 for tc in tool_calls if tc.function.name in valid_names)
         agent._buffer_vprint(
             f"⚠️  Unknown tool '{_preview_name(invalid_tool_calls[0])}' in batch — erroring that call, "
@@ -218,6 +222,7 @@ def validate_tool_calls(
         )
     elif invalid_tool_calls:
         agent._invalid_tool_retries += 1
+        turn_retry_receipt.note_attempt(agent, "invalid_tool_name")
         # Return helpful error to model — model can agent-correct next turn
         invalid_preview = _preview_name(invalid_tool_calls[0])
         agent._buffer_vprint(f"⚠️  Unknown tool '{invalid_preview}' — sending error to model for agent-correction ({agent._invalid_tool_retries}/3)")
@@ -226,6 +231,7 @@ def validate_tool_calls(
             agent._flush_status_buffer()
             agent._vprint(f"{agent.log_prefix}❌ Max retries (3) for invalid tool calls exceeded. Stopping as partial.", force=True, diagnostic=True)
             agent._invalid_tool_retries = 0
+            turn_retry_receipt.resolve(agent, "invalid_tool_name", turn_retry_receipt.EXHAUSTED)
             return _verdict("return", _partial_exit(
                 agent, messages, conversation_history, api_call_count,
                 f"Model generated invalid tool call: {invalid_preview}",
@@ -244,6 +250,7 @@ def validate_tool_calls(
         return _verdict("continue")
     # Reset retry counter on successful tool call validation
     agent._invalid_tool_retries = 0
+    turn_retry_receipt.resolve(agent, "invalid_tool_name", turn_retry_receipt.REPAIRED)
 
     # Validate tool call arguments are valid JSON; empty strings become empty
     # objects (common model quirk).
@@ -319,12 +326,18 @@ def validate_tool_calls(
                     for tc in runnable
                 )):
             agent._invalid_json_retries = 0
+            turn_retry_receipt.resolve(agent, "invalid_tool_args", turn_retry_receipt.REPAIRED)
             agent._buffer_vprint(
                 f"⚠️  Not running {len(malformed)} call(s) with invalid JSON; executing {len(runnable)} read(s)"
             )
             return _verdict("ok")
 
         agent._invalid_json_retries += 1
+        # A silent retry throws this response away; the error-results round keeps it.
+        turn_retry_receipt.note_attempt(
+            agent, "invalid_tool_args", response_text=getattr(assistant_message, "content", None),
+            discarded=agent._invalid_json_retries < 3,
+        )
         if agent._invalid_json_retries < 3:
             agent._buffer_vprint(f"🔄 Retrying API call ({agent._invalid_json_retries}/3)...")
             # Don't add anything to messages, just retry the API call
@@ -341,6 +354,7 @@ def validate_tool_calls(
             )
             agent._malformed_args_recoveries = 0
             agent._cleanup_task_resources(effective_task_id)
+            turn_retry_receipt.resolve(agent, "invalid_tool_args", turn_retry_receipt.EXHAUSTED)
             return _verdict("return", _partial_exit(
                 agent, messages, conversation_history, api_call_count,
                 site_copy("malformed_tool_call", model=agent.model), "malformed_tool_call", False,
@@ -365,4 +379,5 @@ def validate_tool_calls(
     # Reset retry counters on successful JSON validation
     agent._invalid_json_retries = 0
     agent._malformed_args_recoveries = 0
+    turn_retry_receipt.resolve(agent, "invalid_tool_args", turn_retry_receipt.REPAIRED)
     return _verdict("ok")

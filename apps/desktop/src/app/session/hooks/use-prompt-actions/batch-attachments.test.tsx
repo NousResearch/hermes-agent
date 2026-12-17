@@ -54,9 +54,7 @@ describe('usePromptActions batch attachment submit (HADESK-593)', () => {
       writable: true,
       value: {
         readFileDataUrl: vi.fn(async (path: string) =>
-          path.endsWith('.txt')
-            ? 'data:text/plain;base64,aGVsbG8='
-            : 'data:image/png;base64,iVBORw0KGgo='
+          path.endsWith('.txt') ? 'data:text/plain;base64,aGVsbG8=' : 'data:image/png;base64,iVBORw0KGgo='
         )
       }
     })

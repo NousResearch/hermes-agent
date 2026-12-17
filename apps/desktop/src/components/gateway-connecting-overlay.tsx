@@ -59,8 +59,12 @@ function forcedPreview(): Preview | null {
 
   try {
     const value = new URLSearchParams(window.location.search).get('connecting')
-    if (value === '1') {return 'loop'}
-    if (value === 'still') {return 'still'}
+    if (value === '1') {
+      return 'loop'
+    }
+    if (value === 'still') {
+      return 'still'
+    }
 
     return null
   } catch {
@@ -140,7 +144,9 @@ function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle 
             )}
             role="status"
           >
-            <h1 className="portal-connecting-headline" ref={headlineRef}>{headline}</h1>
+            <h1 className="portal-connecting-headline" ref={headlineRef}>
+              {headline}
+            </h1>
             <p className="portal-connecting-subtitle">{subtitle}</p>
             {waking && <p className="text-xs text-muted-foreground">{waking}</p>}
           </div>
@@ -259,7 +265,9 @@ export function GatewayConnectingOverlay() {
         const k = Math.min(1, (now - startedAt) / DISSOLVE_OUT_MS)
         const eased = k * k * (3 - 2 * k)
         api.update({ dissolve: { strengthPct: WING_DISSOLVE + (100 - WING_DISSOLVE) * eased } })
-        if (k < 1) {raf = requestAnimationFrame(step)}
+        if (k < 1) {
+          raf = requestAnimationFrame(step)
+        }
       }
 
       raf = requestAnimationFrame(step)

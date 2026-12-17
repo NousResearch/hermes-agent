@@ -133,7 +133,10 @@ function requestDeadline(timeoutMs: number | undefined): number {
 export type GatewaySessionWire = 'canonical' | 'legacy'
 
 /** The resolved connection a dial is for: where its backend runs. */
-export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
+export type GatewayDialTarget = Pick<
+  HermesConnection,
+  'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'
+>
 
 /** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
  *  profile backend runs on this one. */
@@ -796,7 +799,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // method that needs an authority subscription here. Returns the params to send: a session
   // named by a transcript segment is addressed by the owner id its resume returned.
   private attachParent(method: string, params: Record<string, unknown>): unknown {
-    return PARENT_ATTACH_REQUIRED.has(method) ? (params.parent_session_id ?? params.session_id ?? params.session_key) : null
+    return PARENT_ATTACH_REQUIRED.has(method)
+      ? (params.parent_session_id ?? params.session_id ?? params.session_key)
+      : null
   }
 
   private needsAttach(method: string, params: Record<string, unknown>): boolean {
@@ -805,7 +810,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     return Boolean(
       (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) ||
-        (typeof parent === 'string' && parent && !this.isAttached(parent, params.profile))
+      (typeof parent === 'string' && parent && !this.isAttached(parent, params.profile))
     )
   }
 
@@ -1422,7 +1427,5 @@ export function sessionFileOwnerScope(id: string): { connectionId?: string; prof
 
   const connectionId = String(owner.connectionId ?? '').trim()
 
-  return connectionId && connectionId !== ambientOwnerConnectionId()
-    ? { connectionId, profile }
-    : { profile }
+  return connectionId && connectionId !== ambientOwnerConnectionId() ? { connectionId, profile } : { profile }
 }

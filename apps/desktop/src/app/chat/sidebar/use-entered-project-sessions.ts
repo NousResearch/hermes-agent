@@ -3,11 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { fetchProjectSessions } from '@/store/projects'
 
-import {
-  mergePagedProjectHead,
-  mergePagedProjectTreePage,
-  type SidebarProjectTree
-} from './projects/workspace-groups'
+import { mergePagedProjectHead, mergePagedProjectTreePage, type SidebarProjectTree } from './projects/workspace-groups'
 
 export interface EnteredProjectPaging {
   hasMore: boolean

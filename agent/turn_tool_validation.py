@@ -94,7 +94,7 @@ def _partial_exit(agent, messages, conversation_history, api_call_count, final_r
     }, "truncated", True)
 
 
-def repair_turn_tool_ids(agent, assistant_message, messages, *, initial=False):
+def repair_turn_tool_ids(agent, assistant_message, messages, *, initial=False) -> dict | None:
     """Keep native replay in step with call/result IDs, including post-filter repairs."""
     tool_calls = assistant_message.tool_calls
     data = getattr(assistant_message, "provider_data", None)
@@ -118,6 +118,7 @@ def repair_turn_tool_ids(agent, assistant_message, messages, *, initial=False):
     if original and isinstance(data, dict):
         from agent.tool_call_batches import sync_native_tool_ids
         sync_native_tool_ids(data, original, tool_calls)
+    return data if isinstance(data, dict) else None
 
 
 def validate_tool_calls(
@@ -139,7 +140,7 @@ def validate_tool_calls(
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ToolValidationVerdict:
         return ToolValidationVerdict(action=action, result=result, mixed_invalid_batch=_mixed_invalid_batch)
 
-    repair_turn_tool_ids(agent, assistant_message, messages, initial=True)
+    provider_data = repair_turn_tool_ids(agent, assistant_message, messages, initial=True)
 
     # Repair mismatched tool names before validating (model hallucinations).
     repaired_ids = set()
@@ -155,7 +156,7 @@ def validate_tool_calls(
                 tc.function.name = repaired
                 repaired_ids.add(id(tc))
     # Signed-thinking turns replay the native sidecar blocks, not tool_calls: every rename must reach them.
-    if repaired_ids and (provider_data := getattr(assistant_message, "provider_data", None)):
+    if repaired_ids and provider_data:
         from agent.tool_call_batches import replace_native_tool_blocks
         replace_native_tool_blocks(provider_data, {coalesce_tool_call_id(tc): [tc] for tc in tool_calls
                                                    if id(tc) in repaired_ids})

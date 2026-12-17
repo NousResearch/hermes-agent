@@ -704,7 +704,7 @@ export function useComposerSubmit({
     // consumer is discarded/replaced (not here — clear would race the clone).
     scope.attachments.clear({ retainPreviewUrls: true })
     if (interruptTurn) {
-      dispatchSubmit(text, submittedAttachments, undefined, {
+      void dispatchSubmit(text, submittedAttachments, undefined, {
         interruptTurn, sessionId: sessionId ?? null, storedSessionId: activeQueueSessionKey
       })
     } else {

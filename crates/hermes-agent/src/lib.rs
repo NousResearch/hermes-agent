@@ -40,7 +40,11 @@ pub use interceptor::{
 pub use observer::{NoopTurnObserver, TurnEndInfo, TurnObserver, TurnStartInfo};
 pub use plan::{PLAN_MODE_SYSTEM_NOTE, PlanMode, PlanModeInterceptor};
 pub use prompt::{DEFAULT_SKILL_INDEX_LIMIT, build_system_prompt, render_system_prompt};
-pub use trajectory::{TrajectoryTurn, TrajectoryWriter};
+pub use trajectory::{
+    ATIF_SCHEMA_VERSION, DEFAULT_MAX_TRAJECTORY_READ_BYTES, DEFAULT_MAX_TRAJECTORY_TURNS,
+    MAX_TRAJECTORY_LINE_BYTES, TrajectoryReader, TrajectoryTurn, TrajectoryWriter, export_atif,
+    export_sharegpt,
+};
 
 /// Crate version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

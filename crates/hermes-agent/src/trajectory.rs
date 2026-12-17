@@ -3,17 +3,31 @@
 #![forbid(unsafe_code)]
 
 use std::fs::OpenOptions;
-use std::io::Write as _;
+use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use hermes_core::{
-    HermesError, HermesResult, Message, SecretScope, SessionId, TokenUsage, ensure_private_dir,
+    HermesError, HermesResult, Message, Role, SecretScope, SessionId, TokenUsage,
+    ensure_private_dir,
 };
 use hermes_security::Redactor;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// Default maximum number of bytes read from one trajectory file (16 MiB).
+pub const DEFAULT_MAX_TRAJECTORY_READ_BYTES: usize = 16 * 1024 * 1024;
+
+/// Default maximum number of turns read from one trajectory file.
+pub const DEFAULT_MAX_TRAJECTORY_TURNS: usize = 10_000;
+
+/// Maximum byte length of one JSONL trajectory line (4 MiB).
+pub const MAX_TRAJECTORY_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+/// ATIF schema version emitted by [`export_atif`].
+pub const ATIF_SCHEMA_VERSION: &str = "1.0";
+
 /// Maximum serialized byte size of one trajectory JSON record (4 MiB).
-const MAX_TRAJECTORY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TRAJECTORY_BYTES: usize = MAX_TRAJECTORY_LINE_BYTES;
 
 /// Maximum byte length of a sanitized session-ID filename component.
 ///
@@ -22,7 +36,7 @@ const MAX_TRAJECTORY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_COMPONENT_BYTES: usize = 128;
 
 /// One redacted trajectory turn ready for persistence.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrajectoryTurn {
     /// Session that produced the turn.
     pub session_id: SessionId,
@@ -57,6 +71,249 @@ impl TrajectoryTurn {
             messages,
         }
     }
+}
+
+/// Stateless, size-bounded reader for redacted trajectory JSONL files.
+#[derive(Debug, Clone, Copy, Default)]
+#[must_use]
+pub struct TrajectoryReader;
+
+impl TrajectoryReader {
+    /// Read every turn from `path` using the default size and turn limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::Validation`] when the file exceeds
+    /// [`DEFAULT_MAX_TRAJECTORY_READ_BYTES`] or [`DEFAULT_MAX_TRAJECTORY_TURNS`],
+    /// [`HermesError::Security`] for symlinks or non-regular files,
+    /// [`HermesError::NotFound`] when `path` does not exist, and
+    /// [`HermesError::Serialization`] for invalid UTF-8 or malformed JSON.
+    pub fn read_file(path: &Path) -> HermesResult<Vec<TrajectoryTurn>> {
+        Self::read_file_bounded(
+            path,
+            DEFAULT_MAX_TRAJECTORY_READ_BYTES,
+            DEFAULT_MAX_TRAJECTORY_TURNS,
+        )
+    }
+
+    /// Read at most `max_turns` turns without consuming more than `max_bytes`.
+    ///
+    /// Individual lines are capped at [`MAX_TRAJECTORY_LINE_BYTES`], so neither a
+    /// single oversized line nor a file that grows while being read can exhaust
+    /// memory beyond the configured budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::Validation`] when either limit is zero, when the
+    /// file or one line exceeds its limit, or when the record count exceeds
+    /// `max_turns`; [`HermesError::Security`] for symlinks or non-regular files;
+    /// [`HermesError::NotFound`] when `path` does not exist; and
+    /// [`HermesError::Serialization`] for invalid UTF-8 or malformed JSON.
+    pub fn read_file_bounded(
+        path: &Path,
+        max_bytes: usize,
+        max_turns: usize,
+    ) -> HermesResult<Vec<TrajectoryTurn>> {
+        if max_bytes == 0 {
+            return Err(HermesError::Validation(
+                "max_bytes must be greater than zero".to_owned(),
+            ));
+        }
+        if max_turns == 0 {
+            return Err(HermesError::Validation(
+                "max_turns must be greater than zero".to_owned(),
+            ));
+        }
+        let Some((file, metadata)) =
+            hermes_core::open_regular_nofollow(path, "trajectory file", false)?
+        else {
+            return Err(HermesError::NotFound(format!(
+                "trajectory file not found: {}",
+                path.display()
+            )));
+        };
+        let max_bytes_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+        if metadata.len() > max_bytes_u64 {
+            return Err(HermesError::Validation(
+                "trajectory file exceeds maximum size".to_owned(),
+            ));
+        }
+
+        let mut reader = std::io::BufReader::new(file);
+        let mut buf = Vec::new();
+        let mut turns = Vec::new();
+        let mut total_read: usize = 0;
+        let mut line_no: usize = 0;
+        loop {
+            let remaining = max_bytes.saturating_sub(total_read);
+            // At most `MAX_TRAJECTORY_LINE_BYTES + 1` bytes per read, so the
+            // reused buffer allocation stays bounded across every line.
+            let line_cap = remaining.min(MAX_TRAJECTORY_LINE_BYTES).saturating_add(1);
+            let take_limit = u64::try_from(line_cap).unwrap_or(u64::MAX);
+            buf.clear();
+            let read = reader
+                .by_ref()
+                .take(take_limit)
+                .read_until(b'\n', &mut buf)
+                .map_err(|error| sanitize_io_error("read trajectory file", error.kind()))?;
+            if read == 0 {
+                break;
+            }
+            total_read = total_read.saturating_add(read);
+            line_no = line_no.saturating_add(1);
+            if total_read > max_bytes {
+                return Err(HermesError::Validation(format!(
+                    "trajectory file exceeds maximum size of {max_bytes} bytes"
+                )));
+            }
+            if buf.len() > MAX_TRAJECTORY_LINE_BYTES {
+                return Err(HermesError::Validation(format!(
+                    "trajectory line {line_no} exceeds maximum size of \
+                     {MAX_TRAJECTORY_LINE_BYTES} bytes"
+                )));
+            }
+            let Ok(line) = std::str::from_utf8(&buf) else {
+                return Err(HermesError::Serialization(format!(
+                    "trajectory line {line_no} is not valid UTF-8"
+                )));
+            };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if turns.len() >= max_turns {
+                return Err(HermesError::Validation(format!(
+                    "trajectory exceeds maximum of {max_turns} turns"
+                )));
+            }
+            let turn = serde_json::from_str::<TrajectoryTurn>(trimmed).map_err(|error| {
+                let column = error.column();
+                let category = error.classify();
+                HermesError::Serialization(format!(
+                    "invalid trajectory record on line {line_no}: {category:?} at column {column}"
+                ))
+            })?;
+            turns.push(turn);
+        }
+        Ok(turns)
+    }
+
+    /// Read every recorded turn for `session_id` beneath `base_dir`.
+    ///
+    /// The path is derived with [`TrajectoryWriter::path_for`], so the session
+    /// identifier is sanitized into a single path component.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`TrajectoryReader::read_file`].
+    pub fn read_session(base_dir: &Path, session_id: &str) -> HermesResult<Vec<TrajectoryTurn>> {
+        let path = TrajectoryWriter::new(base_dir).path_for(&SessionId(session_id.to_owned()));
+        Self::read_file(&path)
+    }
+}
+
+/// Map a transcript role to its standard ShareGPT conversation role.
+const fn sharegpt_role(role: Role) -> &'static str {
+    match role {
+        Role::System => "system",
+        Role::User => "human",
+        Role::Assistant => "gpt",
+        Role::Tool => "tool",
+    }
+}
+
+/// Convert one transcript message into a redacted ShareGPT conversation entry.
+fn sharegpt_message(message: &Message, secrets: Option<&SecretScope>) -> HermesResult<Value> {
+    let mut entry = serde_json::Map::with_capacity(4);
+    entry.insert(
+        "from".to_owned(),
+        Value::String(sharegpt_role(message.role).to_owned()),
+    );
+    entry.insert(
+        "value".to_owned(),
+        Value::String(Redactor::redact_text(&message.content, secrets)),
+    );
+    if matches!(message.role, Role::Assistant) && !message.tool_calls.is_empty() {
+        let mut calls = serde_json::to_value(&message.tool_calls).map_err(|error| {
+            HermesError::Serialization(format!(
+                "failed to serialize trajectory tool calls: {error}"
+            ))
+        })?;
+        crate::engine::redact_json_value(&mut calls, secrets);
+        entry.insert("tool_calls".to_owned(), calls);
+    }
+    if matches!(message.role, Role::Tool)
+        && let Some(name) = &message.name
+    {
+        entry.insert(
+            "name".to_owned(),
+            Value::String(Redactor::redact_text(name, secrets)),
+        );
+    }
+    if matches!(message.role, Role::Tool)
+        && let Some(tool_call_id) = &message.tool_call_id
+    {
+        entry.insert(
+            "tool_call_id".to_owned(),
+            Value::String(Redactor::redact_text(tool_call_id, secrets)),
+        );
+    }
+    Ok(Value::Object(entry))
+}
+
+/// Export trajectory turns as a ShareGPT conversation dataset.
+///
+/// The result is a JSON array of `{"id", "conversations"}` objects using the
+/// standard ShareGPT roles `system`, `human`, `gpt`, and `tool`. Assistant tool
+/// calls, tool names, and tool-call identifiers are included when present.
+/// Every emitted string is redacted with `secrets`, and the completed document
+/// is redacted again before it is returned.
+///
+/// # Errors
+///
+/// Returns [`HermesError::Serialization`] when an assistant tool call cannot be
+/// encoded as JSON.
+pub fn export_sharegpt(
+    turns: &[TrajectoryTurn],
+    secrets: Option<&SecretScope>,
+) -> HermesResult<Value> {
+    let mut datasets = Vec::with_capacity(turns.len());
+    for turn in turns {
+        let session_id = Redactor::redact_text(turn.session_id.as_str(), secrets);
+        let mut conversations = Vec::with_capacity(turn.messages.len());
+        for message in &turn.messages {
+            conversations.push(sharegpt_message(message, secrets)?);
+        }
+        datasets.push(json!({
+            "id": format!("{session_id}:{}", turn.turn),
+            "conversations": conversations,
+        }));
+    }
+    let mut out = Value::Array(datasets);
+    crate::engine::redact_json_value(&mut out, secrets);
+    Ok(out)
+}
+
+/// Export trajectory turns inside an ATIF document envelope.
+///
+/// The result carries [`ATIF_SCHEMA_VERSION`], the turn count, and the turns
+/// serialized under `steps`; every string is redacted with `secrets`.
+///
+/// # Errors
+///
+/// Returns [`HermesError::Serialization`] when a turn cannot be encoded as JSON.
+pub fn export_atif(turns: &[TrajectoryTurn], secrets: Option<&SecretScope>) -> HermesResult<Value> {
+    let steps = serde_json::to_value(turns).map_err(|error| {
+        HermesError::Serialization(format!("failed to serialize ATIF steps: {error}"))
+    })?;
+    let mut out = json!({
+        "schema_version": ATIF_SCHEMA_VERSION,
+        "format": "atif",
+        "turn_count": turns.len(),
+        "steps": steps,
+    });
+    crate::engine::redact_json_value(&mut out, secrets);
+    Ok(out)
 }
 
 /// Writes redacted trajectory snapshots beneath a profile directory.
@@ -134,7 +391,7 @@ impl TrajectoryWriter {
             "final_response": Redactor::redact_text(&turn.final_response, Some(secrets)),
             "messages": messages,
         });
-        let encoded = serialize_pretty_bounded(&record, max_bytes)?;
+        let encoded = serialize_bounded(&record, max_bytes)?;
         ensure_private_dir(&self.root)?;
         let path = self.path_for(&turn.session_id);
         reject_unsafe_target(&path)?;
@@ -204,9 +461,10 @@ impl std::io::Write for BoundedVecWriter {
     }
 }
 
-fn serialize_pretty_bounded(value: &Value, max_bytes: usize) -> HermesResult<Vec<u8>> {
+/// Serialize one trajectory record as a single bounded JSONL line.
+fn serialize_bounded(value: &Value, max_bytes: usize) -> HermesResult<Vec<u8>> {
     let mut writer = BoundedVecWriter::new(max_bytes);
-    if serde_json::to_writer_pretty(&mut writer, value).is_err() {
+    if serde_json::to_writer(&mut writer, value).is_err() {
         if writer.exceeded {
             return Err(HermesError::Validation(format!(
                 "trajectory record exceeds the {max_bytes}-byte size limit"
@@ -338,6 +596,9 @@ fn sanitize_component(raw: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use hermes_core::ToolCall;
+    use serde_json::json;
+
     use super::*;
 
     fn sample_turn(session_id: &str, final_response: &str) -> TrajectoryTurn {
@@ -349,6 +610,217 @@ mod tests {
             final_response.to_owned(),
             vec![Message::user("hello")],
         )
+    }
+
+    fn write_turns(path: &Path, turns: &[TrajectoryTurn]) {
+        let mut encoded = String::new();
+        for turn in turns {
+            encoded.push_str(&serde_json::to_string(turn).unwrap());
+            encoded.push('\n');
+        }
+        std::fs::write(path, encoded).unwrap();
+    }
+
+    #[test]
+    fn reader_round_trips_writer_output_and_skips_blank_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("trajectories");
+        let writer = TrajectoryWriter::new(&root);
+        let secrets = SecretScope::in_memory();
+        let original = TrajectoryTurn::new(
+            SessionId("round-trip".to_owned()),
+            3,
+            true,
+            TokenUsage {
+                input_tokens: 11,
+                output_tokens: 7,
+                ..TokenUsage::default()
+            },
+            "final response".to_owned(),
+            vec![
+                Message::system("system prompt"),
+                Message::user("hello"),
+                Message::assistant("hi", None, Vec::new()),
+                Message::tool_result("call-1", "terminal", "output"),
+            ],
+        );
+        let path = writer.write(&original, &secrets).unwrap();
+        let encoded = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{encoded}\n\n")).unwrap();
+
+        let loaded = TrajectoryReader::read_file(&path).unwrap();
+        assert_eq!(loaded.len(), 1);
+        let turn = &loaded[0];
+        assert_eq!(turn.session_id, original.session_id);
+        assert_eq!(turn.turn, 3);
+        assert!(turn.compressed);
+        assert_eq!(turn.usage, original.usage);
+        assert_eq!(turn.final_response, original.final_response);
+        assert_eq!(turn.messages, original.messages);
+
+        let session = TrajectoryReader::read_session(&root, "round-trip").unwrap();
+        assert_eq!(session.len(), 1);
+        assert_eq!(session[0].messages, original.messages);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_file_bounded_rejects_symlinked_trajectory() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("trajectory-real.json");
+        write_turns(&target, &[sample_turn("real", "ok")]);
+        let link = dir.path().join("trajectory-link.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let error = TrajectoryReader::read_file_bounded(&link, 64 * 1024, 10).unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error:?}");
+    }
+
+    #[test]
+    fn read_file_bounded_rejects_oversized_files_and_zero_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trajectory-big.json");
+        write_turns(&path, &[sample_turn("big", "payload")]);
+        let encoded_len = std::fs::metadata(&path).unwrap().len();
+        assert!(encoded_len > 1);
+
+        let too_small = usize::try_from(encoded_len - 1).unwrap();
+        let oversized = TrajectoryReader::read_file_bounded(&path, too_small, 10).unwrap_err();
+        assert!(
+            matches!(oversized, HermesError::Validation(_)),
+            "{oversized:?}"
+        );
+
+        let zero_bytes = TrajectoryReader::read_file_bounded(&path, 0, 10).unwrap_err();
+        assert!(
+            matches!(zero_bytes, HermesError::Validation(_)),
+            "{zero_bytes:?}"
+        );
+        let zero_turns = TrajectoryReader::read_file_bounded(&path, 64 * 1024, 0).unwrap_err();
+        assert!(
+            matches!(zero_turns, HermesError::Validation(_)),
+            "{zero_turns:?}"
+        );
+    }
+
+    #[test]
+    fn read_file_bounded_rejects_excess_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trajectory-many.json");
+        write_turns(
+            &path,
+            &[sample_turn("many", "one"), sample_turn("many", "two")],
+        );
+
+        let error = TrajectoryReader::read_file_bounded(&path, 64 * 1024, 1).unwrap_err();
+        assert!(
+            matches!(&error, HermesError::Validation(message) if message.contains("maximum of 1 turns")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn read_file_bounded_rejects_malformed_json_without_echoing_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trajectory-bad.json");
+        let secret = "sk-live-trajectory-secret";
+        std::fs::write(&path, format!("{{\"session_id\":\"{secret}\",\"turn\":1\n")).unwrap();
+
+        let syntax_error = TrajectoryReader::read_file_bounded(&path, 64 * 1024, 10).unwrap_err();
+        assert!(
+            matches!(syntax_error, HermesError::Serialization(_)),
+            "{syntax_error:?}"
+        );
+        assert!(
+            !syntax_error.to_string().contains(secret),
+            "error must not echo record contents: {syntax_error}"
+        );
+
+        let typed = format!(
+            "{{\"session_id\":\"ok\",\"turn\":1,\"compressed\":\"{secret}\",\
+             \"usage\":{{\"input_tokens\":0,\"output_tokens\":0}},\
+             \"final_response\":\"\",\"messages\":[]}}"
+        );
+        std::fs::write(&path, typed).unwrap();
+        let type_error = TrajectoryReader::read_file_bounded(&path, 64 * 1024, 10).unwrap_err();
+        assert!(
+            matches!(type_error, HermesError::Serialization(_)),
+            "{type_error:?}"
+        );
+        assert!(
+            !type_error.to_string().contains(secret),
+            "serde type errors must not echo the offending value: {type_error}"
+        );
+    }
+
+    #[test]
+    fn export_helpers_map_roles_and_redact_all_strings() {
+        let secret = "hunter2-trajectory-secret";
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("TRAJECTORY_TOKEN", secret).unwrap();
+        let call = ToolCall {
+            id: "call-1".to_owned(),
+            name: "terminal".to_owned(),
+            arguments: json!({
+                "command": format!("echo {secret}"),
+                "metadata": {"note": format!("note {secret}")},
+            }),
+        };
+        let turn = TrajectoryTurn::new(
+            SessionId(format!("session-{secret}")),
+            2,
+            false,
+            TokenUsage::default(),
+            format!("final {secret}"),
+            vec![
+                Message::system(format!("system {secret}")),
+                Message::user(format!("human {secret}")),
+                Message::assistant(format!("assistant {secret}"), None, vec![call]),
+                Message::tool_result("call-1", "terminal", format!("tool {secret}")),
+            ],
+        );
+
+        let sharegpt = export_sharegpt(std::slice::from_ref(&turn), Some(&secrets)).unwrap();
+        let datasets = sharegpt.as_array().unwrap();
+        assert_eq!(datasets.len(), 1);
+        let id = datasets[0]["id"].as_str().unwrap();
+        assert!(id.starts_with("session-"));
+        assert!(!id.contains(secret));
+        let conversation = datasets[0]["conversations"].as_array().unwrap();
+        assert_eq!(conversation.len(), 4);
+        assert_eq!(conversation[0]["from"], "system");
+        assert_eq!(conversation[1]["from"], "human");
+        assert_eq!(conversation[2]["from"], "gpt");
+        assert_eq!(conversation[3]["from"], "tool");
+        for message in conversation {
+            assert!(!message["value"].as_str().unwrap().contains(secret));
+        }
+        let tool_calls = conversation[2]["tool_calls"].as_array().unwrap();
+        assert_eq!(tool_calls.len(), 1);
+        assert!(!tool_calls[0]["arguments"].to_string().contains(secret));
+        assert!(
+            tool_calls[0]["arguments"]["metadata"]["note"]
+                .as_str()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+        assert_eq!(conversation[3]["name"], "terminal");
+        assert_eq!(conversation[3]["tool_call_id"], "call-1");
+        assert!(!sharegpt.to_string().contains(secret));
+
+        let atif = export_atif(std::slice::from_ref(&turn), Some(&secrets)).unwrap();
+        assert_eq!(atif["schema_version"], "1.0");
+        assert_eq!(atif["format"], "atif");
+        assert_eq!(atif["turn_count"], 1);
+        let steps = atif["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 1);
+        let messages = steps[0]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[2]["role"], "assistant");
+        assert_eq!(messages[3]["role"], "tool");
+        assert!(!atif.to_string().contains(secret));
     }
 
     #[test]

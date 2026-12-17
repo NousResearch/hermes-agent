@@ -243,7 +243,8 @@ const CATEGORY_SPECS: readonly CategorySpec[] = [
           app('Higgsfield', 'higgsfield'),
           app('Memelord', 'memelord'),
           app('Comfy Cloud', 'comfy-cloud', { aliases: ['comfy', 'comfycloud'] }),
-          app('Gamma', 'gamma')
+          app('Gamma', 'gamma'),
+          app('Soldy', 'soldy')
         ]
       },
       {

@@ -552,35 +552,62 @@ def _launch_venv_is_current(root: Path) -> bool:
     one that cannot import the checker, asks the worker exactly as before. Only a current
     verdict is kept, for :func:`check_runtime`.
     """
+    import pm
+
+    current = _in_process_venv_is_current(root)
+    if current is None:
+        return pm.venv_is_current(project_root=root)
+    if current:
+        _LAUNCH_CURRENCY[root] = True
+    return current
+
+
+def _leased_launch_generation(root: Path) -> Path | None:
+    """The committed generation of *root*, leased, when this interpreter can import from it, else None.
+
+    The launch leases without ``runtime_lock``, so it re-reads the selection afterwards, as
+    ``lease_generation`` requires: an installer that moved it in between leaves the old generation
+    unselected, and the collector may remove it under the imports.
+    """
     import sys
 
-    import pm
     from hermes_cli.runtime_state import lease_generation
     from pm.environments import committed_venv, site_packages, venv_python_version
 
     try:
         environment = committed_venv(root)
         if environment is None or venv_python_version(environment) != sys.version_info[:2]:
-            return pm.venv_is_current(project_root=root)
-        borrowed = site_packages(environment)
-        if not borrowed.is_dir():
-            return pm.venv_is_current(project_root=root)
-        lease_generation(environment)
+            return None
+        if not site_packages(environment).is_dir():
+            return None
+        release = lease_generation(environment)
+        if committed_venv(root) != environment:
+            release()
+            return None
     except (OSError, RuntimeError, ValueError):
-        return pm.venv_is_current(project_root=root)
+        return None
+    return environment
+
+
+def _in_process_venv_is_current(root: Path) -> bool | None:
+    """``venv_is_current`` for *root* with the checker imported from the committed generation (None: not here)."""
+    import sys
+
+    from pm.environments import site_packages
+
+    environment = _leased_launch_generation(root)
+    if environment is None:
+        return None
     path = list(sys.path)
-    sys.path.append(str(borrowed))
+    sys.path.append(str(site_packages(environment)))
     try:
         from pm.install import venv_is_current
 
-        current = venv_is_current(project_root=root)
+        return venv_is_current(project_root=root)
     except ImportError:
-        return pm.venv_is_current(project_root=root)
+        return None
     finally:
         sys.path[:] = path  # activation puts it back in its own place
-    if current:
-        _LAUNCH_CURRENCY[root] = True
-    return current
 
 
 def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:

@@ -4,7 +4,7 @@
 //! `/v1/models` and `/v1/chat/completions` endpoints. Mutating routes also call
 //! [`check_managed_write_allowed`] before touching durable state.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
@@ -54,6 +54,8 @@ const MAX_MEMORY_TAGS: usize = 16;
 const MAX_MEMORY_TAG_BYTES: usize = 48;
 /// Maximum accepted memory search query length in bytes.
 const MAX_MEMORY_QUERY_BYTES: usize = 256;
+/// Maximum accepted model identifier length in bytes.
+const MAX_MODEL_NAME_BYTES: usize = 128;
 
 /// Refuse dashboard mutations on managed installations or pinned environment keys.
 ///
@@ -97,6 +99,7 @@ pub fn check_managed_write_allowed<S: std::hash::BuildHasher>(
 pub(crate) fn routes(state: Arc<RuntimeState>) -> Router<Arc<RuntimeState>> {
     Router::new()
         .route("/v1/capabilities", get(capabilities))
+        .route("/v1/toolsets", get(list_toolsets))
         .route("/api/status", get(api_status))
         .route("/api/sessions", get(list_sessions))
         .route(
@@ -105,6 +108,7 @@ pub(crate) fn routes(state: Arc<RuntimeState>) -> Router<Arc<RuntimeState>> {
         )
         .route("/api/sessions/{id}/messages", get(session_messages))
         .route("/api/sessions/{id}/fork", post(fork_session))
+        .route("/api/sessions/{id}/model", post(set_session_model))
         .route("/api/jobs", get(list_jobs).post(create_job))
         .route("/api/jobs/{id}", delete(delete_job))
         .route("/api/jobs/{id}/runs", get(job_runs))
@@ -229,6 +233,32 @@ struct JobsResponse {
     jobs: Vec<hermes_storage::CronJobRecord>,
 }
 
+#[derive(Serialize)]
+struct ToolsetSummary {
+    name: String,
+    tool_count: usize,
+    tools: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ToolsetsResponse {
+    toolsets: Vec<ToolsetSummary>,
+    count: usize,
+    total_tools: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetSessionModelRequest {
+    model: String,
+}
+
+#[derive(Serialize)]
+struct SetSessionModelResponse {
+    session_id: String,
+    model: String,
+    scope: &'static str,
+}
+
 fn parse_limit(
     query: &LimitQuery,
     default_limit: usize,
@@ -287,6 +317,24 @@ fn validate_memory_search_query(raw: &str) -> Result<String, Response> {
         ))
     } else {
         Ok(query.to_owned())
+    }
+}
+
+fn validate_model_name(raw: &str) -> Result<String, Response> {
+    let trimmed = raw.trim();
+    if raw.len() > MAX_MODEL_NAME_BYTES
+        || trimmed.is_empty()
+        || raw
+            .chars()
+            .any(|character| character.is_control() || is_forbidden_memory_char(character))
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        Err(crate::server::error_response(
+            StatusCode::BAD_REQUEST,
+            "Invalid model name",
+        ))
+    } else {
+        Ok(trimmed.to_owned())
     }
 }
 
@@ -420,6 +468,7 @@ async fn capabilities() -> Response {
             "api_version": "v1",
             "endpoints": [
                 "/v1/capabilities",
+                "/v1/toolsets",
                 "/v1/models",
                 "/v1/chat/completions",
                 "/v1/responses",
@@ -429,6 +478,7 @@ async fn capabilities() -> Response {
                 "/api/sessions/{id}",
                 "/api/sessions/{id}/messages",
                 "/api/sessions/{id}/fork",
+                "/api/sessions/{id}/model",
                 "/api/jobs",
                 "/api/jobs/{id}",
                 "/api/jobs/{id}/runs",
@@ -443,6 +493,8 @@ async fn capabilities() -> Response {
             ],
             "features": {
                 "sessions_fork": true,
+                "session_model_switch": true,
+                "toolsets_api": true,
                 "responses_api": true,
                 "responses_store": true,
                 "memory_api": true,
@@ -457,6 +509,98 @@ async fn capabilities() -> Response {
         })),
     )
         .into_response()
+}
+
+async fn list_toolsets(State(state): State<Arc<RuntimeState>>) -> Response {
+    let secrets = state.secrets();
+    let mut grouped: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (raw_name, raw_tools) in state.agent.toolset_catalog() {
+        let name = Redactor::redact_text(&raw_name, secrets);
+        let entry = grouped.entry(name).or_default();
+        for raw_tool in raw_tools {
+            entry.insert(Redactor::redact_text(&raw_tool, secrets));
+        }
+    }
+    let mut total_tools = 0_usize;
+    let toolsets: Vec<ToolsetSummary> = grouped
+        .into_iter()
+        .map(|(name, tools_set)| {
+            let tools: Vec<String> = tools_set.into_iter().collect();
+            let tool_count = tools.len();
+            total_tools = total_tools.saturating_add(tool_count);
+            ToolsetSummary {
+                name,
+                tool_count,
+                tools,
+            }
+        })
+        .collect();
+    let count = toolsets.len();
+    (
+        StatusCode::OK,
+        Json(ToolsetsResponse {
+            toolsets,
+            count,
+            total_tools,
+        }),
+    )
+        .into_response()
+}
+
+/// Switch the agent's active model after verifying that session `id` exists.
+///
+/// `AIAgent::set_model` mutates the shared agent-level model and `StateStore`
+/// has no per-session model update method, so responses report `"scope": "agent"`.
+async fn set_session_model(
+    State(state): State<Arc<RuntimeState>>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    let session_id = match parse_session_id(&id) {
+        Ok(session_id) => session_id,
+        Err(response) => return response,
+    };
+    if let Err(response) = enforce_managed_write(&state).await {
+        return response;
+    }
+    let Ok(request) = serde_json::from_slice::<SetSessionModelRequest>(&body) else {
+        return crate::server::error_response(StatusCode::BAD_REQUEST, "Invalid JSON request body");
+    };
+    let model = match validate_model_name(&request.model) {
+        Ok(model) => model,
+        Err(response) => return response,
+    };
+    let store = Arc::clone(&state.store);
+    let lookup_id = session_id.clone();
+    let exists = crate::server::run_blocking_storage(&state.storage_permits, move || {
+        Ok(store.get_session(&lookup_id)?.is_some())
+    })
+    .await;
+    match exists {
+        Ok(true) => {}
+        Ok(false) => {
+            return crate::server::error_response(StatusCode::NOT_FOUND, "Session not found");
+        }
+        Err(error) => return store_failure(&error),
+    }
+    match state.agent.set_model(&model) {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(SetSessionModelResponse {
+                session_id: session_id.0,
+                model: Redactor::redact_text(&model, state.secrets()),
+                scope: "agent",
+            }),
+        )
+            .into_response(),
+        Err(HermesError::Validation(_)) => {
+            crate::server::error_response(StatusCode::BAD_REQUEST, "Invalid model name")
+        }
+        Err(HermesError::Conflict(_)) => {
+            crate::server::error_response(StatusCode::CONFLICT, "Conflict")
+        }
+        Err(error) => store_failure(&error),
+    }
 }
 
 async fn api_status(State(state): State<Arc<RuntimeState>>) -> Response {
@@ -1074,7 +1218,7 @@ fn job_run_failure(error: &HermesError) -> Response {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::collections::HashSet;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, RwLock};
 
     use async_trait::async_trait;
     use axum::Router;
@@ -2152,5 +2296,371 @@ mod tests {
         assert_eq!(value["run"]["status"], "success");
         assert_eq!(value["run"]["summary"], "completed with token [REDACTED]");
         server.abort();
+    }
+
+    struct ConfigurableAgent {
+        model: RwLock<String>,
+        toolsets: Vec<(String, Vec<String>)>,
+        next_error: Mutex<Option<HermesError>>,
+    }
+
+    impl ConfigurableAgent {
+        fn new(model: &str, toolsets: Vec<(String, Vec<String>)>) -> Self {
+            Self {
+                model: RwLock::new(model.to_owned()),
+                toolsets,
+                next_error: Mutex::new(None),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl GatewayAgent for ConfigurableAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &str,
+            _events: Option<EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<TurnOutput> {
+            Ok(TurnOutput {
+                content: "unused".to_owned(),
+                usage: TokenUsage::default(),
+            })
+        }
+
+        fn current_model(&self) -> String {
+            self.model.read().unwrap().clone()
+        }
+
+        fn set_model(&self, model: &str) -> HermesResult<()> {
+            if let Some(error) = self.next_error.lock().unwrap().take() {
+                return Err(error);
+            }
+            model.clone_into(&mut self.model.write().unwrap());
+            Ok(())
+        }
+
+        fn toolset_catalog(&self) -> Vec<(String, Vec<String>)> {
+            self.toolsets.clone()
+        }
+    }
+
+    async fn spawn_agent_fixture(
+        agent: Arc<dyn GatewayAgent>,
+        bearer_token: Option<&str>,
+        attach_home: bool,
+    ) -> DashboardFixture {
+        let home = tempdir().unwrap();
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let session = test_session();
+        store.create_session(&session).unwrap();
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"dashboard-test-pairing").unwrap(),
+        ));
+        let (router, _, _) = build_router_for_test_with_options(
+            agent,
+            Arc::clone(&pairing),
+            TestRouterOptions {
+                bearer_token: bearer_token.map(|token| Zeroizing::new(token.to_owned())),
+                store: Some(Arc::clone(&store)),
+                hermes_home: attach_home.then(|| home.path().to_path_buf()),
+                config: GatewayConfig::default(),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let (base, server) = spawn_router(router).await;
+        DashboardFixture {
+            base,
+            session,
+            home,
+            store,
+            pairing,
+            server,
+        }
+    }
+
+    #[tokio::test]
+    async fn dashboard_toolsets_returns_sorted_counts_and_requires_auth() {
+        let agent = Arc::new(ConfigurableAgent::new(
+            "hermes-custom",
+            vec![
+                (
+                    "web".to_owned(),
+                    vec!["web_search".to_owned(), "web_fetch".to_owned()],
+                ),
+                (
+                    "filesystem".to_owned(),
+                    vec![
+                        "write_file".to_owned(),
+                        "read_file".to_owned(),
+                        "read_file".to_owned(),
+                    ],
+                ),
+                ("empty".to_owned(), Vec::new()),
+            ],
+        ));
+        let fixture = spawn_agent_fixture(agent, Some("dashboard-token"), true).await;
+        let client = test_client();
+
+        let unauth = client
+            .get(format!("{}/v1/toolsets", fixture.base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let wrong = client
+            .get(format!("{}/v1/toolsets", fixture.base))
+            .bearer_auth("wrong-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+        let response = client
+            .get(format!("{}/v1/toolsets", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload: Value = response.json().await.unwrap();
+        assert_eq!(
+            payload,
+            json!({
+                "toolsets": [
+                    { "name": "empty", "tool_count": 0, "tools": [] },
+                    { "name": "filesystem", "tool_count": 2, "tools": ["read_file", "write_file"] },
+                    { "name": "web", "tool_count": 2, "tools": ["web_fetch", "web_search"] }
+                ],
+                "count": 3,
+                "total_tools": 4
+            })
+        );
+
+        let capabilities: Value = client
+            .get(format!("{}/v1/capabilities", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let endpoints = capabilities["endpoints"].as_array().unwrap();
+        assert!(endpoints.iter().any(|item| item == "/v1/toolsets"));
+        assert!(
+            endpoints
+                .iter()
+                .any(|item| item == "/api/sessions/{id}/model")
+        );
+        assert!(capabilities["features"]["toolsets_api"].as_bool().unwrap());
+        assert!(
+            capabilities["features"]["session_model_switch"]
+                .as_bool()
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn dashboard_session_model_validates_id_body_managed_lock_not_found_and_updates() {
+        let agent = Arc::new(ConfigurableAgent::new("initial-model", Vec::new()));
+        let agent_cloned = Arc::clone(&agent);
+        let agent_dyn: Arc<dyn GatewayAgent> = agent_cloned;
+        let fixture = spawn_agent_fixture(agent_dyn, Some("dashboard-token"), true).await;
+        let client = test_client();
+        let url = format!(
+            "{}/api/sessions/{}/model",
+            fixture.base, fixture.session.id.0
+        );
+
+        // Missing auth -> 401
+        let unauth = client
+            .post(&url)
+            .json(&json!({ "model": "gpt-4.1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // Missing JSON Content-Type -> 415
+        let wrong_ct = client
+            .post(&url)
+            .bearer_auth("dashboard-token")
+            .body(r#"{"model":"gpt-4.1"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_ct.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        // Invalid session id -> 400
+        let bad_id = client
+            .post(format!("{}/api/sessions/current/model", fixture.base))
+            .bearer_auth("dashboard-token")
+            .json(&json!({ "model": "gpt-4.1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_id.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            bad_id.json::<Value>().await.unwrap()["error"]["message"],
+            "Invalid session id"
+        );
+
+        // Invalid JSON -> 400
+        let bad_json = client
+            .post(&url)
+            .bearer_auth("dashboard-token")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body("{not-json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_json.status(), StatusCode::BAD_REQUEST);
+
+        // Invalid model names -> 400
+        let too_long = "m".repeat(MAX_MODEL_NAME_BYTES + 1);
+        for bad_model in [
+            "",
+            "   ",
+            "bad\nmodel",
+            "bad\0model",
+            "bad model",
+            "bad\u{200b}model",
+            too_long.as_str(),
+        ] {
+            let resp = client
+                .post(&url)
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "model": bad_model }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "model={bad_model:?}"
+            );
+            assert_eq!(
+                resp.json::<Value>().await.unwrap()["error"]["message"],
+                "Invalid model name"
+            );
+        }
+
+        // Missing session -> 404
+        let missing = client
+            .post(format!(
+                "{}/api/sessions/missing-session/model",
+                fixture.base
+            ))
+            .bearer_auth("dashboard-token")
+            .json(&json!({ "model": "gpt-4.1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        // Backend conflict -> 409; internal error -> 500 without leaking raw message
+        *agent.next_error.lock().unwrap() = Some(HermesError::Conflict("busy".to_owned()));
+        let conflict = client
+            .post(&url)
+            .bearer_auth("dashboard-token")
+            .json(&json!({ "model": "gpt-4.1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            conflict.json::<Value>().await.unwrap()["error"]["message"],
+            "Conflict"
+        );
+        *agent.next_error.lock().unwrap() =
+            Some(HermesError::Storage("secret-db-detail".to_owned()));
+        let internal = client
+            .post(&url)
+            .bearer_auth("dashboard-token")
+            .json(&json!({ "model": "gpt-4.1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(internal.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            internal.json::<Value>().await.unwrap()["error"]["message"],
+            "Internal server error"
+        );
+
+        // Initial GET /v1/models reflects live model
+        let before_models: Value = client
+            .get(format!("{}/v1/models", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(before_models["data"][0]["id"], "initial-model");
+
+        // Valid update -> 200 and updates GET /v1/models
+        let updated = client
+            .post(&url)
+            .bearer_auth("dashboard-token")
+            .json(&json!({ "model": "gpt-4.1-mini" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(updated.status(), StatusCode::OK);
+        assert_eq!(
+            updated.json::<Value>().await.unwrap(),
+            json!({
+                "session_id": fixture.session.id.0,
+                "model": "gpt-4.1-mini",
+                "scope": "agent"
+            })
+        );
+        let after_models: Value = client
+            .get(format!("{}/v1/models", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(after_models["data"][0]["id"], "gpt-4.1-mini");
+
+        // Managed lock sentinel -> 409 and model unchanged
+        std::fs::write(fixture.home.path().join(".managed"), b"managed").unwrap();
+        let locked = client
+            .post(&url)
+            .bearer_auth("dashboard-token")
+            .json(&json!({ "model": "claude-sonnet" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(locked.status(), StatusCode::CONFLICT);
+        assert_eq!(agent.current_model(), "gpt-4.1-mini");
+
+        // Missing hermes_home -> 409 fail-closed
+        let no_home = spawn_agent_fixture(
+            Arc::new(ConfigurableAgent::new("hermes", Vec::new())),
+            Some("dashboard-token"),
+            false,
+        )
+        .await;
+        let no_home_resp = client
+            .post(format!(
+                "{}/api/sessions/{}/model",
+                no_home.base, no_home.session.id.0
+            ))
+            .bearer_auth("dashboard-token")
+            .json(&json!({ "model": "gpt-4.1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_home_resp.status(), StatusCode::CONFLICT);
     }
 }

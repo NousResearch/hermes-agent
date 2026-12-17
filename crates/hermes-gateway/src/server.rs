@@ -1,6 +1,6 @@
 //! OpenAI-compatible HTTP, JSON-RPC WebSocket, and signed webhook servers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -28,7 +28,7 @@ use hermes_agent::{
 };
 use hermes_core::{
     AgentEvent, ApprovalChoice, GatewayConfig, HermesError, HermesResult, Message, SecretScope,
-    SessionId, SessionMetadata, TokenUsage,
+    SessionId, SessionMetadata, TokenUsage, ToolsetsConfig,
 };
 use hermes_cron::CronScheduler;
 use hermes_security::{PairingGate, Redactor};
@@ -722,6 +722,23 @@ pub(crate) trait GatewayAgent: Send + Sync {
     fn streams_events(&self) -> bool {
         false
     }
+
+    /// Return the active model identifier advertised by `GET /v1/models`.
+    fn current_model(&self) -> String {
+        "hermes".to_owned()
+    }
+
+    /// Switch the active model identifier used for subsequent turns on this backend.
+    fn set_model(&self, _model: &str) -> HermesResult<()> {
+        Err(HermesError::Validation(
+            "model switching is not supported by this backend".to_owned(),
+        ))
+    }
+
+    /// Return sorted `(toolset, sorted tool names)` entries exposed by `GET /v1/toolsets`.
+    fn toolset_catalog(&self) -> Vec<(String, Vec<String>)> {
+        Vec::new()
+    }
 }
 
 #[async_trait]
@@ -816,6 +833,39 @@ impl GatewayAgent for AIAgent {
 
     fn streams_events(&self) -> bool {
         true
+    }
+
+    fn current_model(&self) -> String {
+        AIAgent::current_model(self)
+    }
+
+    fn set_model(&self, model: &str) -> HermesResult<()> {
+        AIAgent::set_model(self, model)
+    }
+
+    fn toolset_catalog(&self) -> Vec<(String, Vec<String>)> {
+        let cfg = &self.config().toolsets;
+        let defaults = ToolsetsConfig::default();
+        let candidates: &[String] = if cfg.enabled.is_empty() {
+            &defaults.enabled
+        } else {
+            &cfg.enabled
+        };
+        let mut names = BTreeSet::new();
+        for raw in candidates {
+            let name = raw.trim().to_ascii_lowercase();
+            let explicitly_disabled = cfg
+                .disabled
+                .iter()
+                .any(|entry| entry.trim().eq_ignore_ascii_case(&name));
+            if !name.is_empty() && cfg.is_enabled(raw) && !explicitly_disabled {
+                names.insert(name);
+            }
+        }
+        // `AIAgent` keeps its `ToolRegistry` private and `hermes-gateway` does not depend on
+        // `hermes-tools`; return enabled configured toolset names with empty tool lists until
+        // `AIAgent` exposes a public toolset catalog getter.
+        names.into_iter().map(|name| (name, Vec::new())).collect()
     }
 }
 
@@ -1680,13 +1730,14 @@ pub(crate) async fn v1_request_guard(
     next.run(request).await
 }
 
-async fn models() -> Response {
+async fn models(State(state): State<Arc<RuntimeState>>) -> Response {
+    let model = Redactor::redact_text(&state.agent.current_model(), state.secrets());
     (
         StatusCode::OK,
         axum::Json(json!({
             "object": "list",
             "data": [{
-                "id": "hermes",
+                "id": model,
                 "object": "model",
                 "created": 0,
                 "owned_by": "hermes"

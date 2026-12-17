@@ -8,7 +8,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 from pathlib import Path
 from typing import Any, Optional
 import logging
@@ -27,10 +26,9 @@ def _profiles_root() -> Path:
 
 
 def _file_backend_selected() -> bool:
-    """Whether config is the local ``config.yaml`` (the default backend), not a remote config backend."""
     from hermes_cli import config_backend
 
-    return os.environ.get(config_backend.BACKEND_ENV, "").strip().lower() in ("", config_backend.FileBackend.name)
+    return config_backend.selected_backend_name() == config_backend.FileBackend.name
 
 
 def _selection_readers(config_path: Path):

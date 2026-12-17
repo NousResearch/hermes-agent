@@ -433,14 +433,23 @@ def _bootstrap(home: Optional[Path], project_env: Optional[Path], *, once: bool,
             _BOOTSTRAPPED = True
 
 
+def selected_backend_name() -> str:
+    """The backend kind ``HERMES_CONFIG_BACKEND`` selects (default ``file``), without constructing it.
+
+    Decided after the deployment bootstrap: a ``.env`` can select a remote backend that the process
+    env does not name yet, so the process env alone can call a remote deployment file-backed.
+    """
+    _ensure_bootstrap_env()
+    return os.environ.get(BACKEND_ENV, "").strip().lower() or "file"
+
+
 def get_config_backend() -> ConfigBackend:
     """The backend selected by ``HERMES_CONFIG_BACKEND`` (default ``file``).
 
     Read from the environment on every call, before any config read, so no config value can
     select it (D11). Raises :class:`ConfigBackendUnavailable` for a backend this build lacks.
     """
-    _ensure_bootstrap_env()
-    return _backend_for(os.environ.get(BACKEND_ENV, "").strip().lower() or "file")
+    return _backend_for(selected_backend_name())
 
 
 # A kind is one package name under plugins/config_backends/: never a dotted or relative path.

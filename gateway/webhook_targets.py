@@ -10,7 +10,7 @@ BUILTIN_DELIVER_PLATFORMS = frozenset({
     # Left core for a catalog plugin, still a saved route's target: a route a secondary profile's plugin serves is
     # checked against the launch registry, and a skipped route is not re-read until its file changes.
     "qqbot"})
-_NON_PLATFORM_TARGETS = frozenset({"log", "github_comment"})
+_NON_PLATFORM_TARGETS = frozenset({"log", "github_comment", "gitcode_comment"})
 
 
 def is_known_platform(name: str) -> bool:

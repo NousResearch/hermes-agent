@@ -197,13 +197,16 @@ def _resolve_inference_value(
         runtime = materialize_probe_api_key(runtime)
     if runtime and runtime_ok(runtime):
         return runtime
+    return _config_inference_value(cfg, provider, key)
+
+
+def _config_inference_value(cfg: Optional[dict[str, Any]], provider: str, key: str) -> str:
+    """The config half of :func:`_resolve_inference_value`: ``model.<key>``, then the entries."""
     if not isinstance(cfg, dict):
         return ""
-    model_cfg = _dict_or_empty(cfg.get("model"))
-    value = _clean_str(model_cfg.get(key))
+    value = _clean_str(_dict_or_empty(cfg.get("model")).get(key))
     if value:
         return value
-
     return next((v for v in (_clean_str(e.get(key)) for e in _inference_entries(cfg, provider)) if v), "")
 
 
@@ -228,11 +231,13 @@ def _inference_entries(cfg: dict[str, Any], provider: str) -> list[dict[str, Any
 def _resolve_inference_base_url(cfg: Optional[dict[str, Any]], provider: str) -> str:
     """Best-effort base URL for the active inference provider; the runtime value is
     only trusted when it belongs to the requested provider (or none was requested)."""
+    return _resolve_inference_value(cfg, provider, "base_url", runtime_ok=lambda _: _runtime_serves(provider))
+
+
+def _runtime_serves(provider: str) -> bool:
+    """True when the bound runtime belongs to *provider* (or none was requested)."""
     requested = _canonical_provider(provider)
-    return _resolve_inference_value(
-        cfg, provider, "base_url",
-        runtime_ok=lambda _: not requested or requested == _canonical_provider(_runtime_main("provider")),
-    )
+    return not requested or requested == _canonical_provider(_runtime_main("provider"))
 
 
 def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> str:
@@ -240,15 +245,19 @@ def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> 
     matches the base URL actually probed; otherwise the local server-type probe hits
     a keyed remote endpoint without Authorization and sprays 401s on every image turn.
 
-    The live runtime's key comes first; a credential source there owns authentication, so its failed
-    mint sends no saved key either. For the configured ``model.base_url`` the key is the one the
+    The live runtime's key comes first when the runtime belongs to *provider* (its URL is the one
+    probed then); a credential source there owns authentication, so its failed mint sends no saved
+    key either. For the configured ``model.base_url`` the key is the one the
     runtime resolver picks for it (:func:`main_endpoint_key_for`: a pool or ``providers:`` entry
     owning the route before ``model.key_env``, "" where the runtime sends none). For a URL taken from a
     providers entry the key is that entry's own. Otherwise ``model.api_key``, then the providers blocks. See #89863.
     """
-    runtime_key = _resolve_inference_value(None, provider, "api_key", runtime_ok=lambda _: True)
-    if runtime_key or not isinstance(cfg, dict) or callable(_runtime_main("api_key")):
-        return runtime_key
+    if _runtime_serves(provider):
+        runtime_key = _resolve_inference_value(None, provider, "api_key", runtime_ok=lambda _: True)
+        if runtime_key or callable(_runtime_main("api_key")):
+            return runtime_key
+    if not isinstance(cfg, dict):
+        return ""
     from hermes_cli.runtime_provider_custom import _is_model_base_url, main_endpoint_key_for
     base_url, model_cfg = _resolve_inference_base_url(cfg, provider), _dict_or_empty(cfg.get("model"))
     if _is_model_base_url(model_cfg, base_url):
@@ -257,7 +266,7 @@ def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> 
     owner = next((e for e in _inference_entries(cfg, provider) if _clean_str(e.get("base_url"))), None)
     if owner is not None and _clean_str(owner.get("base_url")) == base_url:
         return _clean_str(owner.get("api_key"))
-    return _resolve_inference_value(cfg, provider, "api_key", runtime_ok=lambda _: True)
+    return _config_inference_value(cfg, provider, "api_key")
 
 
 def _should_probe_ollama_vision(provider: str, base_url: str, api_key: str = "") -> bool:

@@ -689,6 +689,19 @@ class TestProbeEndpointCredentialPairing:
         }
         assert self._probed(cfg) == [("http://b.test/v1", "")]
 
+    def test_another_providers_runtime_key_is_not_sent_to_a_config_entry_url(self):
+        from agent import auxiliary_client
+
+        cfg = {"providers": {"openai": {"base_url": "http://b.test/v1", "api_key": _fake_key("b")}}}
+        token = auxiliary_client.set_runtime_main(
+            "anthropic", "some-model", base_url="https://runtime.test", api_key=_fake_key("runtime"),
+        )
+        try:
+            probed = self._probed(cfg)
+        finally:
+            auxiliary_client.reset_runtime_main(token)
+        assert probed == [("http://b.test/v1", _fake_key("b"))]
+
 
 class TestCodexContextVariantVisionLookup:
     """Issue #102189: a Codex ``-900k`` id is an alias of its base slug, so the vision-capability

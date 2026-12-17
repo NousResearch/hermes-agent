@@ -120,15 +120,39 @@ def test_drain_progress_reporter_prints_holder_and_config_knob(tmp_path, monkeyp
 # ★ What is pinned HERE is the live half: the stamp that made the drain report name it.
 
 
+
+def _authority_with_store(tmp_path):
+    """An authority with a real persistence handle — the drain report reads the rows."""
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_persistence import authority_persistence
+
+    authority = object.__new__(SessionAuthority)
+    authority.sessions = {}
+    authority.persistence = _store_for(tmp_path)
+    return authority
+
+
+def _store_for(tmp_path):
+    """A persistence handle over a temporary store."""
+    from hermes_constants import set_hermes_home_override
+    from persistence import ProfileScope
+    from persistence.sqlite import SQLiteBackend
+    from persistence_assembly import open_persistence, profile_scope
+
+    set_hermes_home_override(tmp_path)
+    scope = profile_scope()
+    persistence = open_persistence(scope)
+    persistence.ready()
+    return persistence
+
+
 def test_an_ended_session_is_not_named_as_in_flight_work(tmp_path, monkeypatch):
     """★ The live side: a conversation the chat moved past loses its execution stamp, so the
     drain report stops naming it and a restart is not held for it."""
-    from gateway.session_authority import SessionAuthority
     from gateway.session_runtime_workers import executing_sessions
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    authority = object.__new__(SessionAuthority)
-    authority.sessions = {}
+    authority = _authority_with_store(tmp_path)
 
     live = SimpleNamespace(
         route='agent:mei:telegram:dm:1',
@@ -150,10 +174,30 @@ def test_an_ended_session_is_not_named_as_in_flight_work(tmp_path, monkeypatch):
     # ★ The stamp alone made the session in-flight work.
     assert [sid for sid, _, _ in executing_sessions(authority)] == ['s1']
 
-    # ★ The chat moves past it: the authority releases the ended session.
-    authority._release_stale_claim('s1', live)
+    # ★ ★ Now the row ends for a deliberate boundary (the conversation is over). Its stamp
+    #   can never be finished — nothing can continue that turn — so the drain report stops
+    #   naming it, and a restart is not held for it.
+    assert _end_the_conversation(authority, 's1', 'session_reset') is True
 
-    assert live.event_stream.execution == {}
-    assert live.event_stream.turn_segments is None
+    assert live.event_stream.execution  # ★ the stamp is still there: the fix does not touch it
     # ★ It is no longer in-flight work → a restart is not held for it.
     assert list(executing_sessions(authority)) == []
+
+
+def _end_the_conversation(authority, session_id, reason):
+    """End the session's row, as a /new or a daily rotation does.
+
+    ★ The row must exist first: the drain report reads it to learn whether the conversation
+    is over.
+    """
+    from gateway.session_persistence import authority_persistence
+    store = authority_persistence(authority)
+    store.sessions.create(_new_session_spec(session_id))
+    store.sessions.end(session_id, reason)
+    return True
+
+
+def _new_session_spec(session_id):
+    """A session spec for the row the drain report will read."""
+    from persistence.conversation.sessions import NewSession
+    return NewSession(session_id=session_id, source='telegram')

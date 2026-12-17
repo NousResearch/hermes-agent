@@ -55,7 +55,7 @@ def arm_deadline(delegation_id: Optional[str], seconds: Any, parent_agent: Any) 
         record = ad._records.get(did)
         owners = dict(record) if record is not None else None
     # Ownership may read lineage from storage, so it is checked outside the registry lock; owners never change.
-    if owners is None or not _owned_by(owners, parent_agent):
+    if record is None or owners is None or not _owned_by(owners, parent_agent):
         return tool_error(f"No background delegation '{did}' dispatched by this conversation.")
     with ad._records_lock:
         if record.get("status") not in ad._ACTIVE_STATES:

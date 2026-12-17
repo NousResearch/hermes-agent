@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import threading
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Protocol, runtime_checkable
@@ -139,6 +140,35 @@ def _fold_moa_usage(agent, canonical_usage):
     return _moa_client, canonical_usage, _moa_ref_cost
 
 
+class _AdvisorLifetime:
+    """Shared by all facades of one agent, including those retired by a route change."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.closed = False
+
+    def charge(self, agent: Any, route: tuple, pending: dict) -> None:
+        with self.lock:
+            if self.closed:
+                _drop_late_reference_spend(pending)
+            else:
+                charge_moa_reference_spend(agent, pending, route=route)
+
+
+_lifetime_init = threading.Lock()
+
+
+def _advisor_lifetime(agent: Any) -> _AdvisorLifetime:
+    with _lifetime_init:
+        try:
+            lifetime = agent._advisor_lifetime
+        except AttributeError:
+            lifetime = None
+        if not isinstance(lifetime, _AdvisorLifetime):
+            lifetime = agent._advisor_lifetime = _AdvisorLifetime()
+        return lifetime
+
+
 def settle_moa_reference_spend(agent: Any, *, closing: bool = False) -> None:
     """Turn exit: charge MoA advisor spend no acting-model response carried (the aggregator failed,
     was interrupted, or returned no usage) to the session each fan-out ran for, and hand the facade
@@ -150,20 +180,31 @@ def settle_moa_reference_spend(agent: Any, *, closing: bool = False) -> None:
     client = _usage_client(agent)
     if isinstance(client, _ReferenceUsageSource) and id(client) not in sources:
         sources[id(client)] = (client, (agent.provider, agent.base_url, agent.model, _usage_task(agent)))
-    for source, route in sources.values():
-        if isinstance(source, _ReferenceUsageSource):
-            _settle_advisor_source(agent, source, route, closing)
+    if not sources and not closing:
+        return
+    lifetime = _advisor_lifetime(agent)
+    try:
+        for source, route in sources.values():
+            if isinstance(source, _ReferenceUsageSource):
+                _settle_advisor_source(agent, source, route, closing, lifetime)
+    finally:
+        if closing:
+            # Never hold this lock while draining: a facade may wait for a callback.
+            # Synchronize only with actual charges, not outstanding model requests.
+            with lifetime.lock:
+                lifetime.closed = True
 
 
-def _settle_advisor_source(agent: Any, client: _ReferenceUsageSource, route: tuple, closing: bool) -> None:
+def _settle_advisor_source(agent: Any, client: _ReferenceUsageSource, route: tuple, closing: bool,
+                           lifetime: _AdvisorLifetime) -> None:
     late_settler = _drop_late_reference_spend if closing else functools.partial(
-        charge_moa_reference_spend, agent, route=route)
+        lifetime.charge, agent, route)
     try:
         pending = client.drain_reference_usage(late_settler)
     except Exception as exc:  # pragma: no cover - accounting never breaks a turn exit
         logger.debug("MoA pending advisor spend drain failed: %s", exc, exc_info=True)
         return
-    charge_moa_reference_spend(agent, pending, route=route)
+    lifetime.charge(agent, route, pending)
 
 
 def _drop_late_reference_spend(pending: dict[Any, tuple[Any, Any]]) -> None:
@@ -199,7 +240,7 @@ def charge_moa_reference_spend(agent: Any, pending: dict[Any, tuple[Any, Any]], 
                 cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
                 reasoning_tokens=usage.reasoning_tokens, estimated_cost_usd=cost,
                 billing_provider=provider, billing_base_url=base_url, model=model,
-                api_call_count=0, task=task if session_id == agent.session_id else "",
+                api_call_count=0, task=task,
             )
             queued = True
         except Exception as exc:  # silent loss here undercounts analytics

@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 # ones callers reach as ``agent.subagents.spawn.<name>``, are imported here. Config readers are patched in their owner,
 # ``agent.subagents.config``. Mutable flag globals live only in their owning module.
 from agent.subagents import config as delegate_tool_config
+from agent.subagents.auto_resume import refuse_waiting_duplicates
+from agent.subagents.dispatch_receipts import admit
+from agent.subagents.live_log import create_live_transcripts
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
     _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
@@ -667,7 +670,6 @@ def delegate_task(
             "(`p` in /agents) or the `delegation.pause` RPC before retrying."
         )
 
-    from agent.subagents.dispatch_receipts import admit
     payload = {"goal": goal, "context": context, "tasks": tasks, "role": role, "output_schema": output_schema,
                "images": images, "background": background, "credentials_cfg": credentials_cfg}
     return admit(parent_agent, request_id, payload, lambda admission: _spawn(
@@ -716,7 +718,6 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
         routes, err = _routes_for(task_list, cfg, credentials_cfg, parent_agent)
     if err:
         return tool_error(err)
-    from agent.subagents.auto_resume import refuse_waiting_duplicates
     routes = refuse_waiting_duplicates(task_list, routes, parent_agent)
     # Fail closed per task: a task its backend cannot route is refused alone (its entry carries the error); the call
     # is a tool error only when no task can run.
@@ -746,7 +747,6 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     # (with a warning — that fallback is exactly the #91996 failure mode).
     _live_home = _parent_live_home(parent_agent)
 
-    from agent.subagents.live_log import create_live_transcripts
     live_deleg_id, live_writers, live_paths = create_live_transcripts(
         task_list, context, model=creds.get("model"), provider=creds.get("provider"),
         home=_live_home,

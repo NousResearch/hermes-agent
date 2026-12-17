@@ -2339,9 +2339,7 @@ def _hand_off_session_segment(old_session_id: str, new_session_id: str) -> None:
 
 
 def _notify_context_engine_compression_complete(agent: Any, *, new_session_id: str, old_session_id: str) -> bool:
-    """Notify the active context engine after a durable compression commit."""
-    # Opt-in relay session-span segmentation. Observer semantics — failure must
-    # never undo or delay the committed compression.
+    """Notify observers after durable compression; relay failure must not undo the commit."""
     with _swallow('relay segment rotation notification failed', exc_info=True):
         from agent import relay_runtime
         relay_runtime.SESSION_COORDINATOR.notify_session_compacted(

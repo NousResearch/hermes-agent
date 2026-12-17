@@ -2906,6 +2906,8 @@ export const deOverrides = {
     steerQueued: 'Für den nächsten Checkpoint eingereiht',
     stopRequested: 'Stopp angefordert',
     requestRejected: 'Der Subagent hat die Anfrage nicht angenommen',
+    steerUnavailable: 'Das Hermes, auf dem dieser Chat läuft, ist zu alt, um Subagenten zu steuern. Aktualisiere es dort, wo dieser Chat läuft.',
+    stopUnavailable: 'Das Hermes, auf dem dieser Chat läuft, ist zu alt, um einen einzelnen Subagenten zu stoppen. Aktualisiere es dort, wo dieser Chat läuft, oder stoppe den ganzen Durchlauf.',
     delegation: index => `Delegation ${index}`,
     workers: count => `${count} Worker`,
     workersActive: count => `${count} aktiv`,

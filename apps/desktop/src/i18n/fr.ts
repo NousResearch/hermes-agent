@@ -2915,6 +2915,8 @@ export const frOverrides = {
     steerQueued: 'Instructions prévues au prochain point de contrôle',
     stopRequested: 'Arrêt demandé',
     requestRejected: "Le sous-agent n'a pas accepté la demande",
+    steerUnavailable: "Le Hermes qui exécute cette conversation est trop ancien pour guider les sous-agents. Mettez-le à jour là où elle s'exécute.",
+    stopUnavailable: "Le Hermes qui exécute cette conversation est trop ancien pour arrêter un seul sous-agent. Mettez-le à jour là où elle s'exécute, ou arrêtez tout le tour.",
     delegation: index => `Délégation ${index}`,
     workers: count => `${count} travailleurs`,
     workersActive: count => `${count} actifs`,

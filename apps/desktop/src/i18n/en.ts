@@ -2464,6 +2464,8 @@ export const en: Translations = {
     steerQueued: 'Queued for the next checkpoint',
     stopRequested: 'Stop requested',
     requestRejected: 'The subagent did not accept the request',
+    steerUnavailable: 'The Hermes running this chat is too old to steer subagents. Update it where this chat runs.',
+    stopUnavailable: 'The Hermes running this chat is too old to stop one subagent. Update it where this chat runs, or stop the whole turn.',
     delegation: index => `Delegation ${index}`,
     workers: count => `${count} workers`,
     workersActive: count => `${count} active`,

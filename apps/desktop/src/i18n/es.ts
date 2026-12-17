@@ -2899,6 +2899,8 @@ export const esOverrides = {
     steerQueued: 'En cola para el siguiente punto de control',
     stopRequested: 'Detención solicitada',
     requestRejected: 'El subagente no aceptó la solicitud',
+    steerUnavailable: 'El Hermes que ejecuta este chat es demasiado antiguo para guiar subagentes. Actualízalo donde se ejecuta este chat.',
+    stopUnavailable: 'El Hermes que ejecuta este chat es demasiado antiguo para detener un solo subagente. Actualízalo donde se ejecuta este chat o detén todo el turno.',
     delegation: index => `Delegación ${index}`,
     workers: count => `${count} ${count === 1 ? 'trabajador' : 'trabajadores'}`,
     workersActive: count => `${count} activos`,

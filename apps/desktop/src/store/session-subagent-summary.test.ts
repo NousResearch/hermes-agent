@@ -136,7 +136,7 @@ describe('$sessionSubagentSummaryById', () => {
           session_id: 's-reloaded',
           subagents: 3,
           tasks: [
-            { goal: 'Second task', started_at: 200, status: 'queued', subagent_id: 't-late' },
+            { goal: 'Second task', started_at: null, status: 'queued', subagent_id: 't-late' },
             { goal: 'First task', started_at: 100, status: 'running', subagent_id: 't-early' },
             { goal: '', started_at: 300, status: 'running', subagent_id: 't-blank' }
           ]
@@ -151,8 +151,8 @@ describe('$sessionSubagentSummaryById', () => {
     expect(summary?.activeCount).toBe(3)
     expect(summary?.tasks.map(t => ({ goal: t.goal, id: t.id, status: t.status }))).toEqual([
       { goal: 'First task', id: 't-early', status: 'running' },
-      { goal: 'Second task', id: 't-late', status: 'queued' },
-      { goal: 'Subagent', id: 't-blank', status: 'running' }
+      { goal: 'Subagent', id: 't-blank', status: 'running' },
+      { goal: 'Second task', id: 't-late', status: 'queued' }
     ])
   })
 

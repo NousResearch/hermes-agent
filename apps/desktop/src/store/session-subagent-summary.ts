@@ -84,7 +84,14 @@ function claimAliases(
 }
 
 function sortPopoverTasks(tasks: readonly SubagentPopoverTask[]): readonly SubagentPopoverTask[] {
-  return tasks.length > 1 ? [...tasks].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id)) : tasks
+  return tasks.length > 1
+    ? [...tasks].sort(
+        (a, b) =>
+          Number(a.status === 'queued') - Number(b.status === 'queued') ||
+          a.startedAt - b.startedAt ||
+          a.id.localeCompare(b.id)
+      )
+    : tasks
 }
 
 function stabilizeSummaries(

@@ -141,11 +141,11 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
       expanded={model.expanded}
       key={model.id}
       leading={
-        <GlyphSpinner
-          ariaLabel={model.status === 'queued' ? t.agents.queued : t.agents.running}
-          className="text-(--ui-purple)"
-          spinner="braille"
-        />
+        model.status === 'queued' ? (
+          <span aria-hidden="true" className="size-2 rounded-full bg-(--ui-text-tertiary)" />
+        ) : (
+          <GlyphSpinner ariaLabel={t.agents.running} className="text-(--ui-purple)" spinner="braille" />
+        )
       }
       onActivate={model.onActivate}
       trailing={
@@ -194,7 +194,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
       goal: seed.goal || t.statusStack.subagent,
       id: seed.id,
       line: seed.status === 'queued' ? t.agents.queued : t.agents.waitingActivity,
-      startedAt: seed.startedAt > 0 ? seed.startedAt : undefined,
+      startedAt: seed.status === 'running' && seed.startedAt > 0 ? seed.startedAt : undefined,
       status: seed.status
     })
 
@@ -206,7 +206,9 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
         collapsedIndicator={
           <GlyphSpinner
             ariaLabel={
-              live.some(item => item.status === 'running') || seeds.length > 0 ? t.agents.running : t.agents.queued
+              live.some(item => item.status === 'running') || seeds.some(item => item.status === 'running')
+                ? t.agents.running
+                : t.agents.queued
             }
             className="text-(--ui-purple)"
             spinner="braille"

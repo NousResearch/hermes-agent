@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
 
+import { SubagentSection } from './subagent-section'
+
 import { ComposerStatusStack } from './index'
 
 vi.mock('@/lib/use-enter-animation', () => ({ useEnterAnimation: () => undefined }))
@@ -16,6 +18,17 @@ vi.stubGlobal(
     unobserve() {}
   }
 )
+
+it('does not time a queued task seeded with an event timestamp when switching chats', () => {
+  const seed = { goal: 'Still waiting', id: 'parked', startedAt: Date.now() - 65000, status: 'queued' as const }
+  const { container } = render(
+    <MemoryRouter>
+      <SubagentSection defaultCollapsed={false} seedCount={1} seedTasks={[seed]} sessionId={null} />
+    </MemoryRouter>
+  )
+  expect(screen.getByText('Still waiting')).toBeTruthy()
+  expect(container.textContent).not.toMatch(/\d+:\d\d/)
+})
 
 afterEach(() => {
   cleanup()

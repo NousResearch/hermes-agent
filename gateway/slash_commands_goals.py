@@ -229,13 +229,29 @@ class GatewayGoalCommandsMixin:
         if quick_key in runner._running_agents:
             return t("gateway.shared.agent_running_retry_later", command="execute")
         agent = runner._cached_agent_for(quick_key) if quick_key else None
+        cold_session_id = None
+        if agent is None and quick_key:
+            # The cached agent was evicted (idle TTL, pressure, /moa) but the chat goes on: hand off from a
+            # fresh parent on the session's own route and session id, as a cold /review does.
+            from gateway.session_cold_review import cold_review_history
+            from gateway.session_transcript import TranscriptReadError
+            try:
+                session_id, history = await cold_review_history(runner, event.source)
+            except TranscriptReadError:
+                from gateway.slash_commands_status import history_unreadable
+                return history_unreadable()
+            cold_session_id = session_id if history else None
         from approval.context import reset_current_session_key, set_current_session_key
 
         def _dispatch():
             from agent.plan_execution import execute_for_agent
+            from gateway.session_cold_review import cold_review_parent
             token = set_current_session_key(quick_key)
             try:
-                return execute_for_agent(agent, args, quick_key)
+                if cold_session_id is None:
+                    return execute_for_agent(agent, args, quick_key)
+                with cold_review_parent(runner, event.source, quick_key, cold_session_id) as parent:
+                    return execute_for_agent(parent, args, quick_key)
             finally:
                 reset_current_session_key(token)
 

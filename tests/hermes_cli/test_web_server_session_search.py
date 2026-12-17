@@ -329,3 +329,38 @@ def test_search_sessions_returns_empty_for_uninitialized_profile_store(monkeypat
 
     response = asyncio.run(_rt_sessions.search_sessions(q="portal", profile=None))
     assert response == {"results": []}
+
+
+def test_search_sessions_preserves_503_for_initialized_corrupt_or_busy_store(monkeypatch, tmp_path):
+    """A 503 against a non-empty state.db (e.g. corrupt or locked) must still propagate."""
+    import threading
+
+    import pytest
+    from fastapi import HTTPException
+
+    from hermes_cli import web_server_sessions
+
+    non_empty_db = tmp_path / "state.db"
+    non_empty_db.write_bytes(b"not-empty")
+    stat_threads: list[int] = []
+
+    def _track_db_path(_profile):
+        stat_threads.append(threading.get_ident())
+        return non_empty_db
+
+    monkeypatch.setattr(_rt_sessions, "_session_db_path_for_profile", _track_db_path)
+    monkeypatch.setattr(web_server_sessions, "_session_db_path_for_profile", _track_db_path)
+    monkeypatch.setattr(
+        _rt_sessions,
+        "_open_session_db_for_profile",
+        lambda _profile, *, read_only: (_ for _ in ()).throw(
+            HTTPException(status_code=503, detail="Session store is corrupt")
+        ),
+    )
+
+    main_thread = threading.get_ident()
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(_rt_sessions.search_sessions(q="portal", profile=None))
+
+    assert exc_info.value.status_code == 503
+    assert stat_threads and all(tid != main_thread for tid in stat_threads)

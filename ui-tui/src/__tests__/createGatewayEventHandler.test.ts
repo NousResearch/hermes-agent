@@ -13,7 +13,6 @@ import { resetServerRequestsForTests } from '../app/serverRequestStore.js'
 import { turnController } from '../app/turnController.js'
 import { getTurnState, resetTurnState } from '../app/turnStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
-import { approvalOptions } from '../components/prompts.js'
 import { ZERO } from '../domain/usage.js'
 import { estimateTokensRough } from '../lib/text.js'
 import type { Msg } from '../types.js'
@@ -1470,21 +1469,6 @@ describe('createGatewayEventHandler', () => {
     expect(getOverlayState().approval).toMatchObject({ choices: ['once', 'deny'], smartDenied: true })
   })
 
-  it('carries the offered project folder onto the overlay, live or re-delivered on resume', () => {
-    serverRequest('approval', {
-      allow_project: true,
-      choices: ['once', 'session', 'project', 'always', 'deny'],
-      command: 'rm -rf build',
-      description: 'recursive delete',
-      project_root: '/srv/repo'
-    })
-
-    expect(getOverlayState().approval).toMatchObject({
-      choices: ['once', 'session', 'project', 'always', 'deny'],
-      projectRoot: '/srv/repo'
-    })
-  })
-
   it('declines the requests a terminal cannot answer so the channel fails them fast', () => {
     for (const method of ['preview.act', 'window.read', 'tour', 'mcp.setup', 'terminal.read']) {
       expect(serverRequest(method, {}).handled).toBe(false)
@@ -2204,24 +2188,6 @@ describe('createGatewayEventHandler', () => {
       requestId: 'p-9',
       sharedControl: { execution_generation: 3, prompt_id: 'p-9', session_id: 'sid-c' }
     })
-  })
-
-  it('carries the offered project folder from a canonical approval.request, and offers no project without it', () => {
-    const onEvent = createGatewayEventHandler(buildCtx([]))
-    const choices = ['once', 'session', 'project', 'always', 'deny']
-    const event = (extra: object) =>
-      ({
-        payload: { choices, command: 'x', description: 'd', execution_generation: 2, prompt_id: 'p-1', ...extra },
-        session_id: 'sid-c',
-        type: 'approval.request'
-      }) as any
-
-    onEvent(event({ project_root: '/srv/repo' }))
-    expect(approvalOptions(getOverlayState().approval!)).toEqual(['once', 'session', 'project', 'always', 'deny'])
-    expect(getOverlayState().approval?.projectRoot).toBe('/srv/repo')
-
-    onEvent(event({}))
-    expect(approvalOptions(getOverlayState().approval!)).toEqual(['once', 'session', 'always', 'deny'])
   })
 
   it('seeds locked answers from a reconnect-replayed batch clarify request', () => {

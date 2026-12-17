@@ -233,7 +233,7 @@ RETRY_AFTER_CAP_S = 600.0
 
 def reset_envelope(error: Any, body: Any) -> Any:
     """Recover sibling reset fields when the SDK exposed just the inner error of a 429."""
-    if not isinstance(body, dict) or getattr(error, "status_code", None) != 429:
+    if not isinstance(body, (dict, str)) or getattr(error, "status_code", None) != 429:
         return body
     response = getattr(error, "response", None)
     if getattr(response, "status_code", None) != 429:

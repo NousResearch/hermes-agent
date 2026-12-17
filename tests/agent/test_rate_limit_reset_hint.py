@@ -77,7 +77,8 @@ def test_invalid_retry_after_does_not_mask_a_usable_outer_wait(invalid):
 
 
 @pytest.mark.parametrize("header, expected", [(None, 19), ("3", 3)])
-def test_429_sdk_unwrap_keeps_sibling_wait_and_header_precedence(header, expected):
+@pytest.mark.parametrize("inner", [{"message": "rate limit exceeded"}, "rate limit exceeded"])
+def test_429_sdk_unwrap_keeps_sibling_wait_and_header_precedence(header, expected, inner):
     import httpx
     import openai
     from agent.error_classifier import classify_api_error
@@ -85,7 +86,7 @@ def test_429_sdk_unwrap_keeps_sibling_wait_and_header_precedence(header, expecte
 
     response = httpx.Response(429, request=httpx.Request("POST", "https://provider.test/v1/chat/completions"),
                               headers={"Retry-After": header} if header else {},
-                              json={"error": {"message": "rate limit exceeded"}, "retry_after": 19})
+                              json={"error": inner, "retry_after": 19})
     with openai.OpenAI(api_key="test", base_url="https://provider.test/v1") as client:
         error = client._make_status_error_from_response(response)
     assert provider_retry_after_seconds(error) == expected

@@ -13,8 +13,11 @@ from urllib.parse import quote
 import pytest
 
 from tests.hermes_cli.test_webapp_gated_sign_out import (
-    _native_app_sign_in, _sign_in_with_password, _socket_close_code, _tokens, gated)
+    _native_app_sign_in, _sign_in_with_password, _socket_close_code, _tokens, gated as gated_app)
 from tests.hermes_cli.test_webapp_sign_out_sockets import _close_code
+
+
+gated = gated_app
 
 
 @pytest.fixture

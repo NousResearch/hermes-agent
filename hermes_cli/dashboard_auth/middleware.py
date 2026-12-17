@@ -408,9 +408,10 @@ async def gated_auth_middleware(
             return unreachable_response(str(e))
         if refreshed is None:
             return _session_expired_response(request)
-        return await _serve_refreshed(request, call_next, *refreshed, old_refresh_token=_rt)
+        return await _serve_refreshed(request, call_next, *refreshed, old_refresh_token=_rt or "")
 
-    viewer_grants.touch(request, at)
+    if at:
+        viewer_grants.touch(request, at)
     request.state.session = session
     response = await call_next(request)
     if not provider_hint and session.provider:

@@ -62,6 +62,24 @@ def test_429_usable_duration_survives_missing_or_invalid_epoch(fields):
     assert classify_api_error(error).error_context["reset_at"] == pytest.approx(deadline, abs=2)
 
 
+@pytest.mark.parametrize("header, expected", [(None, 19), ("3", 3)])
+def test_429_sdk_unwrap_keeps_sibling_wait_and_header_precedence(header, expected):
+    import httpx
+    import openai
+    from agent.error_classifier import classify_api_error
+    from agent.retry_utils import provider_retry_after_seconds
+
+    response = httpx.Response(429, request=httpx.Request("POST", "https://provider.test/v1/chat/completions"),
+                              headers={"Retry-After": header} if header else {},
+                              json={"error": {"message": "rate limit exceeded"}, "retry_after": 19})
+    with openai.OpenAI(api_key="test", base_url="https://provider.test/v1") as client:
+        error = client._make_status_error_from_response(response)
+    assert provider_retry_after_seconds(error) == expected
+    deadline = time.time() + expected
+    assert extract_api_error_context(error)["reset_at"] == pytest.approx(deadline, abs=2)
+    assert classify_api_error(error).error_context["reset_at"] == pytest.approx(deadline, abs=2)
+
+
 def test_rate_limit_retry_status_names_the_reset_window():
     agent = MagicMock()
     from agent.status_output import StatusOutputMixin

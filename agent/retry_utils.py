@@ -4,6 +4,7 @@ Jittered delays (vs. fixed exponential) prevent thundering-herd retry spikes
 when many sessions hit the same rate-limited provider concurrently.
 """
 
+import json
 import random
 import re
 import threading
@@ -227,13 +228,35 @@ LIVE_RETRY_WAIT_CAP_S = 60.0
 RETRY_AFTER_CAP_S = 600.0
 
 
+def reset_envelope(error: Any, body: Any) -> Any:
+    """Recover sibling reset fields when the SDK exposed just the inner error of a 429."""
+    if not isinstance(body, dict) or getattr(error, "status_code", None) != 429:
+        return body
+    response = getattr(error, "response", None)
+    if getattr(response, "status_code", None) != 429:
+        return body
+    try:
+        content = getattr(response, "content", None)
+        if not isinstance(content, (bytes, str)) or len(content) > 65536:
+            return body
+        envelope = json.loads(content)
+        keys = ("retry_after", "reset_at", "resets_at", "resets_in_seconds")
+        if isinstance(envelope, dict) and envelope.get("error") == body:
+            siblings = {k: envelope[k] for k in keys if k in envelope}
+            if siblings:
+                return {"error": body, **siblings}
+    except (ValueError, RuntimeError, RecursionError):
+        return body
+    return body
+
+
 def provider_retry_after_seconds(error: Any) -> Optional[float]:
     """Provider-declared cooldown: the ``Retry-After`` header, else a ``retry_after`` body field
     (top level or nested under ``error``). None when absent, unparseable or zero: a zero or expired
     cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
     value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
     if value is None:
-        body = getattr(error, "body", None)
+        body = reset_envelope(error, getattr(error, "body", None))
         if isinstance(body, dict):
             nested = body.get("error")
             value = parse_retry_after_seconds((nested if isinstance(nested, dict) else body).get("retry_after"))

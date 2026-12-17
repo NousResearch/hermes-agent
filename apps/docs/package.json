@@ -36,7 +36,7 @@
     "shiki": "4.6.0",
     "tailwindcss": "4.3.5",
     "unified": "11.0.5",
-    "unist-util-visit": "5.1.0",
+    "unist-util-visit": "5.2.0",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },

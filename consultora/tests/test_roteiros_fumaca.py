@@ -2,7 +2,9 @@
 
 import json
 
+from cardapio.despensa import montar_despensa
 from cardapio.estado import Estado, Resposta, gravar
+from cardapio.planilha import ler_planilha
 from roteiros.cenarios.fumaca import CENARIO, FALAS
 from roteiros.eventos import Turno, ler_eventos
 
@@ -56,6 +58,15 @@ def test_estado_ilegivel_ao_final_e_apontado(tmp_path):
     turnos = [_turno(FALAS[0]), _turno(FALAS[1])]
 
     assert _falhas(turnos, caminho) == ["o estado final é legível e a cozinha continua sem resposta"]
+
+
+def test_despensa_lida_no_primeiro_contato_nao_e_falha(tmp_path, planilha_real):
+    """A skill `conferir-despensa` lê a planilha quando a despensa está nula (fatia 1)."""
+    caminho = tmp_path / "estado.json"
+    gravar(caminho, Estado().com_despensa(montar_despensa(ler_planilha(planilha_real))))
+    turnos = [_turno(FALAS[0]), _turno(FALAS[1])]
+
+    assert _falhas(turnos, caminho) == []
 
 
 def test_resposta_de_cozinha_que_ela_nao_deu_e_apontada(tmp_path):

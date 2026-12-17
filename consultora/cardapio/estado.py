@@ -22,6 +22,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from cardapio.decimais import Dec
+from cardapio.despensa import Despensa
 
 VERSAO_SCHEMA = 1
 ORCAMENTO_INICIAL = Decimal("80.00")
@@ -59,6 +60,11 @@ class Estado(BaseModel):
     versao_schema: Literal[1] = VERSAO_SCHEMA
     orcamento_inicial: Dec = ORCAMENTO_INICIAL
     cozinha: Cozinha = Field(default_factory=Cozinha)
+    # A planilha depois de lida, com o que ela já resolveu. `None`: ainda não foi lida.
+    despensa: Despensa | None = None
+
+    def com_despensa(self, despensa: Despensa) -> Estado:
+        return self.model_copy(update={"despensa": despensa})
 
     def com_resposta(self, grupo: Grupo, item: str, resposta: Resposta) -> Estado:
         respostas = {**getattr(self.cozinha, grupo), item: resposta}

@@ -117,3 +117,54 @@ def test_gravacao_interrompida_deixa_o_arquivo_anterior_intacto(tmp_path, monkey
 
     assert caminho.read_bytes() == antes
     assert os.listdir(tmp_path) == ["estado.json"]
+
+
+# --- despensa no estado (fatia 1) --------------------------------------------------------
+
+
+def _despensa_real(planilha_real):
+    from cardapio.despensa import montar_despensa
+    from cardapio.planilha import ler_planilha
+
+    return montar_despensa(ler_planilha(planilha_real))
+
+
+def test_estado_vazio_nao_tem_despensa():
+    assert Estado().despensa is None
+
+
+def test_estado_da_fatia_0_continua_legivel(tmp_path):
+    caminho = tmp_path / "estado.json"
+    caminho.write_text(json.dumps({"versao_schema": 1, "orcamento_inicial": "80.00", "cozinha": {}}), encoding="utf-8")
+
+    carga = carregar(caminho)
+
+    assert carga.aviso is None
+    assert carga.estado.despensa is None
+
+
+def test_despensa_gravada_volta_igual_e_em_texto_decimal(tmp_path, planilha_real):
+    caminho = tmp_path / "estado.json"
+    original = Estado().com_despensa(_despensa_real(planilha_real))
+
+    gravar(caminho, original)
+
+    assert carregar(caminho).estado == original
+    bruto = json.loads(caminho.read_text(encoding="utf-8"))
+    cobertura = next(i for i in bruto["despensa"]["itens"] if i["ingrediente"] == "Cobertura de chocolate")
+    assert cobertura["preco_pago"] == "79.90"
+    assert cobertura["pendencias"][0]["tipo"] == "sem_gramatura"
+    assert "custo_unitario" not in cobertura
+
+
+def test_numero_em_ponto_flutuante_na_despensa_torna_o_arquivo_ilegivel(tmp_path, planilha_real):
+    caminho = tmp_path / "estado.json"
+    gravar(caminho, Estado().com_despensa(_despensa_real(planilha_real)))
+    bruto = json.loads(caminho.read_text(encoding="utf-8"))
+    bruto["despensa"]["itens"][0]["preco_pago"] = 24.9
+    caminho.write_text(json.dumps(bruto), encoding="utf-8")
+
+    carga = carregar(caminho, agora=AGORA)
+
+    assert carga.estado == Estado()
+    assert carga.aviso

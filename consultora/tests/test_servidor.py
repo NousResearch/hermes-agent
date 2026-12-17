@@ -6,7 +6,7 @@ import json
 import pytest
 from mcp import Client
 
-from cardapio.servidor import ConfiguracaoInvalida, caminho_do_estado, criar_servidor
+from cardapio.servidor import ConfiguracaoInvalida, caminho_da_despensa, caminho_do_estado, criar_servidor
 
 
 def _chamar(caminho_estado, tool, argumentos=None):
@@ -55,3 +55,150 @@ def test_estado_path_absoluto_e_aceito(tmp_path):
     destino = tmp_path / "estado.json"
 
     assert caminho_do_estado({"ESTADO_PATH": str(destino)}) == destino
+
+
+# --- despensa (fatia 1) ------------------------------------------------------------------
+
+
+def _tool(caminho_estado, despensa, tool, argumentos=None):
+    async def executar():
+        async with Client(criar_servidor(caminho_estado, despensa)) as cliente:
+            resultado = await cliente.call_tool(tool, argumentos or {})
+            assert not resultado.is_error
+            return json.loads(resultado.content[0].text)
+
+    return asyncio.run(executar())
+
+
+def _estado_em_disco(caminho):
+    return json.loads(caminho.read_text(encoding="utf-8"))
+
+
+def test_servidor_expoe_as_tools_da_despensa(tmp_path):
+    nomes, _ = _chamar(tmp_path / "estado.json", "consultar_estado")
+
+    assert set(nomes) == {"consultar_estado", "ler_despensa", "informar_embalagem", "corrigir_item_da_despensa"}
+
+
+def test_ler_despensa_devolve_os_itens_e_copia_para_o_estado(tmp_path, planilha_real):
+    estado = tmp_path / "estado.json"
+
+    corpo = _tool(estado, planilha_real, "ler_despensa")
+
+    assert corpo["erro"] is None
+    assert corpo["ja_estava_registrada"] is False
+    assert len(corpo["itens"]) == 37
+    arroz = next(i for i in corpo["itens"] if i["ingrediente"] == "Arroz branco tipo 1")
+    assert arroz["conta"] == "R$ 24,90 ÷ 5 kg = R$ 4,98 por kg"
+    assert [p["ingrediente"] for p in corpo["pendencias"]] == ["Ovos", "Cobertura de chocolate"]
+    assert len(_estado_em_disco(estado)["despensa"]["itens"]) == 37
+
+
+def test_segunda_leitura_devolve_o_que_esta_no_estado_sem_reler(tmp_path, planilha_real, criar_planilha):
+    estado = tmp_path / "estado.json"
+    _tool(estado, planilha_real, "ler_despensa")
+    _tool(estado, planilha_real, "informar_embalagem", {"ingrediente": "Cobertura de chocolate", "tamanho": "1 kg"})
+    outra = criar_planilha(despensa=[("Arroz", 5, "kg")], precos=[("Arroz", 5, "kg", 24.9)])
+
+    corpo = _tool(estado, planilha_real, "ler_despensa", {"caminho": str(outra)})
+
+    assert corpo["ja_estava_registrada"] is True
+    assert len(corpo["itens"]) == 37
+    assert [p["ingrediente"] for p in corpo["pendencias"]] == ["Ovos"]
+
+
+def test_substituir_troca_a_despensa_pela_planilha_indicada(tmp_path, planilha_real, criar_planilha):
+    estado = tmp_path / "estado.json"
+    _tool(estado, planilha_real, "ler_despensa")
+    outra = criar_planilha(despensa=[("Arroz", 5, "kg")], precos=[("Arroz", 5, "kg", 24.9)])
+
+    corpo = _tool(estado, planilha_real, "ler_despensa", {"caminho": str(outra), "substituir": True})
+
+    assert [i["ingrediente"] for i in corpo["itens"]] == ["Arroz"]
+    assert len(_estado_em_disco(estado)["despensa"]["itens"]) == 1
+
+
+def test_planilha_que_nao_existe_devolve_erro_e_nao_grava_nada(tmp_path):
+    estado = tmp_path / "estado.json"
+
+    corpo = _tool(estado, tmp_path / "sumiu.xlsx", "ler_despensa")
+
+    assert "sumiu.xlsx" in corpo["erro"]
+    assert corpo["itens"] == []
+    assert not estado.exists()
+
+
+def test_sem_caminho_padrao_configurado_o_erro_pede_o_caminho(tmp_path):
+    corpo = _tool(tmp_path / "estado.json", None, "ler_despensa")
+
+    assert "caminho" in corpo["erro"]
+
+
+def test_caminho_relativo_indicado_na_conversa_e_recusado(tmp_path, planilha_real):
+    corpo = _tool(tmp_path / "estado.json", planilha_real, "ler_despensa", {"caminho": "despensa.xlsx"})
+
+    assert "completo" in corpo["erro"]
+
+
+def test_informar_embalagem_grava_e_devolve_a_conta(tmp_path, planilha_real):
+    estado = tmp_path / "estado.json"
+    _tool(estado, planilha_real, "ler_despensa")
+
+    corpo = _tool(estado, planilha_real, "informar_embalagem", {"ingrediente": "Cobertura de chocolate", "tamanho": "1 kg"})
+
+    assert corpo["erro"] is None
+    assert corpo["item"]["conta"] == "R$ 79,90 ÷ 1 kg = R$ 79,90 por kg"
+    assert [p["ingrediente"] for p in corpo["pendencias"]] == ["Ovos"]
+    gravado = next(i for i in _estado_em_disco(estado)["despensa"]["itens"] if i["ingrediente"] == "Cobertura de chocolate")
+    assert (gravado["unidade_base"], gravado["quantidade"], gravado["pendencias"]) == ("kg", "1", [])
+
+
+def test_resposta_invalida_devolve_erro_e_o_estado_fica_igual(tmp_path, planilha_real):
+    estado = tmp_path / "estado.json"
+    _tool(estado, planilha_real, "ler_despensa")
+    antes = estado.read_bytes()
+
+    corpo = _tool(estado, planilha_real, "informar_embalagem", {"ingrediente": "Cobertura de chocolate", "tamanho": "grande"})
+
+    assert "grande" in corpo["erro"]
+    assert corpo["item"] is None
+    assert estado.read_bytes() == antes
+
+
+def test_tool_de_item_sem_despensa_lida_pede_a_leitura(tmp_path, planilha_real):
+    corpo = _tool(tmp_path / "estado.json", planilha_real, "informar_embalagem", {"ingrediente": "Ovos", "usa_por_unidade": True})
+
+    assert "ler_despensa" in corpo["erro"]
+
+
+def test_corrigir_item_grava_os_valores_dela(tmp_path, planilha_real):
+    estado = tmp_path / "estado.json"
+    _tool(estado, planilha_real, "ler_despensa")
+
+    corpo = _tool(estado, planilha_real, "corrigir_item_da_despensa", {
+        "ingrediente": "Arroz branco tipo 1", "quantidade_em_estoque": "2,5",
+        "quantidade_comprada": "5", "unidade": "kg", "preco_pago": "24,90",
+    })
+
+    assert corpo["erro"] is None
+    assert corpo["item"]["em_estoque"] == "2,5 kg"
+    assert corpo["item"]["custo_unitario"] == "R$ 4,98 por kg"
+
+
+def test_estado_ilegivel_vira_aviso_na_resposta_da_despensa(tmp_path, planilha_real):
+    estado = tmp_path / "estado.json"
+    estado.write_text("lixo", encoding="utf-8")
+
+    corpo = _tool(estado, planilha_real, "ler_despensa")
+
+    assert "não pôde ser lido" in corpo["aviso"]
+    assert len(corpo["itens"]) == 37
+
+
+@pytest.mark.parametrize("ambiente", [{}, {"DESPENSA_XLSX": ""}, {"DESPENSA_XLSX": "${DESPENSA_XLSX}"}])
+def test_despensa_xlsx_ausente_nao_impede_o_servidor_de_subir(ambiente):
+    assert caminho_da_despensa(ambiente) is None
+
+
+def test_despensa_xlsx_definida_vira_caminho(tmp_path):
+    assert caminho_da_despensa({"DESPENSA_XLSX": str(tmp_path / "d.xlsx")}) == tmp_path / "d.xlsx"

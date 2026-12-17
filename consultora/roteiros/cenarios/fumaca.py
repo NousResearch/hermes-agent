@@ -45,9 +45,11 @@ def conferir(turnos: tuple[Turno, ...], caminho_estado: Path) -> tuple[Checagem,
             not erros_da_tool,
             f"erros: {len(erros_da_tool)}",
         ),
+        # A despensa pode ter sido lida: a skill `conferir-despensa` lê a planilha
+        # quando ela está nula. As duas falas são perguntas, então nada de cozinha entra.
         Checagem(
             "o estado final é legível e a cozinha continua sem resposta",
-            carga.estado == Estado() and carga.aviso is None,
+            carga.estado.model_copy(update={"despensa": None}) == Estado() and carga.aviso is None,
             carga.aviso or "",
         ),
     )

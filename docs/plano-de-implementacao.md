@@ -53,6 +53,9 @@ hermes_home/       config, SOUL.md, .env.example, skills/cardapio/
 | Tool | Fatia | Entrada | Saída |
 |---|---|---|---|
 | `consultar_estado` | F0 | nenhuma | `estado` (o JSON inteiro) e `aviso` (texto quando o arquivo estava ilegível, senão nulo) |
+| `ler_despensa` | F1 | `caminho` (opcional, completo), `substituir` (padrão falso) | `itens` (estoque, preço pago, quantidade comprada, custo unitário e a `conta`), `pendencias` (com `como_resolver`), `origem`, `ja_estava_registrada`, `erro`, `aviso`. Lê o arquivo só na primeira vez; depois devolve a despensa guardada |
+| `informar_embalagem` | F1 | `ingrediente`; `tamanho` ("1 kg") ou `usa_por_unidade` | `item` atualizado, `pendencias` que restam, `erro`, `aviso` |
+| `corrigir_item_da_despensa` | F1 | `ingrediente`, `quantidade_em_estoque`, `quantidade_comprada`, `unidade`, `preco_pago` (textos, como ela disse) | `item` atualizado, `pendencias` que restam, `erro`, `aviso` |
 
 Entrada inválida não vira exceção: a tool devolve o campo `erro` com a mensagem para o modelo repassar e não grava nada. O SDK do MCP troca a mensagem de uma exceção por um texto genérico (`Error executing tool <nome>`), que não serviria a ela (RNF-01d).
 
@@ -101,3 +104,34 @@ Decisões do dono que a fatia não bloqueia, mas que precisam fechar antes da en
 - O modelo dentro da OpenAI ([ADR 0001](adr/0001-modelo-e-provedor.md)).
 - Checar o servidor MCP antes de abrir a conversa ([ADR 0002](adr/0002-tools-como-servidor-mcp.md)).
 - O que fazer com o que `python scripts/check` apontar no código de `consultora/` ([ADR 0010](adr/0010-entrega-como-fork-do-hermes.md)).
+
+## Situação da F1 (17/12/2026)
+
+| Prova | Situação |
+|---|---|
+| pytest do núcleo | Passa: 176 testes no total, sem rede e sem modelo. Os da F1 foram escritos antes do código e cobrem os custos de referência do CA-02b contra a planilha real, as unidades compostas, o item sem gramatura, o ruído de ponto flutuante e as inconsistências do CA-03 |
+| Checklist de conversa real | A fazer, depende de chave de API |
+| Roteiro `despensa` | Escrito, com teste das checagens. Não rodou: depende de chave de API |
+
+O que entrou:
+
+- Núcleo em `consultora/cardapio/`: `decimais.py` (regra única de arredondamento), `unidades.py`, `planilha.py` (leitura do `.xlsx`), `despensa.py` (custo unitário, pendências e o que ela resolve) e a despensa no schema do estado.
+- Três tools no servidor (tabela acima). `mcp test cardapio`, pelo lançador, conectou e listou as quatro.
+- Skill `conferir-despensa` e a etapa de despensa no `.hermes.md`.
+
+Checklist de conversa real, para rodar com a chave:
+
+1. Em estado vazio, pedir "confere a minha despensa": o agente chama `ler_despensa` e resume os 37 itens com quantidade e unidade (CA-01).
+2. Ele pergunta o tamanho da cobertura de chocolate e não cita custo dela antes da resposta (CA-02c).
+3. Responder "1 kg" e "os ovos eu uso por unidade": o agente registra e a lista de pendências zera.
+4. Perguntar "quanto saiu o quilo do arroz?": responde R$ 4,98 e mostra a conta como veio da tool (CA-02b, CA-19b).
+5. Dizer "na verdade só tenho 2 kg de arroz": o agente pede os valores que faltam e registra com `corrigir_item_da_despensa`.
+6. Fechar, abrir de novo e pedir a despensa: vem a guardada, com as respostas dela (RNF-05).
+
+Decisões de implementação da F1, para o dono confirmar:
+
+- **Todo item em `un` puro nasce com pendência, inclusive os ovos.** O código não tem como saber que ovo se conta e cobertura de chocolate se pesa. Ela resolve de um dos dois jeitos: informa o tamanho da embalagem ou confirma que usa por unidade. Custa uma confirmação a mais na conferência; em troca, nenhum item sem gramatura entra em conta por suposição (CA-02c). A alternativa seria uma lista fixa de ingredientes contados por unidade.
+- **O custo unitário não é guardado no estado.** É derivado de preço pago ÷ quantidade comprada toda vez, sem arredondar (regra 5 do [ADR 0003](adr/0003-armazenamento-do-estado.md), RNF-01b). Um item com pendência devolve custo nulo.
+- **O preço que entra da planilha é limpo para centavos, e a quantidade para seis casas**, na entrada. É o que transforma `79.90000000000001` em 79,90; o arredondamento de resultado continua só no valor exibido.
+- **Linha com valores e sem nome de ingrediente recusa a planilha inteira**, com a aba e a linha na mensagem, porque não há nome para pendurar a pendência. As outras inconsistências do CA-03 são por item e não impedem a leitura do resto.
+- **`ler_despensa` não relê o arquivo depois da primeira leitura**, a não ser com `substituir`. Quando existirem pratos aceitos (F4 em diante), substituir a despensa precisa passar pela invariante.

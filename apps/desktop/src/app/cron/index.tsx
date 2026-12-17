@@ -537,7 +537,7 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
     const key = `${viewProfile}:${job.id}`
     const controller = triggerControllerRef.current
 
-    if (!controller) {
+    if (!controller || controller.isRunning(key)) {
       return
     }
 
@@ -559,27 +559,20 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
         () => notify({ kind: 'info', title: c.triggerNow, message: truncate(jobTitle(job), 60) })
       )
 
-      if (run.started && run.value) {
-        const executionId = run.value.manualExecutionId ?? null
-
-        if (pendingTriggersRef.current.get(key) === requestedAt) {
-          setPendingRunIds(current => new Map(current).set(key, executionId))
-        }
-      }
-
-      if (
-        triggerControllerRef.current !== controller ||
-        cronProfileForScope($profileScope.get()) !== viewProfile ||
-        !run.started ||
-        !run.value
-      ) {
+      if (triggerControllerRef.current !== controller || !run.started || !run.value) {
         return
       }
 
       const { jobs: refreshed, refreshError, stale } = run.value
 
-      if (stale) {
+      if (stale || cronProfileForScope($profileScope.get()) !== viewProfile) {
+        settlePendingTrigger(key, requestedAt)
         return
+      }
+
+      if (pendingTriggersRef.current.get(key) === requestedAt) {
+        const executionId = run.value.manualExecutionId ?? null
+        setPendingRunIds(current => new Map(current).set(key, executionId))
       }
 
       if (refreshError) {

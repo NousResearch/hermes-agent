@@ -8,7 +8,7 @@ import type * as HermesApi from '@/hermes'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
-import { $cronFocusJobId, $cronJobs, $cronJobsFailedScope, setCronFocusJobId, setCronJobs } from '@/store/cron'
+import { $cronFocusJobId, $cronJobs, $cronJobsFailedScope, beginCronJobsRequest, setCronFocusJobId, setCronJobs } from '@/store/cron'
 import { $cronChangeTick, notifyCronChanged, setChangeEventsAvailable } from '@/store/live-sync'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -313,6 +313,44 @@ describe('CronView queued trigger feedback (#70826)', () => {
     ])
     await act(async () => notifyCronChanged())
     await waitFor(() => expect(queuedRow()).toBeNull())
+  })
+
+  it('drops a stale trigger instead of matching it to a recent run after switching profiles', async () => {
+    await renderLoadedCron()
+    let finish!: (value: CronJob) => void
+    triggerCronJob.mockReturnValueOnce(new Promise<CronJob>(resolve => (finish = resolve)))
+    await act(async () => screen.getByRole('button', { name: 'Trigger now' }).click())
+    expect(queuedRow()).toBeTruthy()
+    await act(async () => {
+      beginCronJobsRequest('another-profile')
+      beginCronJobsRequest('default')
+      finish({ ...job, manual_execution_id: 'stale' } as CronJob)
+    })
+    expect(queuedRow()).toBeNull()
+  })
+
+  it('a duplicate click in one render cannot replace the pending request timestamp', async () => {
+    await renderLoadedCron()
+    const button = screen.getByRole('button', { name: 'Trigger now' })
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    triggerCronJob.mockResolvedValueOnce({ ...job, manual_execution_id: 'accepted' })
+    try {
+      await act(async () => {
+        button.click()
+        clock.mockReturnValue(now + 5)
+        button.click()
+      })
+    } finally {
+      clock.mockRestore()
+    }
+    expect(triggerCronJob).toHaveBeenCalledTimes(1)
+    getCronJobRuns.mockResolvedValue([
+      { cron_execution_id: 'accepted', id: 'cron_job-1_accepted', started_at: now / 1000, title: 'Accepted run' }
+    ])
+    await act(async () => notifyCronChanged())
+    await screen.findByText('Accepted run')
+    expect(queuedRow()).toBeNull()
   })
 
   it('polls fast while the run is queued and not before', async () => {

@@ -49,6 +49,27 @@ function resetAll() {
 describe('persisted unread (session-unread)', () => {
   beforeEach(resetAll)
 
+  it('keeps profiles named like Object.prototype keys as their own marker buckets', () => {
+    markSessionUnreadFinished('seed', 'alpha')
+    markSessionUnreadFinished('first', '__proto__')
+    markSessionUnreadFinished('second', 'constructor')
+    markSessionUnreadFinished('third', '__proto__')
+
+    const markers = $unreadFinishedMarkers.get()
+
+    expect(Object.entries(markers)).toEqual([
+      ['alpha', ['seed']],
+      ['__proto__', ['first', 'third']],
+      ['constructor', ['second']]
+    ])
+    expect(Object.getPrototypeOf(markers)).toBeNull()
+    expect(JSON.parse(JSON.stringify(markers))).toHaveProperty(['__proto__'], ['first', 'third'])
+
+    ackAllSessionsRead({ includeUnloadedProfiles: true })
+    markSessionUnreadFinished('after-clear', 'constructor')
+    expect($unreadFinishedMarkers.get()).toEqual({ constructor: ['after-clear'] })
+  })
+
   it('reconstructs the green dot from a seen watermark after a cold start', () => {
     // "Restart": persisted watermark says 3 messages were seen; the freshly
     // loaded list says the session now has 5 — it finished while we were away.
@@ -380,6 +401,9 @@ describe('persisted unread (session-unread)', () => {
     expect(original).toEqual({ a: { root: 1 }, b: { root: 1 } })
     expect(counts).toEqual([{ a: { root: 4, cron: 3 }, b: { root: 6, room: 2 } }])
     expect(markers).toEqual([{ other: ['unloaded'] }])
+    expect(Object.getPrototypeOf($unreadFinishedMarkers.get())).toBeNull()
+    markSessionUnreadFinished('late', 'constructor')
+    expect($unreadFinishedMarkers.get()).toEqual({ other: ['unloaded'], constructor: ['late'] })
   })
 
   it('retires hidden-session markers in loaded profiles on ackAllSessionsRead while keeping collapsed profiles unread', () => {

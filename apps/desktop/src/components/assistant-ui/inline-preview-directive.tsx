@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { requestComposerSubmit } from '@/app/chat/composer/focus'
 import { useComposerScope } from '@/app/chat/composer/scope'
@@ -372,6 +372,8 @@ function InlineHtmlFrame({
   const [failed, setFailed] = useState(false)
   const [measured, setMeasured] = useState<number | null>(null)
 
+  const frame = useRef<HTMLIFrameElement>(null)
+
   // One token per mount: the message listener only trusts reports from the
   // document THIS mount injected, so two previews in one transcript (or a
   // hostile page inventing messages) can't move each other's frames.
@@ -421,6 +423,13 @@ function InlineHtmlFrame({
     let lastIntentAt = 0
 
     const onMessage = (event: MessageEvent) => {
+      // Sandboxed origins all serialize as "null", so identify the sender by its window.
+      const source = frame.current?.contentWindow
+
+      if (!source || event.source !== source) {
+        return
+      }
+
       const decision = evaluateIntent(event.data, token, Date.now(), lastIntentAt)
 
       if (decision !== null) {
@@ -443,9 +452,7 @@ function InlineHtmlFrame({
         // Reply only to the sender that proved it holds this mount's token.
         // The ack carries status, never app data; '*' because the sandboxed
         // frame's origin is opaque.
-        const source = event.source as Window | null
-
-        if (decision.id !== null && source) {
+        if (decision.id !== null) {
           source.postMessage(intentAckMessage(token, decision.id, ack), '*')
         }
 
@@ -502,6 +509,7 @@ function InlineHtmlFrame({
         <span className="relative block w-full transition-[height] duration-200" style={{ height }}>
           <PreviewDocumentFrame
             className="absolute inset-0 size-full border-0 bg-transparent"
+            frameRef={frame}
             loading="lazy"
             sandbox="allow-scripts"
             srcDoc={framedDoc}

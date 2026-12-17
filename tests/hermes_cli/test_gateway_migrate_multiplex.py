@@ -16,7 +16,9 @@ from types import SimpleNamespace
 import pytest
 
 import hermes_constants
+from gateway.status import get_process_start_time
 from hermes_cli import gateway_migrate as gm
+from hermes_cli import update_cmd_fleet, update_cmd_fleet_verify as fleet_verify, update_cmd_posix_pause, update_receipt
 
 # Captured before any fixture fakes the seam: the one test that drives the real service leg.
 _REAL_SERVICE_OP = gm._service_op
@@ -458,6 +460,100 @@ def test_serves_profile_prefix_is_read_from_adapter_classes():
         assert gm.platform_serves_profile_prefix(platform) is True, platform
     # An outbound-only adapter never declares it (and never needs to).
     assert gm.platform_serves_profile_prefix("telegram") is False
+
+
+def test_update_defers_multiplex_migration_until_secondary_restart_finishes(fleet, monkeypatch, capsys):
+    fleet.services["default"] = ("systemd", False)
+    busy = fleet.pids["coder"]
+    restart = update_cmd_fleet._GatewayRestartOutcome(
+        incomplete=False, phase_errors=[], pre_restart_gateway_pids=[busy], restarted_services=[],
+        failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[],
+        killed_pids=set(), self_restart_pending_pids={busy},
+    )
+    snapshot = [{"profile": "coder", "pid": busy, "state": "restart_pending"}]
+    monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot", lambda *_: snapshot)
+    monkeypatch.setattr(fleet_verify, "_print_legacy_units_warning", lambda: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_maint._refresh_dashboard_after_update", lambda **kw: None)
+    monkeypatch.setattr("hermes_cli.update_cmd._surviving_pre_update_serve_runtimes", lambda plan: [])
+
+    def verify():
+        with update_receipt.update_receipt_scope():
+            update_receipt.begin_update_receipt()
+            fleet_verify._verify_fleet_after_update(
+                restart, _pre_update_plan=None, _windows_gateway_resume=None, update_complete=True,
+            )
+
+    update_cmd_fleet._write_fleet_restart_pending_marker()
+    verify()
+    assert not restart.incomplete and not update_cmd_fleet._fleet_restart_obligation_armed()
+    assert fleet.ops == [] and fleet.pids["coder"] == busy
+    out = capsys.readouterr().out
+    assert "restart pending" in out and gm.MIGRATE_COMMAND in out
+
+    restart.self_restart_pending_pids.clear()
+    fleet.pids["coder"] = 4201
+    snapshot[0].update(pid=4201, state="current")
+    verify()
+    assert ("coder", "uninstall") in fleet.ops and _config_flag(fleet.root) is True
+
+
+def test_update_defers_multiplex_migration_for_a_gateway_the_pause_left_pending(fleet, monkeypatch, capsys):
+    """The pause's record still holds the restart when the fleet restart did not rediscover it."""
+    fleet.services["default"] = ("systemd", False)
+    restart = SimpleNamespace(self_restart_pending_pids=set())
+    monkeypatch.setitem(update_cmd_posix_pause._LEFT_PENDING, os.getpid(), get_process_start_time(os.getpid()))
+
+    fleet_verify._migrate_gateways_after_update(None, restart)
+    assert fleet.ops == []
+    assert gm.MIGRATE_COMMAND in capsys.readouterr().out
+
+    update_cmd_posix_pause._LEFT_PENDING[os.getpid()] += 1  # the PID now names another process
+    fleet_verify._migrate_gateways_after_update(None, restart)
+    assert ("coder", "uninstall") in fleet.ops
+
+
+@pytest.mark.parametrize("source", ["outcome", "pause"])
+def test_update_stays_silent_on_a_pending_restart_when_auto_migration_is_off(fleet, monkeypatch, capsys, source):
+    """The opt-out promises no migration output, so a pending restart must not suggest the command."""
+    fleet.services["default"] = ("systemd", False)
+    (fleet.root / "config.yaml").write_text(
+        "model:\n  default: x\ngateway:\n  auto_multiplex_migration: false\n", encoding="utf-8")
+    restart = SimpleNamespace(self_restart_pending_pids={fleet.pids["coder"]} if source == "outcome" else set())
+    if source == "pause":
+        monkeypatch.setitem(update_cmd_posix_pause._LEFT_PENDING, os.getpid(), get_process_start_time(os.getpid()))
+
+    fleet_verify._migrate_gateways_after_update(None, restart)
+    assert capsys.readouterr().out == ""
+    assert fleet.ops == [] and _config_flag(fleet.root) is None
+
+
+def test_a_pending_restart_keeps_the_service_domain_warning_on_screen_and_receipt(fleet, monkeypatch, capsys):
+    """Waiting for idle cannot remove a boundary, so the hook still names it and the receipt keeps it."""
+    fleet.services.update({"default": ("systemd", False), "ops": ("systemd", True)})
+    amended = []
+    monkeypatch.setattr(update_receipt, "amend_terminal_followup", lambda *args: amended.append(args))
+    restart = SimpleNamespace(self_restart_pending_pids={fleet.pids["coder"]})
+
+    fleet_verify._migrate_gateways_after_update("u1", restart)
+    out = capsys.readouterr().out
+    assert "different service domain" in out and "restart is pending" not in out
+    assert [(u, step) for u, step, _ in amended] == [("u1", "gateway_migration")]
+    assert "different service domain" in amended[0][2]
+    assert fleet.ops == [] and _config_flag(fleet.root) is None
+
+
+def test_a_pending_restart_keeps_the_masked_unit_guidance(fleet, capsys, monkeypatch, tmp_path):
+    from hermes_cli import gateway as gw
+    unit = tmp_path / "systemd/user/hermes-gateway.service"
+    unit.parent.mkdir(parents=True)
+    unit.symlink_to(os.devnull)
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit if not system else tmp_path / "none")
+    fleet.services["default"] = ("systemd", False)
+
+    gm.maybe_auto_migrate_after_update(restart_pending=True)
+    out = capsys.readouterr().out
+    assert "masked" in out and gm.MIGRATE_COMMAND in out and "restart is pending" not in out
+    assert fleet.ops == [] and _config_flag(fleet.root) is None
 
 
 def test_update_hook_migrates_when_unblocked_and_only_warns_when_blocked(fleet, capsys):

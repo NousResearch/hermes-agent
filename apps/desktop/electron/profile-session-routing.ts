@@ -1,8 +1,15 @@
+import { mapWithConcurrency } from './map-with-concurrency'
+
 interface SessionListResponse {
   sessions: unknown[]
   total: number
   [key: string]: unknown
 }
+
+// How many per-profile reads may be in flight at once. Each is one request on
+// the shared 50-socket JSON pool (api-transport.ts); a gateway stall on a
+// multi-profile account used to take the whole pool in one fan-out.
+const PROFILE_READ_CONCURRENCY = 4
 
 /** HTTP status an error carries (the REST helpers stamp `err.statusCode`), NaN when none. */
 function httpStatusOf(error: unknown): number {
@@ -1381,14 +1388,14 @@ export async function findRemoteOwnerProfileForSession(
   params.set('limit', '200')
   params.set('offset', '0')
 
-  const matches = await Promise.all(
-    remoteProfiles.map(async profile => {
-      const list = await listForProfile(profile, params).catch(() => null)
-      const rows = Array.isArray(list?.sessions) ? (list.sessions as Array<Record<string, unknown>>) : []
+  // Bounded: each lookup is one socket from the shared 50-slot JSON pool, so a
+  // stalled multi-profile gateway must not consume the whole pool in one scan.
+  const matches = await mapWithConcurrency(remoteProfiles, PROFILE_READ_CONCURRENCY, async profile => {
+    const list = await listForProfile(profile, params).catch(() => null)
+    const rows = Array.isArray(list?.sessions) ? (list.sessions as Array<Record<string, unknown>>) : []
 
-      return rows.some(row => row?.id === sessionId || row?._lineage_root_id === sessionId) ? profile : null
-    })
-  )
+    return rows.some(row => row?.id === sessionId || row?._lineage_root_id === sessionId) ? profile : null
+  })
 
   return matches.find(profile => profile !== null) ?? null
 }
@@ -1424,15 +1431,17 @@ async function readEachProfile(
   profiles: readonly string[],
   read: (profile: string) => Promise<unknown>
 ): Promise<ProfileRead[]> {
-  return Promise.all(
-    profiles.map(async profile => {
-      try {
-        return { profile, data: (await read(profile)) as any }
-      } catch (error) {
-        return { profile, error: errorMessage(error) }
-      }
-    })
-  )
+  // Bounded: a sidebar refresh fans out over every remote profile, and each
+  // read holds one of the shared JSON pool's 50 sockets; unbounded, one stalled
+  // gateway burst starved every interactive call (#HADESK-916). Order is the
+  // profiles order, as `Promise.all` gave.
+  return mapWithConcurrency(profiles, PROFILE_READ_CONCURRENCY, async profile => {
+    try {
+      return { profile, data: (await read(profile)) as any }
+    } catch (error) {
+      return { profile, error: errorMessage(error) }
+    }
+  })
 }
 
 /** One scope's rows from offset 0 through `want`, in backend-sized pages.

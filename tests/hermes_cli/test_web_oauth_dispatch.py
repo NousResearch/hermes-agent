@@ -279,7 +279,7 @@ def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
 
     def fake_status():
         observed_homes.append(get_hermes_home())
-        return {"logged_in": False, "source": None}
+        return {"logged_in": False, "source": None, "expired": True, "email": "test@gmail.com"}
 
     fake_catalog = ({
         "id": "fake-oauth",
@@ -295,6 +295,8 @@ def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
 
     assert resp.status_code == 200, resp.text
     assert observed_homes == [profile_home]
+    card = next(p for p in resp.json()["providers"] if p["id"] == "fake-oauth")
+    assert card["status"]["expired"] is True and card["status"]["email"] == "test@gmail.com"
 
 
 def test_oauth_start_stores_profile_for_background_completion(tmp_path, monkeypatch):

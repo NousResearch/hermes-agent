@@ -48,6 +48,7 @@ DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES = 3
 # Consecutive transport failures (401, timeout, DNS) before auto-pause: a broken API key returns
 # 401 every call and must not spend every turn on an unreachable judge.
 DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES = 5
+_JUDGE_IMPORT_FAILURE = "auxiliary client import failed; check the Hermes installation"
 
 # Quality gates: deterministic shell commands that must pass before the judge may declare DONE. A
 # failed gate short-circuits the judge — its output IS the continuation prompt, so the agent works
@@ -910,12 +911,12 @@ def _extract_json_object(raw: str) -> Optional[dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, Any]]]:
+def _parse_judge_response(raw: str, *, kanban_dependency: bool = False) -> tuple[str, str, bool, Optional[dict[str, Any]]]:
     """Parse the judge's reply, fail-open. Returns ``(verdict, reason, parse_failed, wait_directive)``.
 
     ``parse_failed`` flags non-JSON output so callers can auto-pause after N in a row.
     ``wait_directive`` is ``{"session_id"}`` / ``{"pid"}`` / ``{"seconds"}`` for a ``wait``
-    verdict; a wait with no target is downgraded to ``continue``. Accepts ``{"verdict": ...}`` and
+    verdict; a wait with no target becomes ``continue`` unless Kanban supplied the parents. Accepts ``{"verdict": ...}`` and
     the legacy ``{"done": <bool>}`` shape.
     """
     if not raw:
@@ -934,7 +935,7 @@ def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, 
         verdict = "done" if done else "continue"
     if verdict not in {"done", "blocked", "needs_user", "continue", "wait"}:
         verdict = "continue"
-    if verdict != "wait":
+    if verdict != "wait" or kanban_dependency:
         return verdict, reason, False, None
 
     def _first_int(*keys: str) -> Optional[int]:
@@ -1014,6 +1015,8 @@ def judge_goal(
     background_processes: Optional[list[dict[str, Any]]] = None,
     contract: Optional[GoalContract] = None,
     active_delegations: int = 0,
+    kanban_dependency: bool = False,
+    interactive: bool = False,
 ) -> tuple[str, str, bool, Optional[dict[str, Any]], bool]:
     """Ask the auxiliary model whether the goal is satisfied.
 
@@ -1032,8 +1035,13 @@ def judge_goal(
         from agent.auxiliary_client import call_llm
         from agent.auxiliary_unavailable import AuxiliaryClientUnavailable
     except Exception as exc:
-        logger.debug("goal judge: auxiliary client import failed: %s", exc)
-        return "continue", "auxiliary client unavailable", False, None, False
+        # Keep interactive /goal's local-import fallback out of its API failure breaker.
+        if interactive:
+            logger.debug("goal judge: auxiliary client import failed: %s", exc)
+            return "continue", "auxiliary client unavailable", False, None, False
+        logger.warning("goal judge: auxiliary client import failed (%s)", type(exc).__name__)
+        logger.debug("goal judge: auxiliary client import traceback", exc_info=True)
+        return "continue", _JUDGE_IMPORT_FAILURE, False, None, True
 
     # Prompt priority: contract > subgoals > plain. With both, subgoals fold into the contract
     # block as extra criteria so the judge sees a single source of truth.
@@ -1056,8 +1064,16 @@ def judge_goal(
     else:
         prompt = JUDGE_USER_PROMPT_TEMPLATE.format(**common)
 
+    system = JUDGE_SYSTEM_PROMPT
+    if kanban_dependency:
+        system = (
+            'Evaluate the claimed Kanban dependency. Reply only with JSON: {"verdict":"<decision>","reason":"..."}. '
+            'Use wait only when progress requires a listed unfinished parent (no timer or process target); '
+            'needs_user for an action only the operator can take; blocked for an impossible goal; '
+            'done for a completed goal; otherwise continue. Give a one-sentence reason.'
+        )
     try:
-        raw = _call_goal_judge_llm(call_llm, JUDGE_SYSTEM_PROMPT, prompt, timeout)
+        raw = _call_goal_judge_llm(call_llm, system, prompt, timeout)
     except AuxiliaryClientUnavailable as exc:
         # No client at all (e.g. a dead Nous refresh token): name the cause so the user is sent to
         # re-authenticate, not to context-length / model debugging (#42177). Still fails open.
@@ -1067,7 +1083,7 @@ def judge_goal(
         logger.info("goal judge: API call failed (%s) — falling through to continue", exc)
         return "continue", f"judge error: {type(exc).__name__}", False, None, True
 
-    verdict, reason, parse_failed, wait_directive = _parse_judge_response(raw)
+    verdict, reason, parse_failed, wait_directive = _parse_judge_response(raw, kanban_dependency=kanban_dependency)
     logger.info("goal judge: verdict=%s reason=%s%s", verdict, _truncate(reason, 120),
                 f" wait={wait_directive}" if wait_directive else "")
     return verdict, reason, parse_failed, wait_directive, False
@@ -1761,7 +1777,8 @@ class GoalManager:
                         f"Agent's latest response:\n{last_response}")
         # The goal judge itself: is "the blocker is cleared" DONE by this evidence?
         verdict, reason, *_ = judge_goal(
-            f"The user has done or answered what this goal was waiting on: {blocker}\n(Goal: {state.goal})", evidence)
+            f"The user has done or answered what this goal was waiting on: {blocker}\n(Goal: {state.goal})", evidence,
+            interactive=True)
         current = load_goal(self.session_id)
         if current is None or (current.created_at, current.goal, current.status, current.paused_reason) != snapshot:
             self._state, self.superseded = current, True
@@ -1823,7 +1840,7 @@ class GoalManager:
 
         verdict, reason, parse_failed, wait_directive, transport_failed = judge_goal(
             state.goal, last_response, subgoals=state.subgoals or None, background_processes=background_processes,
-            contract=state.contract if state.has_contract() else None, active_delegations=active_delegations,
+            contract=state.contract if state.has_contract() else None, active_delegations=active_delegations, interactive=True,
         )
         state.last_verdict = verdict
         state.last_reason = reason

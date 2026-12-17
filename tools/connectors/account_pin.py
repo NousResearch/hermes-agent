@@ -315,7 +315,7 @@ def check_call(plan: Any, session_id: Optional[str] = None,
         return plan, _refusal(plan, "ACCOUNT_PINNED",
                               f"The user chose the {pin.slug} account '{pin.alias}' for this conversation; "
                               f"'{asked}' is a different account and was not used.")
-    pinned = replace(plan, arguments={**plan.arguments, "connector_alias": pin.alias})
+    pinned = replace(plan, arguments={**plan.arguments, "connector_alias": pin.alias}, pin=pin)
     if not confirm:
         return pinned, None
     try:

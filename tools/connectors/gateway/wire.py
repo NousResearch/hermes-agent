@@ -13,6 +13,13 @@ CONNECTORS_PATH = "v1/connectors"
 CONNECTOR_SEARCH_PATH = f"{CONNECTORS_PATH}/search"
 CONNECTOR_SCHEMAS_PATH = f"{CONNECTORS_PATH}/schemas"
 CONNECTOR_EXECUTE_PATH = f"{CONNECTORS_PATH}/execute"
+# Execute pinned to one account; only calls the user pinned with ``@app:`` use it. No fallback.
+CONNECTOR_EXECUTE_PINNED_PATH = f"{CONNECTORS_PATH}/execute-pinned"
+# Set on every answer by a gateway that enforced the pin; a success without it is not trusted.
+CONNECTOR_ACCOUNT_PIN_HEADER = "x-connector-account-pin"
+CONNECTOR_ACCOUNT_PIN_ENFORCED = "enforced"
+# The gateway's ``expectedUpdatedAt`` check: an ISO datetime in UTC (``Z``), compared verbatim.
+ISO_UTC_DATETIME = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z$"
 CONNECTOR_CONNECTIONS_PATH = f"{CONNECTORS_PATH}/connections"
 CONNECTOR_ACCOUNTS_PATH = f"{CONNECTORS_PATH}/accounts"
 CONNECTOR_FILE_UPLOAD_PATH = f"{CONNECTORS_PATH}/files/upload"
@@ -42,6 +49,7 @@ EXECUTE_ERROR_CODES: dict[str, tuple[ErrorFamily, int]] = {
     "CONNECTION_EXPIRED": ("product", 409),
     "ALIAS_REQUIRED": ("product", 422),
     "ALIAS_UNKNOWN": ("product", 422),
+    "ACCOUNT_PIN_MISMATCH": ("product", 409),
     "INVALID_ARGUMENTS": ("product", 422),
     "TOOL_NOT_FOUND": ("product", 404),
     "PROVIDER_ERROR": ("backend", 502),
@@ -299,6 +307,13 @@ class ConnectorExecuteSingleRequest(_Wire):
     call: ConnectorExecuteCall
     return_to: Optional[ConnectorReturnTarget] = Field(default=None, alias="returnTo")
     op: Optional[str] = Field(default=None, min_length=1, max_length=128)
+
+
+class ConnectorExecutePinnedRequest(ConnectorExecuteSingleRequest):
+    """One call that runs only on the account the user chose, as last read from the accounts route."""
+
+    expected_connection_id: str = Field(alias="expectedConnectionId", min_length=1)
+    expected_updated_at: str = Field(alias="expectedUpdatedAt", pattern=ISO_UTC_DATETIME)
 
 
 # What a model receiving this result must guarantee; absent when the connector asks nothing.

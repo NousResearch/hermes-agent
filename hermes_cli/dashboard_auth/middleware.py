@@ -270,7 +270,11 @@ async def _serve_refreshed(request: Request, call_next, new_session, provider: s
     """Serve the request under a just-rotated session and write the rotated cookies back. Writing
     the ROTATED RT is mandatory: Portal runs reuse detection, so replaying the stale RT would
     revoke the session."""
-    if not viewer_grants.rotate(request, old_refresh_token, new_session, kind="browser"):
+    try:
+        active = viewer_grants.rotate(request, old_refresh_token, new_session, kind="browser")
+    except viewer_grants.PersistenceError:
+        return JSONResponse({"detail": "Could not save the refreshed device session. Sign in again."}, status_code=503)
+    if not active:
         return _session_expired_response(request)  # revoked while the refresh was in flight
     request.state.session = new_session
     response = await call_next(request)

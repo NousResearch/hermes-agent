@@ -19,6 +19,7 @@ allowlists the public ones.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -174,6 +175,14 @@ def _clear_pkce(resp, request: Request) -> None:
                       gateway=webapp_sign_in.cookie_gateway(request))
 
 
+@contextlib.contextmanager
+def _require_device_store():
+    try:
+        yield
+    except viewer_grants.PersistenceError as exc:
+        raise _http(503, "Could not save the signed-in device. Try signing in again.") from exc
+
+
 def _set_session(resp, request: Request, session: Session) -> None:
     if private_launch(request.app.state):
         raise _http(403, _PRIVATE_LAUNCH_LOGIN_DETAIL)
@@ -182,7 +191,8 @@ def _set_session(resp, request: Request, session: Session) -> None:
         access_token_expires_in=access_token_max_age(session), use_https=detect_https(request),
         prefix=_prefix(request), provider=session.provider, gateway=webapp_sign_in.cookie_gateway(request))
     webapp_sign_in.bind(resp, request)
-    viewer_grants.issue(request, session, kind="browser")
+    with _require_device_store():
+        viewer_grants.issue(request, session, kind="browser")
 
 
 def _bearer_payload(session: Session) -> dict[str, Any]:
@@ -647,12 +657,18 @@ async def auth_logout(request: Request):
         forget_refresh(rt)
     # This device's grant ends too: listed as signed out, and its tokens refused from now on even
     # where the provider's revoke above is best-effort or keeps no record.
-    viewer_grants.retire(request, at, rt)
+    prefix = _prefix(request)
+    try:
+        viewer_grants.retire(request, at, rt)
+    except viewer_grants.PersistenceError:
+        _log.warning("Could not persist browser sign-out", exc_info=True)
+        resp = JSONResponse({"detail": "Browser cookies cleared. Could not save device sign-out. "
+                                       "Retry from Signed-in devices on the host."}, status_code=503)
+    else:
+        resp = RedirectResponse(url=f"{prefix}/login", status_code=302)
     sess = getattr(request.state, "session", None)
     _audit(request, AuditEvent.LOGOUT, provider=(sess.provider if sess else "unknown"),
            user_id=(sess.user_id if sess else ""))
-    prefix = _prefix(request)
-    resp = RedirectResponse(url=f"{prefix}/login", status_code=302)
     clear_session_cookies(resp, prefix=prefix, gateway=webapp_sign_in.cookie_gateway(request))
     _clear_pkce(resp, request)
     return resp
@@ -736,7 +752,8 @@ async def auth_native_token(request: Request, body: _NativeTokenBody):
         _audit(request, AuditEvent.NATIVE_TOKEN_FAILURE, reason="invalid_code_or_pkce")
         raise _http(400, "Invalid or expired authorization code.")
     webapp_sign_in.gave_native_app(request, session)
-    viewer_grants.issue(request, session, kind="native-app")
+    with _require_device_store():
+        viewer_grants.issue(request, session, kind="native-app")
     _audit(request, AuditEvent.NATIVE_TOKEN_SUCCESS, provider=session.provider,
            user_id=session.user_id)
     return _bearer_payload(session)
@@ -777,7 +794,9 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
         raise _http(503, f"Auth provider {str(e)!r} unreachable")
     if refreshed is not None:
         session = refreshed[0]
-        if not viewer_grants.rotate(request, body.refresh_token, session, kind="native-app"):
+        with _require_device_store():
+            active = viewer_grants.rotate(request, body.refresh_token, session, kind="native-app")
+        if not active:
             # The device was revoked while its refresh was in flight: the new pair is refused too.
             _audit(request, AuditEvent.REFRESH_FAILURE, reason="device_revoked")
             return JSONResponse(

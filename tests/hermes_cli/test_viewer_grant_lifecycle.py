@@ -43,6 +43,25 @@ def test_signing_out_ends_that_browsers_grant_and_leaves_the_others(gated, grant
     assert desk.get("/api/auth/me").status_code == 200
 
 
+def test_failed_logout_clears_cookies_without_claiming_a_durable_revocation(gated, grants, monkeypatch):
+    monkeypatch.setattr(gated.server.app.state, "ui_surface", "dashboard")
+    browser = gated.browser()
+    _sign_in_with_oauth(browser)
+    tokens = _tokens(browser)
+
+    def unavailable(*args, **kwargs):
+        raise OSError("device list unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("utils.atomic_json_write", unavailable)
+        response = browser.post("/auth/logout", headers={"Origin": WEBAPP}, follow_redirects=False)
+    assert response.status_code == 503
+    assert not set(tokens).intersection(browser.cookies.values())
+    row, = grants.inventory(gated.server.app)
+    assert not row["revoked"] and row["revoked_at"] is None
+    assert grants.refused(gated.server.app, tokens[0])
+
+
 def test_a_login_from_before_grants_is_enrolled_at_its_refresh_and_can_then_be_revoked(
         gated, grants, monkeypatch):
     """A native app signed in before this listener kept grants holds tokens no grant knows: they

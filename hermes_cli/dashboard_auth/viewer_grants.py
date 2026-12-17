@@ -100,6 +100,7 @@ class _Grant:
     session_keys: set[str] = field(default_factory=set)  # digests of the provider's login name
     sockets: dict[int, tuple[Any, Any]] = field(default_factory=dict)  # id -> (weakref, loop)
     saved_contact: int = 0
+    saved_revoked_at: int = 0  # local refusal protects access; only a committed revoke hides Retry
 
 
 @dataclass
@@ -166,6 +167,8 @@ def _changing(conn):
             _sync_locked(store)
             yield store
             _write_locked(store)
+            for grant in store.grants.values():
+                grant.saved_revoked_at = grant.revoked_at
 
 
 @contextlib.contextmanager
@@ -237,6 +240,7 @@ def _merge_locked(store: _Store, row: dict, *, legacy: bool = False) -> None:
     else:
         grant.revoked_at = grant.revoked_at or int(row.get("revoked_at") or 0)
         grant.last_contact = max(grant.last_contact, int(row.get("last_contact") or 0))
+    grant.saved_revoked_at = int(row.get("revoked_at") or 0)
     for d, until in (row.get("digests") or {}).items():
         if isinstance(until, int):
             until += _TOKEN_LIFETIME if legacy else 0
@@ -699,8 +703,8 @@ def inventory(conn) -> list[dict[str, Any]]:
                 "id": g.id, "device": g.device, "kind": g.kind, "provider": g.provider,
                 "user": g.user, "scope": "full access as the signed-in account",
                 "created_at": g.created_at, "last_contact": g.last_contact, "last_ip": g.last_ip,
-                "open_sockets": open_sockets, "revoked": bool(g.revoked_at),
-                "revoked_at": g.revoked_at or None})
+                "open_sockets": open_sockets, "revoked": bool(g.saved_revoked_at),
+                "revoked_at": g.saved_revoked_at or None})
     return sorted(rows, key=lambda r: r["last_contact"], reverse=True)
 
 

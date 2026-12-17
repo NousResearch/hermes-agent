@@ -118,6 +118,8 @@ def test_a_revoke_that_cannot_be_saved_is_not_reported_done(vg, tmp_path):
             asyncio.run(revoke_webapp_access_viewer(gid, request))
         assert refused.value.status_code == 503
         assert vg.refused(conn, "at-1")  # fail closed here meanwhile
+        row, = vg.inventory(conn)
+        assert not row["revoked"] and row["revoked_at"] is None  # the host must still offer Retry
         with pytest.raises(vg.PersistenceError):
             vg.issue(conn, _session("at-2", "rt-2"), kind="browser")
     finally:

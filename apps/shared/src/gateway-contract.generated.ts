@@ -2658,10 +2658,11 @@ export interface SessionForeignImportResult {
   session_id: string
   already_imported?: boolean
 }
-/** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. */
+/** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. ``outcomes``: every finished task of the session's recent calls (whole calls only), so a fan-out card settles after a process reload; absent from older backends. */
 export interface SubagentListResult {
   subagents?: SubagentSnapshot[]
   delegations?: FailedDelegation[]
+  outcomes?: DelegationOutcome[]
 }
 /** ``methods_subagents._SUBAGENT_SNAPSHOT_FIELDS`` projection of one live child record. */
 export interface SubagentSnapshot {
@@ -2689,6 +2690,12 @@ export interface FailedDelegation {
   error?: string | null
   dispatched_at?: number | null
   completed_at?: number | null
+}
+/** ``agent.subagents.background.delegation_outcomes_for_session`` row: one finished task of an async delegation. */
+export interface DelegationOutcome {
+  delegation_id: string
+  task_index: number
+  status: string
 }
 export interface SubagentRosterResult {
   sessions?: SubagentRosterEntry[]

@@ -728,11 +728,22 @@ class FailedDelegation(Result):
     completed_at: float | None = None
 
 
+class DelegationOutcome(Result):
+    """``agent.subagents.background.delegation_outcomes_for_session`` row: one finished task of an async delegation."""
+
+    delegation_id: str
+    task_index: int
+    status: str
+
+
 class SubagentListResult(Result):
-    """``delegations``: recently failed async delegation tasks for the session (durable store), newest first."""
+    """``delegations``: recently failed async delegation tasks for the session (durable store), newest first.
+    ``outcomes``: every finished task of the session's recent calls (whole calls only), so a fan-out card
+    settles after a process reload; absent from older backends."""
 
     subagents: list[SubagentSnapshot] = Field(default_factory=list)
     delegations: list[FailedDelegation] = Field(default_factory=list)
+    outcomes: list[DelegationOutcome] = Field(default_factory=list)
 
 
 method("subagent.list", params=SessionParams, result=SubagentListResult,

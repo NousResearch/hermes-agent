@@ -57,10 +57,12 @@ def _(rid, params):
     if transport is None or owner is None:
         return _err(rid, 4001, "session not found or not owned by this transport")
     live = _visible_subagent_records(session_id, transport, owner)
+    failed, outcomes = _finished_delegations(session_id, owner)
     return _ok(rid, {
         "subagents": [{**{key: r.get(key) for key in _SUBAGENT_SNAPSHOT_FIELDS},
                        "child_session_id": _child_session_id(r)} for r in live],
-        "delegations": _failed_delegations(session_id, owner),
+        "delegations": failed,
+        "outcomes": outcomes,
     })
 
 
@@ -177,19 +179,20 @@ def _(rid, params):
     return _ok(rid, {"sessions": [{"session_id": sid, **c} for sid, c in counts.items()]})
 
 
-def _failed_delegations(session_id, owner):
-    """Recently failed async delegation tasks for this session from the durable store (the live
-    roster forgets ended children and dies with a renderer reload, #97202). Read under the session's
-    profile home, where its delegations were persisted; a store error degrades to no rows."""
-    from agent.subagents.background import failed_delegations_for_session
+def _finished_delegations(session_id, owner):
+    """``(failed, outcomes)`` for this session's async delegations from the durable store (the live
+    roster forgets ended children and dies with a renderer or process reload, #97202): recently failed
+    tasks, and every finished task's compact outcome. Read under the session's profile home, where its
+    delegations were persisted; a store error degrades to no rows."""
+    from agent.subagents.background import delegation_outcomes_for_session
 
     agent_session_id = str(getattr(owner.get("agent"), "session_id", "") or "")
     try:
         with _session_home_scope(owner):
-            return failed_delegations_for_session(session_id, agent_session_id)
+            return delegation_outcomes_for_session(session_id, agent_session_id)
     except Exception:
-        logger.debug("subagent.list: failed-delegation read failed for %s", session_id, exc_info=True)
-        return []
+        logger.debug("subagent.list: finished-delegation read failed for %s", session_id, exc_info=True)
+        return [], []
 
 
 @method("subagent.interrupt")

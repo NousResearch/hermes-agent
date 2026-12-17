@@ -342,7 +342,18 @@ def test_list_surfaces_failed_delegations_that_outlived_the_live_roster(runtime)
         bg._persist_completion({"delegation_id": did, "status": "error", "completed_at": time.time()},
                                {"status": "error", "error": "interrupted: waiting for model response"})
 
+    # A 25-task call that finished before the process reload: every task's outcome comes back, none cut at 20.
+    bg._persist_dispatch({"delegation_id": "d-fan", "session_key": "", "origin_ui_session_id": "ui-owner",
+                          "parent_session_id": None, "dispatched_at": time.time(), "is_batch": True,
+                          "goals": [f"task {i}" for i in range(25)]})
+    bg._persist_completion({"delegation_id": "d-fan", "status": "completed", "completed_at": time.time() - 1},
+                           {"results": [{"task_index": i, "status": "failed" if i == 24 else "completed",
+                                         "summary": "x" * 500} for i in range(25)]})
+
     snapshot = call("subagent.list")["result"]
     assert snapshot["subagents"] == []
     assert [(d["delegation_id"], d["goal"], d["status"]) for d in snapshot["delegations"]] == [
-        ("d-mine", "d-mine goal", "error")]
+        ("d-mine", "d-mine goal", "error"), ("d-fan", "task 24", "failed")]
+    assert snapshot["outcomes"] == [{"delegation_id": "d-mine", "task_index": 0, "status": "error"}] + [
+        {"delegation_id": "d-fan", "task_index": i, "status": "failed" if i == 24 else "completed"}
+        for i in range(25)]

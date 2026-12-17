@@ -13,6 +13,7 @@ import collections
 import contextvars
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -700,34 +701,84 @@ def failed_delegations_for_session(
     task (a batch unit that "completed" can still carry failed tasks) with ``delegation_id``,
     ``task_index``, ``goal``, ``status``, ``error``, ``dispatched_at`` and ``completed_at``. Either selector claims a row:
     the UI session id at dispatch, or the spawner's durable session id (survives a reload re-mint)."""
+    rows = _finished_rows(origin_ui_session_id, parent_session_id, limit, now)
+    return _failed_tasks(rows, limit)
+
+
+# Finished unit rows ``delegation_outcomes_for_session`` reads; only calls wholly inside the read are returned.
+_OUTCOME_ROW_LIMIT = 512
+
+
+def delegation_outcomes_for_session(
+    origin_ui_session_id: str = "", parent_session_id: str = "", *, failed_limit: int = 20,
+    now: Optional[float] = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(failed, outcomes)`` from ONE durable read. ``failed`` is exactly ``failed_delegations_for_session``.
+    ``outcomes`` is every finished task of the session's recent calls as ``{delegation_id, task_index, status}``,
+    so a fan-out card can settle after a process reload emptied the live roster. A call is never cut: no
+    per-task cap, and when the row read is full, calls that may have units past it are left out."""
+    rows = _finished_rows(origin_ui_session_id, parent_session_id, _OUTCOME_ROW_LIMIT, now)
+    failed = _failed_tasks(rows[:failed_limit], failed_limit)
+    if len(rows) >= _OUTCOME_ROW_LIMIT:
+        # A unit past the read completed no later than the last row read, so its call was dispatched by then.
+        boundary = rows[-1].completed_at or 0
+        first_dispatch: dict[str, float] = {}
+        for row in rows:
+            call = _call_key(row.delegation_id)
+            first_dispatch[call] = min(first_dispatch.get(call, row.dispatched_at or 0), row.dispatched_at or 0)
+        rows = tuple(row for row in rows if first_dispatch[_call_key(row.delegation_id)] > boundary)
+    outcomes = [{"delegation_id": row.delegation_id, "task_index": index, "status": status}
+                for row in rows for index, status, _entry, _result in _finished_tasks(row)]
+    return failed, outcomes
+
+
+def _call_key(delegation_id: str) -> str:
+    """The delegate_task call a unit row belongs to: split units are ``<call id>-<k>``."""
+    return re.sub(r"-\d+$", "", str(delegation_id))
+
+
+def _finished_rows(origin_ui_session_id: str, parent_session_id: str, limit: int, now: Optional[float]):
     if not (origin_ui_session_id or parent_session_id):
-        return []
+        return ()
     with _DB_LOCK, _ledger() as store:
-        rows = store.coordination.list_finished_delegations(
+        return store.coordination.list_finished_delegations(
             origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id, limit=limit, now=now)
+
+
+def _finished_tasks(row) -> list[tuple[int, str, dict[str, Any], dict[str, Any]]]:
+    """``(task_index, status, entry, result)`` per settled task of one unit row; a task still waiting on its
+    automatic resume is not settled."""
+    task, result = row.task, redact_child_result(row.result)
+    tasks = result["results"] if isinstance(result.get("results"), list) else [] if task.get("is_batch") else [result]
+    if waiting_on_resume(result):  # every child waits on its automatic resume (or its one give-up failure)
+        return []
+    if not tasks and str(row.state).lower() in _FAILED_TASK_STATES:  # crash, stall or owner exit: no per-task rows
+        tasks = [{"task_index": i, "error": result.get("error")} for i in task.get("task_indexes") or [0]]
+    settled = []
+    for entry in tasks:
+        if waiting_on_resume(entry):
+            continue
+        raw_index = entry.get("task_index")
+        index = raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool) else 0
+        settled.append((index, str(entry.get("status") or row.state or "").lower(), entry, result))
+    return settled
+
+
+def _failed_tasks(rows, limit: int) -> list[dict[str, Any]]:
     failed: list[dict[str, Any]] = []
     for row in rows:
-        delegation_id, state, dispatched_at, completed_at = row.delegation_id, row.state, row.dispatched_at, row.completed_at
-        task, result = row.task, redact_child_result(row.result)
+        task = row.task
         goals = task.get("goals") if isinstance(task.get("goals"), list) and task["goals"] else [task.get("goal") or ""]
-        tasks = result["results"] if isinstance(result.get("results"), list) else [] if task.get("is_batch") else [result]
-        if waiting_on_resume(result):  # every child waits on its automatic resume (or its one give-up failure)
-            continue
-        if not tasks and str(state).lower() in _FAILED_TASK_STATES:  # crash, stall or owner exit: no per-task rows
-            tasks = [{"task_index": i, "error": result.get("error")} for i in task.get("task_indexes") or [0]]
-        for entry in tasks:
-            status = str(entry.get("status") or state or "").lower()
-            if status not in _FAILED_TASK_STATES or waiting_on_resume(entry):
+        for index, status, entry, result in _finished_tasks(row):
+            if status not in _FAILED_TASK_STATES:
                 continue
-            raw_index = entry.get("task_index")
-            index = raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool) else 0
             error = entry.get("error") or result.get("error")
             failed.append({
-                "delegation_id": delegation_id, "task_index": index, "status": status,
+                "delegation_id": row.delegation_id, "task_index": index, "status": status,
                 # ``goals`` is the whole call's list (split units store it too); task_index indexes it.
                 "goal": str((goals[index] if 0 <= index < len(goals) else goals[0]) or ""),
                 "error": str(error) if error else None,
-                "dispatched_at": dispatched_at, "completed_at": completed_at})
+                "dispatched_at": row.dispatched_at, "completed_at": row.completed_at})
     return failed[:limit]
 
 

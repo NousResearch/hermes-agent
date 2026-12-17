@@ -933,6 +933,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       backdropDesc: string
       edgeHoverRevealTitle: string
       edgeHoverRevealDesc: string
+      composerAutopredictTitle: string
+      composerAutopredictDesc: string
       userBubbleTitle: string
       userBubbleDesc: string
       textDirectionTitle: string

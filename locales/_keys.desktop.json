@@ -4525,6 +4525,8 @@
     "settings.appearance.chatTextScaleTitle",
     "settings.appearance.colorMode",
     "settings.appearance.colorModeDesc",
+    "settings.appearance.composerAutopredictDesc",
+    "settings.appearance.composerAutopredictTitle",
     "settings.appearance.composerPopoutDesc",
     "settings.appearance.composerPopoutTitle",
     "settings.appearance.edgeHoverRevealDesc",

@@ -227,6 +227,31 @@ it('holds the order of paged project chats without mixing them into the main win
   expect(titles()).toEqual(['question', 'fifth', 'fourth'])
 })
 
+it('keeps a project question in place when a tool delta brings a paged chat into recents', async () => {
+  const project = 'p_work'
+  const [first, question, background] = $sessions
+    .get()
+    .filter(row => ['first', 'question', 'fifth'].includes(row.id))
+    .map(row => ({ ...row, project_id: project }))
+  $sessions.set([first])
+  mergeBackendPortalProjects(owner, [{ id: project, name: 'Work', primary_path: '/work' }])
+  $portalProjectExpanded.set({ [project]: true })
+  setPortalProjectSessionsLoaded(owner, project, [first, question, background], ['first', 'question', 'fifth'], 3)
+  const { container, titles } = mount()
+  expect(titles()).toEqual(['first', 'question', 'fifth'])
+
+  vi.mocked(getSession).mockResolvedValueOnce({ ...background, tool_call_count: 1, last_active: now + 1 })
+  await act(async () => {
+    expect((await refresh(['fifth'])).fallbackToFullRefresh).toBe(false)
+  })
+  expect($sessions.get()[0]).toMatchObject({ id: 'fifth', tool_call_count: 1 })
+  const mark = container.querySelector('.portal-session-row[aria-current="page"] .portal-row-mark')
+  expect(mark?.getAttribute('data-state')).toBe('needs-input')
+  expect(titles()).toEqual(['first', 'question', 'fifth'])
+  act(() => $sessionStates.set({ ...$sessionStates.get(), fifth: createClientSessionState('fifth') }))
+  expect(titles()).toEqual(['fifth', 'first', 'question'])
+})
+
 it('ranks the first persisted send by the listed row, not the unlisted tab creation time', () => {
   const stub = makeSessionInfo({ id: 'tab', title: 'Draft', started_at: now - 120, last_active: now - 120 })
   $unlistedSessionOwnerRows.set([stub])

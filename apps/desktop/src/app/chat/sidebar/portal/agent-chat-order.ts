@@ -2,12 +2,17 @@ import type { SessionInfo } from '@/hermes'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import { sessionPinId } from '@/store/session'
 
-export type TurnActivity = ReadonlyMap<SessionInfo, number>
+export interface TurnRank {
+  activity: number
+  projectPage: boolean
+}
+
+export type TurnActivity = ReadonlyMap<SessionInfo, TurnRank>
 
 const activity = (row: SessionInfo) => (row.last_active ?? row.started_at) * 1000
 
 function orderingActivity(row: SessionInfo, turns?: TurnActivity) {
-  const at = turns?.get(row)
+  const at = turns?.get(row)?.activity
 
   return at === undefined ? activity(row) : at * 1000
 }
@@ -20,14 +25,25 @@ export function byChatActivity(turns?: TurnActivity) {
     (turns ? b.started_at - a.started_at || sessionPinId(a).localeCompare(sessionPinId(b)) : 0)
 }
 
-/** mergePortalProjectView appends separately fetched rows in raw activity order. Rank just
- *  that page: the main window is already ordered and must stay ahead of the extra rows. */
+/** A tool delta can copy a paged chat into recents. Keep it with its page until the turn
+ *  finishes, without disturbing the already ordered main window or changing membership. */
 export function orderProjectPage(rows: SessionInfo[], listed: ReadonlyMap<string, SessionInfo>, turns?: TurnActivity) {
-  const start = turns ? rows.findIndex(row => listed.get(row.id) !== row) : -1
+  if (!turns) {
+    return rows
+  }
 
-  return start < 0 || start === rows.length - 1
-    ? rows
-    : [...rows.slice(0, start), ...rows.slice(start).sort(byChatActivity(turns))]
+  const page: SessionInfo[] = []
+  const main: SessionInfo[] = []
+
+  for (const row of rows) {
+    if (listed.get(row.id) !== row || turns.get(row)?.projectPage) {
+      page.push(row)
+    } else {
+      main.push(row)
+    }
+  }
+
+  return page.length ? [...main, ...page.sort(byChatActivity(turns))] : rows
 }
 
 /** An agent's chats in the order the user arranged them. The arrangement holds for the chats it

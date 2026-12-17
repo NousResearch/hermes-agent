@@ -65,6 +65,20 @@ describe('active work bridge', () => {
     })
   })
 
+  it('counts a compressed chat once, though it answers to more than one id', () => {
+    // Compression rotates the stored id (root -> tip) and the status sets are
+    // published under every alias, so one running chat is several busy ids.
+    // The sidebar shows it as one row; the quit dialog must say one chat.
+    $sessions.set([
+      { ...session('tip', 'Fix login'), _lineage_ids: ['root', 'tip'], _lineage_root_id: 'root' },
+      session('other', 'Idle chat')
+    ])
+    publishSessionState('runtime-1', busy('tip', true))
+    publishSessionState('runtime-2', busy('root', true))
+
+    expect(setActiveWork).toHaveBeenLastCalledWith({ count: 1, titles: ['Fix login'] })
+  })
+
   it('drops back to nothing when the turn ends', () => {
     $sessions.set([session('s1', 'Fix login')])
     publishSessionState('runtime-1', busy('s1', true))

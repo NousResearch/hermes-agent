@@ -10,7 +10,7 @@ run and asks you what to do instead of quietly running on another model.
 The executor reports a claim per requirement (one list item of the plan). Each claim is bound to the
 digest of the requirement text it was made against: ``/execute status`` re-reads the plan, and a claim
 whose requirement was edited or removed since no longer counts. A claim follows its own item only: it never
-moves to another item with the same text. A reply that misses the claim format, a run stopped at its
+moves to another item with the same text, and once the list changes a repeated item's claim is void. A reply that misses the claim format, a run stopped at its
 iteration limit, and ``done`` with no evidence are each shown as such, never as finished work. Cost is shown in two scopes, the
 executor run alone and this chat as a whole.
 
@@ -455,7 +455,8 @@ def claim_report(record: ExecutionRecord, plan_text: Optional[str]) -> list[str]
         lines.append(f"  {req.id}  {label:<16}  {_clip(req.text)}")
     used = {id(c) for c in matched.values()}
     for claim in (c for c in record.claims if id(c) not in used):
-        lines.append(f"  {claim['id']}  void: edited after the run  {_clip(claim['text'])}")
+        # "was Rn": the id on the accepted plan, which may now name another item.
+        lines.append(f"  was {claim['id']}  void: edited after the run  {_clip(claim['text'])}")
     if plan_text is None:
         lines.append("  (plan file is gone: no claim can be checked)")
     return lines
@@ -464,23 +465,19 @@ def claim_report(record: ExecutionRecord, plan_text: Optional[str]) -> list[str]
 def _match_claims(record: ExecutionRecord, current: list[Requirement]) -> dict[str, dict[str, str]]:
     """Current requirement id -> the claim made on that very item.
 
-    Same position and same text match directly. A claim whose item moved follows it only when its text is
-    unique in both the accepted and the current plan; with twins there is no telling which one it was for."""
+    An unchanged list (same texts in the same order) matches by position. Once the list changed, a claim follows
+    its item only when the text is unique in both the accepted and the current plan: with twins there is no
+    telling which one was edited or removed, so a repeated item's claim is void rather than handed to a twin."""
     def unique(digests: list[str]) -> set[str]:
         return {d for d in digests if digests.count(d) == 1}
 
-    accepted_unique = unique([r["digest"] for r in record.requirements])
-    current_unique = unique([r.digest for r in current])
-    exact = {(c["id"], c["digest"]): c for c in record.claims}
-    moved = {c["digest"]: c for c in record.claims if c["digest"] in accepted_unique}
-    matched: dict[str, dict[str, str]] = {}
-    for req in current:
-        claim = exact.get((req.id, req.digest))
-        if claim is None and req.digest in current_unique:
-            claim = moved.get(req.digest)
-        if claim is not None and claim not in matched.values():
-            matched[req.id] = claim
-    return matched
+    accepted = [r["digest"] for r in record.requirements]
+    if accepted == [r.digest for r in current]:
+        exact = {(c["id"], c["digest"]): c for c in record.claims}
+        return {r.id: exact[(r.id, r.digest)] for r in current if (r.id, r.digest) in exact}
+    followable = unique(accepted) & unique([r.digest for r in current])
+    by_digest = {c["digest"]: c for c in record.claims if c["digest"] in followable}
+    return {r.id: by_digest[r.digest] for r in current if r.digest in by_digest}
 
 
 def _scope_text(usage: Mapping[str, Any], priced: bool) -> str:

@@ -134,7 +134,22 @@ def test_a_claim_never_moves_to_another_identical_item(tmp_path, monkeypatch):
     # Deleting the claimed item leaves a twin with the same text: the claim is void, never inherited.
     plan.write_text("1. Add greet()\n2. Run tests\n", encoding="utf-8")
     status = run_execute_command(ctx, "status")
-    assert "R2  not claimed" in status and "R1  void: edited after the run  Run tests" in status
+    assert "R2  not claimed" in status and "was R1  void: edited after the run  Run tests" in status
+
+
+def test_collapsed_adjacent_twins_never_hand_a_claim_to_the_unclaimed_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    claims = {"requirements": [{"id": "R1", "status": "done", "evidence": "pytest: 3 passed"},
+                               {"id": "R3", "status": "done", "evidence": "app.py::greet"}]}
+    plan, ctx = _finished(tmp_path, {"summary": json.dumps(claims)}, "1. Run tests\n2. Run tests\n3. Add greet()\n")
+    assert "R1  done" in run_execute_command(ctx, "status")
+    # Which twin was deleted is unknowable: the survivor keeps no claim; the unique item still follows its own.
+    plan.write_text("1. Run tests\n2. Add greet()\n", encoding="utf-8")
+    status = run_execute_command(ctx, "status")
+    assert "R1  not claimed" in status and "R2  done" in status
+    assert "was R1  void: edited after the run  Run tests" in status
+    # A void line never reads as the current item of the same id.
+    assert "  R1  void" not in status and "  R3  void" not in status
 
 
 def test_status_never_reads_as_completed_work_without_a_valid_proven_claim(tmp_path, monkeypatch):

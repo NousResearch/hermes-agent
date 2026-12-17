@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
-from agent.subagents.peer_wake import peer_wake_receipts
+from agent.subagents.peer_wake import cancel_peer_wakes, peer_wake_receipts
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -328,7 +328,11 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
         record = _active_subagents.get(sid)
     if record is None and action == "stop":
         from agent.subagents.auto_resume import dismiss
+        cancelled = cancel_peer_wakes(owner=parent_agent, target=sid)
         dismissed = dismiss(parent_agent, sid)
+        if cancelled and not dismissed:
+            return json.dumps({"action": "stop", "subagent_id": sid, "status": "dismissed",
+                               "note": "The queued peer follow-up was stopped."})
         if dismissed == "dismissed":  # not running, waiting to resume: it never resumes, its pin is released
             return json.dumps({"action": "stop", "subagent_id": sid, "status": "dismissed",
                                "note": "It will not resume automatically; its worktree is no longer kept."})

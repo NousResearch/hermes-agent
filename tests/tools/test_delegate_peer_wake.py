@@ -113,6 +113,32 @@ def test_zero_limit_refuses_before_the_first_wake(limit):
     assert len(model.turns) == 3
 
 
+@pytest.mark.parametrize("stop", ["target", "session", "shutdown"])
+def test_queued_peer_wake_is_cancelled_before_the_timer_fires(stop):
+    from agent.subagents.background import interrupt_all, interrupt_for_session
+    from agent.subagents.peer_wake import flush_peer_wake, peer_wake_receipts
+    from agent.subagents.spawn import delegate_task
+    from hermes_constants import get_hermes_home
+    _config(get_hermes_home(), coalesce_seconds=60)
+    model, parent = _PeerModel(), _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        (reviewer,), first = _dispatch(parent, "review the parser")
+        _completion(first)
+        _ask_both(parent, model, reviewer)
+        assert interrupt_for_session(parent_session_id="another-chat") == 0
+        if stop == "target":
+            reply = json.loads(delegate_task(action="stop", subagent_id=reviewer, parent_agent=parent))
+            assert reply.get("status") == "dismissed", reply
+        elif stop == "session":
+            assert interrupt_for_session(parent_session_id=parent.session_id) == 1
+        else:
+            assert interrupt_all() == 1
+        assert flush_peer_wake(parent, reviewer) is None
+        receipt, = peer_wake_receipts(parent)
+        assert receipt["status"] == "refused" and receipt["receipt_id"] == model.asks[0]["receipt_id"]
+        assert len(model.turns) == 3
+
+
 def test_invalid_peer_in_a_group_grants_no_partial_permission():
     from agent.subagents.spawn import delegate_task
     model, parent = _PeerModel(), _parent()

@@ -28,6 +28,7 @@ from persistence.authority.coordination import (
 from agent.daemon_pool import DaemonThreadPoolExecutor
 from tools.context import propagate_context_to_thread
 from agent.subagents.auto_resume import waiting_on_resume
+from agent.subagents.peer_wake import admit_peer_wake, cancel_peer_wakes
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
 from agent.subagents.redaction import redact_child_result, redact_completion_event
@@ -889,6 +890,8 @@ def _dispatch_admitted(
         active_slots = {r.get("slot_key") or r["delegation_id"] for r in _records.values() if r.get("status") in _ACTIVE_STATES}
         if record["slot_key"] not in active_slots and len(active_slots) >= max_async_children:
             return {"status": "rejected", "error": capacity_error}
+        if not admit_peer_wake():
+            return {"status": "rejected", "error": "The pending peer follow-up was stopped."}
         _records[delegation_id] = record
         live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
     try:
@@ -1386,9 +1389,10 @@ def interrupt_all(reason: str = "shutdown", *, resumable: bool = False) -> int:
     if resumable:
         from agent.subagents.resumable import note_gateway_shutdown
         note_gateway_shutdown()
+    pending = cancel_peer_wakes(shutdown=True)
     with _records_lock:
         targets = [r for r in _records.values() if r.get("status") in _ACTIVE_STATES]
-    return _interrupt_records(targets, "interrupt_all", reason, "Interrupted %d async delegation(s) (%s)")
+    return pending + _interrupt_records(targets, "interrupt_all", reason, "Interrupted %d async delegation(s) (%s)")
 
 
 def interrupt_for_session(
@@ -1404,8 +1408,10 @@ def interrupt_for_session(
                               parent_session_id=parent_session_id, reason=reason)
     except Exception:  # health: allow BLE001 -- the interrupt itself must still run
         logger.warning("could not cancel automatic resumes for an ending session", exc_info=True)
+    pending = cancel_peer_wakes(session_key=session_key, origin_ui_session_id=origin_ui_session_id,
+                                parent_session_id=parent_session_id)
     targets = _session_records(_ACTIVE_STATES, session_key, origin_ui_session_id, parent_session_id)
-    return _interrupt_records(
+    return pending + _interrupt_records(
         targets, "interrupt_for_session", reason, "Interrupted %d async delegation(s) for ending session (%s)")
 
 

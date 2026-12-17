@@ -45,6 +45,9 @@ class _Inbox:
     questions: list[tuple[str, str]] = field(default_factory=list)  # (asker subagent_id, question)
     hops: int = 1  # hop count the woken run carries
     timer: Optional[threading.Timer] = None
+    route: tuple[str, str, str] = ("", "", "")
+    cancelled: bool = False
+    admitted: bool = False
     receipt_id: str = field(default_factory=lambda: "pw_" + uuid.uuid4().hex[:10])
 
 
@@ -52,12 +55,60 @@ class _Inbox:
 class _OwnerState:
     edges: set[tuple[str, str]] = field(default_factory=set)
     inboxes: dict[str, _Inbox] = field(default_factory=dict)
+    draining: dict[str, _Inbox] = field(default_factory=dict)
     wakes: dict[str, int] = field(default_factory=dict)
     receipts: deque = field(default_factory=lambda: deque(maxlen=_RECEIPTS_KEPT))
 
 
 _lock = threading.Lock()
 _owners: weakref.WeakKeyDictionary[Any, _OwnerState] = weakref.WeakKeyDictionary()
+
+
+_drain: contextvars.ContextVar[Optional[_Inbox]] = contextvars.ContextVar("peer_drain", default=None)
+
+
+def admit_peer_wake() -> bool:
+    """Called under the background registry lock, immediately before insertion.
+
+    An interrupt wins here or sees the registered unit when it snapshots the registry.
+    Never take the registry lock while holding the inbox lock.
+    """
+    inbox = _drain.get()
+    if inbox is None:
+        return True
+    with _lock:
+        if inbox.cancelled:
+            return False
+        inbox.admitted = True
+        return True
+
+
+def cancel_peer_wakes(*, owner=None, target="", session_key="", origin_ui_session_id="",
+                      parent_session_id="", shutdown=False) -> int:
+    """Stop queued or draining follow-ups without changing an already completed child's result."""
+    selectors = (session_key, origin_ui_session_id, parent_session_id)
+    queued = []
+    cancelled = 0
+    with _lock:
+        for parent, state in list(_owners.items()):
+            if owner is not None and owner is not parent:
+                continue
+            for sid, inbox in [*state.inboxes.items(), *state.draining.items()]:
+                matches = any(key and key == value for key, value in zip(selectors, inbox.route))
+                if not (shutdown or matches or (owner is parent and sid == target)):
+                    continue
+                if inbox.admitted or inbox.cancelled:
+                    continue
+                inbox.cancelled = True
+                cancelled += 1
+                if state.inboxes.get(sid) is inbox:
+                    del state.inboxes[sid]
+                    if inbox.timer:
+                        inbox.timer.cancel()
+                    queued.append((parent, sid, inbox))
+    for parent, sid, inbox in queued:
+        _deliver_receipt(parent, sid, inbox, "refused", {"reason": "Peer follow-up stopped before dispatch."})
+    return cancelled
 
 
 def _settings() -> dict[str, float]:
@@ -149,17 +200,21 @@ def request_peer_wake(requester: Any, target_sid: Optional[str], message: Option
         return json.dumps({"action": "ask_peer", "subagent_id": target_sid, "status": "steered"})
     if refusal := _closed(target_sid, owner):
         return tool_error(refusal)
+    from agent.subagents.batch import _resolve_async_session_key
+    route = (*_resolve_async_session_key(owner, ""), str(owner.session_id or ""))
     with _lock:
+        if target_sid in st.draining:
+            return tool_error("A peer follow-up is already starting for this subagent.")
         if st.wakes.get(target_sid, 0) >= cfg["max_wakes_per_target"]:
             return tool_error(f"Subagent '{target_sid}' was already woken by peers "
                               f"{st.wakes.get(target_sid, 0)} time(s) (delegation.peer_wake.max_wakes_per_target).")
-        inbox = st.inboxes.setdefault(target_sid, _Inbox())
+        inbox = st.inboxes.setdefault(target_sid, _Inbox(route=route))
         inbox.questions.append((asker, text))
         inbox.hops = max(inbox.hops, hops + 1)
         queued_with = len(inbox.questions) - 1
         if inbox.timer is None:
             ctx = contextvars.copy_context()  # the owner's session binding rides into the child's context
-            inbox.timer = threading.Timer(cfg["coalesce_seconds"], ctx.run, (flush_peer_wake, owner, target_sid))
+            inbox.timer = threading.Timer(cfg["coalesce_seconds"], ctx.run, (flush_peer_wake, owner, target_sid, inbox.receipt_id))
             inbox.timer.daemon = True
             inbox.timer.start()
     return json.dumps({"action": "ask_peer", "subagent_id": target_sid, "status": "queued",
@@ -210,19 +265,31 @@ def _deliver_receipt(owner: Any, target_sid: str, inbox: _Inbox, status: str, de
     logger.info("peer wake receipt %s", json.dumps(receipt)[:300])
 
 
-def flush_peer_wake(owner: Any, target_sid: str) -> Optional[str]:
+def flush_peer_wake(owner: Any, target_sid: str, expected: str = "") -> Optional[str]:
     """Drain *target_sid*'s inbox into one owner continue (or a steer, if it is running). The tool result, or None.
     Every outcome is a receipt (``_deliver_receipt``): askers already returned ``queued`` and learn it here."""
-    from agent.subagents.continuation import continue_subagent
-    from agent.subagents.registry import steer_subagent
     st = _state(owner)
     with _lock:
-        inbox = st.inboxes.pop(target_sid, None)
-        if inbox is None or not inbox.questions:
+        inbox = st.inboxes.get(target_sid)
+        if inbox is None or not inbox.questions or (expected and expected != inbox.receipt_id):
             return None
+        st.draining[target_sid] = st.inboxes.pop(target_sid)
         if inbox.timer is not None:
             inbox.timer.cancel()
-        st.wakes[target_sid] = st.wakes.get(target_sid, 0) + 1
+    token = _drain.set(inbox)
+    try:
+        return _dispatch_inbox(owner, target_sid, inbox)
+    finally:
+        _drain.reset(token)
+        with _lock:
+            st.draining.pop(target_sid, None)
+            if inbox.admitted:
+                st.wakes[target_sid] = st.wakes.get(target_sid, 0) + 1
+
+
+def _dispatch_inbox(owner: Any, target_sid: str, inbox: _Inbox) -> str:
+    from agent.subagents.continuation import continue_subagent
+    from agent.subagents.registry import steer_subagent
     text = _labelled(inbox.questions)
     if steer_subagent(target_sid, text):
         _deliver_receipt(owner, target_sid, inbox, "steered", {})
@@ -234,7 +301,7 @@ def flush_peer_wake(owner: Any, target_sid: str) -> Optional[str]:
         parsed = json.loads(result)
     except (TypeError, ValueError):
         parsed = {}
-    if not isinstance(parsed, dict) or parsed.get("error"):
+    if not isinstance(parsed, dict) or parsed.get("status") != "dispatched" or not parsed.get("delegation_id"):
         reason = parsed.get("error") if isinstance(parsed, dict) else str(result)[:300]
         _deliver_receipt(owner, target_sid, inbox, "refused", {"reason": reason})
     else:

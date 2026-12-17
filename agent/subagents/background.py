@@ -723,21 +723,32 @@ def delegation_outcomes_for_session(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """``(failed, outcomes)`` from ONE durable read. ``failed`` is exactly ``failed_delegations_for_session``.
     ``outcomes`` is every finished task of the session's recent calls as ``{delegation_id, task_index, status}``,
-    so a fan-out card can settle after a process reload emptied the live roster. A call is never cut: no
-    per-task cap, and when the row read is full, calls that may have units past it are left out."""
+    so a fan-out card can settle after a process reload emptied the live roster. Oldest finished unit first,
+    the order a client's history appends live completions in, so a client bounding it by recency drops the
+    oldest calls. A call is never cut: no per-task cap, and when the row read is full, only calls whose units
+    in the read cover every one of their tasks are returned (an earlier unit may sit past the read)."""
     rows = _finished_rows(origin_ui_session_id, parent_session_id, _OUTCOME_ROW_LIMIT, now)
     failed = _failed_tasks(rows[:failed_limit], failed_limit)
     if len(rows) >= _OUTCOME_ROW_LIMIT:
-        # A unit past the read completed no later than the last row read, so its call was dispatched by then.
-        boundary = rows[-1].completed_at or 0
-        first_dispatch: dict[str, float] = {}
-        for row in rows:
-            call = _call_key(row.delegation_id)
-            first_dispatch[call] = min(first_dispatch.get(call, row.dispatched_at or 0), row.dispatched_at or 0)
-        rows = tuple(row for row in rows if first_dispatch[_call_key(row.delegation_id)] > boundary)
+        rows = _whole_calls(rows)
     outcomes = [{"delegation_id": row.delegation_id, "task_index": index, "status": status}
-                for row in rows for index, status, _entry, _result in _finished_tasks(row)]
+                for row in reversed(rows) for index, status, _entry, _result in _finished_tasks(row)]
     return failed, outcomes
+
+
+def _whole_calls(rows) -> tuple:
+    """The rows of each call whose units in ``rows`` together cover every task of the call. A unit's task
+    payload names the call-wide ``goals`` and the ``task_indexes`` it runs (absent: all of them)."""
+    covered: dict[str, set[int]] = {}
+    sizes: dict[str, int] = {}
+    for row in rows:
+        call, goals = _call_key(row.delegation_id), row.task.get("goals")
+        size = len(goals) if isinstance(goals, list) and goals else 1
+        sizes[call] = max(sizes.get(call, 0), size)
+        indexes = row.task.get("task_indexes")
+        covered.setdefault(call, set()).update(indexes if isinstance(indexes, list) else range(size))
+    whole = {call for call, size in sizes.items() if covered[call] >= set(range(size))}
+    return tuple(row for row in rows if _call_key(row.delegation_id) in whole)
 
 
 def _call_key(delegation_id: str) -> str:

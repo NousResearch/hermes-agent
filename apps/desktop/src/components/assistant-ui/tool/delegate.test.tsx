@@ -12,6 +12,7 @@ import {
   $subagentsBySession,
   clearSessionSubagents,
   pruneFinishedSessionSubagents,
+  reconcileSubagentSnapshot,
   recordDelegationOutcomes,
   upsertSubagent
 } from '@/store/subagents'
@@ -242,6 +243,32 @@ describe('delegate card after its children are pruned', () => {
     )
 
     expect(progressLine(card.container)).toBe('0 of 2 done · 1 running · 1 waiting')
+  })
+
+  // The roster stops listing a finished queued child while a sibling of its
+  // call still runs, so the store keeps that child queued; the durable store
+  // already knows how it ended, and that terminal outcome wins.
+  it('settles a queued child the roster omits from its terminal outcome', () => {
+    const child = (index: number, status: string) => ({
+      delegation_id: 'deleg_q',
+      goal: goals[index],
+      status,
+      subagent_id: `q-${index}`,
+      task_index: index
+    })
+
+    upsertSubagent(SESSION, child(0, 'running'), true, 'subagent.start')
+    upsertSubagent(SESSION, child(1, 'queued'), true, 'subagent.start')
+    reconcileSubagentSnapshot(SESSION, [child(0, 'running')])
+    recordDelegationOutcomes(SESSION, [{ delegation_id: 'deleg_q', task_index: 1, status: 'completed' }])
+
+    const card = renderCard(
+      { tasks: goals.map(goal => ({ goal })) },
+      { delegation_id: 'deleg_q', goals, status: 'dispatched' },
+      'call-q'
+    )
+
+    expect(progressLine(card.container)).toBe('1 of 2 done · 1 running')
   })
 
   // 33 one-child background calls: the oldest must stay settled both after its

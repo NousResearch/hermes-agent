@@ -258,7 +258,8 @@ export function mergeDelegateRows(
   return rows.map((row, index) => {
     const matched = byGoal[index] ?? (sameShape ? claim(c => ours(row, c) && c.taskIndex === index) : undefined)
 
-    return matched ? fromSubagent(matched, row.id, row.goal) : row
+    // The row keeps its call's id, so a durable outcome can still settle a live child left waiting.
+    return matched ? { ...fromSubagent(matched, row.id, row.goal), delegationId: row.delegationId } : row
   })
 }
 
@@ -287,9 +288,11 @@ export function settledOutcomesForCall(
  * Settle the parked rows of a background call from the durable outcomes the
  * session's `subagent.list` reported, after a renderer reload lost the live
  * children. Exact keys only: the row's own delegation id (async units of the
- * call included) and its task index. Only a row still `dispatched` after the
- * live/settled join changes, and only its status: an outcome carries no goal,
- * summary or session, so nothing is borrowed from another row.
+ * call included) and its task index. Only a row still waiting after the
+ * live/settled join changes (`dispatched`, or a `queued` child the roster no
+ * longer lists but kept while a sibling of its call runs): a terminal durable
+ * outcome is newer than any wait. Only its status changes: an outcome carries
+ * no goal, summary or session, so nothing is borrowed from another row.
  */
 export function applyDelegationOutcomes(
   rows: readonly DelegateRow[],
@@ -300,7 +303,7 @@ export function applyDelegationOutcomes(
   }
 
   return rows.map((row, index) => {
-    if (row.status !== 'dispatched' || !row.delegationId) {
+    if ((row.status !== 'dispatched' && row.status !== 'queued') || !row.delegationId) {
       return row
     }
 

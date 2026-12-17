@@ -489,6 +489,8 @@ export function recordDelegationOutcomes(sid: string, payloads: readonly Subagen
     return
   }
 
+  // `subagent.list` lists outcomes oldest first, so the newest calls sit last,
+  // where keepRecentCalls looks for them.
   const key = (item: DelegationTaskOutcome) => `${item.delegationId}\u0000${item.taskIndex}`
   const map = $delegationOutcomesBySession.get()
   const fresh = new Set(incoming.map(key))

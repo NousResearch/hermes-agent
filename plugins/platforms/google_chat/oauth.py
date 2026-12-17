@@ -48,7 +48,7 @@ _REQUIRED_PACKAGES = [
     "google-auth==2.63.6",
     "google-auth-oauthlib==1.5.0",
     "google-auth-httplib2==0.4.4",
-    "httplib2==0.32.0",
+    "httplib2==0.32.1",
     "pyasn1==0.6.5",
 ]
 

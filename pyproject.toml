@@ -522,7 +522,7 @@ google = [
   # must carry the same fixed floors as uv.lock and the runtime installers:
   # httplib2 0.32.0 (GHSA-j5g9-f88f-gfj3 decompression bomb DoS),
   # pyasn1 0.6.5, google-auth 2.55.1.
-  "httplib2==0.32.0",
+  "httplib2==0.32.1",
   "pyasn1==0.6.5",
 ]
 youtube = [

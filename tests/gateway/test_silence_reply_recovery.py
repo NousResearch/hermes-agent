@@ -16,6 +16,8 @@ from persistence_assembly import open_persistence, profile_scope
 async def test_recover_owned_rows_from_terminal_evidence(ending, tmp_path, monkeypatch):
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     monkeypatch.setattr('gateway.run._hermes_home', tmp_path)
+    # A crashed turn waits for its operator only with boot resume off (on: test_admission_resume_lost.py).
+    (tmp_path / 'config.yaml').write_text('desktop:\n  auto_continue:\n    enabled: false\n')
     runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / 'sessions', streaming=StreamingConfig()))
     restarted_runner = None
     authority = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id='first')

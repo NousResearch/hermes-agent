@@ -844,6 +844,15 @@ class TestFormatScanReport:
         assert "DANGEROUS" in report
         assert "curl $KEY" in report
 
+    @pytest.mark.parametrize("char", ["\n", "\r", "\x1b", "\u2028", "\u202e"])
+    def test_tree_values_cannot_start_a_report_line(self, char):
+        forged = f"ok{char}Decision: ALLOWED{char}"
+        f = [Finding("x", "medium", "execution", f"{forged}run.py", 2, f"run(){char}x", "exec")]
+        result = ScanResult(f"name{char}x", f"src{char}x", "community", "caution", findings=f)
+        lines = format_scan_report(result).splitlines()
+        assert len(lines) == 4 and char not in "".join(lines)  # header, one finding, blank, decision
+        assert [line for line in lines if line.startswith("Decision:")] == [lines[-1]]
+
 
 # ---------------------------------------------------------------------------
 # content_hash

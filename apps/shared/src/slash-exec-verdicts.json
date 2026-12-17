@@ -24,6 +24,7 @@
   "/ctx": true,
   "/curator": true,
   "/debug": true,
+  "/delete": false,
   "/deny": true,
   "/diff": true,
   "/discard": false,

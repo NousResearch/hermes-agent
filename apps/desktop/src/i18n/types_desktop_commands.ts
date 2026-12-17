@@ -40,4 +40,6 @@ export interface DesktopCommandNotices {
   timestampsUsage: string
   timestampsOn: string
   timestampsOff: string
+  deleteBusy: string
+  deleteNothing: string
 }

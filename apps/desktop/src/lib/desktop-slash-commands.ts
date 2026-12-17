@@ -77,6 +77,7 @@ export type DesktopActionId =
   | 'btw'
   | 'compress'
   | 'config'
+  | 'delete'
   | 'export'
   | 'handoff'
   | 'hatch'
@@ -224,6 +225,11 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     description: 'Branch the latest message into a new chat',
     aliases: ['/fork'],
     surface: action('branch')
+  },
+  {
+    name: '/delete',
+    description: 'Delete this chat session and start a fresh one',
+    surface: action('delete')
   },
   { name: '/yolo', description: 'Toggle YOLO — auto-approve dangerous commands', surface: action('yolo') },
   {

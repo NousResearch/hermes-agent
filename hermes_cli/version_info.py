@@ -13,13 +13,13 @@ from __future__ import annotations
 
 import json
 import logging
-import subprocess
 import threading
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
+from hermes_cli._subprocess_compat import bounded_probe_run
 from hermes_cli.steward import UPDATE_MECHANISMS
 from hermes_cli.update_channel import STABLE_TAG_RE
 from hermes_cli._startup_fast import project_root_str
@@ -71,12 +71,13 @@ def _git_unusable(cwd: Path | None = None) -> bool:
 def _run_git(repo_dir: Path, *args: str) -> str | None:
     if _git_unusable(repo_dir):
         return None
-    try:
-        result = subprocess.run(
-            ["git", *args], capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-            timeout=3, cwd=str(repo_dir), check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    # bounded_probe_run, not subprocess.run(timeout=3): on Windows run()'s post-timeout cleanup
+    # calls an *unbounded* communicate(), and killing the direct child can leave a git descendant
+    # (the bundled two-level launcher, a lazily-fetching child) holding duplicates of the captured
+    # pipes, so the reader threads never join and the probe never returns (#144964). It decodes with
+    # utf-8 / errors="replace" itself; the CLT guard above stays the cheap first answer.
+    result = bounded_probe_run(["git", *args], timeout=3, cwd=str(repo_dir))
+    if result is None:
         return None
     value = (result.stdout or "").strip()
     return value if result.returncode == 0 and value else None
@@ -224,18 +225,16 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
         return VersionInfo("unknown", "unknown", None, None, None, "git", False, None)
 
     def _dirty_probe() -> bool:
-        try:
-            # -uno: skip the untracked-file scan. Read-only probe takes no optional lock (#132089).
-            status_command = ["git", "--no-optional-locks", "status", "--porcelain"]
-            if not include_untracked:
-                status_command.append("-uno")
-            dirty_result = subprocess.run(
-                status_command, capture_output=True, stdin=subprocess.DEVNULL, text=True,
-                encoding="utf-8", errors="replace", timeout=3, cwd=str(repo_dir), check=False,
-            )
-            return dirty_result.returncode == 0 and bool((dirty_result.stdout or "").strip())
-        except (OSError, subprocess.SubprocessError):
-            return False
+        # -uno: skip the untracked-file scan. Read-only probe takes no optional lock (#132089).
+        status_command = ["git", "--no-optional-locks", "status", "--porcelain"]
+        if not include_untracked:
+            status_command.append("-uno")
+        # bounded_probe_run also takes the whole tree down on the timeout: `git status` is the
+        # probe most likely to have a live descendant (a lazy fetch), and a surviving one holds
+        # the captured pipes, so run()'s post-timeout communicate() never returns (#144964).
+        dirty_result = bounded_probe_run(status_command, timeout=3, cwd=str(repo_dir))
+        return (dirty_result is not None and dirty_result.returncode == 0
+                and bool((dirty_result.stdout or "").strip()))
 
     # Run independent git probes concurrently: status (~0.3s) and merged-tag walk (~0.8s) overlap,
     # and one log call supplies commit + short commit + commit timestamp instead of three spawns.

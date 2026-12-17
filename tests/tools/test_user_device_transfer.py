@@ -141,12 +141,18 @@ def test_nothing_reaches_the_computer_when_declined_turned_off_or_disconnected(b
         with device_transfer("transfer-task", "gmail_send_email", ["docs"]):
             pass
     assert declined.value.code == 4403
-    for state in ("withdrawn", "live"):
-        setattr(app, state, state == "withdrawn")
+    for withdrawn, live, code, cause in (
+        (True, True, 4403, "turned off"),
+        (False, False, 0, "not connected"),
+    ):
+        app.withdrawn, app.live = withdrawn, live
         assert not device_transfers_available("transfer-task")
-        with pytest.raises(DeviceRequestError):
+        with pytest.raises(DeviceRequestError) as refused:
             with device_transfer("transfer-task", "gmail_send_email", ["docs"]):
                 pass
+        assert refused.value.code == code
+        assert cause in refused.value.message
+        assert "Hermes Desktop" not in refused.value.message
     assert not app.execs()
 
 

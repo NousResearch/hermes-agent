@@ -111,14 +111,100 @@ def test_refine_refuses_and_keeps_files_when_the_route_cannot_see_them(monkeypat
     assert "cannot take image" in reply and not used and agent.spawned == []
 
 
-def test_refine_hands_native_media_to_the_fork(monkeypatch):
+def _wav(path, monkeypatch, seconds=1):
+    """A short WAV whose length is read from its header (no ffprobe subprocess in tests)."""
+    import wave
+    from agent import media_input
+    monkeypatch.setattr(media_input, "_probe", lambda _p: media_input._Probe(None, False, True))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * 8000 * seconds)
+    return str(path)
+
+
+def test_refine_hands_prepared_native_media_to_the_fork(tmp_path, monkeypatch):
     _runtime(monkeypatch, image=True, audio=True)
+    image = tmp_path / "a.png"
+    image.write_bytes(_PNG)
+    clip = _wav(tmp_path / "v.wav", monkeypatch)
     agent = _Agent()
-    _reply, used = _refine(agent, _event(("/x/a.png", "image/png"), ("/x/v.ogg", "audio/ogg")))
+    _reply, used = _refine(agent, _event((str(image), "image/png"), (clip, "audio/wav")))
     assert used and len(agent.spawned) == 1
     spawned = agent.spawned[0]
-    assert spawned["media"] == [("/x/a.png", "image/png"), ("/x/v.ogg", "audio/ogg")]
-    assert "/x/a.png" not in spawned["focus"]  # no vision_analyze path note for a fork without the tool
+    assert spawned["media"] == [(str(image), "image/png"), (clip, "audio/wav")]
+    assert isinstance(spawned["media"], br.PreparedReviewMedia)  # built before the acknowledgment
+    kinds = [part["type"] for part in spawned["media"].parts]
+    assert kinds.count("image_url") == 1 and kinds.count("input_audio") == 1
+    assert str(image) not in spawned["focus"]  # no vision_analyze path note for a fork without the tool
+
+
+def test_refine_refuses_everything_and_keeps_files_when_one_file_is_skipped(tmp_path, monkeypatch):
+    _runtime(monkeypatch, image=True)
+    image = tmp_path / "a.png"
+    image.write_bytes(_PNG)
+    agent = _Agent()
+    reply, used = _refine(agent, _event((str(image), "image/png"), (str(tmp_path / "gone.png"), "image/png")))
+    assert "gone.png" in reply and "nothing was started" in reply
+    assert not used and agent.spawned == []
+
+
+def test_fork_sends_the_prepared_parts_without_rereading(tmp_path, monkeypatch):
+    _runtime(monkeypatch, image=True)
+    image = tmp_path / "a.png"
+    image.write_bytes(_PNG)
+    prepared = br.prepare_review_media(SimpleNamespace(), [(str(image), "image/png")])
+    image.unlink()  # the file is gone by the time the fork runs: the prepared bytes still go out
+    monkeypatch.setattr(br, "_review_media_modes", lambda *a, **k: pytest.fail("re-resolved the route"))
+    msg = br._review_user_message(SimpleNamespace(), "review prompt", prepared)
+    assert msg[0]["text"].startswith("review prompt\n\n[Image attached at: ")
+    assert msg[1:] == prepared.parts and msg[1]["type"] == "image_url"
+    target, _ = br.spawn_background_review_thread(SimpleNamespace(), [], focus="f", task_cfg={}, explicit=True,
+                                                  media=prepared)
+    seen = {}
+    monkeypatch.setattr(br, "_run_review_in_thread", lambda *a, **k: seen.update(k))
+    target()
+    assert seen["media"] is prepared
+
+
+def test_clip_only_hints_follow_the_prompt(tmp_path, monkeypatch):
+    _runtime(monkeypatch, audio=True)
+    clip = _wav(tmp_path / "v.wav", monkeypatch)
+    prepared = br.prepare_review_media(SimpleNamespace(), [(clip, "audio/wav")])
+    msg = br._review_user_message(SimpleNamespace(), "P", prepared)
+    assert msg[0]["text"].startswith("P\n\n[Audio attached at: ") and msg[1]["type"] == "input_audio"
+
+
+def test_cold_refine_prepares_before_spawning_and_refuses_on_skip(tmp_path, monkeypatch):
+    import contextlib
+    from gateway import session_cold_review as cold
+    _runtime(monkeypatch, image=True)
+    parent = _Agent()
+
+    @contextlib.contextmanager
+    def fake_parent(*_a):
+        yield parent
+    monkeypatch.setattr(cold, "cold_review_parent", fake_parent)
+    import sys
+    import types
+    fake_run = types.ModuleType("gateway.run")  # the real module's import touches the live hermes home
+    fake_run._interim_metadata = lambda m: m
+    fake_run._non_conversational_metadata = lambda m, platform=None: m
+    monkeypatch.setitem(sys.modules, "gateway.run", fake_run)
+    runner = SimpleNamespace(_delivery_adapter_for=lambda s: None, _thread_metadata_for_source=lambda s: {})
+    src = SimpleNamespace(platform=None, chat_id="c")
+    image = tmp_path / "a.png"
+    image.write_bytes(_PNG)
+
+    async def run(media):
+        return await cold.start_cold_refine(runner, src, "k", "sid", [{"role": "user", "content": "hi"}], "f",
+                                            media=media)
+    with pytest.raises(br.ReviewMediaUnavailable):
+        asyncio.run(run([(str(image), "image/png"), (str(tmp_path / "gone.png"), "image/png")]))
+    assert parent.spawned == []
+    asyncio.run(run([(str(image), "image/png")]))
+    assert isinstance(parent.spawned[0]["media"], br.PreparedReviewMedia) and parent.spawned[0]["media"].parts
 
 
 def test_refine_without_files_is_unchanged(monkeypatch):

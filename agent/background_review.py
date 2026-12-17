@@ -1362,6 +1362,10 @@ def check_review_media(agent: Any, media: list[tuple[str, str]], task_cfg: Optio
     rt = _resolve_review_runtime(agent, task_cfg)
     requested = "" if rt.get("routed") else (getattr(agent, "requested_provider", "") or "")
     modes = _review_media_modes(rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested)
+    _refuse_missing(rt, kinds, modes)
+
+
+def _refuse_missing(rt: dict[str, Any], kinds: list[str], modes: dict[str, str]) -> None:
     missing = [kind for kind in kinds if modes[kind] != "native"]
     if missing:
         raise ReviewMediaUnsupported(
@@ -1370,23 +1374,83 @@ def check_review_media(agent: Any, media: list[tuple[str, str]], task_cfg: Optio
             "nothing was started; send the files in a normal turn or switch to a model that accepts them")
 
 
-def _review_user_message(review_agent: Any, text: str, media: Optional[list[tuple[str, str]]]) -> Any:
-    """The fork's user message: ``text``, plus native parts for ``/refine`` evidence (``media``,
-    pre-checked by :func:`check_review_media`). A clip that cannot be prepared is named in the text."""
+class ReviewMediaUnavailable(ReviewMediaUnsupported):
+    """A ``/refine`` attachment could not be prepared (unreadable, too long, no ffmpeg...). The whole
+    review is refused rather than run on part of the evidence, so the client keeps every file."""
+
+
+_HINT_SENTINEL = "\x00review-media\x00"
+
+
+class PreparedReviewMedia(list):
+    """``/refine`` evidence already turned into native request parts: still the ``(path, mime)`` pairs
+    (a list), plus ``parts`` (the non-text parts) and ``hints`` (the text appended to the prompt). Built
+    once before the command is acknowledged; the fork sends exactly these parts, so no file is read
+    again after the client was told its attachments were used."""
+
+    def __init__(self, pairs, parts, hints):
+        super().__init__(pairs)
+        self.parts = list(parts)
+        self.hints = hints
+
+
+def _media_arg(media: Any) -> Any:
+    """A copy of ``media`` for a thread hand-off that keeps prepared parts (``list()`` would drop them)."""
+    if isinstance(media, PreparedReviewMedia):
+        return media
+    return list(media) if media else media
+
+
+def _prepare_media_parts(media: list[tuple[str, str]], modes: dict[str, str]) -> PreparedReviewMedia:
     natives = {kind: [p for p, mime in media or [] if _media_kind_of(mime) == kind] for kind in _NATIVE_MEDIA_KINDS}
     if not any(natives.values()):
-        return text
-    modes = _review_media_modes(getattr(review_agent, "provider", "") or "", getattr(review_agent, "model", "") or "",
-                                getattr(review_agent, "api_mode", "") or "",
-                                getattr(review_agent, "requested_provider", "") or "")
+        return PreparedReviewMedia(media or [], [], "")
     from agent.media_input import build_native_media_parts
     parts, skipped = build_native_media_parts(
-        text, natives["image"], audio_paths=natives["audio"], video_paths=natives["video"],
-        video_audio=modes["audio"] == "native")
-    if skipped and parts and parts[0].get("type") == "text":
-        notes = "\n".join(f"[An attached file could not be sent ({reason}): {path}]" for path, reason in skipped)
-        parts[0] = {"type": "text", "text": f"{notes}\n\n{parts[0]['text']}"}
-    return parts if any(p.get("type") != "text" for p in parts) else (parts[0]["text"] if parts else text)
+        _HINT_SENTINEL, natives["image"], audio_paths=natives["audio"], video_paths=natives["video"],
+        video_audio=modes.get("audio") == "native")
+    if skipped:
+        names = "; ".join(f"{path} ({reason})" for path, reason in skipped)
+        raise ReviewMediaUnavailable(
+            f"an attachment could not be prepared for the review: {names} — nothing was started; "
+            "the files stay attached")
+    head = parts[0]["text"] if parts and parts[0].get("type") == "text" else _HINT_SENTINEL
+    hints = head[len(_HINT_SENTINEL):] if head.startswith(_HINT_SENTINEL) else f"\n\n{head}"
+    return PreparedReviewMedia(media, [part for part in parts[1:]], hints)
+
+
+def prepare_review_media(agent: Any, media: list[tuple[str, str]],
+                         task_cfg: Optional[dict[str, Any]] = None) -> PreparedReviewMedia:
+    """Check ``media`` against the review fork's route (:func:`check_review_media`) and build every
+    native part now. Raises :class:`ReviewMediaUnsupported` (route) or :class:`ReviewMediaUnavailable`
+    (any file skipped) before anything starts; callers acknowledge ``/refine`` only after this returns
+    and pass the result as the fork's ``media``."""
+    if isinstance(media, PreparedReviewMedia):
+        return media
+    kinds = sorted({k for _p, mime in media or [] if (k := _media_kind_of(mime))})
+    if not kinds:
+        return PreparedReviewMedia(media or [], [], "")
+    rt = _resolve_review_runtime(agent, task_cfg)
+    requested = "" if rt.get("routed") else (getattr(agent, "requested_provider", "") or "")
+    modes = _review_media_modes(rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested)
+    _refuse_missing(rt, kinds, modes)
+    return _prepare_media_parts(list(media), modes)
+
+
+def _review_user_message(review_agent: Any, text: str, media: Optional[list[tuple[str, str]]]) -> Any:
+    """The fork's user message: ``text``, plus native parts for ``/refine`` evidence. ``media`` prepared
+    by :func:`prepare_review_media` is sent as built; raw pairs are prepared here on the fork's route
+    and a file that cannot be sent fails the review instead of running it on partial evidence."""
+    if not isinstance(media, PreparedReviewMedia):
+        if not any(_media_kind_of(mime) for _p, mime in media or []):
+            return text
+        modes = _review_media_modes(getattr(review_agent, "provider", "") or "", getattr(review_agent, "model", "") or "",
+                                    getattr(review_agent, "api_mode", "") or "",
+                                    getattr(review_agent, "requested_provider", "") or "")
+        media = _prepare_media_parts(list(media), modes)
+    if not media.parts:
+        return text
+    return [{"type": "text", "text": f"{text}{media.hints}"}, *media.parts]
 
 
 def _run_review_fork(
@@ -1608,7 +1672,7 @@ def spawn_background_review_thread(
         )
 
     def _target() -> None:  # resolves _run_review_in_thread at call time (tests patch it)
-        kwargs = {"media": list(media)} if media else {}  # (tests patch with the historical signature)
+        kwargs = {"media": _media_arg(media)} if media else {}  # (tests patch with the historical signature)
         _run_review_in_thread(
             agent, messages_snapshot, prompt, task_cfg=task_cfg, review_run=review_run,
             review_memory=review_memory, explicit=explicit, **kwargs)
@@ -1620,10 +1684,13 @@ __all__ = [
     "_COMBINED_REVIEW_PROMPT",
     "_MEMORY_REVIEW_PROMPT",
     "_SKILL_REVIEW_PROMPT",
+    "PreparedReviewMedia",
+    "ReviewMediaUnavailable",
     "ReviewMediaUnsupported",
     "build_memory_write_metadata",
     "check_review_media",
     "load_background_review_settings",
+    "prepare_review_media",
     "spawn_background_review_thread",
     "summarize_background_review_actions",
 ]

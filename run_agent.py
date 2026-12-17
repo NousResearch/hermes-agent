@@ -822,7 +822,8 @@ class AIAgent(
                       review_memory=review_memory, review_skills=review_skills, focus=focus, task_cfg=task_cfg,
                       explicit=explicit)
         if media:  # /refine evidence ((path, mime) pairs) the fork reads natively; explicit, never deferred
-            kwargs["media"] = list(media)
+            from agent.background_review import _media_arg
+            kwargs["media"] = _media_arg(media)  # keeps parts prepare_review_media built
         from agent.voice_turn_route import review_reasoning_scope
         with review_reasoning_scope(self):
             if focus is None and not explicit and _review_should_defer(self, task_cfg):

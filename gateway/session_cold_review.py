@@ -126,13 +126,14 @@ def start_cold_refine(runner, source, session_key, session_id, history, focus, *
         try:
             with cold_review_parent(runner, source, session_key, session_id) as parent:
                 parent.background_review_callback = deliver
-                if media:
-                    from agent.background_review import check_review_media
-                    check_review_media(parent, media)
+                prepared = None
+                if media:  # built here, before the future resolves; the fork sends these parts
+                    from agent.background_review import prepare_review_media
+                    prepared = prepare_review_media(parent, media)
                 parent._spawn_background_review(
                     messages_snapshot=history, review_memory=True,
                     review_skills="skill_manage" in getattr(parent, "valid_tool_names", set()), focus=focus or None,
-                    explicit=True, **({"media": list(media)} if media else {}))
+                    explicit=True, **({"media": prepared} if prepared else {}))
                 started.set_result(None)
                 run = getattr(parent, "_background_review_run", None)
                 if run is not None:

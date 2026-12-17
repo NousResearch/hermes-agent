@@ -16,8 +16,8 @@ use hermes_agent::{
 };
 use hermes_core::{
     ApprovalMode, DEFAULT_PROFILE, GatewayConfig, HermesConfig, HermesError, HermesHome,
-    HermesResult, Message, Role, SecretScope, SessionId, SessionMetadata, ThemeName,
-    validate_profile_name,
+    HermesResult, McpServerConfig, Message, Role, SecretScope, SessionId, SessionMetadata,
+    ThemeName, validate_profile_name,
 };
 use hermes_cron::{CronExpr, CronScheduler, JobExecutor, MissedRunPolicy, parse_schedule_input};
 use hermes_gateway::{
@@ -25,7 +25,7 @@ use hermes_gateway::{
     TelegramPollerConfig, TurnControls,
 };
 use hermes_providers::{ModelCatalog, ModelInfo};
-use hermes_security::PairingGate;
+use hermes_security::{PairingGate, SsrfPolicy};
 use hermes_skills::SkillFrontmatter;
 use hermes_storage::{MemoryEntry, StateStore};
 use hermes_tui::Palette;
@@ -42,8 +42,9 @@ use crate::driver::{AgentTuiDriver, InteractiveApprovalHandler};
 use crate::output::{Printer, redact_display_text, redact_value, redacted_config_value};
 use crate::{
     ChatArguments, CheckpointsCommand, Cli, Command, ConfigCommand, CronCommand, GatewayCommand,
-    McpCommand, MemoryCommand, ModelCommand, PairingCommand, ProfileCommand, SessionExportFormat,
-    SessionsCommand, SkillsCommand, ThemeCommand, ToolsCommand, commands_extra, doctor,
+    McpAddArguments, McpCommand, MemoryCommand, ModelCommand, PairingCommand, ProfileCommand,
+    SessionExportFormat, SessionsCommand, SkillsCommand, ThemeCommand, ToolsCommand,
+    commands_extra, doctor,
 };
 
 /// Maximum Unicode scalar values accepted for `sessions fork --title`.
@@ -54,7 +55,7 @@ const MAX_SESSION_EXPORT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SESSION_EXPORT_MESSAGES: usize = 10_000;
 /// Maximum Unicode scalar values preserved in redacted CLI error messages.
 const MAX_CLI_ERROR_CHARS: usize = 256;
-/// Maximum byte length accepted for strict CLI identifiers (platforms, senders).
+/// Maximum byte length accepted for strict CLI identifiers (platforms, senders, MCP names/tools).
 const MAX_CLI_IDENTIFIER_BYTES: usize = 128;
 /// Maximum profile entries returned by `hermes profile list`.
 const MAX_PROFILE_LIST_ENTRIES: usize = 1_000;
@@ -62,6 +63,18 @@ const MAX_PROFILE_LIST_ENTRIES: usize = 1_000;
 const MAX_PROFILE_SCAN_ENTRIES: usize = 10_000;
 /// Maximum allowlisted pairing entries returned by `hermes pairing list`.
 const MAX_PAIRING_LIST_ENTRIES: usize = 1_000;
+/// Maximum configured MCP servers permitted when inserting via `hermes mcp add`.
+const MAX_MCP_SERVERS: usize = 64;
+/// Maximum command binary bytes accepted by `hermes mcp add --command`.
+const MAX_MCP_COMMAND_BYTES: usize = 512;
+/// Maximum arguments accepted by `hermes mcp add --arg`.
+const MAX_MCP_ARGS: usize = 64;
+/// Maximum byte length per argument accepted by `hermes mcp add --arg`.
+const MAX_MCP_ARG_BYTES: usize = 1_024;
+/// Maximum endpoint URL bytes accepted by `hermes mcp add --url`.
+const MAX_MCP_URL_BYTES: usize = 2_048;
+/// Maximum pinned tool digests per MCP server inserted via `hermes mcp pin`.
+const MAX_MCP_SERVER_PINS: usize = 256;
 
 /// Execute parsed CLI arguments using `output` for all normal command output.
 pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<()> {
@@ -1570,7 +1583,20 @@ fn run_profile_list(
     limit: usize,
     printer: &mut Printer<'_>,
 ) -> HermesResult<()> {
-    let base_is_dir = probe_dir_nofollow(base_dir)? == DirProbe::Dir;
+    let base_is_dir = match probe_dir_nofollow(base_dir)? {
+        DirProbe::Dir => true,
+        DirProbe::Missing => false,
+        DirProbe::Symlink => {
+            return Err(HermesError::Security(
+                "refusing symlink profile directory".to_owned(),
+            ));
+        }
+        DirProbe::NotDir => {
+            return Err(HermesError::Validation(
+                "profile root must be a directory".to_owned(),
+            ));
+        }
+    };
     let mut names = BTreeSet::new();
     let mut truncated = false;
     if active == DEFAULT_PROFILE || base_is_dir {
@@ -1583,7 +1609,16 @@ fn run_profile_list(
     }
     if base_is_dir {
         let profiles_dir = base_dir.join("profiles");
-        if probe_dir_nofollow(&profiles_dir)? == DirProbe::Dir {
+        let profiles_is_dir = match probe_dir_nofollow(&profiles_dir)? {
+            DirProbe::Dir => true,
+            DirProbe::Missing | DirProbe::NotDir => false,
+            DirProbe::Symlink => {
+                return Err(HermesError::Security(
+                    "refusing symlink profiles directory".to_owned(),
+                ));
+            }
+        };
+        if profiles_is_dir {
             let reader = fs::read_dir(&profiles_dir).map_err(|error| {
                 HermesError::Io(std::io::Error::new(
                     error.kind(),
@@ -1759,10 +1794,11 @@ fn run_pairing_list(
             && !platform.is_empty()
             && !sender.is_empty()
         {
-            if platform_filter.is_some_and(|want| want != platform) {
+            let normalized_platform = platform.to_ascii_lowercase();
+            if platform_filter.is_some_and(|want| want != normalized_platform) {
                 continue;
             }
-            unique.insert((platform.to_owned(), sender.to_owned()));
+            unique.insert((normalized_platform, sender.to_owned()));
         } else {
             ignored_bare_count = ignored_bare_count.saturating_add(1);
         }
@@ -1781,6 +1817,7 @@ fn run_pairing_list(
         .collect();
     let pairing_secret_configured = secrets.get("HERMES_PAIRING_SECRET").is_some();
     let allow_admin_from_count = config.gateway.allow_admin_from.len();
+    let safe_filter = platform_filter.map(|filter| scrub_cli_text(filter, secrets, true));
     if printer.json {
         let rows: Vec<Value> = visible
             .iter()
@@ -1788,7 +1825,7 @@ fn run_pairing_list(
             .collect();
         return printer.value(&json!({
             "source": "gateway.allow_from",
-            "platform_filter": platform_filter,
+            "platform_filter": safe_filter,
             "count": rows.len(),
             "total_count": total_count,
             "truncated": truncated,
@@ -1801,7 +1838,7 @@ fn run_pairing_list(
         }));
     }
     if visible.is_empty() {
-        if let Some(filter) = platform_filter {
+        if let Some(filter) = safe_filter {
             printer.line(&format!(
                 "No allowlisted paired senders configured for platform {filter}."
             ))?;
@@ -1832,10 +1869,14 @@ fn run_pairing_revoke(
     sender_id: &str,
     printer: &mut Printer<'_>,
 ) -> HermesResult<()> {
-    let target = format!("{platform}:{sender_id}");
     let mut config = environment.config.clone();
     let before = config.gateway.allow_from.len();
-    config.gateway.allow_from.retain(|entry| entry != &target);
+    config.gateway.allow_from.retain(|entry| {
+        let Some((entry_platform, entry_sender)) = entry.split_once(':') else {
+            return true;
+        };
+        !(entry_platform.eq_ignore_ascii_case(platform) && entry_sender == sender_id)
+    });
     let removed = before.saturating_sub(config.gateway.allow_from.len());
     if removed == 0 {
         return Err(HermesError::NotFound(
@@ -2646,46 +2687,449 @@ async fn run_acp(cli: &Cli) -> HermesResult<()> {
 
 fn run_mcp(cli: &Cli, command: &McpCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
     match command {
-        McpCommand::List => {
-            let environment = Environment::load(cli)?;
-            let servers: Vec<Value> = environment
-                .config
-                .mcp_servers
-                .iter()
-                .map(|(name, server)| {
-                    json!({
-                        "name": name,
-                        "transport": server.transport,
-                        "enabled": server.enabled,
-                        "has_command": server.command.is_some(),
-                        "argument_count": server.args.len(),
-                        "has_endpoint": server.url.is_some(),
-                        "pinned_tool_count": server.pinned_tool_hashes.len(),
-                    })
-                })
-                .collect();
-            if printer.json {
-                printer.value(&json!({ "count": servers.len(), "servers": servers }))
-            } else if servers.is_empty() {
-                printer.line("No MCP servers configured.")
-            } else {
-                for (name, server) in &environment.config.mcp_servers {
-                    printer.line(&format!(
-                        "{:<24} {:<8} {}  {} argument(s), {} pinned tool(s)",
-                        name,
-                        server.transport,
-                        if server.enabled {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        },
-                        server.args.len(),
-                        server.pinned_tool_hashes.len()
-                    ))?;
-                }
-                Ok(())
-            }
+        McpCommand::List => run_mcp_list(cli, printer),
+        McpCommand::Add(args) => run_mcp_add(cli, args, printer),
+        McpCommand::Remove { name } => run_mcp_remove(cli, name, printer),
+        McpCommand::Pin { name, tool, sha256 } => run_mcp_pin(cli, name, tool, sha256, printer),
+        McpCommand::Unpin { name, tool } => run_mcp_unpin(cli, name, tool, printer),
+    }
+}
+
+fn validate_mcp_server_name(raw: &str) -> HermesResult<String> {
+    let trimmed = validate_strict_identifier(raw, "MCP server name")?;
+    if trimmed == "."
+        || trimmed == ".."
+        || !trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(HermesError::Validation(
+            "invalid MCP server name: expected 1..=128 ASCII [A-Za-z0-9_.-] characters".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_mcp_transport(raw: &str) -> HermesResult<String> {
+    let trimmed = validate_strict_identifier(raw, "transport")?;
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "stdio" | "http" | "https" | "sse" => Ok(lower),
+        _ => Err(HermesError::Validation(
+            "invalid MCP transport: expected stdio, http, https, or sse".to_owned(),
+        )),
+    }
+}
+
+fn validate_mcp_command(raw: &str) -> HermesResult<String> {
+    if raw
+        .chars()
+        .any(|character| character.is_control() || is_bidi_char(character))
+    {
+        return Err(HermesError::Validation(
+            "MCP command must not contain control or bidi characters".to_owned(),
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(HermesError::Validation(
+            "MCP command must not be empty".to_owned(),
+        ));
+    }
+    if trimmed.len() > MAX_MCP_COMMAND_BYTES {
+        return Err(HermesError::Validation(format!(
+            "MCP command must be at most {MAX_MCP_COMMAND_BYTES} bytes"
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_mcp_args(args: &[String]) -> HermesResult<Vec<String>> {
+    if args.len() > MAX_MCP_ARGS {
+        return Err(HermesError::Validation(format!(
+            "MCP server accepts at most {MAX_MCP_ARGS} arguments"
+        )));
+    }
+    for arg in args {
+        if arg.len() > MAX_MCP_ARG_BYTES {
+            return Err(HermesError::Validation(format!(
+                "MCP argument must be at most {MAX_MCP_ARG_BYTES} bytes"
+            )));
         }
+        if arg
+            .chars()
+            .any(|character| character.is_control() || is_bidi_char(character))
+        {
+            return Err(HermesError::Validation(
+                "MCP argument must not contain control or bidi characters".to_owned(),
+            ));
+        }
+    }
+    Ok(args.to_vec())
+}
+
+fn is_loopback_host(host: Option<&str>) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let unbracketed = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    unbracketed
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|addr| addr.to_canonical().is_loopback())
+}
+
+fn validate_mcp_url(raw: &str, transport: &str, allow_private: bool) -> HermesResult<String> {
+    if raw
+        .chars()
+        .any(|character| character.is_control() || is_bidi_char(character))
+    {
+        return Err(HermesError::Validation(
+            "MCP endpoint URL must not contain control or bidi characters".to_owned(),
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_MCP_URL_BYTES {
+        return Err(HermesError::Validation(format!(
+            "MCP endpoint URL must be 1..={MAX_MCP_URL_BYTES} bytes"
+        )));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(HermesError::Validation(
+            "MCP endpoint URL must not contain whitespace".to_owned(),
+        ));
+    }
+    let parsed = SsrfPolicy::validate_url(trimmed, allow_private).map_err(|_| {
+        HermesError::Security("MCP endpoint URL rejected by SSRF policy".to_owned())
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(HermesError::Validation(
+            "MCP endpoint URL must not contain embedded credentials".to_owned(),
+        ));
+    }
+    if parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+    {
+        return Err(HermesError::Validation(
+            "MCP endpoint URL must not contain a query string or fragment".to_owned(),
+        ));
+    }
+    let allows_plaintext =
+        matches!(transport, "http" | "sse") && allow_private && is_loopback_host(parsed.host_str());
+    if parsed.scheme() != "https" && !allows_plaintext {
+        return Err(HermesError::Validation(
+            "MCP endpoint URL must use https (plaintext http is only permitted for loopback with --allow-private)"
+                .to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_mcp_bearer_token_env(raw: &str) -> HermesResult<String> {
+    let trimmed = validate_strict_identifier(raw, "bearer_token_env")?;
+    let valid = trimmed
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_uppercase() || byte == b'_')
+        && trimmed
+            .bytes()
+            .skip(1)
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
+    if !valid {
+        return Err(HermesError::Validation(
+            "invalid bearer_token_env: expected 1..=128 ASCII [A-Z_][A-Z0-9_]* characters"
+                .to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_mcp_pin_sha256(raw: &str) -> HermesResult<String> {
+    let trimmed = validate_strict_identifier(raw, "sha256")?;
+    let hex_part = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+        .unwrap_or(trimmed);
+    if hex_part.len() != 64 || !hex_part.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(HermesError::Validation(
+            "invalid sha256 digest: expected 64 ASCII hex characters (optional sha256: prefix)"
+                .to_owned(),
+        ));
+    }
+    Ok(hex_part.to_ascii_lowercase())
+}
+
+fn validate_mcp_config_entry(
+    config: &HermesConfig,
+    name: &str,
+    server: &McpServerConfig,
+) -> HermesResult<()> {
+    // Probe with `enabled = true` because `HermesConfig::validate` skips disabled MCP entries.
+    let mut probe = config.clone();
+    let mut enabled_server = server.clone();
+    enabled_server.enabled = true;
+    probe.mcp_servers.insert(name.to_owned(), enabled_server);
+    probe.validate().map_err(|_| {
+        HermesError::Validation(
+            "MCP server configuration rejected (check transport and bearer_token_env allowlist)"
+                .to_owned(),
+        )
+    })
+}
+
+fn save_mcp_config(environment: &Environment, config: &HermesConfig) -> HermesResult<()> {
+    config
+        .validate()
+        .map_err(|_| HermesError::Validation("MCP server configuration is invalid".to_owned()))?;
+    reject_symlink_or_nonregular_file(&environment.home.config_file(), "config file")?;
+    environment
+        .save_config(config)
+        .map_err(|err| redact_cli_error(err, &environment.secrets))
+}
+
+fn run_mcp_list(cli: &Cli, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let environment = Environment::load(cli)?;
+    let servers: Vec<Value> = environment
+        .config
+        .mcp_servers
+        .iter()
+        .map(|(name, server)| {
+            json!({
+                "name": name,
+                "transport": server.transport,
+                "enabled": server.enabled,
+                "has_command": server.command.is_some(),
+                "argument_count": server.args.len(),
+                "has_endpoint": server.url.is_some(),
+                "pinned_tool_count": server.pinned_tool_hashes.len(),
+            })
+        })
+        .collect();
+    if printer.json {
+        printer.value(&json!({ "count": servers.len(), "servers": servers }))
+    } else if servers.is_empty() {
+        printer.line("No MCP servers configured.")
+    } else {
+        for (name, server) in &environment.config.mcp_servers {
+            printer.line(&format!(
+                "{:<24} {:<8} {}  {} argument(s), {} pinned tool(s)",
+                name,
+                server.transport,
+                if server.enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                },
+                server.args.len(),
+                server.pinned_tool_hashes.len()
+            ))?;
+        }
+        Ok(())
+    }
+}
+
+fn run_mcp_add(cli: &Cli, args: &McpAddArguments, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let _active = validate_active_profile_arg(cli)?;
+    let name = validate_mcp_server_name(&args.name)?;
+    let transport = validate_mcp_transport(&args.transport)?;
+    let is_stdio = transport == "stdio";
+    let (command, command_args, url) = if is_stdio {
+        if args.url.is_some() {
+            return Err(HermesError::Validation(
+                "--url is not allowed for stdio transport".to_owned(),
+            ));
+        }
+        let raw_command = args.command.as_deref().ok_or_else(|| {
+            HermesError::Validation("--command is required for stdio transport".to_owned())
+        })?;
+        let command = validate_mcp_command(raw_command)?;
+        let validated_args = validate_mcp_args(&args.args)?;
+        (Some(command), validated_args, None)
+    } else {
+        if args.command.is_some() || !args.args.is_empty() {
+            return Err(HermesError::Validation(
+                "--command and --arg are not allowed for HTTP/HTTPS/SSE transport".to_owned(),
+            ));
+        }
+        let raw_url = args.url.as_deref().ok_or_else(|| {
+            HermesError::Validation("--url is required for HTTP/HTTPS/SSE transport".to_owned())
+        })?;
+        let validated_url = validate_mcp_url(raw_url, &transport, args.allow_private)?;
+        (None, Vec::new(), Some(validated_url))
+    };
+    let bearer_token_env = args
+        .bearer_token_env
+        .as_deref()
+        .map(validate_mcp_bearer_token_env)
+        .transpose()?;
+
+    let environment =
+        Environment::load(cli).map_err(|err| redact_cli_error(err, &SecretScope::in_memory()))?;
+    let mut config = environment.config.clone();
+    let existed = config.mcp_servers.contains_key(&name);
+    if existed && !args.overwrite {
+        return Err(HermesError::Conflict(
+            "MCP server already exists (pass --overwrite to replace)".to_owned(),
+        ));
+    }
+    if !existed && config.mcp_servers.len() >= MAX_MCP_SERVERS {
+        return Err(HermesError::Validation(format!(
+            "cannot configure more than {MAX_MCP_SERVERS} MCP servers"
+        )));
+    }
+    let server = McpServerConfig {
+        transport,
+        command,
+        args: command_args,
+        url,
+        bearer_token_env,
+        require_pinned_tools: args.require_pinned_tools,
+        enabled: !args.disabled,
+        allow_private: args.allow_private,
+        ..McpServerConfig::default()
+    };
+    validate_mcp_config_entry(&config, &name, &server)?;
+    config.mcp_servers.insert(name.clone(), server.clone());
+    save_mcp_config(&environment, &config)?;
+
+    let action = if existed { "updated" } else { "added" };
+    let safe_name = scrub_cli_text(&name, &environment.secrets, true);
+    if printer.json {
+        printer.value(&json!({
+            "action": action,
+            "name": safe_name,
+            "transport": server.transport,
+            "enabled": server.enabled,
+            "has_command": server.command.is_some(),
+            "argument_count": server.args.len(),
+            "has_endpoint": server.url.is_some(),
+            "allow_private": server.allow_private,
+            "require_pinned_tools": server.require_pinned_tools,
+        }))
+    } else {
+        printer.line(&format!(
+            "{action} MCP server {safe_name} (transport={}, enabled={}, args={}, has_endpoint={}).",
+            server.transport,
+            server.enabled,
+            server.args.len(),
+            server.url.is_some()
+        ))
+    }
+}
+
+fn run_mcp_remove(cli: &Cli, raw_name: &str, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let _active = validate_active_profile_arg(cli)?;
+    let name = validate_mcp_server_name(raw_name)?;
+    let environment =
+        Environment::load(cli).map_err(|err| redact_cli_error(err, &SecretScope::in_memory()))?;
+    let mut config = environment.config.clone();
+    if config.mcp_servers.remove(&name).is_none() {
+        return Err(HermesError::NotFound("MCP server not found".to_owned()));
+    }
+    save_mcp_config(&environment, &config)?;
+    let safe_name = scrub_cli_text(&name, &environment.secrets, true);
+    if printer.json {
+        printer.value(&json!({
+            "action": "removed",
+            "name": safe_name,
+            "removed": true,
+        }))
+    } else {
+        printer.line(&format!("Removed MCP server {safe_name}."))
+    }
+}
+
+fn run_mcp_pin(
+    cli: &Cli,
+    raw_name: &str,
+    raw_tool: &str,
+    raw_sha256: &str,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let _active = validate_active_profile_arg(cli)?;
+    let name = validate_mcp_server_name(raw_name)?;
+    let tool = validate_strict_identifier(raw_tool, "tool name")?.to_owned();
+    let sha256 = validate_mcp_pin_sha256(raw_sha256)?;
+    let environment =
+        Environment::load(cli).map_err(|err| redact_cli_error(err, &SecretScope::in_memory()))?;
+    let mut config = environment.config.clone();
+    let Some(server) = config.mcp_servers.get(&name).cloned() else {
+        return Err(HermesError::NotFound("MCP server not found".to_owned()));
+    };
+    let mut updated = server;
+    if !updated.pinned_tool_hashes.contains_key(&tool)
+        && updated.pinned_tool_hashes.len() >= MAX_MCP_SERVER_PINS
+    {
+        return Err(HermesError::Validation(format!(
+            "cannot pin more than {MAX_MCP_SERVER_PINS} tools per MCP server"
+        )));
+    }
+    updated
+        .pinned_tool_hashes
+        .insert(tool.clone(), sha256.clone());
+    validate_mcp_config_entry(&config, &name, &updated)?;
+    let pinned_count = updated.pinned_tool_hashes.len();
+    config.mcp_servers.insert(name.clone(), updated);
+    save_mcp_config(&environment, &config)?;
+    let safe_name = scrub_cli_text(&name, &environment.secrets, true);
+    let safe_tool = scrub_cli_text(&tool, &environment.secrets, true);
+    if printer.json {
+        printer.value(&json!({
+            "action": "pinned",
+            "name": safe_name,
+            "tool": safe_tool,
+            "sha256": sha256,
+            "pinned_tool_count": pinned_count,
+        }))
+    } else {
+        printer.line(&format!(
+            "Pinned tool {safe_tool} on MCP server {safe_name} ({pinned_count} pinned tool(s))."
+        ))
+    }
+}
+
+fn run_mcp_unpin(
+    cli: &Cli,
+    raw_name: &str,
+    raw_tool: &str,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let _active = validate_active_profile_arg(cli)?;
+    let name = validate_mcp_server_name(raw_name)?;
+    let tool = validate_strict_identifier(raw_tool, "tool name")?.to_owned();
+    let environment =
+        Environment::load(cli).map_err(|err| redact_cli_error(err, &SecretScope::in_memory()))?;
+    let mut config = environment.config.clone();
+    let Some(server) = config.mcp_servers.get_mut(&name) else {
+        return Err(HermesError::NotFound("MCP server not found".to_owned()));
+    };
+    if server.pinned_tool_hashes.remove(&tool).is_none() {
+        return Err(HermesError::NotFound(
+            "pinned tool not found on MCP server".to_owned(),
+        ));
+    }
+    let pinned_count = server.pinned_tool_hashes.len();
+    save_mcp_config(&environment, &config)?;
+    let safe_name = scrub_cli_text(&name, &environment.secrets, true);
+    let safe_tool = scrub_cli_text(&tool, &environment.secrets, true);
+    if printer.json {
+        printer.value(&json!({
+            "action": "unpinned",
+            "name": safe_name,
+            "tool": safe_tool,
+            "pinned_tool_count": pinned_count,
+        }))
+    } else {
+        printer.line(&format!(
+            "Unpinned tool {safe_tool} from MCP server {safe_name} ({pinned_count} pinned tool(s))."
+        ))
     }
 }
 
@@ -4502,6 +4946,505 @@ mod cli_parity_tests {
                     .await
                     .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn cli_parses_mcp_add_remove_pin_unpin() {
+        let add_cli = Cli::try_parse_from([
+            "hermes",
+            "--json",
+            "mcp",
+            "add",
+            "docs",
+            "--transport",
+            "stdio",
+            "--command",
+            "npx",
+            "--arg",
+            "-y",
+            "--arg",
+            "@example/mcp",
+            "--require-pinned-tools",
+            "--disabled",
+            "--overwrite",
+        ])
+        .unwrap();
+        assert!(add_cli.json);
+        let Some(Command::Mcp(McpCommand::Add(parsed))) = add_cli.command else {
+            panic!("expected mcp add");
+        };
+        assert_eq!(parsed.name, "docs");
+        assert_eq!(parsed.transport, "stdio");
+        assert_eq!(parsed.command.as_deref(), Some("npx"));
+        assert_eq!(parsed.args, vec!["-y", "@example/mcp"]);
+        assert!(parsed.require_pinned_tools);
+        assert!(parsed.disabled);
+        assert!(parsed.overwrite);
+
+        let rm_cli = Cli::try_parse_from(["hermes", "mcp", "remove", "docs"]).unwrap();
+        assert!(matches!(
+            rm_cli.command,
+            Some(Command::Mcp(McpCommand::Remove { ref name })) if name == "docs"
+        ));
+
+        let pin_cli =
+            Cli::try_parse_from(["hermes", "mcp", "pin", "docs", "search", "sha256:abcd"]).unwrap();
+        assert!(matches!(
+            pin_cli.command,
+            Some(Command::Mcp(McpCommand::Pin {
+                ref name,
+                ref tool,
+                ref sha256,
+            })) if name == "docs" && tool == "search" && sha256 == "sha256:abcd"
+        ));
+
+        let unpin_cli = Cli::try_parse_from(["hermes", "mcp", "unpin", "docs", "search"]).unwrap();
+        assert!(matches!(
+            unpin_cli.command,
+            Some(Command::Mcp(McpCommand::Unpin { ref name, ref tool }))
+                if name == "docs" && tool == "search"
+        ));
+    }
+
+    #[tokio::test]
+    async fn mcp_add_and_remove_enforce_validation_ssrf_redaction_and_overwrite() {
+        const RAW_ARG: &str = "--token=secret-mcp-arg-9981";
+        const RAW_CMD: &str = "/opt/private-mcp-bin-771";
+        const RAW_URL: &str = "https://mcp.example.com/v1/secret-path-441";
+        let (dir, home, _store) = seed_test_profile();
+
+        // Add stdio server with hyphenated args; confirm output hides command/args and saves 0600.
+        let mut out = Vec::new();
+        execute(
+            &test_cli(
+                &dir,
+                &[
+                    "--json",
+                    "mcp",
+                    "add",
+                    "local-stdio",
+                    "--command",
+                    RAW_CMD,
+                    "--arg",
+                    "-y",
+                    "--arg",
+                    RAW_ARG,
+                ],
+            ),
+            &mut out,
+        )
+        .await
+        .unwrap();
+        let raw_out = String::from_utf8(out).unwrap();
+        assert!(!raw_out.contains(RAW_ARG), "{raw_out}");
+        assert!(!raw_out.contains(RAW_CMD), "{raw_out}");
+        let val: Value = serde_json::from_str(&raw_out).unwrap();
+        assert_eq!(val["action"], "added");
+        assert_eq!(val["has_command"], true);
+        assert_eq!(val["argument_count"], 2);
+        assert_eq!(val["has_endpoint"], false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(home.config_file())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Duplicate without --overwrite -> Conflict (without echoing name).
+        let mut buf = Vec::new();
+        let err = execute(
+            &test_cli(&dir, &["mcp", "add", "local-stdio", "--command", "bin"]),
+            &mut buf,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, HermesError::Conflict(_)));
+        assert!(!err.to_string().contains("local-stdio"), "{err}");
+
+        // Overwrite with HTTPS + bearer_token_env updates cleanly without printing URL.
+        let mut upd = Vec::new();
+        execute(
+            &test_cli(
+                &dir,
+                &[
+                    "--json",
+                    "mcp",
+                    "add",
+                    "local-stdio",
+                    "--transport",
+                    "https",
+                    "--url",
+                    RAW_URL,
+                    "--bearer-token-env",
+                    "MCP_DOCS_TOKEN",
+                    "--require-pinned-tools",
+                    "--overwrite",
+                ],
+            ),
+            &mut upd,
+        )
+        .await
+        .unwrap();
+        let upd_raw = String::from_utf8(upd).unwrap();
+        assert!(!upd_raw.contains(RAW_URL), "{upd_raw}");
+        assert!(!upd_raw.contains("MCP_DOCS_TOKEN"), "{upd_raw}");
+        let upd_val: Value = serde_json::from_str(&upd_raw).unwrap();
+        assert_eq!(upd_val["action"], "updated");
+        assert_eq!(upd_val["has_endpoint"], true);
+        assert_eq!(upd_val["require_pinned_tools"], true);
+
+        // Remove server, then repeat -> NotFound without echoing name.
+        let mut rm = Vec::new();
+        execute(
+            &test_cli(&dir, &["--json", "mcp", "remove", "local-stdio"]),
+            &mut rm,
+        )
+        .await
+        .unwrap();
+        let rm_val: Value = serde_json::from_slice(&rm).unwrap();
+        assert_eq!(rm_val["action"], "removed");
+        assert_eq!(rm_val["removed"], true);
+        let mut buf = Vec::new();
+        let err = execute(&test_cli(&dir, &["mcp", "remove", "local-stdio"]), &mut buf)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HermesError::NotFound(_)));
+        assert!(!err.to_string().contains("local-stdio"), "{err}");
+
+        // Loopback HTTP allowed only with --allow-private and http/sse transport.
+        let mut lo = Vec::new();
+        execute(
+            &test_cli(
+                &dir,
+                &[
+                    "mcp",
+                    "add",
+                    "loopback",
+                    "--transport",
+                    "http",
+                    "--url",
+                    "http://127.0.0.1:8080/mcp",
+                    "--allow-private",
+                ],
+            ),
+            &mut lo,
+        )
+        .await
+        .unwrap();
+        assert!(!String::from_utf8(lo).unwrap().contains("127.0.0.1"));
+    }
+
+    #[tokio::test]
+    async fn mcp_add_rejects_bad_flags_urls_env_and_symlinks_without_echoing() {
+        const LEAK: &str = "secret-leak-probe-5521";
+        let (dir, _home, _store) = seed_test_profile();
+        let bad_cases: Vec<Vec<String>> = vec![
+            // Cross-transport flags
+            vec![
+                "mcp",
+                "add",
+                "a",
+                "--command",
+                "bin",
+                "--url",
+                "https://mcp.example.com",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            vec![
+                "mcp",
+                "add",
+                "a",
+                "--transport",
+                "https",
+                "--url",
+                "https://mcp.example.com",
+                "--command",
+                "bin",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            vec![
+                "mcp",
+                "add",
+                "a",
+                "--transport",
+                "https",
+                "--url",
+                "https://mcp.example.com",
+                "--arg",
+                "x",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            // SSRF / plaintext / userinfo / query / fragment URLs
+            vec![
+                "mcp".into(),
+                "add".into(),
+                "a".into(),
+                "--transport".into(),
+                "http".into(),
+                "--url".into(),
+                format!("http://169.254.169.254/{LEAK}"),
+            ],
+            vec![
+                "mcp".into(),
+                "add".into(),
+                "a".into(),
+                "--transport".into(),
+                "http".into(),
+                "--url".into(),
+                format!("http://mcp.example.com/{LEAK}"),
+            ],
+            vec![
+                "mcp".into(),
+                "add".into(),
+                "a".into(),
+                "--transport".into(),
+                "https".into(),
+                "--url".into(),
+                format!("https://user:{LEAK}@mcp.example.com/v1"),
+            ],
+            vec![
+                "mcp".into(),
+                "add".into(),
+                "a".into(),
+                "--transport".into(),
+                "https".into(),
+                "--url".into(),
+                format!("https://mcp.example.com/v1?k={LEAK}"),
+            ],
+            vec![
+                "mcp".into(),
+                "add".into(),
+                "a".into(),
+                "--transport".into(),
+                "https".into(),
+                "--url".into(),
+                format!("https://mcp.example.com/v1#{LEAK}"),
+            ],
+            vec![
+                "mcp".into(),
+                "add".into(),
+                "a".into(),
+                "--transport".into(),
+                "http".into(),
+                "--url".into(),
+                "http://127.0.0.1:8080/mcp".into(),
+            ],
+        ];
+        for args in bad_cases {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let mut buf = Vec::new();
+            let err = execute(&test_cli(&dir, &refs), &mut buf).await.unwrap_err();
+            assert!(
+                !err.to_string().contains(LEAK),
+                "leaked for {args:?}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_add_rejects_bad_env_names_and_symlinks() {
+        let (dir, home, _store) = seed_test_profile();
+        let bad_cases: &[&[&str]] = &[
+            &[
+                "mcp",
+                "add",
+                "a",
+                "--command",
+                "bin",
+                "--bearer-token-env",
+                "lowercase_bad",
+            ],
+            &[
+                "mcp",
+                "add",
+                "a",
+                "--command",
+                "bin",
+                "--bearer-token-env",
+                "LD_PRELOAD",
+                "--disabled",
+            ],
+            &[
+                "mcp",
+                "add",
+                "a",
+                "--command",
+                "bin",
+                "--bearer-token-env",
+                "HERMES_API_KEY",
+            ],
+            &["mcp", "add", "..", "--command", "bin"],
+        ];
+        for args in bad_cases {
+            let mut buf = Vec::new();
+            assert!(matches!(
+                execute(&test_cli(&dir, args), &mut buf).await.unwrap_err(),
+                HermesError::Validation(_)
+            ));
+        }
+
+        // Refuse symlink config.yaml on mcp add.
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("other.yaml");
+            fs::write(&target, b"").unwrap();
+            std::os::unix::fs::symlink(&target, home.config_file()).unwrap();
+            let mut buf = Vec::new();
+            assert!(matches!(
+                execute(
+                    &test_cli(&dir, &["mcp", "add", "s", "--command", "bin"]),
+                    &mut buf
+                )
+                .await
+                .unwrap_err(),
+                HermesError::Security(_)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_pin_and_unpin_normalize_digests_and_enforce_not_found() {
+        let (dir, home, _store) = seed_test_profile();
+        let mut buf = Vec::new();
+        execute(
+            &test_cli(&dir, &["mcp", "add", "docs", "--command", "npx"]),
+            &mut buf,
+        )
+        .await
+        .unwrap();
+
+        let upper_digest = "A".repeat(64);
+        let lower_digest = "a".repeat(64);
+        let prefixed = format!("sha256:{upper_digest}");
+        let mut pin_out = Vec::new();
+        execute(
+            &test_cli(&dir, &["--json", "mcp", "pin", "docs", "search", &prefixed]),
+            &mut pin_out,
+        )
+        .await
+        .unwrap();
+        let pin_val: Value = serde_json::from_slice(&pin_out).unwrap();
+        assert_eq!(pin_val["action"], "pinned");
+        assert_eq!(pin_val["sha256"], lower_digest);
+        assert_eq!(pin_val["pinned_tool_count"], 1);
+
+        let reloaded = HermesConfig::load(&home.config_file()).unwrap();
+        assert_eq!(
+            reloaded.mcp_servers["docs"].pinned_tool_hashes["search"],
+            lower_digest
+        );
+        // Verify stored pin is accepted by `hermes_tools::ToolPinStore::try_from_pins`.
+        hermes_tools::ToolPinStore::try_from_pins(
+            reloaded.mcp_servers["docs"].pinned_tool_hashes.clone(),
+        )
+        .unwrap();
+
+        // Invalid digests rejected without echoing input.
+        for bad_hash in ["", "abcd", "sha256:zzzz", &"g".repeat(64)] {
+            let mut err_buf = Vec::new();
+            let err = execute(
+                &test_cli(&dir, &["mcp", "pin", "docs", "search", bad_hash]),
+                &mut err_buf,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, HermesError::Validation(_)));
+            if !bad_hash.is_empty() {
+                assert!(!err.to_string().contains(bad_hash), "{err}");
+            }
+        }
+
+        // Unknown server / unknown tool -> NotFound.
+        let mut err_buf = Vec::new();
+        assert!(matches!(
+            execute(
+                &test_cli(&dir, &["mcp", "pin", "missing", "search", &lower_digest]),
+                &mut err_buf,
+            )
+            .await
+            .unwrap_err(),
+            HermesError::NotFound(_)
+        ));
+
+        let mut unpin_out = Vec::new();
+        execute(
+            &test_cli(&dir, &["--json", "mcp", "unpin", "docs", "search"]),
+            &mut unpin_out,
+        )
+        .await
+        .unwrap();
+        let unpin_val: Value = serde_json::from_slice(&unpin_out).unwrap();
+        assert_eq!(unpin_val["action"], "unpinned");
+        assert_eq!(unpin_val["pinned_tool_count"], 0);
+
+        let mut err_buf = Vec::new();
+        assert!(matches!(
+            execute(
+                &test_cli(&dir, &["mcp", "unpin", "docs", "search"]),
+                &mut err_buf
+            )
+            .await
+            .unwrap_err(),
+            HermesError::NotFound(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn hp12h_polishes_refuse_symlink_profiles_dir_and_normalize_pairing_case() {
+        let (dir, home, _store) = seed_test_profile();
+        let mut cfg = HermesConfig::default();
+        cfg.gateway.allow_from = vec!["Telegram:42".to_owned(), "telegram:42".to_owned()];
+        cfg.save_atomic(&home.config_file()).unwrap();
+
+        let mut list_buf = Vec::new();
+        execute(
+            &test_cli(
+                &dir,
+                &["--json", "pairing", "list", "--platform", "telegram"],
+            ),
+            &mut list_buf,
+        )
+        .await
+        .unwrap();
+        let list_val: Value = serde_json::from_slice(&list_buf).unwrap();
+        assert_eq!(list_val["count"], 1);
+        assert_eq!(list_val["entries"][0]["platform"], "telegram");
+        assert_eq!(list_val["entries"][0]["sender_id"], "42");
+
+        let mut rev_buf = Vec::new();
+        execute(
+            &test_cli(&dir, &["--json", "pairing", "revoke", "telegram", "42"]),
+            &mut rev_buf,
+        )
+        .await
+        .unwrap();
+        let rev_val: Value = serde_json::from_slice(&rev_buf).unwrap();
+        assert_eq!(rev_val["removed_count"], 2);
+        let reloaded = HermesConfig::load(&home.config_file()).unwrap();
+        assert_eq!(reloaded.gateway.allow_from.len(), 0);
+
+        #[cfg(unix)]
+        {
+            let base = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), base.path().join("profiles")).unwrap();
+            let mut buf = Vec::new();
+            let mut printer = Printer::new(&mut buf, false);
+            assert!(matches!(
+                run_profile_list(base.path(), DEFAULT_PROFILE, 10, &mut printer).unwrap_err(),
+                HermesError::Security(_)
+            ));
         }
     }
 }

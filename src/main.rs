@@ -532,6 +532,64 @@ pub(crate) enum GatewayCommand {
 pub(crate) enum McpCommand {
     /// List configured servers without exposing arguments or credentials.
     List,
+    /// Add or overwrite a configured MCP server entry in `config.yaml`.
+    Add(Box<McpAddArguments>),
+    /// Remove a configured MCP server entry from `config.yaml`.
+    Remove {
+        /// Configured MCP server name.
+        name: String,
+    },
+    /// Pin a tool's expected SHA-256 descriptor digest on a configured MCP server.
+    Pin {
+        /// Configured MCP server name.
+        name: String,
+        /// Remote tool name to pin.
+        tool: String,
+        /// 64-character SHA-256 hex digest (optional `sha256:` prefix).
+        sha256: String,
+    },
+    /// Remove a pinned SHA-256 tool digest from a configured MCP server.
+    Unpin {
+        /// Configured MCP server name.
+        name: String,
+        /// Remote tool name to unpin.
+        tool: String,
+    },
+}
+
+/// Arguments for the `mcp add` command.
+#[derive(Debug, clap::Args)]
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct McpAddArguments {
+    /// Unique MCP server name.
+    pub(crate) name: String,
+    /// Transport protocol (`stdio`, `http`, `https`, or `sse`).
+    #[arg(long, default_value = "stdio", value_name = "TRANSPORT")]
+    pub(crate) transport: String,
+    /// Command binary for `stdio` transport (forbidden for HTTP transports).
+    #[arg(long, value_name = "BIN")]
+    pub(crate) command: Option<String>,
+    /// Repeatable argument for `stdio` transport (forbidden for HTTP transports).
+    #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
+    pub(crate) args: Vec<String>,
+    /// Endpoint URL for `http`, `https`, or `sse` transport (forbidden for `stdio`).
+    #[arg(long, value_name = "URL")]
+    pub(crate) url: Option<String>,
+    /// Environment key whose scoped secret supplies the bearer token or stdio credential.
+    #[arg(long, value_name = "ENV_KEY")]
+    pub(crate) bearer_token_env: Option<String>,
+    /// Allow trusted private or loopback endpoints (required for loopback `http://`).
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub(crate) allow_private: bool,
+    /// Require every discovered tool to have a preconfigured SHA-256 pin.
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub(crate) require_pinned_tools: bool,
+    /// Store the server as disabled (`enabled = false`).
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub(crate) disabled: bool,
+    /// Replace an existing MCP server with the same name.
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub(crate) overwrite: bool,
 }
 
 /// OAuth 2.0 authentication commands.

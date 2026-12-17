@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 use zeroize::Zeroizing;
 
 use crate::anthropic::AnthropicProvider;
-use crate::catalog::ModelCatalog;
+use crate::catalog::{ModelCatalog, ProviderPreset, find_provider_preset};
 use crate::failure::ProviderFailureClass;
 use crate::openai::OpenAiCompatibleProvider;
 use crate::pool::{CredentialPool, RetryConfig, is_retryable_status};
@@ -619,9 +619,82 @@ fn build_provider(
                 Ok(Arc::new(transport))
             }
         }
-        other => Err(HermesError::Config(format!(
-            "unsupported LLM provider '{other}'"
-        ))),
+        other => {
+            let Some(preset) = find_provider_preset(other) else {
+                return Err(HermesError::Config(format!(
+                    "unsupported LLM provider '{other}'"
+                )));
+            };
+            build_preset_provider(
+                preset,
+                base_url,
+                api_key_env,
+                api_mode,
+                secrets,
+                allow_private,
+            )
+        }
+    }
+}
+
+/// Build an OpenAI-compatible transport for a catalog provider preset.
+///
+/// The preset contributes its default base URL, its own scoped secret key, and
+/// its private-endpoint policy. A user-supplied `base_url` still passes through
+/// the same SSRF, HTTPS, and plaintext-HTTP validation as every other provider:
+/// remote presets never automatically allow private or plaintext endpoints,
+/// and credentials are resolved exclusively from the configured explicit key
+/// or the preset's own `api_key_env` (never another provider's key such as
+/// `OPENAI_API_KEY`). Presets that require an API key fail closed at
+/// construction when no credential is available.
+fn build_preset_provider(
+    preset: &ProviderPreset,
+    base_url: Option<&str>,
+    api_key_env: Option<&str>,
+    api_mode: &str,
+    secrets: &SecretScope,
+    allow_private: bool,
+) -> HermesResult<Arc<dyn LlmProvider>> {
+    let retry = RetryConfig::default();
+    let base_url = configured_base_url(base_url, preset.default_base_url);
+    let credential_name = api_key_env.unwrap_or(preset.api_key_env);
+    let credential_pool = credential_pool(secrets, credential_name);
+    let reload = resolve_file_credential_reload(preset.id, credential_name, secrets, |env_key| {
+        std::env::var_os(env_key)
+    })?;
+    if preset.requires_api_key && credential_pool.is_empty() && reload.is_none() {
+        return Err(HermesError::Config(format!(
+            "provider '{}' requires secret '{credential_name}' to be configured",
+            preset.id
+        )));
+    }
+    // Mirrors the `local` provider rule: only loopback-preset providers lift the
+    // private-endpoint restriction; remote presets stay user-controlled.
+    let allow_private = allow_private || preset.allow_private_default;
+    if api_mode == "responses" {
+        let mut transport = OpenAiResponsesProvider::new(
+            preset.id,
+            &base_url,
+            allow_private,
+            credential_pool,
+            retry,
+        )?;
+        if let Some(reload) = reload {
+            transport = transport.with_credential_reload(Arc::new(reload));
+        }
+        Ok(Arc::new(transport))
+    } else {
+        let mut transport = OpenAiCompatibleProvider::new(
+            preset.id,
+            &base_url,
+            allow_private,
+            credential_pool,
+            retry,
+        )?;
+        if let Some(reload) = reload {
+            transport = transport.with_credential_reload(Arc::new(reload));
+        }
+        Ok(Arc::new(transport))
     }
 }
 
@@ -636,7 +709,14 @@ fn effective_secondary_api_mode<'a>(target_provider: &str, primary_api_mode: &'a
         {
             "chat_completions"
         }
-        _ => primary_api_mode,
+        // Catalog presets are OpenAI-compatible transports like the built-ins above.
+        other => {
+            if primary_api_mode == "anthropic_messages" && find_provider_preset(other).is_some() {
+                "chat_completions"
+            } else {
+                primary_api_mode
+            }
+        }
     }
 }
 
@@ -646,7 +726,13 @@ fn validate_api_mode(provider: &str, api_mode: &str) -> HermesResult<()> {
         "openai" | "openrouter" | "nous" | "compatible" | "local" => {
             matches!(api_mode, "chat_completions" | "responses")
         }
-        _ => return Ok(()),
+        other => {
+            if find_provider_preset(other).is_some() {
+                matches!(api_mode, "chat_completions" | "responses")
+            } else {
+                return Ok(());
+            }
+        }
     };
     if supported {
         Ok(())
@@ -690,7 +776,7 @@ fn default_base_url(provider: &str) -> &'static str {
         "openrouter" => "https://openrouter.ai/api/v1",
         "nous" => "https://inference-api.nousresearch.com/v1",
         "local" => "http://127.0.0.1:11434/v1",
-        _ => "",
+        other => find_provider_preset(other).map_or("", |preset| preset.default_base_url),
     }
 }
 
@@ -1281,5 +1367,160 @@ mod tests {
             .unwrap();
         assert_eq!(aux.name(), "openai");
         assert_eq!(model, "gpt-4o-mini");
+    }
+
+    #[test]
+    fn preset_providers_resolve_urls_credentials_and_fail_closed() {
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("GROQ_API_KEY", "groq-scoped-key").unwrap();
+        let cfg = HermesConfig {
+            provider: "groq".to_owned(),
+            ..HermesConfig::default()
+        };
+        let router = ProviderRouter::from_config(&cfg, &secrets, false).unwrap();
+        assert_eq!(router.primary().name(), "groq");
+        assert_eq!(router.base_url, "https://api.groq.com/openai/v1");
+
+        // Aliases resolve to their canonical preset, base URL, and secret key.
+        for (name, canonical, base_url, key) in [
+            ("grok", "xai", "https://api.x.ai/v1", "XAI_API_KEY"),
+            (
+                "hf",
+                "huggingface",
+                "https://router.huggingface.co/v1",
+                "HF_TOKEN",
+            ),
+        ] {
+            secrets.set(key, "alias-scoped-key").unwrap();
+            let cfg = HermesConfig {
+                provider: name.to_owned(),
+                ..HermesConfig::default()
+            };
+            let router = ProviderRouter::from_config(&cfg, &secrets, false).unwrap();
+            assert_eq!(router.primary().name(), canonical);
+            assert_eq!(router.base_url, base_url);
+        }
+
+        // The loopback preset needs no key and lifts the private restriction itself.
+        let cfg = HermesConfig {
+            provider: "lm-studio".to_owned(),
+            ..HermesConfig::default()
+        };
+        let router = ProviderRouter::from_config(&cfg, &secrets, false).unwrap();
+        assert_eq!(router.primary().name(), "lmstudio");
+        assert_eq!(router.base_url, "http://127.0.0.1:1234/v1");
+
+        // A remote preset with no key fails closed, never borrowing OPENAI_API_KEY.
+        let mut wrong_key = SecretScope::in_memory();
+        wrong_key
+            .set("OPENAI_API_KEY", "sk-must-never-exfiltrate")
+            .unwrap();
+        let cfg = HermesConfig {
+            provider: "groq".to_owned(),
+            ..HermesConfig::default()
+        };
+        let error = ProviderRouter::from_config(&cfg, &wrong_key, false)
+            .err()
+            .expect("missing GROQ_API_KEY must fail");
+        assert!(matches!(error, HermesError::Config(_)), "{error}");
+        assert!(error.to_string().contains("GROQ_API_KEY"), "{error}");
+        assert!(
+            !error.to_string().contains("sk-must-never-exfiltrate"),
+            "{error}"
+        );
+
+        let empty = SecretScope::in_memory();
+        let error = ProviderRouter::from_config(&cfg, &empty, false)
+            .err()
+            .expect("empty secrets must fail");
+        assert!(matches!(error, HermesError::Config(_)), "{error}");
+    }
+
+    #[test]
+    fn preset_rejects_private_and_plaintext_overrides_without_opt_in() {
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("GROQ_API_KEY", "groq-scoped-key").unwrap();
+
+        for base_url in [
+            "http://127.0.0.1:9999/v1",
+            "https://127.0.0.1:9999/v1",
+            "http://10.0.0.5:8080/v1",
+            "http://api.example.com/v1",
+        ] {
+            let cfg = HermesConfig {
+                provider: "groq".to_owned(),
+                base_url: Some(base_url.to_owned()),
+                ..HermesConfig::default()
+            };
+            let error = ProviderRouter::from_config(&cfg, &secrets, false)
+                .err()
+                .expect("disallowed base_url must fail");
+            assert!(
+                matches!(error, HermesError::Security(_) | HermesError::Validation(_)),
+                "{base_url}: {error}"
+            );
+        }
+
+        // Blocked metadata endpoints stay refused even with an explicit opt-in.
+        let cfg = HermesConfig {
+            provider: "groq".to_owned(),
+            base_url: Some("https://169.254.169.254/v1".to_owned()),
+            ..HermesConfig::default()
+        };
+        assert!(matches!(
+            ProviderRouter::from_config(&cfg, &secrets, true),
+            Err(HermesError::Security(_))
+        ));
+
+        // An explicitly allowed loopback override still constructs.
+        let cfg = HermesConfig {
+            provider: "groq".to_owned(),
+            base_url: Some("http://127.0.0.1:9999/v1".to_owned()),
+            ..HermesConfig::default()
+        };
+        assert!(ProviderRouter::from_config(&cfg, &secrets, true).is_ok());
+    }
+
+    #[test]
+    fn preset_api_mode_routing_and_auxiliary_routes() {
+        assert_eq!(
+            effective_secondary_api_mode("groq", "anthropic_messages"),
+            "chat_completions"
+        );
+        assert_eq!(
+            effective_secondary_api_mode("groq", "responses"),
+            "responses"
+        );
+        assert_eq!(
+            effective_secondary_api_mode("groq", "chat_completions"),
+            "chat_completions"
+        );
+        assert_eq!(
+            effective_secondary_api_mode("local", "anthropic_messages"),
+            "chat_completions"
+        );
+
+        assert!(validate_api_mode("groq", "chat_completions").is_ok());
+        assert!(validate_api_mode("groq", "responses").is_ok());
+        assert!(validate_api_mode("groq", "anthropic_messages").is_err());
+        assert!(validate_api_mode("groq", "bogus").is_err());
+
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("XAI_API_KEY", "xai-scoped-key").unwrap();
+        let mut cfg = HermesConfig::default();
+        cfg.auxiliary.insert(
+            "title".to_owned(),
+            AuxiliaryRouteConfig {
+                provider: Some("grok".to_owned()),
+                model: Some("grok-4".to_owned()),
+                ..AuxiliaryRouteConfig::default()
+            },
+        );
+        let router = ProviderRouter::from_config(&cfg, &secrets, false).unwrap();
+        let (aux, model) = router
+            .build_auxiliary_provider(AuxiliaryTask::TitleGeneration)
+            .unwrap();
+        assert_eq!(aux.name(), "xai");
+        assert_eq!(model, "grok-4");
     }
 }

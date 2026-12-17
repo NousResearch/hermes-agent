@@ -26,7 +26,10 @@ pub mod router;
 pub mod types;
 
 pub use anthropic::AnthropicProvider;
-pub use catalog::{ModelCatalog, ModelInfo};
+pub use catalog::{
+    ModelCatalog, ModelInfo, OPENAI_COMPATIBLE_PRESETS, ProviderPreset, find_provider_preset,
+    list_provider_presets,
+};
 pub use credential_reload::{CredentialReload, FileCredentialReload, SecretStoreCredentialReload};
 pub use failure::{
     ProviderFailureClass, ProviderFailureVerdict, ProviderTurnTracker, RouteAttemptTally,

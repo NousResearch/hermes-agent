@@ -1,4 +1,4 @@
-//! Curated model metadata, catalog lookup, and cost estimation.
+//! Curated model metadata, provider presets, catalog lookup, and cost estimation.
 #![forbid(unsafe_code)]
 
 use hermes_core::TokenUsage;
@@ -274,6 +274,116 @@ impl ModelCatalog {
                     output_cost_per_mtok: 0.4,
                 },
                 ModelInfo {
+                    id: "grok-4".to_owned(),
+                    provider: "xai".to_owned(),
+                    display_name: "Grok 4".to_owned(),
+                    context_window: 200_000,
+                    max_output_tokens: 32_768,
+                    supports_tools: true,
+                    supports_reasoning: true,
+                    input_cost_per_mtok: 0.0,
+                    output_cost_per_mtok: 0.0,
+                },
+                ModelInfo {
+                    id: "llama-3.3-70b-versatile".to_owned(),
+                    provider: "groq".to_owned(),
+                    display_name: "Llama 3.3 70B Versatile (Groq)".to_owned(),
+                    context_window: 131_072,
+                    max_output_tokens: 32_768,
+                    supports_tools: true,
+                    supports_reasoning: false,
+                    input_cost_per_mtok: 0.0,
+                    output_cost_per_mtok: 0.0,
+                },
+                ModelInfo {
+                    id: "accounts/fireworks/models/deepseek-v3".to_owned(),
+                    provider: "fireworks".to_owned(),
+                    display_name: "DeepSeek V3 (Fireworks)".to_owned(),
+                    context_window: 163_840,
+                    max_output_tokens: 65_536,
+                    supports_tools: true,
+                    supports_reasoning: true,
+                    input_cost_per_mtok: 0.0,
+                    output_cost_per_mtok: 0.0,
+                },
+                ModelInfo {
+                    id: "meta-llama/Llama-3.3-70B-Instruct".to_owned(),
+                    provider: "deepinfra".to_owned(),
+                    display_name: "Llama 3.3 70B Instruct (DeepInfra)".to_owned(),
+                    context_window: 131_072,
+                    max_output_tokens: 16_384,
+                    supports_tools: true,
+                    supports_reasoning: false,
+                    input_cost_per_mtok: 0.0,
+                    output_cost_per_mtok: 0.0,
+                },
+                ModelInfo {
+                    id: "meta-llama/Llama-3.3-70B-Instruct-Turbo".to_owned(),
+                    provider: "together".to_owned(),
+                    display_name: "Llama 3.3 70B Instruct Turbo (Together)".to_owned(),
+                    context_window: 131_072,
+                    max_output_tokens: 16_384,
+                    supports_tools: true,
+                    supports_reasoning: false,
+                    input_cost_per_mtok: 0.0,
+                    output_cost_per_mtok: 0.0,
+                },
+                ModelInfo {
+                    id: "Qwen/Qwen2.5-72B-Instruct".to_owned(),
+                    provider: "huggingface".to_owned(),
+                    display_name: "Qwen 2.5 72B Instruct (Hugging Face)".to_owned(),
+                    context_window: 131_072,
+                    max_output_tokens: 8_192,
+                    supports_tools: true,
+                    supports_reasoning: false,
+                    input_cost_per_mtok: 0.0,
+                    output_cost_per_mtok: 0.0,
+                },
+                ModelInfo {
+                    id: "qwen-plus".to_owned(),
+                    provider: "alibaba".to_owned(),
+                    display_name: "Qwen Plus (DashScope)".to_owned(),
+                    context_window: 131_072,
+                    max_output_tokens: 8_192,
+                    supports_tools: true,
+                    supports_reasoning: false,
+                    input_cost_per_mtok: 0.0,
+                    output_cost_per_mtok: 0.0,
+                },
+                ModelInfo {
+                    id: "MiniMax-M1".to_owned(),
+                    provider: "minimax".to_owned(),
+                    display_name: "MiniMax M1".to_owned(),
+                    context_window: 1_048_576,
+                    max_output_tokens: 65_536,
+                    supports_tools: true,
+                    supports_reasoning: true,
+                    input_cost_per_mtok: 0.0,
+                    output_cost_per_mtok: 0.0,
+                },
+                ModelInfo {
+                    id: "glm-4.5".to_owned(),
+                    provider: "zai".to_owned(),
+                    display_name: "GLM-4.5".to_owned(),
+                    context_window: 128_000,
+                    max_output_tokens: 32_768,
+                    supports_tools: true,
+                    supports_reasoning: true,
+                    input_cost_per_mtok: 0.0,
+                    output_cost_per_mtok: 0.0,
+                },
+                ModelInfo {
+                    id: "llama3.3".to_owned(),
+                    provider: "ollama-cloud".to_owned(),
+                    display_name: "Llama 3.3 (Ollama Cloud)".to_owned(),
+                    context_window: 131_072,
+                    max_output_tokens: 8_192,
+                    supports_tools: true,
+                    supports_reasoning: false,
+                    input_cost_per_mtok: 0.0,
+                    output_cost_per_mtok: 0.0,
+                },
+                ModelInfo {
                     id: "ollama/llama3.3".to_owned(),
                     provider: "ollama".to_owned(),
                     display_name: "Llama 3.3 (Ollama)".to_owned(),
@@ -314,6 +424,17 @@ impl ModelCatalog {
                     max_output_tokens: 32_768,
                     supports_tools: true,
                     supports_reasoning: true,
+                    input_cost_per_mtok: 0.0,
+                    output_cost_per_mtok: 0.0,
+                },
+                ModelInfo {
+                    id: "local-model".to_owned(),
+                    provider: "lmstudio".to_owned(),
+                    display_name: "Local Model (LM Studio)".to_owned(),
+                    context_window: 128_000,
+                    max_output_tokens: 8_192,
+                    supports_tools: true,
+                    supports_reasoning: false,
                     input_cost_per_mtok: 0.0,
                     output_cost_per_mtok: 0.0,
                 },
@@ -375,5 +496,283 @@ impl ModelCatalog {
 impl Default for ModelCatalog {
     fn default() -> Self {
         Self::default_catalog()
+    }
+}
+
+/// Curated description of one OpenAI-compatible provider preset.
+///
+/// A preset carries only static, non-secret wiring: the canonical provider
+/// slug, its default API root, the scoped-secret key holding its API key, and
+/// its private-endpoint policy. Credentials are always resolved through the
+/// scoped secret store under `api_key_env`; presets never read ambient
+/// environment variables directly and never fall back to another provider's
+/// key (such as `OPENAI_API_KEY`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderPreset {
+    /// Canonical lowercase provider slug (`deepseek`, `groq`, `lmstudio`, ...).
+    pub id: &'static str,
+    /// Human-readable provider label suitable for menus and diagnostics.
+    pub display_name: &'static str,
+    /// Alternative lowercase lookup names resolved exactly like the canonical id.
+    pub aliases: &'static [&'static str],
+    /// Default API root used when no `base_url` is configured.
+    ///
+    /// Remote presets always use HTTPS; only the local-loopback `lmstudio`
+    /// preset uses a plaintext `http://127.0.0.1` endpoint.
+    pub default_base_url: &'static str,
+    /// Scoped-secret key holding this provider's API key.
+    pub api_key_env: &'static str,
+    /// Model identifier used when none is configured.
+    pub default_model: &'static str,
+    /// Whether loopback and private-network endpoints are permitted by default.
+    ///
+    /// `true` only for the local-loopback `lmstudio` preset; every remote
+    /// preset keeps the SSRF default of refusing private endpoints unless the
+    /// user explicitly opts in through the `allow_private` configuration flag.
+    pub allow_private_default: bool,
+    /// Whether constructing the provider fails closed when no key is configured.
+    pub requires_api_key: bool,
+}
+
+/// Curated registry of OpenAI-compatible provider presets.
+pub const OPENAI_COMPATIBLE_PRESETS: &[ProviderPreset] = &[
+    ProviderPreset {
+        id: "deepseek",
+        display_name: "DeepSeek",
+        aliases: &[],
+        default_base_url: "https://api.deepseek.com/v1",
+        api_key_env: "DEEPSEEK_API_KEY",
+        default_model: "deepseek-chat",
+        allow_private_default: false,
+        requires_api_key: true,
+    },
+    ProviderPreset {
+        id: "xai",
+        display_name: "xAI (Grok)",
+        aliases: &["grok"],
+        default_base_url: "https://api.x.ai/v1",
+        api_key_env: "XAI_API_KEY",
+        default_model: "grok-4",
+        allow_private_default: false,
+        requires_api_key: true,
+    },
+    ProviderPreset {
+        id: "groq",
+        display_name: "Groq",
+        aliases: &[],
+        default_base_url: "https://api.groq.com/openai/v1",
+        api_key_env: "GROQ_API_KEY",
+        default_model: "llama-3.3-70b-versatile",
+        allow_private_default: false,
+        requires_api_key: true,
+    },
+    ProviderPreset {
+        id: "fireworks",
+        display_name: "Fireworks AI",
+        aliases: &["fireworks-ai"],
+        default_base_url: "https://api.fireworks.ai/inference/v1",
+        api_key_env: "FIREWORKS_API_KEY",
+        default_model: "accounts/fireworks/models/deepseek-v3",
+        allow_private_default: false,
+        requires_api_key: true,
+    },
+    ProviderPreset {
+        id: "deepinfra",
+        display_name: "DeepInfra",
+        aliases: &[],
+        default_base_url: "https://api.deepinfra.com/v1/openai",
+        api_key_env: "DEEPINFRA_API_KEY",
+        default_model: "meta-llama/Llama-3.3-70B-Instruct",
+        allow_private_default: false,
+        requires_api_key: true,
+    },
+    ProviderPreset {
+        id: "together",
+        display_name: "Together AI",
+        aliases: &["together-ai"],
+        default_base_url: "https://api.together.xyz/v1",
+        api_key_env: "TOGETHER_API_KEY",
+        default_model: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        allow_private_default: false,
+        requires_api_key: true,
+    },
+    ProviderPreset {
+        id: "huggingface",
+        display_name: "Hugging Face",
+        aliases: &["hf"],
+        default_base_url: "https://router.huggingface.co/v1",
+        api_key_env: "HF_TOKEN",
+        default_model: "Qwen/Qwen2.5-72B-Instruct",
+        allow_private_default: false,
+        requires_api_key: true,
+    },
+    ProviderPreset {
+        id: "alibaba",
+        display_name: "Alibaba DashScope",
+        aliases: &["dashscope", "qwen"],
+        default_base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        api_key_env: "DASHSCOPE_API_KEY",
+        default_model: "qwen-plus",
+        allow_private_default: false,
+        requires_api_key: true,
+    },
+    ProviderPreset {
+        id: "minimax",
+        display_name: "MiniMax",
+        aliases: &[],
+        default_base_url: "https://api.minimax.io/v1",
+        api_key_env: "MINIMAX_API_KEY",
+        default_model: "MiniMax-M1",
+        allow_private_default: false,
+        requires_api_key: true,
+    },
+    ProviderPreset {
+        id: "zai",
+        display_name: "Z.ai (Zhipu)",
+        aliases: &["z.ai", "zhipu"],
+        default_base_url: "https://api.z.ai/api/paas/v4",
+        api_key_env: "ZAI_API_KEY",
+        default_model: "glm-4.5",
+        allow_private_default: false,
+        requires_api_key: true,
+    },
+    ProviderPreset {
+        id: "ollama-cloud",
+        display_name: "Ollama Cloud",
+        aliases: &[],
+        default_base_url: "https://ollama.com/v1",
+        api_key_env: "OLLAMA_API_KEY",
+        default_model: "llama3.3",
+        allow_private_default: false,
+        requires_api_key: true,
+    },
+    ProviderPreset {
+        id: "lmstudio",
+        display_name: "LM Studio",
+        aliases: &["lm-studio"],
+        default_base_url: "http://127.0.0.1:1234/v1",
+        api_key_env: "LMSTUDIO_API_KEY",
+        default_model: "local-model",
+        allow_private_default: true,
+        requires_api_key: false,
+    },
+];
+
+/// Find a provider preset by canonical id or alias, ASCII case-insensitively.
+///
+/// Surrounding whitespace is ignored. Returns the first preset whose `id` or
+/// one of its `aliases` matches the trimmed name.
+#[must_use]
+pub fn find_provider_preset(name: &str) -> Option<&'static ProviderPreset> {
+    let needle = name.trim();
+    OPENAI_COMPATIBLE_PRESETS.iter().find(|preset| {
+        needle.eq_ignore_ascii_case(preset.id)
+            || preset
+                .aliases
+                .iter()
+                .any(|alias| needle.eq_ignore_ascii_case(alias))
+    })
+}
+
+/// List every curated provider preset in registry order.
+#[must_use]
+pub const fn list_provider_presets() -> &'static [ProviderPreset] {
+    OPENAI_COMPATIBLE_PRESETS
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_registry_ids_are_unique() {
+        let presets = list_provider_presets();
+        assert_eq!(presets.len(), 12);
+        for (index, preset) in presets.iter().enumerate() {
+            assert_eq!(preset.id, preset.id.to_ascii_lowercase(), "{}", preset.id);
+            assert!(!preset.id.is_empty(), "{}", preset.id);
+            for other in &presets[index + 1..] {
+                assert_ne!(preset.id, other.id, "duplicate preset id {}", preset.id);
+            }
+        }
+    }
+
+    #[test]
+    fn presets_resolve_by_id_and_alias_case_insensitively() {
+        for preset in list_provider_presets() {
+            for name in [preset.id]
+                .into_iter()
+                .chain(preset.aliases.iter().copied())
+            {
+                let padded = format!("  {}  ", name.to_ascii_uppercase());
+                let found = find_provider_preset(&padded);
+                assert_eq!(
+                    found.map(|found| found.id),
+                    Some(preset.id),
+                    "failed to resolve {name}"
+                );
+            }
+        }
+        assert!(find_provider_preset("").is_none());
+        assert!(find_provider_preset("   ").is_none());
+        assert!(find_provider_preset("not-a-preset").is_none());
+        // Built-in router providers are intentionally not presets.
+        assert!(find_provider_preset("openai").is_none());
+        assert!(find_provider_preset("anthropic").is_none());
+        assert!(find_provider_preset("openrouter").is_none());
+        assert!(find_provider_preset("nous").is_none());
+        assert!(find_provider_preset("compatible").is_none());
+        assert!(find_provider_preset("local").is_none());
+    }
+
+    #[test]
+    fn remote_presets_default_to_https_and_fail_closed() {
+        for preset in list_provider_presets() {
+            if preset.id == "lmstudio" {
+                continue;
+            }
+            assert!(
+                preset.default_base_url.starts_with("https://"),
+                "{} must default to an HTTPS base URL",
+                preset.id
+            );
+            assert!(
+                !preset.allow_private_default,
+                "{} must not allow private endpoints by default",
+                preset.id
+            );
+            assert!(
+                preset.requires_api_key,
+                "{} must require an API key",
+                preset.id
+            );
+        }
+    }
+
+    #[test]
+    fn lmstudio_preset_targets_loopback_without_requiring_a_key() {
+        let preset = find_provider_preset("lm-studio").unwrap();
+        assert_eq!(preset.id, "lmstudio");
+        assert_eq!(preset.default_base_url, "http://127.0.0.1:1234/v1");
+        assert!(preset.allow_private_default);
+        assert!(!preset.requires_api_key);
+        assert_eq!(preset.api_key_env, "LMSTUDIO_API_KEY");
+        assert_eq!(preset.default_model, "local-model");
+    }
+
+    #[test]
+    fn preset_default_models_exist_in_the_model_catalog() {
+        let catalog = ModelCatalog::default();
+        for preset in list_provider_presets() {
+            let Some(found) = catalog.lookup(preset.default_model) else {
+                panic!("missing catalog entry for {}", preset.default_model);
+            };
+            assert_eq!(
+                found.provider, preset.id,
+                "{} default model must be listed under its preset",
+                preset.id
+            );
+        }
     }
 }

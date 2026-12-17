@@ -469,7 +469,7 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
     is_png = (mime_type or _determine_mime_type(image_path)) == "image/png" and not force_jpeg
     pil_format, out_mime = ("PNG", "image/png") if is_png else ("JPEG", "image/jpeg")
     try:
-        from PIL import ImageOps
+        from PIL import ImageOps  # health: allow PLC0415 -- Pillow is the optional vision extra; absent installs must still import this module
 
         # Re-encoding drops the EXIF Orientation tag, so bake it into the pixels first or a
         # portrait phone photo reaches the model sideways.

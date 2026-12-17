@@ -27,7 +27,10 @@ from collections import deque
 from datetime import datetime, timezone, UTC
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Deque, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Deque, Dict, List, Optional
+
+if TYPE_CHECKING:
+    from aiohttp.web import Response as _WebResponse
 
 try:
     from aiohttp import web
@@ -445,8 +448,9 @@ class WebhookAdapter(BasePlatformAdapter):
         return True
 
     async def _claim_non_durable_delivery(self, identity: _WebhookDeliveryIdentity, home, now: float
-                                          ) -> Optional[web.Response]:
+                                          ) -> Optional[_WebResponse]:
         """None when this delivery may act; else the duplicate (or retryable storage-failure) reply."""
+        assert web is not None  # aiohttp is required for the adapter to serve requests at all
         duplicate = web.json_response({"status": "duplicate", "delivery_id": identity.delivery_id}, status=200)
         if not self._record_delivery_id(identity, now):
             logger.info("[webhook] Skipping duplicate delivery %s on route %s", identity.delivery_id, identity.route)

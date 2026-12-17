@@ -120,10 +120,12 @@ def cmd_config_propose(args) -> None:
     """``hermes config propose <key> <value> [--reason TEXT] [--yes]``."""
     from hermes_cli.config import _run_write_command, _usage_exit
     key, value = getattr(args, "key", None), getattr(args, "value", None)
-    if not key or value is None:
+    if not isinstance(key, str) or not key or not isinstance(value, str):
         _usage_exit("Usage: hermes config propose <key> <value> [--reason TEXT] [--yes]", [
             "hermes config propose agent.reasoning_effort low --reason 'most turns are short'",
-            "hermes config propose auxiliary.compression.model google/gemini-3-flash --yes"], None)
+            "hermes config propose auxiliary.compression.model google/gemini-3-flash --yes"],
+            [f"Missing the new value for {key}."] if isinstance(key, str) and key else None)
+        return
     _run_write_command(lambda: propose_change(
         key, value, reason=getattr(args, "reason", "") or "", apply=bool(getattr(args, "yes", False))))
 

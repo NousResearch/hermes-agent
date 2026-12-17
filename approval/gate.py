@@ -531,13 +531,17 @@ def load_permanent(patterns: set):
         governing.update(patterns)
 
 
-def _request_scoped_now() -> bool:
-    """Whether an approval raised now is request-scoped (``gateway.approval_actor.is_request_scoped``),
-    read from the same authority and ``approvers_only`` pin the pending entry records."""
+def _shared_chat_withholds_always() -> bool:
+    """Whether ``approvals.shared_chat_always: false`` withholds Always from an approval raised now:
+    only when it is request-scoped (``gateway.approval_actor.is_request_scoped``), read from the same
+    authority and ``approvers_only`` pin the pending entry records. The default (true) keeps Always."""
     from gateway.approval_actor import is_request_scoped  # health: allow PLC0415 -- the approval layer never imports gateway at load (see may_answer above)
 
+    config = approval_context._get_approval_config()
+    if config.get("shared_chat_always", True) is not False:
+        return False
     authority = approval_context.prompt_authority()
-    if approval_context._get_approval_config().get("approvers_only") is True:
+    if config.get("approvers_only") is True:
         authority["approvers_only"] = True
     return is_request_scoped(authority)
 
@@ -1143,9 +1147,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # always grant on its key would wave through every later command that trips the scan budget.
     # A manual-only class (an osascript program that can discard unsaved work) is one run too.
     one_shot = smart_denied or manual_only or _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys
-    # A shared chat with request-scoped approvers answers this request only: an Always written there
-    # would let every later member's identical command through without its own approver.
-    allow_permanent = not one_shot and not ((is_gateway or is_ask) and _request_scoped_now())
+    # Opt-in (approvals.shared_chat_always: false): a shared chat with request-scoped approvers answers
+    # this request only, so no Always rule lets every later member's identical command through.
+    allow_permanent = not one_shot and not ((is_gateway or is_ask) and _shared_chat_withholds_always())
 
     def deny(template: str, outcome: str, **fmt) -> dict:
         breaker = ""

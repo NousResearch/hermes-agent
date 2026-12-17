@@ -1,8 +1,9 @@
-"""A shared chat with narrowed ``approvals.approvers`` shows who may answer, and never writes Always.
+"""A shared chat with narrowed ``approvals.approvers`` shows who may answer; with the opt-in
+``approvals.shared_chat_always: false`` it never writes Always.
 
 Two members (Alice asks, Bob is another member) share one Telegram thread session. The card names
-who can answer; Bob's approval is refused; an Always answer covers this chat's session only and
-leaves ``command_allowlist`` in config.yaml untouched.
+who can answer and Bob's approval is refused. By default Always stays offered and writes the rule;
+opted in, an Always answer covers this chat's session only and leaves ``command_allowlist`` untouched.
 """
 
 import asyncio
@@ -78,15 +79,18 @@ def _gateway_env(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("policy", "answerer", "audience"), [
+    # Default: the card names who answers, and Always stays offered and writes its rule as before.
     ({"approvers": []}, "alice", "Who can answer: Alice, a listed approver or an admin."),
+    ({"approvers": [], "shared_chat_always": False}, "alice", "Who can answer: Alice, a listed approver or an admin."),
     # Separate review: the requester is not an approver; only the listed reviewer approves.
-    ({"approvers": ["carol"], "approvers_only": True}, "carol",
+    ({"approvers": ["carol"], "approvers_only": True, "shared_chat_always": False}, "carol",
      "Who can approve: a listed approver or an admin. Anyone here can deny."),
 ])
-async def test_shared_chat_card_names_who_answers_and_writes_no_always(policy, answerer, audience):
+async def test_shared_chat_card_names_who_answers_and_always_is_opt_out(policy, answerer, audience):
     from approval.gate import register_gateway_notify, unregister_gateway_notify
     from hermes_constants import get_hermes_home
 
+    keeps_always = policy.get("shared_chat_always", True)
     (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump(
         {"approvals": {"mode": "manual", "timeout": 30, **policy}}), encoding="utf-8")
     runner = _runner()
@@ -101,8 +105,7 @@ async def test_shared_chat_card_names_who_answers_and_writes_no_always(policy, a
             await asyncio.sleep(0.02)
         assert cards, f"no approval card was raised: {results}"
         card = cards[0]
-        # The card offers no permanent grant in a request-scoped shared chat.
-        assert card["allow_permanent"] is False
+        assert card["allow_permanent"] is keeps_always
 
         from gateway.approval_actor import request_audience_line
         from gateway.run import _format_exec_approval_fallback
@@ -110,18 +113,19 @@ async def test_shared_chat_card_names_who_answers_and_writes_no_always(policy, a
         assert line == audience
         text = _format_exec_approval_fallback(card["command"], card["description"], "/",
                                               allow_permanent=card["allow_permanent"], audience=line)
-        assert audience in text and "/approve always" not in text
+        assert audience in text and ("/approve always" in text) is keeps_always
 
         # Another member cannot approve on the requester's behalf.
         refused = await runner._handle_approve_command(_event("/approve always", "bob"))
         assert refused.startswith("Only ")
         assert worker.is_alive()
 
-        # The authorized answerer's typed `always` still runs the command, but writes no durable grant.
         reply = await runner._handle_approve_command(_event("/approve always", answerer))
-        assert "for this session" in reply
         worker.join(timeout=10)
         assert results and results[0]["approved"] is True
-        assert not _config().get("command_allowlist")
+        if keeps_always:
+            assert "permanently" in reply and _config().get("command_allowlist")
+        else:  # the typed `always` still runs the command, but writes no durable grant
+            assert "for this session" in reply and not _config().get("command_allowlist")
     finally:
         unregister_gateway_notify(session_key)

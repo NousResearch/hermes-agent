@@ -1428,7 +1428,7 @@ class GatewaySlashCommandsMixin(
         choices = {_APPROVE_CHOICE_BY_ARG[a] for a in args if a in _APPROVE_CHOICE_BY_ARG}
         choice = "always" if "always" in choices else "session" if "session" in choices else "once"
         if choice == "always" and not gateway_requests_allow_permanent(session_key, request_ids):
-            choice = "session"  # no Always offered (request-scoped shared chat): the gate grants the session tier
+            choice = "session"  # no Always offered (shared_chat_always: false): the gate grants the session tier
         # Exactly the approvals the sender was checked against, never "the oldest" again.
         count = approve_gateway_text_requests(session_key, choice, request_ids)
         if count is None:

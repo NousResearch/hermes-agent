@@ -30,7 +30,7 @@ function statusGlyph(status: SubagentStatus, a: Translations['agents']): ReactNo
   if (status === 'running' || status === 'queued') {
     return (
       <GlyphSpinner
-        ariaLabel={a.running}
+        ariaLabel={status === 'queued' ? a.queued : a.running}
         className="size-3.5 shrink-0 text-[0.95rem] text-muted-foreground/80"
         spinner="breathe"
       />

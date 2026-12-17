@@ -356,9 +356,11 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     delegationId: str(payload.delegation_id) || runPrev?.delegationId,
     model: str(payload.model) || prev?.model,
     status,
-    taskCount: num(payload.task_count) ?? runPrev?.taskCount ?? 1,
-    taskIndex: num(payload.task_index) ?? runPrev?.taskIndex ?? 0,
-    startedAt: runPrev?.startedAt ?? at,
+    taskCount: num(payload.task_count) ?? prev?.taskCount ?? 1,
+    taskIndex: num(payload.task_index) ?? prev?.taskIndex ?? 0,
+    // A child's clock starts when it leaves the queue: time spent waiting for a
+    // slot is not time it ran.
+    startedAt: prev && !(prev.status === 'queued' && status !== 'queued') ? prev.startedAt : at,
     updatedAt: at,
     durationSeconds: num(payload.duration_seconds) ?? runPrev?.durationSeconds,
     costUsd: num(payload.cost_usd) ?? runPrev?.costUsd,
@@ -418,7 +420,16 @@ export function reconcileSubagentSnapshot(
   const map = $subagentsBySession.get()
   const previous = getSubagentsForSession(map, sid) ?? []
   const ids = new Set(children.map(p => str(p.subagent_id)).filter(Boolean))
-  const next = previous.filter(item => TERMINAL.has(item.status) || ids.has(item.id))
+  // A roster may list only admitted children. A waiting child it omits is
+  // still waiting while its own call has a child on the roster; once none
+  // does, the call is over and the leftover row is stale.
+  const liveCalls = new Set(children.map(p => subagentCallKey({ delegationId: str(p.delegation_id), id: '' })))
+  const next = previous.filter(
+    item =>
+      TERMINAL.has(item.status) ||
+      ids.has(item.id) ||
+      (item.status === 'queued' && !!item.delegationId && liveCalls.has(subagentCallKey(item)))
+  )
 
   const retired = retiredSubagents.get(previous)
   const retiredRuns: string[] = []

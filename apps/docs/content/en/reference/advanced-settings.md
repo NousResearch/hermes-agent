@@ -19,6 +19,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | Setting | Default | When to use it |
 |---|---|---|
 | `agent.build_wait_timeout` | `600` | Seconds a submitted prompt waits for the agent to finish starting, including tool discovery. |
+| `agent.drop_refused_turns` | `true` | Take a turn the provider's safety filter refused out of the model context, so a whole-thread filter can't lock the chat. Set `false` to keep it in context and remove it yourself with `/undo`. |
 | `agent.empty_response_guard.enabled` | `true` | Limit repeated charges when the provider returns an empty answer: stop when a retry is unlikely to help, and retry once instead of three times when the request sent 50,000 input tokens or more. |
 | `agent.environment_hint` | `""` | Describe an unusual local toolchain to the model. `HERMES_ENVIRONMENT_HINT` takes precedence. Never put credentials here. |
 | `agent.environment_probe` | `true` | Check local Python tooling for problems worth mentioning in the prompt. |

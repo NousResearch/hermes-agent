@@ -63,8 +63,8 @@ def result_turn_start(value: dict, user_message: Any) -> tuple[int, int | None]:
     intermediate text survive; with none of those either, only the final reply. Never a row found by text. A producer without it (older, or no staged identity) keeps the exported index, else
     the text re-anchor (``user_row`` None and ``start`` 0 when even that finds nothing)."""
     messages = value.get('messages') or []
-    # A policy refusal returns clean pre-turn history, not a new assistant reply.
-    if value.get('failure_reason') == 'content_policy_blocked':
+    # A dropped policy refusal returns clean pre-turn history, not a new assistant reply.
+    if value.get('failure_reason') == 'content_policy_blocked' and not value.get('refused_turn_kept'):
         return len(messages), None
     if isinstance(uid := value.get('current_turn_message_uid'), str) and uid:
         if (found := turn_row_index(messages, uid)) >= 0:

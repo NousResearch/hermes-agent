@@ -422,18 +422,29 @@ class GatewayGoalsMixin:
         if viewer_driven(active_authority(self), getattr(source, "chat_id", None)):
             return  # the classic CLI viewer judges and continues through ``session.automation``
         final_text = self._final_text_for_post_turn_hooks(agent_result, event)
-        try:
-            session_entry = await self.async_session_store.get_or_create_session(
-                source, touch_activity=not is_internal,
-            )
-        except Exception as exc:
-            logger.debug("post-turn session resolution failed: %s", exc)
-            return
+        setup_ended = getattr(event, "_setup_ended", False) is True
+        if setup_ended:
+            session_entry = event._ended_setup_entry
+            if session_entry is None:
+                # Adapter ticks have no durable queue watcher to release their claim.
+                from types import SimpleNamespace
+                sid = getattr(event, "_loop_session_id", None)
+                if not (is_internal and sid and loop_tick_id(event)):
+                    return
+                session_entry = SimpleNamespace(session_id=sid)
+        else:
+            try:
+                session_entry = await self.async_session_store.get_or_create_session(
+                    source, touch_activity=not is_internal,
+                )
+            except Exception as exc:
+                logger.debug("post-turn session resolution failed: %s", exc)
+                return
         # Empty interrupted/errored responses must not drive /goal, but an in-flight /loop tick
         # still needs to be released and rescheduled. A failed turn with text (a refusal: its
         # folder is gone) is no evidence either (the TUI's hook skips it the same way): the tick is
         # released with no text, so a --until judge never grades it.
-        failed = self._turn_failed()
+        failed = setup_ended or self._turn_failed()
         # The turn's tick claim; an unnamed internal wake (no message id) is None and may complete the
         # tick, any other turn ("") never does while a claim is held. A slash tick's turn carries an empty
         # claim: it was completed at dispatch.
@@ -591,14 +602,16 @@ class GatewayGoalsMixin:
             source.profile = profile  # the injected turn's runtime scope, as ``_loop_route_source`` pins it
         return source, entry.session_key
 
-    def _loop_tick_event(self, source: Any, wakeup: str, claim: Optional[str], quiet_sid: Optional[str]) -> Any:
+    def _loop_tick_event(self, source: Any, wakeup: str, claim: Optional[str], sid: str, quiet: bool) -> Any:
         """The adapter-path tick turn: internal, carrying its claim token, and heartbeat-quiet when asked.
         A slash tick (completed at dispatch) carries ``""``: no claim to guard, and never another tick's."""
         event = self._synthetic_prompt_event(source, wakeup, internal=True)
         if claim is not None:
             event.metadata = {**(event.metadata or {}), LOOP_TICK_METADATA: claim}
-        if quiet_sid:
-            event._heartbeat_session_id = quiet_sid  # heartbeat's quiet delivery (no typing, chrome or notices)
+        if claim:
+            event._loop_session_id = sid
+        if quiet:
+            event._heartbeat_session_id = sid  # heartbeat's quiet delivery (no typing, chrome or notices)
         return event
 
     async def _loop_wakeup_fire_one(
@@ -694,8 +707,7 @@ class GatewayGoalsMixin:
                 # A slash tick is completed below while its command's turn is only spawned: its claim is
                 # released by then, so the turn carries the empty one (the guard passes it, and its own
                 # post-turn hook never completes a later tick's claim).
-                await adapter.handle_message(
-                    self._loop_tick_event(source, wakeup, "" if slash else claim, sid if quiet else None))
+                await adapter.handle_message(self._loop_tick_event(source, wakeup, "" if slash else claim, sid, quiet))
             # A slash tick is completed here, at dispatch (caps + scheduling): a pure command never reaches
             # the post-turn completion hook, and a skill's spawned turn reaches it with the empty claim.
             if slash:

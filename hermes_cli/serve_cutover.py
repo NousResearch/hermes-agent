@@ -33,7 +33,7 @@ CLOUD, LEGACY, STANDALONE, CLEAN = "cloud", "legacy", "standalone", "clean"
 _NEXT_STEP_LEGACY = ("Remove `dashboard.sessions: legacy` from config.yaml so this backend relays sessions to "
                      "the gateway, or run `{hermes} webapp` to use the gateway's Webapp.")
 _NEXT_STEP_STANDALONE = ("Run `{hermes} webapp` for the gateway's Webapp ({gateway}); see what a move would do "
-                         "with `{hermes} gateway migrate --backends --apply --dry-run` (changes nothing).")
+                         "with `{hermes} gateway migrate --backends` (changes nothing).")
 #: Where hand-written serve/dashboard units and plists live (``collect_backends`` reads the same names).
 _UNIT_DIRS = ("~/.config/systemd/user", "/etc/systemd/user", "/etc/systemd/system", "/usr/lib/systemd/user",
               "/usr/lib/systemd/system", "/lib/systemd/system", "~/Library/LaunchAgents", "/Library/LaunchAgents",

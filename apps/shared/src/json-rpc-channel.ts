@@ -3,6 +3,7 @@ import type {
   ClientCapabilitiesResult
 } from './gateway-contract.generated.js'
 import type { GatewayEvent } from './gateway-events.js'
+import { GatewayTransportError, requestTimedOutText } from './gateway-failure.js'
 import {
   decideLivenessForceClose,
   LIVENESS_REPROBE_DELAY_MS,
@@ -478,7 +479,7 @@ export class JsonRpcRequestChannel {
     params: Record<string, unknown> = {},
     timeoutMs = this.options.requestTimeoutMs,
     signal?: AbortSignal,
-    notConnectedError: () => Error = () => new Error('gateway not connected')
+    notConnectedError: () => Error = () => new GatewayTransportError('not_connected', 'gateway not connected')
   ): Promise<T> {
     const transport = this.transport
 
@@ -520,7 +521,7 @@ export class JsonRpcRequestChannel {
             // at an error toast) can tell whether the default window fired
             // or a per-call override — e.g. /compress opts into 120s.
             const seconds = Math.round(timeoutMs / 1000)
-            reject(new Error(`request timed out after ${seconds}s: ${method}`))
+            reject(new GatewayTransportError('no_reply', requestTimedOutText(seconds, method)))
           }
         }, timeoutMs)
 
@@ -962,7 +963,7 @@ export class JsonRpcRequestChannel {
 
       if (unanswered && now - this.lastLivenessAt >= this.options.heartbeatDeadlineMs) {
         if (!stalled || graceProbeSent) {
-          this.failHeartbeat(new Error('WebSocket heartbeat acknowledgement timed out'))
+          this.failHeartbeat(new GatewayTransportError('disconnected', 'WebSocket heartbeat acknowledgement timed out'))
 
           return
         }
@@ -1110,9 +1111,12 @@ export class JsonRpcRequestChannel {
         }
 
         this.failHeartbeat(
-          error instanceof Error
-            ? new Error(`WebSocket stalled: liveness probe failed (${error.message})`)
-            : new Error('WebSocket stalled: liveness probe failed')
+          new GatewayTransportError(
+            'disconnected',
+            error instanceof Error
+              ? `WebSocket stalled: liveness probe failed (${error.message})`
+              : 'WebSocket stalled: liveness probe failed'
+          )
         )
       }
     )

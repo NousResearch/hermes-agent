@@ -239,3 +239,76 @@ class TestForcedUserGuardsStillWin:
             assert not (
                 prev.get("role") == "user" and cur.get("role") == "user"
             ), "compression introduced literal consecutive user-role messages"
+
+    def test_decayed_head_with_leading_tool_rounds_before_user_opens_on_user(self, compressor):
+        """#121880 path 2: with a system-only head (compress_start == 1 after protect_first_n
+        decays), leading assistant(tool_calls)/tool rounds ahead of a kept user turn must be
+        folded into the summarized window so compressed[1] opens on role='user' (Gemini-valid)
+        while preserving Mistral template alternation and summarizing every pre-user tool round."""
+        c = compressor
+        c.compression_count = 1  # protect_first_n decays -> system-only head
+        messages = [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "first ask " + "a" * 300},
+            *_tool_turns(0, 20),
+            {"role": "user", "content": "latest user follow-up"},
+            {"role": "assistant", "content": "latest assistant reply"},
+        ]
+
+        seen_window: list[dict] = []
+
+        def fake_generate(turns, **_kwargs):
+            seen_window.extend(turns)
+            return f"{SUMMARY_PREFIX}\nsummary body"
+
+        with patch.object(c, "_generate_summary", side_effect=fake_generate):
+            out = c.compress(messages, current_tokens=90_000)
+
+        assert out[0]["role"] == "system"
+        assert out[1]["role"] == "user", [m.get("role") for m in out[:6]]
+        assert "latest user follow-up" in str(out[1].get("content"))
+        assert _mistral_alternation_ok(out)
+        # All 20 pre-user tool rounds were summarized rather than dropped silently.
+        assert sum(1 for m in seen_window if m.get("role") == "tool") == 20
+
+    def test_prepared_summary_rejected_when_new_user_turn_creates_leading_tool_rounds(self, compressor):
+        """#121880: a stale background prepared summary whose cut leaves leading tool rounds
+        before a newer user turn on a system-only head must not be adopted."""
+        from types import SimpleNamespace
+
+        c = compressor
+        c.compression_count = 1
+        messages = [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "first ask"},
+            *_tool_turns(0, 6),
+            {"role": "user", "content": "arrived after prepared cut"},
+        ]
+        stale = SimpleNamespace(compress_end=4)
+        c.prepared_compaction = SimpleNamespace(
+            restore=lambda _c: None,
+            stop_for_provider_context=lambda: None,
+            take=lambda *_a, **_kw: stale,
+        )
+        assert c._take_prepared_summary(messages, compress_start=1, fresh=False, provider_context=False) is None
+
+    def test_assemble_compressed_never_emits_exempt_tool_rounds_before_merged_user_head(self, compressor):
+        """#121880 structural guard: even if _assemble_compressed is invoked directly with
+        exempt tool rounds preceding a user turn on a system-only head, compressed[1] opens on user."""
+        from types import SimpleNamespace
+
+        c = compressor
+        messages = [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "old ask"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "t1", "content": "ok"},
+            {"role": "user", "content": "new ask"},
+        ]
+        scan = SimpleNamespace(tail_start=2, summary_indices=set())
+        out = c._assemble_compressed(messages, compress_start=1, compress_end=2, scan=scan, summary=f"{SUMMARY_PREFIX}\nfolded")
+
+        assert out[0]["role"] == "system"
+        assert out[1]["role"] == "user", [m.get("role") for m in out]
+        assert "new ask" in str(out[1].get("content"))
+        assert _mistral_alternation_ok(out)

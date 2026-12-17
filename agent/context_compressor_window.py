@@ -98,14 +98,43 @@ class CompactionWindowMixin:
         head = 1 if messages and messages[0].get("role") == "system" else 0
         return head + self._effective_protect_first_n(messages)
 
+    @staticmethod
+    def _user_leading_tail_cut(messages: list[dict[str, Any]], compress_start: int, compress_end: int) -> int:
+        """Advance *compress_end* past leading template-exempt tool rounds when the kept head has no
+        visible non-system turn and the first visible tail turn is ``user`` (#121880).
+
+        Otherwise ``_summary_placement`` merges the user-role summary into that later user turn while
+        leaving the preceding ``assistant(tool_calls)`` / ``tool`` rows directly after ``system``,
+        which strict providers (Gemini native, Anthropic) reject with HTTP 400. Advancing the window
+        lets the summarizer fold those pre-user tool rounds cleanly without data loss.
+        """
+        from agent.context_compressor import _last_template_visible_role, _template_visible_role
+
+        if compress_end >= len(messages):
+            return compress_end
+        if _last_template_visible_role(messages[:compress_start]) not in {None, "system"}:
+            return compress_end
+        if _template_visible_role(messages[compress_end]) is not None:
+            return compress_end
+        for idx in range(compress_end + 1, len(messages)):
+            role = _template_visible_role(messages[idx])
+            if role is not None:
+                return idx if role == "user" else compress_end
+        return compress_end
+
     def _compress_window(self, messages: list[dict[str, Any]]) -> tuple[int, int]:
         """Return ``(compress_start, compress_end)`` for the summarizable middle."""
+        from agent.context_compressor import _last_template_visible_role, _template_visible_role
+
         compress_start = self._align_boundary_forward(messages, self._protect_head_size(messages))
         compress_end = self._find_tail_cut_by_tokens(messages, compress_start)
+        head_has_visible_turn = _last_template_visible_role(messages[:compress_start]) not in {None, "system"}
         # A role collision can merge the summary into the first tail row; keep an actionable user
         # event out of that slot by retaining an older assistant/tool bridge. The bridge never moves
         # the cut below the progress floor: a bridge that leaves only handoff rows in the window
-        # would no-op with ``empty_post_handoff_window`` at every trigger.
+        # would no-op with ``empty_post_handoff_window`` at every trigger. When the head has no
+        # visible non-system turn, only a template-visible assistant text bridge avoids a leading
+        # ``assistant(tool_calls)`` collision (#121880).
         latest_actionable_idx = self._find_last_user_message_idx(messages, 0)
         if compress_end == latest_actionable_idx:
             bridge_idx = latest_actionable_idx - 1
@@ -114,8 +143,15 @@ class CompactionWindowMixin:
                 bridge_idx = self._align_boundary_backward(messages, latest_actionable_idx)
             elif bridge_role != "assistant":
                 bridge_idx = -1
+            if (
+                bridge_idx >= 0
+                and not head_has_visible_turn
+                and _template_visible_role(messages[bridge_idx]) is None
+            ):
+                bridge_idx = -1
             if bridge_idx >= tail_cut_progress_floor(self, messages, compress_start, bridge_idx):
                 compress_end = bridge_idx
+        compress_end = self._user_leading_tail_cut(messages, compress_start, compress_end)
         return compress_start, compress_end
 
     def _plan_compaction_window(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int, int]:
@@ -220,9 +256,15 @@ class CompactionWindowMixin:
         self.prepared_compaction.restore(self)  # a summary the session's previous agent saved when it closed
         if provider_context:
             self.prepared_compaction.stop_for_provider_context()
-        return self.prepared_compaction.take(
+        prepared = self.prepared_compaction.take(
             messages, self._session_id, compress_start, eligible=not (fresh or provider_context),
         )
+        if prepared is not None and self._user_leading_tail_cut(messages, compress_start, prepared.compress_end) != prepared.compress_end:
+            # A newer user turn arrived after the background pass planned its cut, leaving
+            # leading assistant(tool_calls)/tool rows ahead of that user turn with no visible
+            # non-system head. Fall back to a fresh summary over the extended window (#121880).
+            return None
+        return prepared
 
     def _save_prepared_summary(self) -> None:
         """The chat leaves this compressor (session end, rebind): keep its completed prepared summary on the

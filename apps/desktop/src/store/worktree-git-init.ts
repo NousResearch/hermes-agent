@@ -4,7 +4,9 @@
 // with HTTP "409: {"detail": {...}}". Making the user's folder a repo is their
 // call, so nothing is created until they agree; Cancel leaves the folder as is.
 import { translateNow } from '@/i18n'
-import { confirm } from '@/store/confirm'
+import { desktopFsProfile, isDesktopFsRemoteMode } from '@/lib/desktop-fs'
+import type { GitOwnerRoute } from '@/lib/desktop-git'
+import { ambientRequestScope, confirm } from '@/store/confirm'
 
 import { worktreeRefusalDetail } from './worktree-low-disk'
 
@@ -31,4 +33,12 @@ export function confirmGitInit(refusal: WorktreeNeedsGitInit): Promise<boolean> 
     confirmLabel: translateNow('sidebar.projects.gitInitConfirm'),
     cancelLabel: translateNow('common.cancel')
   })
+}
+
+/** Where a worktree request goes: the named owner gateway, or the window's own git (Electron, or the
+ *  ambient gateway's /api/git in remote mode). A consent answer only covers the route it was asked on. */
+export function gitRouteOf(owner?: GitOwnerRoute): string {
+  return owner
+    ? `owner\0${owner.connectionId}\0${owner.profile}`
+    : `window\0${isDesktopFsRemoteMode()}\0${desktopFsProfile() ?? ''}\0${ambientRequestScope()}`
 }

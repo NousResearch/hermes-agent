@@ -19,7 +19,12 @@ const en = {
   input: 'Needs input',
   failed: 'Failed',
   running: 'Running',
-  unread: 'Unread'
+  unread: 'Unread',
+  notifications: 'Notifications',
+  notifyAll: 'All',
+  notifyNeedsYou: 'Only when it needs me',
+  notifyOff: 'Off',
+  notifyMuteBlockers: 'Also mute approvals and questions'
 }
 
 type HiddenAgentCopy = { [Key in keyof typeof en]: string }
@@ -45,7 +50,12 @@ const copy = {
     input: 'Réponse requise',
     failed: 'Échec',
     running: 'En cours',
-    unread: 'Non lu'
+    unread: 'Non lu',
+    notifications: 'Notifications',
+    notifyAll: 'Toutes',
+    notifyNeedsYou: 'Seulement quand il a besoin de moi',
+    notifyOff: 'Désactivées',
+    notifyMuteBlockers: 'Couper aussi les approbations et les questions'
   },
   de: {
     hiddenAgents: 'Ausgeblendete Agenten',
@@ -66,7 +76,12 @@ const copy = {
     input: 'Eingabe erforderlich',
     failed: 'Fehlgeschlagen',
     running: 'Läuft',
-    unread: 'Ungelesen'
+    unread: 'Ungelesen',
+    notifications: 'Benachrichtigungen',
+    notifyAll: 'Alle',
+    notifyNeedsYou: 'Nur wenn er mich braucht',
+    notifyOff: 'Aus',
+    notifyMuteBlockers: 'Auch Freigaben und Rückfragen stummschalten'
   },
   es: {
     hiddenAgents: 'Agentes ocultos',
@@ -87,7 +102,12 @@ const copy = {
     input: 'Necesita una respuesta',
     failed: 'Falló',
     running: 'En ejecución',
-    unread: 'Sin leer'
+    unread: 'Sin leer',
+    notifications: 'Notificaciones',
+    notifyAll: 'Todas',
+    notifyNeedsYou: 'Solo cuando me necesite',
+    notifyOff: 'Desactivadas',
+    notifyMuteBlockers: 'Silenciar también aprobaciones y preguntas'
   },
   ja: {
     hiddenAgents: '非表示のエージェント',
@@ -108,7 +128,12 @@ const copy = {
     input: '入力が必要',
     failed: '失敗',
     running: '実行中',
-    unread: '未読'
+    unread: '未読',
+    notifications: '通知',
+    notifyAll: 'すべて',
+    notifyNeedsYou: '対応が必要なときだけ',
+    notifyOff: 'オフ',
+    notifyMuteBlockers: '承認と質問もミュートする'
   },
   zh: {
     hiddenAgents: '已隐藏的智能体',
@@ -127,7 +152,12 @@ const copy = {
     input: '需要输入',
     failed: '失败',
     running: '运行中',
-    unread: '未读'
+    unread: '未读',
+    notifications: '通知',
+    notifyAll: '全部',
+    notifyNeedsYou: '仅在需要我时',
+    notifyOff: '关闭',
+    notifyMuteBlockers: '同时静音审批和提问'
   },
   'zh-hant': {
     hiddenAgents: '已隱藏的智慧體',
@@ -146,7 +176,12 @@ const copy = {
     input: '需要輸入',
     failed: '失敗',
     running: '執行中',
-    unread: '未讀'
+    unread: '未讀',
+    notifications: '通知',
+    notifyAll: '全部',
+    notifyNeedsYou: '僅在需要我時',
+    notifyOff: '關閉',
+    notifyMuteBlockers: '同時靜音核准和提問'
   },
   ru: {
     hiddenAgents: 'Скрытые агенты',
@@ -166,7 +201,12 @@ const copy = {
     input: 'Нужен ответ',
     failed: 'Ошибка',
     running: 'Выполняется',
-    unread: 'Не прочитано'
+    unread: 'Не прочитано',
+    notifications: 'Уведомления',
+    notifyAll: 'Все',
+    notifyNeedsYou: 'Только когда я нужен',
+    notifyOff: 'Выключены',
+    notifyMuteBlockers: 'Также отключить запросы разрешений и вопросы'
   },
   ar: {
     hiddenAgents: 'الوكلاء المخفيون',
@@ -185,7 +225,12 @@ const copy = {
     input: 'يحتاج إلى إدخال',
     failed: 'فشل',
     running: 'قيد التشغيل',
-    unread: 'غير مقروء'
+    unread: 'غير مقروء',
+    notifications: 'الإشعارات',
+    notifyAll: 'الكل',
+    notifyNeedsYou: 'فقط عندما يحتاج إليّ',
+    notifyOff: 'إيقاف',
+    notifyMuteBlockers: 'كتم طلبات الموافقة والأسئلة أيضًا'
   }
 } satisfies Record<BundledLocale, HiddenAgentCopy>
 

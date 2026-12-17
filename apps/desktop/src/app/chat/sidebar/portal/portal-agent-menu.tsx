@@ -9,11 +9,18 @@ import { FigmaAgentIcon } from '@/components/ui/figma-agent-icon'
 import { Tip } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
-import { Check, Eye, EyeOff, Info, MoreVertical, Plus } from '@/lib/icons'
+import { Bell, Check, Eye, EyeOff, Info, MoreVertical, Plus } from '@/lib/icons'
 import { TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
-import { agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
+import {
+  $agentNotificationPolicies,
+  agentSidebarKey,
+  type AgentSidebarOwner,
+  setAgentNotificationPolicy,
+  setSidebarAgentHidden
+} from '@/store/agent-sidebar-preferences'
 import { recordAction } from '@/store/desktop-metrics'
 import { recordIaAction } from '@/store/ia-metrics'
+import { NOTIFICATION_LEVELS, type NotificationLevel } from '@/store/native-notification-policy'
 import {
   $portalAgentProjects,
   $portalProjectBackendSupport,
@@ -40,6 +47,51 @@ import {
   PortalBotAgentItems
 } from './portal-bot-agent-items'
 import { usePortalProjectsCopy } from './portal-projects-copy'
+const LEVEL_LABEL = { all: 'notifyAll', 'needs-you': 'notifyNeedsYou', off: 'notifyOff' } as const satisfies Record<
+  NotificationLevel,
+  string
+>
+
+/** This agent's OS notifications on this Desktop, keyed like Hide (machine + profile). Unread counts
+ *  and attention dots are untouched; approvals and questions keep alerting under Off unless the
+ *  separate blocker box is ticked. */
+function AgentNotificationsSubmenu({ kit, owner }: { kit: AgentMenuKit; owner: AgentSidebarOwner }) {
+  const c = useHiddenAgentCopy()
+  const policy = useStore($agentNotificationPolicies)[agentSidebarKey(owner)]
+  const level = policy?.level ?? 'all'
+
+  return (
+    <kit.Sub>
+      <kit.SubTrigger>
+        <Bell aria-hidden />
+        <span>{c.notifications}</span>
+      </kit.SubTrigger>
+      <kit.SubContent>
+        {NOTIFICATION_LEVELS.map(option => (
+          <kit.CheckboxItem
+            checked={level === option}
+            key={option}
+            onSelect={() => setAgentNotificationPolicy(owner, { level: option })}
+          >
+            {c[LEVEL_LABEL[option]]}
+          </kit.CheckboxItem>
+        ))}
+        <kit.Separator />
+        <kit.CheckboxItem
+          checked={level === 'off' && Boolean(policy?.muteBlockers)}
+          disabled={level !== 'off'}
+          onSelect={event => {
+            event.preventDefault()
+            setAgentNotificationPolicy(owner, { muteBlockers: !policy?.muteBlockers })
+          }}
+        >
+          {c.notifyMuteBlockers}
+        </kit.CheckboxItem>
+      </kit.SubContent>
+    </kit.Sub>
+  )
+}
+
 function HiddenAgentExplanation() {
   const c = useHiddenAgentCopy()
 
@@ -153,6 +205,7 @@ function PortalAgentMenuItems({
         <Codicon aria-hidden name="cloud-upload" size="1rem" />
         {t.profiles.exportProfile}
       </kit.Item>
+      <AgentNotificationsSubmenu kit={kit} owner={owner} />
       {botMode && <PortalBotAgentItems agent={agent} kit={kit} />}
       {onMove && (
         <>

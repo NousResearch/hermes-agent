@@ -1096,6 +1096,7 @@ describe('Bot Mode roster sections', () => {
       'View and manage agent',
       'New project',
       'Export profile…',
+      'Notifications',
       'Open in new tab',
       'Open recent session',
       'Pin to top',

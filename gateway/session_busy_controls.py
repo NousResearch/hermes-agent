@@ -231,10 +231,15 @@ def steer_media_text(text, paths, mimes):
 async def steer_attachments(authority, attachments):
     """Explicit ``session.steer`` ``attachments`` ([{path, mime}] staged in the image cache, the
     ``prompt.submit`` shape) -> ``(paths, mimes)`` of immutable retained copies, under the same
-    validation and capture ``prompt.submit`` admission uses. Never reads composer-staged images."""
-    from gateway.session_ingress_media import admit_attachments, capture_lease
+    validation and capture ``prompt.submit`` admission uses. Never reads composer-staged images.
+
+    No admission row ever holds these copies, and their agent reads them after this returns (a
+    background reviewer, a side agent, a steered turn), so they are held against every release for
+    main's media age before the capture lease ends; the sweep's orphan pass collects them after."""
+    from gateway.session_ingress_media import admit_attachments, capture_lease, hold_unadmitted_media
     with capture_lease(authority):
         committed = (await asyncio.to_thread(admit_attachments, attachments))['attachments_v1']
+        hold_unadmitted_media(reference['path'] for reference in committed['media'])
     return [reference['path'] for reference in committed['media']], list(committed['media_types'])
 
 

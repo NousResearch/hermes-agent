@@ -93,6 +93,63 @@ def test_a_remote_config_backend_never_uses_the_file_cache(home, parses, monkeyp
     assert len(parses) == 2
 
 
+@pytest.fixture
+def dotenv_backend(root, monkeypatch):
+    """*root*'s ``.env`` selects the config backend; the process env does not name it, and this
+    process has not run the deployment bootstrap yet."""
+    from hermes_cli import config_backend
+
+    monkeypatch.setenv(config_backend.BACKEND_ENV, "unset")
+    monkeypatch.delenv(config_backend.BACKEND_ENV)  # restored to absent, whatever the bootstrap publishes
+    monkeypatch.setattr(config_backend, "_BOOTSTRAPPED", False)
+    _write(root, "plugins:\n  enabled: [local-plug]\n")
+    return lambda kind: (root / ".env").write_text(f"{config_backend.BACKEND_ENV}={kind}\n", encoding="utf-8")
+
+
+def _seed_cache(root, selection):
+    import hashlib
+
+    digest = hashlib.sha256((root / "config.yaml").read_bytes()).hexdigest()
+    cache = root / "cache" / "plugin-selection.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({"version": plugins_state._SELECTION_CACHE_VERSION,
+                                 "homes": {str(root): {"digest": digest, "selection": selection}}}), encoding="utf-8")
+    return cache
+
+
+def test_a_backend_the_dotenv_selects_is_consulted_over_a_warm_file_cache(root, dotenv_backend, monkeypatch):
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from plugins.config_backends import remote
+
+    dotenv_backend("remote")  # selected but unconfigured: the backend refuses rather than serving the file
+    monkeypatch.delenv("HERMES_CONFIG_INSTANCE_ID", raising=False)
+    cache = _seed_cache(root, {"plugins": {"enabled": ["STALE"]}})
+    before = cache.read_bytes()
+    remote._reset_for_tests()
+    try:
+        with pytest.raises(ConfigBackendUnavailable):
+            _launch(root)
+    finally:
+        remote._reset_for_tests()
+    assert cache.read_bytes() == before
+
+
+def test_a_backend_the_dotenv_selects_never_lands_in_a_cold_file_cache(root, dotenv_backend, monkeypatch):
+    from hermes_cli import config_backend
+
+    class Served(config_backend.FileBackend):
+        name = "served"
+
+        def read_user_doc(self, home):
+            return {"plugins": {"enabled": ["served-plug"]}}
+
+    real = config_backend._backend_for
+    monkeypatch.setattr(config_backend, "_backend_for", lambda kind: Served() if kind == "served" else real(kind))
+    dotenv_backend("served")
+    assert _launch(root)["plugins"]["enabled"] == ["served-plug"]
+    assert not (root / "cache" / "plugin-selection.json").exists()
+
+
 def test_a_rewrite_the_stat_signature_cannot_see_is_still_noticed(home, parses, monkeypatch):
     """A filesystem with whole-second (or coarse-tick) timestamps gives two same-size in-place writes
     one stat signature. The cache outlives the process, so content, not stat, must decide a hit."""

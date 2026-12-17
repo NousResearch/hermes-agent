@@ -214,6 +214,29 @@ def test_disabled_toolsets_take_their_tools_off_the_list(home):
         "R2 platform_toolsets.discord: grants discord, discord_admin, which the platform forbids restricted profiles")
 
 
+@pytest.mark.parametrize("delegation, finding", [
+    ({"profile": "default"}, "R2 delegation.profile: delegate_task runs subagents as the profile it names"),
+    ({"profile": "${OPS_PROFILE}"}, "R2 delegation.profile: delegate_task runs subagents as the profile it names"),
+    ({"backend": "profile_routes", "backends": {"profile_routes": {"profiles": [{"name": "default"}]}}},
+     "R2 delegation.backend: is not default, and another backend may run subagents as another profile"),
+    ({"backend": "${DELEGATION_BACKEND}"},
+     "R2 delegation.backend: is not default, and another backend may run subagents as another profile"),
+], ids=["profile", "profile-reference", "profile-routes-backend", "backend-reference"])
+def test_delegation_that_can_run_subagents_as_another_profile_fails_r2_with_delegate_task(
+        home, monkeypatch, delegation, finding):
+    """A profile route runs the child in that profile's home, secret scope and terminal policy. The
+    default backend's route is the ``delegation`` section; another backend picks routes of its own. A
+    reference counts as set, whatever it expands to here."""
+    monkeypatch.setenv("OPS_PROFILE", "")
+    monkeypatch.setenv("DELEGATION_BACKEND", "default")
+    granted = _set("platform_toolsets.discord", ["terminal", "delegation"])
+    profile_home = _profile(home, change=lambda c, h: (granted(c, h), _set("delegation", delegation)(c, h)))
+    assert _check(profile_home).findings == (finding,)
+    assert _check(_profile(home, change=_set("delegation", delegation))).ok  # no delegate_task: not read
+    default_route = {"backend": " Default ", "profile": "", "model": "some-model"}
+    assert _check(_profile(home, change=lambda c, h: (granted(c, h), _set("delegation", default_route)(c, h)))).ok
+
+
 def test_a_required_value_counts_where_the_platform_loader_reads_it(home):
     """A nested ``platforms.discord.extra`` value wins over the root block for the backfill switch; the
     check reads the same winner."""

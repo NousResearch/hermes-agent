@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from agent.context_references import context_references_enabled
+from agent.delegation_registry import DEFAULT_BACKEND, configured_backend
 from agent.memory_provider import is_core_memory_provider
 from agent.prompt_builder import _find_git_root
 from agent.safe_worker_policy import worker_config_snapshot
@@ -140,6 +141,7 @@ class _Subject:
     platform: str
     groups: tuple
     own: bool  # the profile owns the receiving bot
+    layers: tuple = ()  # (user layer as written, managed layer): where a value is written as a ${...} reference
     facts: list = field(default_factory=list)
 
     def observe(self, probe: Callable[[str], Any], arg: str) -> Any:
@@ -162,7 +164,7 @@ def _judge(home: Path, platform: str, groups: tuple, own: bool) -> tuple[CheckRe
     if isinstance(read, str):
         return CheckResult(ok=False, findings=(f"R1 config.yaml: {read}",)), ()
     config, layers = read
-    subject = _Subject(config, home, platform, groups, own)
+    subject = _Subject(config, home, platform, groups, own, layers)
     findings: list[str] = []
     judged = True
     for rule, paths, judge in _rules(platform):
@@ -239,8 +241,9 @@ def _toolsets(subject: _Subject) -> Iterator[str]:
     the names in the list; resolved under the profile's home, whose plugin and MCP toolsets the
     turn sees. A cron job names its own toolsets and a Kanban task any profile as its assignee, and
     both run outside the turn that made them; ``manage_connections`` adds MCP servers and connector
-    accounts to the running session, past the list; a platform's own tools (Discord's) reach any
-    channel, server and member."""
+    accounts to the running session, past the list; ``delegate_task`` runs a child as the profile its
+    route names (:func:`_profile_routes`); a platform's own tools (Discord's) reach any channel,
+    server and member."""
     config, platform = subject.config, subject.platform
     if not toolsets._platform_list_is_exact(config, platform):
         yield f"platform_toolsets_exact: does not name {platform}"
@@ -257,11 +260,26 @@ def _toolsets(subject: _Subject) -> Iterator[str]:
     for name, tools in excluded:
         if granted & tools:
             yield f"platform_toolsets.{platform}: grants the {name} tools"
+    if "delegate_task" in granted:
+        yield from _profile_routes(subject)
     forbidden = _forbidden(platform)
     if not forbidden:
         yield f"{platform}: the platform declares no tools a restricted profile must not have"
     elif names := sorted(granted & set(forbidden)):
         yield f"platform_toolsets.{platform}: grants {', '.join(names)}, which the platform forbids restricted profiles"
+
+
+def _profile_routes(subject: _Subject) -> Iterator[str]:
+    """``delegate_task`` runs a child in the home, secret scope and terminal policy of a route's
+    ``profile`` (``agent.subagents.routes``): the default backend's route is the ``delegation``
+    section itself, and any other backend picks routes of its own. A value written as a ``${...}``
+    reference counts as set."""
+    delegation = _section(subject.config, "delegation")
+    if delegation.get("profile") or _written_as_reference(subject.layers, ("delegation", "profile")):
+        yield "delegation.profile: delegate_task runs subagents as the profile it names"
+    if configured_backend(delegation) != DEFAULT_BACKEND \
+            or _written_as_reference(subject.layers, ("delegation", "backend")):
+        yield "delegation.backend: is not default, and another backend may run subagents as another profile"
 
 
 def _references(subject: _Subject) -> Iterator[str]:

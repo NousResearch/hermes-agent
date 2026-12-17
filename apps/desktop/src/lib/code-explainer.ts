@@ -67,9 +67,17 @@ function text(value: unknown, max = MAX_TEXT): string {
   return typeof value === 'string' ? redactCredentialText(value).trim().slice(0, max) : ''
 }
 
+function sensitiveLabel(label: unknown): boolean {
+  return typeof label === 'string' && isSensitiveObjectKey(label.trim())
+}
+
 function maskValue(value: unknown, key?: string): unknown {
+  if (key && isSensitiveObjectKey(key)) {
+    return BROWSER_LOG_REDACTED
+  }
+
   if (typeof value === 'string') {
-    return key && isSensitiveObjectKey(key) ? BROWSER_LOG_REDACTED : redactCredentialText(value)
+    return redactCredentialText(value)
   }
 
   if (Array.isArray(value)) {
@@ -78,7 +86,13 @@ function maskValue(value: unknown, key?: string): unknown {
 
   const obj = record(value)
 
-  return obj ? Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, maskValue(v, k)])) : value
+  if (!obj) {
+    return value
+  }
+
+  const hideValue = sensitiveLabel(obj.label)
+
+  return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, hideValue && k === 'value' ? BROWSER_LOG_REDACTED : maskValue(v, k)]))
 }
 
 /** The explainer fence as the rail's source view, copy and download show it:
@@ -103,7 +117,12 @@ function list(value: unknown, max: number): Record<string, unknown>[] {
 function parseSource(raw: Record<string, unknown>): ExplainerSource | null {
   const path = text(raw.path)
 
-  if (!path) {
+  // Never turn a masked, shortened or URL-shaped display string into a file action.
+  if (!path || path !== raw.path || path.includes(BROWSER_LOG_REDACTED) || /^[\\/]{2}|[\r\n\0]/.test(path)) {
+    return null
+  }
+
+  if (/^[a-z][\w+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path)) {
     return null
   }
 
@@ -112,7 +131,7 @@ function parseSource(raw: Record<string, unknown>): ExplainerSource | null {
   return { label: text(raw.label) || path, line, path }
 }
 
-function parseStep(raw: Record<string, unknown>, sourceCount: number): ExplainerStep | null {
+function parseStep(raw: Record<string, unknown>, indices: ReadonlyMap<number, number>): ExplainerStep | null {
   const label = text(raw.label)
 
   if (!label) {
@@ -121,7 +140,7 @@ function parseStep(raw: Record<string, unknown>, sourceCount: number): Explainer
 
   const failureRaw = record(raw.failure)
   const failureLabel = failureRaw ? text(failureRaw.label) : ''
-  const source = typeof raw.source === 'number' && raw.source >= 0 && raw.source < sourceCount ? raw.source : undefined
+  const source = typeof raw.source === 'number' ? indices.get(raw.source) : undefined
 
   return {
     detail: text(raw.detail),
@@ -150,12 +169,23 @@ export function parseExplainer(code: string | undefined): ExplainerSpec | null {
     return null
   }
 
-  const sources = list(root.sources, MAX_ITEMS)
-    .map(parseSource)
-    .filter((s): s is ExplainerSource => s !== null)
+  const sources: ExplainerSource[] = []
+  const indices = new Map<number, number>()
+
+  if (Array.isArray(root.sources)) {
+    root.sources.slice(0, MAX_ITEMS).forEach((entry, index) => {
+      const item = record(entry)
+      const source = item && parseSource(item)
+
+      if (source) {
+        indices.set(index, sources.length)
+        sources.push(source)
+      }
+    })
+  }
 
   const steps = list(root.steps, MAX_STEPS)
-    .map(step => parseStep(step, sources.length))
+    .map(step => parseStep(step, indices))
     .filter((s): s is ExplainerStep => s !== null)
 
   if (steps.length === 0) {
@@ -163,7 +193,7 @@ export function parseExplainer(code: string | undefined): ExplainerSpec | null {
   }
 
   const samples = list(root.samples, MAX_ITEMS)
-    .map(sample => ({ label: text(sample.label, 80), value: text(sample.value, MAX_SAMPLE) }))
+    .map(sample => ({ label: text(sample.label, 80), value: sensitiveLabel(sample.label) ? BROWSER_LOG_REDACTED : text(sample.value, MAX_SAMPLE) }))
     .filter(sample => sample.value)
 
   return {

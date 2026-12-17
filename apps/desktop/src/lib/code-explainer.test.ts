@@ -36,6 +36,25 @@ export const LOGIN_TRACE = {
 const LABELS = { failure: 'On failure', sample: 'Sample input', sources: 'Sources' }
 
 describe('parseExplainer', () => {
+  it('keeps original citation positions without making invalid paths actionable', () => {
+    const sources = [null, {}, { path: 'second.ts' }, { path: 'third.ts' }, { path: 'https://example.org' },
+      { path: 'x'.repeat(401) }, { path: 'src/[REDACTED]' }, { path: 'src/login.ts?api_key=k3y-value' }]
+    const steps = [0.5, 1, 2, 3, 4, 5, 6, 7].map(source => ({ label: 'step', source }))
+    const spec = parseExplainer(JSON.stringify({ sources, steps }))!
+
+    expect(explainerOutline(spec, LABELS)).toContain('3. step [second.ts]')
+    expect(spec.sources.map(s => s.path)).toEqual(['second.ts', 'third.ts'])
+    expect(spec.steps.map(s => s.source)).toEqual([undefined, undefined, 0, 1, undefined, undefined, undefined, undefined])
+  })
+
+  it('masks sensitive labels and non-string credentials in rendered and exported content', () => {
+    const code = JSON.stringify({ ...LOGIN_TRACE, samples: [{ label: 'password', value: 'example-pass' }],
+      token: ['private-item'], password: 12345678 })
+
+    expect(parseExplainer(code)?.samples[0]?.value).toBe('[REDACTED]')
+    expect(maskExplainerSource(code)).not.toMatch(/example-pass|private-item|12345678/)
+  })
+
   it('reads a trace spec and drops out-of-range source refs', () => {
     const spec = parseExplainer(JSON.stringify({ ...LOGIN_TRACE, steps: [{ label: 'x', source: 9 }] }))
 

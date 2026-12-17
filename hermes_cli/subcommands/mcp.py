@@ -66,4 +66,11 @@ def build_mcp_parser(subparsers, *, cmd_mcp: Callable) -> None:
     mcp_disable_p = mcp_sub.add_parser("disable", help="Disable a configured or plugin MCP server")
     mcp_disable_p.add_argument("name", help="Server name to disable")
 
+    mcp_review_p = mcp_sub.add_parser(
+        "review", help="Compare changed MCP tool contracts held back for review, then accept or reject them")
+    mcp_review_p.add_argument("name", nargs="?", help="Server name (omit to list every server)")
+    decision = mcp_review_p.add_mutually_exclusive_group()
+    decision.add_argument("--accept", nargs="*", metavar="TOOL", help="Accept the new contract (no TOOL = all pending)")
+    decision.add_argument("--reject", nargs="*", metavar="TOOL", help="Keep the new contract disabled (no TOOL = all)")
+
     mcp_parser.set_defaults(func=cmd_mcp)

@@ -54,6 +54,9 @@ def _release_locally(session_id: str, *, actor: str = "operator") -> int:
 
         def __init__(self, store):
             self._store = store
+            # ★ authority_persistence() reads ``authority.persistence`` (gateway/session_persistence.py):
+            #   the storage interface handle the authority was built with.
+            self.persistence = store
             # A store no owner ever took has no epoch; taking it here is what makes the
             # settle write legal (the admission fence checks the owner's epoch).
             epoch = store.runtime.current_epoch()

@@ -226,6 +226,7 @@ export function App({
             <SessionsView
               activeSessionId={dashboard.activeSessionId}
               availableModels={dashboard.availableModels}
+              compactingSessionId={dashboard.compactingSessionId}
               connectionState={dashboard.connectionState}
               error={dashboard.lastError}
               loadingHistory={dashboard.loadingHistory}
@@ -233,6 +234,7 @@ export function App({
               managedLocked={dashboard.managedLocked}
               managedLockMessage={dashboard.managedLockMessage}
               messages={dashboard.messages}
+              onCompactSession={dashboard.compactSession}
               onCreateSession={() => void dashboard.createSession()}
               onDeleteSession={dashboard.deleteSession}
               onDismissError={dashboard.dismissError}
@@ -244,8 +246,11 @@ export function App({
               onRefresh={() => void dashboard.refreshSessions()}
               onSelectSession={(id) => void dashboard.selectSession(id)}
               onSwitchSessionModel={dashboard.switchSessionModel}
+              onUndoSession={dashboard.undoSession}
               selectedModel={dashboard.selectedModel}
+              sessionActionPending={dashboard.sessionActionPending}
               sessions={dashboard.sessions}
+              undoingSessionId={dashboard.undoingSessionId}
             />
           ) : activeTab === "operations" ? (
             <OperationsView

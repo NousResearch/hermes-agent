@@ -3,6 +3,7 @@ import {
   type ApprovalChoice,
   type ApprovalRespondResult,
   type AuthResult,
+  type CompactSessionResponse,
   type ConnectionState,
   type CreateJobRequest,
   type CronJobRecord,
@@ -33,7 +34,6 @@ import {
   type RpcResponse,
   type SessionMetadata,
   type SetSessionModelResponse,
-  type SkillDescriptor,
   type SkillSummary,
   type SkillsResponse,
   type TokenUsage,
@@ -43,6 +43,7 @@ import {
   type TurnCancelResult,
   type TurnSendResult,
   type TurnSteerResult,
+  type UndoSessionResponse,
   type UpsertMemoryRequest,
 } from "./types";
 
@@ -925,6 +926,68 @@ export class HermesGatewayClient {
     };
   }
 
+  async compactSession(sessionId: string, signal?: AbortSignal): Promise<CompactSessionResponse> {
+    const rawSessionId = requirePathSegment(sessionId, "session id");
+    const encodedId = encodeURIComponent(rawSessionId);
+    const response = await this.#fetchRest("POST", `/api/sessions/${encodedId}/compact`, {
+      body: {},
+      signal,
+    });
+    const rec = await this.#readJsonRecord(response, "compact session");
+    if (
+      typeof rec.session_id !== "string" ||
+      rec.session_id.trim().length === 0 ||
+      rec.session_id !== rawSessionId ||
+      typeof rec.compressed !== "boolean" ||
+      !isNonNegativeSafeInteger(rec.before_messages) ||
+      !isNonNegativeSafeInteger(rec.after_messages)
+    ) {
+      throw new GatewayApiError(response.status, "Invalid compact session response");
+    }
+    return {
+      session_id: rec.session_id,
+      compressed: rec.compressed,
+      before_messages: rec.before_messages,
+      after_messages: rec.after_messages,
+    };
+  }
+
+  async undoSession(sessionId: string, signal?: AbortSignal): Promise<UndoSessionResponse> {
+    const rawSessionId = requirePathSegment(sessionId, "session id");
+    const encodedId = encodeURIComponent(rawSessionId);
+    const response = await this.#fetchRest("POST", `/api/sessions/${encodedId}/undo`, {
+      body: {},
+      signal,
+    });
+    const rec = await this.#readJsonRecord(response, "undo session");
+    if (
+      typeof rec.session_id !== "string" ||
+      rec.session_id.trim().length === 0 ||
+      rec.session_id !== rawSessionId ||
+      typeof rec.restored !== "boolean"
+    ) {
+      throw new GatewayApiError(response.status, "Invalid undo session response");
+    }
+    if (rec.restored) {
+      if (!isNonNegativeSafeInteger(rec.turn)) {
+        throw new GatewayApiError(response.status, "Invalid undo session response");
+      }
+      return {
+        session_id: rec.session_id,
+        restored: true,
+        turn: rec.turn,
+      };
+    }
+    if (rec.turn !== null) {
+      throw new GatewayApiError(response.status, "Invalid undo session response");
+    }
+    return {
+      session_id: rec.session_id,
+      restored: false,
+      turn: null,
+    };
+  }
+
   async listToolsets(signal?: AbortSignal): Promise<ToolsetsResponse> {
     const response = await this.#fetchRest("GET", "/v1/toolsets", { signal });
     const rec = await this.#readJsonRecord(response, "toolsets");
@@ -1619,10 +1682,6 @@ export class HermesGatewayClient {
 
   async listToolsOptional(): Promise<ToolDescriptor[] | null> {
     return this.#optionalRpc<ToolDescriptor[]>("tools.list");
-  }
-
-  async listSkillsOptional(): Promise<SkillDescriptor[] | null> {
-    return this.#optionalRpc<SkillDescriptor[]>("skills.list");
   }
 
   async listMemoryOptional(): Promise<MemoryEntry[] | null> {

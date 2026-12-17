@@ -941,6 +941,8 @@ describe("HermesGatewayClient", () => {
     for (const bad of ["", "   ", ".", "..", "a\u0000b", "a\nb", "a\u007fb", "a\u0085b"]) {
       await expect(client.forkSession(bad)).rejects.toThrow(/Invalid session id/);
       await expect(client.deleteSession(bad)).rejects.toThrow(/Invalid session id/);
+      await expect(client.compactSession(bad)).rejects.toThrow(/Invalid session id/);
+      await expect(client.undoSession(bad)).rejects.toThrow(/Invalid session id/);
       await expect(client.deleteJob(bad)).rejects.toThrow(/Invalid job id/);
       await expect(client.pauseJob(bad)).rejects.toThrow(/Invalid job id/);
       await expect(client.resumeJob(bad)).rejects.toThrow(/Invalid job id/);
@@ -1400,6 +1402,264 @@ describe("HermesGatewayClient", () => {
         status: 200,
         message: "Invalid skills response",
       });
+    }
+  });
+
+  it("calls compactSession and undoSession with exact contracts, validates payloads, distinguishes 409 lock vs busy, and redacts tokens", async () => {
+    const secret = "compact+undo/secret=tok!";
+    const sessionId = "sess/a+b";
+    const encoded = encodeURIComponent(sessionId);
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const responses: Response[] = [
+      new Response(
+        JSON.stringify({
+          session_id: sessionId,
+          compressed: true,
+          before_messages: 24,
+          after_messages: 8,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+      new Response(
+        JSON.stringify({
+          session_id: sessionId,
+          compressed: false,
+          before_messages: 4,
+          after_messages: 4,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+      new Response(JSON.stringify({ session_id: sessionId, restored: true, turn: 3 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+      new Response(JSON.stringify({ session_id: sessionId, restored: false, turn: null }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ];
+
+    const client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787/",
+      bearerToken: secret,
+      fetchImpl: async (input, init) => {
+        calls.push({ url: typeof input === "string" ? input : input.toString(), init });
+        const next = responses.shift();
+        if (!next) {
+          throw new Error("unexpected fetch");
+        }
+        return next;
+      },
+    });
+
+    const controller = new AbortController();
+    expect(await client.compactSession(sessionId, controller.signal)).toEqual({
+      session_id: sessionId,
+      compressed: true,
+      before_messages: 24,
+      after_messages: 8,
+    });
+    expect(await client.compactSession(sessionId)).toEqual({
+      session_id: sessionId,
+      compressed: false,
+      before_messages: 4,
+      after_messages: 4,
+    });
+    expect(await client.undoSession(sessionId, controller.signal)).toEqual({
+      session_id: sessionId,
+      restored: true,
+      turn: 3,
+    });
+    expect(await client.undoSession(sessionId)).toEqual({
+      session_id: sessionId,
+      restored: false,
+      turn: null,
+    });
+
+    expect(calls[0]?.url).toBe(`http://127.0.0.1:8787/api/sessions/${encoded}/compact`);
+    expect(calls[0]?.init?.method).toBe("POST");
+    expect(calls[0]?.init?.body).toBe("{}");
+    expect(calls[0]?.init?.signal).toBe(controller.signal);
+    const compactHeaders = calls[0]?.init?.headers as Record<string, string> | undefined;
+    expect(compactHeaders?.Authorization).toBe(`Bearer ${secret}`);
+    expect(compactHeaders?.["Content-Type"]).toBe("application/json");
+    expect(compactHeaders?.Accept).toBe("application/json");
+
+    expect(calls[2]?.url).toBe(`http://127.0.0.1:8787/api/sessions/${encoded}/undo`);
+    expect(calls[2]?.init?.method).toBe("POST");
+    expect(calls[2]?.init?.body).toBe("{}");
+    expect(calls[2]?.init?.signal).toBe(controller.signal);
+    const undoHeaders = calls[2]?.init?.headers as Record<string, string> | undefined;
+    expect(undoHeaders?.Authorization).toBe(`Bearer ${secret}`);
+    expect(undoHeaders?.["Content-Type"]).toBe("application/json");
+
+    const malformedCompact: unknown[] = [
+      null,
+      [],
+      { session_id: "", compressed: true, before_messages: 2, after_messages: 1 },
+      { session_id: "other", compressed: true, before_messages: 2, after_messages: 1 },
+      { session_id: "s1", compressed: "yes", before_messages: 2, after_messages: 1 },
+      { session_id: "s1", compressed: true, before_messages: -1, after_messages: 1 },
+      { session_id: "s1", compressed: true, before_messages: 2.5, after_messages: 1 },
+      {
+        session_id: "s1",
+        compressed: true,
+        before_messages: Number.MAX_SAFE_INTEGER + 1,
+        after_messages: 1,
+      },
+      { session_id: "s1", compressed: true, before_messages: 2 },
+      { session_id: "s1", compressed: true, before_messages: 2, after_messages: -1 },
+      { session_id: "s1", compressed: true, before_messages: 2, after_messages: 1.5 },
+    ];
+    for (const payload of malformedCompact) {
+      const badClient = new HermesGatewayClient({
+        baseUrl: "http://127.0.0.1:8787",
+        fetchImpl: async () => new Response(JSON.stringify(payload), { status: 200 }),
+      });
+      await expect(badClient.compactSession("s1")).rejects.toMatchObject({
+        status: 200,
+        message: "Invalid compact session response",
+      });
+    }
+
+    const malformedUndo: unknown[] = [
+      null,
+      [],
+      { session_id: "", restored: false, turn: null },
+      { session_id: "other", restored: false, turn: null },
+      { session_id: "s1", restored: "no", turn: null },
+      { session_id: "s1", restored: true, turn: null },
+      { session_id: "s1", restored: true, turn: -1 },
+      { session_id: "s1", restored: true, turn: 1.5 },
+      { session_id: "s1", restored: true, turn: Number.MAX_SAFE_INTEGER + 1 },
+      { session_id: "s1", restored: false, turn: 0 },
+      { session_id: "s1", restored: false },
+    ];
+    for (const payload of malformedUndo) {
+      const badClient = new HermesGatewayClient({
+        baseUrl: "http://127.0.0.1:8787",
+        fetchImpl: async () => new Response(JSON.stringify(payload), { status: 200 }),
+      });
+      await expect(badClient.undoSession("s1")).rejects.toMatchObject({
+        status: 200,
+        message: "Invalid undo session response",
+      });
+    }
+
+    const errorCases: Array<{
+      status: number;
+      body: string;
+      expectedLocked: boolean;
+      call: (c: HermesGatewayClient) => Promise<unknown>;
+    }> = [
+      {
+        status: 409,
+        body: "installation is managed; write refused",
+        expectedLocked: true,
+        call: (c) => c.compactSession("s1"),
+      },
+      {
+        status: 409,
+        body: "unable to verify managed lock state",
+        expectedLocked: true,
+        call: (c) => c.undoSession("s1"),
+      },
+      {
+        status: 409,
+        body: "Session is busy or changed concurrently",
+        expectedLocked: false,
+        call: (c) => c.compactSession("s1"),
+      },
+      {
+        status: 409,
+        body: "Session compaction cancelled",
+        expectedLocked: false,
+        call: (c) => c.compactSession("s1"),
+      },
+      {
+        status: 409,
+        body: "Session is busy",
+        expectedLocked: false,
+        call: (c) => c.undoSession("s1"),
+      },
+      {
+        status: 400,
+        body: "Session compaction is unavailable",
+        expectedLocked: false,
+        call: (c) => c.compactSession("s1"),
+      },
+      {
+        status: 400,
+        body: "Checkpoint rollback is unavailable",
+        expectedLocked: false,
+        call: (c) => c.undoSession("s1"),
+      },
+      {
+        status: 404,
+        body: "Session not found",
+        expectedLocked: false,
+        call: (c) => c.compactSession("s1"),
+      },
+      {
+        status: 404,
+        body: "Checkpoint or session not found",
+        expectedLocked: false,
+        call: (c) => c.undoSession("s1"),
+      },
+      {
+        status: 429,
+        body: "Too many concurrent turns",
+        expectedLocked: false,
+        call: (c) => c.compactSession("s1"),
+      },
+      {
+        status: 503,
+        body: "Gateway is shutting down",
+        expectedLocked: false,
+        call: (c) => c.undoSession("s1"),
+      },
+    ];
+    for (const testCase of errorCases) {
+      const errClient = new HermesGatewayClient({
+        baseUrl: "http://127.0.0.1:8787",
+        bearerToken: secret,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ error: { message: testCase.body } }), {
+            status: testCase.status,
+            headers: { "Content-Type": "application/json" },
+          }),
+      });
+      await expect(testCase.call(errClient)).rejects.toMatchObject({
+        status: testCase.status,
+        message: testCase.body,
+        isManagedLocked: testCase.expectedLocked,
+      });
+    }
+
+    const encodedSecret = encodeURIComponent(secret);
+    const leakClient = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      bearerToken: secret,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            error: { message: `Denied ${secret} and ${encodedSecret}` },
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    for (const op of [() => leakClient.compactSession("s1"), () => leakClient.undoSession("s1")]) {
+      try {
+        await op();
+        expect.unreachable("expected GatewayApiError");
+      } catch (err) {
+        expect(err).toBeInstanceOf(GatewayApiError);
+        const apiErr = err as GatewayApiError;
+        expect(apiErr.status).toBe(401);
+        expect(apiErr.message).not.toContain(secret);
+        expect(apiErr.message).not.toContain(encodedSecret);
+        expect(apiErr.message).toContain("[REDACTED]");
+      }
     }
   });
 });

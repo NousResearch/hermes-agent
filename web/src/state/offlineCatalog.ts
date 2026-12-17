@@ -1,4 +1,4 @@
-import type { KanbanCardItem, MemoryEntry, SkillDescriptor, ToolDescriptor } from "@/api/types";
+import type { KanbanCardItem, MemoryEntry, ToolDescriptor } from "@/api/types";
 
 export const DEFAULT_TOOL_CATALOG: ToolDescriptor[] = [
   {
@@ -48,37 +48,6 @@ export const DEFAULT_TOOL_CATALOG: ToolDescriptor[] = [
     risk: "high",
     requiresApproval: true,
     enabled: true,
-  },
-];
-
-export const DEFAULT_SKILL_CATALOG: SkillDescriptor[] = [
-  {
-    name: "software-development",
-    category: "Engineering",
-    description: "Structured Rust/TypeScript refactoring, review, and test verification workflows.",
-    triggers: ["/dev", "/review"],
-    installed: true,
-  },
-  {
-    name: "devops",
-    category: "Operations",
-    description: "Containerfile, CI pipeline, and Kubernetes diagnostics playbooks.",
-    triggers: ["/ops", "/deploy"],
-    installed: true,
-  },
-  {
-    name: "research",
-    category: "Analysis",
-    description: "Multi-source technical synthesis with citation tracking.",
-    triggers: ["/research"],
-    installed: true,
-  },
-  {
-    name: "autonomous-ai-agents",
-    category: "Orchestration",
-    description: "Subagent delegation, bounded turn budgets, and approval escalation rules.",
-    triggers: ["/delegate"],
-    installed: true,
   },
 ];
 

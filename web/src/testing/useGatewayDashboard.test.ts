@@ -4,6 +4,7 @@ import { GatewayApiError, type HermesGatewayClient } from "@/api/gatewayClient";
 import type {
   ApprovalChoice,
   ApprovalRespondResult,
+  CompactSessionResponse,
   ConnectionState,
   CreateJobRequest,
   CronJobRecord,
@@ -24,6 +25,7 @@ import type {
   SkillsResponse,
   ToolsetsResponse,
   TurnSendResult,
+  UndoSessionResponse,
   UpsertMemoryRequest,
 } from "@/api/types";
 import { useGatewayDashboard } from "@/state/useGatewayDashboard";
@@ -32,6 +34,9 @@ interface FakeClientHandle {
   client: HermesGatewayClient;
   emit: (notification: GatewayEventNotification) => void;
   setConnectionState: (state: ConnectionState) => void;
+  listSessions: ReturnType<
+    typeof vi.fn<(params?: { limit?: number; offset?: number }) => Promise<SessionMetadata[]>>
+  >;
   createSession: ReturnType<
     typeof vi.fn<(params?: { session_id?: string; model?: string }) => Promise<SessionMetadata>>
   >;
@@ -61,6 +66,8 @@ interface FakeClientHandle {
   setSessionModel: ReturnType<
     typeof vi.fn<(sessionId: string, model: string) => Promise<SetSessionModelResponse>>
   >;
+  compactSession: ReturnType<typeof vi.fn<(sessionId: string) => Promise<CompactSessionResponse>>>;
+  undoSession: ReturnType<typeof vi.fn<(sessionId: string) => Promise<UndoSessionResponse>>>;
   forkSession: ReturnType<
     typeof vi.fn<(id: string, body?: ForkSessionRequest) => Promise<SessionMetadata>>
   >;
@@ -90,6 +97,9 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
   const eventListeners = new Set<(notification: GatewayEventNotification) => void>();
   const stateListeners = new Set<(next: ConnectionState) => void>();
 
+  const listSessions = vi.fn<
+    (params?: { limit?: number; offset?: number }) => Promise<SessionMetadata[]>
+  >(async () => []);
   const createSession = vi.fn<
     (params?: { session_id?: string; model?: string }) => Promise<SessionMetadata>
   >(async (params) => ({
@@ -142,6 +152,21 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     model,
     scope: "agent",
   }));
+  const compactSession = vi.fn<(sessionId: string) => Promise<CompactSessionResponse>>(
+    async (sessionId) => ({
+      session_id: sessionId,
+      compressed: true,
+      before_messages: 10,
+      after_messages: 4,
+    }),
+  );
+  const undoSession = vi.fn<(sessionId: string) => Promise<UndoSessionResponse>>(
+    async (sessionId) => ({
+      session_id: sessionId,
+      restored: true,
+      turn: 2,
+    }),
+  );
   const getStatus = vi.fn<() => Promise<GatewayStatusResponse>>(async () => ({
     status: "ok",
     version: "0.2.0",
@@ -259,10 +284,9 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     listSkills,
     listCronJobs: vi.fn(async () => []),
     listToolsOptional: vi.fn(async () => null),
-    listSkillsOptional: vi.fn(async () => null),
     listMemoryOptional: vi.fn(async () => null),
     listKanbanOptional: vi.fn(async () => null),
-    listSessions: vi.fn(async () => []),
+    listSessions,
     createSession,
     getSessionHistory,
     sendTurn,
@@ -273,6 +297,8 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     getConfig,
     getPairingStatus,
     setSessionModel,
+    compactSession,
+    undoSession,
     forkSession,
     deleteSession,
     createJob,
@@ -300,6 +326,7 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
         listener(next);
       }
     },
+    listSessions,
     createSession,
     getSessionHistory,
     sendTurn,
@@ -313,6 +340,8 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     getConfig,
     getPairingStatus,
     setSessionModel,
+    compactSession,
+    undoSession,
     forkSession,
     deleteSession,
     createJob,
@@ -1455,5 +1484,143 @@ describe("useGatewayDashboard session isolation and approvals", () => {
       await opsPromise;
     });
     expect(result.current.skills).toBeNull();
+  });
+
+  it("handles compactSession and undoSession with refresh, pending/double-click guard, epoch staleness, and narrowed 409 latch", async () => {
+    const fake = createFakeClient("connected");
+    const sessionMeta: SessionMetadata = {
+      id: "sess-1",
+      title: "Active",
+      platform: "ws",
+      provider: "gateway",
+      model: "hermes",
+      cwd: "/workspace",
+      usage: { input_tokens: 10, output_tokens: 5 },
+      message_count: 12,
+      created_at: "2026-12-17T00:00:00Z",
+      updated_at: "2026-12-17T00:01:00Z",
+    };
+    const compactedMeta: SessionMetadata = { ...sessionMeta, message_count: 4 };
+    const compactedMessages: Message[] = [
+      { role: "assistant", content: "Summary", created_at: "2026-12-17T00:02:00Z" },
+    ];
+    fake.listSessions.mockResolvedValue([sessionMeta]);
+    fake.getSessionHistory.mockResolvedValue([
+      { role: "user", content: "Old", created_at: "2026-12-17T00:00:30Z" },
+    ]);
+
+    const { result } = renderHook(() =>
+      useGatewayDashboard({ client: fake.client, autoConnect: false }),
+    );
+    await act(async () => {
+      await result.current.refreshSessions();
+    });
+    expect(result.current.activeSessionId).toBe("sess-1");
+
+    // In-flight compact sets pending state, ignores concurrent double-click, and refreshes list + history
+    const pendingCompact = deferred<CompactSessionResponse>();
+    fake.compactSession.mockReturnValueOnce(pendingCompact.promise);
+    fake.listSessions.mockResolvedValueOnce([compactedMeta]);
+    fake.getSessionHistory.mockResolvedValueOnce(compactedMessages);
+
+    let p1!: Promise<CompactSessionResponse | null>;
+    let p2!: Promise<UndoSessionResponse | null>;
+    act(() => {
+      p1 = result.current.compactSession("sess-1");
+      p2 = result.current.undoSession("sess-1");
+    });
+    expect(result.current.sessionActionPending).toBe(true);
+    expect(result.current.compactingSessionId).toBe("sess-1");
+    expect(result.current.undoingSessionId).toBeNull();
+    expect(await p2).toBeNull();
+    expect(fake.undoSession).not.toHaveBeenCalled();
+
+    const compactRes: CompactSessionResponse = {
+      session_id: "sess-1",
+      compressed: true,
+      before_messages: 12,
+      after_messages: 4,
+    };
+    await act(async () => {
+      pendingCompact.resolve(compactRes);
+      expect(await p1).toEqual(compactRes);
+    });
+    expect(result.current.sessionActionPending).toBe(false);
+    expect(result.current.compactingSessionId).toBeNull();
+    expect(result.current.sessions).toEqual([compactedMeta]);
+    expect(result.current.messages).toEqual(compactedMessages);
+    expect(result.current.lastError).toBeNull();
+
+    // Undo preserves returned result even when post-action refresh fails
+    const undoRes: UndoSessionResponse = { session_id: "sess-1", restored: true, turn: 3 };
+    fake.undoSession.mockResolvedValueOnce(undoRes);
+    fake.listSessions.mockRejectedValueOnce(new Error("transient list failure"));
+    fake.getSessionHistory.mockRejectedValueOnce(new Error("transient history failure"));
+    await act(async () => {
+      expect(await result.current.undoSession("sess-1")).toEqual(undoRes);
+    });
+    expect(result.current.lastError).toBeNull();
+    expect(result.current.sessions).toEqual([compactedMeta]);
+    expect(result.current.messages).toEqual(compactedMessages);
+
+    // Non-lock 409 busy/cancelled and 400/404/429/503 surface lastError without latching managedLocked
+    for (const [status, msg] of [
+      [409, "Session is busy or changed concurrently"],
+      [409, "Session compaction cancelled"],
+      [409, "Session is busy"],
+      [400, "Session compaction is unavailable"],
+      [404, "Checkpoint or session not found"],
+      [429, "Too many concurrent turns"],
+      [503, "Gateway is shutting down"],
+    ] as const) {
+      fake.compactSession.mockRejectedValueOnce(new GatewayApiError(status, msg));
+      await act(async () => {
+        expect(await result.current.compactSession("sess-1")).toBeNull();
+      });
+      expect(result.current.lastError).toBe(msg);
+      expect(result.current.managedLocked).toBe(false);
+    }
+
+    // Managed-lock 409 latches managedLocked
+    fake.undoSession.mockRejectedValueOnce(
+      new GatewayApiError(409, "installation is managed; write refused"),
+    );
+    await act(async () => {
+      expect(await result.current.undoSession("sess-1")).toBeNull();
+    });
+    expect(result.current.managedLocked).toBe(true);
+    expect(result.current.managedLockMessage).toBe("installation is managed; write refused");
+    expect(result.current.lastError).toBe("installation is managed; write refused");
+
+    // Unexpected disconnect resets pending flags and ignores stale in-flight resolution/rejection
+    const staleUndo = deferred<UndoSessionResponse>();
+    fake.undoSession.mockReturnValueOnce(staleUndo.promise);
+    let stalePromise!: Promise<UndoSessionResponse | null>;
+    act(() => {
+      stalePromise = result.current.undoSession("sess-1");
+    });
+    expect(result.current.sessionActionPending).toBe(true);
+    expect(result.current.undoingSessionId).toBe("sess-1");
+
+    act(() => {
+      fake.setConnectionState("disconnected");
+    });
+    expect(result.current.sessionActionPending).toBe(false);
+    expect(result.current.undoingSessionId).toBeNull();
+    expect(result.current.managedLocked).toBe(false);
+
+    fake.listSessions.mockResolvedValueOnce([{ ...compactedMeta, title: "Ghost" }]);
+    await act(async () => {
+      staleUndo.resolve({ session_id: "sess-1", restored: true, turn: 99 });
+      expect(await stalePromise).toBeNull();
+    });
+    expect(result.current.sessions).toEqual([compactedMeta]);
+
+    // While disconnected, actions are no-ops
+    const callsBefore = fake.compactSession.mock.calls.length;
+    await act(async () => {
+      expect(await result.current.compactSession("sess-1")).toBeNull();
+    });
+    expect(fake.compactSession).toHaveBeenCalledTimes(callsBefore);
   });
 });

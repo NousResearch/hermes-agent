@@ -1016,4 +1016,216 @@ describe("OperationsView admin parity", () => {
     );
     expect(screen.getByLabelText(/Filter skills/i)).toHaveValue("");
   });
+
+  it("supports SessionsView Compact and two-step Undo confirmation, disabled states, resets, and passes a11y audit", async () => {
+    const [baseSession] = SAMPLE_SESSIONS;
+    if (!baseSession) {
+      throw new Error("missing sample session fixture");
+    }
+    const secondSession: SessionMetadata = {
+      ...baseSession,
+      id: "sess-2",
+      title: "Second Session",
+    };
+    const localSession: SessionMetadata = {
+      ...baseSession,
+      id: "local-draft-1",
+      title: "Local Draft",
+    };
+    const allSessions: SessionMetadata[] = [baseSession, secondSession, localSession];
+    const onCompactSession = vi.fn(async (_sessionId: string) => ({
+      session_id: "sess-1",
+      compressed: true,
+      before_messages: 24,
+      after_messages: 8,
+    }));
+    const onUndoSession = vi.fn(async (_sessionId: string) => ({
+      session_id: "sess-1",
+      restored: true,
+      turn: 3 as number | null,
+    }));
+
+    const { container, rerender } = renderWithProviders(
+      <SessionsView
+        activeSessionId="sess-1"
+        connectionState="connected"
+        loadingHistory={false}
+        loadingSessions={false}
+        messages={[]}
+        onCompactSession={onCompactSession}
+        onCreateSession={vi.fn()}
+        onOpenInChat={vi.fn()}
+        onRefresh={vi.fn()}
+        onSelectSession={vi.fn()}
+        onUndoSession={onUndoSession}
+        sessions={allSessions}
+      />,
+    );
+
+    await expectNoA11yViolations(container);
+
+    // Compact: compressed true & false
+    fireEvent.click(screen.getByRole("button", { name: /Compact session Release Audit/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Compacted: 24 → 8 messages"),
+    );
+    expect(onCompactSession).toHaveBeenCalledWith("sess-1");
+
+    onCompactSession.mockResolvedValueOnce({
+      session_id: "sess-1",
+      compressed: false,
+      before_messages: 4,
+      after_messages: 4,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Compact session Release Audit/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Already compact (4 messages)"),
+    );
+
+    // Undo two-step: Cancel aborts without calling handler; a11y audit with confirmation open
+    fireEvent.click(screen.getByRole("button", { name: /Undo session Release Audit/i }));
+    expect(onUndoSession).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: /Confirm undo session Release Audit/i }),
+    ).toBeInTheDocument();
+    await expectNoA11yViolations(container);
+
+    fireEvent.click(screen.getByRole("button", { name: /Cancel undo for session Release Audit/i }));
+    expect(onUndoSession).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("button", { name: /Confirm undo session Release Audit/i }),
+    ).not.toBeInTheDocument();
+
+    // Undo confirm: restored true & false
+    fireEvent.click(screen.getByRole("button", { name: /Undo session Release Audit/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm undo session Release Audit/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Restored checkpoint at turn 3"),
+    );
+    expect(onUndoSession).toHaveBeenCalledWith("sess-1");
+
+    onUndoSession.mockResolvedValueOnce({
+      session_id: "sess-1",
+      restored: false,
+      turn: null,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Undo session Release Audit/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm undo session Release Audit/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("No checkpoints available to restore"),
+    );
+
+    // Session switch clears feedback and open Undo confirmation
+    fireEvent.click(screen.getByRole("button", { name: /Undo session Release Audit/i }));
+    expect(
+      screen.getByRole("button", { name: /Confirm undo session Release Audit/i }),
+    ).toBeInTheDocument();
+    rerender(
+      <SessionsView
+        activeSessionId="sess-2"
+        connectionState="connected"
+        loadingHistory={false}
+        loadingSessions={false}
+        messages={[]}
+        onCompactSession={onCompactSession}
+        onCreateSession={vi.fn()}
+        onOpenInChat={vi.fn()}
+        onRefresh={vi.fn()}
+        onSelectSession={vi.fn()}
+        onUndoSession={onUndoSession}
+        sessions={allSessions}
+      />,
+    );
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Confirm undo/i })).not.toBeInTheDocument();
+
+    // Open Undo on sess-2, then disconnect clears confirmation & disables both buttons
+    fireEvent.click(screen.getByRole("button", { name: /Undo session Second Session/i }));
+    rerender(
+      <SessionsView
+        activeSessionId="sess-2"
+        connectionState="disconnected"
+        loadingHistory={false}
+        loadingSessions={false}
+        messages={[]}
+        onCompactSession={onCompactSession}
+        onCreateSession={vi.fn()}
+        onOpenInChat={vi.fn()}
+        onRefresh={vi.fn()}
+        onSelectSession={vi.fn()}
+        onUndoSession={onUndoSession}
+        sessions={allSessions}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /Confirm undo/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Compact session Second Session/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Undo session Second Session/i })).toBeDisabled();
+
+    // managedLocked disables both
+    rerender(
+      <SessionsView
+        activeSessionId="sess-2"
+        connectionState="connected"
+        loadingHistory={false}
+        loadingSessions={false}
+        managedLocked={true}
+        managedLockMessage="installation is managed; write refused"
+        messages={[]}
+        onCompactSession={onCompactSession}
+        onCreateSession={vi.fn()}
+        onOpenInChat={vi.fn()}
+        onRefresh={vi.fn()}
+        onSelectSession={vi.fn()}
+        onUndoSession={onUndoSession}
+        sessions={allSessions}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /Compact session Second Session/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Undo session Second Session/i })).toBeDisabled();
+
+    // Pending disables both
+    rerender(
+      <SessionsView
+        activeSessionId="sess-2"
+        compactingSessionId="sess-2"
+        connectionState="connected"
+        loadingHistory={false}
+        loadingSessions={false}
+        messages={[]}
+        onCompactSession={onCompactSession}
+        onCreateSession={vi.fn()}
+        onOpenInChat={vi.fn()}
+        onRefresh={vi.fn()}
+        onSelectSession={vi.fn()}
+        onUndoSession={onUndoSession}
+        sessionActionPending={true}
+        sessions={allSessions}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /Compact session Second Session/i })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /Compact session Second Session/i }),
+    ).toHaveTextContent("Compacting…");
+    expect(screen.getByRole("button", { name: /Undo session Second Session/i })).toBeDisabled();
+
+    // Local draft disables both
+    rerender(
+      <SessionsView
+        activeSessionId="local-draft-1"
+        connectionState="connected"
+        loadingHistory={false}
+        loadingSessions={false}
+        messages={[]}
+        onCompactSession={onCompactSession}
+        onCreateSession={vi.fn()}
+        onOpenInChat={vi.fn()}
+        onRefresh={vi.fn()}
+        onSelectSession={vi.fn()}
+        onUndoSession={onUndoSession}
+        sessions={allSessions}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /Compact session Local Draft/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Undo session Local Draft/i })).toBeDisabled();
+  });
 });

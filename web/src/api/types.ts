@@ -198,6 +198,21 @@ export interface SetSessionModelResponse {
   scope: string;
 }
 
+/** Response returned by `POST /api/sessions/{id}/compact`. */
+export interface CompactSessionResponse {
+  session_id: string;
+  compressed: boolean;
+  before_messages: number;
+  after_messages: number;
+}
+
+/** Response returned by `POST /api/sessions/{id}/undo`. */
+export interface UndoSessionResponse {
+  session_id: string;
+  restored: boolean;
+  turn: number | null;
+}
+
 const MANAGED_LOCK_MESSAGE_RE = /managed|read-only|pinned|lock/i;
 
 /** Typed HTTP error thrown by authenticated dashboard REST calls. */
@@ -223,14 +238,6 @@ export interface ToolDescriptor {
   risk: RiskTier;
   requiresApproval: boolean;
   enabled: boolean;
-}
-
-export interface SkillDescriptor {
-  name: string;
-  category: string;
-  description: string;
-  triggers: string[];
-  installed: boolean;
 }
 
 export interface MemoryEntry {

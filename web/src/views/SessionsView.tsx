@@ -1,13 +1,25 @@
 import { Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle } from "@madronis/react";
-import { Clock, GitFork, MessageSquare, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import {
+  Clock,
+  GitFork,
+  MessageSquare,
+  Minimize2,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  Undo2,
+} from "lucide-react";
 import type React from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { MAX_MODEL_NAME_BYTES, validateModelName } from "@/api/gatewayClient";
 import type {
+  CompactSessionResponse,
   ConnectionState,
   Message,
   SessionMetadata,
   SetSessionModelResponse,
+  UndoSessionResponse,
 } from "@/api/types";
 import { SafeMarkdown } from "@/components/SafeMarkdown";
 
@@ -17,6 +29,9 @@ export interface SessionsViewProps {
   messages: Message[];
   loadingSessions: boolean;
   loadingHistory: boolean;
+  compactingSessionId?: string | null;
+  undoingSessionId?: string | null;
+  sessionActionPending?: boolean;
   connectionState?: ConnectionState;
   availableModels?: string[];
   selectedModel?: string;
@@ -32,6 +47,8 @@ export interface SessionsViewProps {
     sessionId: string,
     model: string,
   ) => Promise<SetSessionModelResponse | null>;
+  onCompactSession?: (sessionId: string) => Promise<CompactSessionResponse | null>;
+  onUndoSession?: (sessionId: string) => Promise<UndoSessionResponse | null>;
   onForkSession?: (sessionId: string) => Promise<unknown>;
   onDeleteSession?: (sessionId: string) => Promise<unknown>;
 }
@@ -42,6 +59,9 @@ export function SessionsView({
   messages,
   loadingSessions,
   loadingHistory,
+  compactingSessionId = null,
+  undoingSessionId = null,
+  sessionActionPending = false,
   connectionState = "disconnected",
   availableModels = [],
   selectedModel = "",
@@ -54,13 +74,22 @@ export function SessionsView({
   onSelectSession,
   onOpenInChat,
   onSwitchSessionModel,
+  onCompactSession,
+  onUndoSession,
   onForkSession,
   onDeleteSession,
 }: SessionsViewProps): React.JSX.Element {
   const activeModel = selectedModel || availableModels[0] || "";
   const [query, setQuery] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmUndoSessionId, setConfirmUndoSessionId] = useState<string | null>(null);
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
+  const [localActionPending, setLocalActionPending] = useState<"compact" | "undo" | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    kind: "success" | "error";
+    text: string;
+    fallback?: boolean;
+  } | null>(null);
   const [modelInput, setModelInput] = useState(activeModel);
   const [switchingModel, setSwitchingModel] = useState(false);
   const [modelFeedback, setModelFeedback] = useState<{
@@ -69,6 +98,8 @@ export function SessionsView({
     fallback?: boolean;
   } | null>(null);
   const modelSwitchSeqRef = useRef(0);
+  const actionSeqRef = useRef(0);
+  const actionPendingRef = useRef(false);
   const searchId = useId();
   const modelInputId = useId();
   const modelHelpId = useId();
@@ -85,6 +116,11 @@ export function SessionsView({
       prev.managedLocked !== managedLocked;
     if (contextChanged) {
       setConfirmDeleteId(null);
+      setConfirmUndoSessionId(null);
+      actionSeqRef.current += 1;
+      actionPendingRef.current = false;
+      setLocalActionPending(null);
+      setActionFeedback(null);
       modelSwitchSeqRef.current += 1;
       setSwitchingModel(false);
       setModelFeedback(null);
@@ -109,6 +145,20 @@ export function SessionsView({
 
   const activeSession = sessions.find((item) => item.id === activeSessionId) ?? null;
   const isActiveLocalDraft = activeSession?.id.startsWith("local-") ?? false;
+  const isActionPending =
+    sessionActionPending ||
+    localActionPending !== null ||
+    compactingSessionId !== null ||
+    undoingSessionId !== null;
+  const isCompactingActive =
+    localActionPending === "compact" ||
+    (activeSession !== null && compactingSessionId === activeSession.id);
+  const isUndoingActive =
+    localActionPending === "undo" ||
+    (activeSession !== null && undoingSessionId === activeSession.id);
+  const confirmingUndo = activeSession !== null && confirmUndoSessionId === activeSession.id;
+  const sessionActionsDisabled =
+    !activeSession || !isConnected || managedLocked || isActionPending || isActiveLocalDraft;
   const modelSwitcherDisabled =
     !activeSession ||
     !isConnected ||
@@ -116,6 +166,111 @@ export function SessionsView({
     switchingModel ||
     isActiveLocalDraft ||
     !onSwitchSessionModel;
+
+  const handleCompact = async (sessionId: string): Promise<void> => {
+    if (
+      !onCompactSession ||
+      !isConnected ||
+      managedLocked ||
+      sessionId.startsWith("local-") ||
+      isActionPending ||
+      actionPendingRef.current
+    ) {
+      return;
+    }
+    actionSeqRef.current += 1;
+    const reqSeq = actionSeqRef.current;
+    actionPendingRef.current = true;
+    setConfirmUndoSessionId(null);
+    setLocalActionPending("compact");
+    setActionFeedback(null);
+    try {
+      const result = await onCompactSession(sessionId);
+      if (actionSeqRef.current !== reqSeq) {
+        return;
+      }
+      if (result !== null) {
+        setActionFeedback({
+          kind: "success",
+          text: result.compressed
+            ? `Compacted: ${result.before_messages} → ${result.after_messages} messages`
+            : `Already compact (${result.after_messages} messages)`,
+        });
+      } else {
+        setActionFeedback({
+          kind: "error",
+          text: "Failed to compact session.",
+          fallback: true,
+        });
+      }
+    } catch (err) {
+      if (actionSeqRef.current !== reqSeq) {
+        return;
+      }
+      setActionFeedback({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to compact session.",
+      });
+    } finally {
+      if (actionSeqRef.current === reqSeq) {
+        actionPendingRef.current = false;
+        setLocalActionPending(null);
+      }
+    }
+  };
+
+  const handleConfirmUndo = async (sessionId: string): Promise<void> => {
+    if (
+      !onUndoSession ||
+      !isConnected ||
+      managedLocked ||
+      sessionId.startsWith("local-") ||
+      isActionPending ||
+      actionPendingRef.current
+    ) {
+      return;
+    }
+    actionSeqRef.current += 1;
+    const reqSeq = actionSeqRef.current;
+    actionPendingRef.current = true;
+    setLocalActionPending("undo");
+    setActionFeedback(null);
+    try {
+      const result = await onUndoSession(sessionId);
+      if (actionSeqRef.current !== reqSeq) {
+        return;
+      }
+      if (result !== null) {
+        setActionFeedback({
+          kind: "success",
+          text:
+            result.restored && result.turn !== null
+              ? `Restored checkpoint at turn ${result.turn}`
+              : "No checkpoints available to restore",
+        });
+      } else {
+        setActionFeedback({
+          kind: "error",
+          text: "Failed to undo session.",
+          fallback: true,
+        });
+      }
+    } catch (err) {
+      if (actionSeqRef.current !== reqSeq) {
+        return;
+      }
+      setActionFeedback({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to undo session.",
+      });
+    } finally {
+      if (actionSeqRef.current === reqSeq) {
+        actionPendingRef.current = false;
+        setLocalActionPending(null);
+        setConfirmUndoSessionId((prev) => (prev === sessionId ? null : prev));
+      }
+    }
+  };
 
   const handleModelSubmit = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -296,6 +451,8 @@ export function SessionsView({
                       className="w-full cursor-pointer border-0 bg-transparent p-0 text-left"
                       onClick={() => {
                         setConfirmDeleteId(null);
+                        setConfirmUndoSessionId(null);
+                        setActionFeedback(null);
                         onSelectSession(session.id);
                       }}
                       type="button"
@@ -407,6 +564,81 @@ export function SessionsView({
               </Button>
             ) : null}
           </CardHeader>
+
+          {activeSession ? (
+            <div className="border-b border-line-subtle bg-inset/25 px-4 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-content-muted">Session actions</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    aria-label={`Compact session ${activeSession.title}`}
+                    disabled={sessionActionsDisabled || !onCompactSession}
+                    leftIcon={<Minimize2 aria-hidden="true" className="h-3.5 w-3.5" />}
+                    onClick={() => void handleCompact(activeSession.id)}
+                    size="sm"
+                    type="button"
+                    variant="secondary"
+                  >
+                    {isCompactingActive ? "Compacting…" : "Compact"}
+                  </Button>
+                  {confirmingUndo ? (
+                    <>
+                      <Button
+                        aria-label={`Confirm undo session ${activeSession.title}`}
+                        disabled={sessionActionsDisabled || !onUndoSession}
+                        onClick={() => void handleConfirmUndo(activeSession.id)}
+                        size="sm"
+                        type="button"
+                        variant="danger"
+                      >
+                        {isUndoingActive ? "Undoing…" : "Confirm undo"}
+                      </Button>
+                      <Button
+                        aria-label={`Cancel undo for session ${activeSession.title}`}
+                        disabled={isActionPending}
+                        onClick={() => setConfirmUndoSessionId(null)}
+                        size="sm"
+                        type="button"
+                        variant="secondary"
+                      >
+                        Cancel
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      aria-label={`Undo session ${activeSession.title}`}
+                      disabled={sessionActionsDisabled || !onUndoSession}
+                      leftIcon={<Undo2 aria-hidden="true" className="h-3.5 w-3.5" />}
+                      onClick={() => {
+                        setActionFeedback(null);
+                        setConfirmUndoSessionId(activeSession.id);
+                      }}
+                      size="sm"
+                      type="button"
+                      variant="ghost"
+                    >
+                      {isUndoingActive ? "Undoing…" : "Undo"}
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {confirmingUndo ? (
+                <p className="mt-1.5 mb-0 text-[11px] text-content-muted">
+                  Restores workspace files to the latest checkpoint for this session.
+                </p>
+              ) : null}
+              {actionFeedback && !(actionFeedback.fallback && error) ? (
+                <p
+                  className={`mt-1.5 mb-0 text-xs ${
+                    actionFeedback.kind === "error" ? "text-status-danger-fg" : "text-status-ok-fg"
+                  }`}
+                  role={actionFeedback.kind === "error" ? "alert" : "status"}
+                >
+                  {actionFeedback.text}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
 
           {activeSession ? (
             <form

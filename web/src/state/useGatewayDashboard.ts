@@ -12,6 +12,7 @@ import {
 } from "@/api/gatewayClient";
 import type {
   ApprovalChoice,
+  CompactSessionResponse,
   ConnectionState,
   CreateJobRequest,
   CronJobRecord,
@@ -36,6 +37,7 @@ import type {
   SubagentStatus,
   ToolDescriptor,
   ToolsetsResponse,
+  UndoSessionResponse,
   UpsertMemoryRequest,
 } from "@/api/types";
 import {
@@ -70,6 +72,9 @@ export interface GatewayDashboardState {
   messages: Message[];
   loadingSessions: boolean;
   loadingHistory: boolean;
+  compactingSessionId: string | null;
+  undoingSessionId: string | null;
+  sessionActionPending: boolean;
 
   transportMode: ChatTransportMode;
   selectedModel: string;
@@ -122,6 +127,8 @@ export interface GatewayDashboardState {
   createSession: (model?: string) => Promise<SessionMetadata | null>;
   selectSession: (sessionId: string) => Promise<void>;
   switchSessionModel: (sessionId: string, model: string) => Promise<SetSessionModelResponse | null>;
+  compactSession: (sessionId: string) => Promise<CompactSessionResponse | null>;
+  undoSession: (sessionId: string) => Promise<UndoSessionResponse | null>;
   forkSession: (sessionId: string, body?: ForkSessionRequest) => Promise<SessionMetadata | null>;
   deleteSession: (sessionId: string) => Promise<boolean>;
   createJob: (input: CreateJobInput) => Promise<CronJobRecord | null>;
@@ -184,6 +191,8 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
   const [messages, setMessages] = useState<Message[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [compactingSessionId, setCompactingSessionId] = useState<string | null>(null);
+  const [undoingSessionId, setUndoingSessionId] = useState<string | null>(null);
 
   const [transportMode, setTransportMode] = useState<ChatTransportMode>("ws");
   const [selectedModel, setSelectedModel] = useState("hermes");
@@ -241,9 +250,12 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
   const skillsSeqRef = useRef(0);
   const modelSwitchSeqRef = useRef(0);
   const modelsSeqRef = useRef(0);
+  const sessionActionSeqRef = useRef(0);
+  const sessionActionPendingRef = useRef(false);
 
   const pendingApproval = pendingApprovals[0] ?? null;
   const pendingApprovalCount = pendingApprovals.length;
+  const sessionActionPending = compactingSessionId !== null || undoingSessionId !== null;
 
   const resetLiveAdminState = useCallback(() => {
     setManagedLocked(false);
@@ -258,6 +270,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     setSkills(null);
     setSkillsLoading(false);
     setSkillsError(null);
+    sessionActionPendingRef.current = false;
+    setCompactingSessionId(null);
+    setUndoingSessionId(null);
   }, []);
 
   const handleMutationError = useCallback((error: unknown, fallback: string) => {
@@ -756,6 +771,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
         skillsSeqRef.current += 1;
         modelSwitchSeqRef.current += 1;
         modelsSeqRef.current += 1;
+        sessionActionSeqRef.current += 1;
         resetLiveAdminState();
         setMemory(DEFAULT_MEMORY_PREVIEW);
         setUsingOfflineCatalog(true);
@@ -797,6 +813,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     skillsSeqRef.current += 1;
     modelSwitchSeqRef.current += 1;
     modelsSeqRef.current += 1;
+    sessionActionSeqRef.current += 1;
     setLastError(null);
     resetLiveAdminState();
     try {
@@ -849,6 +866,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     skillsSeqRef.current += 1;
     modelSwitchSeqRef.current += 1;
     modelsSeqRef.current += 1;
+    sessionActionSeqRef.current += 1;
     abortControllerRef.current?.abort();
     clientRef.current?.disconnect();
     setIsTurnRunning(false);
@@ -1073,6 +1091,101 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
       }
     },
     [handleMutationError],
+  );
+
+  const runSessionAction = useCallback(
+    async <T>(
+      sessionId: string,
+      kind: "compact" | "undo",
+      action: (client: HermesGatewayClient) => Promise<T>,
+      fallbackError: string,
+    ): Promise<T | null> => {
+      const client = clientRef.current;
+      if (client?.connectionState !== "connected" || sessionActionPendingRef.current) {
+        return null;
+      }
+      const epoch = connectionEpochRef.current;
+      sessionActionSeqRef.current += 1;
+      const reqSeq = sessionActionSeqRef.current;
+      sessionActionPendingRef.current = true;
+      if (kind === "compact") {
+        setCompactingSessionId(sessionId);
+      } else {
+        setUndoingSessionId(sessionId);
+      }
+      try {
+        const result = await action(client);
+        if (connectionEpochRef.current !== epoch || sessionActionSeqRef.current !== reqSeq) {
+          return null;
+        }
+        setLastError(null);
+        let refreshHistorySeq: number | null = null;
+        if (activeSessionRef.current === sessionId) {
+          sessionRequestSeqRef.current += 1;
+          refreshHistorySeq = sessionRequestSeqRef.current;
+          setLoadingHistory(false);
+        }
+        const [refreshedSessions, refreshedHistory] = await Promise.all([
+          client.listSessions({ limit: 50, offset: 0 }).catch(() => null),
+          refreshHistorySeq !== null
+            ? client.getSessionHistory(sessionId).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        if (connectionEpochRef.current !== epoch || sessionActionSeqRef.current !== reqSeq) {
+          return null;
+        }
+        if (refreshedSessions !== null) {
+          setSessions(refreshedSessions);
+        }
+        if (
+          refreshHistorySeq !== null &&
+          refreshedHistory !== null &&
+          activeSessionRef.current === sessionId &&
+          sessionRequestSeqRef.current === refreshHistorySeq
+        ) {
+          setMessages(refreshedHistory);
+        }
+        return result;
+      } catch (error) {
+        if (connectionEpochRef.current !== epoch || sessionActionSeqRef.current !== reqSeq) {
+          return null;
+        }
+        handleMutationError(error, fallbackError);
+        return null;
+      } finally {
+        if (connectionEpochRef.current === epoch && sessionActionSeqRef.current === reqSeq) {
+          sessionActionPendingRef.current = false;
+          if (kind === "compact") {
+            setCompactingSessionId(null);
+          } else {
+            setUndoingSessionId(null);
+          }
+        }
+      }
+    },
+    [handleMutationError],
+  );
+
+  const compactSession = useCallback(
+    (sessionId: string): Promise<CompactSessionResponse | null> =>
+      runSessionAction(
+        sessionId,
+        "compact",
+        (client) => client.compactSession(sessionId),
+        "Failed to compact session",
+      ),
+    [runSessionAction],
+  );
+
+  const undoSession = useCallback(
+    (sessionId: string): Promise<UndoSessionResponse | null> =>
+      runSessionAction(
+        sessionId,
+        "undo",
+        (client) => client.undoSession(sessionId),
+        "Failed to undo session",
+      ),
+    [runSessionAction],
   );
 
   const forkSession = useCallback(
@@ -1694,6 +1807,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     messages,
     loadingSessions,
     loadingHistory,
+    compactingSessionId,
+    undoingSessionId,
+    sessionActionPending,
     transportMode,
     selectedModel,
     availableModels,
@@ -1739,6 +1855,8 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     createSession,
     selectSession,
     switchSessionModel,
+    compactSession,
+    undoSession,
     forkSession,
     deleteSession,
     createJob,

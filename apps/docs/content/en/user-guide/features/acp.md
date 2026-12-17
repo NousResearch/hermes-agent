@@ -391,6 +391,35 @@ row does not prove its client has disconnected. After closing the relevant edito
 sessions, inspect unwanted rows with `hermes sessions show <id>` and remove only
 confirmed unwanted sessions with `hermes sessions delete <id>`.
 
+## Pair a running terminal with one editor window
+
+If you already have a Hermes chat open in a terminal (`hermes`), you can send text
+and selections to it from one editor window with `/ide`. Pairing is off until you
+start it, it never happens on its own, and only the window you confirm can send.
+
+1. In the terminal, run `/ide`. Hermes prints a six-digit pairing code that is valid
+   for 10 minutes.
+2. In the editor's Hermes chat, opened on the **same folder** with the **same
+   profile**, run `/ide`. The editor shows the code it found; choose **Pair** only if
+   it matches the terminal's. If several terminals in that folder are waiting, run
+   `/ide <code>` with the code your terminal shows.
+3. While paired, what you send in that editor chat (with any selected code the
+   editor attaches as text) is not run in the editor. It is added to your next
+   message in the terminal, which prints `Editor context included`. Images and
+   files are not shared.
+4. Run `/ide` again on either side to disconnect. The terminal's conversation and
+   history are unchanged; the editor chat runs prompts on its own again.
+
+Other editor windows, including ones opened on another worktree of the same
+repository, never see the offer and cannot send to the terminal. A window running
+under another profile does not see it either. Exiting the terminal ends the pairing.
+
+Pairing records live under `~/.hermes/ide_pairing/` (readable only by your user).
+As for every local editor surface, your operating-system account is the security
+boundary: the code makes sure you attach the terminal you meant to, it is not a
+password. Pairing works with the classic terminal chat (`hermes`); the full-screen
+TUI does not offer `/ide`.
+
 ## Working directory behavior
 
 ACP sessions bind the editor's cwd to the Hermes task ID so file and terminal tools run relative to the editor workspace, not the server process cwd.

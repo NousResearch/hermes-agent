@@ -35,6 +35,7 @@
   "/handoff": null,
   "/help": null,
   "/history": null,
+  "/ide": "terminal",
   "/image": "terminal",
   "/init": null,
   "/insights": "advanced",

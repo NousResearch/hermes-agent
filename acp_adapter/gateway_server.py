@@ -673,6 +673,9 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         answered, text = await self._run_slash(held_id, session_id, text) if not attachments else (False, text)
         if answered:
             return PromptResponse(stop_reason='end_turn')
+        from acp_adapter.ide_pairing import forward_to_terminal
+        if await forward_to_terminal(self, held_id, session_id, text, attachments):
+            return PromptResponse(stop_reason='end_turn')  # paired via /ide: the terminal takes it
         # ... and every prepared control's (a slash keeps its own key: apply retires the rest).
         self._mutations.retire(session_id)
         submit = {'text': text}

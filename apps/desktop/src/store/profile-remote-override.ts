@@ -42,6 +42,29 @@ export const $profileRouteFacts = atom<ProfileRouteFacts>({ routes: {} })
 // Refreshes overlap (a route-change push, then the apply's own): only the newest one publishes.
 let refreshGeneration = 0
 
+// The classic sidebar need not mount the profile rail. Read just this route without replacing
+// other profiles' badges or letting an older IPC answer overwrite a newer refresh.
+export async function ensureInstructionsRoute(profile: string): Promise<void> {
+  const generation = refreshGeneration
+  const before = $profileRouteFacts.get()
+
+  if (before.routes[profile] && !before.unknown?.[profile]) {
+    return
+  }
+
+  const config = await window.hermesDesktop?.getConnectionConfig?.(profile)
+  const facts = $profileRouteFacts.get()
+
+  if (!config?.instructionsRoute || generation !== refreshGeneration || facts !== before) {
+    return
+  }
+
+  const unknown = { ...facts.unknown }
+
+  delete unknown[profile]
+  $profileRouteFacts.set({ ...facts, routes: { ...facts.routes, [profile]: config.instructionsRoute }, unknown })
+}
+
 // The profile whose "Connect to a remote host" dialog is open, or null. An
 // atom (not component state) so the rail's context menu AND the re-enter-token
 // toast action can both open the same dialog.

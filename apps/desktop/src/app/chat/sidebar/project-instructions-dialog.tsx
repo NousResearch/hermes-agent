@@ -10,6 +10,7 @@ import { useI18n } from '@/i18n'
 import type { ProjectInstructionsTranslations } from '@/i18n/types_project_instructions'
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
+import { ensureInstructionsRoute } from '@/store/profile-remote-override'
 import {
   dropInstructionDraft,
   instructionDraftSlot,
@@ -22,7 +23,9 @@ import {
   closeProjectInstructions,
   isStaleInstructionsError,
   loadProjectInstructions,
+  openProjectInstructions,
   type ProjectInstructionsOwner,
+  projectInstructionsOwner,
   saveProjectInstructions
 } from '@/store/project-instructions'
 
@@ -54,7 +57,23 @@ export function ProjectInstructionsDialog() {
     setFailed(false)
 
     try {
-      const result = await loadProjectInstructions(state.projectId, state.owner)
+      const owner = state.owner
+
+      if (owner?.connectionId === null && typeof window.hermesDesktop?.getConnectionConfig === 'function') {
+        await ensureInstructionsRoute(owner.profile)
+        if (!current()) {
+          return false
+        }
+        const pinned = projectInstructionsOwner(owner.route, owner.profile)
+
+        if (!pinned.connectionId) {
+          throw new Error(copy.loadFailed)
+        }
+        // Replace the loading state before mounting an editor or subscribing to its draft slot.
+        openProjectInstructions({ id: state.projectId, name: state.name }, { ...owner, ...pinned })
+        return false
+      }
+      const result = await loadProjectInstructions(state.projectId, owner)
 
       if (current()) {
         setLoaded({ data: result, state })

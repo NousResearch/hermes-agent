@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestLocalMode } from '@/api/client'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { $profileRemoteOverrides } from '@/store/profile-remote-override'
+import { $profileRemoteOverrides, $profileRouteFacts } from '@/store/profile-remote-override'
 import {
   dropInstructionDraft,
   forgetInstructionDrafts,
@@ -184,6 +184,56 @@ describe('ProjectInstructionsDialog unsaved drafts', () => {
   }
 
   const type = (path: string, value: string) => fireEvent.change(textareaFor(path), { target: { value } })
+
+  it('does not reopen a dismissed dialog when its route arrives', async () => {
+    const prior = $profileRouteFacts.get()
+    const route = { local: 'local', missing: 'local', unprofiledLocal: 'primary' } as const
+    const read = Promise.withResolvers<{ instructionsRoute: typeof route }>()
+
+    vi.stubGlobal('hermesDesktop', { getConnectionConfig: () => read.promise })
+    try {
+      renderDialog()
+      act(() => openProjectInstructions({ id: 'late', name: 'Late' }, projectInstructionsOwner('local', 'late')))
+      act(() => closeProjectInstructions())
+      await act(async () => read.resolve({ instructionsRoute: route }))
+      expect(loadProjectInstructions).not.toHaveBeenCalled()
+      expect(screen.queryByRole('dialog')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+      $profileRouteFacts.set(prior)
+    }
+  })
+
+  it('waits for the machine before opening and reuses the draft after the rail loads', async () => {
+    const prior = $profileRouteFacts.get()
+    const route = { local: 'override', missing: 'override', unprofiledLocal: 'primary' } as const
+    const read = Promise.withResolvers<{ instructionsRoute: typeof route }>()
+    const getConnectionConfig = vi.fn(() => read.promise)
+
+    vi.stubGlobal('hermesDesktop', { getConnectionConfig })
+    disk['cold:p_cold'] = result(folder('/cold', 'rules', 'r1'))
+    try {
+      renderDialog()
+      act(() =>
+        openProjectInstructions(
+          { id: 'p_cold', name: 'Cold' },
+          { ...projectInstructionsOwner(null, 'cold'), window: true }
+        )
+      )
+      expect(loadProjectInstructions).not.toHaveBeenCalled()
+      expect(getConnectionConfig).toHaveBeenCalledWith('cold')
+      await act(async () => read.resolve({ instructionsRoute: route }))
+      await waitFor(() => expect(editorFor('/cold')).toBeTruthy())
+      type('/cold', 'draft before rail')
+      act(() => closeProjectInstructions())
+      $profileRouteFacts.set({ routes: { cold: route } })
+      await open('p_cold', '/cold', projectInstructionsOwner('local', 'cold'))
+      expect(textareaFor('/cold').value).toBe('draft before rail')
+    } finally {
+      vi.unstubAllGlobals()
+      $profileRouteFacts.set(prior)
+    }
+  })
 
   it("keeps an explicit owner's draft across Escape, switching and remount, and only for that owner", async () => {
     disk['work:p_esc'] = result(folder('/esc', 'disk rules', 'r1'))

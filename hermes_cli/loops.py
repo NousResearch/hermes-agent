@@ -8,12 +8,14 @@ A loop stops when the agent ends a wakeup reply with ``LOOP_COMPLETE`` on its ow
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import re
 import time
 import uuid
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple, cast
 
 from hermes_cli.heartbeat import interval_seconds as heartbeat_interval_seconds
@@ -88,14 +90,65 @@ def parse_interval_token(token: str) -> Optional[int]:
     return total if total > 0 else None
 
 
-def parse_loop_args(text: str) -> dict[str, Any]:
-    """Parse ``/loop [interval] <prompt> [--times N] [--until ...]``.
+# Leading five-field cron expression (``0 9 * * 1-5``): minute and hour are numeric, day/month/weekday may be named
+# (``MON-FRI``). At least one field must carry a non-digit so a prompt that merely starts with numbers
+# (``/loop 1 2 3 4 5 things``) stays a prompt; anything croniter rejects stays a prompt too.
+_CRON_CLOCK_FIELD_RE = re.compile(r"^[\d*][\d*\-,/]*$")
+_CRON_FIELD_RE = re.compile(r"^[A-Za-z\d*][A-Za-z\d*\-,/]*$")
 
-    Returns ``{"interval_seconds": int|None, "prompt", "times", "until", "error"}``;
-    ``interval_seconds`` None means self-paced, ``error`` is set for unusable input.
+
+def parse_calendar_schedule(text: str) -> tuple[str, str]:
+    """``(cron expression, label)`` for a calendar schedule, through cron's own parser (``0 9 * * 1-5``,
+    ``weekdays at 9am``, ``every monday 9am``). Raises ValueError for anything that is not a recurring
+    calendar schedule: intervals belong to the interval form and one-shots to cron."""
+    from cron.jobs import parse_schedule
+
+    parsed = parse_schedule(text)
+    if parsed.get("kind") != "cron":
+        raise ValueError(f"{text!r} is not a calendar schedule (try '0 9 * * 1-5' or 'weekdays at 9am')")
+    return parsed["expr"], parsed.get("display") or parsed["expr"]
+
+
+def next_calendar_wake(expr: str, after: float) -> float:
+    """Epoch of the first slot of *expr* strictly after *after*, in the profile's timezone (cron's
+    ``compute_next_run``, so DST and zone handling match scheduled jobs exactly)."""
+    from cron.jobs import compute_next_run
+
+    base = datetime.fromtimestamp(after).astimezone().isoformat()
+    nxt = compute_next_run({"kind": "cron", "expr": expr}, last_run_at=base)
+    if not nxt:
+        raise ValueError(f"no upcoming time for schedule {expr!r}")
+    return datetime.fromisoformat(nxt).timestamp()
+
+
+def _split_calendar_prefix(raw: str) -> tuple[Optional[tuple[str, str]], str, Optional[str]]:
+    """``(schedule, rest, error)`` for a *raw* that opens with a quoted schedule or a bare five-field cron
+    expression; ``(None, raw, None)`` when it opens with neither. A quoted schedule cron cannot read is an
+    error; a bare one is simply prompt text."""
+    m = re.match(r'^(["\'])(.+?)\1\s*(.*)$', raw, re.DOTALL)
+    if m:
+        try:
+            return parse_calendar_schedule(m.group(2).strip()), m.group(3).strip(), None
+        except ValueError as exc:
+            return None, raw, str(exc)
+    tokens = raw.split(None, 5)
+    head = tokens[:5]
+    if (len(head) == 5 and all(_CRON_CLOCK_FIELD_RE.match(t) for t in head[:2])
+            and all(_CRON_FIELD_RE.match(t) for t in head[2:]) and not all(t.isdigit() for t in head)):
+        with contextlib.suppress(ValueError):
+            return parse_calendar_schedule(" ".join(head)), (tokens[5].strip() if len(tokens) > 5 else ""), None
+    return None, raw, None
+
+
+def parse_loop_args(text: str) -> dict[str, Any]:
+    """Parse ``/loop [interval | "<calendar schedule>"] <prompt> [--times N] [--until ...]``.
+
+    Returns ``{"interval_seconds": int|None, "schedule": (expr, label)|None, "prompt", "times", "until",
+    "error"}``; ``interval_seconds`` and ``schedule`` both None means self-paced, ``error`` is set for
+    unusable input.
     """
     raw = (text or "").strip()
-    result: dict[str, Any] = {"interval_seconds": None, "prompt": "", "times": 0, "until": "", "error": None,
+    result: dict[str, Any] = {"interval_seconds": None, "schedule": None, "prompt": "", "times": 0, "until": "", "error": None,
                               "forever": False, "later": False}
     if not raw:
         return {**result, "error": "empty"}
@@ -129,13 +182,20 @@ def parse_loop_args(text: str) -> dict[str, Any]:
         raw = tokens[1]
         tokens = raw.split(None, 1)
 
-    interval = parse_interval_token(tokens[0]) if tokens else None
+    schedule, rest, schedule_error = _split_calendar_prefix(raw)
+    if schedule_error:
+        return {**result, "error": schedule_error}
+    if schedule is not None:
+        raw = rest
+
+    interval = parse_interval_token(tokens[0]) if tokens and schedule is None else None
     if interval is not None:
         raw = tokens[1].strip() if len(tokens) > 1 else ""
 
     if not raw:
         return {**result, "error": "missing prompt (usage: /loop [interval] <prompt>)"}
-    return {**result, "interval_seconds": interval, "prompt": raw, "times": times, "until": until}
+    return {**result, "interval_seconds": interval, "schedule": schedule, "prompt": raw, "times": times,
+            "until": until}
 
 
 def format_interval(seconds: float) -> str:
@@ -193,7 +253,15 @@ class LoopState(_StoredLoopState):
         if self.mode == "self_paced":
             live = f", currently {format_interval(self.current_delay)}" if self.current_delay else ""
             return f"self-paced{live}"
+        if self.mode == "calendar":
+            return f"on {self.schedule_label or self.schedule}"
         return f"every {format_interval(self.interval_seconds)}"
+
+    def next_wake(self, after: float) -> float:
+        """When the next tick is due, counted from *after*: the next calendar slot, else the live delay."""
+        if self.mode == "calendar":
+            return next_calendar_wake(self.schedule, after)
+        return after + (self.current_delay or self.interval_seconds or self_paced_floor_seconds())
 
     def remaining_label(self) -> str:
         if self.status != "active":
@@ -445,14 +513,27 @@ class LoopManager:
         route: Optional[dict[str, str]] = None,
         forever: bool = False,
         later: bool = False,
+        schedule: Optional[tuple[str, str]] = None,
     ) -> LoopState:
         """Start a new loop (replaces any existing one for the session). ``forever`` drops the
-        ``loops.max_ticks`` cap; ``later`` holds the first run one interval (or self-paced delay)."""
+        ``loops.max_ticks`` cap; ``later`` holds the first run one interval (or self-paced delay).
+        ``schedule`` (``(cron expr, label)``) makes a calendar loop: every wake lands on the schedule's
+        next slot in this conversation, the first one included."""
         prompt = (prompt or "").strip()
         if not prompt:
             raise ValueError("loop prompt is empty")
 
         now = time.time()
+        if schedule is not None:
+            expr, label = schedule
+            state = LoopState(
+                prompt=prompt, mode="calendar", schedule=expr, schedule_label=label,
+                times=max(0, int(times or 0)), until=(until or "").strip(),
+                max_ticks=0 if forever else max_ticks_default(), created_at=now,
+                next_due_at=next_calendar_wake(expr, now), route=dict(route or {}),
+            )
+            self._state = state
+            return self._save()
         self_paced = interval_seconds is None
         interval = 0.0 if self_paced else float(max(int(interval_seconds), min_interval_seconds()))
         state = LoopState(
@@ -485,9 +566,14 @@ class LoopManager:
         if not s or s.status == "cleared":
             return None
         s.status, s.paused_reason, s.awaiting_response, s.queued_turn = "active", None, False, ""
-        # Re-arm relative to now so a long pause doesn't fire instantly N times.
-        delay = s.current_delay or s.interval_seconds or self_paced_floor_seconds()
-        s.next_due_at = time.time() + min(delay, 5.0)
+        # Re-arm relative to now so a long pause doesn't fire instantly N times; a calendar loop
+        # waits for its next slot instead of firing on resume.
+        now = time.time()
+        if s.mode == "calendar":
+            s.next_due_at = s.next_wake(now)
+        else:
+            delay = s.current_delay or s.interval_seconds or self_paced_floor_seconds()
+            s.next_due_at = now + min(delay, 5.0)
         return self._save()
 
     def clear(self) -> bool:
@@ -524,13 +610,13 @@ class LoopManager:
         s.awaiting_response, s.queued_turn = True, uuid.uuid4().hex
         # Provisional schedule from NOW: complete_tick reschedules from turn end, but if the
         # process dies mid-turn this keeps the persisted loop from being 'due' in a tight loop.
-        s.next_due_at = s.last_fired_at + (s.current_delay or s.interval_seconds or self_paced_floor_seconds())
+        s.next_due_at = s.next_wake(s.last_fired_at)
         if not self._save_claimed():
             return None
 
         if s.prompt.lstrip().startswith("/"):
             return s.prompt.strip()
-        cadence = f", {s.cadence_label()}" if s.mode == "interval" else ", self-paced"
+        cadence = ", self-paced" if s.mode == "self_paced" else f", {s.cadence_label()}"
         template = WAKEUP_PROMPT_WITH_UNTIL_TEMPLATE if s.until else WAKEUP_PROMPT_TEMPLATE
         return template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
 
@@ -623,9 +709,11 @@ class LoopManager:
             else:
                 s.current_delay = float(floor)
             s.last_response_digest = digest
-        else:
+        elif s.mode == "interval":
             s.current_delay = s.interval_seconds
-        s.next_due_at = now + s.current_delay
+        # A calendar loop's next wake is the first slot after this turn ended: a reply that ran past
+        # one or more slots (or a gateway that was down) fires them as this one wake, never a burst.
+        s.next_due_at = s.next_wake(now)
         if not self._save_claimed():
             return self._claim_lost()
         return {"status": "active", "stopped": False, "reason": "loop continues", "message": ""}
@@ -647,7 +735,7 @@ def goal_blocks_loop_tick(session_id: str) -> bool:
 
 
 LOOP_HELP = (
-    "Usage: /loop [interval] <prompt> [--times N] [--forever] [--later] [--until <condition>]\n"
+    "Usage: /loop [interval | \"schedule\"] <prompt> [--times N] [--forever] [--later] [--until <condition>]\n"
     "  /loop 5m check the deploy status      — first run now, then every 5m\n"
     "  /loop every 10m /recap                — loop a slash command\n"
     "  /loop keep fixing tests until green   — self-paced (backs off while output is unchanged)\n"
@@ -655,6 +743,8 @@ LOOP_HELP = (
     "  /loop 10m check CI --later --forever  — first run in 10m, no run limit\n"
     "  /loop 5m watch the queue --until queue is empty\n"
     "  /loop every 1.5h summarize the inbox  — 1.5h / 90min / 1d spellings work too\n"
+    "  /loop 0 9 * * 1-5 plan my day        — calendar: weekdays at 9:00 in this chat\n"
+    "  /loop \"every monday 9am\" weekly review — any cron schedule, quoted\n"
     "Controls: /loop status · /loop pause · /loop resume · /loop stop (or off)\n"
     "The loop also stops itself when the agent replies with "
     f"{LOOP_COMPLETE_MARKER}."
@@ -759,6 +849,7 @@ def dispatch_loop_command(
             route=route,
             forever=parsed["forever"],
             later=parsed["later"],
+            schedule=parsed["schedule"],
         )
     except ValueError as exc:
         return {"output": f"/loop: {exc}", "created": False}
@@ -784,8 +875,14 @@ def dispatch_loop_command(
         lines.append(f"Backstop budget: {state.max_ticks} ticks (loops.max_ticks; 0 = unlimited).")
     elif not state.times:
         lines.append("No run limit: runs until /loop stop.")
-    first = ("fires now, then on the cadence above" if state.next_due_at <= state.created_at
-             else f"in {format_interval(state.next_due_at - state.created_at)}")
+    if state.mode == "calendar":
+        from hermes_time import get_timezone
+
+        when = datetime.fromtimestamp(state.next_due_at, get_timezone()).astimezone(get_timezone())
+        first = f"{when:%a %Y-%m-%d %H:%M %Z} (in {format_interval(state.next_due_at - state.created_at)})"
+    else:
+        first = ("fires now, then on the cadence above" if state.next_due_at <= state.created_at
+                 else f"in {format_interval(state.next_due_at - state.created_at)}")
     lines.append(f"First wakeup {first}. Controls: /loop status · pause · resume · stop.")
     return {"output": "\n".join(lines), "created": True}
 
@@ -806,6 +903,8 @@ __all__ = [
     "list_active_loops",
     "load_loop",
     "migrate_loop_to_session",
+    "next_calendar_wake",
+    "parse_calendar_schedule",
     "parse_interval_token",
     "parse_loop_args",
     "response_signals_complete",

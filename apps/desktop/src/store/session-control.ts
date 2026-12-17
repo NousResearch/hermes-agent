@@ -9,7 +9,7 @@ import { ambientRequestFor } from './session-gone-latch'
 import { requestForOwnedSession } from './session-states'
 
 export type SessionControlGoalStatus = 'active' | 'done' | 'paused'
-export type SessionControlLoopMode = 'interval' | 'self_paced'
+export type SessionControlLoopMode = 'calendar' | 'interval' | 'self_paced'
 export type SessionControlLoopStatus = 'active' | 'done' | 'paused'
 export type SessionControlHeartbeatStatus = 'active' | 'paused'
 
@@ -63,6 +63,7 @@ export interface SessionControlLoop {
   next_due_at: number
   paused_reason?: string
   prompt: string
+  schedule?: string
   status: SessionControlLoopStatus
   ticks_fired: number
   times: number
@@ -135,7 +136,8 @@ const GOAL_VERDICTS = new Set<NonNullable<SessionControlGoal['last_verdict']>>([
   'wait'
 ])
 
-const LOOP_MODES = new Set<SessionControlLoopMode>(['interval', 'self_paced'])
+const LOOP_MODES = new Set<SessionControlLoopMode>(['calendar', 'interval', 'self_paced'])
+const LOOP_OPTIONAL_STRINGS = ['paused_reason', 'last_stop_reason', 'schedule'] as const
 const LOOP_STATUSES = new Set<SessionControlLoopStatus>(['active', 'done', 'paused'])
 const HEARTBEAT_STATUSES = new Set<SessionControlHeartbeatStatus>(['active', 'paused'])
 const DISPATCH_TYPES = new Set<SessionControlDispatch['type']>(['exec', 'send'])
@@ -362,7 +364,7 @@ function parseLoop(value: unknown): SessionControlLoop | null {
     'deferred_by_goal'
   ]
 
-  if (!isRecord(value) || !hasExactFields(value, required, ['paused_reason', 'last_stop_reason'])) {
+  if (!isRecord(value) || !hasExactFields(value, required, [...LOOP_OPTIONAL_STRINGS])) {
     return null
   }
 
@@ -383,7 +385,7 @@ function parseLoop(value: unknown): SessionControlLoop | null {
     !isFiniteNumber(value.next_due_at) ||
     typeof value.awaiting_response !== 'boolean' ||
     typeof value.deferred_by_goal !== 'boolean' ||
-    !hasOptionalStrings(value, ['paused_reason', 'last_stop_reason'])
+    !hasOptionalStrings(value, [...LOOP_OPTIONAL_STRINGS])
   ) {
     return null
   }
@@ -405,12 +407,10 @@ function parseLoop(value: unknown): SessionControlLoop | null {
     until: value.until
   }
 
-  if (hasOwn(value, 'paused_reason')) {
-    loop.paused_reason = value.paused_reason as string
-  }
-
-  if (hasOwn(value, 'last_stop_reason')) {
-    loop.last_stop_reason = value.last_stop_reason as string
+  for (const key of LOOP_OPTIONAL_STRINGS) {
+    if (hasOwn(value, key)) {
+      loop[key] = value[key] as string
+    }
   }
 
   return loop

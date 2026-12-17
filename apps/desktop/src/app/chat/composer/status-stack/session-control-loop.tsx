@@ -207,7 +207,11 @@ export const SessionControlLoopSection = memo(function SessionControlLoopSection
                 <StatusControlRow icon="clock">
                   <span>
                     {ctrl.loopCadenceLabel}:{' '}
-                    {loop.mode === 'self_paced' ? ctrl.loopSelfPaced : formatInterval(loop.interval_seconds, t)}
+                    {loop.mode === 'self_paced'
+                      ? ctrl.loopSelfPaced
+                      : loop.mode === 'calendar'
+                        ? loop.schedule
+                        : formatInterval(loop.interval_seconds, t)}
                   </span>
                 </StatusControlRow>
                 {loop.until && (

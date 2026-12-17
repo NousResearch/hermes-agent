@@ -651,6 +651,45 @@ class TestProbeApiKeyForwarding:
         assert detect.call_args.kwargs.get("api_key") == key
 
 
+class TestProbeEndpointCredentialPairing:
+    """Before a runtime route is bound, the server-type probe reads the endpoint and key from
+    config: the key must belong to the entry whose URL is probed, and an ``enabled: false``
+    entry contributes neither."""
+
+    @staticmethod
+    def _probed(cfg):
+        with patch("agent.models_dev.get_model_capabilities", return_value=None), \
+             patch("agent.process_transport.is_local_server", return_value=True), \
+             patch("agent.model_metadata.detect_local_server_type", return_value=None) as detect:
+            _lookup_supports_vision("openai", "some-model", cfg)
+        return [(c.args[0], c.kwargs.get("api_key")) for c in detect.call_args_list]
+
+    def test_disabled_entry_is_skipped_for_its_enabled_case_twin(self):
+        cfg = {
+            "model": {"provider": "openai"},
+            "providers": {
+                "openai": {"base_url": "http://b.test/v1", "api_key": _fake_key("off"), "enabled": False},
+                "OpenAI": {"base_url": "http://a.test/v1", "api_key": _fake_key("on")},
+            },
+        }
+        assert self._probed(cfg) == [("http://a.test/v1", _fake_key("on"))]
+
+    def test_model_key_is_not_sent_to_a_disabled_entry_url(self):
+        cfg = {
+            "model": {"provider": "openai", "api_key": _fake_key("model")},
+            "providers": {"openai": {"base_url": "http://b.test/v1", "enabled": False}},
+        }
+        assert self._probed(cfg) == []
+
+    def test_key_comes_from_the_entry_whose_url_is_probed(self):
+        cfg = {
+            "model": {"provider": "openai", "api_key": _fake_key("model")},
+            "providers": {"openai": {"base_url": "http://b.test/v1"}},
+            "custom_providers": [{"name": "openai", "base_url": "http://c.test/v1", "api_key": _fake_key("c")}],
+        }
+        assert self._probed(cfg) == [("http://b.test/v1", "")]
+
+
 class TestCodexContextVariantVisionLookup:
     """Issue #102189: a Codex ``-900k`` id is an alias of its base slug, so the vision-capability
     lookup keys on the base (only the context budget needs evidence that the base extends)."""

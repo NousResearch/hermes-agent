@@ -204,18 +204,25 @@ def _resolve_inference_value(
     if value:
         return value
 
-    names: set[str] = set()
-    for p in filter(None, (provider, _clean_str(model_cfg.get("provider")))):
-        names.add(p)
-        names.add(p.split(":", 1)[1] if p.lower().startswith("custom:") else f"custom:{p}")
-    lowered = {n.lower() for n in names}
+    return next((v for v in (_clean_str(e.get(key)) for e in _inference_entries(cfg, provider)) if v), "")
+
+
+def _inference_entries(cfg: dict[str, Any], provider: str) -> list[dict[str, Any]]:
+    """Enabled ``providers:`` then legacy ``custom_providers:`` entries named by the provider or
+    ``model.provider`` (bare or ``custom:``-prefixed, any case, as the runtime matches them), in a
+    fixed order so one config always resolves the same entry."""
+    from hermes_cli.config import is_provider_enabled
+
+    names: list[str] = []
+    for p in filter(None, (provider, _clean_str(_dict_or_empty(cfg.get("model")).get("provider")))):
+        p = p.lower()
+        names += [p, p.split(":", 1)[1] if p.startswith("custom:") else f"custom:{p}"]
+    names = list(dict.fromkeys(names))
     providers_cfg = _dict_or_empty(cfg.get("providers"))
-    entries = [e for e in map(providers_cfg.get, names) if isinstance(e, dict)]
-    entries += [
-        e for e in _custom_provider_list(cfg)
-        if _clean_str(e.get("name")) in names or _clean_str(e.get("name")).lower() in lowered
-    ]
-    return next((v for v in (_clean_str(e.get(key)) for e in entries) if v), "")
+    entries = [e for n in names for k, e in providers_cfg.items() if isinstance(k, str) and k.strip().lower() == n]
+    entries += _custom_provider_entries(cfg, names)
+    unique = {id(e): e for e in entries if isinstance(e, dict) and is_provider_enabled(e)}
+    return list(unique.values())
 
 
 def _resolve_inference_base_url(cfg: Optional[dict[str, Any]], provider: str) -> str:
@@ -236,8 +243,8 @@ def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> 
     The live runtime's key comes first; a credential source there owns authentication, so its failed
     mint sends no saved key either. For the configured ``model.base_url`` the key is the one the
     runtime resolver picks for it (:func:`main_endpoint_key_for`: a pool or ``providers:`` entry
-    owning the route before ``model.key_env``, "" where the runtime sends none). Otherwise :func:`_resolve_inference_base_url`'s
-    order (``model.api_key``, then the providers blocks) keeps the key paired with the probed URL. See #89863.
+    owning the route before ``model.key_env``, "" where the runtime sends none). For a URL taken from a
+    providers entry the key is that entry's own. Otherwise ``model.api_key``, then the providers blocks. See #89863.
     """
     runtime_key = _resolve_inference_value(None, provider, "api_key", runtime_ok=lambda _: True)
     if runtime_key or not isinstance(cfg, dict) or callable(_runtime_main("api_key")):
@@ -246,6 +253,10 @@ def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> 
     base_url, model_cfg = _resolve_inference_base_url(cfg, provider), _dict_or_empty(cfg.get("model"))
     if _is_model_base_url(model_cfg, base_url):
         return main_endpoint_key_for(model_cfg, base_url)
+    # A key declared on one entry is only for that entry's endpoint, never another entry's URL.
+    owner = next((e for e in _inference_entries(cfg, provider) if _clean_str(e.get("base_url"))), None)
+    if owner is not None and _clean_str(owner.get("base_url")) == base_url:
+        return _clean_str(owner.get("api_key"))
     return _resolve_inference_value(cfg, provider, "api_key", runtime_ok=lambda _: True)
 
 

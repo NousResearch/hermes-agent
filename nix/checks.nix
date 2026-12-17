@@ -1070,7 +1070,11 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
                   enable = true;
                   package = stubPackage;
                   settings.model.default = "test/model";
-                  environmentFiles = [ "/run/hermes-test/env" ];
+                  # env-later is missing until the last step of the test.
+                  environmentFiles = [
+                    "/run/hermes-test/env"
+                    "/run/hermes-test/env-later"
+                  ];
                   authFile = "/run/hermes-test/auth.json";
                   workingDirectory = "/var/lib/hermes/workspace";
                   documents."AGENTS.md" = "test document";
@@ -1091,7 +1095,7 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
               machine.succeed("/run/current-system/activate >&2")
               machine.succeed(f"grep -qx TEST_TOKEN=tok-TEST {home}/.env")
               machine.succeed(f"grep -q auth {home}/auth.json")
-              machine.succeed(f"rm {home}/auth.json")
+              machine.succeed(f"rm {home}/auth.json {home}/.env")
               machine.succeed("printf 'probe: original\\n' > /etc/hermes-probe && chmod 0644 /etc/hermes-probe")
 
               probe = "stat -c '%U:%G %a' /etc /etc/shadow /etc/hermes-probe; cat /etc/hermes-probe"
@@ -1116,6 +1120,20 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
               machine.succeed(f"grep -qx TEST_TOKEN=tok-TEST {home}/.env")
               machine.succeed(f"test \"$(stat -c '%U %a' {home}/.env)\" = 'hermes 640'")
               machine.succeed(f"grep -q auth {home}/auth.json")
+              machine.succeed(f"test \"$(stat -c '%U' {home}/config.yaml)\" = hermes")
+
+              # An environmentFile that fails to read keeps the old .env and
+              # fails the activation.
+              machine.succeed(
+                  "runuser -u hermes -- sh -c '"
+                  "rm /var/lib/hermes/workspace && mv /var/lib/hermes/workspace.old /var/lib/hermes/workspace"
+                  "'"
+              )
+              machine.succeed("/run/current-system/activate >&2")
+              env_before = machine.succeed(f"sha256sum {home}/.env")
+              machine.succeed("mkdir /run/hermes-test/env-later")
+              machine.fail("/run/current-system/activate >&2")
+              assert machine.succeed(f"sha256sum {home}/.env") == env_before, ".env changed after a failed read"
             '';
           };
 

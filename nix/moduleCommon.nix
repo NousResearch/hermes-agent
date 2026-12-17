@@ -929,7 +929,18 @@ let
       ${lib.optionalString (cfg.environment != { } || cfg.environmentFiles != [ ]) ''
         ${
           if pipeSources then
-            "${envScript} - ${modes.env} ${lib.escapeShellArgs cfg.environmentFiles} | ${run}${stdinInstall} ${hermesHome}/.env ${modes.env}"
+            # Root reads the files, and the user of `run` writes .env. The
+            # whole file is read first (x keeps trailing newlines), so a read
+            # error keeps the old .env and fails the step.
+            ''
+              if _env=$(${envScript} - ${modes.env} ${lib.escapeShellArgs cfg.environmentFiles} && printf x); then
+                printf '%s' "''${_env%x}" | ${run}${stdinInstall} ${hermesHome}/.env ${modes.env}
+              else
+                echo "hermes-agent: ERROR cannot read environmentFiles, .env is unchanged" >&2
+                false
+              fi
+              unset _env
+            ''
           else
             "${run}${envScript} ${hermesHome}/.env ${modes.env} ${lib.escapeShellArgs cfg.environmentFiles}"
         }

@@ -208,8 +208,14 @@ describe('preprocessMarkdown', () => {
 
   // Guards the quadratic image-bracket scan fixed in 74fcc37cf8bb. The bound is
   // on how cost SCALES (n vs 4n), never on absolute ms: linear work grows ~4x,
-  // the old quadratic scan grows ~16x. Cost is this process's CPU time, not
-  // wall clock, so time spent descheduled on a loaded runner is not counted.
+  // the old quadratic scan grows ~16x (12x for the angle-bracket case).
+  //
+  // Cost is CPU time of THIS thread (`process.threadCpuUsage`), not wall clock
+  // and not `process.cpuUsage`: the process figure also counts V8's background
+  // compiler and GC helper threads, and one ~9 ms burst of theirs landing on a
+  // sub-ms sample read as 0.8 ms -> 10.6 ms on CI. Each sample also repeats the
+  // call until it holds SAMPLE_MS of CPU, so a single pause is amortized over
+  // many calls instead of being the whole sample.
   it('scans adversarial lines with repeated image openers in linear time', () => {
     const cases: [string, (n: number) => string][] = [
       ['unmatched ![', n => '!['.repeat(5 * n)],
@@ -221,23 +227,41 @@ describe('preprocessMarkdown', () => {
       ['deeply nested parens with bad tail', n => `${'![a](/x('.repeat(n)}${')'.repeat(n)} bad)`]
     ]
 
-    const cpuMs = (input: string): number => {
-      const start = process.cpuUsage()
-      preprocessMarkdown(input)
-      const used = process.cpuUsage(start)
+    const SAMPLE_MS = 20
+
+    const threadCpuMs = (): number => {
+      const used = process.threadCpuUsage()
 
       return (used.user + used.system) / 1000
     }
 
-    // Best of several interleaved runs: the minimum discards GC pauses and
-    // cache-cold first passes, and interleaving exposes both sizes alike.
+    // Per-call CPU cost, averaged over as many calls as fill SAMPLE_MS.
+    const perCallMs = (input: string): number => {
+      const start = threadCpuMs()
+      let elapsed = 0
+      let calls = 0
+
+      do {
+        preprocessMarkdown(input)
+        calls += 1
+        elapsed = threadCpuMs() - start
+      } while (elapsed < SAMPLE_MS)
+
+      return elapsed / calls
+    }
+
+    // Best of several interleaved samples after one warm-up call per size: the
+    // minimum discards GC pauses and JIT tier-up, and interleaving exposes both
+    // sizes to the same machine state.
     const bestOf = (small: string, large: string): [number, number] => {
+      preprocessMarkdown(small)
+      preprocessMarkdown(large)
       let bestSmall = Infinity
       let bestLarge = Infinity
 
       for (let run = 0; run < 5; run += 1) {
-        bestSmall = Math.min(bestSmall, cpuMs(small))
-        bestLarge = Math.min(bestLarge, cpuMs(large))
+        bestSmall = Math.min(bestSmall, perCallMs(small))
+        bestLarge = Math.min(bestLarge, perCallMs(large))
       }
 
       return [bestSmall, bestLarge]
@@ -247,11 +271,9 @@ describe('preprocessMarkdown', () => {
       const small = build(1_250)
       const large = build(5_000)
       const [smallMs, largeMs] = bestOf(small, large)
-      // A 1 ms floor keeps timer resolution on a sub-ms small run from
-      // inflating the ratio; quadratic work at 4n still lands far above it.
-      const ratio = largeMs / Math.max(smallMs, 1)
+      const ratio = largeMs / smallMs
 
-      expect(ratio, `${label}: n=${smallMs.toFixed(2)}ms 4n=${largeMs.toFixed(2)}ms`).toBeLessThan(10)
+      expect(ratio, `${label}: n=${smallMs.toFixed(3)}ms 4n=${largeMs.toFixed(3)}ms`).toBeLessThan(10)
 
       if (large.endsWith('file:///tmp/ok.png)')) {
         expect(preprocessMarkdown(large)).toContain('(#media-image:file%3A%2F%2F%2Ftmp%2Fok.png)')

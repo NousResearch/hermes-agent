@@ -154,6 +154,36 @@ async def test_busy_session_keeps_the_completion_durably_until_its_turn(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('second', ['acknowledged', 'polled', 'reused'])
+async def test_only_fully_consumed_batches_skip_the_wake(tmp_path, monkeypatch, second):
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+    registry = ProcessRegistry()
+    monkeypatch.setattr('terminal_backends.process_registry.process_registry', registry)
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
+    try:
+        target = _target(runner, authority, ref)
+        for name in ('proc_first', 'proc_second'):
+            evt = _process_event(authority, ref, target, name)
+            assert await runner._deliver_completion_notification(f'[finished] RESULT_{name}', evt) is True
+            reused = name == 'proc_second' and second == 'reused'
+            registry._finished[name] = ProcessSession(
+                id=name, command='make', session_key=evt['session_key'], exited=True,
+                exit_code=0, started_at=evt['started_at'] + int(reused))
+        _human(authority, ref, 'next', 'NEXT')
+        # The foreground turn reads the results after admission but before the FIFO advances.
+        registry.poll('proc_first', acknowledge=True)
+        registry.poll('proc_second', acknowledge=second != 'polled')
+        seen = _turns(runner, authority, target)
+        await authority._drain(ref)
+        assert seen[-1][0] == 'NEXT'
+        assert len(seen) == (1 if second == 'acknowledged' else 2)
+        if second != 'acknowledged':
+            assert 'RESULT_proc_second' in seen[0][0]
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
 async def test_input_admitted_after_the_completion_sees_its_note(tmp_path, monkeypatch):
     """The idle decision is the FIFO's: a human input committed after the completion runs after its note."""
     runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)

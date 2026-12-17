@@ -297,6 +297,12 @@ export function responseTurnWorkFoldSignature(
     stretches
       .at(-1)!
       .rows.push(turnWorkRow(id, Array.isArray(message.content) ? message.content : [], message.metadata?.custom))
+
+    // Only the settled reply carries a receipt. Even a viewer that missed the next
+    // message.start must not fold this answer into the next turn's work.
+    if (Array.isArray(message.metadata?.custom?.turnRowIds)) {
+      stretches.push({ rows: [] })
+    }
   }
 
   const folds = stretches.flatMap(({ rows, start }) => {

@@ -1555,8 +1555,10 @@ class SessionAuthority:
                     if current is None or current.status != 'queued':
                         return False, first
                 if 'local_automation_v1' in first['payload']:
-                    from gateway.session_automation import check_local_automation
+                    from gateway.session_automation import check_local_automation, withdraw_consumed_completion
                     check_local_automation(self, ref, first)
+                    if await withdraw_consumed_completion(self, first):
+                        return False, first
                 else:
                     from gateway.session_operator import check_local_input
                     check_local_input(self, ref, first)

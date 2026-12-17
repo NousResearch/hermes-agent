@@ -1,7 +1,7 @@
 import type { PersistedTurn } from '@hermes/shared'
 
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
-import type { ChatMessage } from '@/lib/chat-messages'
+import { type ChatMessage, isTurnPrompt } from '@/lib/chat-messages'
 
 /** A stored transcript row id (SQLite rowid: a positive safe integer). */
 export const isRowId = (value: unknown): value is number =>
@@ -21,7 +21,7 @@ export function receiptUserRowIds(receipt: PersistedTurn): number[] {
 }
 
 export const isTurnUserBubble = (message: ChatMessage) =>
-  message.role === 'user' && !message.hidden && !message.id.startsWith('user-queued-')
+  isTurnPrompt(message) && !message.hidden && !message.id.startsWith('user-queued-')
 
 /**
  * Give the turn's on-screen user bubbles the stored row ids its completion

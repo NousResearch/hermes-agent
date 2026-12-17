@@ -7,6 +7,7 @@ import {
   type ChatMessage,
   chatMessageText,
   type GatewayEventPayload,
+  isTurnPrompt,
   preserveLocalAssistantErrors,
   textPart,
   toChatMessages
@@ -1370,7 +1371,7 @@ export function overlayConcurrentMessageChanges(
   // errored row carries a failure the committed text cannot show.
   const committedOnPage = (current: ChatMessage): boolean => {
     const text = textWithoutReferenceLines(chatMessageText(current)).trim()
-    const lastUser = overlaid.findLastIndex(message => message.role === 'user')
+    const lastUser = overlaid.findLastIndex(isTurnPrompt)
     const liveRows = transcriptRowIds(current)
 
     return (
@@ -1435,11 +1436,9 @@ export function overlayConcurrentMessageChanges(
       !current.error &&
       isLiveTailReplyId(current.id) &&
       committedOnPage(current)) ||
-    // A completion receipt bound this optimistic prompt to its stored row
-    // while REST was in flight, so it differs from the pre-bind baseline only
-    // by that row id. The page already carries the stored row under its own
-    // id: the prompt is represented, not a new concurrent row.
-    (current.role === 'user' && representedByStoredRow(current))
+    // The receipt bound a prompt or background card while REST was in flight.
+    // The page already carries that row under its stored id.
+    (isTurnPrompt(current) && representedByStoredRow(current))
 
   for (const current of withoutStoredPluginCards(nextMessages, currentMessages)) {
     const baseline = baselineById.get(current.id)

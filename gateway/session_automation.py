@@ -14,7 +14,7 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
-from persistence.authority.admissions import GateRefusal
+from persistence.authority.admissions import AdmissionRecord, GateRefusal
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import automation_descriptor as _descriptor
 
@@ -319,6 +319,31 @@ def _queued_tick(row, process, route):
         return False
     return any(len(identity) == 3 and identity[:2] == ['heartbeat', process]
                for identity in _identities([row.request_id]))
+
+
+def _all_consumed(descriptor):
+    """A folded batch must run if even one result is unread or no longer verifiable."""
+    from terminal_backends.process_registry import process_registry
+    raw = descriptor.get('identities') or [descriptor['identity']]
+    identities = _identities(raw)
+    for item in identities:
+        if (len(item) != 3 or item[0] != 'completion' or not isinstance(item[1], str)
+                or not process_registry.is_completion_consumed(item[1])):
+            return False
+        process = process_registry.get(item[1])
+        if (not process or not process.exited or process.session_key != descriptor['route']
+                or [process.id, process.started_at] != item[1:]):
+            return False
+    return len(identities) == len(raw)
+
+
+async def withdraw_consumed_completion(authority, row):
+    # The foreground turn can read a result after the watcher queued its exit.
+    import asyncio
+    notice = row['payload']['local_automation_v1']
+    if notice.get('display_kind') != 'process_complete' or not await asyncio.to_thread(_all_consumed, notice):
+        return False
+    return await withdraw_queued(authority, AdmissionRecord(**row))
 
 
 async def withdraw_queued(authority, row):

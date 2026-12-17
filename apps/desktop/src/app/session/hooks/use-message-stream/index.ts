@@ -14,6 +14,7 @@ import {
   type GatewayEventPayload,
   hasUnresolvedToolCall,
   isRedeliveredToolEvent,
+  isTurnPrompt,
   mergeFinalAssistantText,
   normalizeWs,
   partsText,
@@ -854,7 +855,7 @@ export function useMessageStream({
           // reply twice (#120104). When this occurrence's newest visible
           // assistant row already carries the same text — including a skewed
           // duplicate landing after the turn settled — refresh it in place.
-          const lastUserIndex = nextMessages.findLastIndex(message => message.role === 'user')
+          const lastUserIndex = nextMessages.findLastIndex(isTurnPrompt)
           const normalizedText = authoritativeText.replace(/\s+/g, ' ').trim()
 
           const prevSameText = nextMessages.findLast(
@@ -1058,7 +1059,7 @@ export function useMessageStream({
         const hasCurrentResponse = Boolean(streamId || state.sawAssistantPayload || interimBoundaryPending)
 
         const lastUserIndex = prev.findLastIndex(
-          message => message.role === 'user' && !(hasCurrentResponse && message.id === `user-queued-${sessionId}`)
+          message => isTurnPrompt(message) && !(hasCurrentResponse && message.id === `user-queued-${sessionId}`)
         )
 
         // A redirect reserves its correction row below the live stream without
@@ -1336,7 +1337,7 @@ export function useMessageStream({
           ? Math.max(1, Math.round((Date.now() - state.turnStartedAt) / 1000))
           : undefined
 
-        const lastUserIndex = prev.findLastIndex(message => message.role === 'user')
+        const lastUserIndex = prev.findLastIndex(isTurnPrompt)
 
         // The turn's terminal error frame may already have painted this
         // failure's card; a trailing bare `error` event updates that card.

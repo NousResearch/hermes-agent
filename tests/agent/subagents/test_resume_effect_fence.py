@@ -69,7 +69,7 @@ def test_resume_refuses_repeat_submission_but_allows_lookup_and_unrelated_calls(
     assert effect_fence.approve(SID, "someone-else", fenced[0]["operation"]) is False
     assert effect_fence.approve(SID, OWNER, fenced[0]["operation"]) is True
     assert _call({"ticket": "T-1"})["ok"] is True
-    record = json.loads(effect_fence._path(SID).read_text())
+    record = json.loads(effect_fence._path(SID).read_text(encoding="utf-8-sig"))
     assert record["owner"] == OWNER and "T-1" not in json.dumps(record)  # redacted identity only
 
 
@@ -77,6 +77,29 @@ def test_readback_proving_absence_allows_the_replay(remote):
     effect_fence.register_readback("remote_submit", lambda args: "absent" if remote["writes"] == 0 else "present")
     assert effect_fence.reconcile(SID, OWNER, SESSION, _killed_after_write()) == []
     assert _call({"ticket": "T-1"})["ok"] is True and remote["writes"] == 1
+
+
+@pytest.mark.parametrize("first", ["approved", "absent"])
+def test_resolution_is_for_one_attempt_not_all_future_writes(remote, first):
+    history = _killed_after_write()
+    if first == "absent":
+        effect_fence.register_readback("remote_submit", lambda _: "absent")
+        assert not effect_fence.reconcile(SID, OWNER, SESSION, history)
+        effect_fence._readbacks.pop("remote_submit")
+    else:
+        original, = effect_fence.reconcile(SID, OWNER, SESSION, history)
+        assert effect_fence.approve(SID, OWNER, original["operation"])
+    assert not effect_fence.reconcile(SID, OWNER, SESSION, history)
+    later = _killed_after_write()[-1]
+    later["tool_calls"][0]["id"] = "call_2"
+    second, = effect_fence.reconcile(SID, OWNER, SESSION, [*history, later])
+    assert _call({"ticket": "T-1"})["status"] == "blocked"
+    if first == "approved":
+        assert not effect_fence.approve(SID, OWNER, original["operation"])
+    effect_fence.carry_fence(SESSION, "successor")
+    assert effect_fence._load(SID)["session_id"] == "successor"
+    assert effect_fence.approve(SID, OWNER, second["operation"])
+    assert not effect_fence.refusal("successor", "remote_submit", {"ticket": "T-1"})
 
 
 def test_bridged_call_fenced_and_write_file_readback(remote, tmp_path):

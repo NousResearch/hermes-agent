@@ -48,6 +48,7 @@ vi.mock('@/hermes', () => ({
   resumeLocalDownload: vi.fn(),
   searchHFModels: vi.fn(),
   setApiRequestProfile: vi.fn(),
+  setLocalServer: vi.fn(),
   sideloadLocalModel: vi.fn()
 }))
 
@@ -203,6 +204,22 @@ afterEach(async () => {
 })
 
 describe('LocalModelsSettings', () => {
+  it('can stop a shared server while the selected engine is missing', async () => {
+    mocked.getLocalModelsStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      server_running: true,
+      models: [{ id: 'my-model', size_bytes: 1024, size_label: '1 KB' }]
+    })
+    mocked.setLocalServer.mockResolvedValue({ ok: true })
+    renderPane()
+
+    expect(await screen.findByRole('button', { name: /install runtime/i })).toBeTruthy()
+    expect(screen.queryByText('llama.cpp runtime installed')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+    await waitFor(() => expect(mocked.setLocalServer).toHaveBeenCalledWith('stop', expect.anything()))
+    expect(mocked.installLocalRuntime).not.toHaveBeenCalled()
+  })
+
   it.each(['starting', 'running'])(
     'keeps the runtime update view visible with no staged models while %s',
     async phase => {

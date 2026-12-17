@@ -84,7 +84,7 @@ def _start_executor() -> int:
 def _seed(leg, port: int):
     home = leg.out_dir.parent / "legs" / leg.name / "home" / ".hermes"
     config = home / "config.yaml"
-    text = config.read_text(encoding="utf-8")
+    text = config.read_text(encoding="utf-8-sig")
     if "executors:" not in text:  # a re-shoot on the same `up` keeps the first seed's block
         text += ("delegation:\n  executors:\n    fast:\n      provider: custom\n"
                  f"      base_url: http://127.0.0.1:{port}/v1\n      model: exec-model\n      api_key: fake\n")
@@ -115,7 +115,7 @@ def _wait_chat(leg, needle: str, timeout: float, what: str) -> bool:
     try:
         leg.wait_for(f"({CHAT_TEXT}).includes({json.dumps(needle)})", timeout, what)
         return True
-    except Exception:  # main's leg has no /execute: record the miss instead of aborting the shoot
+    except TimeoutError:  # main's leg has no /execute: record the miss instead of aborting the shoot
         return False
 
 

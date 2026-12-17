@@ -362,7 +362,7 @@ def _provider_stream_error_from_text(text: str, finish_reason: Optional[str], *,
 
 _PROVIDER_ERROR_TEXT_RE = re.compile(
     r"^(?:error|api\s*error|upstream\s*(?:provider\s*)?error|provider\s*error|"
-    r"http\s*[45]\d{2}|[45]\d{2}\s+error)\b[:\s-]*",
+    r"http\s*[45]\d{2}|[45]\d{2}\s+error):",
     re.IGNORECASE,
 )
 
@@ -372,8 +372,6 @@ def is_provider_error_stream_text(exc: Any, text: str) -> bool:
     error message/payload rather than substantive assistant progress."""
     if not isinstance(exc, ProviderStreamError):
         return False
-    if exc.status_code is not None and exc.status_code >= 400:
-        return True
     stripped = (text or "").strip()
     if not stripped or len(stripped) > 512:
         return False
@@ -382,6 +380,8 @@ def is_provider_error_stream_text(exc: Any, text: str) -> bool:
     payload = _json_object_from_text(stripped)
     if payload is not None and _payload_has_error_shape(payload):
         return True
+    if not stripped.lower().startswith(("event:", "data:", "status:", "status_code:", "http_status:", ":")):
+        return False
     for event in _parse_provider_sse_events(stripped):
         is_error_event = str(event.get("event") or "").strip().lower() == "error"
         ev_payload = _json_object_from_text(event.get("data") or "") or {}

@@ -1249,14 +1249,18 @@ def test_provider_error_stream_text_resets_partial_delivery():
     agent._reset_stream_delivery_tracking.assert_called_once()
 
 
-def test_substantive_stream_text_before_error_is_preserved():
+@pytest.mark.parametrize("text,status_code", [
+    ("Here is the detailed explanation of how the fallback router selects models.", None),
+    ("Error handling in Python uses try/except blocks.", None),
+    ("Here is the YAML:\n```yaml\n  status: 503\n```", 503),
+    ("A normal answer that was interrupted by HTTP 502.", 502),
+])
+def test_substantive_stream_text_before_error_is_preserved(text, status_code):
     """Substantive partial assistant prose before a stream error must still be kept."""
     from agent.chat_completion_helpers import ProviderStreamError, _StreamingCall
 
     agent = MagicMock()
-    agent._current_streamed_assistant_text = (
-        "Here is the detailed explanation of how the fallback router selects models."
-    )
+    agent._current_streamed_assistant_text = text
     call = _StreamingCall.__new__(_StreamingCall)
     call.agent = agent
     call.result = {"partial_tool_names": []}
@@ -1266,7 +1270,7 @@ def test_substantive_stream_text_before_error_is_preserved():
     call._visible_text_delivered = lambda: True
     call._quiet = lambda fn, *a, **kw: fn(*a, **kw)
 
-    err = ProviderStreamError(status_code=None, body={}, raw_text="stream ended")
+    err = ProviderStreamError(status_code=status_code, body={}, raw_text="stream ended")
     call._forget_invisible_deltas(err)
 
     assert call.deltas_were_sent["yes"] is True

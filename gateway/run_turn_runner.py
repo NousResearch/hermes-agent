@@ -1244,6 +1244,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 if (not agent._silence_marker_needs_reply and not ctx.mute_notification_reply
                         and ctx.source.platform == Platform.LOCAL and _accepts_keyword(agent.run_conversation, "hold_silence_reply")):
                     kwargs["hold_silence_reply"] = True
+                # Every refusal is behind this turn: its @app: choices bind to the session it runs in.
+                from gateway.session_context_refs import commit_app_pins
+                commit_app_pins(ctx.app_pins, getattr(agent, "session_id", None) or ctx.session_id)
+                ctx.app_pins = None
                 try:
                     result = agent.run_conversation(api_message, **kwargs)
                 finally:

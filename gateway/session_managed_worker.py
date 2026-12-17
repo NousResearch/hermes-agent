@@ -711,16 +711,21 @@ async def _finalize_managed_refusal(authority, session_id, accepted):
 async def execute_managed(authority, ref, row, policy):
     from gateway.run_turn_progress import publish_worker_tool_event
     # This route never passes the inbound prepare step, so the worker would read ``@`` tokens as typed.
-    from gateway.session_context_refs import managed_turn_text, refused_turn_result
+    from gateway import session_context_refs
+    from gateway.session_context import scoped_current_session_id
     _mark_spawning(authority, ref, row)
     try:
-        text, refusal = await managed_turn_text(authority, row, policy)
+        # ``@app:`` choices resolve for THIS session (the owner's task binds none) and are only staged.
+        with scoped_current_session_id(ref.session_id):
+            (text, refusal), app_pins = await session_context_refs._staged(
+                session_context_refs.managed_turn_text(authority, row, policy))
     except BaseException:
         authority._managed_spawning.pop(ref.session_id, None)
         raise
     if refusal is not None:
         authority._managed_spawning.pop(ref.session_id, None)
-        authority.pending_results[row['admission_id']] = {'result': refused_turn_result(row, refusal), 'usage': {}}
+        authority.pending_results[row['admission_id']] = {
+            'result': session_context_refs.refused_turn_result(row, refusal), 'usage': {}}
         return refusal
     if _stopped_before_spawn(authority, ref, row):
         return ''
@@ -751,6 +756,10 @@ async def execute_managed(authority, ref, row, policy):
         frame = await asyncio.to_thread(_bootstrap, authority, ref, row, policy, scope, text)
         worker.secrets.extend(v for v in (frame['api_key'], scope['secret']) if isinstance(v, str) and v)
         bootstrap = frame
+        # Every refusal (stop, spawn, hello, reservation) is behind us: the turn starts with this frame.
+        owner = getattr(authority, 'profile_id', None)
+        session_context_refs.commit_app_pins(
+            app_pins, ref.session_id, str(Path(str(owner)).expanduser().resolve()) if owner else None)
         await asyncio.to_thread(worker.send, frame)
         worker.writer.start()
         while True:

@@ -296,7 +296,13 @@ export const zhOverrides = {
         status === null ? '服务器返回了错误。请重试。' : `服务器返回了错误 (${status})。请重试。`,
       openaiRejectedApiKey: 'OpenAI 拒绝了该 API key。',
       openaiTtsNeedsKey: 'OpenAI TTS 需要 VOICE_TOOLS_OPENAI_KEY 或 OPENAI_API_KEY。',
-      codeSkewRestartRequired: '更新后此后端仍在运行旧代码。请重启以加载新代码。'
+      codeSkewRestartRequired: '更新后此后端仍在运行旧代码。请重启以加载新代码。',
+      gatewayNoReply: 'Hermes 响应时间过长，可能正忙。请稍后重试。',
+      gatewayDisconnected: '与 Hermes 的连接已断开。它会自动重新连接；请稍后重试。',
+      gatewayConnectionChanged: '处理过程中 Hermes 重新连接了。请重试。',
+      gatewayNotConnected: 'Hermes 尚未连接。请稍后重试。',
+      gatewayUnreachable: '无法连接到 Hermes。请确认它正在运行，然后重试。',
+      gatewayRestarting: 'Hermes 正在重启。请稍后重试。'
     },
     voice: {
       configureSpeechToText: '配置语音转文字后即可使用语音模式。',
@@ -469,6 +475,7 @@ export const zhOverrides = {
       'session.focusSearch': '搜索会话',
       'session.togglePin': '固定/取消固定当前会话',
       'session.archive': '归档当前会话',
+      'session.undoArchive': '撤销归档',
       'conversation.scrollPageUp': '向上翻动一页会话',
       'conversation.scrollPageDown': '向下翻动一页会话',
       'workspace.newWorktree': '新建工作树',
@@ -2104,6 +2111,8 @@ export const zhOverrides = {
       clearDirFailed: '无法清除默认目录'
     },
     backup: {
+      restoreUnknown: '无法确认恢复是否完成。此智能体仍被占用。“重新检查”只会查询状态，不会重新启动恢复。',
+      sourceChanged: '源地址已更改或无法验证。请重新开始，在迁移前确认来源。',
       unavailableHere:
         '此智能体不可用：它的设置保存在远程配置中，而不是其机器上的设置文件，而备份和迁移需要复制该文件。'
     },
@@ -4326,6 +4335,7 @@ export const zhOverrides = {
       xhigh: '极高',
       max: '最高',
       ultra: '超高',
+      persistent: '持续',
       sendsOnRoute: (level: string) => `此路由实际发送 ${level}`,
       updateFailed: '模型选项更新失败',
       fastFailed: '快速模式更新失败',
@@ -4353,6 +4363,7 @@ export const zhOverrides = {
       machineStatus: (machine, status) => `${machine} 状态：${status}`,
 
       address: '地址',
+      cloudMachine: 'Hermes Cloud 机器',
       deviceActions: device => `${device} 的设备详情和操作`,
       expandAgentsFor: device => `展开 ${device} 的智能体`,
       collapseAgentsFor: device => `收起 ${device} 的智能体`,
@@ -4839,6 +4850,10 @@ export const zhOverrides = {
       errorChooseModelLink: '选择其他模型',
       errorRetryAtResetShort: time => `于 ${time} 重试`,
       errorRateLimitResetBody: (provider, time) => `你已达到 ${provider} 的速率限制，将于 ${time} 重置。`,
+      errorRateLimitQuotaTitle: provider => `已达到 ${provider} 使用上限`,
+      errorRateLimitQuotaResetBody: provider =>
+        `你的 ${provider} 使用上限已重置。重试即可再次发送。`,
+      errorResolvedNote: title => `${title} · 已解决，后续回复已成功送达。`,
       errorRetry: '重试',
       errorSwitchToModel: (model, note) => (note ? `切换到 ${model}（${note}）` : `切换到 ${model}`),
       errorSwitchModelFailed: '无法切换模型',
@@ -5114,6 +5129,7 @@ export const zhOverrides = {
     newChatsProfile: name => `新对话将使用配置档案 ${name}。`,
     setProfileFailed: '设置配置档案失败',
     sttDisabled: '设置中已禁用语音转文字。',
+    sttCheckFailed: '无法确认此智能体是否已启用语音转文字。请重试。',
     stopFailed: '停止失败',
     stopRetry: '重试',
     regenerateFailed: '重新生成失败',

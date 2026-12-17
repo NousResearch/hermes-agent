@@ -680,16 +680,20 @@ users.users.your-username.linger = true;
 ```
 
 ```bash
-# anywhere else
-sudo loginctl enable-linger your-username
+# anywhere else (non-Nix installs using `hermes gateway install` try non-root `loginctl enable-linger` automatically first; Home Manager requires enabling it yourself — use `sudo` if non-root is denied)
+loginctl enable-linger your-username   # or: sudo loginctl enable-linger your-username
 ```
 
 macOS has no equivalent option. A `launchd` agent with `RunAtLoad` starts at login and continues to run.
 :::
 
-### Running the Desktop / Dashboard Backend
+### Running the Desktop / Dashboard Backend *(legacy)* [#running-the-desktop--dashboard-backend]
 
-`gateway.enable` runs the messaging gateway for Telegram, Discord, Slack and the other platforms. A Hermes Desktop **remote** connection and the web dashboard connect to a *different* process, which is `hermes serve` or `hermes dashboard`. (A Desktop running on the same host attaches to the gateway itself via `hermes gateway ensure`.) `backend.mode` runs that process with the gateway:
+:::note[Prefer the gateway Webapp]
+New deployments should enable the gateway's built-in **Webapp** on port `9120` ([Running the Webapp](#running-the-webapp) below) instead of `backend.mode`. Standalone `backend.mode` (`serve` / `dashboard` on port `9119`) is legacy and kept here for existing Nix configs migrating via [Moving the Backend to the Gateway](#moving-the-backend-to-the-gateway).
+:::
+
+`gateway.enable` runs the messaging gateway for Telegram, Discord, Slack and the other platforms. The legacy `backend.mode` option runs a separate standalone process alongside the gateway:
 
 ```nix
 {

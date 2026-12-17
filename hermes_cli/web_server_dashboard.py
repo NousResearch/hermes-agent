@@ -298,11 +298,6 @@ def mount_spa(application: FastAPI):
             return JSONResponse({"detail": f"No such API endpoint: /{full_path}"}, status_code=404)
         dist = web_dist()
         file_path = dist / full_path
-        index = dist / "index.html"
-        if (not policy(application.state).html_token and file_path.is_file() and index.is_file()
-                and file_path.samefile(index)):
-            # No spelling of the entry document may bypass bootstrap or policy.
-            return _serve_index(request, prefix)
         # Prevent path traversal via url-encoded sequences (%2e%2e/)
         if (
             full_path
@@ -310,6 +305,10 @@ def mount_spa(application: FastAPI):
             and file_path.exists()
             and file_path.is_file()
         ):
+            index = dist / "index.html"
+            if not policy(application.state).html_token and index.is_file() and file_path.samefile(index):
+                # No spelling of the entry document may bypass bootstrap or policy.
+                return _serve_index(request, prefix)
             headers = _NO_STORE if full_path in NO_STORE_STATIC_FILES else None
             return FileResponse(file_path, headers=headers)
         if is_static_asset_path(full_path):

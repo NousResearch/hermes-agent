@@ -230,15 +230,19 @@ def path_write_lock(target_path: Path, label: str = "environment"):
     """
     from hermes_cli.auth import _file_lock
     from hermes_cli.auth_store_paths import _resolved_key, store_lock_path
+    from pm.filesystem import lock_matches_path
 
     for _ in range(3):
         lock_path = store_lock_path(target_path, append_suffix=True)
         key = _resolved_key(lock_path)
         with _WRITE_LOCK_GUARD:
             holder = _WRITE_LOCK_HOLDERS.setdefault(key, threading.local())
-        with _file_lock(lock_path, holder, 15.0, f"Timed out waiting for the {label} file lock ({target_path})"):
-            # Publication can replace a symlink while we wait on its old target.
-            if _resolved_key(store_lock_path(target_path, append_suffix=True)) == key:
+        message = f"Timed out waiting for the {label} file lock ({target_path})"
+        with _file_lock(lock_path, holder, 15.0, message) as handle:
+            # Publication can replace a symlink, or a directory swap can replace
+            # the lock file without changing its canonical path.
+            current = store_lock_path(target_path, append_suffix=True)
+            if _resolved_key(current) == key and (handle is None or lock_matches_path(handle.fileno(), current)):
                 yield
                 return
     raise OSError(f"The {label} lock path kept changing ({target_path})")

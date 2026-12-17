@@ -13,6 +13,9 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 from terminal_backends.terminal_scope import bound_terminal_task
@@ -258,21 +261,39 @@ def docker_media_mounts(
     return mounts
 
 
-async def hand_back_unreadable_media(paths: list[str]) -> None:
-    """Validated MEDIA files a root Docker sandbox restricted (``chmod 600``) are unreadable to the
-    gateway while the container lives (teardown hands files back only on removal): give each one
-    to the host user through the container itself; the sandbox keeps ``no-new-privileges``. Docker
-    CLI calls block, so they run off the event loop (``to_thread`` carries the profile scope)."""
-    from gateway.platforms.base import _docker_env_active
-    if not (unreadable := [p for p in paths if not os.access(p, os.R_OK)]) or not _docker_env_active():
-        return
-    await asyncio.to_thread(_hand_back_files, unreadable)
+async def stage_docker_media(
+    media_files: list, local_files: list, cleanup: contextlib.ExitStack | contextlib.AsyncExitStack | None,
+) -> tuple[list, list]:
+    """Keep validation and history on original paths; only the transport sees private copies."""
+    from gateway.platforms.base import BasePlatformAdapter, _docker_env_active
+    if cleanup is None or not (media_files or local_files) or not _docker_env_active():
+        return media_files, local_files
+    staged = {}
+    for path in dict.fromkeys([p for p, _ in media_files] + local_files):
+        if "docker" not in Path(path).parts and os.access(path, os.R_OK):
+            continue
+        try:
+            # Own the directory before yielding: cancellation unlinks even an in-progress
+            # copy. The worker never recreates it, and Linux permits unlink of an open file.
+            directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="hermes-attachment-"))
+            dest = await asyncio.to_thread(Path(directory, Path(path).name).resolve)
+            dest.touch(mode=0o600, exist_ok=False)
+            if await asyncio.to_thread(_stage_file, path, dest):
+                staged[path] = str(dest)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            logger.debug("Docker MEDIA staging failed: %s", e)
+    if staged:
+        paths = BasePlatformAdapter.staged_media_paths
+        cleanup.callback(paths.reset, paths.set(paths.get().union(staged.values())))
+    return [(staged.get(p, p), voice) for p, voice in media_files], [staged.get(p, p) for p in local_files]
 
 
-def _hand_back_files(paths: list[str]) -> None:
+def _stage_file(path: str, dest: Path) -> bool:
     from terminal_backends.docker import find_docker
-    from terminal_backends.docker_ownership import hand_back_media_file
-    docker_exe = find_docker()
-    for path in paths if docker_exe else []:
-        if hand_back_media_file(docker_exe, path):
-            logger.info("Handed Docker sandbox MEDIA file %s back to the gateway user", Path(path).name)
+    from terminal_backends.docker_ownership import open_sandbox_media
+    source = open_sandbox_media(path, find_docker)
+    if source is None:
+        return False
+    with source, dest.open("r+b") as output:
+        shutil.copyfileobj(source, output)
+    return True

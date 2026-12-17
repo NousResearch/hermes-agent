@@ -729,13 +729,16 @@ class AuthorityConnection:
             store = authority_persistence(self.authority)
             row = store.sessions.get(found.session_id)
             root = store.sessions.get(store.sessions.resolve_by_title(params['title']) or found.session_id) or row
+            # Count the segment a resume serves: after a /new reset, the receipt's fresh child, not the ended row.
+            sid = found.session_id
+            served = store.sessions.get(store.lineage.current_segments([sid]).get(sid, sid)) or row
             return {'sessions': [{'session_id': found.session_id,
                                   'id': (root.session_id if root is not None else None) or found.session_id,
                                   'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
                                   'root_title': (root.title if root is not None else None) or '',
                                   'source': row.source if row is not None else None,
                                   'started_at': row.started_at if row is not None else None,
-                                  'message_count': row.message_count if row is not None else 0,
+                                  'message_count': served.message_count if served is not None else 0,
                                   'running': found.session_id in self.authority.sessions}],
                     'scope': 'stored'}
         from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
@@ -759,8 +762,17 @@ class AuthorityConnection:
                 'scope': 'live'}
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool):
-        if live.source is None or live.source.platform != Platform.LOCAL:
+        if live.source is None:  # a history mount runs nothing
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+        if live.source.platform != Platform.LOCAL:
+            # A messaging lane has no launch policy (no banner inventory), and opening it builds no agent, so
+            # this reply is the only place a viewer reads the model and effort its next turn runs.
+            from gateway.session_local import local_session_info
+            try:
+                return await asyncio.to_thread(local_session_info, self.authority, ref)
+            except Exception:  # health: allow BLE001 -- a display read never fails the open
+                logger.warning('messaging session info unavailable on resume', exc_info=True)
+                return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
         policy = policy_for_source(self.authority.runner, live.source)
         if not live_reconnect:

@@ -184,6 +184,27 @@ def session_route(authority, session_id) -> Optional[SessionDeviceRoute]:
     return None
 
 
+def device_presence(authority, *, device_id: Optional[str] = None,
+                    session_id: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Liveness of a device this backend knows, for a routine's pre-fire check (``cron/scheduler_device.py``).
+
+    *session_id*: that chat's sticky device. *device_id*: a device any of this agent's chats has.
+    ``None`` when no such device ever declared itself here; else ``{device_id, hostname, connected}``,
+    ``connected`` True only while its declaring connection is open and the setting is On for this agent."""
+    if session_id is not None:
+        route = session_route(authority, session_id)
+        routes = [route] if route is not None else []
+    else:
+        with _lock:
+            routes = [r for (pid, _sid), r in _routes.items()
+                      if pid == str(authority.profile_id) and r.descriptor.get("device_id") == device_id]
+    if not routes:
+        return None
+    live = next((r for r in routes if r.connected()), routes[0])
+    return {"device_id": live.descriptor.get("device_id"), "hostname": live.descriptor.get("hostname") or "",
+            "connected": live.connected()}
+
+
 def release_session_devices(authority, session_ids) -> None:
     """Closed or evicted sessions let go of their device routes (and the connections those hold)."""
     with _lock:

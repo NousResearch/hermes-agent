@@ -1644,7 +1644,7 @@ def _preflight_or_block(job: dict, job_id: str, job_name: str, cfg: dict) -> Opt
     return _blocked_config_result(job_id, job_name, _pf_reason)
 
 
-def _blocked_config_result(job_id: str, job_name: str, _pf_reason: str) -> tuple:
+def _blocked_config_result(job_id: str, job_name: str, _pf_reason: str, *, opt_out: bool = True) -> tuple:
     """The ``blocked_config`` failure tuple for *_pf_reason*, alerting once per job."""
     logger.warning(
         "Job '%s' (ID: %s): BLOCKED by pre-dispatch config validation — %s (no LLM call was made)",
@@ -1665,8 +1665,8 @@ def _blocked_config_result(job_id: str, job_name: str, _pf_reason: str) -> tuple
         "(nothing was charged).\n\n"
         f"**Reason:** {_pf_reason}\n\n"
         "Hermes tries again at the next scheduled time and clears this state on the first healthy "
-        "run; this alert is not repeated. Check with `hermes cron doctor`. Set `cron.preflight: "
-        "false` in config.yaml to disable this check."
+        "run; this alert is not repeated. Check with `hermes cron doctor`."
+        + (" Set `cron.preflight: false` in config.yaml to disable this check." if opt_out else "")
     )
     return False, blocked_doc, "", f"{marker} {_pf_reason}"
 
@@ -2435,6 +2435,9 @@ def run_job(
                                  execution_id=execution_id)
     job_id = job["id"]
     job_name = str(job.get("name") or job.get("prompt") or job_id or "cron job")
+    from cron.scheduler_device import device_gate  # needs-the-user's-computer jobs; never run elsewhere
+    if (_device_blocked := device_gate(job, job_id, job_name)) is not None:
+        return _device_blocked
 
     _cron_session_id = (owner_execution[1] if owner_execution is not None else
                         f"cron_{job_id}_{_hermes_now().strftime('%Y%m%d_%H%M%S')}")

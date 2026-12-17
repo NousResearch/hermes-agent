@@ -425,10 +425,12 @@ export function useComposerQueue({
     return true
   }
 
+  const canInterrupt = !replyPaused && !backendSwitching && !sessionLoading
+
   // `submissionId` names the restored send this draft retries: the admission (or the local entry that
   // drains under its id) keeps it, so the owner never runs the interrupted original a second time.
   // `prompt` queues other words than the draft's with its attachments (a typed `/queue <prompt>`).
-  const queueCurrentDraft = useCallback((submissionId?: string, prompt?: string) => {
+  const queueCurrentDraft = useCallback((submissionId?: string, prompt?: string, delivery?: 'interrupt') => {
     const draft = draftRef.current
     const text = prompt ?? draft
 
@@ -452,7 +454,7 @@ export function useComposerQueue({
     // Freeze `@terminal:` chips at enqueue. Persist the chip form; keep the
     // fenced selection in the runtime map so drain never re-resolves the live
     // label map and localStorage never stores terminal CONTENTS (#77078).
-    const frozen = text.trim() ? freezeQueuedDraftText(text, t.composer) : { text }
+    const frozen = freezeQueuedDraftText(text, t.composer)
 
     if (!frozen) {
       return false
@@ -466,12 +468,17 @@ export function useComposerQueue({
     // prompt between the paused reply and its continuation, and would run ahead
     // of a continuation not yet admitted. The local queue holds it until the
     // continuation has completed.
+    const interrupt = delivery === 'interrupt' && canInterrupt
     if (!replyPaused && serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey)) {
+      // Stop the current generation *before* submitting: cancelling after the
+      // upload could hit the new turn. The owner admits sends even mid-unwind.
+      if (interrupt) {
+        void Promise.resolve(onCancel())
+      }
       return Promise.resolve(
-        onSubmit(frozen.frozenTransport ?? frozen.text, {
+        onSubmit(interrupt ? text : (frozen.frozenTransport ?? frozen.text), {
           attachments: cloneAttachments(attachments),
-          ...(frozen.displayText ? { displayText: frozen.displayText } : {}),
-          fromQueue: true,
+          ...(!interrupt && { fromQueue: true, displayText: frozen.displayText }),
           sessionId: sessionId ?? null,
           storedSessionId: activeQueueSessionKey,
           ...(submissionId ? { submission_id: submissionId } : {})
@@ -492,15 +499,12 @@ export function useComposerQueue({
         .catch(() => false)
     }
 
-    if (
-      !enqueueQueuedPrompt(activeQueueSessionKey, {
-        ...(submissionId ? { id: submissionId } : {}),
-        text: frozen.text,
-        attachments,
-        ...(frozen.displayText ? { displayText: frozen.displayText } : {}),
-        ...(frozen.frozenTransport ? { frozenTransport: frozen.frozenTransport } : {})
-      })
-    ) {
+    const entry = enqueueQueuedPrompt(activeQueueSessionKey, {
+      id: submissionId,
+      ...frozen,
+      attachments
+    })
+    if (!entry) {
       return false
     }
 
@@ -509,9 +513,14 @@ export function useComposerQueue({
     // or drained into a submit that takes ownership (see composer-queue).
     scope.attachments.clear({ retainPreviewUrls: true })
     triggerHaptic('selection')
+    if (interrupt) {
+      // Like Send now, not Stop: advance the queue without parking it.
+      promoteQueuedPrompt(activeQueueSessionKey, entry.id)
+      void Promise.resolve(onCancel())
+    }
 
     return true
-  }, [activeQueueSessionKey, attachments, clearDraft, draftRef, scope.attachments, onSubmit, replyPaused, sessionId, t.composer, t.desktop])
+  }, [activeQueueSessionKey, attachments, canInterrupt, clearDraft, draftRef, scope.attachments, onCancel, onSubmit, replyPaused, sessionId, t.composer, t.desktop])
 
   // All queue drain paths share one lock + send-then-remove sequence.
   // `pickEntry` lets each caller choose head, by-id, or skip-edited, from the

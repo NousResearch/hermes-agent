@@ -29,6 +29,7 @@ import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
 import { hasBlockingPromptRequest } from '@/store/prompts'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 
+import { interruptAttachment } from '../busy-submit-state'
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
 import { onComposerSubmitRequest } from '../focus'
 import { pathifyRefs } from '../path-refs'
@@ -68,6 +69,7 @@ interface UseComposerSubmitArgs {
   backendTransition?: BackendTransitionKind | null
   busy: boolean
   busyInputMode?: BusyInputMode | null
+  compacting?: boolean
   clearDraft: () => void
   disabled: boolean
   draftScopeRef: RefObject<string | null>
@@ -88,7 +90,7 @@ interface UseComposerSubmitArgs {
   onSessionCreated?: (scope: string) => void
   /** `submissionId`: the restored send this draft retries, so the owner deduplicates it. `prompt`:
    *  queued in place of the draft's text, with its attachments. */
-  queueCurrentDraft: (submissionId?: string, prompt?: string) => boolean | Promise<boolean>
+  queueCurrentDraft: (submissionId?: string, prompt?: string, delivery?: 'interrupt') => boolean | Promise<boolean>
   queueEdit: QueueEditState | null
   queuedPrompts: QueuedPromptEntry[]
   sessionId: string | null | undefined
@@ -125,6 +127,7 @@ export function useComposerSubmit({
   backendTransition = null,
   busy,
   busyInputMode = 'interrupt',
+  compacting = false,
   clearDraft,
   disabled,
   draftScopeRef,
@@ -465,11 +468,10 @@ export function useComposerSubmit({
       } else if (busyInputMode !== null) {
         steerDraft(busyInputMode)
       }
+    } else if (interruptAttachment(busyInputMode, attachments.length, blockingPrompt, compacting)) {
+      void queueCurrentDraft(undefined, undefined, 'interrupt')
     } else if (payloadPresent) {
-      // Attachments can't ride a redirect (no tool-result image carriage) —
-      // queue the whole payload for the next turn. Same for a turn parked on
-      // an approval/sudo/secret prompt: a steer can't reach the model while
-      // the tool batch is blocked, so the message runs as the next turn.
+      // Don't interrupt a parked tool, compaction or a turn the user asked to leave running.
       queueCurrentDraft()
     } else {
       // Stop button (the only way to reach here while busy with an empty

@@ -12,6 +12,7 @@ from .method_ctx import bind_module
 
 # Supplied by server.py when bind_module installs these functions.
 _persist_submit_user_row: Any
+_notif_take_for_turn: Any
 
 # A concluded turn (success, handled error, interrupt) clears its durable marker (turn_marker.py) in _run_prompt_submit's
 # finally; only a process death leaves it behind, so a marker at session.resume proves the turn never finished AND the
@@ -440,7 +441,7 @@ def _replace_batch_user_rows(session: dict, batch: list[dict], text: Any, displa
     end, then every batched envelope's accept-time row is retired. Nothing written (no accept-time
     rows, e.g. compute-host sessions; non-text payload; failed write) leaves the accept-time rows
     active so no message is lost. Caller holds ``history_lock``."""
-    if len(batch) == 1:
+    if len(batch) == 1 and text == batch[0].get("text"):
         return _replace_queued_user_row_for_turn(session, batch[0], is_dispatching=True)
     early = [r for e in batch if isinstance(r := e.get("_submit_user_row"), dict) and isinstance(r.get("_row_id"), int)]
     if not early:
@@ -549,6 +550,13 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
             session["running"] = False
             return True
     text = _ac_batch_text([e.get("text") for e in batch])
+    # Results that arrived while the user waited ride the same turn, labelled as the messaging gateway labels a
+    # mixed batch. Not into a bot sender's turn (``turn_author``) nor a compute host (its registry is remote).
+    notes, settle_notes = (None, None) if use_compute_host or batch[0].get("turn_author") else _notif_take_for_turn(
+        sid, session)
+    if notes is not None:
+        user = f"[User message]\n{text}" if isinstance(text, str) else _ac_batch_text(["[User message]", text])
+        text = _ac_batch_text([user, f"[Internal notification, not user input]\n{notes}"])
     kinds = {e.get("_queued_display_kind") for e in batch}
     display_kind = kinds.pop() if len(kinds) == 1 else None
     kwargs: dict = {"queued_prompt_generation": queue_generation}
@@ -574,10 +582,10 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
             session.pop("_submit_user_row", None)
     # The compute-host frame has no author field, so only the inline runner receives it.
     author_kwargs = {"turn_author": batch[0]["turn_author"]} if batch[0].get("turn_author") else {}
-    dispatch_failed = False
+    dispatch_failed = accepted = False
     try:
         if not use_compute_host:
-            _run_prompt_submit(rid, sid, session, text, **kwargs, **author_kwargs)
+            accepted = _run_prompt_submit(rid, sid, session, text, **kwargs, **author_kwargs)
         elif (resp := _submit_prompt_to_compute_host(rid, sid, session, text, **kwargs)).get("error"):
             with session["history_lock"]:
                 session["running"] = False
@@ -588,6 +596,8 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
         _notif_log_failure("queued prompt dispatch failed", exc)
         _notif_release_claim(session, claim)
         dispatch_failed = True
+    if settle_notes is not None:
+        settle_notes(bool(accepted))  # a refused or failed turn hands the results back to the poller
     if dispatch_failed:
         with session["history_lock"]:
             drain_next = bool(session.get("queued_prompt")) and not session.get("_turn_cancel_requested")

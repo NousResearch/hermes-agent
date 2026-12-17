@@ -220,6 +220,22 @@ def test_apply_maps_the_contract_flags_and_refuses_unknown_or_blocked(home, spaw
     assert len(spawned) == n
 
 
+@pytest.mark.parametrize("action, failure", [("apply", OSError), ("restore", RuntimeError)])
+def test_spawn_failure_omits_launcher_details(home, monkeypatch, action, failure):
+    if action == "restore":
+        engine.write_manifest(home, _manifest("done", started_at=1.0))
+
+    def fail_launch(argv, target):
+        raise failure("private launcher diagnostic")
+
+    monkeypatch.setattr(routes, "_launch", fail_launch)
+    response = _client(home, monkeypatch).post(f"/api/gateway/migrate/backends/{action}")
+    assert response.status_code == 500
+    body = response.json()
+    assert body["ok"] is False and body["error"] == "spawn_failed" and body["message"]
+    assert "private launcher diagnostic" not in response.text
+
+
 def test_no_secret_value_in_any_response(home, spawned, monkeypatch):
     client = _client(home, monkeypatch)
     # Before the move the password is only in the old unit's ExecStart, cwd and environment.

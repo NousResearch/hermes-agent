@@ -1442,7 +1442,7 @@ def _review_user_message(review_agent: Any, text: str, media: Optional[list[tupl
     by :func:`prepare_review_media` is sent as built; raw pairs are prepared here on the fork's route
     and a file that cannot be sent fails the review instead of running it on partial evidence."""
     if not isinstance(media, PreparedReviewMedia):
-        if not any(_media_kind_of(mime) for _p, mime in media or []):
+        if not media or not any(_media_kind_of(mime) for _p, mime in media):
             return text
         modes = _review_media_modes(getattr(review_agent, "provider", "") or "", getattr(review_agent, "model", "") or "",
                                     getattr(review_agent, "api_mode", "") or "",

@@ -471,6 +471,8 @@ async def _command_files(authority, params, canonical, registered):
     a staging file reaches the agent. Only for a command in ``_ATTACHMENT_COMMANDS``; refused for any
     other command, so a named file is never dropped silently. Never the session's staged queue.
     Non-media files ride the command text as ``@file:`` refs."""
+    if params.get('attachments') is None:
+        return []
     if not registered or canonical not in _ATTACHMENT_COMMANDS:
         raise AuthorityRefusal('invalid_params', field='attachments',
                                detail=f'/{canonical} does not take attachments')
@@ -535,8 +537,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     if capability != 'session:read':
         authority._require_admission_open()
     # Checked before ``pre_command`` fires: a refused attachment runs nothing.
-    files = (await _command_files(authority, params, canonical, definition is not None)
-             if params.get('attachments') is not None else [])
+    files = await _command_files(authority, params, canonical, definition is not None)
     if definition is not None and (canonical in _INFO_READS or canonical in _OWNER_COMMANDS
                                    or authority._handle(ref).execution_state == 'idle'):
         await before()  # mid-run the busy dispatcher fires it once it accepts the command (``BUSY_ACCEPTED``)

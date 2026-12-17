@@ -215,9 +215,9 @@ def test_side_verbs_deliver_explicit_attachments_and_never_take_the_staged_queue
                 path = Path(upload['path'])
                 files = [{'path': str(path), 'mime': 'image/png'}]
                 # A fresh chat has no cached agent. Its side question still gets the image.
-                _, cold = await call_and_await_event(ws, 'prompt.btw', 'btw.complete',
+                receipt, cold = await call_and_await_event(ws, 'prompt.btw', 'btw.complete',
                                                       session_id=sid, text='COLD_WITH_IMAGE', attachments=files)
-                assert cold and _image_seen(peer.requests, 'COLD_WITH_IMAGE'), peer.requests
+                assert cold and _image_seen(peer.requests, 'COLD_WITH_IMAGE'), (receipt, cold, peer.requests)
                 await rpc(ws, 'prompt.submit', session_id=sid, input_id='warm', text='WARM_TURN')
                 await settled(home)
                 reply, event = await call_and_await_event(ws, 'prompt.background', 'background.complete',

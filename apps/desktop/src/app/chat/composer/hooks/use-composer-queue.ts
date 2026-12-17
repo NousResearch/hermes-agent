@@ -307,7 +307,7 @@ export function useComposerQueue({
       }
 
       // Reject controls that cannot consume files before they can block the queue.
-      if (isSlashCommandText(text) && next.length && rejectsSlashAttachments(text)) {
+      if (next.length && rejectsSlashAttachments(text)) {
         notify({
           kind: 'warning',
           title: t.desktop.slashCommandIgnoredTitle,

@@ -790,6 +790,9 @@ export function queueSlashPrompt(text: string): null | string {
 
 /** An exec (including a skill or plugin) declares whether it sends a prompt only at dispatch. */
 export function rejectsSlashAttachments(text: string): boolean {
+  if (!text.trimStart().startsWith('/')) {
+    return false
+  }
   const surface = resolveDesktopCommand(text.trim())?.surface
 
   if (!surface || surface.kind === 'exec') {

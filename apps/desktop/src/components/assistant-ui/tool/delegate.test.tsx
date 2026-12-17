@@ -1,4 +1,4 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -16,6 +16,7 @@ import {
   recordDelegationOutcomes,
   upsertSubagent
 } from '@/store/subagents'
+import * as windowsStore from '@/store/windows'
 
 import { DelegateTool } from './delegate'
 
@@ -46,11 +47,7 @@ function view(): SessionView {
   } satisfies SessionView
 }
 
-function renderCard(
-  args: unknown = { tasks: [{ goal: 'Inspect the delegate card' }] },
-  result?: unknown,
-  toolCallId = 'call-1'
-) {
+function renderCard(args: unknown = TWO_TASKS, result?: unknown, toolCallId = 'call-1') {
   return render(
     <I18nProvider configClient={null} initialLocale="en">
       <SessionViewProvider value={view()}>
@@ -80,6 +77,10 @@ function settleFanOut(delegationId: string, goals: readonly string[]) {
 
 const progressLine = (container: HTMLElement) => container.querySelector('[data-slot="delegate-progress"]')?.textContent
 
+/** Each task row's status, as the task list states it (`data-status`), in row order. */
+const statuses = (container: HTMLElement) =>
+  [...container.querySelectorAll('[data-slot="aui_work-task-status"]')].map(node => node.getAttribute('data-status'))
+
 afterEach(() => {
   cleanup()
   clearSessionSubagents(SESSION)
@@ -87,6 +88,7 @@ afterEach(() => {
   $settledSubagentsBySession.set({})
   $delegationOutcomesBySession.set({})
   $activeSessionId.set(null)
+  vi.restoreAllMocks()
 })
 
 describe('delegate tasks', () => {
@@ -203,8 +205,9 @@ describe('delegate card after its children are pruned', () => {
 
     const card = renderCard(tasks, dispatched, 'call-bg')
     expect(progressLine(card.container)).toBe('2 of 2 done')
-    expect(card.container.querySelectorAll('[aria-label="Error"]').length).toBe(1)
-    expect(card.container.querySelector('[data-tool-ticker]')).toBeNull()
+    expect(statuses(card.container).filter(status => status === 'failed')).toHaveLength(1)
+    // Settled from outcomes alone: no task borrows activity text from another call.
+    expect(card.container.querySelectorAll('[aria-expanded]')).toHaveLength(0)
 
     // A sibling call sharing the goals but not the id stays parked.
     const sibling = { ...dispatched, delegation_id: 'deleg_bg2' }
@@ -270,7 +273,7 @@ describe('delegate card after its children are pruned', () => {
         { tasks: [{ goal: 'Solo task' }] },
         { delegation_id: id, goals: ['Solo task'], status: 'dispatched' },
         `call-${id}`
-      ).container.querySelectorAll('[aria-label="Done"]').length
+      ).container.querySelectorAll('[data-slot="aui_work-task-status"][data-status="complete"]').length
 
     expect(done('deleg_one0')).toBe(1)
     $settledSubagentsBySession.set({})
@@ -312,8 +315,9 @@ describe('delegate card after its children are pruned', () => {
 
     const part = renderCard(tasks, handle, 'call-part').container
     expect(progressLine(part)).toBe('1 of 2 done · 1 waiting')
-    expect(part.querySelectorAll('[aria-label="Error"]').length).toBe(1)
-    expect(part.querySelector('[data-tool-ticker]')?.textContent).toBe('no route')
+    expect(statuses(part).filter(status => status === 'failed')).toHaveLength(1)
+    fireEvent.click(within(part).getByRole('button', { name: /Write notes/ }))
+    expect(part.querySelector('[data-slot="aui_work-task-activity"]')?.textContent).toBe('no route')
     expect(progressLine(renderCard(tasks, { error: 'Not continued: full' }, 'call-refused').container)).toBe(
       '0 of 2 done · 2 cancelled'
     )
@@ -337,10 +341,10 @@ describe('delegate card after its children are pruned', () => {
 })
 
 // A fan-out wider than its running window: only the admitted children run.
-// The waiting ones must not draw the running mark or a ticking timer, and a
-// child's timer counts from when it started, not from when it was queued.
+// The waiting ones must read Queued, never Checking, and a child's start time
+// is when it started, not when it was queued.
 describe('delegate card with waiting children', () => {
-  it('marks only running children live and times them from their start', () => {
+  it('marks only running children live and stamps their start when they start', () => {
     vi.useFakeTimers({ now: 1_000_000 })
 
     try {
@@ -364,21 +368,17 @@ describe('delegate card with waiting children', () => {
         'call-q'
       )
 
-      const marks = () => [...container.querySelectorAll('[aria-label]')].map(node => node.getAttribute('aria-label'))
-      const timers = () => [...container.querySelectorAll('[data-slot="activity-timer"]')].map(node => node.textContent)
-
       expect(progressLine(container)).toBe('0 of 3 done · 1 running · 2 waiting')
-      expect(marks()).toEqual(['Running', 'Queued', 'Queued'])
-      expect(timers()).toHaveLength(1)
+      expect(statuses(container)).toEqual(['checking', 'queued', 'queued'])
+      expect(container.textContent).toContain('Queued')
 
       act(() => {
         vi.setSystemTime(1_009_000)
         upsertSubagent(SESSION, { ...child(1), status: 'running' }, true, 'subagent.start')
       })
 
-      expect(marks()).toEqual(['Running', 'Running', 'Queued'])
-      // The second child waited 9 s; its timer starts at its start.
-      expect(timers()[1]).toBe('0s')
+      expect(statuses(container)).toEqual(['checking', 'checking', 'queued'])
+      // The second child waited 9 s; its start time is when it started, not when it was queued.
       expect($subagentsBySession.get()[SESSION]?.[1]?.startedAt).toBe(1_009_000)
     } finally {
       vi.useRealTimers()

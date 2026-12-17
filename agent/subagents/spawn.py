@@ -39,7 +39,9 @@ from agent.subagents.config import (
     _resolve_child_runtime,
     _subagent_auto_approve, _subagent_auto_deny,
 )
-from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _release_unstarted_child, _run_batch
+from agent.subagents.batch import (
+    _Batch, _announce_batch, _capture_origin, _release_unstarted_child, _run_batch, _settle_refused_transcripts,
+)
 from agent.subagents.waves import WaveGate
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
@@ -668,12 +670,14 @@ def delegate_task(
     output_schema: Optional[dict[str, Any]] = None, images: Optional[list[str]] = None, action: Optional[str] = None,
     subagent_id: Optional[str] = None, message: Optional[str] = None, parent_agent=None,
     credentials_cfg: Optional[dict[str, Any]] = None, fail_fast: Optional[bool] = None,
+    request_id: Optional[str] = None,
 ) -> str:
     """Spawn child agents (single ``goal`` or ``tasks=[...]`` batch) or control running ones. ``action``
     list/steer/stop run synchronously and bypass the pause gate, depth limit and async dispatch. ``role`` is legacy
     (per-task beats top-level; capability is depth-derived). ``fail_fast``: a failed task cancels the rest of its
     delivery group (agent/subagents/waves.py). Returns JSON with one results entry per task, or a dispatch handle
-    when running in the background."""
+    when running in the background. ``request_id`` is the caller's id for this call (the model's tool_call_id): a
+    resend of the same request returns the original receipt instead of spawning again (``dispatch_receipts``)."""
     if parent_agent is None:
         return tool_error("delegate_task requires a parent agent context.")
     from tools.context import host_feature_refusal
@@ -697,14 +701,16 @@ def delegate_task(
         )
 
     payload = {"goal": goal, "context": context, "tasks": tasks, "role": role, "output_schema": output_schema,
-               "images": images, "background": background, "credentials_cfg": credentials_cfg}
+               "images": images, "background": background, "credentials_cfg": credentials_cfg,
+               # Only a set fail_fast joins the identity: receipts digested without it still match their resend.
+               **({"fail_fast": fail_fast} if fail_fast is not None else {})}
     return admit(parent_agent, request_id, payload, lambda admission: _spawn(
         goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-        credentials_cfg, admission))
+        credentials_cfg, admission, fail_fast=fail_fast))
 
 
 def _spawn(goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-           credentials_cfg, admission) -> str:
+           credentials_cfg, admission, *, fail_fast=None) -> str:
     """The spawn path of :func:`delegate_task`, run at most once per caller request (``admission`` is its held
     claim, or None without a request id)."""
     top_role = _normalize_role(role)
@@ -806,7 +812,7 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     batch = _Batch(
         task_list, children, parent_agent, creds, context, top_role, max_children,
         live_deleg_id, live_writers, live_paths, *origin, overall_start,
-        live_home=_live_home, refused=refused,
+        live_home=_live_home, refused=refused, admission=admission,
         waves=WaveGate.for_call(task_list, children, max_children, delegate_tool_config._get_max_cost_usd_per_call(),
                                 is_truthy_value(fail_fast, default=False)),
     )

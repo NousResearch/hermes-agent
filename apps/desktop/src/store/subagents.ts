@@ -127,6 +127,9 @@ const settledOutcome = (item: SubagentProgress): SettledSubagentOutcome => ({
   taskIndex: item.taskIndex
 })
 
+// A continued run reuses its subagent_id under a new delegation_id; each run settles separately.
+const settledRun = (item: Pick<SubagentProgress, 'delegationId' | 'id'>) => `${item.id}\0${item.delegationId ?? ''}`
+
 function keepSettled(sid: string, dropped: readonly SubagentProgress[]) {
   const scoped = dropped.filter(item => subagentCallKey(item))
 
@@ -135,14 +138,16 @@ function keepSettled(sid: string, dropped: readonly SubagentProgress[]) {
   }
 
   const map = $settledSubagentsBySession.get()
-  const ids = new Set(scoped.map(item => item.id))
-  const merged = [...(map[sid] ?? []).filter(item => !ids.has(item.id)), ...scoped.map(settledOutcome)]
+  const runs = new Set(scoped.map(settledRun))
+  const merged = [...(map[sid] ?? []).filter(item => !runs.has(settledRun(item))), ...scoped.map(settledOutcome)]
 
   $settledSubagentsBySession.set({ ...map, [sid]: keepRecentCalls(merged, subagentCallKey) })
 }
 
-// A turn prunes display rows, not child identities. Keep retired IDs with the
-// session's current list so late starts/rosters cannot recreate completed work.
+// A turn prunes display rows, not child runs. Keep retired batch keys
+// ((subagent_id, delegation_id) plus bare id for legacy frames) with the
+// session's current list so late starts/rosters from finished runs cannot
+// recreate completed work while still letting continued runs reuse subagent_id.
 // Clearing the session (or resetting the store) releases this history too.
 const retiredSubagents = new WeakMap<SubagentProgress[], Set<string>>()
 
@@ -222,11 +227,19 @@ function setSessionSubagents(
     retiredSubagents.set(next, retired)
   }
 
-  const nextIds = new Set(next.map(item => item.id))
+  const nextRuns = new Set(next.map(settledRun))
   keepSettled(
     sid,
-    previous.filter(item => TERMINAL.has(item.status) && !nextIds.has(item.id))
+    previous.filter(item => TERMINAL.has(item.status) && !nextRuns.has(settledRun(item)))
   )
+
+  // Pruning finished children must not erase when we last heard from them, or an
+  // older roster read listing them would read as newer and resurrect their count.
+  const heardAt = subagentListHeardAt(previous)
+
+  if (heardAt > 0) {
+    listHeardAt.set(next, heardAt)
+  }
 
   $subagentsBySession.set({ ...$subagentsBySession.get(), [sid]: next })
 }
@@ -391,9 +404,14 @@ function progressStartedAt(prev: SubagentProgress | undefined, status: SubagentS
   return prev && !(prev.status === 'queued' && status !== 'queued') ? prev.startedAt : at
 }
 
-function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined, eventType = ''): SubagentProgress {
+function toProgress(
+  payload: SubagentPayload,
+  prev: SubagentProgress | undefined,
+  eventType = '',
+  runPrev?: SubagentProgress
+): SubagentProgress {
   const at = Date.now()
-  const status = progressStatus(payload, prev, eventType)
+  const status = progressStatus(payload, runPrev, eventType)
   const tool = str(payload.tool_name)
   const stream = streamFromPayload(payload, status, eventType, at).reduce(appendStream, runPrev?.stream ?? [])
   const filesRead = strList(payload.files_read)
@@ -407,14 +425,14 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     delegationId: str(payload.delegation_id) || runPrev?.delegationId,
     model: str(payload.model) || prev?.model,
     status,
-    taskCount: num(payload.task_count) ?? prev?.taskCount ?? 1,
+    taskCount: num(payload.task_count) ?? runPrev?.taskCount ?? 1,
     // An older roster with no index must not claim task zero before the goal fallback.
-    taskIndex: num(payload.task_index) ?? prev?.taskIndex ?? -1,
-    startedAt: progressStartedAt(prev, status, at),
+    taskIndex: num(payload.task_index) ?? runPrev?.taskIndex ?? -1,
+    startedAt: progressStartedAt(runPrev, status, at),
     updatedAt: at,
-    ...progressUsage(payload, prev),
-    filesRead: filesRead.length ? filesRead : (prev?.filesRead ?? []),
-    filesWritten: filesWritten.length ? filesWritten : (prev?.filesWritten ?? []),
+    ...progressUsage(payload, runPrev),
+    filesRead: filesRead.length ? filesRead : (runPrev?.filesRead ?? []),
+    filesWritten: filesWritten.length ? filesWritten : (runPrev?.filesWritten ?? []),
     stream,
     summary: str(payload.summary) || timeoutSummary(payload) || runPrev?.summary || undefined,
     currentTool: TERMINAL.has(status) ? undefined : tool || runPrev?.currentTool

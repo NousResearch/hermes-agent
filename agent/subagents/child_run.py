@@ -1406,6 +1406,9 @@ class _ChildRun:
         def finish():
             try:
                 self.close_resources()
+                if _child_sid := getattr(child, "session_id", None):
+                    from agent.subagents.effect_fence import release as _release_fence  # health: allow PLC0415 -- worker-exit teardown beside resumable import
+                    _release_fence(_child_sid)
                 with _quiet("Durable subagent stop record failed: %s"):
                     from agent.subagents.resumable import record_stop, release_unstarted
                     record_stop(self, self.final_entry)

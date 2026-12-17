@@ -1,4 +1,5 @@
 """The agent built for a session with the user's computer: its tools, its prompt, its resume decision."""
+from copy import deepcopy
 from types import SimpleNamespace
 
 DEVICE = {"device_id": "testdevice01", "mode": "always", "os": "windows", "os_version": "Windows 11 Pro 23H2",
@@ -121,3 +122,22 @@ def test_session_pin_follows_desktop_computer_use_on_a_headless_host():
     tool_snapshot.restore_agent_tool_prefix(detached, pins[desktop.session_id])
     assert "computer_use" not in detached.valid_tool_names
     assert "device" not in _props(detached.tools, "terminal")
+
+
+def test_restoring_a_pin_keeps_computer_use_on_the_users_computer():
+    """A saved description can predate the current wording even with the same tool pin version."""
+    from agent.tool_snapshot import restore_agent_tool_prefix, tool_pin_version
+    from tools.toolsets import agent_tool_surface
+
+    agent, _ = _agent({**DEVICE, "computer_use": True}, ("computer_use",))
+    agent.tools = agent_tool_surface(agent, [])  # no driver on the agent host
+    current = deepcopy(_props(agent.tools, "computer_use")["device"])
+    assert "no computer-use driver" in current["description"]
+    pinned = deepcopy(agent.tools)
+    pinned[0]["function"]["description"] = "Pinned computer controls."
+    _props(pinned, "computer_use")["device"]["description"] = "Use the user's computer via Hermes Desktop."
+
+    restore_agent_tool_prefix(agent, {"version": tool_pin_version(), "tools": pinned})
+
+    assert agent.tools[0]["function"]["description"] == "Pinned computer controls."
+    assert _props(agent.tools, "computer_use")["device"] == current

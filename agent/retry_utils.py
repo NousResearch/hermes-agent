@@ -5,6 +5,7 @@ when many sessions hit the same rate-limited provider concurrently.
 """
 
 import json
+import math
 import random
 import re
 import threading
@@ -44,25 +45,27 @@ def parse_retry_after_seconds(value_or_headers: Any) -> Optional[float]:
             return None
     if raw is None or isinstance(raw, bool):
         return None
-    if isinstance(raw, (int, float)):
-        return max(0.0, float(raw))
-    text = str(raw).strip()
-    if not text:
+    try:
+        seconds = float(raw)
+    except OverflowError:
         return None
-    try:
-        return max(0.0, float(text))
     except (TypeError, ValueError):
-        pass
-    # HTTP-date form (RFC 7231): seconds until that instant, clamped at 0.
+        instant = http_date_timestamp(raw) if isinstance(raw, str) else None
+        return max(0.0, instant - time.time()) if instant is not None else None
+    return max(0.0, seconds) if math.isfinite(seconds) else None
+
+
+def http_date_timestamp(text: str) -> Optional[float]:
+    """Parse an HTTP date as an instant, never a duration."""
     try:
-        when = parsedate_to_datetime(text)
-    except (TypeError, ValueError):
+        when = parsedate_to_datetime(text.strip())
+    except (TypeError, ValueError, OverflowError):
         return None
     if when is None:  # older stdlib returns None instead of raising
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
-    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+    return (when - datetime(1970, 1, 1, tzinfo=UTC)).total_seconds()
 
 
 # Free-text "reset" grammars providers put in error bodies, tried in order. One table so the

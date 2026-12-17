@@ -990,6 +990,8 @@ class AIAgent(
         _quietly(self.shutdown_memory_provider, session_messages if isinstance(session_messages, list) else None)
         from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming
         _quietly(cancel_prompt_cache_warming, self, "agent_close")
+        from agent.turn_usage import settle_moa_reference_spend
+        _quietly(settle_moa_reference_spend, self, closing=True)  # before the client and store are released
         self._close_task_resources(getattr(self, "session_id", None) or "")
         self._close_active_children(soft=False)
         from agent.prepared_compaction import release_for_agent

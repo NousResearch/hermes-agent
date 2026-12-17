@@ -82,6 +82,10 @@ function harness(rewindRefusal?: Error) {
       }
     }
 
+    if (method === 'session.where_ran') {
+      return { lines: ['🧭 Where this session ran', 'Used cloud services: this was not a local-only run.'], verdict: 'cloud' }
+    }
+
     if (method === 'prompt.receipt') {
       return { status: 'terminal', result: { model: 'm', input_tokens: 5, output_tokens: 7, total_tokens: 12, api_calls: 1 } }
     }
@@ -280,6 +284,10 @@ it("/usage renders main's session totals from session.stats and /tools lists the
   ])
   expect(sys.mock.calls.some(([line]) => /not available on the shared gateway/.test(line))).toBe(false)
   expect(getUiState().usage).toMatchObject({ calls: 2, total: 240, context_max: 128000 })
+  // The owner's "where this session ran" receipt follows the totals, line for line.
+  await flush()
+  expect(request).toHaveBeenCalledWith('session.where_ran', { session_id: 'owner' })
+  expect(sys).toHaveBeenCalledWith('Used cloud services: this was not a local-only run.')
 
   slash('/tools')
   await flush()
@@ -304,6 +312,56 @@ it("/usage renders main's session totals from session.stats and /tools lists the
   expect(sys.mock.calls.some(([line]) => /not available on the shared gateway/.test(line))).toBe(false)
   expect(sys.mock.calls.some(([line]) => /request_failed|unsupported_command|unknown_method/.test(line))).toBe(false)
   expect(request.mock.calls.some(([method]) => LEGACY.includes(method))).toBe(false)
+})
+
+it('/usage skips an unserved or malformed where_ran answer and still prints the plan limits; a reset drops it', async () => {
+  const unknown = new JsonRpcGatewayError('unknown_method', { code: -32601, data: { reason: 'unknown_method' } })
+
+  const answers: (() => any)[] = [
+    () => Promise.reject(unknown),
+    () => null,
+    () => ({ verdict: 'cloud' }),
+    () => ({ lines: 'Used cloud services', verdict: 'cloud' }),
+    () => ({ lines: ['🧭 Where this session ran', 7, null], verdict: 'cloud' })
+  ]
+
+  for (const answer of answers) {
+    const { request, slash, sys } = harness()
+    const base = request.getMockImplementation()!
+
+    request.mockImplementation(async (method: string, params: any) =>
+      method === 'session.where_ran'
+        ? answer()
+        : method === 'session.account_usage'
+          ? { lines: ['Plan: 10% used'], nous_lines: [], nous_route: false }
+          : base(method, params)
+    )
+
+    slash('/usage')
+    await flush()
+    await flush()
+
+    const lines = sys.mock.calls.map(([line]) => line)
+
+    expect(lines).toEqual(['Plan: 10% used'])
+  }
+
+  // A /new (fresh session) while the receipt is in flight drops the old session's block and the rest.
+  const { request, slash, sys } = harness()
+  const base = request.getMockImplementation()!
+  let answerWhere: (value: any) => void = () => {}
+
+  request.mockImplementation(async (method: string, params: any) =>
+    method === 'session.where_ran' ? new Promise<any>(resolve => (answerWhere = resolve)) : base(method, params)
+  )
+
+  slash('/usage')
+  await flush()
+  patchUiState({ sid: 'fresh' })
+  answerWhere({ lines: ['🧭 Where this session ran', 'Used cloud services: this was not a local-only run.'], verdict: 'cloud' })
+  await flush()
+  await flush()
+  expect(sys).not.toHaveBeenCalled()
 })
 
 it('/tools enable|disable refuses on the shared gateway instead of listing the unchanged tools', async () => {

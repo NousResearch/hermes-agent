@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
+from agent.where_ran import note_browser_route
 from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools.browser_harness_dirs import (
@@ -34,7 +35,7 @@ from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
-from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
+from tools.browser_use_shot import ACTIVATE_ALWAYS, ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -481,7 +482,6 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
             _mark_local_browser(env, session, key)
         return err
     if err is None:
-        from tools.browser_use_shot import ACTIVATE_ALWAYS
         env[_CLOUD_BROWSER_SENTINEL] = ACTIVATE_ALWAYS  # the provider's own session: the harness connects only there
     # A provider browser keyed bu-named-<name> is exclusive to this session — the
     # own-tab preamble would just leak a blank tab into it.
@@ -848,6 +848,14 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
+def _record_browser_destination(local_engine: Optional[str], activation: Optional[str]) -> None:
+    # Direct CDP and auto-detection do not establish which machine served this call.
+    if local_engine:
+        note_browser_route("local")
+    elif activation == ACTIVATE_ALWAYS:
+        note_browser_route("cloud")
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
@@ -889,6 +897,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
     bot_desktop_browser = bool(local_engine)
     _exec_local_engine.set(local_engine)  # only local browsers carry the sentinel
+    _record_browser_destination(local_engine, env.get(_CLOUD_BROWSER_SENTINEL))
 
     # SHARED browser (/browser connect CDP override): pin each named session to its own tab (see
     # _OWN_TAB_PREAMBLE). Private per-name browsers skip this — nothing to collide with.

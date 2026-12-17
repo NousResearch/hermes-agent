@@ -140,13 +140,18 @@ def compress_now(
                     absorbed.append(dropped)
                 row["_absorbed_row_ids"] = absorbed
         tail_rows.append(row)
+    from agent.auxiliary_hooks import receipt_session
+    from agent.where_ran import receipt_session_id
+
     try:
-        compressed, _ = agent._compress_context(
-            head, system_message, approx_tokens=before_tokens, focus_topic=request.focus_topic, force=trigger is None,
-            defer_context_engine_notification=True, **({"trigger": trigger} if trigger else {}),
-            **({"task_id": task_id} if task_id != "default" else {}),
-            **({"snapshot_is_current": snapshot_is_current} if snapshot_is_current is not None else {}),
-            **({"verbatim_tail": tail_rows} if tail_rows else {}))
+        # Between turns no turn names the session: a plugin engine's summary calls land on its receipt this way.
+        with receipt_session(receipt_session_id(agent)):
+            compressed, _ = agent._compress_context(
+                head, system_message, approx_tokens=before_tokens, focus_topic=request.focus_topic, force=trigger is None,
+                defer_context_engine_notification=True, **({"trigger": trigger} if trigger else {}),
+                **({"task_id": task_id} if task_id != "default" else {}),
+                **({"snapshot_is_current": snapshot_is_current} if snapshot_is_current is not None else {}),
+                **({"verbatim_tail": tail_rows} if tail_rows else {}))
     except Exception:
         finalize_context_engine_compression_notification(agent, committed=False)
         raise

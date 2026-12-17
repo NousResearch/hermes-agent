@@ -10,15 +10,18 @@ model/provider. Logger name stays ``agent.conversation_loop`` for caplog parity.
 
 from __future__ import annotations
 
+import functools
 import logging
+import threading
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Protocol, runtime_checkable
 
 from agent.image_token_cost import calibrate_from_usage
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
+from agent.where_ran import advisor_sources, note_model_call, receipt_session_id, served_aggregator_route, take_dispatch_route
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -99,12 +102,25 @@ def _loop_mod():
     return _cl
 
 
+@runtime_checkable
+class _ReferenceUsageSource(Protocol):
+    def drain_reference_usage(self, late_settler: Any = None) -> dict[Any, tuple[Any, Any]]: ...
+
+
+def _usage_client(agent: Any) -> Any:
+    return getattr(agent, "client", None)
+
+
+def _usage_task(agent: Any) -> str:
+    return getattr(agent, "_turn_route_task", "") or ""
+
+
 def _fold_moa_usage(agent, canonical_usage):
     """MoA: fold advisor fan-out usage into REPORTED token counts (only aggregator usage is
     returned, so advisor spend would be invisible) and flush the full-turn trace when
     ``moa.save_traces`` is on. Returns ``(client, canonical_usage, advisor_cost)``."""
     _moa_ref_cost = None
-    _moa_client = getattr(agent, "client", None)
+    _moa_client = _usage_client(agent)
     if _moa_client is not None and hasattr(_moa_client, "consume_reference_usage"):
         try:
             _ref_usage, _moa_ref_cost = _moa_client.consume_reference_usage()
@@ -124,6 +140,130 @@ def _fold_moa_usage(agent, canonical_usage):
     return _moa_client, canonical_usage, _moa_ref_cost
 
 
+class _AdvisorLifetime:
+    """Shared by all facades of one agent, including those retired by a route change."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        # Callbacks need the charge lock while a drain waits on the facade. Never share these locks.
+        self.drain_lock = threading.Lock()
+        self.totals_lock = threading.Lock()
+        self.closed = False
+
+    def charge(self, agent: Any, route: tuple, pending: dict) -> None:
+        with self.lock:
+            if self.closed:
+                _drop_late_reference_spend(pending)
+            else:
+                charge_moa_reference_spend(agent, pending, route=route)
+
+
+_lifetime_init = threading.Lock()
+
+
+def _advisor_lifetime(agent: Any) -> _AdvisorLifetime:
+    with _lifetime_init:
+        try:
+            lifetime = agent._advisor_lifetime
+        except AttributeError:
+            lifetime = None
+        if not isinstance(lifetime, _AdvisorLifetime):
+            lifetime = agent._advisor_lifetime = _AdvisorLifetime()
+        return lifetime
+
+
+def settle_moa_reference_spend(agent: Any, *, closing: bool = False) -> None:
+    """Turn exit: charge MoA advisor spend no acting-model response carried (the aggregator failed,
+    was interrupted, or returned no usage) to the session each fan-out ran for, and hand the facade
+    a settler for advisors still billing: one finishing after this exit, with no later turn on this
+    agent, is charged when it lands instead of waiting for a turn that may never come. *closing*
+    (agent close, before its store is released): later deposits are dropped, never written to a
+    released store. Idempotent: the facade pops what it hands out, so a second call finds nothing."""
+    if not closing and not advisor_sources(agent) and not isinstance(_usage_client(agent), _ReferenceUsageSource):
+        return
+    lifetime = _advisor_lifetime(agent)
+    # Cover detachment as well as the pop: close cannot see a retired source once a turn took it.
+    with lifetime.drain_lock:
+        if not lifetime.closed:
+            _drain_advisor_sources(agent, closing, lifetime)
+
+
+def _drain_advisor_sources(agent: Any, closing: bool, lifetime: _AdvisorLifetime) -> None:
+    sources = advisor_sources(agent, take=True)
+    client = _usage_client(agent)
+    if isinstance(client, _ReferenceUsageSource) and id(client) not in sources:
+        sources[id(client)] = (client, (agent.provider, agent.base_url, agent.model, _usage_task(agent)))
+    try:
+        for source, route in sources.values():
+            if isinstance(source, _ReferenceUsageSource):
+                _settle_advisor_source(agent, source, route, closing, lifetime)
+    finally:
+        if closing:
+            # Never hold this lock while draining: a facade may wait for a callback.
+            # Synchronize only with actual charges, not outstanding model requests.
+            with lifetime.lock:
+                lifetime.closed = True
+
+
+def _settle_advisor_source(agent: Any, client: _ReferenceUsageSource, route: tuple, closing: bool,
+                           lifetime: _AdvisorLifetime) -> None:
+    late_settler = _drop_late_reference_spend if closing else functools.partial(
+        lifetime.charge, agent, route)
+    try:
+        pending = client.drain_reference_usage(late_settler)
+    except Exception as exc:  # pragma: no cover - accounting never breaks a turn exit
+        logger.debug("MoA pending advisor spend drain failed: %s", exc, exc_info=True)
+        return
+    lifetime.charge(agent, route, pending)
+
+
+def _drop_late_reference_spend(pending: dict[Any, tuple[Any, Any]]) -> None:
+    logger.debug("MoA: advisor spend landed after its agent closed; not charged: %s", list(pending))
+
+
+def charge_moa_reference_spend(agent: Any, pending: dict[Any, tuple[Any, Any]], *, route: Any = None) -> None:
+    """Charge ``{session_id: (usage, cost)}`` advisor spend: the agent's current session in memory
+    and in state.db, an earlier session (a deposit landing after ``/new``) only in state.db. A
+    usage-only delta: ``api_call_count=0`` and no receipt entry, since each advisor's call is
+    already on its own receipt line. No model call; the flush is bounded."""
+    from agent.prompt_cache_lifecycle import session_totals_lock
+
+    provider, base_url, model, task = route or (agent.provider, agent.base_url, agent.model, _usage_task(agent))
+    queued = False
+    for session_id, (usage, cost) in (pending if isinstance(pending, dict) else {}).items():
+        if not usage.total_tokens and cost is None:
+            continue
+        with session_totals_lock(agent):
+            if session_id == agent.session_id:
+                add_session_usage(agent, usage, prompt_tokens=usage.prompt_tokens,
+                                  completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens)
+                if cost is not None:
+                    agent.session_estimated_cost_usd += float(cost)
+        if session_id is None or not agent._session_db:
+            continue
+        try:
+            if session_id == agent.session_id and not agent._session_db_created:
+                agent._ensure_db_session()
+            queue_usage(
+                agent, session_id=session_id,
+                input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
+                reasoning_tokens=usage.reasoning_tokens, estimated_cost_usd=cost,
+                billing_provider=provider, billing_base_url=base_url, model=model,
+                api_call_count=0, task=task,
+            )
+            queued = True
+        except Exception as exc:  # silent loss here undercounts analytics
+            logger.debug("MoA pending advisor spend persistence failed (session=%s): %s", session_id, exc, exc_info=True)
+    if queued:
+        from agent.agent_init_session import agent_interface
+        with suppress(Exception):
+            if (store := agent_interface(agent)) is not None:
+                store.usage.flush_usage()
+            else:
+                agent._session_db.flush_token_counts()
+
+
 def _with_declared_write_tier(usage: Any, event: Any) -> Any:
     """A route that honours the tier it was sent but reports no split (OpenRouter Claude) bills its
     writes at the requested tier: name it so pricing charges a 1h write at the 1h rate."""
@@ -139,6 +279,21 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
         return usage
     from dataclasses import replace
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
+
+
+def _aggregator_pricing_route(agent: Any, moa_client: Any) -> tuple[Any, Any, Any]:
+    """``(model, provider, base_url)`` to price this response at. MoA's agent.model/provider are the virtual
+    preset/"moa" with no pricing entry: price at the route the aggregator request was really SERVED on (a
+    fallback's, e.g. paid OpenRouter behind a subscription Codex slot), resolved for THIS dispatch only;
+    the configured slot when none was. Read before ``take_dispatch_route`` consumes the dispatch."""
+    served = served_aggregator_route(agent)
+    if served and served.get("model"):
+        return (served["model"], served.get("provider") or agent.provider,
+                served.get("base_url") or agent.base_url)
+    slot = getattr(moa_client, "last_aggregator_slot", None) if moa_client is not None else None
+    if slot and slot.get("model"):
+        return slot["model"], slot.get("provider") or agent.provider, slot.get("base_url") or agent.base_url
+    return agent.model, agent.provider, agent.base_url
 
 
 def record_response_usage(
@@ -168,6 +323,9 @@ def record_response_usage(
             agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
             api_timing_field(agent),
         )
+        _sent_model, _sent_base_url = take_dispatch_route(agent)
+        note_model_call(receipt_session_id(agent), kind="planner", model=_sent_model,
+                        base_url=_sent_base_url, ok=True)
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
     canonical_usage = with_served_service_tier(
@@ -290,14 +448,9 @@ def record_response_usage(
             from agent.nous_wire import maybe_switch_wire_after_first_response
             maybe_switch_wire_after_first_response(agent, response, agent.session_api_calls)
 
-    # MoA: agent.model/provider are the virtual preset/"moa" with no pricing entry, silently
-    # dropping aggregator spend. Price at the REAL model/provider from the aggregator slot.
-    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = agent.model, agent.provider, agent.base_url
-    _agg_slot = getattr(_moa_client, "last_aggregator_slot", None) if _moa_client is not None else None
-    if _agg_slot and _agg_slot.get("model"):
-        _agg_cost_model = _agg_slot["model"]
-        _agg_cost_provider = _agg_slot.get("provider") or agent.provider
-        _agg_cost_base_url = _agg_slot.get("base_url") or agent.base_url
+    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = _aggregator_pricing_route(agent, _moa_client)
+    # The receipt names the endpoint the request went to (the MoA aggregator slot's), never a route switched to since.
+    _sent_model, _sent_base_url = take_dispatch_route(agent)
     from agent.prompt_cache_clock import record_cache_response, response_upstream
     from agent.prompt_cache_lifecycle.warmer import fold_reply
     # Under the warmer's lock: a keep-alive of this request renews its attempt before, or folds after.
@@ -311,7 +464,9 @@ def record_response_usage(
     # Cost delta = aggregator + MoA advisor cost (already priced per-advisor at each
     # advisor's own model rate), so state.db's estimated_cost_usd matches the folded
     # token counts.
-    _cost_delta = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
+    # Only the acting model’s estimate belongs on its receipt line. Session totals include advisors.
+    acting_cost = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
+    _cost_delta = acting_cost
     if _moa_ref_cost is not None:
         try:
             _moa_cost = float(_moa_ref_cost)
@@ -324,6 +479,9 @@ def record_response_usage(
             agent.session_estimated_cost_usd += _cost_delta
     agent.session_cost_status = cost_result.status
     agent.session_cost_source = cost_result.source
+    note_model_call(receipt_session_id(agent), kind="planner", model=str(_sent_model or ""),
+                    base_url=str(_sent_base_url or ""), ok=True, cost_usd=acting_cost,
+                    cost_status=cost_result.status)
 
     # Persist per-call token deltas for any session_id so non-CLI runs can't lose
     # accounting; gateway/session-store writes use absolute totals and safely overwrite
@@ -351,7 +509,7 @@ def record_response_usage(
                 if cost_result.status == "included" else None,
                 model=agent.model,
                 api_call_count=1,
-                task=getattr(agent, "_turn_route_task", "") or "",
+                task=_usage_task(agent),
                 **cache_clock_column(_cache_event),
             )
         except Exception as e:  # silent loss here undercounts analytics

@@ -24,6 +24,7 @@ from agent.turn_failure_copy import content_policy_copy, provider_label_for, sit
 from agent.route_verdicts import count_failed_route_attempt
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.usage_pricing import normalize_usage
+from agent.where_ran import note_failed_attempt
 from hermes_constants import PARTIAL_STREAM_STUB_ID
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -761,8 +762,10 @@ def handle_content_policy_refusal(
     else surface the refusal (explanation may live only in the reasoning channel)."""
     from agent.conversation_loop import _arm_fallback_restart, _content_policy_blocked_result
 
-    # The refused request is a failed request on this route, counted before any fallback moves on.
+    # The refused request is a failed request on this route, counted (and put on the receipt) before any
+    # fallback moves on: it never reaches record_response_usage or the turn's error handler.
     failed_on_route = count_failed_route_attempt(agent, route_attempts)
+    note_failed_attempt(agent)
 
     _refusal_result = normalize_response_for_agent(agent, response)
     _refusal_text = (getattr(_refusal_result, "content", None) or "").strip()

@@ -13,7 +13,7 @@ import os
 import shutil
 import threading
 import time
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from agent.i18n import t
 from hermes_constants import is_termux as _is_termux_environment
@@ -124,6 +124,11 @@ def banner_plan(cli, console) -> BannerPlan:
 class CLIInfoMixin:
     """Informational views and reload flows for the interactive CLI: banner, help, tools, usage,
     insights, MCP/skills reload, bang shell."""
+
+    if TYPE_CHECKING:
+        session_id: str
+        conversation_history: list[dict[str, Any]]
+        _session_db: Any
 
     def _show_gateway_banner(self, build_welcome_banner, inventory, banner_kw):
         """Main's banner from the gateway session's snapshot (the TUI banner's data): the CLI
@@ -839,7 +844,13 @@ class CLIInfoMixin:
         agent = self.agent
         calls = agent.session_api_calls
         if calls == 0:
-            _credits_or(t("cli.usage.no_api_calls"))
+            # Attempts that all failed (or history from before this process) still ran somewhere.
+            if not (where := self._where_it_ran_lines(agent)):
+                _credits_or(t("cli.usage.no_api_calls"))
+                return
+            print(f"  {t('cli.usage.no_api_calls')}")
+            self._print_where_it_ran(agent, where)
+            self._print_usage_account_blocks()
             return
 
         rl_state = agent.get_rate_limit_state()
@@ -885,6 +896,7 @@ class CLIInfoMixin:
         from agent.prompt_cache_clock import render_prompt_cache_state
         if cache_state := render_prompt_cache_state(getattr(agent, "prompt_cache_warm_until", None)):
             print(f"  {t('cli.usage.label_prompt_cache'):<17} {cache_state}")
+        self._print_where_it_ran(agent)
 
         self._print_usage_account_blocks()
 
@@ -894,6 +906,42 @@ class CLIInfoMixin:
                 logging.getLogger(noisy).setLevel(logging.WARNING)
         else:
             logging.getLogger().setLevel(logging.INFO)
+
+    def _where_it_ran_lines(self, agent) -> list[str]:
+        """`/usage`'s "where this session ran" block, empty when nothing was attempted or stored: the gateway
+        owner's receipt when the session lives there (its agent did the work), else this process's own,
+        checked against the stored lineage (compacted-away and pre-restart turns included)."""
+        from hermes_cli.gateway_side import connection_for
+        if (connection := connection_for(self)) is not None:
+            from hermes_cli.gateway_client import GatewayClientError
+            try:
+                answer = connection.call("session.where_ran", session_id=self.session_id) or {}
+            except GatewayClientError:
+                return []
+            if not isinstance(answer, dict) or answer.get("verdict") == "nothing":
+                return []
+            lines = answer.get("lines")
+            return lines if isinstance(lines, list) and all(isinstance(line, str) for line in lines) else []
+        from agent.where_ran import session_receipt
+        from gateway.session_usage import receipt_block, receipt_history
+        from persistence.core.errors import PersistenceError
+        session_id = str(getattr(agent, "session_id", "") or getattr(self, "session_id", "") or "")
+        if not session_id:
+            return []  # No session to attribute; still show the rest of /usage.
+        try:
+            history = receipt_history(getattr(getattr(self, "_session_db", None), "persistence", None), session_id,
+                                      self.conversation_history)
+        except PersistenceError:
+            return []  # unchecked, a receipt could overclaim (compacted-away turns read as observed)
+        return receipt_block(session_receipt(session_id, history))
+
+    def _print_where_it_ran(self, agent, lines=None) -> None:
+        lines = self._where_it_ran_lines(agent) if lines is None else lines
+        if not lines:
+            return
+        print()
+        for line in lines:
+            print(f"  {line}")
 
     def _local_account_limit_lines(self) -> list[str]:
         """This process's route's provider account limits: the live agent's, else the CLI's configured

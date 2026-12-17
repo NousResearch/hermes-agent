@@ -13,15 +13,17 @@ from typing import TYPE_CHECKING, Any
 
 from agent.account_usage import fetch_account_usage, render_account_usage_lines
 from agent.i18n import t
+from agent.where_ran import session_receipt
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session_transcript import TranscriptReadError
+from gateway.session_usage import receipt_block, receipt_history
 from hermes_cli.status_report import build_status_fields
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
-    from gateway.session import SessionSource
+    from gateway.session import AsyncSessionStore, SessionSource
 
 # Log-record parity with gateway/run.py and the origin module.
 logger = logging.getLogger("gateway.run")
@@ -300,6 +302,13 @@ class GatewayStatusCommandsMixin:
     """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
 
     if TYPE_CHECKING:
+        from gateway.session import SessionStore
+
+        session_store: SessionStore
+
+        @property
+        def async_session_store(self) -> AsyncSessionStore: ...
+
         def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
@@ -718,6 +727,14 @@ class GatewayStatusCommandsMixin:
         except Exception:
             return []
 
+    def _where_ran_lines(self, agent) -> list[str]:
+        """*agent*'s where-ran receipt checked against its stored lineage; empty when nothing ran or stored."""
+        session_id = str(getattr(agent, "session_id", "") or "")
+        store = self.session_store._persistence_for_session_id(session_id) if session_id else None
+        if store is None:
+            return []
+        return receipt_block(session_receipt(session_id, receipt_history(store, session_id)))
+
     async def _handle_usage_command(self, event: MessageEvent) -> str:
         """Handle /usage -- token usage for the current session (live or cached agent) plus
         account/credit blocks; ``/usage reset [--force]`` redeems a banked Codex reset credit."""
@@ -796,6 +813,10 @@ class GatewayStatusCommandsMixin:
                         lines.append("")
                     lines.extend(block)
             return "\n".join(lines)
+        # Where the work ran, checked against the stored lineage (compacted-away and pre-restart turns are
+        # unrecorded); unreadable, the check cannot run, so no receipt rather than an overclaiming one. A
+        # session whose attempts all failed still gets one.
+        receipt = await _quiet(lambda: asyncio.to_thread(self._where_ran_lines, agent), []) if agent else []
         if agent and hasattr(agent, "session_total_tokens") and agent.session_api_calls > 0:
             lines = _usage_agent_stats_lines(agent)
             # Per-category breakdown (chars/4 estimate, same engine as the desktop popover): prompt
@@ -803,6 +824,8 @@ class GatewayStatusCommandsMixin:
             breakdown_lines = await asyncio.to_thread(self._context_breakdown_lines, agent, source)
             if breakdown_lines:
                 lines += [""] + breakdown_lines
+            if receipt:
+                lines += [""] + receipt
             return _with_account_blocks(lines)
 
         # No agent at all -- rough count from session history
@@ -818,7 +841,10 @@ class GatewayStatusCommandsMixin:
                 t("gateway.usage.label_messages", count=count),
                 t("gateway.usage.label_estimated_context", count=_fmt(approx)),
                 t("gateway.usage.detailed_after_first"),
+                *([""] + receipt if receipt else []),
             ])
+        if receipt:
+            return _with_account_blocks(list(receipt))
         if account_lines or credits_lines:
             return _with_account_blocks([])
         return t("gateway.usage.no_data")

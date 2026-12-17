@@ -32,6 +32,7 @@ from agent.error_classifier import (
     _extract_status_code)
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
+from agent.where_ran import cancel_dispatch, note_extra_attempt, note_failed_attempt, note_unseen_failure, recorded_summary_attempt
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
@@ -595,17 +596,15 @@ def _touch_stale_kill_activity(agent, elapsed: float) -> None:
         logger.debug("stale activity touch failed", exc_info=True)
 
 
-def _check_stale_giveup(agent) -> None:
-    """Raise immediately when the consecutive-stale streak is past the
-    give-up threshold — no network attempt, no stale-timeout wait."""
-    _giveup = stale_giveup()
-    _streak = _stale_streak(agent)
+def _check_stale_giveup(agent, *, sent: bool = False) -> None:
+    """Raise at once past the stale give-up threshold: no network attempt, so (unless ``sent``) none on the receipt."""
+    _giveup, _streak = stale_giveup(), _stale_streak(agent)
     if _giveup > 0 and _streak >= _giveup:
+        if not sent:
+            cancel_dispatch(agent)
         raise RuntimeError(
-            "Provider has been unresponsive (no response received) for "
-            f"{_streak} consecutive stale attempts — aborting this call to "
-            "avoid an indefinite stall. Switch models or start a new session, then retry."
-        )
+            f"Provider has been unresponsive (no response received) for {_streak} consecutive stale attempts — "
+            "aborting this call to avoid an indefinite stall. Switch models or start a new session, then retry.")
 
 
 def _stream_env_stale_base() -> tuple[float, bool]:
@@ -2215,7 +2214,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
         # One retry on an empty summary; a summary empty once its <think> block is stripped is NOT retried.
         final_response = _EMPTY_SUMMARY_RESPONSE
         for retry_count in (0, 1):
-            text = attempt(retry_count)
+            text = recorded_summary_attempt(agent, attempt, retry_count)
             if not text:
                 continue
             if "<think>" in text:
@@ -2579,7 +2578,7 @@ class _BedrockStream:
         self.last_event = time.time()
         # Raises RuntimeError past HERMES_STREAM_STALE_GIVEUP; otherwise end
         # THIS call with a TimeoutError and let the streak carry forward.
-        _check_stale_giveup(agent)
+        _check_stale_giveup(agent, sent=True)
         self.result["error"] = TimeoutError(
             f"Bedrock stream produced no events for {int(stale_elapsed)}s (threshold {int(self.stale_timeout)}s) "
             f"— aborting stalled stream so the retry/fallback path can recover.")
@@ -3469,9 +3468,8 @@ class _StreamingCall(StreamingWaitMonitor):
         )
 
     def _handle_stream_error(self, e: Exception, attempt: int, max_retries: int) -> bool:
-        """Classify a failed attempt: True = retry; False = stop with
-        ``result["error"]`` set (unless our own interrupt force-closed the
-        socket). Runs inside the ``except`` so ``logger.exception`` works."""
+        """Classify a failed attempt: True = retry; False = stop with ``result["error"]`` set (unless our own
+        interrupt force-closed the socket). Runs inside the ``except`` so ``logger.exception`` works."""
         import httpx as _httpx
         # Our own interrupt force-close: no retry/fallback/"reconnecting" (the
         # poll loop raises InterruptedError).
@@ -3549,21 +3547,12 @@ class _StreamingCall(StreamingWaitMonitor):
     def _unmask_server_error_with_nonstreaming(self, e: Exception) -> bool:
         """One non-streaming re-issue when a 5xx killed the stream before any delta.
 
-        Some gateways validate the request only on their non-streaming path and crash
-        opaquely ("500 something went wrong") when streaming — the real 4xx, with its
-        actionable message, never reaches the user through stream retries. One
-        non-streaming probe per 60s window (timestamped on the agent: each outer retry
-        builds a fresh _StreamingCall, so an instance flag would re-probe every attempt)
-        surfaces it: on success the response is delivered for this turn WITHOUT latching
-        non-streaming (a transient gateway 500 must not permanently disable streaming);
-        on a probe 4xx that error REPLACES the opaque 5xx; any other probe failure keeps
-        the original error. The successful delivery is bracketed by its own stream
-        start/end pair (the failed attempt already emitted a terminal end), and a response
-        that cannot be replayed propagates ``e``. The probe runs on this worker thread while
-        the stream monitor still polls, so its stale check is suspended for the probe's
-        duration (the probe has its own non-streaming watchdog). Interrupts re-raise (the outer handler routes them), and a /stop that arrived before
-        this point suppresses the probe entirely — the loop's pre-retry interrupt check owns
-        that decision, so a pending stop must not buy one more request.
+        Some gateways hide validation failures behind a streaming 500. Probe non-streaming
+        at most once per minute per agent (outer retries rebuild _StreamingCall). Prefer a
+        probe 4xx to the opaque 5xx; keep the original for other failures or unreplayable
+        responses. A success gets its own start/end pair without disabling future streaming.
+        Suspend the stale timer while the probe's non-streaming watchdog owns the request.
+        Propagate interrupts and skip the probe if /stop already arrived.
         True = handled (caller must not overwrite result); False = propagate ``e``.
         """
         if getattr(self.agent, "_interrupt_requested", False):
@@ -3589,6 +3578,7 @@ class _StreamingCall(StreamingWaitMonitor):
         except (KeyboardInterrupt, InterruptedError):
             raise  # the outer handler routes user interrupts; never swallow them
         except Exception as probe_err:
+            note_extra_attempt(self.agent)  # stream + probe both failed; one error reaches the turn loop
             probe_status = _extract_status_code(probe_err)
             if probe_status is not None and probe_status < 500:
                 # The provider's REAL validation error beats the opaque 5xx.
@@ -3646,10 +3636,10 @@ class _StreamingCall(StreamingWaitMonitor):
                 except Exception as e:
                     self._released_attempt = stream_attempt_id  # unwound: kills during the backoff are not wedge kills
                     self._close_managed_stream()
-                    if not self._handle_stream_error(e, _stream_attempt, _max_stream_retries):
-                        return
-                    if self._route_switched_under_request():
-                        self.result["error"] = e
+                    _retry_here = self._handle_stream_error(e, _stream_attempt, _max_stream_retries)
+                    if _retry_here and self._route_switched_under_request():
+                        _retry_here, self.result["error"] = False, e  # propagates: the turn loop notes this attempt
+                    if not note_unseen_failure(self.agent, self.result, _retry_here):
                         return
         except InterruptedError as e:
             # Fast pre-retry interrupt surfaces through the normal result channel.
@@ -3834,6 +3824,7 @@ class _StreamingCall(StreamingWaitMonitor):
             api_mode=getattr(self.agent, "api_mode", None))
         if _cls is not None and _cls.reason == FailoverReason.content_policy_blocked:
             _stub._content_filter_terminated = True
+            note_failed_attempt(self.agent)  # never an error to the loop: noted before any fallback moves on
         return _stub
 
     def run(self):

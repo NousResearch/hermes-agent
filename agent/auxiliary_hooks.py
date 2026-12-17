@@ -14,14 +14,85 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Awaitable, Callable, Dict, Optional
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Awaitable, Callable, Dict, Iterator, Optional
 
 from agent.codex_responses_adapter import extract_developer_prompt
+from agent.where_ran import note_model_call
 
 logger = logging.getLogger(__name__)
 
 PRE_AUXILIARY_CALL = "pre_auxiliary_call"
 POST_AUXILIARY_CALL = "post_auxiliary_call"
+
+# The session whose receipt an auxiliary attempt belongs to when it runs outside a model turn
+# (manual ``/compress``, gateway hygiene, a prepare-ahead summary): bound by the work's owner.
+_RECEIPT_SESSION: ContextVar[str] = ContextVar("aux_receipt_session", default="")
+# Attempts the main loop notes as its own planner call (the MoA acting request): never noted here as auxiliary.
+# Inside :func:`planner_attempts` each is held, in order, for :func:`settle_planner_attempts`.
+_PLANNER_OWNED_TASKS = frozenset({"moa_aggregator"})
+_PLANNER_ATTEMPTS: ContextVar[Optional[list]] = ContextVar("aux_planner_attempts", default=None)
+# ``(aux_task, served)`` while a caller prices its own reply (a MoA advisor): failed attempts are noted
+# as usual, the served one waits in ``served`` for :func:`note_priced_attempts` to note it with its price.
+_CALLER_PRICED: ContextVar[Optional[tuple[str, list]]] = ContextVar("aux_caller_priced", default=None)
+
+
+@contextmanager
+def caller_priced(aux_task: str) -> Iterator[list]:
+    """Hold back the successful *aux_task* attempts made inside this block so the caller notes each
+    once, with the price it computes from the reply (:func:`note_priced_attempts`)."""
+    served: list = []
+    token = _CALLER_PRICED.set((aux_task, served))
+    try:
+        yield served
+    finally:
+        _CALLER_PRICED.reset(token)
+
+
+def note_priced_attempts(served: list, cost_usd: Optional[float], cost_status: Optional[str]) -> None:
+    """Note the attempts :func:`caller_priced` held back; the price belongs to the one that answered (last)."""
+    for index, (session_id, aux_task, model, base_url) in enumerate(served):
+        last = index == len(served) - 1
+        note_model_call(session_id, kind="auxiliary", task=aux_task, model=model, base_url=base_url, ok=True,
+                        cost_usd=cost_usd if last else None, cost_status=cost_status if last else None)
+    served.clear()
+
+
+@contextmanager
+def planner_attempts() -> Iterator[list]:
+    """Hold the planner-owned attempts made inside this block: ``{provider, model, base_url, api_mode, ok}``
+    per physical request, retries and fallbacks included, in the order they finished."""
+    attempts: list = []
+    token = _PLANNER_ATTEMPTS.set(attempts)
+    try:
+        yield attempts
+    finally:
+        _PLANNER_ATTEMPTS.reset(token)
+
+
+def settle_planner_attempts(attempts: list, session_id: str) -> Optional[dict[str, Any]]:
+    """Every held attempt but the last was followed by another, so it failed (an error, or a reply the call
+    rejected): each is noted as a failed planner request on the endpoint it went to. The last one is the
+    request the main loop notes once, answered or failed; returned as its route, None when none was held."""
+    if not attempts:
+        return None
+    *failed, last = attempts
+    for attempt in failed:
+        note_model_call(session_id, kind="planner", model=attempt["model"], base_url=attempt["base_url"], ok=False)
+    attempts.clear()
+    return {key: last[key] for key in ("provider", "model", "base_url", "api_mode")}
+
+
+@contextmanager
+def receipt_session(session_id: Any) -> Iterator[None]:
+    """Attribute the auxiliary attempts made inside this block to *session_id*'s receipt (an empty
+    id keeps the enclosing binding)."""
+    token = _RECEIPT_SESSION.set(str(session_id or "") or _RECEIPT_SESSION.get())
+    try:
+        yield
+    finally:
+        _RECEIPT_SESSION.reset(token)
 
 
 def _parent_turn_identity() -> dict[str, str]:
@@ -242,6 +313,25 @@ def _fire(name: str, **payload: Any) -> None:
                        name, payload.get("aux_task"), exc_info=True)
 
 
+def _note_aux_attempt(
+    aux_task: str, model: str, client: Any, *, ok: bool, provider: str = "", api_mode: str = "",
+) -> None:
+    """Note one auxiliary attempt on the receipt of the session it works for: the one bound by
+    :func:`receipt_session`, else the turn it runs under (unowned work has none)."""
+    base_url = str(getattr(client, "base_url", "") or "")
+    if aux_task in _PLANNER_OWNED_TASKS:
+        held = _PLANNER_ATTEMPTS.get()
+        if held is not None:
+            held.append({"provider": provider, "model": model, "base_url": base_url, "api_mode": api_mode, "ok": ok})
+        return
+    session_id = _RECEIPT_SESSION.get() or _parent_turn_identity()["session_id"]
+    priced = _CALLER_PRICED.get()
+    if ok and priced is not None and priced[0] == aux_task:
+        priced[1].append((session_id, aux_task, model, base_url))
+        return
+    note_model_call(session_id, kind="auxiliary", task=aux_task, model=model, base_url=base_url, ok=ok)
+
+
 def start_aux_call_hooks(**kw: Any) -> Optional[_AuxCallHooks]:
     """Fire ``pre_auxiliary_call`` for one attempt; the handle for :func:`finish_aux_call_hooks`,
     or None when nothing subscribes. For callers that drive the provider call themselves."""
@@ -284,8 +374,10 @@ def run_with_aux_hooks(
     try:
         response = call()
     except BaseException as exc:
+        _note_aux_attempt(aux_task, model, client, ok=False, provider=provider, api_mode=api_mode)
         finish_aux_call_hooks(hooks, error=exc)
         raise
+    _note_aux_attempt(aux_task, model, client, ok=True, provider=provider, api_mode=api_mode)
     if hooks is not None and normalized is not None:
         finish_aux_call_hooks(hooks, response, normalized=normalized(response))
     else:
@@ -303,8 +395,10 @@ async def arun_with_aux_hooks(
     try:
         response = await call()
     except BaseException as exc:
+        _note_aux_attempt(aux_task, model, client, ok=False, provider=provider, api_mode=api_mode)
         finish_aux_call_hooks(hooks, error=exc)
         raise
+    _note_aux_attempt(aux_task, model, client, ok=True, provider=provider, api_mode=api_mode)
     finish_aux_call_hooks(hooks, response=response)
     return response
 

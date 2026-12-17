@@ -15,6 +15,7 @@ import socket
 import threading
 import time
 
+from agent import where_ran
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools.builtin.files.tracking import programmatic_file_read
@@ -35,7 +36,22 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
     with programmatic_file_read():
         result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
     note_nested_tool_call(tool_name, tool_args, task_id, result)
+    _note_receipt_step(tool_name, tool_args, task_id, identity.get("session_id"))
     return result
+
+
+def _note_receipt_step(tool_name: str, tool_args: dict, task_id: str, session_id) -> None:
+    """Put a script's call on the "where it ran" receipt of the session that owns this cell. ``nested``:
+    the transcript only holds the ``execute_code`` result, so this step must not close a transcript gap."""
+    backend = None
+    if tool_name in where_ran.HOST_TOOLS:
+        if isinstance(tool_args, dict) and tool_args.get("device") == "user":
+            backend = "device"
+        else:
+            # health: allow PLC0415 -- terminal backends import the tools layer
+            from terminal_backends.workspace_paths import _terminal_env_type_for_task
+            backend = _terminal_env_type_for_task(task_id or "default")
+    where_ran.note_tool_call(str(session_id or ""), tool_name, backend, nested=True)
 
 
 def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None):

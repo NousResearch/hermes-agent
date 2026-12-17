@@ -1155,10 +1155,13 @@ def cache_touch_snapshot(agent: Any) -> tuple[Any, Optional[float]]:
 
 def session_totals_lock(agent: Any) -> Any:
     """What ``reset_session_state`` holds while it zeroes the running totals and advances the
-    reset epoch: the lock a keep-alive holds across its epoch check and its add. With no warmer
-    there is no keep-alive in flight, so nothing to exclude."""
+    reset epoch: the lock a keep-alive holds across its epoch check and its add. Even without
+    a warmer, a retired MoA advisor can still be settling against the old session."""
     warmer = getattr(agent, "_prompt_cache_warmer", None)
-    return warmer._lock if warmer is not None else contextlib.nullcontext()
+    if warmer is not None:
+        return warmer._lock
+    lifetime = getattr(agent, "_advisor_lifetime", None)
+    return getattr(lifetime, "totals_lock", None) or contextlib.nullcontext()
 
 
 def reset_prompt_cache_session(agent: Any) -> None:

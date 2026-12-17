@@ -502,6 +502,27 @@ def test_max_iterations_summary_keeps_the_data_use_requirement_on_every_moa_slot
     assert calls == [("moa_reference", {"no_training"}), ("moa_aggregator", {"no_training"})]
 
 
+def test_summary_receipt_includes_the_final_aggregator_route(monkeypatch):
+    from agent import chat_completion_helpers as helpers
+    from agent.where_ran import Verdict, receipt
+
+    agent = _moa_settle_agent("summary-route-test")
+    agent.client = SimpleNamespace(last_aggregator_route=None)
+    agent.max_iterations, agent.api_mode, agent.suppress_status_output = 1, "chat_completions", True
+
+    def attempt(retry):
+        agent.client.last_aggregator_route = {"model": "actual", "base_url": (
+            "https://cloud.example/v1" if retry else "http://127.0.0.1:11434/v1")}
+        return "summary" if retry else ""
+
+    monkeypatch.setattr(helpers, "_iteration_summary_api_messages", lambda *_: [])
+    monkeypatch.setattr(helpers, "_chat_summary_attempt", lambda *_: attempt)
+    assert helpers.handle_max_iterations(agent, [], 1) == "summary"
+    result = receipt(agent.session_id)
+    assert result.verdict is Verdict.CLOUD
+    assert sorted((s.host, s.failed) for s in result.steps) == [("127.0.0.1", 1), ("cloud.example", 0)]
+
+
 def test_reference_messages_ends_with_user_not_assistant_prefill():
     """Advisory reference views must never end on an assistant turn.
 
@@ -1094,6 +1115,218 @@ moa:
     usage2, cost2 = facade.consume_reference_usage()
     assert usage2.input_tokens == 0
     assert cost2 is None
+
+
+class _RecordingSessionDB:
+    """Captures the usage deltas the agent queues (``queue_token_counts`` keywords)."""
+
+    def __init__(self):
+        self.deltas = []
+
+    def queue_token_counts(self, session_id, **kwargs):
+        self.deltas.append((session_id, kwargs))
+
+    def flush_token_counts(self):
+        pass
+
+
+def _moa_settle_agent(session_id):
+    agent = SimpleNamespace(
+        session_id=session_id, provider="moa", model="review", base_url="moa://local", platform="cli",
+        _session_db=_RecordingSessionDB(), _session_db_created=True, session_api_calls=0,
+        session_estimated_cost_usd=0.0, **{f"session_{k}_tokens": 0 for k in (
+            "prompt", "completion", "total", "input", "output", "cache_read", "cache_write", "reasoning")},
+    )
+    return agent
+
+
+def _moa_review_home(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        "moa:\n  default_preset: review\n  presets:\n    review:\n      reference_models:\n"
+        "        - provider: openrouter\n          model: advisor\n      aggregator:\n"
+        "        provider: openrouter\n        model: aggregator\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+
+def test_advisor_spend_without_acting_usage_settles_on_its_own_session_once(tmp_path, monkeypatch):
+    """The aggregator fails after the fan-out ran: the turn exit charges the advisors' spend to
+    the session the fan-out ran for, without counting an acting call, and only once."""
+    from agent import moa_loop
+    from agent.turn_usage import settle_moa_reference_spend
+    from agent.usage_pricing import CanonicalUsage
+
+    _moa_review_home(tmp_path, monkeypatch)
+    spent = [("openrouter:advisor", "advice", moa_loop._RefAccounting(CanonicalUsage(input_tokens=1000, output_tokens=200), 0.25))]
+    monkeypatch.setattr(moa_loop, "_run_references_parallel", lambda *a, **k: list(spent))
+    monkeypatch.setattr(moa_loop, "_slot_runtime", lambda slot: {"provider": slot["provider"], "model": slot["model"]})
+
+    def failing_aggregator(**_kwargs):
+        raise RuntimeError("aggregator down")
+
+    monkeypatch.setattr(moa_loop, "call_llm", failing_aggregator)
+    agent = _moa_settle_agent("sess-A")
+    from agent.where_ran import begin_dispatch, note_failed_attempt
+    agent.client = moa_loop.MoAClient("review", agent=agent)
+    agent._turn_route_task = "voice_chat"
+    begin_dispatch(agent)
+    with pytest.raises(RuntimeError):
+        agent.client.chat.completions.create(messages=[{"role": "user", "content": "go"}], tools=[])
+    note_failed_attempt(agent)
+    agent.client, agent.provider = object(), "custom"  # outer fallback replaces the acting client
+    agent._turn_route_task = ""  # the voice route was restored before settlement
+    settle_moa_reference_spend(agent)
+    settle_moa_reference_spend(agent)  # idempotent: nothing left to charge
+
+    assert (agent.session_input_tokens, agent.session_output_tokens) == (1000, 200)
+    assert agent.session_estimated_cost_usd == pytest.approx(0.25)
+    assert agent.session_api_calls == 0
+    [(session_id, delta)] = agent._session_db.deltas
+    assert session_id == "sess-A"
+    assert (delta["input_tokens"], delta["output_tokens"], delta["api_call_count"]) == (1000, 200, 0)
+    assert delta["estimated_cost_usd"] == pytest.approx(0.25)
+    assert (delta["task"], delta["billing_provider"]) == ("voice_chat", "moa")
+
+
+def test_late_advisor_deposit_after_a_session_change_stays_with_its_fanout_session(tmp_path, monkeypatch):
+    """An interrupted advisor that finishes billing after the session changed (``/new``) is
+    charged to the session it ran for in state.db, never to the new session's turn."""
+    from agent import moa_loop
+    from agent.turn_usage import settle_moa_reference_spend
+    from agent.usage_pricing import CanonicalUsage
+
+    _moa_review_home(tmp_path, monkeypatch)
+    sinks = []
+
+    def interrupted_fanout(*_args, late_accounting_sink=None, **_kwargs):
+        sinks.append(late_accounting_sink)
+        return [("openrouter:advisor", moa_loop._INTERRUPTED_REFERENCE_NOTE, moa_loop._RefAccounting(CanonicalUsage()))]
+
+    monkeypatch.setattr(moa_loop, "_run_references_parallel", interrupted_fanout)
+    monkeypatch.setattr(moa_loop, "call_llm", lambda **k: _response("acted"))
+    monkeypatch.setattr(moa_loop, "_slot_runtime", lambda slot: {"provider": slot["provider"], "model": slot["model"]})
+    agent = _moa_settle_agent("sess-A")
+    agent.client = moa_loop.MoAClient("review", agent=agent)
+    agent.client.chat.completions.create(messages=[{"role": "user", "content": "go"}], tools=[])
+    settle_moa_reference_spend(agent)
+
+    agent.session_id = "sess-B"  # the session changed before the abandoned advisor finished
+    sinks[0]("openrouter:advisor", moa_loop._RefAccounting(CanonicalUsage(input_tokens=33), 0.42))
+    usage, cost = agent.client.consume_reference_usage()  # sess-B's acting response
+    assert (usage.input_tokens, cost) == (0, None)
+
+    settle_moa_reference_spend(agent)
+    assert agent.session_input_tokens == 0 and agent.session_estimated_cost_usd == 0.0
+    [(session_id, delta)] = agent._session_db.deltas
+    assert session_id == "sess-A"
+    assert (delta["input_tokens"], delta["api_call_count"]) == (33, 0)
+    assert delta["estimated_cost_usd"] == pytest.approx(0.42)
+
+
+
+def _late_advisor_turn(tmp_path, monkeypatch, db):
+    """One interrupted MoA turn on a real store: the advisor is still billing when the turn exits.
+    Returns ``(agent, release, acting_calls)``; ``release()`` lets the abandoned advisor finish."""
+    import threading
+
+    from agent import moa_loop
+    from agent.turn_usage import settle_moa_reference_spend
+    from agent.usage_pricing import CanonicalUsage
+    from tests.fixtures.storage_seed import seed_session
+
+    _moa_review_home(tmp_path, monkeypatch)
+    for session_id in ("sess-A", "sess-B"):
+        seed_session(db, session_id, "cli")
+    gate, started = threading.Event(), threading.Event()
+
+    def wedged_advisor(slot, _messages, **_kwargs):
+        started.set()
+        agent._interrupt_requested = True  # the user interrupts while this advisor is in flight
+        gate.wait(10)
+        return "openrouter:advisor", "late advice", moa_loop._RefAccounting(CanonicalUsage(input_tokens=33, output_tokens=7), 0.42)
+
+    acting_calls = []
+    monkeypatch.setattr(moa_loop, "_REFERENCE_POLL_INTERVAL_S", 0.05)
+    monkeypatch.setattr(moa_loop, "_run_reference", wedged_advisor)
+    monkeypatch.setattr(moa_loop, "call_llm", lambda **k: acting_calls.append(k) or _response("acted"))
+    monkeypatch.setattr(moa_loop, "_slot_runtime", lambda slot: {"provider": slot["provider"], "model": slot["model"]})
+    agent = _moa_settle_agent("sess-A")
+    agent._session_db = agent.persistence = db
+    agent._interrupt_requested = False
+    agent.client = moa_loop.MoAClient("review", agent=agent)
+    agent.client.chat.completions.create(messages=[{"role": "user", "content": "go"}], tools=[])
+    assert started.is_set()
+    settle_moa_reference_spend(agent)  # the turn exits; nothing has billed yet
+    return agent, gate.set, acting_calls
+
+
+def _wait_for(predicate):
+    import time
+
+    deadline = time.monotonic() + 5
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return predicate()
+
+
+@pytest.mark.parametrize("new_session", [False, True], ids=["same-session", "after-new"])
+def test_advisor_finishing_after_turn_exit_is_charged_once_with_no_later_turn(tmp_path, monkeypatch, new_session):
+    """An interrupted advisor that finishes billing after its turn exited, with no later turn on
+    the agent, is charged when it lands: to the session it ran for, once, with no acting call;
+    after ``/new`` the new session is never charged."""
+    from agent.turn_usage import settle_moa_reference_spend
+    from persistence_assembly import open_persistence, profile_scope
+
+    db = open_persistence(profile_scope(home=tmp_path / "store"), eager=True)
+    try:
+        agent, release, acting_calls = _late_advisor_turn(tmp_path, monkeypatch, db)
+        calls_at_exit = len(acting_calls)
+        assert db.sessions.get("sess-A").input_tokens == 0
+        if new_session:
+            agent.session_id = "sess-B"
+        release()
+        assert _wait_for(lambda: db.sessions.get("sess-A").input_tokens == 33)
+        settle_moa_reference_spend(agent)  # a later exit finds nothing left to charge
+        row, other = db.sessions.get("sess-A"), db.sessions.get("sess-B")
+        assert (row.input_tokens, row.output_tokens, row.api_call_count) == (33, 7, 0)
+        assert row.estimated_cost_usd == pytest.approx(0.42)
+        assert (other.input_tokens, other.estimated_cost_usd or 0) == (0, 0)
+        assert agent.session_input_tokens == (0 if new_session else 33)
+        assert agent.session_estimated_cost_usd == pytest.approx(0.0 if new_session else 0.42)
+        assert agent.client.consume_reference_usage("sess-A")[1] is None
+        assert len(acting_calls) == calls_at_exit
+    finally:
+        db.close()
+
+
+def test_advisor_finishing_after_agent_close_is_never_written(tmp_path, monkeypatch):
+    """Agent close settles what is pending and stops late charging without waiting for the
+    advisor: one finishing afterwards is not written to the store the close released."""
+    import time
+
+    from agent.turn_usage import settle_moa_reference_spend
+    from persistence_assembly import open_persistence, profile_scope
+
+    db = open_persistence(profile_scope(home=tmp_path / "store"), eager=True)
+    try:
+        import threading
+
+        from agent import turn_usage
+
+        dropped = threading.Event()
+        monkeypatch.setattr(turn_usage, "_drop_late_reference_spend", lambda pending: dropped.set())
+        agent, release, _ = _late_advisor_turn(tmp_path, monkeypatch, db)
+        started = time.monotonic()
+        settle_moa_reference_spend(agent, closing=True)
+        assert time.monotonic() - started < 1.0  # close never waits on an in-flight advisor
+        release()
+        assert dropped.wait(5)
+        assert (db.sessions.get("sess-A").input_tokens, agent.session_input_tokens) == (0, 0)
+    finally:
+        db.close()
 
 
 class _CountingCtxLen:

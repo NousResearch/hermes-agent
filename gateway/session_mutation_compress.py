@@ -88,7 +88,10 @@ async def prepare_compress(authority, live, payload, prepared):
     owner = SimpleNamespace(context_compressor=None, platform=_platform(live.source), _gateway_session_key=live.route)
 
     def summarize():
-        with policy_scope(policy, authority=authority):
+        from agent.auxiliary_hooks import receipt_session
+
+        # No turn runs here: the compacted session owns this work's model calls on its receipt.
+        with policy_scope(policy, authority=authority), receipt_session(snapshot['target']):
             from agent.conversation_compression import _pre_compress_memory_context
             memory_context = _pre_compress_memory_context(resident, head, False) if resident is not None else ''
             engine = _plugin_engine(authority, policy, config, model, runtime, resident, snapshot['target'], owner)

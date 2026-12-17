@@ -160,3 +160,16 @@ def test_merged_summary_keeps_the_carriers_native_blocks(wire):
     assert [r.get("phase") for r in replies] == ["commentary", "final_answer"]
     assert f"Checking slice {n}" in replies[0]["content"][0]["text"]
     assert _MARKER in replies[1]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("quoted_only", [True, False], ids=["quoted-marker", "older-summary"])
+def test_codex_replay_requires_the_current_handoff(quoted_only):
+    from session_rules.turns import _SUMMARY_END_MARKER
+
+    carrier = next(row for row in _compress(_history("codex", True))
+                   if row.get("codex_message_items") and _MARKER in str(row["content"]))
+    part = carrier["codex_message_items"][-1]["content"][-1]
+    part["text"] = (f"Expired text quoting {_SUMMARY_END_MARKER}" if quoted_only
+                    else part["text"].replace(_MARKER, "Expired text"))
+    sent = _wire_text("codex", [{"role": "user", "content": "q"}, carrier])
+    assert _MARKER in sent and "Expired text" not in sent

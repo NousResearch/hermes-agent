@@ -587,15 +587,9 @@ export function useSessionActions({
 
           stored = created.stored_session_id ?? null
 
-          // Record the EXACT owner the moment a routed create returns a stored
-          // id — before the drift check, the optimistic row, navigation, or any
-          // session-scoped RPC can resolve this session's owner. The route is
-          // the only authority: in All-profiles / Bot routing the ambient
-          // $activeGatewayProfile stays on `default` while the session lives on
-          // `capturedRoute` (e.g. local::omar). Without this hint the optimistic
-          // row (stamped from ambient) was the only owner record, so the first
-          // turn ran on omar and every later session-scoped RPC resolved the row
-          // as `default` and 4001'd "session not found".
+          // Record the routed owner before drift checks, navigation or a session RPC.
+          // In All-profiles / Bot routing the ambient profile can still be `default`;
+          // trusting it instead would send later turns to the wrong gateway (4001).
           if (stored && capturedRoute) {
             setSessionOwnerHint(stored, capturedRoute)
             // Pin the owner socket until the foreground publication (route →

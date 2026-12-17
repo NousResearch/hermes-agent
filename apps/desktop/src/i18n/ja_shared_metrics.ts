@@ -36,7 +36,7 @@ export const jaSharedMetrics = {
     notByDefault: '既定では学習に使われません',
     trains: 'プロバイダーのモデル学習に使われます',
     depends: '上流のプロバイダーとアカウント設定によります',
-    unknown: '不明: このルートでは未確認',
+    unknown: '不明',
     days: (days: number) => `既定で最大 ${days} 日間保持`,
     source: 'プロバイダーのポリシー',
     controls: 'アカウントのプライバシー設定',

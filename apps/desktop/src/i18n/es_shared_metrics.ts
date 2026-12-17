@@ -39,7 +39,7 @@ export const esSharedMetrics = {
     notByDefault: 'No se usa para entrenar por defecto',
     trains: 'Se usa para entrenar los modelos del proveedor',
     depends: 'Depende del proveedor final y de la configuración de tu cuenta',
-    unknown: 'Desconocido: no verificado para esta ruta',
+    unknown: 'Desconocido',
     days: (days: number) => `Se conserva hasta ${days} días por defecto`,
     source: 'Política del proveedor',
     controls: 'Privacidad de la cuenta',

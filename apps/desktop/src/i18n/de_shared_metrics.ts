@@ -39,7 +39,7 @@ export const deSharedMetrics = {
     notByDefault: 'Standardmäßig nicht für Training verwendet',
     trains: 'Wird zum Training der Modelle des Anbieters verwendet',
     depends: 'Hängt vom vorgelagerten Anbieter und Ihren Kontoeinstellungen ab',
-    unknown: 'Unbekannt: für diese Route nicht geprüft',
+    unknown: 'Unbekannt',
     days: (days: number) => `Standardmäßig bis zu ${days} Tage aufbewahrt`,
     source: 'Richtlinie des Anbieters',
     controls: 'Datenschutzeinstellungen des Kontos',

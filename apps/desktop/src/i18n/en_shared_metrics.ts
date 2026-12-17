@@ -38,7 +38,7 @@ export const enSharedMetrics: Translations['sharedMetrics'] = {
     notByDefault: 'Not used for training by default',
     trains: 'Used to train the provider’s models',
     depends: 'Depends on the upstream provider and your account settings',
-    unknown: 'Unknown: not verified for this route',
+    unknown: 'Unknown',
     days: (days: number) => `Kept up to ${days} days by default`,
     source: 'Provider policy',
     controls: 'Account privacy settings',

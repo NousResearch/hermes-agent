@@ -40,7 +40,7 @@ export const frSharedMetrics = {
     notByDefault: 'Non utilisé pour l’entraînement par défaut',
     trains: 'Utilisé pour entraîner les modèles du fournisseur',
     depends: 'Dépend du fournisseur en amont et des réglages de votre compte',
-    unknown: 'Inconnu : non vérifié pour cette route',
+    unknown: 'Inconnu',
     days: (days: number) => `Conservé jusqu’à ${days} jours par défaut`,
     source: 'Politique du fournisseur',
     controls: 'Réglages de confidentialité du compte',

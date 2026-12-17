@@ -193,7 +193,7 @@ export const zhHantOverrides = {
       notByDefault: '預設不用於訓練',
       trains: '用於訓練供應商的模型',
       depends: '取決於上游供應商和你的帳戶設定',
-      unknown: '未知：此路由未經核實',
+      unknown: '未知',
       days: (days: number) => `預設最多保留 ${days} 天`,
       source: '供應商政策',
       controls: '帳戶隱私設定',

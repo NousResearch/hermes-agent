@@ -34,7 +34,7 @@ export const zhSharedMetrics = {
     notByDefault: '默认不用于训练',
     trains: '用于训练提供商的模型',
     depends: '取决于上游提供商和你的账户设置',
-    unknown: '未知：此路由未经核实',
+    unknown: '未知',
     days: (days: number) => `默认最多保留 ${days} 天`,
     source: '提供商政策',
     controls: '账户隐私设置',

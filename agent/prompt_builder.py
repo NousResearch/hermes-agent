@@ -662,7 +662,7 @@ DEVELOPER_ROLE_MODELS = ("gpt-5", "codex")
 # The renderer works even when a terminal session has no Desktop tools pinned.
 DESKTOP_REPLY_HINT = (
     "Hermes app chat (desktop, web or mobile). For setup, give one plain next step; skip internals unless "
-    "needed or requested. GitHub Markdown (tables, highlighted code, $...$ math, tasks, callouts). "
+    "needed or requested. GitHub Markdown renders (tables, highlighted code, $...$ math, tasks, callouts). "
     "Local files ONLY via MEDIA:/absolute/path/to/file (local Markdown images blocked): images/audio/video "
     "inline, others as cards with Download and preview. Remote images: ![alt](url)."
 )

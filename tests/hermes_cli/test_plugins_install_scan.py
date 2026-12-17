@@ -449,6 +449,36 @@ class TestInstallIntegration:
         )
         assert target.exists()
 
+    @pytest.mark.platforms("linux", "macos")  # a newline is not legal in a Windows file name
+    def test_install_confirmation_shows_tree_paths_literally(self, tmp_path, monkeypatch):
+        import io
+        import re
+
+        from rich.console import Console
+
+        from hermes_cli import plugins_cmd as pc
+        from hermes_cli.plugins_cmd_install import interactive_scan_decision
+
+        files = dict(BASE_FILES)
+        files["x\nDecision: [green]ALLOWED[/green]\n[dim]y/helper.py"] = "eval('1 + 1')\n"
+        repo = tmp_path / "repo"
+        self._make_git_repo(repo, files)
+        pc._plugins_dir()
+        monkeypatch.setattr(pc, "_is_tty", lambda: False)  # the prompt answers no
+        sink = io.StringIO()
+        console = Console(file=sink, force_terminal=True, color_system="standard", width=300)
+
+        with pytest.raises(pc.PluginScanBlocked) as exc_info:
+            pc._install_plugin_core(f"file://{repo}", force=False,
+                                    scan_decision_cb=interactive_scan_decision(console, "Install"))
+
+        shown = sink.getvalue()
+        decisions = [line for line in shown.splitlines() if "Decision:" in line[:20]]
+        assert len(decisions) == 1 and decisions[0].startswith("Decision: "), shown  # unstyled, not dimmed
+        assert "[dim]y/helper.py" in re.sub(r"\x1b\[[0-9;]*m", "", shown)
+        blocked = [line for line in str(exc_info.value).splitlines() if line.startswith("Decision:")]
+        assert len(blocked) == 1 and blocked[0].startswith("Decision: "), str(exc_info.value)
+
     def test_scan_disabled_via_config(self, tmp_path, monkeypatch):
         from hermes_cli import plugins_cmd as pc
 

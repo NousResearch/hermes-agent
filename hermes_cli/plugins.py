@@ -299,6 +299,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # first lookup (background discovery) is removed, not never created.
         self._saw_home = os.path.isdir(self.home_path)
         self._discovery_lock = threading.RLock()
+        self.tool_reload_generation = 0
         self._discovered: bool = False
         # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
         # before the first.
@@ -473,6 +474,27 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         registered = self._tui_message_injector
         return registered is not None and bool(registered[1](**kwargs))
 
+    def settled_tool_generation(self) -> int | None:
+        """Wait briefly for this profile's registrations before a deferred tool lookup.
+
+        Never hold the discovery lock across schema probes, remote searches or dispatch.
+        A loader cannot wait on its parent, and a gateway loop must stay responsive.
+        """
+        if not self._discovery_lock.acquire(blocking=False):
+            if in_plugin_load_worker():
+                return None
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                if not self._discovery_lock.acquire(timeout=5):
+                    return None
+            else:
+                return None
+        try:
+            return self.tool_reload_generation
+        finally:
+            self._discovery_lock.release()
+
     def tree_changed(self) -> bool:
         """Whether the plugin tree differs from the one the last sweep ran against. Read under this
         manager's own home, as the sweep reads it: the signature carries manifest paths, so a read under
@@ -505,6 +527,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             # Read before the scan: a tree that moves while the sweep runs differs at the next compare.
             self.tree_signature = plugin_tree_signature()
             if force:
+                self.tool_reload_generation += 1
                 self.unload()  # the ledger owns teardown of process-global registries
             if env_var_enabled("HERMES_SAFE_MODE"):
                 logger.info("HERMES_SAFE_MODE=1 — plugin discovery skipped")

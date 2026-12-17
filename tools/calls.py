@@ -209,9 +209,8 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
         return ts.dispatch_tool_search(args, current_tool_defs=current_defs, call=call), None
     if function_name == ts.TOOL_DESCRIBE_NAME:
         return ts.dispatch_tool_describe(args, current_tool_defs=current_defs, call=call), None
-    # Session-scoped names for the error path below: a core tool stripped from this
-    # session (clarify in a subagent) must not be told to "call it directly".
-    underlying_name, underlying_args, err = ts.resolve_underlying_call(args, ts.session_tool_names(current_defs))
+    resolved = ts.resolve_session_call(args, current_defs)
+    underlying_name, underlying_args, err = resolved.name, resolved.args, resolved.error
     if err or not underlying_name:
         if parked := _resolve_parked_bridge_call(ts, args, enabled_toolsets, disabled_toolsets):
             return parked
@@ -220,19 +219,12 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
         if not ts.connections_in_scope(current_defs):
             return tool_error("Connectors are not available in this session."), None
         return None, (underlying_name, underlying_args, False)
-    # Defense in depth: resolve_underlying_call only checks the global
-    # registry; also require membership in the session-scoped catalog.
-    # Session-gated GUI tools fail fast with their real reason (#120413):
-    # tool_search can never surface them in this session.
-    if underlying_name not in ts.scoped_deferrable_names(current_defs):
+    if resolved.scope_block:
         if parked := _resolve_parked_bridge_call(ts, args, enabled_toolsets, disabled_toolsets):
             return parked
-        return tool_error(ts.scope_block_reason(underlying_name)), None
-    # Validate against the deferred tool's concrete schema — the generic
-    # ``arguments: object`` bridge schema can't enforce it.
-    probe_err = ts.validate_deferred_call_args(underlying_name, underlying_args)
-    if probe_err is not None:
-        return probe_err, None
+        return tool_error(resolved.scope_block), None
+    if resolved.probe_error is not None:
+        return resolved.probe_error, None
     return None, (underlying_name, underlying_args, False)
 
 

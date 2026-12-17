@@ -670,7 +670,16 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
       {allowProject && (
         <Dialog onOpenChange={setConfirmProject} open={confirmProject}>
           {/* No button is focused on open: Enter must not grant a project-wide allow by default. */}
-          <DialogContent className="max-w-md" onOpenAutoFocus={event => event.preventDefault()}>
+          <DialogContent
+            className="max-w-md"
+            onOpenAutoFocus={event => {
+              event.preventDefault()
+              // Keep keyboard input inside the dialog, off the menu trigger behind it.
+              if (event.currentTarget instanceof HTMLElement) {
+                event.currentTarget.focus({ preventScroll: true })
+              }
+            }}
+          >
             <DialogHeader>
               <DialogTitle>{copy.projectTitle}</DialogTitle>
               <DialogDescription>{copy.projectDescription}</DialogDescription>

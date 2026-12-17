@@ -305,7 +305,7 @@ describe('PendingApprovalStack', () => {
   describe('the opt-in project choice', () => {
     const ROOT = '/home/dev/work/a-very-long-folder-name/nested/projects/hermes-agent-checkout-with-a-long-name'
 
-    it('confirms the whole project folder with nothing focused, then answers {choice: "project"}', async () => {
+    it('focuses the dialog, not a decision, while showing the whole project folder, then answers {choice: "project"}', async () => {
       mockGateway()
       const respond = liveApproval()
       setRequest('rm -rf build', true, {
@@ -324,6 +324,7 @@ describe('PendingApprovalStack', () => {
       const confirm = screen.getByRole('button', { name: /^Allow in this project$/ })
       // No default: Enter must not grant a project-wide allow.
       const focused = dialog.ownerDocument.activeElement
+      expect(focused).toBe(dialog)
       expect(focused).not.toBe(confirm)
       expect(dialog.contains(focused) && focused?.tagName === 'BUTTON').toBe(false)
       expect(respond).not.toHaveBeenCalled()

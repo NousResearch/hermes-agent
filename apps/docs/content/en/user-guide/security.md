@@ -388,6 +388,10 @@ command_allowlist:
 
 These patterns are loaded at startup and silently approved in all future sessions.
 
+Managed workers (`gateway.managed_workers`) follow edits to this list even while
+other settings stay fixed for the turn. Safe mode and `--ignore-user-config`
+continue to ignore the profile file.
+
 Entries can be exact command text, a shell-style glob (`podman *`), or a
 dangerous-pattern rule key such as `script execution via heredoc` (the key shown
 in the approval prompt). Rule keys are honored on every surface, including

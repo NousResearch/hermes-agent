@@ -545,10 +545,31 @@ def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
 
 # --- Config persistence for permanent allowlist ---------------------------------------------------------------------
 
+def _worker_live_config() -> dict | None:
+    """The live profile config an ordinary managed worker takes ``command_allowlist`` from, else None.
+
+    Such a worker binds its session's frozen launch config, but ``command_allowlist`` is approval
+    state, not launch policy: the owner seeds it from the LIVE profile file at bootstrap
+    (``gateway.session_managed_worker._worker_config``), and removing an entry there must withdraw
+    the grant mid-turn too. So that one key is read from the live file (effective pipeline, as the
+    bootstrap does); every other key stays frozen. A bypass worker (safe mode,
+    ``--ignore-user-config``) never follows the profile file, at bootstrap or here."""
+    from agent.safe_worker_policy import _current_policy
+    policy = _current_policy()
+    if policy is None or policy.ignore_user_config:
+        return None
+    from hermes_cli.config import get_config_path
+    from hermes_cli.config_effective import _effective
+    from hermes_cli.config_strict_read import require_readable_strict_config
+    return _effective(require_readable_strict_config(get_config_path()))
+
+
 def _read_permanent_allowlist() -> set:
     """``command_allowlist`` of the active profile's config as a set (empty on malformed input)."""
-    from hermes_cli.config import load_config_readonly
-    config = load_config_readonly()
+    config = _worker_live_config()
+    if config is None:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
     raw = config.get("command_allowlist")
     legacy = isinstance(raw, str)
     if legacy:
@@ -615,7 +636,10 @@ def save_permanent_allowlist(patterns: set):
     try:
         from hermes_cli.config import load_config, save_config
         config = load_config()
-        on_disk = set(config.get("command_allowlist", []) or [])
+        # A frozen worker's load_config() is its creation snapshot; merging grants over that
+        # snapshot's list would restore entries revoked since (in memory, and as the baseline).
+        live = _worker_live_config()
+        on_disk = set((live if live is not None else config).get("command_allowlist", []) or [])
         with _lock:
             key = _baseline_key()
             baseline = _permanent_baseline_by_home.get(key, set())

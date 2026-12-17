@@ -104,4 +104,45 @@ describe('Microsoft Store update lifecycle', () => {
 
     await expect(broken.apply()).rejects.toThrow('install failed; cancel failed; restore failed')
   })
+
+  it('emits a prepare progress event before waiting on shutdown and skips it when no update is available', async () => {
+    const events: string[] = []
+    const { deps, calls } = dependencies()
+    deps.emitProgress = progress => {
+      events.push(`${progress.stage}:${progress.message}`)
+      calls.push(`progress:${progress.stage}`)
+    }
+
+    await new StoreStrategy(deps).apply()
+    expect(calls).toEqual([
+      'progress:fetch',
+      'download',
+      'progress:prepare',
+      'register',
+      'teardown',
+      'progress:restart',
+      'install',
+      'quit'
+    ])
+    expect(events[1]).toBe('prepare:Waiting for Hermes background work to finish before installing.')
+
+    const teardownFail = dependencies('teardown')
+    const failStages: string[] = []
+    teardownFail.deps.emitProgress = progress => {
+      failStages.push(progress.stage)
+    }
+    await expect(new StoreStrategy(teardownFail.deps).apply()).rejects.toThrow('teardown failed')
+    expect(failStages).toEqual(['fetch', 'prepare', 'error'])
+
+    const idleStages: string[] = []
+    const idle = new StoreStrategy({
+      ...dependencies().deps,
+      run: async () => ({ available: false, packages: [], ok: true }),
+      emitProgress: progress => {
+        idleStages.push(progress.stage)
+      }
+    })
+    await idle.apply()
+    expect(idleStages).toEqual(['fetch'])
+  })
 })

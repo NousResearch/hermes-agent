@@ -3,8 +3,9 @@
 The reply to an admitted spawn is lost; the caller resends the identical call, also after the run completed and
 after a restart (a fresh module state; the record is on disk). It gets the original receipt and no new execution.
 A concurrent resend waits for the original's receipt. A NEW call with the identical goal runs. The same id with
-other arguments, or from another session of the conversation, is refused. Drives the real ``delegate_task`` spawn
-path with only child construction and the async registry hand-off replaced.
+other arguments is refused. The owner is the compression chain: a resend after compression rotation replays, while
+a fresh identical call whose generated id collides with a compressed-away request is renamed at emission and runs.
+Drives the real ``delegate_task`` spawn path with only child construction and the async registry hand-off replaced.
 """
 
 import importlib
@@ -41,10 +42,21 @@ def spawns(tmp_path, monkeypatch):
     return state
 
 
-def _parent(session_id="parent-sess", root="conv-root"):
+class _Lineage:
+    """Compression chains by session id (the store's ``get_compression_lineage`` read)."""
+
+    def __init__(self, *chains):
+        self.chains = {sid: list(chain) for chain in chains for sid in chain}
+
+    def get_compression_lineage(self, sid):
+        return self.chains.get(sid, [sid])
+
+
+def _parent(session_id="parent-sess", db=None):
     parent = _make_mock_parent()
     parent.session_id = session_id
-    parent._conversation_root_id = lambda: root
+    parent.persistence = None
+    parent._session_db = db
     return parent
 
 
@@ -67,12 +79,12 @@ def test_lost_reply_resend_returns_original_receipt_and_never_respawns(spawns):
     repeat = _delegate(parent, "call_B")
     assert repeat["status"] == "dispatched" and "replayed" not in repeat
     assert repeat["delegation_id"] != first["delegation_id"] and len(spawns["units"]) == 2
-    # Same id, other arguments; same id from another session of the conversation: refused, nothing disclosed.
-    for refused in (_delegate(parent, "call_A", goal="something else"), _delegate(_parent("other-sess"), "call_A")):
-        assert "Not dispatched" in refused["error"] and first["delegation_id"] not in json.dumps(refused)
+    # Same id, other arguments: refused, nothing disclosed.
+    refused = _delegate(parent, "call_A", goal="something else")
+    assert "Not dispatched" in refused["error"] and first["delegation_id"] not in json.dumps(refused)
     assert len(spawns["units"]) == 2
-    # Another conversation reusing a colliding id is its own request.
-    assert _delegate(_parent("x-sess", root="other-root"), "call_A")["status"] == "dispatched"
+    # Another owner (a fork, a subagent, another conversation) reusing a colliding id is its own request.
+    assert _delegate(_parent("x-sess"), "call_A")["status"] == "dispatched"
     # No caller id (internal callers such as /review): no identity, every call runs.
     assert _delegate(parent, None)["status"] == "dispatched" and len(spawns["units"]) == 4
 
@@ -101,3 +113,28 @@ def test_concurrent_resend_waits_for_the_original_and_crashed_admission_is_refus
     refused = _delegate(parent, "call_C")
     assert "did not confirm" in refused["error"] and replies[0]["delegation_id"] in refused["error"]
     assert len(spawns["units"]) == 1
+
+
+def test_owner_survives_compression_and_fresh_generated_id_collision_runs(spawns):
+    from agent.message_sanitization import deterministic_call_id, uniquify_tool_call_ids
+    db = _Lineage(["seg-1", "seg-2"])  # seg-2 is the compression continuation of seg-1
+    args = json.dumps({"goal": "file the report"})
+    generated = deterministic_call_id("delegate_task", args, 0)  # provider omitted the id
+    first = _delegate(_parent("seg-1", db), generated)
+    # Compression rotated the session; the same request re-dispatched from the continuation replays.
+    replay = _delegate(_parent("seg-2", db), generated)
+    assert replay["replayed"] is True and replay["delegation_id"] == first["delegation_id"]
+    assert len(spawns["units"]) == 1
+    # Compression dropped the original call, so the visible history no longer reserves its id. The model emits an
+    # identical call and the same id is generated again: the receipt reserves it, so the FRESH call is renamed at
+    # emission (production seam: turn_tool_validation / turn_tool_round) and runs as its own request.
+    calls = [{"id": generated, "type": "function", "function": {"name": "delegate_task", "arguments": args}}]
+    taken = dispatch_receipts.held_request_ids(_parent("seg-2", db), calls)
+    assert taken == {generated}
+    uniquify_tool_call_ids(calls, taken=taken)
+    fresh = _delegate(_parent("seg-2", db), calls[0]["id"])
+    assert calls[0]["id"] != generated and fresh["status"] == "dispatched" and "replayed" not in fresh
+    assert fresh["delegation_id"] != first["delegation_id"] and len(spawns["units"]) == 2
+    # Another chain (a fork of the conversation) holds nothing under that id: its calls keep their ids.
+    fork_calls = [{"id": generated, "function": {"name": "delegate_task", "arguments": args}}]
+    assert dispatch_receipts.held_request_ids(_parent("fork-1", db), fork_calls) == set()

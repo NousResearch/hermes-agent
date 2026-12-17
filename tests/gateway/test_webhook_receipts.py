@@ -511,8 +511,8 @@ async def test_adapter_teardown_while_a_cron_answer_files_never_leaves_its_run_m
         await gateway.cancel_background_tasks()
         assert time.monotonic() - started < 8
         gate.set()
-        await asyncio.sleep(0.5)  # anything teardown left behind settles; nothing may fire
         store = gateway._receipts
+        await async_wait_until(lambda: not store._live and not gateway._background_tasks, timeout=10)
         assert fired == [] and not store._running and not store._live, (fired, store._running, store._live)
         retried = await _post_cron(gateway, "nightly")  # the same process, after a reconnect
         await async_wait_until(lambda: not gateway._background_tasks, timeout=10)

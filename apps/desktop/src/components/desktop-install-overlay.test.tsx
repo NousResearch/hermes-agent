@@ -92,6 +92,98 @@ afterEach(() => {
 })
 
 describe('DesktopInstallOverlay first-run setup', () => {
+  it('offers the gateway flow on Light and links to a separate full download instead of bootstrapping', async () => {
+    const desktop = installDesktopMock(bootstrapState({
+      setupChoice: { platform: 'linux', activeRoot: '/lab/unused', local: 'none', bundled: false }
+    }))
+    Object.assign(desktop, { remoteOnlyBackend: true })
+    render(<DesktopInstallOverlay />)
+
+    fireEvent.click(await screen.findByText('Connect to existing Hermes'))
+    expect(screen.getByRole('button', { name: 'Apply and reconnect' }).hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /back/i }))
+    expect(screen.getByText('Connect to existing Hermes')).toBeTruthy()
+    expect(screen.queryByText(/install Hermes locally|Will install to|\/lab\/unused/i)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Run Hermes locally/ }))
+    expect(desktop.openExternal).toHaveBeenCalledWith('https://hermesagent.com/desktop')
+    expect(desktop.continueBootstrapLocal).not.toHaveBeenCalled()
+  })
+
+  function lightSetup() {
+    const desktop = installDesktopMock(bootstrapState({
+      setupChoice: { platform: 'linux', activeRoot: '/lab/unused', local: 'none', bundled: false }
+    }))
+    const cloud = {
+      status: vi.fn().mockResolvedValue({ signedIn: false }),
+      login: vi.fn().mockResolvedValue({ ok: true, signedIn: true }),
+      discover: vi.fn().mockResolvedValue({ agents: [] }),
+      agentSignIn: vi.fn().mockImplementation(async (baseUrl: string) => ({ connected: true, baseUrl })),
+      cancelLogin: vi.fn().mockResolvedValue({ cancelled: true })
+    }
+    Object.assign(desktop, { remoteOnlyBackend: true, cloud })
+    render(<DesktopInstallOverlay />)
+
+    return { cloud, desktop }
+  }
+
+  it('opens only the selected Portal agents, in selection order, without a local gateway', async () => {
+    const { desktop, cloud } = lightSetup()
+    const agent = (name: string) => ({ id: `id-${name}`, name, dashboardUrl: `https://${name}.example`, status: 'running', dashboardGatewayState: 'active' })
+    cloud.discover.mockResolvedValue({
+      agents: [agent('one'), agent('two'), agent('three'), { ...agent('four'), status: 'stopped' }, { ...agent('five'), dashboardUrl: null }],
+      org: { id: 'org-1', name: 'Research' }
+    })
+    fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
+    expect(await screen.findByText('Research')).toBeTruthy()
+    expect(cloud.login).toHaveBeenCalledOnce()
+    expect(cloud.agentSignIn).not.toHaveBeenCalled()
+    expect(screen.getByRole('checkbox', { name: /four/ }).hasAttribute('disabled')).toBe(true)
+    expect(screen.getByRole('checkbox', { name: /five/ }).hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('checkbox', { name: /three/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /one/ }))
+    desktop.applyConnectionConfig.mockRejectedValueOnce(new Error('offline'))
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Could not connect to that agent')
+    expect(cloud.agentSignIn.mock.calls).toEqual([['https://three.example', 'id-three'], ['https://one.example', 'id-one']])
+    expect(desktop.applyConnectionConfig).toHaveBeenCalledWith({
+      mode: 'cloud', remoteUrl: 'https://three.example', remoteAuthMode: 'oauth', cloudOrg: 'org-1', cloudName: 'three',
+      cloudSelection: [agent('three'), agent('one')]
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(desktop.applyConnectionConfig).toHaveBeenCalledTimes(2))
+    expect(desktop.continueBootstrapLocal).not.toHaveBeenCalled()
+  })
+
+  it('keeps an empty Cloud team on the Portal used for browser sign-in', async () => {
+    const { desktop, cloud } = lightSetup()
+    cloud.status.mockResolvedValue({ signedIn: false, portalBaseUrl: 'https://portal.staging-nousresearch.com' })
+    fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
+    fireEvent.click(await screen.findByText('Open portal'))
+    expect(desktop.openExternal).toHaveBeenCalledWith('https://portal.staging-nousresearch.com/agents')
+  })
+
+  it('can cancel a browser login, reuse a session, and leave an empty team without provisioning', async () => {
+    const { desktop, cloud } = lightSetup()
+    const pending = Promise.withResolvers<{ signedIn: boolean; cancelled: boolean; ok: boolean }>()
+    cloud.login.mockReturnValueOnce(pending.promise)
+    fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
+    fireEvent.click(await screen.findByText('Cancel sign-in'))
+    expect(cloud.cancelLogin).toHaveBeenCalledOnce()
+    await act(async () => pending.resolve({ cancelled: true, signedIn: true, ok: false }))
+    expect(cloud.discover).not.toHaveBeenCalled()
+    cloud.status.mockResolvedValue({ signedIn: true })
+    fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
+    expect(await screen.findByText('No cloud agents yet')).toBeTruthy()
+    expect(cloud.login).toHaveBeenCalledOnce()
+    expect(desktop.openExternal).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Open portal'))
+    expect(desktop.openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/agents')
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByText('Connect to existing Hermes')).toBeTruthy()
+    expect(desktop.applyConnectionConfig).not.toHaveBeenCalled()
+    expect(desktop.continueBootstrapLocal).not.toHaveBeenCalled()
+  })
+
   it('shows the remote/local choice without installer progress', async () => {
     installDesktopMock(
       bootstrapState({

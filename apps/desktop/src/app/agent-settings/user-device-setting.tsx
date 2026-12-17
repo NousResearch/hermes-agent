@@ -8,17 +8,21 @@ import type { HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { AlertCircle } from '@/lib/icons'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { refreshConnectionsRegistry } from '@/store/connections'
 import { $fleetRoster, agentBackendProfile, refreshFleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import { $userDevice, loadUserDevice, setUserDeviceMode, userDeviceBridge } from '@/store/user-device'
 
+import { DEVICE_TARGET_CHANGED, userDeviceTargetKey } from '../../../electron/user-device/target'
+import { connectionAddress } from '../settings/connection-status'
 import { ListRow } from '../settings/primitives'
 import { SettingsCard, SettingsGroup } from '../settings/settings-card'
 
 import type { AgentRouteOwner } from './data'
 import { agentMachine } from './landing'
+import { LightRipgrepSetting } from './light-ripgrep-setting'
 
 /** A registry connection other than This device is another machine; so is a primary configured
  *  without a registry entry (an env-set remote URL), whose agents are spelled `local` too. */
@@ -106,15 +110,31 @@ export function useAgentUserDevice(owner: AgentRouteOwner) {
     }
   }, [available])
 
-  if (!available || !state) {
+  // An unregistered remote can change between launches without evicting a saved connection's grants.
+  const savedRemote = registry?.connections.find(row => row.id === owner.connectionId && row.kind !== 'local')
+
+  if (!available || !state || (state.defaultMode !== 'on' && !savedRemote)) {
     return null
   }
 
+  const gateway = state.defaultMode === 'on' ? undefined : savedRemote
+  const targetKey = gateway && userDeviceTargetKey(gateway)
+  const targetName = gateway && [gateway.label, connectionAddress(gateway), agent.profile].filter(Boolean).join(' · ')
+  const failed = (error: unknown) => {
+    const refresh = {
+      label: t.common.refresh,
+      onClick: () => void refreshConnectionsRegistry().catch(reason => notifyError(reason, copy.failed))
+    }
+
+    notifyError(error, copy.failed, { action: String(error).endsWith(DEVICE_TARGET_CHANGED) ? refresh : undefined })
+  }
+
   return {
+    targetName,
+    describe: (text: string) => (targetName ? `${targetName} · ${text}` : text),
     on: agentUserDeviceMode(state, agent) === 'on',
     pending: agent.profile === null,
-    setOn: (on: boolean) =>
-      void setUserDeviceMode(agent, on ? 'on' : 'off').catch(error => notifyError(error, copy.failed)),
+    setOn: (on: boolean) => void setUserDeviceMode(agent, on ? 'on' : 'off', on ? targetKey : undefined).catch(failed),
     state
   }
 }
@@ -129,6 +149,7 @@ export function UserDeviceSwitch({
 }) {
   return (
     <Switch
+      aria-description={device.targetName}
       aria-label={label}
       checked={device.on}
       data-slot="user-device-mode"
@@ -140,7 +161,7 @@ export function UserDeviceSwitch({
 
 /**
  * Agent settings ▸ Safety ▸ This computer: whether THIS agent, running on another machine (remote, SSH,
- * Hermes Cloud), may act on this computer. Each agent has its own setting; one nobody set is On, and its
+ * Hermes Cloud), may act on this computer. Each agent has its own setting, and its
  * commands go through the agent's own command approvals like any other. Electron only, and only for an
  * agent on another machine: one on this computer already acts here, and the Webapp has no bridge.
  */
@@ -160,10 +181,11 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
         <ListRow
           action={<UserDeviceSwitch device={device} label={copy.title} />}
           below={<UserDeviceStatus state={device.state} />}
-          description={copy.description}
+          description={device.describe(copy.description)}
           title={copy.title}
           wide={redesign}
         />
+        <LightRipgrepSetting />
       </SettingsCard>
     </SettingsGroup>
   )

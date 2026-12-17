@@ -63,6 +63,7 @@ function installBridge(agents: Record<string, 'off' | 'on'>) {
   const authority = new UserDeviceAuthority({
     // Agents are spelled on this machine's connection (a request with no connection id).
     agents,
+    defaultMode: 'on',
     deviceId: DEVICE_ID,
     execHost: () => ({ env: {}, isWindows: false, spawnCwd: '/' }),
     run,
@@ -81,7 +82,7 @@ function installBridge(agents: Record<string, 'off' | 'on'>) {
     setMode: async (agent, next) => {
       authority.setMode(agent, next)
 
-      return { agents: authority.agents, descriptor: $userDevice.get()!.descriptor }
+      return { ...$userDevice.get()!, agents: authority.agents }
     },
     state: async () => $userDevice.get()!
   }
@@ -89,6 +90,7 @@ function installBridge(agents: Record<string, 'off' | 'on'>) {
   ;(window as unknown as { hermesDesktop: { userDevice: UserDeviceBridge } }).hermesDesktop = { userDevice: bridge }
   $userDevice.set({
     agents: authority.agents,
+    defaultMode: 'on',
     descriptor: {
       arch: 'x64',
       cwd: '/',

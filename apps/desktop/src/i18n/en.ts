@@ -4233,6 +4233,11 @@ export const en: Translations = {
     viewDocs: 'View install docs',
     installTo: 'Will install to',
     retryAfterRun: 'I’ve run it -- retry',
+    chooseCloudAgents: 'Choose the agents to connect. The first one you select opens now.',
+    runLocally: 'Run Hermes locally',
+    fullDesktopDownload: 'Open the download page for the full desktop app.',
+    remoteAccessOff: 'Remote agents start with access to this computer turned off.',
+    changeCloudAccount: 'Use another account or team',
     setupChoiceTitle: 'Set up Hermes Desktop',
     setupChoiceDesc:
       'Connect this app to a Hermes gateway you already run, or install Hermes locally on this computer.',

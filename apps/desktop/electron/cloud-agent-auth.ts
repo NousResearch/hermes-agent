@@ -79,6 +79,7 @@ const CLOUD_AGENT_REGISTRY_VERSION = 2
  */
 export function createCloudAgentRegistry(io: CloudAgentRegistryIo, normalizeBaseUrl: (url: string) => string) {
   let cache: CloudAgentRegistryState | null = null
+  const listeners = new Set<() => void>()
 
   const readBindings = (value: unknown): Record<string, CloudAgentBinding> => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -148,6 +149,9 @@ export function createCloudAgentRegistry(io: CloudAgentRegistryIo, normalizeBase
     } catch {
       // Best-effort: the in-memory map still serves this run.
     }
+    for (const listener of listeners) {
+      listener()
+    }
   }
 
   const keyFor = (url: string): null | string => {
@@ -166,6 +170,12 @@ export function createCloudAgentRegistry(io: CloudAgentRegistryIo, normalizeBase
   }
 
   return {
+    /** Includes silent rediscovery during refresh, not just explicit Portal selections. */
+    onChange(listener: () => void) {
+      listeners.add(listener)
+
+      return () => listeners.delete(listener)
+    },
     /** Routing hint only: the last agent id discovery recorded for this URL. */
     agentIdFor(url: string): null | string {
       return bindingFor(url)?.agentId ?? null

@@ -1,5 +1,5 @@
-import { userDeviceAgentKey } from '@hermes/shared'
 // @vitest-environment jsdom
+import { userDeviceAgentKey } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
@@ -88,16 +88,18 @@ describe('HermesGateway offers this computer only to another machine', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
     vi.stubGlobal('WebSocket', FakeWebSocket)
+    $userDevice.set({ agents: {}, defaultMode: 'on', descriptor })
 
     const bridge: Partial<UserDeviceBridge> = {
       onChanged: () => () => undefined,
-      state: async () => ({ agents: {}, descriptor })
+      state: async () => $userDevice.get()!
     }
 
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { userDevice: bridge }
   })
 
   afterEach(() => {
+    $userDevice.set(null)
     vi.unstubAllGlobals()
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
@@ -115,6 +117,7 @@ describe('HermesGateway offers this computer only to another machine', () => {
         [userDeviceAgentKey({ connectionId: 'cloud-reviews', profile: 'default' })]: 'off',
         [userDeviceAgentKey({ connectionId: 'spark', profile: 'scratch' })]: 'off'
       },
+      defaultMode: 'on',
       descriptor
     })
 

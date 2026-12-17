@@ -36,6 +36,57 @@ Windows desktop packaging uses MSIX, not NSIS or MSI.
 Partner Center's package identity. `light` is a remote-only client without
 Python or a local agent. Light has build/feed support but no release matrix leg.
 
+## Testing Hermes Light
+
+Use `scripts/build-bundle.sh --variant light` on Linux or macOS from a clean
+checkout. The underlying driver also supports Windows: run
+`python scripts/bundles/desktop.py --commit=FULL_SHA --variant=light --clean`
+from the repository root, substituting the full checked-out commit. These
+commands package the commit, **not** uncommitted changes. For a working-tree
+smoke test, run `HERMES_DESKTOP_VARIANT=light pnpm run pack` in `apps/desktop`
+with the desktop dependencies installed. That produces an unpacked app, not a
+release installer.
+
+Check `resources/install-stamp.json` for `payload: light` and confirm that
+`resources/agent-payload` is absent. Start with a fresh OS user or isolated
+home and app data directory. Test these paths separately:
+
+- **Sign in with Nous Portal** opens the system browser. Choose an existing
+  agent and connect. An account with no agents can refresh or go back; signing
+  in does not create an agent. Restart and resume the same conversation.
+- **Connect to existing Hermes** accepts a self-hosted gateway. Try an
+  unreachable address, correct it, then disconnect the last saved connection.
+  Setup should return without starting a local gateway.
+- **Run Hermes locally** opens the full Desktop download page. It does not
+  silently install a runtime, change the Light build, or start an existing CLI.
+- **Side by side:** launch Light and full Desktop in both orders under the same
+  test user, without a user-data override. Both windows should stay responsive.
+  Stable Light uses `HermesLight` for Electron state and the single-instance
+  lock. It does not copy full Desktop's `Hermes` directory. This separation
+  does not change the shared Hermes home or connection registry.
+
+In Light, local commands start **off**. Enable them in Safety separately for
+one saved connection and agent profile. This needs a gateway advertising
+`device_bridge_allowlist`; an older gateway cannot use the Light device.
+Installing the optional, checksum-verified ripgrep utility does not grant
+command access. It can be cancelled, retried and removed independently.
+Windows ARM64 does not offer the utility because its PM build needs a runtime
+DLL that Light does not ship.
+
+To exercise the Linux unpacked build above, run this in `apps/desktop` with
+an isolated test interpreter that can run the checkout's gateway:
+
+```sh
+HERMES_DESKTOP_VARIANT=light HERMES_E2E_REQUIRE_PACKAGED=1 \
+  HERMES_E2E_PYTHON=/path/to/test/python xvfb-run -a pnpm exec playwright test \
+  -c e2e/core/playwright.config.ts packaged-smoke.spec.ts --trace=off
+```
+
+The test connects through the setup form, persists the first chat on a
+separate gateway, and checks that the client has no local backend or chat DB.
+It then reopens the app with the gateway offline, clicks Retry, and checks that
+the same chat resumes when the gateway returns, without opening History.
+
 ## Payload contents
 
 The bundled payload contains:

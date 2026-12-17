@@ -27,19 +27,10 @@ export type {
   UserDeviceOff
 }
 
-/**
- * One agent's setting. `on` is the default: its actions on this computer go through the same command
- * approvals as anything else it runs (and skip them only when the user turned approvals off).
- */
+/** On still goes through the agent's own command approvals. */
 export type UserDeviceMode = 'off' | 'on'
 
-export const DEFAULT_USER_DEVICE_MODE: UserDeviceMode = 'on'
-
-/**
- * What a connection to another machine is told: the full descriptor (with the agents there the setting
- * is Off for in `off_profiles`); `UserDeviceOff` carries only the install id (a backend learns "turned
- * off", never the computer's hostname, user, home or OS).
- */
+/** Off identifies the device and connection without disclosing host facts. */
 export type UserDeviceDeclaration = UserDeviceDescriptor | UserDeviceOff
 
 export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['on', 'off']
@@ -74,15 +65,6 @@ export const requestUserDeviceAgent = (connectionId: null | string | undefined, 
 export const isUserDeviceMode = (value: unknown): value is UserDeviceMode =>
   typeof value === 'string' && (USER_DEVICE_MODES as readonly string[]).includes(value)
 
-/** A saved setting, older builds' `ask` / `always` included (both are On now); null when unreadable. */
-export function savedUserDeviceMode(value: unknown): null | UserDeviceMode {
-  if (value === 'ask' || value === 'always') {
-    return 'on'
-  }
-
-  return isUserDeviceMode(value) ? value : null
-}
-
 /** JSON-RPC error codes the device.* requests answer with (tui_gateway/contracts/server_requests.py). */
 export const DEVICE_REFUSED = 4403
 export const DEVICE_NOT_THIS = 4404
@@ -95,17 +77,25 @@ export type UserDeviceAnswer<T> = { ok: false; code: number; message: string } |
 
 export type UserDeviceAuthorizeAnswer = UserDeviceAnswer<DeviceAuthorizeResult>
 
-/** Everything the settings row and the declaration need, in one read. */
-export interface UserDeviceState {
+export interface UserDevicePolicy {
   /** Agents whose setting is not the default, by `userDeviceAgentKey`. */
   agents: Record<string, UserDeviceMode>
-  /** The descriptor this window declares to connections on other machines (its `mode` is per agent). */
-  descriptor: Omit<UserDeviceDescriptor, 'mode' | 'off_profiles'>
+  defaultMode: UserDeviceMode
 }
 
-export function agentUserDeviceMode(state: Pick<UserDeviceState, 'agents'>, agent: UserDeviceAgent): UserDeviceMode {
+export interface UserDeviceState extends UserDevicePolicy {
+  descriptor: Omit<UserDeviceDescriptor, 'mode' | 'off_profiles' | 'on_profiles' | 'connection_id'>
+}
+
+export function agentUserDeviceMode(state: UserDevicePolicy, agent: UserDeviceAgent): UserDeviceMode {
+  if (state.defaultMode !== 'on') {
+    return agent.profile && agentMachine(agent) !== 'local' && state.agents[userDeviceAgentKey(agent)] === 'on'
+      ? 'on'
+      : 'off'
+  }
+
   if (agentProfile(agent) !== null) {
-    return state.agents[userDeviceAgentKey(agent)] ?? DEFAULT_USER_DEVICE_MODE
+    return state.agents[userDeviceAgentKey(agent)] ?? 'on'
   }
 
   // Owner unknown: Off when any agent on that machine is Off (its strictest setting), else On.
@@ -134,28 +124,33 @@ export function withoutUserDeviceMachine(
 export function withAgentUserDeviceMode(
   agents: Record<string, UserDeviceMode>,
   agent: UserDeviceAgent,
-  mode: UserDeviceMode
+  mode: UserDeviceMode,
+  defaultMode: UserDeviceMode
 ): Record<string, UserDeviceMode> {
   const key = userDeviceAgentKey(agent)
   const { [key]: _previous, ...others } = agents
 
-  return mode === DEFAULT_USER_DEVICE_MODE ? others : { ...others, [key]: mode }
+  return mode === defaultMode ? others : { ...others, [key]: mode }
 }
 
-/**
- * The declaration for the connection *connectionId*: the computer, with every agent there whose setting
- * is Off named in `off_profiles` (the backend offers them nothing; the app refuses them on its own too),
- * and the connection itself (`connection_id`): another saved connection to that backend has its own.
- */
+/** A shared socket can serve profiles we have never seen. Only an explicit allowlist works for Lite. */
 export function userDeviceDeclaration(state: UserDeviceState, connectionId: null | string): UserDeviceDeclaration {
   const machine = agentMachine({ connectionId })
 
-  const off = Object.entries(state.agents).flatMap(([key, mode]) => {
-    const [owner, profile] = JSON.parse(key) as [string, string]
+  const override = state.defaultMode === 'on' ? 'off' : 'on'
+  const profiles = Object.entries(state.agents)
+    .flatMap(([key, mode]) => {
+      const [owner, profile] = JSON.parse(key) as [string, string]
 
-    return mode === 'off' && owner === machine ? [profile] : []
-  })
+      return owner === machine && mode === override ? [profile] : []
+    })
+    .sort()
 
-  // `always` on the wire: no consent card, the backend's own command approvals decide (an older backend reads it).
-  return { ...state.descriptor, connection_id: machine, mode: 'always', off_profiles: off.sort() }
+  if (state.defaultMode === 'on') {
+    return { ...state.descriptor, connection_id: machine, mode: 'always', off_profiles: profiles }
+  }
+
+  return profiles.length && machine !== 'local'
+    ? { ...state.descriptor, connection_id: machine, mode: 'always', on_profiles: profiles }
+    : { connection_id: machine, device_id: state.descriptor.device_id, mode: 'off' }
 }

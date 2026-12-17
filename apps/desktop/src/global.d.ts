@@ -494,6 +494,8 @@ declare global {
       translucencySupported?: boolean
       /** Feature flag: the local-models UI is enabled. */
       localModelsEnabled?: boolean
+      /** Artifact capability, not a restriction on opted-in device tools. */
+      remoteOnlyBackend?: boolean
       /** Dev-only launch flag (`--fresh-install`, unpackaged builds): onboarding treats this launch as a fresh install. */
       assumeFreshInstall?: boolean
       /** Main-process fact: this app launch's id, the same in every window until the app quits. */
@@ -1409,6 +1411,8 @@ export interface DesktopConnectionConfigInput {
   // persist so Settings can reopen into it. Ignored for remote/local modes.
   cloudOrg?: string
   cloudName?: string
+  /** Lite Portal picker, in selection order. The first agent owns the window. */
+  cloudSelection?: DesktopCloudAgent[]
   sshHost?: string
   sshUser?: string
   sshPort?: number | null
@@ -1480,6 +1484,7 @@ export interface DesktopRegistryConnection {
   // user saved by hand). See electron/cloud-machines-types.ts.
   cloudAccountId?: string
   cloudMachineId?: string
+  portalAgentId?: string
   autoDiscovered?: boolean
 }
 

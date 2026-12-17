@@ -7,13 +7,15 @@ import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
 
 import { RemoteSetupFields } from './fields'
+import { LightPortalConnect } from './light-welcome'
 import { useRemoteSetup } from './use-remote-setup'
 
 interface FirstRunRemoteSetupProps {
+  allowPortal?: boolean
   onBack: () => void
 }
 
-export function FirstRunRemoteSetup({ onBack }: FirstRunRemoteSetupProps): ReactElement {
+export function FirstRunRemoteSetup({ allowPortal, onBack }: FirstRunRemoteSetupProps): ReactElement {
   const { t } = useI18n()
   const copy = t.install
   const setup = useRemoteSetup({ host: 'first-run' })
@@ -38,9 +40,38 @@ export function FirstRunRemoteSetup({ onBack }: FirstRunRemoteSetupProps): React
     }
   }
 
+  const fields = (
+    <>
+      <div>
+        <RemoteSetupFields disabled={applying} setup={setup} />
+        {error ? <div className="mt-3 text-sm text-destructive">{error}</div> : null}
+      </div>
+      <div className="mt-7 flex flex-wrap items-center justify-between gap-3">
+        <Button disabled={applying} onClick={onBack} size="sm" variant="ghost">
+          {copy.backToSetup}
+        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            disabled={setup.testing || applying || !setup.canTest}
+            onClick={() => void setup.test()}
+            size="sm"
+            variant="secondary"
+          >
+            {setup.testing ? <Loader2 className="animate-spin" /> : null}
+            {copy.testConnection}
+          </Button>
+          <Button disabled={applying || !setup.canCommit} onClick={() => void apply()} size="sm">
+            {applying ? <Loader2 className="animate-spin" /> : null}
+            {copy.applyRemote}
+          </Button>
+        </div>
+      </div>
+    </>
+  )
+
   return (
     <div className="fixed inset-0 z-(--z-setup) flex items-center justify-center bg-background/90 p-4 backdrop-blur-md">
-      <div className="flex w-full max-w-xl flex-col rounded-xl border border-(--stroke-nous) bg-card p-8 shadow-nous">
+      <div className="flex max-h-full w-full max-w-xl flex-col overflow-auto rounded-xl border border-(--stroke-nous) bg-card p-8 shadow-nous">
         <div className="flex items-start gap-4">
           <BrandMark className="size-11 shrink-0" />
           <div className="min-w-0">
@@ -49,28 +80,11 @@ export function FirstRunRemoteSetup({ onBack }: FirstRunRemoteSetupProps): React
           </div>
         </div>
         <div className="mt-6">
-          <RemoteSetupFields disabled={applying} setup={setup} />
-          {error ? <div className="mt-3 text-sm text-destructive">{error}</div> : null}
-        </div>
-        <div className="mt-7 flex flex-wrap items-center justify-between gap-3">
-          <Button disabled={applying} onClick={onBack} size="sm" variant="ghost">
-            {copy.backToSetup}
-          </Button>
-          <div className="flex items-center gap-2">
-            <Button
-              disabled={setup.testing || applying || !setup.canTest}
-              onClick={() => void setup.test()}
-              size="sm"
-              variant="secondary"
-            >
-              {setup.testing ? <Loader2 className="animate-spin" /> : null}
-              {copy.testConnection}
-            </Button>
-            <Button disabled={applying || !setup.canCommit} onClick={() => void apply()} size="sm">
-              {applying ? <Loader2 className="animate-spin" /> : null}
-              {copy.applyRemote}
-            </Button>
-          </div>
+          {allowPortal && window.hermesDesktop?.remoteOnlyBackend ? (
+            <LightPortalConnect disabled={applying || setup.testing || setup.signingIn} onApplied={onBack}>
+              {fields}
+            </LightPortalConnect>
+          ) : fields}
         </div>
       </div>
     </div>

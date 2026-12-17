@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $terminals } from '@/app/right-sidebar/terminal/terminals'
+import { registerBootRetry } from '@/store/boot'
 import {
   $freshSessionRequest,
   $newChatConnectionId,
@@ -86,6 +87,41 @@ describe('disconnectSavedConnection', () => {
     expect($selectedStoredSessionId.get()).toBe('stored-b')
     expect($projectScope.get()).toBe('proj-b')
     expect($freshSessionRequest.get()).toBe(freshBefore)
+  })
+
+  it('switches to the remaining Cloud agent on Light without restarting setup', async () => {
+    const registry = { version: 2, connections: [{ id: 'conn-b', kind: 'cloud', label: 'Beta' }], primary: 'conn-b' }
+    const remove = vi.fn().mockResolvedValue({ ok: true, registry })
+    const resetBootstrap = vi.fn()
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { connections: { remove }, remoteOnlyBackend: true, resetBootstrap }
+    })
+
+    await disconnectSavedConnection('conn-a', { activeConnectionId: 'conn-a' })
+
+    expect(selectConnection).toHaveBeenCalledExactlyOnceWith('conn-b', { preserveRoute: true })
+    expect(resetBootstrap).not.toHaveBeenCalled()
+  })
+
+  it('returns to setup on Light when the last agent goes away, never selecting This device', async () => {
+    const registry = { version: 2, connections: [], primary: '' }
+    const remove = vi.fn().mockResolvedValue({ ok: true, registry })
+    const resetBootstrap = vi.fn().mockResolvedValue({ ok: true })
+    const retry = vi.fn()
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { connections: { remove }, remoteOnlyBackend: true, resetBootstrap }
+    })
+    const unregister = registerBootRetry(retry)
+    try {
+      await disconnectSavedConnection('conn-a', { activeConnectionId: 'conn-a' })
+      expect(selectConnection).not.toHaveBeenCalled()
+      expect(resetBootstrap).toHaveBeenCalledOnce()
+      expect(retry).toHaveBeenCalledOnce()
+    } finally {
+      unregister()
+    }
   })
 
   it('soft re-homes an active disconnected connection back to local with preserveRoute', async () => {

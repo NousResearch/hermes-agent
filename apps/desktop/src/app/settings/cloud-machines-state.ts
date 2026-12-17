@@ -30,7 +30,7 @@ export function cloudMachinesBridge(): CloudMachinesBridge | undefined {
     return desktop?.cloud?.machines
   }
 
-  if (!desktop?.api) {
+  if (!desktop?.api || desktop.remoteOnlyBackend) {
     return undefined
   }
 

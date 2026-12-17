@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
+import { isLightVariant } from './install-stamp'
+
 const featureFlags = {
   /** Local-models GUI surfaces (settings pane, pickers, statusbar, tips). */
   localModels: ({ argv }) =>
@@ -54,12 +56,14 @@ const LAUNCH_ID = randomUUID()
 export interface LaunchFacts extends FeatureFlags {
   assumeFreshInstall: boolean
   launchId: string
+  remoteOnlyBackend: boolean
 }
 
 /** What `hermes:feature-flags` answers each window's preload before its first paint. */
 export function resolveLaunchFacts(input: FeatureFlagInput & { packaged: boolean }): LaunchFacts {
   return {
     ...resolveFeatureFlags(input),
+    remoteOnlyBackend: isLightVariant(),
     // Dev-only: `--fresh-install` makes onboarding treat this launch as a fresh install.
     assumeFreshInstall: !input.packaged && input.argv.includes('--fresh-install'),
     launchId: LAUNCH_ID

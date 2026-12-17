@@ -7,8 +7,10 @@ import { createFirstRunSetupGate } from './first-run-setup-gate'
 import { runPrimaryBackendStartup } from './primary-backend-startup'
 import { rehomePrimaryConnection } from './primary-connection-rehome'
 
-test('a first-run bootstrap-needed remote apply connects without ensuring or bootstrapping locally', async () => {
-  const gate = createFirstRunSetupGate({ stuckAfterMs: 0 })
+test.each(['remote', 'cloud'])('first-run %s apply releases setup and connects without local bootstrap', async mode => {
+  const hideChoice = vi.fn()
+  const onChosen = vi.fn()
+  const gate = createFirstRunSetupGate({ hideChoice, onChosen, stuckAfterMs: 0 })
 
   const bootstrapBackend = {
     activeRoot: '/tmp/hermes-home/hermes-agent',
@@ -26,7 +28,15 @@ test('a first-run bootstrap-needed remote apply connects without ensuring or boo
 
   let savedRemote: typeof candidateRemote | null = null
 
-  const resolveRemote = vi.fn(async () => savedRemote)
+  const resolveRemote = vi.fn(async () => {
+    // The saved route can need a network round trip to mint an OAuth ticket.
+    // The renderer must already be counting down again at that point.
+    if (savedRemote) {
+      assert.equal(onChosen.mock.calls.length, 1)
+    }
+
+    return savedRemote
+  })
   const connectRemote = vi.fn(async remote => ({ ...remote, mode: 'remote' as const }))
   const runBootstrap = vi.fn()
 
@@ -55,6 +65,7 @@ test('a first-run bootstrap-needed remote apply connects without ensuring or boo
   })
 
   await vi.waitFor(() => assert.equal(gate.hasWaiter(), true))
+  assert.equal(onChosen.mock.calls.length, 0)
 
   // Mirrors the IPC handler's production ordering: persist the tested config,
   // then re-home. The pending start must re-resolve this saved value.
@@ -66,7 +77,7 @@ test('a first-run bootstrap-needed remote apply connects without ensuring or boo
     rehomePrimary: () =>
       rehomePrimaryConnection({
         clearLocalBootstrapFailure,
-        mode: 'remote',
+        mode,
         notifyConnectionApplied,
         resumeFirstRunRemote: gate.abandonForRemoteApply,
         teardownPrimaryBackend
@@ -78,6 +89,7 @@ test('a first-run bootstrap-needed remote apply connects without ensuring or boo
     teardownSsh
   })
 
+  assert.equal(hideChoice.mock.calls.length, 1)
   assert.deepEqual(await pendingConnection, {
     kind: 'remote',
     connection: { ...candidateRemote, mode: 'remote' }

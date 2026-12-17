@@ -15,6 +15,7 @@ function authority(overrides: Partial<UserDeviceAuthorityDeps> = {}) {
     deviceId: DEVICE,
     execHost: () => ({ env: { PATH: process.env.PATH }, isWindows: false, spawnCwd: process.cwd() }),
     agents: {},
+    defaultMode: 'on',
     now: () => clock,
     run: runDeviceExec,
     shell: () => '/bin/bash',

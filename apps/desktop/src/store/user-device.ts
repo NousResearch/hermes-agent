@@ -1,7 +1,6 @@
 /**
  * "Execution on this computer" in the renderer: each agent's setting as Electron
- * main reports it (an agent nobody set is On) and the declaration each remote
- * connection sends.
+ * main reports it and the declaration each remote connection sends.
  *
  * Main is the authority (electron/user-device/): it persists the modes, mints
  * every grant and refuses `device.exec` without one. The renderer only relays
@@ -33,7 +32,7 @@ interface DeviceDeclarer {
 }
 
 const declarers = new Set<WeakRef<DeviceDeclarer>>()
-let loading: null | Promise<null | UserDeviceState> = null
+let loading: null | Promise<void> = null
 
 function redeclareAll() {
   for (const ref of [...declarers]) {
@@ -57,6 +56,16 @@ function adopt(state: UserDeviceState) {
   }
 }
 
+// A newer broadcast (including a revoke from another window) wins over a late IPC reply.
+async function adoptReply(read: () => Promise<UserDeviceState>) {
+  const before = $userDevice.get()
+  const state = await read()
+
+  if ($userDevice.get() === before) {
+    adopt(state)
+  }
+}
+
 /** The setting, read once from main and then kept current by its change broadcast. */
 export function loadUserDevice(): Promise<null | UserDeviceState> {
   const bridge = userDeviceBridge()
@@ -65,19 +74,14 @@ export function loadUserDevice(): Promise<null | UserDeviceState> {
     return Promise.resolve(null)
   }
 
-  loading ??= bridge.state().then(
-    state => {
-      bridge.onChanged(adopt)
-      $userDevice.set(state)
+  if (!loading) {
+    const unsubscribe = bridge.onChanged(adopt)
 
-      return state
-    },
-    () => {
+    loading = adoptReply(() => bridge.state()).catch(() => {
+      unsubscribe()
       loading = null
-
-      return null
-    }
-  )
+    })
+  }
 
   return loading.then(() => $userDevice.get())
 }
@@ -90,24 +94,35 @@ export async function forgetUserDeviceAgent(agent: UserDeviceAgent, renamedTo?: 
   const bridge = userDeviceBridge()
 
   if (bridge) {
-    adopt(await bridge.forgetAgent(agent, renamedTo))
+    await adoptReply(() => bridge.forgetAgent(agent, renamedTo))
   }
 }
 
 /** One agent's setting; every other agent keeps its own. */
-export async function setUserDeviceMode(agent: UserDeviceAgent, mode: UserDeviceMode): Promise<void> {
+export async function setUserDeviceMode(
+  agent: UserDeviceAgent,
+  mode: UserDeviceMode,
+  targetKey?: string
+): Promise<void> {
   const bridge = userDeviceBridge()
 
-  if (bridge) {
-    await loadUserDevice()
-    adopt(await bridge.setMode(agent, mode))
+  if (!bridge) {
+    return
   }
+
+  await loadUserDevice()
+  if (!targetKey) {
+    return adoptReply(() => bridge.setMode(agent, mode))
+  }
+
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(targetKey))
+  const displayedTarget = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+
+  await adoptReply(() => bridge.setMode(agent, mode, displayedTarget))
 }
 
 /**
- * What a connection to another machine (*connectionId*) declares: the computer, naming the agents
- * there whose setting is Off so the backend offers them nothing. Main still refuses every request
- * from an agent that is Off. Null only when there is no bridge to declare.
+ * Send only this connection's profile settings. Main independently enforces each request.
  */
 export async function deviceDeclaration(connectionId: null | string): Promise<null | UserDeviceDeclaration> {
   const state = await loadUserDevice()

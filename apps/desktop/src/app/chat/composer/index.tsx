@@ -27,6 +27,7 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { sessionCompacting } from '@/store/compaction'
 import { newSessionDraftAnnouncedFor } from '@/store/composer'
+import { $composerAutopredict } from '@/store/composer-autopredict'
 import { draftRetry } from '@/store/composer-draft-retry'
 import {
   browseBackward,
@@ -158,6 +159,11 @@ function composerInputWidthClassFor(redesigned: boolean, stacked: boolean) {
 /** The shared scope key the two composer bodies use; one branch, outside ChatBar. */
 function portalScopeKey(activeQueueSessionKey: string | null | undefined, freshDraftKey: string | undefined) {
   return activeQueueSessionKey ?? freshDraftKey ?? 'new'
+}
+
+/** The history ghost is off with the input, or when the user turns composer autopredict off. */
+function historyGhostDisabled(inputDisabled: boolean, autopredict: boolean): boolean {
+  return inputDisabled || !autopredict
 }
 
 /** Grid areas for the menu / input / controls row: one row when roomy, input
@@ -550,7 +556,8 @@ export function ChatBar({
   })
 
   const emoji = useEmojiCompletions()
-  const historySuggest = useHistorySuggestion({ gateway, profile, sessionId })
+  const composerAutopredict = useStore($composerAutopredict)
+  const historySuggest = useHistorySuggestion({ enabled: composerAutopredict, gateway, profile, sessionId })
 
   const { t } = useI18n()
   const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(gatewayDisabled, profile)
@@ -1466,7 +1473,8 @@ export function ChatBar({
       inputDisabled,
       Boolean(queueEdit),
       sessionLoading,
-      voiceConversationActive
+      voiceConversationActive,
+      !composerAutopredict
     ].some(Boolean),
     busy,
     draftRef,
@@ -1587,7 +1595,7 @@ export function ChatBar({
       />
       <HistoryGhost
         candidates={historySuggest.candidates}
-        disabled={inputDisabled}
+        disabled={historyGhostDisabled(inputDisabled, composerAutopredict)}
         editorRef={editorRef}
         onBeforeAccept={recordUndoPoint}
         trigger={trigger}

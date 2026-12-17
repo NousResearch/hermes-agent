@@ -4,6 +4,7 @@ a directory on that path is later replaced by a link to somewhere the delivery p
 
 from contextlib import ExitStack
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -99,3 +100,25 @@ async def test_path_changed_between_validation_and_pinning_is_not_sent(workspace
     assert out.text_content == "done"
     assert "not-for-delivery" not in contents
     assert out.media_files == []
+
+
+@pytest.mark.asyncio
+async def test_missing_attachment_gets_one_delivery_notice(workspace, monkeypatch):
+    validate = BasePlatformAdapter.filter_media_delivery_paths
+
+    def remove_after_validation(*args, **kwargs):
+        kept = validate(*args, **kwargs)
+        Path(kept[0][0]).unlink()
+        return kept
+
+    monkeypatch.setattr(BasePlatformAdapter, "filter_media_delivery_paths", staticmethod(remove_after_validation))
+    adapter = _Adapter()
+    warning = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(adapter, "emit_warning", warning)
+    monkeypatch.setattr(adapter, "send_document", AsyncMock(return_value=SendResult(success=False)))
+    event = MessageEvent(text="send it", source=SessionSource(platform=Platform.TELEGRAM, chat_id="c"))
+    with ExitStack() as cleanup:
+        out = await _extract("MEDIA:/workspace/out/report.txt", cleanup)
+        assert not out.text_content
+        await adapter._deliver_attachments(event, out, {}, anything_sent=False, record_delivery=lambda _: None)
+    warning.assert_awaited_once()

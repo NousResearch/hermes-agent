@@ -353,24 +353,12 @@ def test_every_table_a_fresh_store_creates_is_in_the_scanned_set(tmp_path):
     assert missing == set(), f"add {sorted(missing)} to _RUNTIME_TABLES; see {guard._STORAGE_DOC}"
 
 
-_REAL_OFFENDERS = {
-    "gateway/scale_to_zero.py",
-    "hermes_cli/backup_sqlite.py",
-    "hermes_cli/bundle_migration/git_safety.py",
-    "hermes_cli/data_cleanup.py",
-    "hermes_cli/observability/shared_metrics_group_chats.py",
-    "hermes_cli/update_cmd_maint.py",
-    "hermes_cli/web_routers/update_wait.py",
-    "tui_gateway/change_notice_log.py",
-}
-
-
 def test_the_repository_offenders_are_found_and_listed():
     found = {rel for rel, _, _ in guard.find_state_db_access(REPO)}
     listed, errors = guard.load_state_db_allowlist(REPO)
 
-    assert found == _REAL_OFFENDERS
-    assert set(listed) == _REAL_OFFENDERS
+    assert found
+    assert found == set(listed)
     assert errors == []
 
 

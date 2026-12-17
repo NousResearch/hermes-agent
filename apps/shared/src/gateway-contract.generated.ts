@@ -5657,6 +5657,10 @@ export interface CanonicalPendingPrompt {
   question?: string | null
   multi_select?: boolean | null
   timeout_s?: number | null
+  created_at?: number | null
+  deadline_at?: number | null
+  remaining_s?: number | null
+  restored?: boolean | null
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null

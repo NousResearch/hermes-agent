@@ -119,6 +119,15 @@ class CanonicalPendingPrompt(Result):
     multi_select: bool | None = None
     # Local viewer turns: the seconds the gateway waits before it gives up on this prompt.
     timeout_s: int | None = None
+    # A prompt with a deadline: when it opened and when it ends (epoch seconds), and the seconds left as of
+    # this snapshot, so a reconnecting viewer counts down from the original deadline. Absent from an
+    # owner that predates them.
+    created_at: float | None = None
+    deadline_at: float | None = None
+    remaining_s: float | None = None
+    # A clarify question an earlier owner asked before a restart: answering it queues the answer as the
+    # person's next input. Absent from an owner that predates it.
+    restored: bool | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):

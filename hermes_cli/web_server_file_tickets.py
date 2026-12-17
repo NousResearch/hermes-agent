@@ -61,6 +61,8 @@ class FileAuthority:
     #: The SSH workspace reader the file is read through (``target`` is then a path on that
     #: machine), or None for a file on this host.
     workspace: Any = None
+    #: A retained Webapp pick outside the managed root must not be replaced between mint and open.
+    attachment_stamp: str | None = None
 
     def check_live(self) -> None:
         """``FileNotFoundError`` once a named profile home this file belongs to is missing or deleted."""

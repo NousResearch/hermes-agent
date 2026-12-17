@@ -481,13 +481,20 @@ export function useComposerDraft({
             return false
           }
 
+          // A queued prompt being edited or a recalled history entry is not the
+          // draft: no persist path keeps text written over it, and leaving the
+          // mode repaints the real draft. Refuse, so a stager keeps its notes.
+          if (queueEditRef.current || isBrowsingHistory(sessionIdRef.current)) {
+            return false
+          }
+
           paintDraft(text)
 
           return true
         }
       }
     )
-  }, [inputDisabled, paintDraft, target])
+  }, [inputDisabled, paintDraft, queueEditRef, target])
 
   const loadIntoComposer = (text: string, attachments: ComposerAttachment[], preserveFocusedCaret = false) => {
     // Diagnostic breadcrumb for #59305-class reports: identifies WHAT kind of

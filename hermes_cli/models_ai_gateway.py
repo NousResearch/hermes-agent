@@ -64,8 +64,12 @@ def fetch_ai_gateway_models(
     if live is None:
         return list(m._ai_gateway_catalog_cache or _load_ai_gateway_models_disk_cache() or fallback)
     _, live_by_id = live
+    # Docs (AI Gateway): the catalog is the language models with tool-use support.
+    live_by_id = {
+        mid: item for mid, item in live_by_id.items()
+        if item.get("type") == "language" and "tool-use" in (item.get("tags") or [])}
 
-    # Show ALL live models: curated entries first (their order + tags), the rest alphabetically.
+    # Curated entries first (their order + tags), the rest alphabetically.
     fallback_desc = dict(fallback)
     fallback_order = {pid: i for i, (pid, _) in enumerate(fallback)}
     curated = [

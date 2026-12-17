@@ -618,6 +618,7 @@ import { resolveSourcePython } from './source-python'
 import { registerSpellcheckDictionaryIpc } from './spellcheck-dictionary-ipc'
 import { resolveSshBinary, windowsSshEnv } from './ssh-binary'
 import { createBootstrapCoordinator, sshConfigFingerprint } from './ssh-bootstrap-coordinator'
+import { createManagedBootstrapFenceError, rollbackReusedSshBootstrap } from './ssh-bootstrap-rollback'
 import { collectSshConfigHosts, parseSshGOutput } from './ssh-config'
 import { assertBootstrapNotSuperseded, createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
 import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayAttachErrorKind, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor, withSshGatewayAttachKind } from './ssh-gateway-attach'
@@ -8817,8 +8818,11 @@ async function rollbackSshBootstrapResult(ssh, result, profile, sshConfig, bound
     return
   }
 
-  const cleanupErrors: string[] = []
   const scope = sshScopeKey(profile)
+  if (result.reused) {
+    await rollbackReusedSshBootstrap(ssh, result, sshConnections.get(scope), boundaryError)
+  }
+  const cleanupErrors: string[] = []
 
   try {
     const expected = {
@@ -8868,14 +8872,10 @@ async function rollbackSshBootstrapResult(ssh, result, profile, sshConfig, bound
   }
 
   if (cleanupErrors.length > 0) {
-    const unsafe: any = new Error(
-      `An SSH bootstrap crossed the managed-update gate and its exact owned serve could not be fenced: ${cleanupErrors.join('; ')}`
+    throw createManagedBootstrapFenceError(
+      `An SSH bootstrap crossed the managed-update gate and its exact owned serve could not be fenced: ${cleanupErrors.join('; ')}`,
+      boundaryError
     )
-
-    unsafe.code = 'managed-update-bootstrap-fence-failed'
-    unsafe.unsafeManagedBootstrap = true
-    unsafe.cause = boundaryError
-    throw unsafe
   }
 }
 

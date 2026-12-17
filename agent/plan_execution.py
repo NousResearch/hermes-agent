@@ -544,7 +544,11 @@ def _follow_resume(ctx: ExecuteContext, record: ExecutionRecord) -> None:
         record.state, record.subagent_id = "failed", ""
         record.error = (f"subagent {sid} was continued by hand, so its next result answers that message, not this "
                         "plan, and it will not resume automatically")
-    elif unit and unit != record.delegation_id:  # a new unit not continued by hand: the scheduler's resume
+    elif unit and unit != record.delegation_id:
+        if origin != "auto":
+            record.state, record.subagent_id = "failed", ""
+            record.error = "Could not verify that the next report came from an automatic resume of this plan."
+            return
         record.delegation_id, record.subagent_id = unit, ""
     elif str(doc.get("state") or "") in ("stopped", "superseded", "expired"):
         note = doc.get("auto_note") or doc.get("state")

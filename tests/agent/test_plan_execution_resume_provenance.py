@@ -68,6 +68,16 @@ def test_manual_continuation_is_not_the_plans_report(tmp_path, monkeypatch, cont
     assert record.claims == [] and record.delegation_id == "u-1"
 
 
+def test_a_new_unit_without_scheduler_provenance_cannot_supply_claims(tmp_path, monkeypatch):
+    ledger = {"u-1": WAITING, "u-2": {"state": "completed", "result": {"results": [_done()]}}}
+    subagents = {"sa-1": {"state": "completed", "unit_id": "u-2"}}
+    ctx = _accepted(tmp_path, monkeypatch, ledger, subagents)
+    run_execute_command(ctx, "status")
+    record = load_record("s1")
+    assert record is not None
+    assert record.state == "failed" and record.claims == [] and record.delegation_id == "u-1"
+
+
 def test_first_status_shows_an_automatic_resume_that_already_finished(tmp_path, monkeypatch):
     # By the first status the stop promised a resume, the scheduler ran it as u-2, and u-2 finished.
     ledger = {"u-1": WAITING, "u-2": {"state": "completed", "result": {"results": [_done()]}}}

@@ -81,7 +81,7 @@ def test_waiting_to_resume_is_not_a_failure_and_its_resumed_result_is_tracked(tm
     assert len(calls) == 1
 
     # The scheduler resumed it as a new unit; that unit finishes with the claims.
-    subagents["sa-1"] = {"state": "completed", "unit_id": "u-2"}
+    subagents["sa-1"] = {"state": "completed", "unit_id": "u-2", "run_origin": "auto"}
     ledger["u-2"] = {"state": "completed", "result": {"results": [_entry(subagent_id="sa-1")]}}
     out = run_execute_command(ctx, "status")
     record = load_record("s1")

@@ -694,6 +694,10 @@ def _dispatch_authorized_once(
     # Frozen now: on_tool_start hooks and guardrails below see the same dict and could edit it in place.
     approved = ApprovalSnapshot.of(ref.name, ref.args, approved_effects)
     block_body = None if block_message is None else {"error": block_message}
+    if block_body is None:  # a resumed child's agent-loop and registry calls alike (agent/subagents/effect_fence.py)
+        from agent.subagents.effect_fence import refusal as fenced_refusal
+        if receipt := fenced_refusal(getattr(agent, "session_id", None), ref.name, ref.args):
+            block_body, block_error_type = json.loads(receipt), "effect_fence"
     if block_body is None:
         # The user's approvals.tools rule, on the FINAL args (after plugin modify hooks), under the
         # same serialization as plugin prompts so concurrent asks never interleave on screen.

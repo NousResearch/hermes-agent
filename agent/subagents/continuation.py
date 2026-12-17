@@ -79,11 +79,19 @@ def _transcript_store(parent_agent: Any) -> Iterator[Any]:
         yield store
 
 
-def _conversation(store: Any, session_id: str) -> list[dict[str, Any]]:
+def _conversation(store: Any, session_id: str, *, repair: bool = True) -> list[dict[str, Any]]:
     """The child's saved transcript as the conversation its next turn replays (a user;user wedge healed)."""
     from persistence.conversation.messages import ConversationRequest
     return [m.as_openai_message() for m in store.messages.read_conversation(
-        session_id, ConversationRequest(repair_alternation=True))]
+        session_id, ConversationRequest(repair_alternation=repair))]
+
+
+def effect_fence_note(store: Any, sid: str, owner: str, session_id: str) -> str:
+    """Fence the child's calls that may already have run before ANY resume, automatic or a parent's own continue
+    (RUN-036). Read unrepaired: the replay repair drops an assistant turn whose calls never got a result, which is
+    exactly the crash-after-effect evidence."""
+    from agent.subagents.effect_fence import fence_note, reconcile
+    return fence_note(reconcile(sid, owner, session_id, _conversation(store, session_id, repair=False)))
 
 
 def _refusal(parent_agent: Any) -> Optional[str]:
@@ -186,10 +194,7 @@ def _start(
         err = _oneshot_spawn_budget(parent_agent, 1)
         if err:
             return None, err
-        if run_origin == "auto":  # no person decided this resume: fence calls that may already have run (RUN-036)
-            from agent.subagents.effect_fence import fence_note, reconcile
-            message += fence_note(reconcile(sid, str(getattr(parent_agent, "session_id", "") or ""), session_id,
-                                            history))
+        message += effect_fence_note(db, sid, str(getattr(parent_agent, "session_id", "") or ""), session_id)
         task_list = [{"goal": message}]  # the run's user turn; the system prompt is rebuilt from the original goal
         live_home = _parent_live_home(parent_agent)
         live_id, writers, paths = create_live_transcripts(

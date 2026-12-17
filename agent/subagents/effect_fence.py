@@ -1,7 +1,7 @@
 """Execution fence for a resumed child's uncertain side effects (RUN-036).
 
 A child stopped by a crash, restart or limit can leave a mutating tool call with no recorded result: it may or may
-not have run. Before an automatic resume, :func:`reconcile` finds those calls in the child's saved transcript, asks a
+not have run. Before any resume (automatic or a parent's continue), :func:`reconcile` finds those calls in the child's saved transcript, asks a
 declared readback adapter (:func:`register_readback`) whether each one took effect, and fences every call it cannot
 prove absent. While fenced, an IDENTICAL call (same tool, same canonical arguments) from that child is refused with a
 ``blocked`` receipt (:func:`refusal`) instead of being submitted again; reads and different calls still run, so the
@@ -43,6 +43,24 @@ def register_readback(tool: str, fn: Callable[[dict[str, Any]], Optional[str]]) 
     _readbacks[tool] = fn
 
 
+def _write_file_readback(args: dict[str, Any]) -> Optional[str]:
+    """``write_file`` overwrites the whole file, so its effect is exactly "the file now holds ``content``":
+    ``present`` when it does, ``absent`` when it does not (a replay then makes the intended state, never a second
+    effect). A relative path depends on the child's cwd, so it cannot be told (None)."""
+    path, content = args.get("path"), args.get("content")
+    if not isinstance(path, str) or not isinstance(content, str):
+        return None
+    target = Path(path).expanduser()
+    if not target.is_absolute():
+        return None
+    try:
+        return PRESENT if target.read_text(encoding="utf-8") == content else ABSENT
+    except FileNotFoundError:
+        return ABSENT
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def operation_digest(tool: str, args: Any) -> str:
     """The redacted, stable identity of one call: equal for equal tool + canonical arguments."""
     canon = json.dumps(args if isinstance(args, dict) else {}, sort_keys=True, separators=(",", ":"), default=str)
@@ -60,15 +78,33 @@ def _args(call: dict[str, Any]) -> dict[str, Any]:
     return out if isinstance(out, dict) else {}
 
 
+def _underlying(name: str, args: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """The calls a ``tool_call`` bridge wrapper runs (each reaches the dispatch guard under its own name), so a
+    wrapped original and a direct replay share one identity; any other call is itself."""
+    from tools.deferral import TOOL_CALL_NAME, normalize_tool_call_entries
+    if name != TOOL_CALL_NAME:
+        return [(name, args)]
+    entries, err = normalize_tool_call_entries(args)
+    if err or not entries:
+        return [(name, args)]
+    out: list[tuple[str, dict[str, Any]]] = []
+    for entry in entries:
+        entry_args = entry.get("arguments")
+        out.append((str(entry.get("name") or ""), entry_args if isinstance(entry_args, dict) else {}))
+    return out
+
+
 def uncertain_calls(history: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], str]]:
     """``(tool, args, call_id)`` for each mutating tool call in *history* with no tool result."""
     answered = {m.get("tool_call_id") for m in history if m.get("role") == "tool"}
     out = []
     for msg in history:
         for call in (msg.get("tool_calls") or []) if msg.get("role") == "assistant" else ():
-            name = (call.get("function") or {}).get("name") or ""
-            if name and name not in READ_ONLY_TOOLS and call.get("id") not in answered:
-                out.append((name, _args(call), str(call.get("id") or "")))
+            if call.get("id") in answered:
+                continue
+            for name, args in _underlying((call.get("function") or {}).get("name") or "", _args(call)):
+                if name and name not in READ_ONLY_TOOLS:
+                    out.append((name, args, str(call.get("id") or "")))
     return out
 
 
@@ -174,3 +210,6 @@ def release(session_id: str) -> None:
     """Drop the in-memory fence of a finished run (its durable record stays for the next resume)."""
     with _lock:
         _fences.pop(session_id, None)
+
+
+register_readback("write_file", _write_file_readback)

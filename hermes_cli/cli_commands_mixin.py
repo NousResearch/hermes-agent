@@ -20,6 +20,7 @@ import uuid
 from contextlib import redirect_stdout, suppress
 from io import StringIO
 from datetime import datetime
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 from rich import box as rich_box
@@ -388,6 +389,10 @@ _BROWSER_SUBCOMMANDS = {
 
 class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     """Mixin holding the interactive-CLI slash-command handlers."""
+
+    # Provided by HermesCLI (CLIInitMixin opens the store, CLISessionMixin lists it).
+    _session_db: Any
+    _list_recent_sessions: Callable[..., list[dict[str, Any]]]
 
     # ---- /rollback ------------------------------------------------------------------------
     def _checkpoint_manager(self, disabled_lines):

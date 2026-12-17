@@ -70,7 +70,7 @@ def _check(db: Any, ref: str, *, profile: Optional[str], current_session_id: Opt
     from agent.model_metadata import estimate_tokens_rough
     session_id = db.resolve_session_id(ref) if ref else None
     row = db.get_session(session_id) if session_id else None
-    if row is None:
+    if not session_id or row is None:
         return SourceCheck(ref, excluded="not found in this profile (deleted or never existed)"), []
     head = SourceCheck(ref, session_id=session_id, title=str(row.get("title") or ""),
                        started_at=float(row.get("started_at") or 0.0))

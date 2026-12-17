@@ -32,7 +32,7 @@ export interface HeldCreatedViewGuard {
  *  the chat stays in the sidebar like any chat the user switched away from. */
 export function holdCreatedSessionView(
   view: CreatedSessionView,
-  hold: (publish: () => boolean, abandon: () => void) => void,
+  hold: NonNullable<SessionCreateOverrides['holdViewPublish']>,
   guard: HeldCreatedViewGuard
 ): void {
   const heldRouteToken = guard.getRouteToken()
@@ -61,7 +61,11 @@ export function holdCreatedSessionView(
     publishCreatedSessionView(view)
 
     return true
-  }, abandon)
+  }, abandon, {
+    // What publishCreatedSessionView will apply: the created runtime's folder and owner.
+    cwd: view.created.info?.cwd ?? null,
+    owner: runtimeOwner(view.capturedRoute, view.capturedProfile) ?? null
+  })
 }
 
 export interface CreatedSessionView {

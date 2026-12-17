@@ -154,6 +154,93 @@ async function snapshotOf(owner: ReviewGitOwner, cwd: string): Promise<HermesRev
   }
 }
 
+/** How long a send waits for its turn's start snapshot before it goes without one. */
+export const PRE_SUBMIT_SNAPSHOT_WAIT_MS = 1500
+
+interface PreSubmitStart {
+  cwd: null | string
+  owner: ReviewGitOwner
+  start: Promise<HermesReviewSnapshot | null>
+}
+
+/** Start snapshots taken before a send's prompt left, for the turn that send starts. */
+const preSubmitStarts = new Map<string, PreSubmitStart>()
+
+export interface PreSubmitTurnStart {
+  /** Settles once the snapshot is in or its wait ran out; null when there is nothing to wait for. */
+  ready: null | Promise<void>
+  /** The send was refused or abandoned: no turn will bind this snapshot. */
+  discard: () => void
+  /** The send was retried on a recovered runtime: the snapshot belongs to that runtime's turn. */
+  moveTo: (runtimeId: string) => void
+}
+
+/** A send is about to start a turn on `runtimeId` that has no start snapshot yet: a new chat learns
+ *  its folder only after its prompt is on the wire, so a snapshot taken when the turn starts could
+ *  already hold the turn's first edit. Snapshot `cwd` on `owner` now, before the prompt leaves, for
+ *  that turn to bind when it starts. Past `waitMs`, or without a folder, the turn's start is
+ *  unavailable: never a later snapshot, never another machine's. A turn that already started had its
+ *  snapshot requested before the send, so there is nothing to take. */
+export function snapshotTurnStartBeforeSubmit(
+  runtimeId: string,
+  cwd: null | string | undefined,
+  owner: ReviewGitOwner,
+  waitMs = PRE_SUBMIT_SNAPSHOT_WAIT_MS
+): PreSubmitTurnStart {
+  if (openTurnByRuntime.has(runtimeId)) {
+    return { discard: () => undefined, moveTo: () => undefined, ready: null }
+  }
+
+  const folder = cwd?.trim() || null
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const start = folder
+    ? Promise.race([
+        snapshotOf(owner, folder),
+        new Promise<null>(resolve => {
+          timer = setTimeout(() => resolve(null), waitMs)
+        })
+      ]).finally(() => clearTimeout(timer))
+    : Promise.resolve(null)
+
+  const entry: PreSubmitStart = { cwd: folder, owner, start }
+  let key = runtimeId
+
+  preSubmitStarts.set(key, entry)
+
+  const discard = () => {
+    if (preSubmitStarts.get(key) === entry) {
+      preSubmitStarts.delete(key)
+    }
+  }
+
+  return {
+    discard,
+    moveTo: next => {
+      if (preSubmitStarts.get(key) === entry && next !== key) {
+        discard()
+        key = next
+        preSubmitStarts.set(key, entry)
+      }
+    },
+    ready: folder ? start.then(() => undefined) : null
+  }
+}
+
+/** The snapshot a starting turn binds: the one its send took before the prompt left, when it was
+ *  taken on this turn's machine and folder (anything else is unavailable), else a fresh one. */
+function turnStartSnapshot(runtimeId: string, cwd: string, owner: ReviewGitOwner): Promise<HermesReviewSnapshot | null> {
+  const primed = preSubmitStarts.get(runtimeId)
+
+  if (!primed) {
+    return snapshotOf(owner, cwd)
+  }
+
+  preSubmitStarts.delete(runtimeId)
+
+  return primed.cwd === cwd && sameGitOwner(primed.owner, owner) ? primed.start : Promise.resolve(null)
+}
+
 /** A turn started in `owner`'s `cwd`: open its record and snapshot the tree it starts from. */
 export function beginReviewTurn(runtimeId: string, cwd: string, prompt: string, owner: ReviewGitOwner): void {
   const id = `turn-${(turnSeq += 1)}`
@@ -164,7 +251,7 @@ export function beginReviewTurn(runtimeId: string, cwd: string, prompt: string, 
   $reviewTurnRecords.set([...kept, { cwd, id, owner, runtimeId, prompt: label, start: null, startedAt: Date.now() }])
   startByTurn.set(
     id,
-    snapshotOf(owner, cwd).then(start => patchTurn(id, { start }))
+    turnStartSnapshot(runtimeId, cwd, owner).then(start => patchTurn(id, { start }))
   )
 }
 
@@ -218,6 +305,8 @@ export function endReviewTurn(
   const record = id ? $reviewTurnRecords.get().find(candidate => candidate.id === id) : undefined
 
   openTurnByRuntime.delete(runtimeId)
+  // A send's start snapshot lives for the busy span it was taken in, never into a later turn.
+  preSubmitStarts.delete(runtimeId)
 
   if (!id || !record) {
     return Promise.resolve()

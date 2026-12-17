@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClientSessionState } from '@/app/types'
 import type * as DesktopGit from '@/lib/desktop-git'
 
+import { $primaryGatewayRoute } from './gateway-primary-route'
 import {
   $reviewOpen,
   $reviewRepoKey,
@@ -11,6 +12,7 @@ import {
   $reviewScope,
   $reviewScopeCwd,
   $reviewScopeTarget,
+  $reviewTurnBase,
   cancelRevert,
   clearReviewPin,
   confirmRevert,
@@ -114,6 +116,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  $primaryGatewayRoute.set({ connectionId: null, mode: null })
   bridges.clear()
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
@@ -184,6 +187,7 @@ describe('turn review on two machines with the same checkout path', () => {
   })
 
   it("records a new chat's first turn on the gateway its create dialled, before any event proves it", async () => {
+    $primaryGatewayRoute.set({ connectionId: west.connectionId, mode: 'remote' })
     // A new chat: the created view seeds the busy turn on a runtime state that has no folder yet,
     // then applies the runtime's info (folder + the create's route). No event has arrived yet.
     const seeded = { ...state(true, 'first'), cwd: undefined } as unknown as ClientSessionState
@@ -203,6 +207,19 @@ describe('turn review on two machines with the same checkout path', () => {
       'second',
       'first'
     ])
+  })
+
+  it('ignores an older HEAD that resolves after the next turn and tolerates a rejected read', async () => {
+    const late = Promise.withResolvers<string>()
+    eastGit.revParse.mockReturnValueOnce(late.promise).mockResolvedValueOnce('new-head')
+    await playTurn('rt-east', 'first')
+    await playTurn('rt-east', 'second')
+    late.resolve('obsolete')
+    await flush()
+    expect($reviewTurnBase.get()['gw-east::default::/repo']).toBe('new-head')
+    eastGit.revParse.mockRejectedValueOnce(new Error('gateway disconnected'))
+    await playTurn('rt-east', 'third')
+    expect($reviewTurnBase.get()['gw-east::default::/repo']).toBeUndefined()
   })
 
   it('attaches a stopped tool-only tail to the reply the transcript actually renders', async () => {

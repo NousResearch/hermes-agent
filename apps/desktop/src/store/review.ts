@@ -1093,9 +1093,49 @@ let prevBusyByRuntime: Record<string, boolean> = Object.fromEntries(
 // learns its folder (the created view seeds the turn, then applies the runtime's info), so the
 // turn starts on the first update that names the folder, still inside the same busy span.
 const awaitingTurnCwd = new Set<string>()
+const pendingHeads = new Map<string, { runtimeId: string }>()
+
+async function captureTurnHead(runtimeId: string, owner: ReviewGitOwner, cwd: string) {
+  const key = reviewRepoKey(owner, cwd)
+  const capture = { runtimeId }
+  pendingHeads.set(key, capture)
+  const bases = $reviewTurnBase.get()
+
+  if (Object.hasOwn(bases, key)) {
+    const next = { ...bases }
+    delete next[key]
+    $reviewTurnBase.set(next)
+  }
+
+  try {
+    const sha = await reviewGitFor(owner)?.review?.revParse(cwd, 'HEAD')
+
+    if (sha && pendingHeads.get(key) === capture) {
+      recordTurnBase(key, sha)
+    }
+  } catch {
+    // A disconnected machine has no usable baseline. Never reuse a previous turn's HEAD.
+  } finally {
+    if (pendingHeads.get(key) === capture) {
+      pendingHeads.delete(key)
+    }
+  }
+}
 
 $sessionStates.subscribe(states => {
   const nextBusy: Record<string, boolean> = {}
+
+  for (const id of awaitingTurnCwd) {
+    if (!states[id]) {
+      awaitingTurnCwd.delete(id)
+    }
+  }
+
+  for (const [key, capture] of pendingHeads) {
+    if (!states[capture.runtimeId]) {
+      pendingHeads.delete(key)
+    }
+  }
 
   for (const [runtimeId, state] of Object.entries(states)) {
     nextBusy[runtimeId] = state.busy
@@ -1112,13 +1152,7 @@ $sessionStates.subscribe(states => {
         const owner = turnGitOwner(runtimeId, state.owner)
 
         awaitingTurnCwd.delete(runtimeId)
-        void reviewGitFor(owner)
-          ?.review?.revParse(cwd, 'HEAD')
-          .then(sha => {
-            if (sha) {
-              recordTurnBase(reviewRepoKey(owner, cwd), sha)
-            }
-          })
+        void captureTurnHead(runtimeId, owner, cwd)
         beginReviewTurn(runtimeId, cwd, lastPromptText(state.messages ?? []), owner)
       }
     } else if (!state.busy && wasBusy) {

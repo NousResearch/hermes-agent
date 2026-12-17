@@ -50,13 +50,13 @@ it('leaves the start unavailable past the bounded wait, or on another machine, n
   await slow.ready
   beginReviewTurn('rt-slow', '/repo', 'slow', east)
   release!()
-  await endReviewTurn('rt-slow', 'reply-slow')
+  await endReviewTurn('rt-slow', { id: 'reply-slow' })
 
   // Wrong machine: the turn's events prove it runs on west, not where the send snapshotted.
   const moved = snapshotTurnStartBeforeSubmit('rt-moved', '/repo', east)
   await moved.ready
   beginReviewTurn('rt-moved', '/repo', 'moved', west)
-  await endReviewTurn('rt-moved', 'reply-moved')
+  await endReviewTurn('rt-moved', { id: 'reply-moved' })
 
   expect($reviewTurnRecords.get()).toMatchObject([
     { prompt: 'slow', start: null, end: { tree: tree('east') } },
@@ -78,7 +78,7 @@ it('drops a refused send’s snapshot, so a retry or later turn binds its own', 
   await retry.ready
   refused.discard() // a late cleanup of the refused attempt never drops the retry's snapshot
   beginReviewTurn('rt-a', '/repo', 'retry', east)
-  await endReviewTurn('rt-a', 'reply-retry')
+  await endReviewTurn('rt-a', { id: 'reply-retry' })
 
   expect($reviewTurnRecords.get()).toMatchObject([{ prompt: 'retry', start: { tree: tree('retry') } }])
   // refused start + retry start + settle: the retried turn's begin took nothing more.

@@ -1,6 +1,6 @@
 name: memo-router
 repo: https://github.com/Gens-ai/hermes-memo-router
-sha: 46e78a19c60340aaf2b3b376e1b0514644aa8138
+sha: e4b6b350da90eb2a598d67f6936d0d53ad4e67a7
 description: >-
   You say "memo" in a sentence and the thing you said ends up in the note file
   you already keep. Two hooks watch every incoming message, classify it against
@@ -12,20 +12,21 @@ description: >-
   no change to the classification or trigger logic. Disclosure: reads and
   appends markdown inside the notes directory you configure, which is outside
   the plugin's own data directory, with every write gated on containment, the
-  Hermes home and Hermes's own write denylist. Rewrites incoming gateway
-  message text and injects turn context through its two hooks, and spends one
-  extra host LLM call per classified message, which you can switch off. No network calls, no subprocesses,
-  no credentials held, no telemetry.
+  Hermes home and Hermes's own write denylist. Consumes an admitted gateway
+  message to run the confirmation itself and injects turn context through its
+  two hooks, and spends one extra host LLM call per classified message, which
+  you can switch off or limit to messages that say the keyword. No network
+  calls, no subprocesses, no credentials held, no telemetry.
 maintainer: Joe-Kneeland
 tier: community
 category: memory
-requires_hermes: ">=0.21.5"
-version: "0.3.0"
+requires_hermes: ">=0.21.6"
+version: "0.5.0"
 capabilities:
   provides_tools:
     - memo_route
   provides_hooks:
-    - pre_gateway_dispatch
+    - post_gateway_admission
     - pre_llm_call
   provides_middleware: []
   requires_env: []

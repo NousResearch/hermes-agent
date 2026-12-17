@@ -150,10 +150,10 @@ def local_docs_search(query: str, limit: Any = None, config: Optional[dict[str, 
 LOCAL_DOCS_SEARCH_SCHEMA = {
     "name": "local_docs_search",
     "description": (
-        "Search the text documents in the folders the user approved for search (config "
-        "local_docs.roots). Read-only. Returns each matching file's path, the matching line "
-        "number, a snippet and its last-modified time. Every word in the query must appear in "
-        "the file (case-insensitive). Files outside the approved folders are never searched."
+        "Search text documents in the folders the user approved for search. Read-only; the "
+        "folders come from config local_docs.roots. Returns each matching file's path, the "
+        "matching line number, a snippet and its last-modified time. Every word in the query "
+        "must appear in the file (case-insensitive). Files outside the approved folders are never searched."
     ),
     "parameters": {
         "type": "object",

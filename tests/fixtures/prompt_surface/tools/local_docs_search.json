@@ -1,0 +1,20 @@
+{
+  "description": "Search text documents in the folders the user approved for search. Read-only; the folders come from config local_docs.roots. Returns each matching file's path, the matching line number, a snippet and its last-modified time. Every word in the query must appear in the file (case-insensitive). Files outside the approved folders are never searched.",
+  "name": "local_docs_search",
+  "parameters": {
+    "properties": {
+      "limit": {
+        "description": "Max results (default 10, max 50).",
+        "type": "integer"
+      },
+      "query": {
+        "description": "Words to find; all must appear in a file.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "query"
+    ],
+    "type": "object"
+  }
+}

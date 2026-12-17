@@ -472,7 +472,7 @@ The client your `create_client` returns receives `command` and `args` in `client
 
 #### The public ACP client: `agent.acp_client.ACPClient`
 
-For an agent CLI that speaks the [Agent Client Protocol](https://agentclientprotocol.com) on stdio, return an `ACPClient` (or a subclass) from `create_client` instead of writing your own shim. It is an OpenAI-client facade (`client.chat.completions.create(...)`, streaming included) that starts one short-lived ACP session per request, applies the requested model over ACP (`session/set_config_option`, else `session/set_model`), forwards Hermes' tools as a prompt-level bridge, answers `fs/read_text_file` / `fs/write_text_file` inside the session cwd with Hermes' file-safety rules, cancels permission requests, and lists the session's models with `list_models(timeout_seconds=...)`. It already declares both `HERMES_SKIP_*` attributes.
+For an agent CLI that speaks the [Agent Client Protocol](https://agentclientprotocol.com) on stdio, return an `ACPClient` (or a subclass) from `create_client` instead of writing your own shim. It is an OpenAI-client facade (`client.chat.completions.create(...)`, streaming included) that starts one short-lived ACP session per request, applies the requested model over ACP (`session/set_config_option`, else `session/set_model`), applies the ACP session mode returned by `session_mode()` through the advertised `mode` config option (else `session/set_mode`), forwards Hermes' tools as a prompt-level bridge, answers `fs/read_text_file` / `fs/write_text_file` inside the session cwd with Hermes' file-safety rules, cancels permission requests, and lists the session's models with `list_models(timeout_seconds=...)`. It already declares both `HERMES_SKIP_*` attributes.
 
 ```python
 from agent.acp_client import ACPClient
@@ -491,6 +491,9 @@ class MyAgentClient(ACPClient):
         return False
 
     def early_exit_error(self, stderr_text):  # optional: friendlier error for a known crash banner
+        return None
+
+    def session_mode(self):                 # optional: ACP mode id to select, or None for the agent default
         return None
 
 class MyAgentProfile(ProviderProfile):

@@ -6,37 +6,6 @@ import type { GatewayReconnectOptions } from '@/store/gateway-reconnect'
 
 import type { WakeRecoveryCoordinator } from './wake-recovery'
 
-export interface ActiveReconnectTracker {
-  begin: (id: number) => () => void
-  wait: () => Promise<void>
-}
-
-export function createActiveReconnectTracker(): ActiveReconnectTracker {
-  let active: { id: number; promise: Promise<void> } | null = null
-
-  return {
-    begin(id) {
-      let resolve!: () => void
-      const promise = new Promise<void>(done => {
-        resolve = done
-      })
-
-      active = { id, promise }
-
-      return () => {
-        if (active?.id === id) {
-          active = null
-        }
-
-        resolve()
-      }
-    },
-    async wait() {
-      await active?.promise
-    }
-  }
-}
-
 export interface GatewayReconnectDeps {
   activeProfile: () => string
   attemptPrimaryManualReconnect: (profile: string) => Promise<void>

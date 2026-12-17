@@ -33,7 +33,8 @@ NOT_CONNECTED_ERROR = (
     "on that computer, or use device=\"agent\" for work on your own machine.")
 WITHDRAWN_ERROR = (
     "The user turned off computer access for this agent. They can turn it back on in the app that "
-    "connects their computer to this chat. Use device=\"agent\" only for work on your own machine.")
+    "connects their computer to this chat. Do not retry the same action there unless the user asks. "
+    "Use device=\"agent\" only for work on your own machine.")
 _AUTHORIZE_TIMEOUT_S = 600  # an older app's Ask-every-time card waits for the person
 _RELEASE_TIMEOUT_S = 10
 _DETAIL_MAX = 1_000_000  # the consent card scrolls; the contract's cap (DeviceAuthorizeRequestParams.detail)
@@ -109,8 +110,9 @@ def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrup
     grant = answer.get("grant") if isinstance(answer, dict) else None
     if not grant or answer.get("denied"):
         reason = (answer or {}).get("reason") if isinstance(answer, dict) else None
-        why = (" because computer access is turned off for this agent" if reason == "off"
-               else f" ({reason})" if reason else "")
+        if reason == "off":
+            raise _Refused(WITHDRAWN_ERROR)
+        why = f" ({reason})" if reason else ""
         raise _Refused(
             f"The user declined to let you {summary[:1].lower()}{summary[1:]} on their computer{why}. "
             "Do not retry the same action there unless the user asks; ask them, or use device=\"agent\".")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 
@@ -44,9 +45,10 @@ def run_verify_command(args) -> int:
         return 0
 
     phases = tuple(args.phase) if args.phase else None
+    revision = _revision(root)
     result = run_verify(
         root, recipe, phases=phases, phase_timeout=args.timeout, ready_timeout=args.ready_timeout,
-        skip_start=args.skip_start, port_override=args.port,
+        skip_start=args.skip_start, port_override=args.port, shots_dir=_shots_dir(revision),
     )
 
     _record_evidence(root, recipe, result, partial=bool(phases or args.skip_start))
@@ -54,11 +56,38 @@ def run_verify_command(args) -> int:
     if args.json:
         payload = result.to_dict()
         payload["source"] = source
+        payload["revision"] = revision
         print(json.dumps(payload))
         return 0 if result.ok else 1
 
-    _print_human_report(recipe, source, result)
+    _print_human_report(recipe, source, result, revision)
     return 0 if result.ok else 1
+
+
+def _revision(root: Path) -> str:
+    """Which code the browser checks judged: ``<short sha>`` plus ``+edits`` for a dirty tree."""
+    import subprocess
+
+    def git(*argv: str) -> str:
+        try:
+            out = subprocess.run(["git", *argv], cwd=str(root), capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", timeout=10,
+                                 stdin=subprocess.DEVNULL, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return out.stdout.strip() if out.returncode == 0 else ""
+
+    head = git("rev-parse", "--short", "HEAD")
+    if not head:
+        return "unversioned"
+    return head + ("+edits" if git("status", "--porcelain", "--untracked-files=no") else "")
+
+
+def _shots_dir(revision: str) -> Path:
+    from hermes_constants import get_hermes_home
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return get_hermes_home() / "cache" / "verify-browser" / f"{stamp}-{revision.replace('+', '-')}"
 
 
 def _merge_project_facts_commands(root: Path, recipe) -> None:
@@ -93,6 +122,7 @@ def _record_evidence(root: Path, recipe, result, *, partial: bool) -> None:
         tails = [f"[{p.phase}] {p.command}\n{p.output_tail}" for p in result.phases if p.output_tail]
         if result.readiness is not None:
             tails.append(f"[start] {recipe.start} -> {_readiness_status(result.readiness)}")
+        tails.extend(f"[browser] {b.name}: {b.status} ({b.reason})" for b in result.browser)
         record_verify_run(
             root=root,
             session_id=os.environ.get("HERMES_SESSION_ID"),
@@ -109,8 +139,10 @@ def _readiness_status(r) -> str:
     return f"ready (HTTP {r.status_code})" if r.ready else f"not ready ({r.error or 'timeout'})"
 
 
-def _print_human_report(recipe, source, result) -> None:
+def _print_human_report(recipe, source, result, revision: str = "") -> None:
     print(f"Recipe: {recipe.name} ({recipe.kind}) — source: {source}")
+    if revision:
+        print(f"Revision: {revision}")
     print()
     if result.phases:
         width = max(len(p.phase) for p in result.phases)
@@ -127,9 +159,19 @@ def _print_human_report(recipe, source, result) -> None:
         print()
         print(f"Readiness: {r.url} -> {_readiness_status(r)}")
 
+    if result.browser:
+        print()
+        print("Browser checks:")
+        for b in result.browser:
+            label = {"not_run": "NOT RUN"}.get(b.status, b.status.upper())
+            print(f"  {label:<8} {b.name}: {b.reason}")
+            if b.screenshot:
+                print(f"           seen: {b.screenshot}")
+
     failed = [p for p in result.phases if not p.ok]
     print()
-    print(f"Result: {'OK' if result.ok else 'FAILED'}")
+    blocked = any(b.status == "blocked" for b in result.browser)
+    print(f"Result: {'OK' if result.ok else ('BLOCKED: needs you' if blocked and all(p.ok for p in result.phases) else 'FAILED')}")
     for p in failed:
         print(f"\n--- output tail: {p.phase} ({p.command}) ---")
         print(p.output_tail.rstrip())

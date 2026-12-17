@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from agent.verify.browser_checks import BrowserCheckResult, not_run, parse_checks, run_browser_checks
 from agent.verify.recipes import Recipe
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 
@@ -74,16 +75,22 @@ class VerifyResult:
     recipe_name: str
     phases: list[PhaseResult] = field(default_factory=list)
     readiness: ReadinessResult | None = None
+    browser: list[BrowserCheckResult] = field(default_factory=list)
+    browser_skipped: bool = False  # the caller chose a partial run without the app
 
     @property
     def ok(self) -> bool:
-        return all(p.ok for p in self.phases) and (self.readiness is None or self.readiness.ready)
+        # A browser check that could not run is not a pass: passing tests never stand in
+        # for the page, unless this run deliberately left the app out.
+        return (all(p.ok for p in self.phases) and (self.readiness is None or self.readiness.ready)
+                and (self.browser_skipped or all(b.ok for b in self.browser)))
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "recipe": self.recipe_name, "ok": self.ok,
             "phases": [p.to_dict() for p in self.phases],
             "readiness": self.readiness.to_dict() if self.readiness else None,
+            "browser": [b.to_dict() for b in self.browser],
         }
 
 
@@ -167,7 +174,8 @@ def _terminate_process_group(proc: subprocess.Popen) -> None:
 
 
 def _run_start_phase(
-    recipe: Recipe, root: Path, ready_timeout: float, port_override: int | None = None
+    recipe: Recipe, root: Path, ready_timeout: float, port_override: int | None = None,
+    on_ready: Callable[[str], None] | None = None,
 ) -> ReadinessResult:
     assert recipe.start is not None
     port = port_override or recipe.port or 8000
@@ -179,6 +187,8 @@ def _run_start_phase(
     output = ""
     try:
         ready, status, error = _poll_readiness(url, ready_timeout)
+        if ready and on_ready is not None:
+            on_ready(f"http://127.0.0.1:{port}")
     finally:
         _terminate_process_group(proc)
         if proc.poll() is not None:
@@ -219,7 +229,7 @@ def run_verify(
     root: Path, recipe: Recipe, phases: tuple[str, ...] | list[str] | None = None,
     phase_timeout: float = DEFAULT_PHASE_TIMEOUT, ready_timeout: float = DEFAULT_READY_TIMEOUT,
     skip_start: bool = False, port_override: int | None = None, stop_on_failure: bool = True,
-    on_output: Callable[[str], None] | None = None,
+    on_output: Callable[[str], None] | None = None, shots_dir: Path | None = None,
 ) -> VerifyResult:
     """Run the selected command phases sequentially, then (unless ``skip_start`` or a
     phase failed) boot ``recipe.start``, poll readiness, and tear the process group down.
@@ -259,6 +269,25 @@ def run_verify(
             if not phase_result.ok and stop_on_failure:
                 return result
 
+    checks = parse_checks(recipe.browser_checks)
+
+    def browse(base_url: str) -> None:
+        result.browser = run_browser_checks(base_url, checks, shots_dir=shots_dir)
+
     if not skip_start and "start" in selected and recipe.start and all(p.ok for p in result.phases):
-        result.readiness = _run_start_phase(recipe, root, ready_timeout, port_override)
+        result.readiness = _run_start_phase(
+            recipe, root, ready_timeout, port_override, on_ready=browse if checks else None)
+    if checks and not result.browser:
+        result.browser_skipped = skip_start or "start" not in selected
+        result.browser = not_run(checks, _browser_not_run_reason(recipe, result, skip_start, selected))
     return result
+
+
+def _browser_not_run_reason(recipe: Recipe, result: VerifyResult, skip_start: bool, selected: tuple) -> str:
+    if not all(p.ok for p in result.phases):
+        return "an earlier phase failed"
+    if skip_start or "start" not in selected:
+        return "the app was not started in this run"
+    if not recipe.start:
+        return "the recipe has no start command"
+    return "the app never answered its readiness poll"

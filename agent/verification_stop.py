@@ -149,6 +149,22 @@ def _workspace_has_runnable_recipe(root: Any) -> bool:
         return False
 
 
+_BROWSER_CHECKS_NOTE = (
+    " `hermes verify` also runs this project's browser checks against the booted app; a check "
+    "reported `blocked` stopped at a sign-in page and needs the user, so tell them instead of retrying."
+)
+
+
+def _manifest_has_browser_checks(root: Any) -> bool:
+    """Whether the saved verify manifest binds browser checks (fail-silent, decorates the nudge)."""
+    if not root:
+        return False
+    from agent.verify.environment import load_manifest  # tolerant: a bad manifest reads as None
+
+    recipe = load_manifest(Path(str(root)))
+    return bool(recipe is not None and recipe.browser_checks)
+
+
 def _status_detail(status: dict[str, Any]) -> str:
     state = str(status.get("status") or "unverified")
     evidence = status.get("evidence") if isinstance(status.get("evidence"), dict) else None
@@ -188,6 +204,7 @@ def build_verify_on_stop_nudge(
         command=elide(unattributed, _MAX_UNATTRIBUTED_COMMAND_CHARS)) if unattributed else ""
     verify_commands = [str(cmd).strip() for cmd in (facts.get("verifyCommands") or []) if str(cmd).strip()]
     has_recipe = _workspace_has_runnable_recipe(facts.get("root"))
+    browser_note = _BROWSER_CHECKS_NOTE if has_recipe and _manifest_has_browser_checks(facts.get("root")) else ""
 
     # Optional shipped coding guidance, only paid when this evidence gate fires.
     try:
@@ -235,7 +252,7 @@ def build_verify_on_stop_nudge(
         "fresh passing verification evidence yet.\n\n"
         f"Verification status: {_status_detail(status)}\n\n"
         f"Changed paths:\n{_format_changed_paths(paths)}\n\n"
-        f"{command_instruction}{run_warning} If verification is not possible, "
+        f"{command_instruction}{browser_note}{run_warning} If verification is not possible, "
         "explain the concrete blocker instead of claiming the work is fully verified."
         f"{addendum}]"
     )

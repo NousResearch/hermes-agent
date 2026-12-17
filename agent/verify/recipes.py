@@ -38,12 +38,16 @@ class Recipe:
     port: int | None = None
     readiness_path: str = "/"
     evidence: list[str] = field(default_factory=list)
+    # Project-authored browser acceptance checks (``agent.verify.browser_checks``), run
+    # against the booted app after readiness. Raw dicts; parsed when the run needs them.
+    browser_checks: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name, "kind": self.kind, "bootstrap": list(self.bootstrap),
             "build": list(self.build), "test": list(self.test), "start": self.start,
             "port": self.port, "readinessPath": self.readiness_path, "evidence": list(self.evidence),
+            "browserChecks": [dict(c) for c in self.browser_checks],
         }
 
     @classmethod
@@ -74,6 +78,8 @@ class Recipe:
             build=_as_strings(raw.get("build") or raw.get("buildCommands")),
             test=_as_strings(raw.get("test") or raw.get("testCommands")),
             evidence=_as_strings(raw.get("evidence")),
+            browser_checks=[c for c in raw.get("browserChecks") or [] if isinstance(c, dict)]
+            if isinstance(raw.get("browserChecks"), list) else [],
         )
 
 

@@ -25,12 +25,19 @@ pub mod curator;
 pub mod error;
 pub mod frontmatter;
 pub mod injection;
+pub mod ledger;
+pub mod linter;
 pub mod registry;
 
 pub use curator::{LearningCurator, LearningNudgeConfig};
 pub use error::SkillError;
 pub use frontmatter::{ParsedSkill, SkillFrontmatter, parse_skill_markdown, render_skill_markdown};
 pub use injection::{SkillInjection, build_user_message_injection, parse_slash_skill};
+pub use ledger::{
+    LedgerEntry, MAX_LEDGER_BLOB_BYTES, MAX_LEDGER_ENTRIES_PER_SKILL, MAX_LEDGER_SKILL_NAME_BYTES,
+    SkillLedger,
+};
+pub use linter::{LintFinding, LintReport, LintSeverity, lint_skill_dir, lint_skill_markdown};
 pub use registry::{SkillManager, SkillRecord, SkillSource};
 
 /// Crate version string.

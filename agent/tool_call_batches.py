@@ -61,6 +61,30 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
     return expanded
 
 
+def sync_native_tool_ids(provider_data: dict, original: list[str], calls: list) -> None:
+    """Match the complete pre-repair sequence, including repeated ids, before updating replay."""
+    final = [coalesce_tool_call_id(tc) for tc in calls]
+    if final == original:
+        return
+    for key, tool_id in (("anthropic_content_blocks", _anthropic_tool_id),
+                         ("bedrock_content_blocks", _bedrock_tool_id)):
+        blocks = provider_data.get(key)
+        if not isinstance(blocks, list):
+            continue
+        positions = [i for i, block in enumerate(blocks) if tool_id(block) is not None]
+        if [tool_id(blocks[i]) for i in positions] != original:
+            continue
+        updated = blocks.copy()
+        for i, new_id in zip(positions, final):
+            block = blocks[i]
+            if tool_id(block) != new_id:
+                if key == "anthropic_content_blocks":
+                    updated[i] = {**block, "id": new_id}
+                else:
+                    updated[i] = {**block, "toolUse": {**block["toolUse"], "toolUseId": new_id}}
+        provider_data[key] = updated
+
+
 def replace_native_tool_blocks(provider_data: dict, replacements: dict) -> None:
     """Native providers replay ordered blocks instead of rebuilding them from
     tool_calls. Replace the matching tool block in place, preserving signed

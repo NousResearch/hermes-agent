@@ -363,3 +363,67 @@ async def test_policy_usage_is_fetched_and_rendered_inside_the_owning_profile_sc
 
     monkeypatch.setattr("gateway.slash_commands_status.render_account_usage_lines", broken)
     assert "Acme pooled allowance" not in await runner._handle_usage_command(MagicMock())
+
+
+def _private_usage_runner(monkeypatch, chat_type, *, admin=True, snapshot=True):
+    """Runner with ``privacy.private_account_usage: true`` and a Codex route; records every fetch."""
+    from contextlib import nullcontext
+
+    runner = _make_runner(SK, cached_agent=_make_mock_agent(
+        provider="openai-codex", base_url="https://chatgpt.com/backend-api/codex", api_key="tok"))
+    runner._profile_scope_for_source = lambda source: nullcontext()
+    monkeypatch.setattr("agent.rate_limit_tracker.format_rate_limit_compact", lambda state: "RPM: 50/60")
+    monkeypatch.setattr("gateway.run._load_gateway_config",
+                        lambda config_path=None: {"privacy": {"private_account_usage": True}})
+    policy = SimpleNamespace(enabled=not admin, is_admin=lambda uid: admin)
+    monkeypatch.setattr("gateway.slash_commands_status.policy_for_runner_source", lambda r, s: policy,
+                        raising=False)
+    fetched = []
+    monkeypatch.setattr("gateway.slash_commands_status.fetch_account_usage",
+                        lambda provider, base_url=None, api_key=None: fetched.append(provider) or (
+                            object() if snapshot else None))
+    monkeypatch.setattr("gateway.slash_commands_status.render_account_usage_lines",
+                        lambda snap, markdown=False: ["Plan: Plus (source: openai-codex)", "Weekly resets in 3d"])
+    monkeypatch.setattr("agent.account_usage_nous.nous_usage_lines",
+                        lambda **_kw: fetched.append("nous") or ["Nous credits: $12.00"])
+    redeemed = []
+    monkeypatch.setattr("agent.account_usage.redeem_codex_reset_credit", lambda **kw: redeemed.append(kw))
+
+    def event(args=""):
+        ev = MagicMock()
+        ev.get_command_args.return_value = args
+        ev.source = SimpleNamespace(platform="telegram", chat_type=chat_type, chat_id="-100", user_id="u1")
+        return ev
+    return runner, event, fetched, redeemed
+
+
+@pytest.mark.asyncio
+async def test_private_account_usage_withholds_account_detail_outside_a_private_owner_chat(monkeypatch):
+    """Opted in: a group /usage keeps session stats, never fetches account data and invites the
+    owner to a private chat; /usage reset is refused there without redeeming."""
+    runner, event, fetched, redeemed = _private_usage_runner(monkeypatch, "group")
+
+    result = await runner._handle_usage_command(event())
+    assert "50,000" in result  # session token stats stay
+    assert fetched == [] and "Plan: Plus" not in result and "Nous credits" not in result
+    assert "direct message" in result
+
+    assert "direct message" in await runner._handle_usage_command(event("reset"))
+    assert redeemed == []
+
+    # A DM from a non-owner under an admin policy is withheld the same way.
+    runner, event, fetched, _ = _private_usage_runner(monkeypatch, "dm", admin=False)
+    assert "direct message" in await runner._handle_usage_command(event())
+    assert fetched == []
+
+
+@pytest.mark.asyncio
+async def test_private_account_usage_shows_owner_detail_and_marks_missing_data_unknown(monkeypatch):
+    runner, event, _, _ = _private_usage_runner(monkeypatch, "dm")
+    result = await runner._handle_usage_command(event())
+    assert "Plan: Plus (source: openai-codex)" in result and "Nous credits: $12.00" in result
+    assert "direct message" not in result
+
+    runner, event, _, _ = _private_usage_runner(monkeypatch, "dm", snapshot=False)
+    result = await runner._handle_usage_command(event())
+    assert "unknown" in result.lower() and "openai-codex" in result

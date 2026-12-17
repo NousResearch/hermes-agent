@@ -226,8 +226,21 @@ def policy_for_chat_type(extra: Any, chat_type: Any) -> SlashAccessPolicy:
     return dm_policy if dm_policy.enabled else group_policy
 
 
-__all__ = ["SlashAccessPolicy", "policy_for_chat_type", "policy_for_source", "policy_from_extra"]
+__all__ = ["SlashAccessPolicy", "is_private_chat", "policy_for_chat_type", "policy_for_source", "policy_from_extra"]
 
+
+
+# These adapters use "dm" for a broadcast topic, a channel, or an agent peer: a reply there is
+# published rather than delivered to one person.
+_NOT_PRIVATE_DM_PLATFORMS = frozenset({"ntfy", "raft", "a2a"})
+
+
+def is_private_chat(source: Any) -> bool:
+    """True when a reply to ``source`` reaches one person only: a direct chat with a chat id on a
+    platform whose "dm" really is one-to-one."""
+    platform = str(getattr(getattr(source, "platform", None), "value", getattr(source, "platform", None))).lower()
+    return (getattr(source, "chat_type", None) in {"dm", "private"} and bool(getattr(source, "chat_id", None))
+            and platform not in _NOT_PRIVATE_DM_PLATFORMS)
 
 
 def policy_for_runner_source(runner: Any, source: Any) -> SlashAccessPolicy:

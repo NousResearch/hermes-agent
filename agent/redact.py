@@ -260,10 +260,10 @@ _CLI_LOGIN_P_RE = re.compile(
 )
 _CLI_MYSQL_CLIENTS = r"(?:mysql|mariadb|mysqldump|mariadb-dump|mysqladmin|mysqlcheck|mysqlimport)"
 _CLI_MYSQL_P_RE = re.compile(
-    rf"(?P<flag>\b{_CLI_MYSQL_CLIENTS}\b[^\n;|&]*?\s-p)(?=\S)(?P<value>{_QUOTED_FLAG_VALUE})"
+    rf"(?P<flag>\b{_CLI_MYSQL_CLIENTS}\b(?:[^\n;|&]|\\\r?\n)*?\s-p)(?=\S)(?P<value>{_QUOTED_FLAG_VALUE})"
 )
 _CLI_SSHPASS_P_RE = re.compile(
-    r"(?P<flag>\bsshpass\b[^\n;|&]*?\s-p\s*)"
+    r"(?P<flag>\bsshpass\b(?:[^\n;|&]|\\\r?\n)*?\s-p\s*)"
     rf"(?P<value>{_QUOTED_FLAG_VALUE})"
 )
 # The same flags as quoted argument-list items (``['cmd','-token','x']``, ``["docker", "login", "-p", "x"]``),

@@ -137,18 +137,24 @@ import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
 
 
-/** The Portal/Classic surface split (body, input a11y label, classic-only dictation banner), kept
- *  out of ChatBar's own branch count. `portal` is the simplified composer, not the HUD. */
+/** The Portal/Classic surface split (body, input a11y label and placeholder, classic-only dictation
+ *  banner), kept out of ChatBar's own branch count. `portal` is the simplified composer, not the HUD. */
 function composerSurfaceMode(
   redesigned: boolean,
   hudMode: boolean,
-  labels: { classic: string; hermes: string }
-): { label: string; portal: boolean; showClassicVoiceActivity: boolean } {
+  labels: { classic: string; hermes: string },
+  statusPlaceholder?: string
+): { label: string; placeholder: string; portal: boolean; showClassicVoiceActivity: boolean } {
   if (redesigned && !hudMode) {
-    return { label: labels.hermes, portal: true, showClassicVoiceActivity: false }
+    return {
+      label: labels.hermes,
+      placeholder: statusPlaceholder ?? labels.hermes,
+      portal: true,
+      showClassicVoiceActivity: false
+    }
   }
 
-  return { label: labels.classic, portal: false, showClassicVoiceActivity: true }
+  return { label: labels.classic, placeholder: labels.classic, portal: false, showClassicVoiceActivity: true }
 }
 
 /** The composer's layout branch, kept out of ChatBar's own branch count. */
@@ -702,8 +708,9 @@ export function ChatBar({
 
   // Resting / reconnecting / starting placeholder text, re-rolled only on a real
   // conversation change.
-  const { placeholder, sessionCreated } = useComposerPlaceholder({
+  const { approvalStatusPlaceholder, placeholder, sessionCreated } = useComposerPlaceholder({
     disabled,
+    guidedChat,
     profile,
     reconnecting,
     scope: activeQueueSessionKey,
@@ -1466,6 +1473,7 @@ export function ChatBar({
   const promptSuggestion = usePromptSuggestion({
     attachmentCount: attachments.length,
     blocked: [
+      approvalStatusPlaceholder,
       awaitingInput,
       blockingPrompt,
       compacting,
@@ -1539,10 +1547,12 @@ export function ChatBar({
     />
   )
 
-  const surfaceMode = composerSurfaceMode(redesigned, hudMode, {
-    classic: t.composer.message,
-    hermes: t.composer.messageHermes
-  })
+  const surfaceMode = composerSurfaceMode(
+    redesigned,
+    hudMode,
+    { classic: t.composer.message, hermes: t.composer.messageHermes },
+    approvalStatusPlaceholder
+  )
   const inputWidthClass = composerInputWidthClassFor(redesigned, stacked)
   const blurCompositionHandlers = useEditorBlurComposition({
     activeQueueSessionKey,
@@ -1560,7 +1570,7 @@ export function ChatBar({
       <div
         aria-disabled={inputDisabled ? true : undefined}
         aria-label={surfaceMode.label}
-        aria-placeholder={surfaceMode.label}
+        aria-placeholder={surfaceMode.placeholder}
         {...composerTextEntryProps(touchPointer)}
         {...tapFocus}
         className={cn(
@@ -1822,6 +1832,7 @@ export function ChatBar({
                   {surfaceMode.portal ? (
                     <PortalComposerHost
                       announce={announceComposer}
+                      approvalStatusPlaceholder={approvalStatusPlaceholder}
                       attachments={attachments}
                       autoSpeak={autoSpeak}
                       busy={busy}

@@ -10,6 +10,7 @@ import type { ChatBarState, VoiceActivityState, VoiceStatus } from '../types'
 /** The redesign composer's whole surface. Classic keeps its own tree and never reads this. */
 export interface PortalComposerProps {
   announce: (text: string) => void
+  approvalStatusPlaceholder?: string
   attachments: ComposerAttachment[]
   autoSpeak: boolean
   busy: boolean

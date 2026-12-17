@@ -204,16 +204,18 @@ export function PortalComposer(props: PortalComposerProps) {
   const placeholder = useCyclingPlaceholder({
     agent,
     scopeKey,
-    stopped: placeholderStopped({
-      attachments: attachments.length,
-      busy,
-      conversationActive: conversation.active,
-      dictating,
-      empty,
-      messagesEmpty,
-      scopeKey,
-      touched
-    })
+    stopped:
+      Boolean(props.approvalStatusPlaceholder) ||
+      placeholderStopped({
+        attachments: attachments.length,
+        busy,
+        conversationActive: conversation.active,
+        dictating,
+        empty,
+        messagesEmpty,
+        scopeKey,
+        touched
+      })
   })
 
   if (conversation.active) {
@@ -269,7 +271,13 @@ export function PortalComposer(props: PortalComposerProps) {
         onPointerDownCapture={() => setTouched(true)}
       >
         {input}
-        {view.showPlaceholder && <PortalPlaceholder {...placeholder} />}
+        {view.showPlaceholder && (
+          <PortalPlaceholder
+            {...(props.approvalStatusPlaceholder
+              ? { animated: false, leaving: null, phrase: props.approvalStatusPlaceholder }
+              : placeholder)}
+          />
+        )}
       </div>
       {/* Dictation on: the words stream in under the draft as they are spoken, and stay until the
           transcript takes their place in it (dictation off). Every control stays where it was. */}

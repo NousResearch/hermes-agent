@@ -236,6 +236,97 @@ def _set_allowed(args, allowed: bool) -> int:
     return 0
 
 
+_BROKEN = frozenset({"failed", "expired", "revoked"})
+_LAYER_NAMES = {"org": "Organization policy", "role": "Role policy", "member": "Your own policy"}
+
+
+def _read(fetch: Callable[[], Any]) -> Any:
+    """One read for ``explain``; a failed read is None (shown as unknown), a missing sign-in still raises."""
+    from tools.connectors.gateway.errors import GatewayAuthError, ToolGatewayError
+
+    try:
+        return fetch()
+    except GatewayAuthError:
+        raise
+    except ToolGatewayError:
+        return None
+
+
+def _explain_policy(app: str, tool: str, hints: list[str] | None, policy: Any) -> str:
+    """Print each layer that blocks or cannot be judged; returns "org" (a non-member layer blocks), "member",
+    "unknown" or "allows"."""
+    from tools.connectors.portal.policy import explain_layers
+
+    if policy is None:
+        print("  Policy:   unknown (the policy could not be read)")
+        return "unknown"
+    verdicts = explain_layers(policy.layers, app, tool, hints)
+    for kind, layer_id, verdict, reason in verdicts:
+        if verdict != "allows":
+            name = _LAYER_NAMES[kind] + (f" {layer_id}" if layer_id else "")
+            print(f"  Policy:   {'blocked' if verdict == 'blocks' else 'unknown'}: {name}: {reason}")
+    blockers = {kind for kind, _id, verdict, _reason in verdicts if verdict == "blocks"}
+    if blockers:
+        return "member" if blockers == {"member"} else "org"
+    if any(row[2] == "unknown" for row in verdicts):
+        return "unknown"
+    print("  Policy:   allowed")
+    return "allows"
+
+
+def _explain_account(app: str, alias: str | None) -> set[str] | None:
+    from agent.redact import redact_sensitive_text
+    from tools.connectors.portal.client import PortalConnectorClient
+
+    rows = _read(PortalConnectorClient().list_accounts)
+    if rows is None:
+        print("  Account:  unknown (accounts could not be read)")
+        return None
+    rows = [r for r in rows if str(r.get("connector", "")).lower() == app and not r.get("disabled")]
+    if alias:
+        rows = [_match_named(app, rows, alias)]
+    if not rows:
+        print("  Account:  not connected")
+        return {"not_connected"}
+    for row in rows:
+        reason = redact_sensitive_text(str(row.get("statusReason") or ""), force=True)
+        print(f"  Account:  {_account_name(row)}: {row.get('status', 'unknown')}" + (f" ({reason})" if reason else ""))
+    return {str(row.get("status")) for row in rows}
+
+
+def _explain(args) -> int:
+    """Why one named action can or cannot run: policy, account and provider grant, each on its own line.
+    Read-only: nothing on the portal or the provider changes, and no token is shown."""
+    from tools.connectors.gateway.config import connector_allowed
+    from tools.connectors.portal.client import PortalConnectorClient
+    from tools.tool_labels import app_title
+
+    app, tool = args.app.strip().lower(), args.action.strip()
+    client = PortalConnectorClient()
+    listing = _read(lambda: client.tools(app))
+    found = next((t for t in listing.tools if t.slug == tool), None) if listing is not None else None
+    if listing is not None and found is None:
+        names = ", ".join(sorted(t.slug for t in listing.tools)[:8])
+        _fail(f"{app_title(app)} has no action called {tool!r}." + (f" Some of its actions: {names}." if names else ""))
+    print(f"{app_title(app)} {tool}")
+    if not connector_allowed(app):
+        print("  Agent:    off for this agent (hermes connectors enable " + app + ")")
+    policy = _explain_policy(app, tool, list(found.hints) if found else None, _read(client.policy))
+    statuses = _explain_account(app, args.alias)
+    needs = f"{found.facet} access" if found and found.facet != "unclassified" else "unknown access"
+    print(f"  Provider: unknown: Hermes cannot see which permissions {app_title(app)} granted (this action needs {needs})")
+    if policy == "org":
+        print("Next: ask your organization admin. Reconnecting the account will not lift a policy block.")
+    elif policy == "member":
+        print("Next: your own policy turns this off; turn it back on in Desktop under Connectors.")
+    elif statuses and statuses & (_BROKEN | {"not_connected"}):
+        verb = "connect " + app if statuses == {"not_connected"} else f"connect {app} --reconnect"
+        print(f"Next: the account needs signing in again: hermes connectors {verb}")
+    elif policy == "unknown" or statuses is None:
+        print("Next: some answers are unknown; try again when the portal is reachable.")
+    return 0
+
+
 # Local profile settings: no sign-in needed.
 _LOCAL_ACTIONS: dict[str, Callable[[Any], int]] = {
     "enable": lambda args: _set_allowed(args, True),
@@ -250,6 +341,7 @@ _ACTIONS: dict[str, Callable[[Any], int]] = {
     "connect": _connect,
     "rename": _rename,
     "disconnect": _disconnect,
+    "explain": _explain,
 }
 
 

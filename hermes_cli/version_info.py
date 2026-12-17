@@ -455,7 +455,7 @@ def read_checkout_sha() -> str | None:
     """The running install's commit, re-read now: the stamp's, else ``git rev-parse HEAD``.
 
     Same answer as ``get_code_identity(refresh=True)["sha"]`` for one git call instead of the
-    whole provenance walk (the tag scan alone costs ~0.35 s in a large clone), which the
+    whole provenance walk (its release lookup runs several git calls), which the
     pending-restart check on every CLI start was paying just to compare SHAs. Drops the cached
     identity like that refresh does: the checkout may have moved under this process.
     """

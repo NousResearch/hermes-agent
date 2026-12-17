@@ -53,7 +53,7 @@ def test_branch_does_not_inherit_bot_chat_identity_or_teammate_tools(tmp_path, m
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
     from tests.fixtures.storage_seed import seed_session
-    from tools.message_agent_tool import message_agent_authorized
+    from tools.message_agent_tool import ensure_message_agent_tool, message_agent_authorized
     from tui_gateway import server
 
     home = tmp_path / ".hermes"
@@ -92,7 +92,14 @@ def test_branch_does_not_inherit_bot_chat_identity_or_teammate_tools(tmp_path, m
             if parent._cached_system_prompt is None:
                 _restore_or_build_system_prompt(parent, None, history)
             assert '"NextBot"' in parent._cached_system_prompt
-            assert message_agent_authorized(parent)
+            assert message_agent_authorized(parent) and ensure_message_agent_tool(parent)
+            db.sessions.set_title("parent", "Former Bot Chat")
+            refresh_warm_prompt(parent, None, history)
+            if parent._cached_system_prompt is None:
+                _restore_or_build_system_prompt(parent, None, history)
+            assert not message_agent_authorized(parent) and not ensure_message_agent_tool(parent)
+            assert "message_agent" not in parent.valid_tool_names
+            assert "Capability epoch:" not in parent._cached_system_prompt
         finally:
             parent.close()
 

@@ -4282,6 +4282,7 @@ export const ruOverrides = {
       delegateDone: (done, total) => `Готово: ${done} из ${total}`,
       delegateRunning: count => `Выполняется: ${count}`,
       delegateWaiting: count => `Ожидает: ${count}`,
+      delegateCancelled: count => `Отменено: ${count}`,
       statusError: 'Ошибка',
       statusRecovered: 'Восстановлено',
       statusDone: 'Готово',

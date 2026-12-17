@@ -5146,6 +5146,7 @@ export const en: Translations = {
       delegateDone: (done, total) => `${done} of ${total} done`,
       delegateRunning: count => `${count} running`,
       delegateWaiting: count => `${count} waiting`,
+      delegateCancelled: count => `${count} cancelled`,
       statusError: 'Error',
       statusRecovered: 'Recovered',
       statusDone: 'Done',

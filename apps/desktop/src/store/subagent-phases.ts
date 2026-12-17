@@ -55,8 +55,9 @@ export function recordSubagentPhase(sid: string, item: SubagentProgress) {
     settled: settles ? [...(prev?.settled ?? []), item.taskIndex] : (prev?.settled ?? [])
   }
 
-  const rest = list.filter(entry => entry.key !== key)
-  $subagentPhasesBySession.set({ ...map, [sid]: [...rest, next].slice(-MAX_PHASES_PER_SESSION) })
+  // Phases keep their first-seen order; an update replaces its entry in place.
+  const nextList = prev ? list.map(entry => (entry.key === key ? next : entry)) : [...list, next]
+  $subagentPhasesBySession.set({ ...map, [sid]: nextList.slice(-MAX_PHASES_PER_SESSION) })
 }
 
 export function clearSubagentPhases(sid: string) {

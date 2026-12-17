@@ -33,7 +33,7 @@
     "remark-directive": "4.0.0",
     "remark-gfm": "4.0.1",
     "remark-parse": "11.0.0",
-    "shiki": "4.5.0",
+    "shiki": "4.6.0",
     "tailwindcss": "4.3.3",
     "unified": "11.0.5",
     "unist-util-visit": "5.1.0",

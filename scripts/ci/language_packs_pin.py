@@ -43,7 +43,16 @@ def repin(text: str, sha: str, version: str) -> str:
     return new
 
 
-def open_pin_pr(gh: Gh, sha: str, version: str, summary: str, dry_run: bool = False) -> str:
+def picker_metadata(text: str) -> tuple[str, str]:
+    """Only accept the canonical scalar and block list used by the two reviewed files."""
+    requirements = re.findall(r'(?m)^requires_hermes: "([^"\n]+)"$', text)
+    locales = re.findall(r"(?m)^provides_locales:\n((?:  - [a-z][a-z0-9-]*(?:\n|$))+)(?=^\S|\Z)", text)
+    if len(requirements) != 1 or len(locales) != 1:
+        raise ValueError("expected requires_hermes and provides_locales in canonical form")
+    return requirements[0], locales[0].rstrip()
+
+
+def open_pin_pr(gh: Gh, sha: str, manifest: str, summary: str, dry_run: bool = False) -> str:
     if not _SHA.fullmatch(sha):
         raise ValueError("sha must be a full 40-character lowercase hex commit")
     if dry_run:
@@ -52,6 +61,9 @@ def open_pin_pr(gh: Gh, sha: str, version: str, summary: str, dry_run: bool = Fa
         main = gh("GET", f"repos/{REPO}/git/ref/heads/main")["object"]["sha"]
         entry = gh("GET", f"repos/{REPO}/contents/{ENTRY}", ref=main)
         current = base64.b64decode(entry["content"]).decode()
+    version = manifest_version(manifest)
+    if picker_metadata(current) != picker_metadata(manifest):
+        raise ValueError("pack compatibility or language list changed; update the catalog manually")
     updated = repin(current, sha, version)
     if updated == current:
         return "already pinned to this commit; nothing to do"
@@ -115,8 +127,8 @@ def propose(gh: Gh, dry_run: bool) -> str:
     if not _SHA.fullmatch(sha):
         raise ValueError("invalid pack head")
     manifest = gh("GET", f"repos/{PACKS}/contents/plugin.yaml", ref=sha)
-    version = manifest_version(base64.b64decode(manifest["content"]).decode())
-    return open_pin_pr(gh, sha, version, f"Review the [pack source](https://github.com/{PACKS}/tree/{sha}).", dry_run)
+    text = base64.b64decode(manifest["content"]).decode()
+    return open_pin_pr(gh, sha, text, f"Review the [pack source](https://github.com/{PACKS}/tree/{sha}).", dry_run)
 
 
 if __name__ == "__main__":

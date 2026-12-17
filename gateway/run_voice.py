@@ -428,6 +428,10 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             str(r.id) for r in roles if getattr(r, "id", None) is not None)
         # Serialization drops transport provenance; auth must still follow the receiving bot.
         source._transport_adapter_ref = weakref.ref(adapter)
+        # A bot that speaks is one where access groups govern the server, as its messages are: only a group
+        # naming its id admits it, never a role. Elsewhere spoken turns stay as they were.
+        source.is_bot = getattr(member, "bot", None) is True and access_groups.resolve(
+            getattr(adapter, "gateway_runner", None), source).governed
         return source
 
     def _voice_channel_source(self, adapter, guild_id: int, user_id: int) -> Optional[SessionSource]:

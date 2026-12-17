@@ -34,6 +34,15 @@ def member_role_ids(author, guild, user_id=None):
         return None
 
 
+def cached_bot(guild, user_id) -> bool:
+    """Whether *guild*'s member cache knows *user_id* as a bot: how a voice speaker, who brings no message
+    to classify, is told apart. A speaker missing from the cache is no bot here, and its roles are unknown."""
+    try:
+        return getattr(guild.get_member(int(user_id)), "bot", None) is True
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 class DiscordAuthorizationMixin:
     _client: Any
 
@@ -53,13 +62,14 @@ class DiscordAuthorizationMixin:
     def _access_group_admission(self, user_id, author=None, guild=None, *, is_bot: bool = False):
         """Access groups at intake: ``None`` when *guild* is no governed server (or there is none), and
         the adapter's own allowlists decide; else ``(admitted, via_role)`` for the sender with its roles
-        in *guild* (a guild, or its id; a bot or webhook: listed users only). Only the runner's answer
-        says a server is governed; anything but ``None`` or a pair (a test's mock runner) counts as not
-        governed."""
+        in *guild* (a guild, or its id; a bot or webhook, also one the member cache knows as a bot: listed
+        users only). Only the runner's answer says a server is governed; anything but ``None`` or a pair
+        (a test's mock runner) counts as not governed."""
         intake = getattr(getattr(self, "gateway_runner", None), "_access_group_intake", None)
         scope_id = getattr(guild, "id", guild if isinstance(guild, (int, str)) else None)
         if scope_id is None or not callable(intake):
             return None
+        is_bot = is_bot or cached_bot(guild, user_id)
         roles = None if is_bot else member_role_ids(author, guild, user_id)
         answer = intake(self, scope_id=scope_id, user_id=user_id, role_ids=roles, is_bot=is_bot)
         if not (isinstance(answer, tuple) and len(answer) == 2):

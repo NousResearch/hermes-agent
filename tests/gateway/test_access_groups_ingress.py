@@ -30,7 +30,7 @@ from persistence.core.errors import AuthorityRefusal
 from tests.gateway.test_access_groups import _Adapter, _fresh_log_state  # the latter is autouse
 
 GUILD, OTHER_GUILD = "100000000000000001", "100000000000000009"
-OWNER, MEMBER, STRANGER = "200000000000000002", "300000000000000003", "500000000000000005"
+OWNER, MEMBER, STRANGER, BOT = "200000000000000002", "300000000000000003", "500000000000000005", "400000000000000004"
 CHAT = "700000000000000007"
 EVERYONE = GUILD
 
@@ -290,7 +290,9 @@ async def test_a_voice_speaker_runs_through_the_resolution(home):
     runner._is_duplicate_voice_transcript = lambda *_a: False
     speakers = {int(MEMBER): SimpleNamespace(display_name="m", roles=[SimpleNamespace(id=900000000000000009)]),
                 int(STRANGER): SimpleNamespace(display_name="s", roles=[SimpleNamespace(id=int(GUILD))]),
-                int(OWNER): SimpleNamespace(display_name="o", roles=[])}
+                int(OWNER): SimpleNamespace(display_name="o", roles=[]),
+                # A bot holding the members role: no group names its id, so its speech runs nowhere.
+                int(BOT): SimpleNamespace(display_name="b", bot=True, roles=[SimpleNamespace(id=900000000000000009)])}
     guild = SimpleNamespace(get_member=speakers.get)
     adapter = _adapter(runner)
     adapter._client = SimpleNamespace(get_guild=lambda _gid: guild, get_channel=lambda _cid: None)
@@ -298,7 +300,7 @@ async def test_a_voice_speaker_runs_through_the_resolution(home):
     adapter._voice_sources = {int(GUILD): _inbound(runner, OWNER).to_dict()}  # an operator joined
     adapter.handle_message = AsyncMock()
 
-    for speaker in (MEMBER, STRANGER, OWNER):
+    for speaker in (MEMBER, STRANGER, OWNER, BOT):
         await GatewayVoiceMixin._handle_voice_channel_input(runner, int(GUILD), int(speaker), "hi", adapter=adapter)
 
     handed = [call.args[0].source for call in adapter.handle_message.await_args_list]

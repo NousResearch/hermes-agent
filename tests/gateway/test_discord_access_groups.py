@@ -369,6 +369,65 @@ def test_a_voice_speaker_in_a_governed_server_is_admitted_by_group(world, table)
     assert adapter._is_allowed_user(str(STRANGER), guild=world.guilds[OTHER], is_dm=False) is True
 
 
+class _Speakers:
+    """A voice receiver whose speakers all finished an utterance; each one's audio is as long as its id."""
+
+    def __init__(self, *speakers):
+        self._running, self.speakers = True, speakers
+
+    def check_silence(self):
+        self._running = False
+        return [(uid, b"\x00" * uid) for uid in self.speakers]
+
+    flush_pending = drain_pending = check_silence
+
+    def stop(self):
+        self._running = False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drain", ["listen", "leave", "realtime"])
+async def test_a_bot_speaking_in_voice_is_admitted_only_by_a_group_listing_it(world, table, drain):
+    """A voice speaker brings no message to classify: the server's member cache says whether it is a bot,
+    and a bot is matched by its user id alone, as its messages are, never by a role it holds. The listen
+    loop, the flush on leaving and the realtime microphone admit the same speakers."""
+    adapter, guild = world.adapter, world.guilds[GOVERNED]
+    guild.members[MEMBER] = _member(MEMBER, guild, roles=[MEMBER_ROLE])
+    for uid in (LISTED_BOT, OTHER_BOT):
+        guild.members[uid] = SimpleNamespace(**{**vars(_member(uid, guild, roles=[MEMBER_ROLE])), "bot": True})
+    receiver = _Speakers(MEMBER, OTHER_BOT, LISTED_BOT)
+    adapter._voice_receivers[GOVERNED], adapter._voice_text_channels[GOVERNED] = receiver, 700
+    adapter._process_voice_input, adapter._reset_voice_timeout = AsyncMock(), MagicMock()
+    fed = []
+    if drain == "listen":
+        await adapter._voice_listen_loop(GOVERNED)
+    elif drain == "leave":
+        await adapter.leave_voice_channel(GOVERNED)
+    else:
+        adapter.voice_call_transport._mics[GOVERNED] = SimpleNamespace(feed=fed.extend)
+        adapter.voice_call_transport.feed(GOVERNED, receiver)
+
+    admitted = [len(pcm) for pcm in fed] or [call.args[1] for call in adapter._process_voice_input.await_args_list]
+    assert admitted == [MEMBER, LISTED_BOT]
+
+
+def test_a_spoken_turn_is_a_bots_only_in_a_governed_server(world, table):
+    """The source a bot's utterance runs under says it is a bot where access groups govern the server, so
+    the core and the session authority match it by its id; elsewhere spoken turns stay as they were."""
+    adapter = world.adapter
+    adapter._client.get_channel = lambda _channel_id: None
+    for guild in world.guilds.values():
+        guild.members[OTHER_BOT] = SimpleNamespace(**{**vars(_member(OTHER_BOT, guild, roles=[MEMBER_ROLE])),
+                                                      "bot": True})
+        guild.members[MEMBER] = _member(MEMBER, guild, roles=[MEMBER_ROLE])
+
+    flags = {(guild_id, uid): GatewayRunner._voice_input_source(adapter, guild_id, uid, 700).is_bot
+             for guild_id in (GOVERNED, OTHER) for uid in (OTHER_BOT, MEMBER)}
+
+    assert flags == {(GOVERNED, OTHER_BOT): True, (GOVERNED, MEMBER): False,
+                     (OTHER, OTHER_BOT): False, (OTHER, MEMBER): False}
+
+
 def test_a_platform_event_carries_the_actors_roles_in_this_server(world, table):
     guild = world.guilds[GOVERNED]
     guild.members[MEMBER] = _member(MEMBER, guild, roles=[MEMBER_ROLE])

@@ -39,7 +39,8 @@ from approval.floors import (
     _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
-from approval.project_grants import active_project, grant_project, project_grant_covers, project_scope_enabled
+from approval.project_grants import active_project, grant_project, project_grant_covers
+from approval.project_offer import project_offer as _project_offer, project_offer_fields
 from approval.provenance import allowlisted_result, preapproved_result
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
@@ -1174,12 +1175,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # A manual-only class (an osascript program that can discard unsaved work) is one run too.
     one_shot = smart_denied or manual_only or _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys
     allow_permanent = not one_shot
-    # Project scope: opt-in, terminal commands only, and only where the command's project can be
-    # named now (the local backend's workspace inside a git work tree). The identity offered is the
-    # one a ``project`` answer binds; an answer of ``project`` the gate did not offer counts as once.
-    project_offer = None
-    if spec is _COMMAND_GATE and not one_shot and project_scope_enabled() and _native_viewer_turn():
-        project_offer = active_project()
+    # Project scope (see approval.project_offer): the identity offered is the one a ``project``
+    # answer binds; an answer of ``project`` the gate did not offer counts as once.
+    project_offer = _project_offer(command_gate=spec is _COMMAND_GATE, one_shot=one_shot)
 
     def deny(template: str, outcome: str, **fmt) -> dict:
         breaker = ""
@@ -1246,8 +1244,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 "allow_permanent": not one_shot,
                 "allow_session": not one_shot,
             }
-            if project_offer is not None:
-                data.update(allow_project=True, project_root=project_offer.root)
+            data.update(project_offer_fields(project_offer))
             if smart_denied:
                 data["smart_denied"] = True
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command)
@@ -1627,26 +1624,6 @@ _EXECUTE_CODE_DESCRIPTION = (
     "execute_code script execution. The script can spawn subprocesses or "
     "mutate files without passing through terminal command approval; approval is one-shot for this run."
 )
-
-
-# Native clients that render the folder a ``project`` answer binds (TUI, Desktop). Group chats, API
-# runs, ACP editors and the classic CLI prompt never offer it.
-_PROJECT_SCOPE_SURFACES = frozenset({"tui", "desktop"})
-
-
-def _native_viewer_turn() -> bool:
-    """Project scope is offered only to the local user's own TUI/Desktop: a turn on such a session that
-    is not a delegate child and, on the session authority, is the viewer's own prompt with an approver
-    attached (never a hosted-room task, plugin injection or other producer turn)."""
-    from agent.delegation_context import is_delegated_child_process_context
-    from hermes_cli.plugin_session import session_surface
-    if session_surface() not in _PROJECT_SCOPE_SURFACES or is_delegated_child_process_context():
-        return False
-    try:
-        from gateway.session_policy import active_policy
-    except ImportError:
-        return True
-    return active_policy() is None or approval_context.is_viewer_turn_with_approver()
 
 
 def _is_local_viewer_turn() -> bool:

@@ -15,8 +15,9 @@ use hermes_agent::{
     DEFAULT_MAX_CHECKPOINTS, DenyAllApprovalHandler,
 };
 use hermes_core::{
-    ApprovalMode, GatewayConfig, HermesConfig, HermesError, HermesResult, Message, Role,
-    SecretScope, SessionId, SessionMetadata, ThemeName,
+    ApprovalMode, DEFAULT_PROFILE, GatewayConfig, HermesConfig, HermesError, HermesHome,
+    HermesResult, Message, Role, SecretScope, SessionId, SessionMetadata, ThemeName,
+    validate_profile_name,
 };
 use hermes_cron::{CronExpr, CronScheduler, JobExecutor, MissedRunPolicy, parse_schedule_input};
 use hermes_gateway::{
@@ -41,8 +42,8 @@ use crate::driver::{AgentTuiDriver, InteractiveApprovalHandler};
 use crate::output::{Printer, redact_display_text, redact_value, redacted_config_value};
 use crate::{
     ChatArguments, CheckpointsCommand, Cli, Command, ConfigCommand, CronCommand, GatewayCommand,
-    McpCommand, MemoryCommand, ModelCommand, SessionExportFormat, SessionsCommand, SkillsCommand,
-    ThemeCommand, ToolsCommand, commands_extra, doctor,
+    McpCommand, MemoryCommand, ModelCommand, PairingCommand, ProfileCommand, SessionExportFormat,
+    SessionsCommand, SkillsCommand, ThemeCommand, ToolsCommand, commands_extra, doctor,
 };
 
 /// Maximum Unicode scalar values accepted for `sessions fork --title`.
@@ -53,6 +54,14 @@ const MAX_SESSION_EXPORT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SESSION_EXPORT_MESSAGES: usize = 10_000;
 /// Maximum Unicode scalar values preserved in redacted CLI error messages.
 const MAX_CLI_ERROR_CHARS: usize = 256;
+/// Maximum byte length accepted for strict CLI identifiers (platforms, senders).
+const MAX_CLI_IDENTIFIER_BYTES: usize = 128;
+/// Maximum profile entries returned by `hermes profile list`.
+const MAX_PROFILE_LIST_ENTRIES: usize = 1_000;
+/// Maximum raw directory entries scanned by `hermes profile list`.
+const MAX_PROFILE_SCAN_ENTRIES: usize = 10_000;
+/// Maximum allowlisted pairing entries returned by `hermes pairing list`.
+const MAX_PAIRING_LIST_ENTRIES: usize = 1_000;
 
 /// Execute parsed CLI arguments using `output` for all normal command output.
 pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<()> {
@@ -63,6 +72,8 @@ pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<(
         Some(Command::Model(command)) => run_model(cli, command, &mut printer),
         Some(Command::Tools(command)) => run_tools(cli, command, &mut printer),
         Some(Command::Config(command)) => run_config(cli, command, &mut printer),
+        Some(Command::Profile(command)) => run_profile(cli, command, &mut printer),
+        Some(Command::Pairing(command)) => run_pairing(cli, command, &mut printer),
         Some(Command::Sessions(command)) => run_sessions(cli, command, &mut printer).await,
         Some(Command::Checkpoints(command)) => run_checkpoints(cli, command, &mut printer).await,
         Some(Command::Hooks) => run_hooks(cli, &mut printer),
@@ -1395,6 +1406,464 @@ fn validate_identifier<'a>(raw: &'a str, label: &str) -> HermesResult<&'a str> {
         )));
     }
     Ok(trimmed)
+}
+
+fn validate_strict_identifier<'a>(raw: &'a str, label: &str) -> HermesResult<&'a str> {
+    let trimmed = validate_identifier(raw, label)?;
+    if trimmed.len() > MAX_CLI_IDENTIFIER_BYTES {
+        return Err(HermesError::Validation(format!(
+            "{label} must be at most {MAX_CLI_IDENTIFIER_BYTES} bytes"
+        )));
+    }
+    if trimmed
+        .chars()
+        .any(|character| character.is_whitespace() || matches!(character, '/' | '\\'))
+    {
+        return Err(HermesError::Validation(format!(
+            "{label} must not contain whitespace or path separators"
+        )));
+    }
+    Ok(trimmed)
+}
+
+fn validate_cli_profile_name(raw: &str) -> HermesResult<String> {
+    let trimmed = validate_strict_identifier(raw, "profile name")?;
+    validate_profile_name(trimmed).map_err(|_| {
+        HermesError::Validation(
+            "invalid profile name: expected 1..=64 ASCII [A-Za-z0-9_-] characters".to_owned(),
+        )
+    })
+}
+
+fn validate_active_profile_arg(cli: &Cli) -> HermesResult<String> {
+    if cli
+        .profile
+        .chars()
+        .any(|character| character.is_control() || is_bidi_char(character))
+    {
+        return Err(HermesError::Validation(
+            "profile name must not contain control or bidi characters".to_owned(),
+        ));
+    }
+    if cli.profile.trim().is_empty() {
+        return Ok(DEFAULT_PROFILE.to_owned());
+    }
+    validate_cli_profile_name(&cli.profile)
+}
+
+fn validate_pairing_platform(raw: &str) -> HermesResult<String> {
+    let trimmed = validate_strict_identifier(raw, "platform")?;
+    if !trimmed
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(HermesError::Validation(
+            "invalid platform: expected 1..=128 ASCII [A-Za-z0-9_-] characters".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
+fn validate_pairing_sender(raw: &str) -> HermesResult<&str> {
+    validate_strict_identifier(raw, "sender id")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirProbe {
+    Dir,
+    Missing,
+    Symlink,
+    NotDir,
+}
+
+fn probe_dir_nofollow(path: &Path) -> HermesResult<DirProbe> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Ok(DirProbe::Symlink),
+        Ok(meta) if meta.is_dir() => Ok(DirProbe::Dir),
+        Ok(_) => Ok(DirProbe::NotDir),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(DirProbe::Missing),
+        Err(error) => Err(HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("inspect directory: {}", error.kind()),
+        ))),
+    }
+}
+
+fn path_is_real_file(path: &Path) -> HermesResult<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(!meta.file_type().is_symlink() && meta.is_file()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("inspect file: {}", error.kind()),
+        ))),
+    }
+}
+
+fn reject_symlink_or_nonregular_file(path: &Path, label: &str) -> HermesResult<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(HermesError::Security(format!("refusing symlink {label}")))
+        }
+        Ok(meta) if !meta.is_file() => Err(HermesError::Validation(format!(
+            "{label} must be a regular file"
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("inspect {label}: {}", error.kind()),
+        ))),
+    }
+}
+
+fn run_profile(cli: &Cli, command: &ProfileCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let active = validate_active_profile_arg(cli)?;
+    match command {
+        ProfileCommand::Current => {
+            if printer.json {
+                printer.value(&json!({ "profile": active }))
+            } else {
+                printer.line(&active)
+            }
+        }
+        ProfileCommand::List => {
+            let base_home = HermesHome::resolve(cli.home.as_deref(), Some(DEFAULT_PROFILE))
+                .map_err(|err| redact_cli_error(err, &SecretScope::in_memory()))?;
+            run_profile_list(base_home.root(), &active, MAX_PROFILE_LIST_ENTRIES, printer)
+        }
+        ProfileCommand::Show { name } => {
+            let target = match name.as_deref() {
+                Some(raw) => validate_cli_profile_name(raw)?,
+                None => active.clone(),
+            };
+            let base_home = HermesHome::resolve(cli.home.as_deref(), Some(DEFAULT_PROFILE))
+                .map_err(|err| redact_cli_error(err, &SecretScope::in_memory()))?;
+            run_profile_show(&base_home, &active, &target, printer)
+        }
+    }
+}
+
+fn insert_bounded_name(
+    names: &mut BTreeSet<String>,
+    candidate: String,
+    limit: usize,
+    truncated: &mut bool,
+) {
+    if names.contains(&candidate) {
+        return;
+    }
+    if names.len() < limit {
+        names.insert(candidate);
+        return;
+    }
+    *truncated = true;
+    if names.last().is_some_and(|largest| candidate < *largest) {
+        let _ = names.pop_last();
+        names.insert(candidate);
+    }
+}
+
+fn run_profile_list(
+    base_dir: &Path,
+    active: &str,
+    limit: usize,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let base_is_dir = probe_dir_nofollow(base_dir)? == DirProbe::Dir;
+    let mut names = BTreeSet::new();
+    let mut truncated = false;
+    if active == DEFAULT_PROFILE || base_is_dir {
+        insert_bounded_name(
+            &mut names,
+            DEFAULT_PROFILE.to_owned(),
+            limit,
+            &mut truncated,
+        );
+    }
+    if base_is_dir {
+        let profiles_dir = base_dir.join("profiles");
+        if probe_dir_nofollow(&profiles_dir)? == DirProbe::Dir {
+            let reader = fs::read_dir(&profiles_dir).map_err(|error| {
+                HermesError::Io(std::io::Error::new(
+                    error.kind(),
+                    format!("read profiles directory: {}", error.kind()),
+                ))
+            })?;
+            for (scanned, entry) in reader.enumerate() {
+                if scanned >= MAX_PROFILE_SCAN_ENTRIES {
+                    truncated = true;
+                    break;
+                }
+                let Ok(entry) = entry else {
+                    continue;
+                };
+                let raw_name = entry.file_name();
+                let Some(name_str) = raw_name.to_str() else {
+                    continue;
+                };
+                if validate_profile_name(name_str).is_err() {
+                    continue;
+                }
+                if probe_dir_nofollow(&entry.path())? != DirProbe::Dir {
+                    continue;
+                }
+                insert_bounded_name(&mut names, name_str.to_owned(), limit, &mut truncated);
+            }
+        }
+    }
+    if printer.json {
+        let rows: Vec<Value> = names
+            .iter()
+            .map(|name| json!({ "name": name, "active": name == active }))
+            .collect();
+        return printer.value(&json!({
+            "active": active,
+            "count": rows.len(),
+            "truncated": truncated,
+            "profiles": rows,
+        }));
+    }
+    if names.is_empty() {
+        return printer.line("No profiles found.");
+    }
+    for name in &names {
+        if name == active {
+            printer.line(&format!("* {name} (active)"))?;
+        } else {
+            printer.line(&format!("  {name}"))?;
+        }
+    }
+    if truncated {
+        printer.line(&format!("Output truncated at {limit} profile(s)."))?;
+    }
+    Ok(())
+}
+
+fn run_profile_show(
+    base_home: &HermesHome,
+    active: &str,
+    target: &str,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let base_root = base_home.root();
+    let (target_home, dir_exists) = if target == DEFAULT_PROFILE {
+        let exists = match probe_dir_nofollow(base_root)? {
+            DirProbe::Dir => true,
+            DirProbe::Missing => false,
+            DirProbe::Symlink => {
+                return Err(HermesError::Security(
+                    "refusing symlink profile directory".to_owned(),
+                ));
+            }
+            DirProbe::NotDir => {
+                return Err(HermesError::Validation(
+                    "profile root must be a directory".to_owned(),
+                ));
+            }
+        };
+        (base_home.clone(), exists)
+    } else {
+        let profiles_dir = base_root.join("profiles");
+        let dir_probe = match probe_dir_nofollow(base_root)? {
+            DirProbe::Dir => match probe_dir_nofollow(&profiles_dir)? {
+                DirProbe::Dir => probe_dir_nofollow(&profiles_dir.join(target))?,
+                DirProbe::Missing | DirProbe::NotDir => DirProbe::Missing,
+                DirProbe::Symlink => DirProbe::Symlink,
+            },
+            DirProbe::Symlink => DirProbe::Symlink,
+            DirProbe::Missing | DirProbe::NotDir => DirProbe::Missing,
+        };
+        match dir_probe {
+            DirProbe::Dir => (HermesHome::new(profiles_dir.join(target), target)?, true),
+            DirProbe::Symlink => {
+                return Err(HermesError::Security(
+                    "refusing symlink profile directory".to_owned(),
+                ));
+            }
+            DirProbe::Missing | DirProbe::NotDir => {
+                return Err(HermesError::NotFound("profile not found".to_owned()));
+            }
+        }
+    };
+    let (config_exists, db_exists) = if dir_exists {
+        (
+            path_is_real_file(&target_home.config_file())?,
+            path_is_real_file(&target_home.db_file())?,
+        )
+    } else {
+        (false, false)
+    };
+    let is_active = target == active;
+    if printer.json {
+        return printer.value(&json!({
+            "name": target,
+            "active": is_active,
+            "directory_exists": dir_exists,
+            "config_exists": config_exists,
+            "db_exists": db_exists,
+        }));
+    }
+    printer.line(&format!("profile: {target}"))?;
+    printer.line(&format!("active: {is_active}"))?;
+    printer.line(&format!("directory_exists: {dir_exists}"))?;
+    printer.line(&format!("config_exists: {config_exists}"))?;
+    printer.line(&format!("db_exists: {db_exists}"))
+}
+
+fn run_pairing(cli: &Cli, command: &PairingCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let _active = validate_active_profile_arg(cli)?;
+    match command {
+        PairingCommand::List { platform } => {
+            let filter = platform
+                .as_deref()
+                .map(validate_pairing_platform)
+                .transpose()?;
+            let environment = Environment::load(cli)
+                .map_err(|err| redact_cli_error(err, &SecretScope::in_memory()))?;
+            let config = environment
+                .effective_config(cli)
+                .map_err(|err| redact_cli_error(err, &environment.secrets))?;
+            run_pairing_list(
+                &config,
+                &environment.secrets,
+                filter.as_deref(),
+                MAX_PAIRING_LIST_ENTRIES,
+                printer,
+            )
+        }
+        PairingCommand::Revoke {
+            platform,
+            sender_id,
+        } => {
+            let platform = validate_pairing_platform(platform)?;
+            let sender_id = validate_pairing_sender(sender_id)?;
+            let environment = Environment::load(cli)
+                .map_err(|err| redact_cli_error(err, &SecretScope::in_memory()))?;
+            run_pairing_revoke(&environment, &platform, sender_id, printer)
+        }
+    }
+}
+
+fn run_pairing_list(
+    config: &HermesConfig,
+    secrets: &SecretScope,
+    platform_filter: Option<&str>,
+    limit: usize,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let mut unique: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut ignored_bare_count: usize = 0;
+    for raw in &config.gateway.allow_from {
+        if let Some((platform, sender)) = raw.split_once(':')
+            && !platform.is_empty()
+            && !sender.is_empty()
+        {
+            if platform_filter.is_some_and(|want| want != platform) {
+                continue;
+            }
+            unique.insert((platform.to_owned(), sender.to_owned()));
+        } else {
+            ignored_bare_count = ignored_bare_count.saturating_add(1);
+        }
+    }
+    let total_count = unique.len();
+    let truncated = total_count > limit;
+    let visible: Vec<(String, String)> = unique
+        .into_iter()
+        .take(limit)
+        .map(|(platform, sender)| {
+            (
+                scrub_cli_text(&platform, secrets, true),
+                scrub_cli_text(&sender, secrets, true),
+            )
+        })
+        .collect();
+    let pairing_secret_configured = secrets.get("HERMES_PAIRING_SECRET").is_some();
+    let allow_admin_from_count = config.gateway.allow_admin_from.len();
+    if printer.json {
+        let rows: Vec<Value> = visible
+            .iter()
+            .map(|(platform, sender)| json!({ "platform": platform, "sender_id": sender }))
+            .collect();
+        return printer.value(&json!({
+            "source": "gateway.allow_from",
+            "platform_filter": platform_filter,
+            "count": rows.len(),
+            "total_count": total_count,
+            "truncated": truncated,
+            "ignored_bare_count": ignored_bare_count,
+            "allow_admin_from_count": allow_admin_from_count,
+            "pairing_secret_configured": pairing_secret_configured,
+            "pending_codes_ephemeral": true,
+            "pending_count": 0,
+            "entries": rows,
+        }));
+    }
+    if visible.is_empty() {
+        if let Some(filter) = platform_filter {
+            printer.line(&format!(
+                "No allowlisted paired senders configured for platform {filter}."
+            ))?;
+        } else {
+            printer.line("No allowlisted paired senders configured.")?;
+        }
+    } else {
+        for (platform, sender) in &visible {
+            printer.line(&format!("{platform}:{sender}"))?;
+        }
+    }
+    if truncated {
+        printer.line(&format!(
+            "Output truncated at {limit} of {total_count} entries."
+        ))?;
+    }
+    printer.line(&format!(
+        "Admin entries: {allow_admin_from_count} | pairing secret configured: {pairing_secret_configured} | ignored bare entries: {ignored_bare_count}"
+    ))?;
+    printer.line(
+        "Note: pending PairingGate codes and runtime-paired sessions are ephemeral in-memory in `hermes gateway serve` and are not persisted.",
+    )
+}
+
+fn run_pairing_revoke(
+    environment: &Environment,
+    platform: &str,
+    sender_id: &str,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let target = format!("{platform}:{sender_id}");
+    let mut config = environment.config.clone();
+    let before = config.gateway.allow_from.len();
+    config.gateway.allow_from.retain(|entry| entry != &target);
+    let removed = before.saturating_sub(config.gateway.allow_from.len());
+    if removed == 0 {
+        return Err(HermesError::NotFound(
+            "allowlisted sender not found".to_owned(),
+        ));
+    }
+    reject_symlink_or_nonregular_file(&environment.home.config_file(), "config file")?;
+    environment
+        .save_config(&config)
+        .map_err(|err| redact_cli_error(err, &environment.secrets))?;
+    let safe_platform = scrub_cli_text(platform, &environment.secrets, true);
+    let safe_sender = scrub_cli_text(sender_id, &environment.secrets, true);
+    if printer.json {
+        printer.value(&json!({
+            "revoked": true,
+            "platform": safe_platform,
+            "sender_id": safe_sender,
+            "removed_count": removed,
+            "note": "Removed from durable gateway.allow_from; any active in-memory PairingGate session clears on gateway restart.",
+        }))
+    } else {
+        printer.line(&format!(
+            "Revoked allowlisted sender {safe_platform}:{safe_sender} (removed {removed})."
+        ))?;
+        printer.line(
+            "Note: active in-memory PairingGate sessions in a running gateway clear on restart.",
+        )
+    }
 }
 
 fn scrub_error_text(text: &str, secrets: &SecretScope) -> String {
@@ -3642,6 +4111,397 @@ mod cli_parity_tests {
             assert_eq!(val["total_interceptors"], total);
             assert_eq!(val["custom_interceptors"], expected_custom);
             assert_eq!(val["plan_gate"], expected_gate);
+        }
+    }
+
+    #[test]
+    fn cli_parses_profile_and_pairing_subcommands() {
+        let list_cli = Cli::try_parse_from(["hermes", "--json", "profile", "list"]).unwrap();
+        assert!(list_cli.json);
+        assert!(matches!(
+            list_cli.command,
+            Some(Command::Profile(ProfileCommand::List))
+        ));
+
+        let current_cli =
+            Cli::try_parse_from(["hermes", "--profile", "work", "profile", "current"]).unwrap();
+        assert_eq!(current_cli.profile, "work");
+        assert!(matches!(
+            current_cli.command,
+            Some(Command::Profile(ProfileCommand::Current))
+        ));
+
+        let show_default = Cli::try_parse_from(["hermes", "profile", "show"]).unwrap();
+        assert!(matches!(
+            show_default.command,
+            Some(Command::Profile(ProfileCommand::Show { name: None }))
+        ));
+
+        let show_named = Cli::try_parse_from(["hermes", "profile", "show", "ops-1"]).unwrap();
+        assert!(matches!(
+            show_named.command,
+            Some(Command::Profile(ProfileCommand::Show { ref name }))
+                if name.as_deref() == Some("ops-1")
+        ));
+
+        let pairing_list = Cli::try_parse_from([
+            "hermes",
+            "--json",
+            "pairing",
+            "list",
+            "--platform",
+            "telegram",
+        ])
+        .unwrap();
+        assert!(pairing_list.json);
+        assert!(matches!(
+            pairing_list.command,
+            Some(Command::Pairing(PairingCommand::List { ref platform }))
+                if platform.as_deref() == Some("telegram")
+        ));
+
+        let pairing_revoke =
+            Cli::try_parse_from(["hermes", "pairing", "revoke", "telegram", "42"]).unwrap();
+        assert!(matches!(
+            pairing_revoke.command,
+            Some(Command::Pairing(PairingCommand::Revoke {
+                ref platform,
+                ref sender_id,
+            })) if platform == "telegram" && sender_id == "42"
+        ));
+    }
+
+    #[tokio::test]
+    async fn profile_list_current_and_show_filter_invalid_symlinks_and_omit_secrets() {
+        let (dir, _home, _store) = seed_test_profile();
+        let profiles_dir = dir.path().join("profiles");
+        fs::create_dir_all(profiles_dir.join("alpha")).unwrap();
+        fs::create_dir_all(profiles_dir.join("zeta")).unwrap();
+        fs::create_dir_all(profiles_dir.join(".hidden-bad")).unwrap();
+        fs::create_dir_all(profiles_dir.join("bad space")).unwrap();
+        fs::write(profiles_dir.join("not-a-dir"), b"file").unwrap();
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), profiles_dir.join("sym-link")).unwrap();
+        }
+        HermesConfig::default()
+            .save_atomic(&profiles_dir.join("alpha").join("config.yaml"))
+            .unwrap();
+
+        let mut json_buf = Vec::new();
+        execute(
+            &test_cli(&dir, &["--json", "profile", "list"]),
+            &mut json_buf,
+        )
+        .await
+        .unwrap();
+        let raw = String::from_utf8(json_buf).unwrap();
+        assert!(!raw.contains(OPAQUE_SECRET));
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["active"], PROFILE_NAME);
+        assert_eq!(parsed["truncated"], false);
+        let items = parsed["profiles"].as_array().unwrap();
+        let names: Vec<&str> = items
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["alpha", "default", PROFILE_NAME, "zeta"]);
+        assert!(
+            items.iter().any(|item| {
+                item["name"] == PROFILE_NAME && item["active"] == Value::Bool(true)
+            })
+        );
+
+        // Text list marks active profile.
+        let mut text_buf = Vec::new();
+        execute(&test_cli(&dir, &["profile", "list"]), &mut text_buf)
+            .await
+            .unwrap();
+        let text = String::from_utf8(text_buf).unwrap();
+        assert!(
+            text.contains(&format!("* {PROFILE_NAME} (active)")),
+            "{text}"
+        );
+        assert!(!text.contains("sym-link"));
+        assert!(!text.contains("not-a-dir"));
+        assert!(!text.contains(".hidden-bad"));
+
+        // `profile current` prints active profile name.
+        let mut cur_buf = Vec::new();
+        execute(&test_cli(&dir, &["profile", "current"]), &mut cur_buf)
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8(cur_buf).unwrap().trim(), PROFILE_NAME);
+
+        // `profile show` for named, default, invalid (without echoing input), symlink, and missing.
+        let mut show_buf = Vec::new();
+        execute(
+            &test_cli(&dir, &["--json", "profile", "show", "alpha"]),
+            &mut show_buf,
+        )
+        .await
+        .unwrap();
+        let show_val: Value = serde_json::from_slice(&show_buf).unwrap();
+        assert_eq!(show_val["name"], "alpha");
+        assert_eq!(show_val["active"], false);
+        assert_eq!(show_val["directory_exists"], true);
+        assert_eq!(show_val["config_exists"], true);
+        assert_eq!(show_val["db_exists"], false);
+
+        let mut show_active = Vec::new();
+        execute(
+            &test_cli(&dir, &["--json", "profile", "show"]),
+            &mut show_active,
+        )
+        .await
+        .unwrap();
+        let active_raw = String::from_utf8(show_active).unwrap();
+        assert!(!active_raw.contains(OPAQUE_SECRET));
+        let active_val: Value = serde_json::from_str(&active_raw).unwrap();
+        assert_eq!(active_val["name"], PROFILE_NAME);
+        assert_eq!(active_val["active"], true);
+        assert_eq!(active_val["db_exists"], true);
+
+        let mut show_default = Vec::new();
+        execute(
+            &test_cli(&dir, &["--json", "profile", "show", "default"]),
+            &mut show_default,
+        )
+        .await
+        .unwrap();
+        let default_val: Value = serde_json::from_slice(&show_default).unwrap();
+        assert_eq!(default_val["name"], "default");
+        assert_eq!(default_val["directory_exists"], true);
+
+        let bad_secret_name = format!("../{OPAQUE_SECRET}");
+        let mut buf = Vec::new();
+        let err = execute(
+            &test_cli(&dir, &["profile", "show", &bad_secret_name]),
+            &mut buf,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, HermesError::Validation(_)));
+        assert!(!err.to_string().contains(OPAQUE_SECRET), "{err}");
+
+        let mut buf = Vec::new();
+        assert!(matches!(
+            execute(
+                &test_cli(&dir, &["profile", "show", "missing-prof"]),
+                &mut buf
+            )
+            .await
+            .unwrap_err(),
+            HermesError::NotFound(_)
+        ));
+
+        #[cfg(unix)]
+        {
+            let mut buf = Vec::new();
+            assert!(matches!(
+                execute(&test_cli(&dir, &["profile", "show", "sym-link"]), &mut buf)
+                    .await
+                    .unwrap_err(),
+                HermesError::Security(_)
+            ));
+        }
+
+        // Bounded truncation returns deterministically sorted smallest names.
+        let mut trunc_buf = Vec::new();
+        let mut printer = Printer::new(&mut trunc_buf, true);
+        run_profile_list(dir.path(), PROFILE_NAME, 2, &mut printer).unwrap();
+        let trunc_val: Value = serde_json::from_slice(&trunc_buf).unwrap();
+        assert_eq!(trunc_val["count"], 2);
+        assert_eq!(trunc_val["truncated"], true);
+        let trunc_names: Vec<&str> = trunc_val["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(trunc_names, vec!["alpha", "default"]);
+    }
+
+    #[tokio::test]
+    async fn pairing_list_sorts_filters_redacts_and_handles_empty() {
+        const PAIRING_SECRET: &str = "opaque-pairing-hmac-771234";
+        let (dir, home, _store) = seed_test_profile();
+        let mut env_file = OpenOptions::new()
+            .append(true)
+            .open(home.env_file())
+            .unwrap();
+        writeln!(env_file, "HERMES_PAIRING_SECRET={PAIRING_SECRET}").unwrap();
+        drop(env_file);
+
+        // Missing config.yaml returns empty list cleanly.
+        let mut empty_buf = Vec::new();
+        execute(
+            &test_cli(&dir, &["--json", "pairing", "list"]),
+            &mut empty_buf,
+        )
+        .await
+        .unwrap();
+        let empty_raw = String::from_utf8(empty_buf).unwrap();
+        assert!(!empty_raw.contains(PAIRING_SECRET));
+        let empty_val: Value = serde_json::from_str(&empty_raw).unwrap();
+        assert_eq!(empty_val["count"], 0);
+        assert_eq!(empty_val["pairing_secret_configured"], true);
+        assert_eq!(empty_val["pending_codes_ephemeral"], true);
+
+        // Seed durable gateway.allow_from (including bare entry, duplicate, and secret leak).
+        let mut cfg = HermesConfig::default();
+        cfg.gateway.allow_from = vec![
+            "webhook:bob".to_owned(),
+            "telegram:42".to_owned(),
+            "telegram:42".to_owned(),
+            format!("telegram:{PAIRING_SECRET}"),
+            "bare-ignored".to_owned(),
+        ];
+        cfg.gateway.allow_admin_from = vec!["admin-1".to_owned()];
+        cfg.save_atomic(&home.config_file()).unwrap();
+
+        let mut list_buf = Vec::new();
+        execute(
+            &test_cli(&dir, &["--json", "pairing", "list"]),
+            &mut list_buf,
+        )
+        .await
+        .unwrap();
+        let list_raw = String::from_utf8(list_buf).unwrap();
+        assert!(!list_raw.contains(PAIRING_SECRET), "{list_raw}");
+        assert!(!list_raw.contains("bare-ignored"), "{list_raw}");
+        assert!(!list_raw.contains("admin-1"), "{list_raw}");
+        let list_val: Value = serde_json::from_str(&list_raw).unwrap();
+        assert_eq!(list_val["count"], 3);
+        assert_eq!(list_val["ignored_bare_count"], 1);
+        assert_eq!(list_val["allow_admin_from_count"], 1);
+        let entries = list_val["entries"].as_array().unwrap();
+        assert_eq!(entries[0]["platform"], "telegram");
+        assert_eq!(entries[0]["sender_id"], "42");
+        assert_eq!(entries[1]["platform"], "telegram");
+        assert_eq!(entries[1]["sender_id"], "[REDACTED]");
+        assert_eq!(entries[2]["platform"], "webhook");
+        assert_eq!(entries[2]["sender_id"], "bob");
+
+        // Filter by platform (case-insensitive normalized).
+        let mut filtered_buf = Vec::new();
+        execute(
+            &test_cli(
+                &dir,
+                &["--json", "pairing", "list", "--platform", "WEBHOOK"],
+            ),
+            &mut filtered_buf,
+        )
+        .await
+        .unwrap();
+        let filtered_val: Value = serde_json::from_slice(&filtered_buf).unwrap();
+        assert_eq!(filtered_val["count"], 1);
+        assert_eq!(filtered_val["entries"][0]["sender_id"], "bob");
+    }
+
+    #[tokio::test]
+    async fn pairing_revoke_validates_persists_atomically_and_refuses_symlinks() {
+        const PAIRING_SECRET: &str = "opaque-pairing-hmac-771234";
+        let (dir, home, _store) = seed_test_profile();
+        let mut cfg = HermesConfig::default();
+        cfg.gateway.allow_from = vec![
+            "webhook:bob".to_owned(),
+            "telegram:42".to_owned(),
+            "telegram:42".to_owned(),
+        ];
+        cfg.save_atomic(&home.config_file()).unwrap();
+
+        // Invalid platform / sender IDs fail without echoing input.
+        let long_id = "x".repeat(MAX_CLI_IDENTIFIER_BYTES + 1);
+        for bad_plat in ["", "bad/plat", "bad:plat", "bad plat", "bad\x00", &long_id] {
+            let mut buf = Vec::new();
+            let err = execute(
+                &test_cli(&dir, &["pairing", "list", "--platform", bad_plat]),
+                &mut buf,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, HermesError::Validation(_)));
+            if !bad_plat.is_empty() {
+                assert!(!err.to_string().contains(bad_plat), "{err}");
+            }
+        }
+        let secret_bad_sender = format!("bad/{PAIRING_SECRET}");
+        let mut buf = Vec::new();
+        let err = execute(
+            &test_cli(&dir, &["pairing", "revoke", "telegram", &secret_bad_sender]),
+            &mut buf,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, HermesError::Validation(_)));
+        assert!(!err.to_string().contains(PAIRING_SECRET), "{err}");
+
+        // Revoke existing entry removes duplicates and persists atomically; missing -> NotFound.
+        let mut rev_buf = Vec::new();
+        execute(
+            &test_cli(&dir, &["--json", "pairing", "revoke", "telegram", "42"]),
+            &mut rev_buf,
+        )
+        .await
+        .unwrap();
+        let rev_val: Value = serde_json::from_slice(&rev_buf).unwrap();
+        assert_eq!(rev_val["revoked"], true);
+        assert_eq!(rev_val["removed_count"], 2);
+        let reloaded = HermesConfig::load(&home.config_file()).unwrap();
+        assert!(
+            !reloaded
+                .gateway
+                .allow_from
+                .iter()
+                .any(|e| e == "telegram:42")
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(home.config_file())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let mut buf = Vec::new();
+        assert!(matches!(
+            execute(
+                &test_cli(&dir, &["pairing", "revoke", "telegram", "42"]),
+                &mut buf
+            )
+            .await
+            .unwrap_err(),
+            HermesError::NotFound(_)
+        ));
+
+        // Refuse symlink and non-regular (directory) config.yaml on list.
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("other.yaml");
+            fs::write(&target, b"").unwrap();
+            fs::remove_file(home.config_file()).unwrap();
+            std::os::unix::fs::symlink(&target, home.config_file()).unwrap();
+            let mut buf = Vec::new();
+            assert!(matches!(
+                execute(&test_cli(&dir, &["pairing", "list"]), &mut buf)
+                    .await
+                    .unwrap_err(),
+                HermesError::Security(_)
+            ));
+            fs::remove_file(home.config_file()).unwrap();
+            fs::create_dir(home.config_file()).unwrap();
+            let mut buf = Vec::new();
+            assert!(
+                execute(&test_cli(&dir, &["pairing", "list"]), &mut buf)
+                    .await
+                    .is_err()
+            );
         }
     }
 }

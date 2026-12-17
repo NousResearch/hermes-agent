@@ -98,6 +98,12 @@ pub(crate) enum Command {
     /// Read and atomically mutate profile configuration.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Inspect configured local profiles without reading secrets.
+    #[command(subcommand)]
+    Profile(ProfileCommand),
+    /// Inspect and revoke durable gateway pairing allowlist entries.
+    #[command(subcommand)]
+    Pairing(PairingCommand),
     /// Manage persisted chat sessions and backups.
     #[command(subcommand)]
     Sessions(SessionsCommand),
@@ -215,6 +221,38 @@ pub(crate) enum ConfigCommand {
     },
     /// Print the active profile's `config.yaml` path.
     Path,
+}
+
+/// Local profile inspection commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ProfileCommand {
+    /// List known local profiles and mark the active profile.
+    List,
+    /// Print the active profile name.
+    Current,
+    /// Show secret-free metadata for the active or named profile.
+    Show {
+        /// Optional profile name (defaults to the active profile).
+        name: Option<String>,
+    },
+}
+
+/// Durable gateway pairing allowlist commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum PairingCommand {
+    /// List durable `gateway.allow_from` sender entries (pending codes are in-memory only).
+    List {
+        /// Filter entries to a single platform name (e.g. `telegram`, `webhook`).
+        #[arg(long, value_name = "PLATFORM")]
+        platform: Option<String>,
+    },
+    /// Remove a `platform:sender_id` entry from durable `gateway.allow_from` in `config.yaml`.
+    Revoke {
+        /// Platform name (e.g. `telegram`, `webhook`).
+        platform: String,
+        /// Platform-scoped sender identifier.
+        sender_id: String,
+    },
 }
 
 /// Persisted session commands.

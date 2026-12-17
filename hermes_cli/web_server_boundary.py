@@ -8,6 +8,7 @@ DNS-rebinding Host check and gate decision. ``hermes_cli.web_server`` and
 """
 
 import hmac
+import ipaddress
 import os
 import re
 import urllib.parse
@@ -182,7 +183,19 @@ def _is_accepted_host(
 #: Cloudflare, Akamai). Any one of them means the request did not come straight from a local client.
 _RELAY_HEADERS = frozenset({
     "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port",
-    "x-forwarded-server", "x-real-ip", "cf-connecting-ip", "cf-ray", "true-client-ip", "via"})
+    "x-forwarded-server", "x-forwarded-prefix", "x-real-ip", "cf-connecting-ip", "cf-ray",
+    "true-client-ip", "via"})
+
+
+def _is_loopback_peer_host(host: str) -> bool:
+    if host in _LOOPBACK_HOSTS:
+        return True
+    # A dual-stack :: listener reports IPv4 peers as IPv4-mapped IPv6 addresses.
+    try:
+        mapped = ipaddress.IPv6Address(host).ipv4_mapped
+    except ValueError:
+        return False
+    return mapped is not None and str(mapped) in _LOOPBACK_HOSTS
 
 
 def is_direct_loopback_request(conn) -> bool:
@@ -196,10 +209,13 @@ def is_direct_loopback_request(conn) -> bool:
     A local relay that rewrites Host and adds no forwarding header is indistinguishable from a local
     client and still passes: plain TCP forwarding (``ssh -L``, ``socat``) adds none to begin with,
     and a proxy can be set to strip them. Gate only values that are safe to leak that way."""
-    peer = conn.scope.get("hermes.gateway_socket_peer") or conn.scope.get("client")
+    # A saved but unknown socket peer must not inherit a proxy-rewritten client.
+    peer = (conn.scope["hermes.gateway_socket_peer"] if "hermes.gateway_socket_peer" in conn.scope
+            else conn.scope.get("client"))
     headers = conn.headers
-    return (bool(peer) and peer[0] in _LOOPBACK_HOSTS
-            and _host_header_hostname(headers.get("host", "")) in _LOOPBACK_HOST_VALUES
+    hosts = headers.getlist("host")
+    return (bool(peer) and _is_loopback_peer_host(peer[0])
+            and len(hosts) == 1 and _host_header_hostname(hosts[0]) in _LOOPBACK_HOST_VALUES
             and not any(name.lower() in _RELAY_HEADERS for name in headers.keys()))
 
 

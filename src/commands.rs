@@ -1,18 +1,20 @@
 //! Command dispatch for interactive chat, headless turns, and management surfaces.
 
 use std::collections::BTreeSet;
-use std::io::Write;
-use std::path::PathBuf;
+use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
-use hermes_agent::{AllowAllApprovalHandler, ApprovalHandler};
+use hermes_agent::{AllowAllApprovalHandler, ApprovalHandler, DenyAllApprovalHandler};
 use hermes_core::{
-    ApprovalMode, GatewayConfig, HermesConfig, HermesError, HermesResult, SecretScope, SessionId,
-    ThemeName,
+    ApprovalMode, GatewayConfig, HermesConfig, HermesError, HermesResult, Message, Role,
+    SecretScope, SessionId, SessionMetadata, ThemeName,
 };
-use hermes_cron::{CronExpr, CronScheduler, MissedRunPolicy, parse_schedule_input};
+use hermes_cron::{CronExpr, CronScheduler, JobExecutor, MissedRunPolicy, parse_schedule_input};
 use hermes_gateway::{
     GatewayApprovalBroker, GatewayState, SessionTurnCoordinator, TelegramAdapter, TelegramPoller,
     TelegramPollerConfig, TurnControls,
@@ -35,9 +37,16 @@ use crate::driver::{AgentTuiDriver, InteractiveApprovalHandler};
 use crate::output::{Printer, redact_display_text, redact_value, redacted_config_value};
 use crate::{
     ChatArguments, Cli, Command, ConfigCommand, CronCommand, GatewayCommand, McpCommand,
-    MemoryCommand, ModelCommand, SessionsCommand, SkillsCommand, ThemeCommand, ToolsCommand,
-    commands_extra, doctor,
+    MemoryCommand, ModelCommand, SessionExportFormat, SessionsCommand, SkillsCommand, ThemeCommand,
+    ToolsCommand, commands_extra, doctor,
 };
+
+/// Maximum Unicode scalar values accepted for `sessions fork --title`.
+const MAX_FORK_TITLE_CHARS: usize = 128;
+/// Maximum transcript bytes fetched from SQLite by `sessions export`.
+const MAX_SESSION_EXPORT_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum messages fetched per `sessions export` query.
+const MAX_SESSION_EXPORT_MESSAGES: usize = 10_000;
 
 /// Execute parsed CLI arguments using `output` for all normal command output.
 pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<()> {
@@ -51,7 +60,7 @@ pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<(
         Some(Command::Sessions(command)) => run_sessions(cli, command, &mut printer),
         Some(Command::Skills(command)) => run_skills(cli, command, &mut printer).await,
         Some(Command::Memory(command)) => run_memory(cli, command, &mut printer),
-        Some(Command::Cron(command)) => run_cron(cli, command, &mut printer),
+        Some(Command::Cron(command)) => run_cron(cli, command, &mut printer).await,
         Some(Command::Gateway(command)) => run_gateway(cli, command, &mut printer).await,
         Some(Command::Acp) => run_acp(cli).await,
         Some(Command::Mcp(command)) => run_mcp(cli, command, &mut printer),
@@ -68,6 +77,7 @@ pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<(
         Some(Command::Voice(command)) => commands_extra::run_voice(cli, command, &mut printer),
         Some(Command::Web(command)) => commands_extra::run_web(cli, command, &mut printer).await,
         Some(Command::Doctor) => doctor::execute(cli, &mut printer),
+        Some(Command::Status) => run_status(cli, &mut printer),
         Some(Command::Setup) => run_setup(cli, &mut printer),
         Some(Command::Theme(command)) => run_theme(cli, command, &mut printer),
         Some(Command::Version) => run_version(&mut printer),
@@ -493,9 +503,195 @@ fn run_sessions(
             }
             mutation_result(printer, "deleted", id.as_str())
         }
+        SessionsCommand::Fork { id, title } => {
+            run_session_fork(&store, id, title.as_deref(), &environment.secrets, printer)
+        }
+        SessionsCommand::Export { id, format, output } => run_session_export(
+            &store,
+            id,
+            *format,
+            output.as_deref(),
+            &environment.secrets,
+            printer,
+        ),
         SessionsCommand::Backup { dest } => {
             store.backup_to(dest)?;
             mutation_result(printer, "backed_up", &dest.display().to_string())
+        }
+    }
+}
+
+fn run_session_fork(
+    store: &StateStore,
+    id: &str,
+    title: Option<&str>,
+    secrets: &SecretScope,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let source_id = id.trim();
+    if source_id.is_empty() {
+        return Err(HermesError::Validation(
+            "session id must not be empty".to_owned(),
+        ));
+    }
+    let validated_title = validate_fork_title(title)?;
+    let forked =
+        store.fork_session(&SessionId(source_id.to_owned()), validated_title.as_deref())?;
+    let redacted_title = scrub_cli_text(&forked.title, secrets, true);
+    if printer.json {
+        printer.value(&json!({
+            "id": forked.id,
+            "title": redacted_title,
+            "message_count": forked.message_count,
+        }))
+    } else {
+        printer.line(&format!(
+            "Forked session {} — {} ({} message(s))",
+            forked.id, redacted_title, forked.message_count
+        ))
+    }
+}
+
+fn run_session_export(
+    store: &StateStore,
+    id: &str,
+    format: SessionExportFormat,
+    output: Option<&Path>,
+    secrets: &SecretScope,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let trimmed_id = id.trim();
+    if trimmed_id.is_empty() {
+        return Err(HermesError::Validation(
+            "session id must not be empty".to_owned(),
+        ));
+    }
+    let session_id = SessionId(trimmed_id.to_owned());
+    let session = require_session(store, &session_id)?;
+    let page = store.load_messages_page_bounded(
+        &session_id,
+        None,
+        0,
+        MAX_SESSION_EXPORT_MESSAGES,
+        MAX_SESSION_EXPORT_BYTES,
+    )?;
+    if page.has_more {
+        return Err(HermesError::Validation(
+            "session transcript exceeds the export size limit".to_owned(),
+        ));
+    }
+    let rendered = render_session_export(&session, &page.messages, format, secrets)?;
+    if rendered.len() > MAX_SESSION_EXPORT_BYTES.saturating_mul(2) {
+        return Err(HermesError::Validation(
+            "session transcript exceeds the export size limit".to_owned(),
+        ));
+    }
+    if let Some(dest) = output {
+        write_private_atomic(dest, rendered.as_bytes())?;
+        let format_label = match format {
+            SessionExportFormat::Json => "json",
+            SessionExportFormat::Markdown => "markdown",
+        };
+        if printer.json {
+            printer.value(&json!({
+                "exported": true,
+                "id": session_id,
+                "format": format_label,
+                "output": dest.display().to_string(),
+                "message_count": page.messages.len(),
+            }))
+        } else {
+            printer.line(&format!(
+                "Exported session {} ({}, {} message(s)) to {}.",
+                session_id,
+                format_label,
+                page.messages.len(),
+                dest.display()
+            ))
+        }
+    } else {
+        printer.text(&rendered)
+    }
+}
+
+fn redact_export_value(mut value: Value, secrets: &SecretScope) -> Value {
+    redact_value(&mut value, secrets, None);
+    {
+        let mut stack = vec![&mut value];
+        while let Some(current) = stack.pop() {
+            match current {
+                Value::String(text) => {
+                    *text = scrub_cli_text(text, secrets, false);
+                }
+                Value::Array(items) => {
+                    for item in items {
+                        stack.push(item);
+                    }
+                }
+                Value::Object(map) => {
+                    let previous = std::mem::take(map);
+                    let mut rebuilt = serde_json::Map::with_capacity(previous.len());
+                    for (key, child) in previous {
+                        rebuilt.insert(scrub_cli_text(&key, secrets, true), child);
+                    }
+                    *map = rebuilt;
+                    for child in map.values_mut() {
+                        stack.push(child);
+                    }
+                }
+                Value::Null | Value::Bool(_) | Value::Number(_) => {}
+            }
+        }
+    }
+    redact_value(&mut value, secrets, None);
+    value
+}
+
+fn render_session_export(
+    session: &SessionMetadata,
+    messages: &[Message],
+    format: SessionExportFormat,
+    secrets: &SecretScope,
+) -> HermesResult<String> {
+    match format {
+        SessionExportFormat::Json => {
+            let payload = json!({
+                "session": {
+                    "id": session.id,
+                    "title": session.title,
+                    "platform": session.platform,
+                    "model": session.model,
+                    "created_at": format_time(session.created_at),
+                    "updated_at": format_time(session.updated_at),
+                    "message_count": session.message_count,
+                },
+                "messages": messages,
+            });
+            let redacted = redact_export_value(payload, secrets);
+            let mut rendered = serde_json::to_string_pretty(&redacted)?;
+            rendered.push('\n');
+            Ok(rendered)
+        }
+        SessionExportFormat::Markdown => {
+            let title = scrub_cli_text(&session.title, secrets, true);
+            let mut rendered = format!("# {title}\n\n");
+            for message in messages {
+                let role = match message.role {
+                    Role::System => "system",
+                    Role::User => "user",
+                    Role::Assistant => "assistant",
+                    Role::Tool => "tool",
+                };
+                let content = scrub_cli_text(&message.content, secrets, false);
+                let _ = write!(rendered, "**{role}**\n\n{content}\n\n");
+                for call in &message.tool_calls {
+                    let name = scrub_cli_text(&call.name, secrets, true);
+                    let redacted_args = redact_export_value(call.arguments.clone(), secrets);
+                    let args_text = serde_json::to_string(&redacted_args)?;
+                    let _ = write!(rendered, "_tool call: {name}_ `{args_text}`\n\n");
+                }
+            }
+            Ok(rendered)
         }
     }
 }
@@ -679,7 +875,7 @@ fn run_cron_preview(expression: &str, count: u16, printer: &mut Printer<'_>) -> 
     Ok(())
 }
 
-fn run_cron(cli: &Cli, command: &CronCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+async fn run_cron(cli: &Cli, command: &CronCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
     let environment = Environment::load(cli)?;
     if let CronCommand::Preview { expression, count } = command {
         return run_cron_preview(expression, *count, printer);
@@ -746,6 +942,29 @@ fn run_cron(cli: &Cli, command: &CronCommand, printer: &mut Printer<'_>) -> Herm
             }
             mutation_result(printer, "deleted", id)
         }
+        CronCommand::Run { id } => {
+            let trimmed_id = id.trim();
+            if trimmed_id.is_empty() {
+                return Err(HermesError::Validation(
+                    "cron job id must not be empty".to_owned(),
+                ));
+            }
+            if store.get_cron_job(trimmed_id)?.is_none() {
+                return Err(HermesError::NotFound(format!("cron job '{trimmed_id}'")));
+            }
+            drop(scheduler);
+            drop(store);
+            let (runtime, cron_agent) = environment
+                .build_agent_with_cron(cli, Arc::new(DenyAllApprovalHandler))
+                .await?;
+            let executor: Arc<dyn JobExecutor> =
+                Arc::new(AgentJobExecutor::new(&runtime, cron_agent));
+            let run_scheduler =
+                CronScheduler::new(Arc::clone(&runtime.store), 4, MissedRunPolicy::RunOnce)?
+                    .with_secret_scope((*environment.secrets).clone())
+                    .with_executor(executor);
+            run_cron_job_now(&run_scheduler, trimmed_id, &environment.secrets, printer).await
+        }
         CronCommand::Runs { id } => {
             if store.get_cron_job(id)?.is_none() {
                 return Err(HermesError::NotFound(format!("cron job '{id}'")));
@@ -771,6 +990,354 @@ fn run_cron(cli: &Cli, command: &CronCommand, printer: &mut Printer<'_>) -> Herm
         }
         CronCommand::Preview { .. } => Ok(()),
     }
+}
+
+async fn run_cron_job_now(
+    scheduler: &CronScheduler,
+    id: &str,
+    secrets: &SecretScope,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let run = scheduler.run_now(id).await?;
+    let summary = scrub_cli_text(&run.summary, secrets, false);
+    if printer.json {
+        let value = serializable_redacted(
+            &json!({
+                "id": run.id,
+                "job_id": run.job_id,
+                "status": run.status,
+                "started_at": format_time(run.started_at),
+                "finished_at": run.finished_at.map(format_time),
+                "summary": summary,
+            }),
+            secrets,
+        )?;
+        printer.value(&value)
+    } else {
+        printer.line(&format!(
+            "Ran cron job {} (run {}, status: {}): {}",
+            scrub_cli_text(&run.job_id, secrets, true),
+            run.id,
+            scrub_cli_text(&run.status, secrets, true),
+            scrub_cli_text(&run.summary, secrets, true),
+        ))
+    }
+}
+
+fn run_status(cli: &Cli, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let environment = Environment::load(cli)?;
+    render_status(&environment, cli, printer)
+}
+
+fn render_status(
+    environment: &Environment,
+    cli: &Cli,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let config = environment.effective_config(cli)?;
+    let store = environment.store()?;
+    let session_count = store.count_sessions()?;
+    let cron_jobs = store.list_cron_jobs()?;
+    let cron_jobs_total = cron_jobs.len();
+    let cron_jobs_enabled = cron_jobs.iter().filter(|job| job.enabled).count();
+    let skills_count = environment.skills().discover()?.len();
+    let profile = scrub_cli_text(environment.home.profile(), &environment.secrets, true);
+    let provider = scrub_cli_text(&config.provider, &environment.secrets, true);
+    let model = scrub_cli_text(&config.model, &environment.secrets, true);
+    let version = env!("CARGO_PKG_VERSION");
+    let memory_enabled = config.memory.enabled;
+    if printer.json {
+        return printer.value(&json!({
+            "version": version,
+            "profile": profile,
+            "provider": provider,
+            "model": model,
+            "session_count": session_count,
+            "cron_jobs_total": cron_jobs_total,
+            "cron_jobs_enabled": cron_jobs_enabled,
+            "skills_count": skills_count,
+            "memory_enabled": memory_enabled,
+        }));
+    }
+    printer.line(&format!("version: {version}"))?;
+    printer.line(&format!("profile: {profile}"))?;
+    printer.line(&format!("provider: {provider}"))?;
+    printer.line(&format!("model: {model}"))?;
+    printer.line(&format!("sessions: {session_count}"))?;
+    printer.line(&format!(
+        "cron jobs: {cron_jobs_total} ({cron_jobs_enabled} enabled)"
+    ))?;
+    printer.line(&format!("skills: {skills_count}"))?;
+    printer.line(&format!(
+        "memory: {}",
+        if memory_enabled {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    ))
+}
+
+const fn is_bidi_char(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn scrub_cli_text(text: &str, secrets: &SecretScope, inline: bool) -> String {
+    let initial = redact_display_text(text, secrets);
+    let stripped: String = initial
+        .chars()
+        .filter(|character| {
+            let allowed_control = !inline && matches!(character, '\n' | '\t');
+            (!character.is_control() || allowed_control) && !is_bidi_char(*character)
+        })
+        .collect();
+    redact_display_text(&stripped, secrets)
+}
+
+fn validate_fork_title(title: Option<&str>) -> HermesResult<Option<String>> {
+    let Some(raw) = title else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(HermesError::Validation(
+            "fork title must not be empty".to_owned(),
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|character| character.is_control() || is_bidi_char(character))
+    {
+        return Err(HermesError::Validation(
+            "fork title must not contain control or bidi characters".to_owned(),
+        ));
+    }
+    if trimmed.chars().count() > MAX_FORK_TITLE_CHARS {
+        return Err(HermesError::Validation(format!(
+            "fork title must be at most {MAX_FORK_TITLE_CHARS} characters"
+        )));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+struct TempExportGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempExportGuard {
+    const fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempExportGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn reject_symlink_or_nonregular_target(path: &Path) -> HermesResult<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(HermesError::Security(
+                    "refusing symlink export destination".to_owned(),
+                ));
+            }
+            if !meta.is_file() {
+                return Err(HermesError::Validation(
+                    "export destination must be a regular file".to_owned(),
+                ));
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("inspect export destination: {}", error.kind()),
+        ))),
+    }
+}
+
+#[cfg(unix)]
+fn trim_trailing_seps(path: &Path) -> (PathBuf, bool) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let raw = path.as_os_str().as_bytes();
+    let mut end = raw.len();
+    while end > 0 && raw[end - 1] == b'/' {
+        end -= 1;
+    }
+    if end == raw.len() {
+        return (path.to_path_buf(), false);
+    }
+    if end == 0 {
+        return (PathBuf::from("/"), raw.len() > 1);
+    }
+    (PathBuf::from(OsStr::from_bytes(&raw[..end])), true)
+}
+
+#[cfg(not(unix))]
+fn trim_trailing_seps(path: &Path) -> (PathBuf, bool) {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim_end_matches(|ch| ch == '/' || ch == std::path::MAIN_SEPARATOR);
+    if trimmed.len() == raw.len() {
+        return (path.to_path_buf(), false);
+    }
+    if trimmed.is_empty() && path.is_absolute() {
+        return (
+            PathBuf::from(std::path::MAIN_SEPARATOR_STR),
+            raw.as_ref() != std::path::MAIN_SEPARATOR_STR,
+        );
+    }
+    (PathBuf::from(trimmed), true)
+}
+
+#[cfg(unix)]
+fn strip_trailing_dot_segment(path: &Path) -> Option<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    path.as_os_str()
+        .as_bytes()
+        .strip_suffix(b"/.")
+        .map(|prefix| PathBuf::from(OsStr::from_bytes(prefix)))
+}
+
+#[cfg(not(unix))]
+fn strip_trailing_dot_segment(path: &Path) -> Option<PathBuf> {
+    let raw = path.to_string_lossy();
+    let sep_dot = format!("{}.", std::path::MAIN_SEPARATOR);
+    raw.strip_suffix("/.")
+        .or_else(|| raw.strip_suffix(&sep_dot))
+        .map(PathBuf::from)
+}
+
+fn normalize_parent_for_lstat(parent: &Path) -> PathBuf {
+    let mut current = parent.to_path_buf();
+    loop {
+        let (trimmed, changed) = trim_trailing_seps(&current);
+        if let Some(stripped) = strip_trailing_dot_segment(&trimmed) {
+            current = stripped;
+            continue;
+        }
+        if !changed || trimmed == current {
+            current = trimmed;
+            break;
+        }
+        current = trimmed;
+    }
+    if current.as_os_str().is_empty() {
+        if parent.is_absolute() {
+            PathBuf::from(std::path::MAIN_SEPARATOR_STR)
+        } else {
+            PathBuf::from(".")
+        }
+    } else {
+        current
+    }
+}
+
+fn write_private_atomic(path: &Path, bytes: &[u8]) -> HermesResult<()> {
+    if path.as_os_str().is_empty() {
+        return Err(HermesError::Validation(
+            "export destination path must not be empty".to_owned(),
+        ));
+    }
+    let (trimmed_target, has_trailing_sep) = trim_trailing_seps(path);
+    if has_trailing_sep {
+        let check_target = normalize_parent_for_lstat(&trimmed_target);
+        if let Ok(meta) = fs::symlink_metadata(&check_target)
+            && meta.file_type().is_symlink()
+        {
+            return Err(HermesError::Security(
+                "refusing symlink export destination".to_owned(),
+            ));
+        }
+        return Err(HermesError::Validation(
+            "export destination must be a regular file".to_owned(),
+        ));
+    }
+    if path.file_name().is_none() {
+        return Err(HermesError::Validation(
+            "export destination must name a file".to_owned(),
+        ));
+    }
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let check_parent = normalize_parent_for_lstat(parent);
+    let parent_meta = fs::symlink_metadata(&check_parent).map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            HermesError::NotFound("export parent directory does not exist".to_owned())
+        } else {
+            HermesError::Io(std::io::Error::new(
+                error.kind(),
+                format!("inspect export parent directory: {}", error.kind()),
+            ))
+        }
+    })?;
+    if parent_meta.file_type().is_symlink() {
+        return Err(HermesError::Security(
+            "refusing symlink export parent directory".to_owned(),
+        ));
+    }
+    if !parent_meta.is_dir() {
+        return Err(HermesError::Validation(
+            "export parent path is not a directory".to_owned(),
+        ));
+    }
+    reject_symlink_or_nonregular_target(path)?;
+
+    let temp_path = parent.join(format!(".hermes-export-{}.tmp", SessionId::generate()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp_path).map_err(|error| {
+        HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("create export staging file: {}", error.kind()),
+        ))
+    })?;
+    let mut guard = TempExportGuard::new(temp_path.clone());
+    file.write_all(bytes).map_err(|error| {
+        HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("write export staging file: {}", error.kind()),
+        ))
+    })?;
+    file.sync_all().map_err(|error| {
+        HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("sync export staging file: {}", error.kind()),
+        ))
+    })?;
+    drop(file);
+    reject_symlink_or_nonregular_target(path)?;
+    fs::rename(&temp_path, path).map_err(|error| {
+        HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("finalize export file: {}", error.kind()),
+        ))
+    })?;
+    guard.disarm();
+    Ok(())
 }
 
 async fn run_gateway(
@@ -1811,5 +2378,525 @@ mod gateway_supervision_tests {
             err.to_string().contains("cron scheduler task did not exit"),
             "{err}"
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod cli_parity_tests {
+    use clap::Parser;
+    use hermes_core::{HermesHome, TokenUsage, ToolCall};
+    use hermes_cron::{JobDispatchResult, JobFuture};
+    use hermes_storage::CronJobRecord;
+
+    use super::*;
+
+    const PROFILE_NAME: &str = "hp12d-test";
+    const OPAQUE_SECRET: &str = "opaque-hp12d-vault-948271";
+    const PATTERN_SECRET: &str = "sk-proj-1234567890abcdefghijklmnop";
+
+    struct StubCronExecutor {
+        reply: String,
+    }
+
+    impl JobExecutor for StubCronExecutor {
+        fn execute(&self, job: CronJobRecord) -> JobFuture<'_> {
+            let reply = self.reply.clone();
+            let job_id = job.id;
+            Box::pin(async move {
+                Ok(JobDispatchResult {
+                    ok: true,
+                    summary: format!("completed {job_id}: {reply}"),
+                })
+            })
+        }
+    }
+
+    fn seed_test_profile() -> (tempfile::TempDir, HermesHome, Arc<StateStore>) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = HermesHome::resolve(Some(dir.path()), Some(PROFILE_NAME)).unwrap();
+        home.ensure_layout().unwrap();
+        let env_path = home.env_file();
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut env_file = opts.open(&env_path).unwrap();
+        writeln!(env_file, "OPENAI_API_KEY={OPAQUE_SECRET}").unwrap();
+        drop(env_file);
+        let store = Arc::new(StateStore::open(&home.db_file()).unwrap());
+        (dir, home, store)
+    }
+
+    fn insert_sample_session(store: &StateStore, id: &str, title: &str, model: &str) {
+        let now = Utc::now();
+        store
+            .create_session(&SessionMetadata {
+                id: SessionId(id.to_owned()),
+                title: title.to_owned(),
+                platform: "cli".to_owned(),
+                provider: "openai".to_owned(),
+                model: model.to_owned(),
+                cwd: String::new(),
+                parent_session_id: None,
+                usage: TokenUsage::default(),
+                message_count: 0,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+    }
+
+    fn test_cli(home: &tempfile::TempDir, extra_args: &[&str]) -> Cli {
+        let mut argv = vec![
+            "hermes".to_owned(),
+            "--home".to_owned(),
+            home.path().to_str().unwrap().to_owned(),
+            "--profile".to_owned(),
+            PROFILE_NAME.to_owned(),
+        ];
+        argv.extend(extra_args.iter().map(|arg| (*arg).to_owned()));
+        Cli::try_parse_from(argv).unwrap()
+    }
+
+    #[test]
+    fn cli_parses_status_cron_run_and_sessions_fork_export() {
+        let status_cli = Cli::try_parse_from(["hermes", "--json", "status"]).unwrap();
+        assert!(status_cli.json);
+        assert!(matches!(status_cli.command, Some(Command::Status)));
+
+        let cron_cli = Cli::try_parse_from(["hermes", "cron", "run", "job-42"]).unwrap();
+        assert!(matches!(
+            cron_cli.command,
+            Some(Command::Cron(CronCommand::Run { ref id })) if id == "job-42"
+        ));
+
+        let fork_cli =
+            Cli::try_parse_from(["hermes", "sessions", "fork", "sess-1", "--title", "branch"])
+                .unwrap();
+        assert!(matches!(
+            fork_cli.command,
+            Some(Command::Sessions(SessionsCommand::Fork { ref id, ref title }))
+                if id == "sess-1" && title.as_deref() == Some("branch")
+        ));
+
+        let export_cli = Cli::try_parse_from([
+            "hermes",
+            "sessions",
+            "export",
+            "sess-1",
+            "--format",
+            "markdown",
+            "--output",
+            "/tmp/out.md",
+        ])
+        .unwrap();
+        assert!(matches!(
+            export_cli.command,
+            Some(Command::Sessions(SessionsCommand::Export {
+                ref id,
+                format: SessionExportFormat::Markdown,
+                ref output,
+            })) if id == "sess-1" && output.as_deref() == Some(Path::new("/tmp/out.md"))
+        ));
+
+        let default_export =
+            Cli::try_parse_from(["hermes", "sessions", "export", "sess-1"]).unwrap();
+        assert!(matches!(
+            default_export.command,
+            Some(Command::Sessions(SessionsCommand::Export {
+                format: SessionExportFormat::Json,
+                output: None,
+                ..
+            }))
+        ));
+
+        assert!(
+            Cli::try_parse_from(["hermes", "sessions", "export", "sess-1", "--format", "yaml"])
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn status_command_reports_counts_and_redacts_secrets() {
+        let (dir, home, store) = seed_test_profile();
+        insert_sample_session(&store, "s1", "First", "gpt-5");
+        insert_sample_session(&store, "s2", "Second", "gpt-5");
+
+        let scheduler =
+            CronScheduler::new(Arc::clone(&store), 2, MissedRunPolicy::RunOnce).unwrap();
+        scheduler
+            .create_job("daily", "0 * * * *", "check status", "cli", None)
+            .unwrap();
+        let paused = scheduler
+            .create_job("weekly", "0 0 * * 0", "archive logs", "cli", None)
+            .unwrap();
+        scheduler.set_enabled(&paused.id, false).unwrap();
+
+        let skill_dir = home.skills_dir().join("sample-skill");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: sample-skill\ndescription: Sample skill.\n---\n# Sample\n",
+        )
+        .unwrap();
+
+        let leaky_model = format!("gpt-{OPAQUE_SECRET}-{PATTERN_SECRET}");
+        let json_cli = test_cli(&dir, &["--json", "--model", &leaky_model, "status"]);
+        let env = Environment::load(&json_cli).unwrap();
+        let expected_skills = env.skills().discover().unwrap().len();
+        assert!(expected_skills >= 1);
+
+        let mut json_buf = Vec::new();
+        execute(&json_cli, &mut json_buf).await.unwrap();
+        let json_text = String::from_utf8(json_buf).unwrap();
+        assert!(!json_text.contains(OPAQUE_SECRET), "{json_text}");
+        assert!(!json_text.contains(PATTERN_SECRET), "{json_text}");
+        let report: Value = serde_json::from_str(&json_text).unwrap();
+        assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(report["profile"], PROFILE_NAME);
+        assert_eq!(report["session_count"], 2);
+        assert_eq!(report["cron_jobs_total"], 2);
+        assert_eq!(report["cron_jobs_enabled"], 1);
+        assert_eq!(report["skills_count"], expected_skills);
+        assert!(report["memory_enabled"].is_boolean());
+
+        let text_cli = test_cli(&dir, &["--model", &leaky_model, "status"]);
+        let mut text_buf = Vec::new();
+        execute(&text_cli, &mut text_buf).await.unwrap();
+        let text_out = String::from_utf8(text_buf).unwrap();
+        assert!(!text_out.contains(OPAQUE_SECRET), "{text_out}");
+        assert!(!text_out.contains(PATTERN_SECRET), "{text_out}");
+        assert!(text_out.contains("sessions: 2"), "{text_out}");
+        assert!(text_out.contains("cron jobs: 2 (1 enabled)"), "{text_out}");
+    }
+
+    #[tokio::test]
+    async fn sessions_fork_validates_and_copies_messages() {
+        let (dir, _home, store) = seed_test_profile();
+        insert_sample_session(&store, "src-1", "Original", "gpt-5");
+        store
+            .append_message(&SessionId("src-1".to_owned()), &Message::user("hello"))
+            .unwrap();
+        store
+            .append_message(
+                &SessionId("src-1".to_owned()),
+                &Message::assistant("world", None, Vec::new()),
+            )
+            .unwrap();
+
+        let too_long = "a".repeat(MAX_FORK_TITLE_CHARS + 1);
+        for bad_title in ["   ", "bad\x1btitle", "bad\u{202E}title", too_long.as_str()] {
+            let cli = test_cli(&dir, &["sessions", "fork", "src-1", "--title", bad_title]);
+            let mut buf = Vec::new();
+            let err = execute(&cli, &mut buf).await.unwrap_err();
+            assert!(matches!(err, HermesError::Validation(_)), "{err}");
+        }
+
+        let missing_cli = test_cli(&dir, &["sessions", "fork", "does-not-exist"]);
+        let mut buf = Vec::new();
+        let missing_err = execute(&missing_cli, &mut buf).await.unwrap_err();
+        assert!(
+            matches!(missing_err, HermesError::NotFound(_)),
+            "{missing_err}"
+        );
+
+        let ok_cli = test_cli(
+            &dir,
+            &[
+                "--json",
+                "sessions",
+                "fork",
+                "src-1",
+                "--title",
+                "  branch  ",
+            ],
+        );
+        let mut ok_buf = Vec::new();
+        execute(&ok_cli, &mut ok_buf).await.unwrap();
+        let parsed: Value = serde_json::from_slice(&ok_buf).unwrap();
+        let forked_id = parsed["id"].as_str().unwrap();
+        assert_ne!(forked_id, "src-1");
+        assert_eq!(parsed["title"], "branch");
+        assert_eq!(parsed["message_count"], 2);
+        let forked_msgs = store
+            .load_messages(&SessionId(forked_id.to_owned()))
+            .unwrap();
+        assert_eq!(forked_msgs.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn sessions_export_redacts_and_supports_stdout() {
+        let (dir, _home, store) = seed_test_profile();
+        let title = format!("Chat {OPAQUE_SECRET}");
+        let model = format!("gpt-{PATTERN_SECRET}");
+        insert_sample_session(&store, "exp-1", &title, &model);
+        let (opaque_head, opaque_tail) = OPAQUE_SECRET.split_at(10);
+        let mut args = serde_json::Map::new();
+        args.insert("api_key".to_owned(), json!("raw-api-key-value"));
+        args.insert("api\u{202E}_key".to_owned(), json!("raw-split-key-secret"));
+        args.insert("note".to_owned(), json!(format!("use {PATTERN_SECRET}")));
+        args.insert(format!("hdr-{OPAQUE_SECRET}"), json!("v1"));
+        args.insert(format!("hdr-{PATTERN_SECRET}"), json!("v2"));
+        args.insert(
+            "bidi".to_owned(),
+            json!(format!("{opaque_head}\u{202E}{opaque_tail}")),
+        );
+        args.insert(
+            "nul".to_owned(),
+            json!(format!("{opaque_head}\0{opaque_tail}")),
+        );
+        store
+            .append_message(
+                &SessionId("exp-1".to_owned()),
+                &Message::user(format!("line1\nline2 token is {OPAQUE_SECRET}")),
+            )
+            .unwrap();
+        let call = ToolCall {
+            id: "call-1".to_owned(),
+            name: "fetch".to_owned(),
+            arguments: Value::Object(args),
+        };
+        store
+            .append_message(
+                &SessionId("exp-1".to_owned()),
+                &Message::assistant("done", None, vec![call]),
+            )
+            .unwrap();
+
+        let missing_cli = test_cli(&dir, &["sessions", "export", "missing-id"]);
+        let mut buf = Vec::new();
+        assert!(matches!(
+            execute(&missing_cli, &mut buf).await.unwrap_err(),
+            HermesError::NotFound(_)
+        ));
+
+        let out_dir = tempfile::tempdir().unwrap();
+        let json_path = out_dir.path().join("export.json");
+        let md_path = out_dir.path().join("export.md");
+
+        for (fmt, path) in [("json", &json_path), ("markdown", &md_path)] {
+            let cli = test_cli(
+                &dir,
+                &[
+                    "sessions",
+                    "export",
+                    "exp-1",
+                    "--format",
+                    fmt,
+                    "--output",
+                    path.to_str().unwrap(),
+                ],
+            );
+            let mut out = Vec::new();
+            execute(&cli, &mut out).await.unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+            let content = fs::read_to_string(path).unwrap();
+            assert!(!content.contains(OPAQUE_SECRET), "{content}");
+            assert!(!content.contains(PATTERN_SECRET), "{content}");
+            assert!(!content.contains("raw-api-key-value"), "{content}");
+            assert!(!content.contains("raw-split-key-secret"), "{content}");
+            assert!(!content.contains(opaque_head), "{content}");
+            assert!(!content.contains(opaque_tail), "{content}");
+            assert!(!content.contains('\u{202E}'), "{content}");
+            assert!(!content.contains('\0'), "{content}");
+            assert!(!content.contains("\\u0000"), "{content}");
+        }
+
+        let json_doc: Value =
+            serde_json::from_str(&fs::read_to_string(&json_path).unwrap()).unwrap();
+        assert_eq!(json_doc["session"]["id"], "exp-1");
+        assert_eq!(json_doc["session"]["platform"], "cli");
+        assert_eq!(json_doc["session"]["message_count"], 2);
+        assert_eq!(json_doc["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            json_doc["messages"][1]["tool_calls"][0]["arguments"]["api_key"],
+            "[REDACTED]"
+        );
+        let md_doc = fs::read_to_string(&md_path).unwrap();
+        assert!(md_doc.starts_with("# Chat "), "{md_doc}");
+        assert!(md_doc.contains("line1\nline2"), "{md_doc}");
+        assert!(md_doc.contains("**user**"), "{md_doc}");
+        assert!(md_doc.contains("**assistant**"), "{md_doc}");
+
+        let stdout_cli = test_cli(&dir, &["sessions", "export", "exp-1", "--format", "json"]);
+        let mut stdout_buf = Vec::new();
+        execute(&stdout_cli, &mut stdout_buf).await.unwrap();
+        let stdout_text = String::from_utf8(stdout_buf).unwrap();
+        assert!(!stdout_text.contains(OPAQUE_SECRET));
+        let stdout_doc: Value = serde_json::from_str(&stdout_text).unwrap();
+        assert_eq!(stdout_doc["session"]["id"], "exp-1");
+    }
+
+    #[tokio::test]
+    async fn sessions_export_refuses_symlinks_and_missing_parent() {
+        let (dir, _home, store) = seed_test_profile();
+        insert_sample_session(&store, "exp-2", "Safe", "gpt-5");
+
+        let out_dir = tempfile::tempdir().unwrap();
+        let missing_parent = out_dir.path().join("nope").join("out.json");
+        let missing_cli = test_cli(
+            &dir,
+            &[
+                "sessions",
+                "export",
+                "exp-2",
+                "--output",
+                missing_parent.to_str().unwrap(),
+            ],
+        );
+        let mut buf = Vec::new();
+        assert!(matches!(
+            execute(&missing_cli, &mut buf).await.unwrap_err(),
+            HermesError::NotFound(_)
+        ));
+
+        let real_sub = out_dir.path().join("real-sub");
+        fs::create_dir(&real_sub).unwrap();
+        let trailing_new = format!("{}/newfile/", out_dir.path().display());
+        for bad_target in [trailing_new.as_str(), real_sub.to_str().unwrap()] {
+            let cli = test_cli(
+                &dir,
+                &["sessions", "export", "exp-2", "--output", bad_target],
+            );
+            let mut err_buf = Vec::new();
+            let err = execute(&cli, &mut err_buf).await.unwrap_err();
+            assert!(matches!(err, HermesError::Validation(_)), "{err}");
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let victim = out_dir.path().join("victim.txt");
+            fs::write(&victim, "keep-me").unwrap();
+            let link_path = out_dir.path().join("link.json");
+            symlink(&victim, &link_path).unwrap();
+
+            let dangling = out_dir.path().join("dangling.json");
+            symlink(out_dir.path().join("ghost.txt"), &dangling).unwrap();
+
+            let link_sub = out_dir.path().join("link-sub");
+            symlink(&real_sub, &link_sub).unwrap();
+            let under_link_sub = link_sub.join("out.json");
+            let dot_under_link = format!("{}/./out.json", link_sub.display());
+            let trailing_link_dir = format!("{}/", link_sub.display());
+            let trailing_link_dot = format!("{}/./", link_sub.display());
+
+            for bad_path in [
+                link_path.to_str().unwrap(),
+                dangling.to_str().unwrap(),
+                under_link_sub.to_str().unwrap(),
+                dot_under_link.as_str(),
+                trailing_link_dir.as_str(),
+                trailing_link_dot.as_str(),
+            ] {
+                let cli = test_cli(&dir, &["sessions", "export", "exp-2", "--output", bad_path]);
+                let mut err_buf = Vec::new();
+                let err = execute(&cli, &mut err_buf).await.unwrap_err();
+                assert!(matches!(err, HermesError::Security(_)), "{err}");
+            }
+            assert_eq!(fs::read_to_string(&victim).unwrap(), "keep-me");
+            assert!(!out_dir.path().join("ghost.txt").exists());
+        }
+
+        let leftover: Vec<_> = fs::read_dir(out_dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".hermes-export-")
+            })
+            .collect();
+        assert_eq!(leftover.len(), 0);
+    }
+
+    #[test]
+    fn normalize_parent_terminates_for_roots_and_dot_segments() {
+        for (input, expected) in [
+            ("/", "/"),
+            ("///", "/"),
+            ("/.", "/"),
+            ("/./", "/"),
+            ("/link/./", "/link"),
+            ("./", "."),
+            (".", "."),
+        ] {
+            assert_eq!(
+                normalize_parent_for_lstat(Path::new(input)),
+                PathBuf::from(expected),
+                "input={input:?}"
+            );
+        }
+        assert!(matches!(
+            write_private_atomic(Path::new("/"), b"x").unwrap_err(),
+            HermesError::Validation(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn cron_run_rejects_missing_or_blank_and_redacts_summary() {
+        let (dir, _home, store) = seed_test_profile();
+        let blank_cli = test_cli(&dir, &["cron", "run", "   "]);
+        let mut buf = Vec::new();
+        assert!(matches!(
+            execute(&blank_cli, &mut buf).await.unwrap_err(),
+            HermesError::Validation(_)
+        ));
+
+        let missing_cli = test_cli(&dir, &["cron", "run", "no-such-job"]);
+        let mut buf = Vec::new();
+        assert!(matches!(
+            execute(&missing_cli, &mut buf).await.unwrap_err(),
+            HermesError::NotFound(_)
+        ));
+
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("OPENAI_API_KEY", OPAQUE_SECRET).unwrap();
+        let executor: Arc<dyn JobExecutor> = Arc::new(StubCronExecutor {
+            reply: format!("used {OPAQUE_SECRET} and {PATTERN_SECRET}"),
+        });
+        let scheduler = CronScheduler::new(Arc::clone(&store), 2, MissedRunPolicy::RunOnce)
+            .unwrap()
+            .with_secret_scope(secrets.clone())
+            .with_executor(executor);
+        let raw_prompt = "TOP_SECRET_RAW_CRON_PROMPT_991";
+        let job = scheduler
+            .create_job("nightly", "0 0 * * *", raw_prompt, "cli", None)
+            .unwrap();
+
+        let mut json_buf = Vec::new();
+        let mut json_printer = Printer::new(&mut json_buf, true);
+        run_cron_job_now(&scheduler, &job.id, &secrets, &mut json_printer)
+            .await
+            .unwrap();
+        let json_out = String::from_utf8(json_buf).unwrap();
+        assert!(!json_out.contains(OPAQUE_SECRET), "{json_out}");
+        assert!(!json_out.contains(PATTERN_SECRET), "{json_out}");
+        assert!(!json_out.contains(raw_prompt), "{json_out}");
+        let parsed: Value = serde_json::from_str(&json_out).unwrap();
+        assert_eq!(parsed["job_id"], job.id);
+        assert_eq!(parsed["status"], "success");
+
+        let mut text_buf = Vec::new();
+        let mut text_printer = Printer::new(&mut text_buf, false);
+        run_cron_job_now(&scheduler, &job.id, &secrets, &mut text_printer)
+            .await
+            .unwrap();
+        let text_out = String::from_utf8(text_buf).unwrap();
+        assert!(!text_out.contains(OPAQUE_SECRET), "{text_out}");
+        assert!(!text_out.contains(PATTERN_SECRET), "{text_out}");
+        assert!(!text_out.contains(raw_prompt), "{text_out}");
+        assert!(text_out.contains(&job.id), "{text_out}");
     }
 }

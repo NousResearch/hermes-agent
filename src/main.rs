@@ -144,6 +144,8 @@ pub(crate) enum Command {
     Web(WebCommand),
     /// Check the health of the active profile without exposing secrets.
     Doctor,
+    /// Show a concise, secret-free summary of the active profile.
+    Status,
     /// Initialize the profile layout, default configuration, and database.
     Setup,
     /// List, select, and preview TUI themes.
@@ -240,6 +242,25 @@ pub(crate) enum SessionsCommand {
     Delete {
         /// Session identifier.
         id: String,
+    },
+    /// Fork a session and its transcript into a new root session.
+    Fork {
+        /// Source session identifier.
+        id: String,
+        /// Optional title override for the forked session.
+        #[arg(long, value_name = "TITLE")]
+        title: Option<String>,
+    },
+    /// Export a redacted session transcript as JSON or Markdown.
+    Export {
+        /// Session identifier.
+        id: String,
+        /// Output serialization format.
+        #[arg(long, value_enum, default_value_t = SessionExportFormat::Json)]
+        format: SessionExportFormat,
+        /// Optional destination file path (writes to stdout when omitted).
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
     },
     /// Write a consistent SQLite backup to a destination path.
     Backup {
@@ -397,6 +418,11 @@ pub(crate) enum CronCommand {
     },
     /// Delete a job and its run history.
     Delete {
+        /// Job identifier.
+        id: String,
+    },
+    /// Execute a scheduled job immediately and record its run result.
+    Run {
         /// Job identifier.
         id: String,
     },
@@ -715,6 +741,15 @@ impl ApprovalArgument {
             Self::Yolo => ApprovalMode::Yolo,
         }
     }
+}
+
+/// Output format supported by `hermes sessions export`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum SessionExportFormat {
+    /// Structured redacted JSON payload.
+    Json,
+    /// Human-readable redacted Markdown transcript.
+    Markdown,
 }
 
 /// CLI representation of a durable memory scope.

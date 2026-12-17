@@ -785,4 +785,6 @@ export const trOverrides: TranslationOverrides = {
       getHelp: 'Yardım al'
     }
   },
+
+  openInThisPanel: 'Bu panelde aç',
 }

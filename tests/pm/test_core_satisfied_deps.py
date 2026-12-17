@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -1247,30 +1246,21 @@ def test_unreadable_core_extras_keep_optional_dependencies_conservative(tmp_path
     assert any("[project.optional-dependencies]" in reason for reason in assessment.reasons)
 
 
-def test_core_closure_does_not_depend_on_how_artifact_entries_are_laid_out(tmp_path):
-    """The closure walk reads the dependency graph, never sdist/wheel URLs: a lock whose artifact
-    entries uv's writer would not produce (one line, or none at all) yields the same closure."""
-    from pm.plugin_declarations import read_core_base_closure
+def test_the_lock_graph_is_the_full_lock_without_its_artifact_entries():
+    """The launch's closure walk parses uv.lock without its sdist/wheel entries, the bulk of its bytes:
+    everything else must read exactly as a full parse does."""
+    import tomllib
 
-    text = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
-    one_line = tmp_path / "one-line"
-    no_artifacts = tmp_path / "no-artifacts"
-    for root in (one_line, no_artifacts):
-        root.mkdir()
-        shutil.copy2(REPO_ROOT / "pyproject.toml", root / "pyproject.toml")
-    lines = []
-    for line in text.splitlines(keepends=True):
-        lines.append(line.rstrip("\n").rstrip(",") + ",\n" if line.startswith("    { url = ") else line)
-    (one_line / "uv.lock").write_text(
-        re.sub(r"wheels = \[\n(.*?)\n\]", lambda m: "wheels = [" + m.group(1).replace("\n", " ") + "]",
-               "".join(lines), flags=re.DOTALL), encoding="utf-8")
-    (no_artifacts / "uv.lock").write_text(
-        re.sub(r"(?m)^sdist = .*\n|^wheels = \[\n(?:    .*\n)*\]\n", "", text), encoding="utf-8")
+    from pm.plugin_declarations import _load_lock_graph
 
-    expected = read_core_base_closure(REPO_ROOT, root_extras=["all"])
-    assert expected is not None and expected.versions
-    for root in (one_line, no_artifacts):
-        assert read_core_base_closure(root, root_extras=["all"]) == expected
+    text = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8-sig")
+    full = tomllib.loads(text)
+    stripped = 0
+    for package in full["package"]:
+        for key in ("sdist", "wheels"):
+            stripped += package.pop(key, None) is not None
+    assert stripped, "the lock carries artifact entries"
+    assert _load_lock_graph(text) == full
 
 
 def test_marker_environment_of_this_interpreter_needs_no_child(monkeypatch):

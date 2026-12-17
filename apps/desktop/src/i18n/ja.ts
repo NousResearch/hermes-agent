@@ -212,7 +212,13 @@ export const jaOverrides = {
       openaiRejectedApiKey: 'OpenAI が API キーを拒否しました。',
       openaiTtsNeedsKey: 'OpenAI TTS には VOICE_TOOLS_OPENAI_KEY または OPENAI_API_KEY が必要です。',
       codeSkewRestartRequired:
-        'アップデート後、このバックエンドは古いコードのままです。再起動して新しいコードを読み込んでください。'
+        'アップデート後、このバックエンドは古いコードのままです。再起動して新しいコードを読み込んでください。',
+      gatewayNoReply: 'Hermes の応答に時間がかかっています。混み合っている可能性があります。少し待ってから再度お試しください。',
+      gatewayDisconnected: 'Hermes との接続が切れました。自動的に再接続します。少し待ってから再度お試しください。',
+      gatewayConnectionChanged: '処理中に Hermes が再接続しました。再度お試しください。',
+      gatewayNotConnected: 'Hermes はまだ接続されていません。少し待ってから再度お試しください。',
+      gatewayUnreachable: 'Hermes に接続できません。起動していることを確認してから再度お試しください。',
+      gatewayRestarting: 'Hermes を再起動しています。少し待ってから再度お試しください。'
     },
     voice: {
       configureSpeechToText: '音声モードを使用するには音声認識を設定してください。',
@@ -3407,6 +3413,7 @@ export const jaOverrides = {
       xhigh: '特高',
       max: '最大',
       ultra: 'ウルトラ',
+      persistent: '持続',
       sendsOnRoute: (level: string) => `このルートでは ${level} を送信`,
       updateFailed: 'モデルオプションの更新に失敗しました',
       fastFailed: '高速モードの更新に失敗しました',
@@ -3434,6 +3441,7 @@ export const jaOverrides = {
       machineStatus: (machine, status) => `${machine} の状態: ${status}`,
 
       address: 'アドレス',
+      cloudMachine: 'Hermes Cloud マシン',
       deviceActions: device => `${device} のデバイス詳細と操作`,
       expandAgentsFor: device => `${device} のエージェントを展開`,
       collapseAgentsFor: device => `${device} のエージェントを折りたたむ`,
@@ -3946,6 +3954,10 @@ export const jaOverrides = {
       errorChooseModelLink: '別のモデルを選ぶ',
       errorRetryAtResetShort: time => `${time} に再試行`,
       errorRateLimitResetBody: (provider, time) => `${provider} のレート制限に達しました。${time} にリセットされます。`,
+      errorRateLimitQuotaTitle: provider => `${provider} の利用上限に達しました`,
+      errorRateLimitQuotaResetBody: provider =>
+        `${provider} の利用上限がリセットされました。再試行すると再送信します。`,
+      errorResolvedNote: title => `${title} · 解決済み：その後の返信は届きました。`,
       errorRetry: '再試行',
       errorSwitchToModel: (model, note) => (note ? `${model} に切り替え（${note}）` : `${model} に切り替え`),
       errorSwitchModelFailed: 'モデルを切り替えられませんでした',
@@ -4203,6 +4215,7 @@ export const jaOverrides = {
     newChatsProfile: name => `新しいチャットはプロファイル ${name} を使用します。`,
     setProfileFailed: 'プロファイルの設定に失敗しました',
     sttDisabled: '音声認識は設定で無効になっています。',
+    sttCheckFailed: 'このエージェントで音声認識が有効か確認できませんでした。もう一度お試しください。',
     stopFailed: '停止に失敗しました',
     stopRetry: '再試行',
     regenerateFailed: '再生成に失敗しました',

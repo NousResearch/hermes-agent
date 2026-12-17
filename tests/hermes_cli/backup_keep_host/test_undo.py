@@ -18,6 +18,27 @@ from .helpers import (
 )
 
 
+def test_a_transfer_and_its_undo_are_recorded_so_a_second_undo_is_refused(homes, monkeypatch):
+    """The home's import record (``hermes_cli.import_record``) holds the transfer's real undo point,
+    survives the undo's replace semantics, and then knows that undo point was replaced."""
+    from argparse import Namespace
+
+    from hermes_cli.import_record import read_record, run_recorded_import, undo_superseded
+
+    src, dst, tmp = homes
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    monkeypatch.setenv("HERMES_HOME", str(dst))
+
+    assert run_recorded_import(Namespace(zipfile=str(archive), force=True, keep_host=True)) is None
+    undo = _undo_point(dst)
+    assert read_record(dst)[-1].undo_archive == str(undo) and not undo_superseded(dst, str(undo))
+
+    assert run_recorded_import(Namespace(zipfile=str(undo), force=True, keep_host=True)) is None
+    assert [entry.exit_code for entry in read_record(dst)] == [0, 0]
+    assert read_record(dst)[-1].source == str(undo.resolve())
+    assert undo_superseded(dst, str(undo))
+
+
 def test_transfer_then_undo_returns_the_agent_byte_for_byte(homes, monkeypatch):
     """Undo restores the undo point with replace semantics: files the transfer brought (the source's
     cron/jobs.json, its skills, a new profile) go, and config.yaml keeps its comments."""

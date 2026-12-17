@@ -326,6 +326,7 @@ export interface RewindOverlay {
   onFork: (target: RewindTarget) => void
   /** Cut back to just before `target` and send `text` (the armed edit's send). */
   onSubmit: (target: RewindTarget, edit: RewindSubmission | string) => void
+  onComposerEnter: () => void
   /** A printable key that is not a browse key: browsing closes and the key is typed into the composer. */
   onType: (text: string) => void
   /** Text pasted while browsing: browsing closes and it is pasted into the composer. */
@@ -424,6 +425,7 @@ export type MaybePromise<T> = Promise<T> | T
 export interface ComposerActions {
   /** Paste text at the end of the draft as a composer paste would (collapse, path and image detection). */
   appendPaste: (text: string) => Promise<void>
+  submitAfterPaste: () => void
   /** Type text at the end of the draft, after any `appendPaste` still resolving. */
   appendText: (text: string) => void
   /** Pull an image off the system clipboard in as a token. */
@@ -462,6 +464,8 @@ export interface ComposerActions {
 }
 
 export interface ComposerRefs {
+  inputGeneration: MutableRefObject<number>
+  deferRestoreSubmit: MutableRefObject<null | ((value: string) => boolean)>
   historyDraftRef: MutableRefObject<string>
   historyRef: MutableRefObject<string[]>
   queueEditRef: MutableRefObject<null | number>
@@ -603,6 +607,7 @@ export interface SlashHandlerContext {
     attachClipboardImage: () => void
     attachImagePath: (path: string) => Promise<void> | void
     appendPaste: ComposerActions['appendPaste']
+    submitAfterPaste: ComposerActions['submitAfterPaste']
     appendText: ComposerActions['appendText']
     attachImagePaths: ComposerActions['attachImagePaths']
     enqueue: ComposerActions['enqueue']

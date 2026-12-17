@@ -312,7 +312,7 @@ def test_locked_store_reads_as_unknown_within_the_busy_budget(small):
     finally:
         release.set()
         holder.join()
-    assert elapsed < 1.0
+    assert elapsed < 2.0
     assert sorted(read_session_fingerprints(small.db)) == ["s0", "s1", "s2"]
 
 

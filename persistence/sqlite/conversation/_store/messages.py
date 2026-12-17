@@ -1138,6 +1138,40 @@ def _fold_summary_carrier(row, key: Any, first_by_uid: dict) -> Any:
     return key
 
 
+def _assistant_join_ids(rows) -> set[int]:
+    """Skip only exact text repairs whose original assistant rows are still on display.
+
+    Rows arrive in id order. Never persist this decision: a later edit can keep the
+    same head and absorbed uids, and caller-supplied model_only must stay independent.
+    """
+    originals = {}
+    hidden = set()
+    for row in rows:
+        if (row["role"] != "assistant" or not row["message_uid"] or row["tool_calls"]
+                or not (row["active"] or row["compacted"]) or row["_compressed_summary"]
+                or (_decode_display_metadata(row["display_metadata"]) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY)):
+            continue
+        text = _decode_content(row["content"])
+        if not isinstance(text, str):
+            continue
+        uid = row["message_uid"]
+        if row["absorbed_message_uids"] and (absorbed := _uid_list(row["absorbed_message_uids"])):
+            parts = []
+            previous = 0
+            for key in (uid, *absorbed):
+                if key not in originals or originals[key][0] <= previous:
+                    break
+                previous, part = originals[key]
+                parts.append(part)
+            else:
+                if text == "\n".join(parts):
+                    hidden.add(row["id"])
+                    continue
+        if row["compacted"]:
+            originals.setdefault(uid, (row["id"], text))
+    return hidden
+
+
 def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool = False,
                                 first_ids: Optional[dict] = None, sort_positions: Optional[dict] = None,
                                 members: Optional[dict] = None):
@@ -1160,7 +1194,9 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     removed_ts: set[Any] = set()
     removed_first: dict[Any, int] = {}  # copy identity -> its first removed row (rows come in id order)
     rows = rows if isinstance(rows, list) else list(rows)
-    later_copies = later_tool_copy_ids(holder, rows)  # a compacted tool result paints once, as its original
+    later_copies = later_tool_copy_ids(holder, rows)
+    if any(row["role"] == "assistant" and "compacted" in row.keys() and row["absorbed_message_uids"] for row in rows):
+        later_copies.update(_assistant_join_ids(rows))
     if drop_removed:
         # Every display key carries the row's timestamp third, so a live row can share a removed row's identity
         # only at one of the removed rows' timestamps; hash just those (a sha256 per live row cost a warm
@@ -1313,7 +1349,51 @@ def _row_to_message_dict(holder: StoreHolder, row, *, warn_context: str, summary
     return msg
 
 
+_JOIN_COLUMNS = ("id, role, active, compacted, message_uid, absorbed_message_uids, content, "
+                 "tool_calls, _compressed_summary, display_metadata")
+
+
+def _session_join_ids(conn, session_id: str, window=None) -> set[int]:
+    """Check window candidates in one UID lookup. Counts and jumps need all candidates."""
+    if window is None:
+        window = conn.execute(
+            f"SELECT {_JOIN_COLUMNS} FROM messages WHERE session_id = ? AND role = 'assistant' "
+            "AND absorbed_message_uids IS NOT NULL AND (active = 1 OR compacted = 1)", (session_id,))
+    candidates = {r["id"]: r for r in window if r["role"] == "assistant" and r["absorbed_message_uids"]}
+    if not candidates:
+        return set()
+    uids = {uid for row in candidates.values()
+            for uid in (row["message_uid"], *_uid_list(row["absorbed_message_uids"])) if uid}
+    # Sort just the matched rows in Python so SQLite needn't walk the session in id order.
+    originals = conn.execute(
+        f"SELECT {_JOIN_COLUMNS} FROM messages WHERE session_id = ? AND role = 'assistant' "
+        "AND compacted = 1 AND message_uid IN (SELECT value FROM json_each(?))",
+        (session_id, json.dumps(list(uids))))
+    by_id = {row["id"]: row for row in originals}
+    by_id.update(candidates)
+    return _assistant_join_ids(by_id[key] for key in sorted(by_id)) & candidates.keys()
+
+
 def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = None,
+                            offset: int = 0, latest: bool = False, after: Optional[int] = None,
+                            tool_preview_chars: Optional[int] = None,
+                            extra_whole_tool_names: frozenset[str] = frozenset()):
+    """Check the skipped prefix too: a hidden join there changes the visible offset."""
+    skip = max(0, offset)
+    size = None if limit is None or limit < 0 else skip + limit
+    hidden = set()
+    while True:
+        rows = _indexed_display_rows(conn, session_id, hidden, limit=size, latest=latest, after=after,
+                                     tool_preview_chars=tool_preview_chars,
+                                     extra_whole_tool_names=extra_whole_tool_names)
+        joins = _session_join_ids(conn, session_id, rows)
+        if not joins:
+            return rows[:-skip] if latest and skip else rows[skip:]
+        # Refill through the same index so another copy in a vacated slot can win.
+        hidden.update(joins)
+
+
+def _indexed_display_rows(conn, session_id: str, hidden: set[int], *, limit: Optional[int] = None,
                             offset: int = 0, latest: bool = False, after: Optional[int] = None,
                             tool_preview_chars: Optional[int] = None,
                             extra_whole_tool_names: frozenset[str] = frozenset()):
@@ -1327,10 +1407,12 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
             conn, "chosen", limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
     else:
         select_cols, preview_params = "chosen.*", []
+    exclude = " AND id NOT IN (SELECT value FROM json_each(?))" if hidden else ""
+    params = [json.dumps(sorted(hidden))] if hidden else []
     return conn.execute(
         f"""WITH page AS (
                    SELECT display_order FROM messages
-                   WHERE session_id = ? AND (active = 1 OR compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql("messages")}{keyset}
+                   WHERE session_id = ? AND (active = 1 OR compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql("messages")}{keyset}{exclude}
                    GROUP BY display_order ORDER BY display_order {direction}
                    LIMIT ? OFFSET ?
                )
@@ -1339,11 +1421,11 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
                    SELECT candidate.id FROM messages AS candidate
                    WHERE candidate.session_id = ?
                      AND candidate.display_order = page.display_order
-                     AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql("candidate")}
+                     AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql("candidate")}{exclude}
                    ORDER BY {display_copy_order_sql("candidate")} LIMIT 1
                )
                ORDER BY page.display_order ASC""",
-        (session_id, *keyset_params, -1 if limit is None else limit, offset, *preview_params, session_id),
+        (session_id, *keyset_params, *params, -1 if limit is None else limit, offset, *preview_params, session_id, *params),
     ).fetchall()
 
 
@@ -1351,10 +1433,15 @@ def display_message_count(holder: StoreHolder, session_id: str) -> int:
     """Rows a display read of this segment paints: one per ``display_order`` group of
     ``_display_rows_from_conn``'s set. Unindexed legacy rows count as one group (the read
     backfills them), so the count is zero exactly when the read paints nothing."""
-    row = holder._read_one(
-        "SELECT COUNT(*) FROM (SELECT DISTINCT display_order FROM messages WHERE session_id = ?"
-        f"{_DISPLAY_ACTIVE_CLAUSE}{DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql('messages')})", (session_id,))
-    return int(row[0]) if row is not None else 0
+    def count(conn):
+        hidden = _session_join_ids(conn, session_id)
+        row = conn.execute(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT display_order FROM messages WHERE session_id = ?"
+            f"{_DISPLAY_ACTIVE_CLAUSE}{DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql('messages')}"
+            " AND id NOT IN (SELECT value FROM json_each(?)))", (session_id, json.dumps(sorted(hidden)))).fetchone()
+        return int(row[0])
+
+    return _in_one_read(holder, count)
 
 
 def _display_messages_from_conn(holder: StoreHolder, conn, session_id: str) -> Optional[list[dict[str, Any]]]:

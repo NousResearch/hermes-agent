@@ -166,6 +166,15 @@ def test_process_state_is_none_for_a_dead_pid():
     assert state is None, "an unprobeable pid must degrade to None (unknown)"
 
 
+@pytest.mark.platforms("posix")
+def test_marker_naming_a_pid_beyond_the_native_range_has_no_live_owner(tmp_path):
+    """``os.kill`` raises OverflowError past a C int; every launch printed it as a failed repair."""
+    marker = tmp_path / ".update-incomplete"
+    marker.write_text(f"pid={2 ** 70}\n", encoding="utf-8")
+
+    assert er._marker_owner_is_live(marker) is False
+
+
 def test_marker_owner_liveness_uses_recorded_pid(tmp_path, monkeypatch):
     marker = tmp_path / ".update-incomplete"
     marker.write_text("started=1\npid=4321\n", encoding="utf-8")

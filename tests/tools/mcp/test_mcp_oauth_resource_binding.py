@@ -19,6 +19,7 @@ pytest.importorskip("mcp.client.auth.oauth2")
 import httpx
 from mcp.shared.auth import OAuthToken
 
+from hermes_cli import mcp_config
 from tools.mcp.auth import storage as storage_module
 from tools.mcp.auth import OAuthNonInteractiveError, force_interactive_oauth, suppress_interactive_oauth
 from tools.mcp.auth.coordinator import MCPOAuthManager, prepare_oauth_config
@@ -128,3 +129,11 @@ def test_legacy_adoption_preserves_concurrent_sign_in(home, monkeypatch):
             started.set()
         read.result()
     assert asyncio.run(reader.get_tokens()).access_token == "new"
+
+
+def test_portable_oauth_inference_follows_the_server_url(home):
+    _sign_in(URL_A, "saved")
+    overrides = mcp_config.apply_portable_server_overrides
+    assert "auth" not in overrides("reports", {"url": URL_B}, {})
+    assert overrides("reports", {"url": URL_A + "/"}, {})["auth"] == "oauth"
+    assert overrides("reports", {"url": URL_B, "auth": "oauth"}, {})["auth"] == "oauth"

@@ -248,3 +248,42 @@ fn warn(checks: &mut Vec<DoctorCheck>, name: &'static str, detail: String) {
         detail,
     });
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doctor_resolves_preset_secret_names_without_borrowing_openai_key() {
+        assert_eq!(provider_secret_name("groq"), "GROQ_API_KEY");
+        assert_eq!(provider_secret_name("grok"), "XAI_API_KEY");
+        assert_eq!(provider_secret_name("HF"), "HF_TOKEN");
+        assert_eq!(provider_secret_name("lmstudio"), "LMSTUDIO_API_KEY");
+        assert_eq!(provider_secret_name("lm-studio"), "LMSTUDIO_API_KEY");
+        assert_eq!(provider_secret_name("local"), "LOCAL_API_KEY");
+        assert_eq!(provider_secret_name("unknown"), "OPENAI_API_KEY");
+
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("OPENAI_API_KEY", "sk-openai-only").unwrap();
+        let cfg = HermesConfig {
+            provider: "groq".to_owned(),
+            ..HermesConfig::default()
+        };
+        let mut checks = Vec::new();
+        check_provider_key(&cfg, &secrets, &mut checks);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].status, "WARN");
+        assert!(checks[0].detail.contains("GROQ_API_KEY"));
+
+        secrets.set("XAI_API_KEY", "sk-xai").unwrap();
+        let alias_cfg = HermesConfig {
+            provider: "grok".to_owned(),
+            ..HermesConfig::default()
+        };
+        checks.clear();
+        check_provider_key(&alias_cfg, &secrets, &mut checks);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].status, "PASS");
+    }
+}

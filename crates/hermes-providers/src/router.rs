@@ -398,7 +398,7 @@ impl ProviderRouter {
         secrets: &SecretScope,
         allow_private: bool,
     ) -> HermesResult<Self> {
-        let provider = cfg.provider.trim().to_ascii_lowercase();
+        let provider = canonical_provider_name(&cfg.provider);
         let model = if cfg.model.trim().is_empty() {
             return Err(HermesError::Config(
                 "model must not be empty when constructing providers".to_owned(),
@@ -484,7 +484,7 @@ impl ProviderRouter {
         task: AuxiliaryTask,
     ) -> HermesResult<(Arc<dyn LlmProvider>, String)> {
         let (provider, model) = self.resolve_auxiliary(task);
-        let normalized = provider.trim().to_ascii_lowercase();
+        let normalized = canonical_provider_name(&provider);
         let route_base_url = normalized_optional_str(
             self.auxiliary
                 .get(task.config_key())
@@ -767,6 +767,11 @@ where
         );
     }
     Ok(None)
+}
+
+fn canonical_provider_name(provider: &str) -> String {
+    let normalized = provider.trim().to_ascii_lowercase();
+    find_provider_preset(&normalized).map_or(normalized, |preset| preset.id.to_owned())
 }
 
 fn default_base_url(provider: &str) -> &'static str {
@@ -1522,5 +1527,136 @@ mod tests {
             .unwrap();
         assert_eq!(aux.name(), "xai");
         assert_eq!(model, "grok-4");
+    }
+
+    #[test]
+    fn preset_canonicalizes_alias_reuses_primary_and_guards_lmstudio_overrides() {
+        let mut secrets = SecretScope::in_memory();
+        let meta_cfg = HermesConfig {
+            provider: "lmstudio".to_owned(),
+            base_url: Some("http://169.254.169.254/v1".to_owned()),
+            ..HermesConfig::default()
+        };
+        let meta_err = ProviderRouter::from_config(&meta_cfg, &secrets, false)
+            .err()
+            .expect("lmstudio must reject cloud metadata override");
+        assert!(matches!(meta_err, HermesError::Security(_)), "{meta_err}");
+
+        secrets
+            .set("LMSTUDIO_API_KEY", "lmstudio-scoped-key")
+            .unwrap();
+        let plaintext_cfg = HermesConfig {
+            provider: "lmstudio".to_owned(),
+            base_url: Some("http://10.0.0.5:8080/v1".to_owned()),
+            ..HermesConfig::default()
+        };
+        let plaintext_err = ProviderRouter::from_config(&plaintext_cfg, &secrets, false)
+            .err()
+            .expect("lmstudio must reject plaintext non-loopback HTTP when key is configured");
+        assert!(
+            matches!(plaintext_err, HermesError::Validation(_)),
+            "{plaintext_err}"
+        );
+
+        secrets.set("XAI_API_KEY", "xai-scoped-key").unwrap();
+        let mut cfg = HermesConfig {
+            provider: "grok".to_owned(),
+            model: "grok-4".to_owned(),
+            ..HermesConfig::default()
+        };
+        cfg.auxiliary.insert(
+            "title".to_owned(),
+            AuxiliaryRouteConfig {
+                provider: Some("xai".to_owned()),
+                model: Some("grok-4-mini".to_owned()),
+                ..AuxiliaryRouteConfig::default()
+            },
+        );
+        cfg.auxiliary.insert(
+            "vision".to_owned(),
+            AuxiliaryRouteConfig {
+                provider: Some(" GROK ".to_owned()),
+                model: Some("grok-4-vision".to_owned()),
+                ..AuxiliaryRouteConfig::default()
+            },
+        );
+        let router =
+            ProviderRouter::from_config(&cfg, &secrets, false).expect("grok alias must construct");
+        assert_eq!(router.primary_route().provider(), "xai");
+        assert_eq!(router.primary().name(), "xai");
+        assert_eq!(
+            router.resolve_auxiliary(AuxiliaryTask::Compression).0,
+            "xai"
+        );
+
+        let (title_aux, title_model) = router
+            .build_auxiliary_provider(AuxiliaryTask::TitleGeneration)
+            .unwrap();
+        assert_eq!(title_model, "grok-4-mini");
+        assert!(Arc::ptr_eq(&title_aux, &router.primary()));
+
+        let (vision_aux, vision_model) = router
+            .build_auxiliary_provider(AuxiliaryTask::Vision)
+            .unwrap();
+        assert_eq!(vision_model, "grok-4-vision");
+        assert!(Arc::ptr_eq(&vision_aux, &router.primary()));
+    }
+
+    #[test]
+    fn preset_supports_responses_mode_fallbacks_and_matches_core_registries() {
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("GROQ_API_KEY", "groq-scoped-key").unwrap();
+        secrets.set("XAI_API_KEY", "xai-scoped-key").unwrap();
+        secrets.set("HF_TOKEN", "hf-scoped-key").unwrap();
+
+        let responses_cfg = HermesConfig {
+            provider: "groq".to_owned(),
+            api_mode: "responses".to_owned(),
+            ..HermesConfig::default()
+        };
+        let router = ProviderRouter::from_config(&responses_cfg, &secrets, false)
+            .expect("preset in responses mode must construct");
+        assert_eq!(router.primary().name(), "groq");
+        assert_eq!(router.primary_route().provider(), "groq");
+        assert_eq!(router.api_mode, "responses");
+
+        let fallback_cfg = HermesConfig {
+            provider: "openai".to_owned(),
+            api_mode: "responses".to_owned(),
+            fallbacks: vec![
+                FallbackProviderConfig {
+                    provider: "grok".to_owned(),
+                    model: Some("grok-4".to_owned()),
+                    ..FallbackProviderConfig::default()
+                },
+                FallbackProviderConfig {
+                    provider: "hf".to_owned(),
+                    ..FallbackProviderConfig::default()
+                },
+            ],
+            ..HermesConfig::default()
+        };
+        let fallback_router = ProviderRouter::from_config(&fallback_cfg, &secrets, false)
+            .expect("preset fallbacks must construct");
+        assert_eq!(fallback_router.primary().name(), "openai");
+
+        // Keep hermes-core's file-backed secret list and fallback allowlist in sync with catalog.
+        for preset in crate::catalog::OPENAI_COMPATIBLE_PRESETS {
+            assert!(
+                hermes_core::FILE_BACKED_ENV_KEYS.contains(&preset.api_key_env),
+                "missing {} in FILE_BACKED_ENV_KEYS",
+                preset.api_key_env
+            );
+            for name in std::iter::once(&preset.id).chain(preset.aliases.iter()) {
+                let entry = FallbackProviderConfig {
+                    provider: (*name).to_owned(),
+                    ..FallbackProviderConfig::default()
+                };
+                assert!(
+                    validate_fallbacks(&[entry]).is_ok(),
+                    "preset name '{name}' missing from validate_fallbacks"
+                );
+            }
+        }
     }
 }

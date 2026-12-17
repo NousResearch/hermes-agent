@@ -626,6 +626,38 @@ fn is_dangerous_bearer_token_env(key: &str) -> bool {
         || PREFIXES.iter().any(|prefix| normalized.starts_with(prefix))
 }
 
+/// Built-in LLM providers plus curated OpenAI-compatible preset IDs and aliases
+/// accepted in `fallbacks[].provider` (matched trimmed and ASCII case-insensitively).
+const KNOWN_FALLBACK_PROVIDERS: &[&str] = &[
+    "openai",
+    "anthropic",
+    "openrouter",
+    "nous",
+    "compatible",
+    "local",
+    "deepseek",
+    "xai",
+    "grok",
+    "groq",
+    "fireworks",
+    "fireworks-ai",
+    "deepinfra",
+    "together",
+    "together-ai",
+    "huggingface",
+    "hf",
+    "alibaba",
+    "dashscope",
+    "qwen",
+    "minimax",
+    "zai",
+    "z.ai",
+    "zhipu",
+    "ollama-cloud",
+    "lmstudio",
+    "lm-studio",
+];
+
 /// Validate ordered fallback provider entries for bounds, identifier, URL scheme, and secret key safety.
 pub fn validate_fallbacks(fallbacks: &[FallbackProviderConfig]) -> HermesResult<()> {
     if fallbacks.len() > 16 {
@@ -641,10 +673,7 @@ pub fn validate_fallbacks(fallbacks: &[FallbackProviderConfig]) -> HermesResult<
             )));
         }
         let normalized_provider = provider.to_ascii_lowercase();
-        if !matches!(
-            normalized_provider.as_str(),
-            "openai" | "anthropic" | "openrouter" | "nous" | "compatible" | "local"
-        ) {
+        if !KNOWN_FALLBACK_PROVIDERS.contains(&normalized_provider.as_str()) {
             return Err(HermesError::Config(format!(
                 "fallbacks[{index}] provider '{provider}' is not supported"
             )));
@@ -1127,5 +1156,52 @@ mod tests {
             Some("https://api.example.invalid/v1?a=1&b=2")
         );
         assert_eq!(loaded.personality, "a * b and *.rs");
+    }
+
+    #[test]
+    fn validate_fallbacks_accepts_preset_ids_and_aliases_case_insensitively() {
+        for provider in [
+            "deepseek",
+            "xai",
+            "GROK",
+            " groq ",
+            "fireworks",
+            "fireworks-ai",
+            "deepinfra",
+            "together",
+            "Together-AI",
+            "huggingface",
+            "HF",
+            "alibaba",
+            "dashscope",
+            "qwen",
+            "minimax",
+            "zai",
+            "Z.AI",
+            "zhipu",
+            "ollama-cloud",
+            "lmstudio",
+            "lm-studio",
+        ] {
+            let entry = FallbackProviderConfig {
+                provider: provider.to_owned(),
+                ..FallbackProviderConfig::default()
+            };
+            assert!(
+                validate_fallbacks(&[entry]).is_ok(),
+                "expected fallback provider '{provider}' to be accepted"
+            );
+        }
+
+        for bogus in ["", "   ", "unknown-provider", "gpt", "ollama", "xai/v1"] {
+            let entry = FallbackProviderConfig {
+                provider: bogus.to_owned(),
+                ..FallbackProviderConfig::default()
+            };
+            assert!(
+                validate_fallbacks(&[entry]).is_err(),
+                "expected fallback provider '{bogus}' to be rejected"
+            );
+        }
     }
 }

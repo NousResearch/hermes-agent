@@ -1030,7 +1030,8 @@ pub(crate) fn provider_secret_name(provider: &str) -> &'static str {
         "nous" => "NOUS_API_KEY",
         "local" => "LOCAL_API_KEY",
         "compatible" => "COMPATIBLE_API_KEY",
-        _ => "OPENAI_API_KEY",
+        other => hermes_providers::find_provider_preset(other)
+            .map_or("OPENAI_API_KEY", |preset| preset.api_key_env),
     }
 }
 

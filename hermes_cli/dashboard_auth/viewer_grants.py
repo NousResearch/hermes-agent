@@ -7,6 +7,14 @@ scope, and when and from where it last made contact. A refresh rotates the grant
 the grant; a refresh of a login no grant holds (made before grants were kept) enrolls it. Signing
 out (``/auth/logout``) ends the device's grant as :func:`retire`.
 
+Such a login's tokens from before its enrolling refresh (the access token it still holds, a socket
+it opened with it) join the grant only through the provider's own name for the login
+(``DashboardAuthProvider.session_key``, read from a token the provider signed): that old access
+token is then refused with the grant, and a socket it opened beforehand is adopted and closed by a
+revoke. Nothing the device presents pairs them otherwise. A provider that names no login (OIDC/Portal
+JWT providers today) leaves them unlinkable: the old access token works until its own expiry and
+such a socket stays open after the revoke until it ends; only the enrolled refresh lineage is refused.
+
 :func:`revoke` ends one grant without touching the others: every token it ever held is refused from
 then on (bearer, cookie, socket ``?token=``, socket tickets it minted, ``/auth/native/refresh``) and
 every socket it opened is closed with ``web_session_sockets.SIGNED_OUT_CODE``. Sockets of other
@@ -120,12 +128,17 @@ class _Store:
     grants: dict[str, _Grant] = field(default_factory=dict)
     by_digest: dict[str, str] = field(default_factory=dict)
     by_key: dict[str, str] = field(default_factory=dict)
+    #: Live sockets of a login no grant held when they opened, by its ``session_key`` digest.
+    waiting: dict[str, dict[int, tuple[Any, Any]]] = field(default_factory=dict)
     stamp: Optional[tuple] = None  # ``utils.files.file_cache_version`` of the file as last read or written
 
 
 class PersistenceError(RuntimeError):
     """The signed-in device list could not be read or saved; the change was not made durable."""
 
+
+#: Prefix of a reference to a login no grant holds yet (:func:`grant_of`); grant ids never hold ":".
+_LOGIN_REF = "login:"
 
 _lock = threading.RLock()
 _file_holder = threading.local()  # reentrancy of the store's OS file lock (``hermes_cli.auth._file_lock``)
@@ -282,6 +295,7 @@ def _merge_locked(store: _Store, row: dict, *, legacy: bool = False) -> None:
         if isinstance(k, str):
             grant.session_keys.add(k)
             store.by_key[k] = grant.id
+            _adopt_locked(store, grant, k)
     if grant.revoked_at:  # revoked by another process: drop what this one still held
         grant.refresh_token = ""
         for ws, loop in _end_live_locked(grant):
@@ -376,16 +390,40 @@ def _session_key(provider_name: str, provider, token: str) -> str:
     return hashlib.sha256(f"{provider_name}\0{key}".encode()).hexdigest() if key else ""
 
 
+def _login_keys(token: str) -> list[str]:
+    """Digests of the provider logins *token* names, one per provider that names one."""
+    from hermes_cli.dashboard_auth.registry import list_provider_entries
+
+    return [k for e in list_provider_entries() if (k := _session_key(e.name, e.provider, token))]
+
+
 def _keyed_grant_locked(store: _Store, token: str) -> Optional[_Grant]:
     """The grant whose provider login *token* names (any spelling or rotation of its tokens)."""
     if not store.by_key:
         return None
-    from hermes_cli.dashboard_auth.registry import list_provider_entries
-
-    for entry in list_provider_entries():
-        if (k := _session_key(entry.name, entry.provider, token)) and (gid := store.by_key.get(k)):
+    for k in _login_keys(token):
+        if gid := store.by_key.get(k):
             return store.grants.get(gid)
     return None
+
+
+def _resolve_locked(store: _Store, ref: str) -> Optional[_Grant]:
+    """The grant *ref* (a grant id, or a login reference from :func:`grant_of`) names now."""
+    if ref.startswith(_LOGIN_REF):
+        return store.grants.get(store.by_key.get(ref[len(_LOGIN_REF):], ""))
+    return store.grants.get(ref)
+
+
+def _adopt_locked(store: _Store, grant: _Grant, key: str) -> None:
+    """Sockets opened by login *key* before any grant held it join *grant*, which now names that
+    login; a revoked grant closes them at once."""
+    for sock_id, (ref, loop) in store.waiting.pop(key, {}).items():
+        if (ws := ref()) is None:
+            continue
+        if grant.revoked_at:
+            _close_on(ws, loop)
+        else:
+            grant.sockets[sock_id] = (ref, loop)
 
 
 def _grant_locked(store: _Store, token: str) -> Optional[_Grant]:
@@ -410,6 +448,7 @@ def _link_locked(store: _Store, grant: _Grant, session) -> None:
             if k := _session_key(grant.provider, provider, token):
                 grant.session_keys.add(k)
                 store.by_key[k] = grant.id
+                _adopt_locked(store, grant, k)
 
 
 # ---- the listener's calls -----------------------------------------------------------------------
@@ -482,15 +521,22 @@ def rotate(request, old_refresh_token: str, session, *, kind: str = "browser",
 
 
 def grant_of(conn, token: Optional[str]) -> Optional[str]:
-    """The grant id *token* belongs to on *conn*'s listener, or None. A revoked grant's id is
-    answered too: a revoke landing after the caller's credential check still binds what it admits
-    (a ticket ``grant_refused`` then refuses, a socket ``track_socket`` closes at once). Raises
-    :class:`PersistenceError` when the store cannot be read."""
+    """The grant id verified *token* belongs to on *conn*'s listener, or None. A revoked grant's id
+    is answered too: a revoke landing after the caller's credential check still binds what it admits
+    (a ticket ``grant_refused`` then refuses, a socket ``track_socket`` closes at once).
+
+    A token no grant holds yet whose provider names its login (``session_key``) answers a reference
+    to that login instead, which ``grant_refused`` and ``track_socket`` resolve when used: the
+    login's enrolling refresh (:func:`rotate`) then adopts a socket it opened, so revoking the grant
+    closes it. Raises :class:`PersistenceError` when the store cannot be read."""
     if not token:
         return None
     with _lock:
         grant = _grant_locked(_store_locked(conn), token)
-        return grant.id if grant is not None else None
+        if grant is not None:
+            return grant.id
+    keys = _login_keys(token)
+    return _LOGIN_REF + keys[0] if keys else None
 
 
 def refused(conn, *tokens: Optional[str]) -> bool:
@@ -519,7 +565,7 @@ def grant_refused(conn, grant_id: Optional[str]) -> bool:
         return False
     with _lock:
         try:
-            grant = _store_locked(conn).grants.get(grant_id)
+            grant = _resolve_locked(_store_locked(conn), grant_id)
         except PersistenceError as exc:
             _log.error("Refusing a device socket ticket: %s", exc)
             return True
@@ -548,7 +594,8 @@ def touch(request, token: str) -> None:
 
 
 def track_socket(ws, grant_id: Optional[str]) -> None:
-    """Keep live socket *ws*, opened under *grant_id*, so revoking that grant closes it."""
+    """Keep live socket *ws*, opened under *grant_id* (or a login reference, :func:`grant_of`), so
+    revoking that grant closes it; a login no grant holds yet keeps it until one enrolls it."""
     if not grant_id:
         return
     try:
@@ -558,12 +605,16 @@ def track_socket(ws, grant_id: Optional[str]) -> None:
     with _lock:
         try:
             store = _store_locked(ws)
-            grant = store.grants.get(grant_id)
+            grant = _resolve_locked(store, grant_id)
         except PersistenceError as exc:  # whether this device was revoked is unknown: close it
             _log.error("Closing a device socket: %s", exc)
             _close_on(ws, loop)
             return
         if grant is None:
+            if grant_id.startswith(_LOGIN_REF):
+                store.waiting.setdefault(grant_id[len(_LOGIN_REF):], {})[id(ws)] = (weakref.ref(ws), loop)
+                if store.path is not None:
+                    _watch_locked()
             return
         _live_sockets_locked(grant)
         grant.sockets[id(ws)] = (weakref.ref(ws), loop)
@@ -587,11 +638,22 @@ def _socket_ended(ws) -> bool:
 def _live_sockets_locked(grant: _Grant) -> int:
     """Drop *grant*'s sockets that are gone, ended, or whose event loop closed (so no closed loop
     stays referenced); returns how many remain."""
-    for key, (ref, loop) in list(grant.sockets.items()):
+    return _prune_sockets(grant.sockets)
+
+
+def _prune_sockets(sockets: dict[int, tuple[Any, Any]]) -> int:
+    for key, (ref, loop) in list(sockets.items()):
         ws = ref()
         if ws is None or loop.is_closed() or _socket_ended(ws):
-            del grant.sockets[key]
-    return len(grant.sockets)
+            del sockets[key]
+    return len(sockets)
+
+
+def _live_waiting_locked(store: _Store) -> int:
+    """Live sockets of logins no grant holds yet, dropping the ended ones and empty logins."""
+    for key in [k for k, socks in store.waiting.items() if not _prune_sockets(socks)]:
+        del store.waiting[key]
+    return sum(len(socks) for socks in store.waiting.values())
 
 
 _poller: Optional[threading.Thread] = None
@@ -615,7 +677,8 @@ def _poll_revocations() -> None:
         time.sleep(_REVOKE_POLL_INTERVAL)
         with _lock:
             watched = [s for s in _stores.values() if s.path is not None
-                       and sum(_live_sockets_locked(g) for g in s.grants.values() if not g.revoked_at)]
+                       and (sum(_live_sockets_locked(g) for g in s.grants.values() if not g.revoked_at)
+                            + _live_waiting_locked(s))]
             if not watched:
                 if _poller is threading.current_thread():
                     _poller = None

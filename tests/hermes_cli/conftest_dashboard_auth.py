@@ -80,6 +80,9 @@ class StubAuthProvider(DashboardAuthProvider):
 
     name = "stub"
     display_name = "Stub IdP (test only)"
+    #: Opt-in: every login's tokens carry its own ``sid`` and ``session_key`` names it, as the
+    #: password provider does. Off, the stub names no login, as the JWT providers.
+    names_logins = False
 
     def __init__(self, default_ttl: int = 3600):
         self._default_ttl = default_ttl
@@ -111,6 +114,7 @@ class StubAuthProvider(DashboardAuthProvider):
 
         now = int(time.time())
         exp = now + self._default_ttl
+        sid = {"sid": secrets.token_urlsafe(8)} if self.names_logins else {}
         return Session(
             user_id="stub-user-1",
             email="stub@example.test",
@@ -124,11 +128,13 @@ class StubAuthProvider(DashboardAuthProvider):
                 "name": "Stub User",
                 "org_id": "stub-org-1",
                 "exp": exp,
+                **sid,
             }),
             refresh_token=_sign({
                 "sub": "stub-user-1",
                 "kind": "refresh",
                 "exp": now + 30 * 86400,
+                **sid,
             }),
         )
 
@@ -158,6 +164,7 @@ class StubAuthProvider(DashboardAuthProvider):
             raise RefreshExpiredError("stub refresh token expired/invalid")
         now = int(time.time())
         exp = now + self._default_ttl
+        sid = {"sid": payload["sid"]} if "sid" in payload else {}
         return Session(
             user_id=payload["sub"],
             email="stub@example.test",
@@ -171,14 +178,20 @@ class StubAuthProvider(DashboardAuthProvider):
                 "name": "Stub User",
                 "org_id": "stub-org-1",
                 "exp": exp,
+                **sid,
             }),
             refresh_token=_sign({
                 "sub": payload["sub"],
                 "kind": "refresh",
                 "exp": now + 30 * 86400,
+                **sid,
             }),
         )
 
     def revoke_session(self, *, refresh_token: str) -> None:
         # Stub is in-memory; nothing to revoke server-side.
         return None
+
+    def session_key(self, *, token: str) -> str:
+        payload = _unsign(token) if self.names_logins else None
+        return str(payload.get("sid") or "") if payload else ""

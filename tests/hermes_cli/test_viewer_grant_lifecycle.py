@@ -4,10 +4,14 @@ device can be revoked alone.
 """
 import time
 from types import SimpleNamespace
+from urllib.parse import quote
+
+import pytest
 
 from tests.hermes_cli import test_viewer_grants as viewer_fixtures
 from tests.hermes_cli import test_webapp_gated_sign_out as sign_out_fixtures
 from tests.hermes_cli.test_viewer_grants import _sign_in_as, bearer
+from tests.hermes_cli.test_webapp_sign_out_sockets import _close_code
 from tests.hermes_cli.test_webapp_gated_sign_out import (
     WEBAPP, _restart, _sign_in_with_oauth, _sign_in_with_password, _tokens,
 )
@@ -103,35 +107,49 @@ def test_failed_logout_clears_cookies_without_claiming_a_durable_revocation(gate
     assert grants.refused(gated.server.app, tokens[0])
 
 
+@pytest.mark.parametrize("names_logins", [True, False], ids=["provider-names-login", "provider-names-none"])
 def test_a_login_from_before_grants_is_enrolled_at_its_refresh_and_can_then_be_revoked(
-        gated, grants, monkeypatch):
+        gated, grants, monkeypatch, names_logins):
     """A native app signed in before this listener kept grants holds tokens no grant knows: they
     keep working, and its next refresh enrolls the device, so it is listed and revoking it refuses
-    the old and the new tokens alike. Another device signed in today is untouched."""
+    the new tokens and the old refresh token. Its access token and the socket it opened from before
+    that refresh join the grant only where the provider names the login (``session_key``): then the
+    revoke refuses that token and closes that socket; a provider naming none leaves them unlinked.
+    Another device signed in today, and its socket, are untouched either way."""
     import tests.hermes_cli.conftest_dashboard_auth as stub_idp
+    from hermes_cli.dashboard_auth import registry
 
-    app = gated.server.app
+    stub = registry._providers["stub"]
+    monkeypatch.setattr(getattr(stub, "provider", stub), "names_logins", names_logins)
+    app, url = gated.server.app, "ws://hermes.lan:9120/api/ws?token="
     old_at, old_rt = _sign_in_as(gated, monkeypatch, "Old phone", 0)
     (app.state.webapp_home / grants.STORE_PATH).unlink()  # as the build before grants left it
     grants._reset_for_tests()
-    _sign_in_as(gated, monkeypatch, "New laptop", 7)
+    laptop_at, _ = _sign_in_as(gated, monkeypatch, "New laptop", 7)
     assert set(_rows(grants, app)) == {"New laptop"}
     assert gated.browser().get("/api/auth/me", headers=bearer(old_at)).status_code == 200
 
-    real = time.time
-    monkeypatch.setattr(stub_idp, "time", SimpleNamespace(time=lambda: real() + 20))
-    phone = gated.browser()
-    phone.headers["X-Hermes-Device-Name"] = "Old phone"
-    renewed = phone.post("/auth/native/refresh", json={"refresh_token": old_rt})
-    assert renewed.status_code == 200
-    rows = _rows(grants, app)
-    assert set(rows) == {"Old phone", "New laptop"}
-    assert rows["Old phone"]["kind"] == "native-app" and rows["Old phone"]["revoked"] is False
+    with gated.browser().websocket_connect(url + quote(old_at)) as old_socket, \
+            gated.browser().websocket_connect(url + quote(laptop_at)) as laptop_socket:
+        real = time.time
+        monkeypatch.setattr(stub_idp, "time", SimpleNamespace(time=lambda: real() + 20))
+        phone = gated.browser()
+        phone.headers["X-Hermes-Device-Name"] = "Old phone"
+        renewed = phone.post("/auth/native/refresh", json={"refresh_token": old_rt})
+        assert renewed.status_code == 200
+        rows = _rows(grants, app)
+        assert set(rows) == {"Old phone", "New laptop"}
+        assert rows["Old phone"]["kind"] == "native-app" and rows["Old phone"]["revoked"] is False
 
-    grants.revoke(app, rows["Old phone"]["id"])
+        grants.revoke(app, rows["Old phone"]["id"])
+        assert _close_code(old_socket, 2.0 if names_logins else 0.5) == (4401 if names_logins else None)
+        assert _close_code(laptop_socket, 0.5) is None
     new_at = renewed.json()["access_token"]
     assert gated.browser().get("/api/auth/me", headers=bearer(new_at)).status_code == 401
     assert gated.browser().post("/auth/native/refresh", json={"refresh_token": old_rt}).status_code == 401
+    old_status = gated.browser().get("/api/auth/me", headers=bearer(old_at)).status_code
+    assert old_status == (401 if names_logins else 200)
+    assert gated.browser().get("/api/auth/me", headers=bearer(laptop_at)).status_code == 200
     assert _rows(grants, app)["New laptop"]["revoked"] is False
 
 

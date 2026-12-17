@@ -24,6 +24,27 @@ def _j(raw: str) -> dict:
     return json.loads(raw)
 
 
+@pytest.mark.parametrize("search", [False, True])
+def test_compaction_restarts_only_the_target_tasks_repeat_guard(tmp_path, monkeypatch, search):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "moving.txt"
+
+    def retrieve(task):
+        if search:
+            return _j(file_tools.search_tool("flag", path=str(path), task_id=task))
+        return _j(read_file_tool(str(path), task_id=task))
+
+    for size in range(1, 4):
+        path.write_text("flag" * size, encoding="utf-8")
+        for task in ("compact", "control"):
+            assert "flag" * size in json.dumps(retrieve(task))
+    file_tools_read_tracking.reset_file_dedup("compact")
+    path.write_text("flag-new", encoding="utf-8")
+    fresh = retrieve("compact")
+    assert "flag-new" in json.dumps(fresh) and "_warning" not in fresh
+    assert "BLOCKED" in retrieve("control")["error"]
+
+
 def _bind_local(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))

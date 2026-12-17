@@ -509,7 +509,7 @@ import {
   tagRemoteSessionRows,
   uncoveredRegistryConnections, withUncoveredConnections
 } from './profile-session-routing'
-import { resolveInstructionsRoute } from './project-instructions-route'
+import { instructionsRouteFor } from './project-instructions-route'
 import {
   createQuickEntryShortcut,
   createQuickEntrySubmitRelay,
@@ -8322,7 +8322,7 @@ async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionCon
     // scope is never overridden by HERMES_DESKTOP_REMOTE_URL.
     envOverride,
     launcher: profileLauncher(config, key),
-    ...instructionsRouteFor(key)
+    ...instructionsRouteFor(key, profileRouteOptions, profileHasRemoteOverride, globalRemoteActive)
   }
 }
 
@@ -9701,18 +9701,6 @@ function profileRouteOptions(
     requestMethod: request?.method,
     requestPath: request?.path
   })
-}
-
-function instructionsRouteFor(profile: string | null) {
-  if (!profile) {
-    return {}
-  }
-  const instructionsRoute = resolveInstructionsRoute(profile, {
-    defaultRemoteOverride: Boolean(profileHasRemoteOverride('default')),
-    globalRemote: globalRemoteActive(),
-    routeOptions: profileRouteOptions(profile)
-  })
-  return { instructionsRoute }
 }
 
 // Resolve a backend connection for the given profile, per the routing table in

@@ -31,6 +31,23 @@ export interface InstructionsRouteInputs {
   routeOptions: ProfileRouteOptions
 }
 
+export function instructionsRouteFor(
+  profile: string | null,
+  profileRouteOptions: (profile: string) => ProfileRouteOptions,
+  profileHasRemoteOverride: (profile: string) => boolean,
+  globalRemoteActive: () => boolean
+) {
+  if (!profile) {
+    return {}
+  }
+  const instructionsRoute = resolveInstructionsRoute(profile, {
+    defaultRemoteOverride: Boolean(profileHasRemoteOverride('default')),
+    globalRemote: globalRemoteActive(),
+    routeOptions: profileRouteOptions(profile)
+  })
+  return { instructionsRoute }
+}
+
 export function resolveInstructionsRoute(profile: string, inputs: InstructionsRouteInputs): InstructionsRoute {
   const { globalRemote, routeOptions } = inputs
   const profileRemoteOverride = Boolean(routeOptions.profileRemoteOverride)

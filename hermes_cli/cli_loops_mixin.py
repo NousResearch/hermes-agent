@@ -901,7 +901,7 @@ class CLILoopsMixin:
         # The idle verify turns are this surface's automatic blocker checks, so a reply's miss is free.
         decision = mgr.evaluate_after_turn(
             last_response, user_initiated=True,
-            active_delegations=count_active_delegations(getattr(self.agent, "session_id", None)),
+            active_delegations=count_active_delegations(getattr(getattr(self, "agent", None), "session_id", None)),
             count_reply_misses=False)
         _print_decision_message(decision)
         if decision.get("should_continue"):

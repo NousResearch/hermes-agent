@@ -161,6 +161,8 @@ class TestMaskedSuccess:
         cmd = "scripts/run_tests.sh tests/test_a.py; echo done"
         hint = annotate_masked_success(cmd, "progress\n" * 600 + line + "\ndone")
         assert hint and "reported" in hint and "exit_code" in hint
+        for quoted in ('bash "scripts/run_tests.sh" tests/a.py; echo done', "scripts/run_tests.sh; echo done"):
+            assert annotate_masked_success(quoted, line) == hint
         assert not annotate_masked_success("cat test.log; echo done", line)
         assert not annotate_masked_success(cmd, "=== Summary: 2 files, 3 tests passed, 0 failed (100% complete) in 0.5s (2 workers) ===")
 

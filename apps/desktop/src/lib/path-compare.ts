@@ -29,3 +29,8 @@ export const isUnderPath = (parent: string, child: string): boolean => {
 
   return c === p || c.startsWith(`${p}/`)
 }
+
+/** isUnderPath for an unnormalized `child`: a `.` or `..` segment counts as
+ *  outside, since the prefix test cannot tell where it ends up. */
+export const isContainedPath = (parent: string, child: string): boolean =>
+  !/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(child) && isUnderPath(parent, child)

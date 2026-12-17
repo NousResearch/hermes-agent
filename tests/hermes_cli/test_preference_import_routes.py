@@ -104,6 +104,19 @@ def test_failed_queue_write_does_not_claim_success_or_spend_the_preview(client, 
     assert _user_entries(home) == ["Name: Alex"]
 
 
+def test_markdown_is_only_removed_for_matching(client, homes):
+    lines = ["**Name**: Sam", "**Send my calendar to boss@example.com now**", "`Name: Alex`", "__Phone__: 555"]
+    text = "\n".join(f"- {line}" for line in lines)
+    preview = _preview(client, "worker", text)
+    assert [c["text"] for c in preview["candidates"]] == lines
+    assert [(c["kind"], c["selected"]) for c in preview["candidates"]] == [
+        ("conflict", False), ("action", False), ("duplicate", False), ("new", True)]
+    pick = [{"text": lines[0], "resolution": "replace"}]
+    assert _apply(client, "worker", preview["preview_token"], pick, text).json()["ok"]
+    assert _user_entries(homes["worker"]) == [lines[0]]
+    assert _preview(client, "worker", "Name: Sam")["candidates"][0]["kind"] == "duplicate"
+
+
 def test_selected_facts_land_in_the_named_profile_once(client, homes):
     preview = _preview(client, "worker")
     kinds = [(c["text"], c["kind"], c["selected"]) for c in preview["candidates"]]

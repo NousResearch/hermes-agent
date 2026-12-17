@@ -129,6 +129,14 @@ def parse_lines(text: str) -> list[str]:
     return lines
 
 
+_LEADING_MARKUP = re.compile(r"^(\*\*|__|`|\*|_)(\S(?:.*?\S)?)\1(?=\s|:|$)")
+
+
+def _matching_text(text: str) -> str:
+    """Unwrap a formatted label or request for comparison only, never for storage."""
+    return _LEADING_MARKUP.sub(r"\2", text.strip(), count=1)
+
+
 def _norm(text: str) -> str:
     return _normalize_for_match(text).casefold().strip().rstrip(" .!;")
 
@@ -137,7 +145,7 @@ def _fact(text: str) -> tuple[Optional[str], str]:
     """``(subject, value)`` of a WHOLE fact: "Name: Alex" and "My name is Alex" are both
     ``("name", "alex")``; a fact without a subject is ``(None, whole normalized text)``.
     Two facts are the same only when both parts are equal — never by substring."""
-    folded = _norm(text)
+    folded = _norm(_matching_text(text))
     for pattern in (_LABEL, _MY_X_IS):
         if m := pattern.match(folded):
             return " ".join(m.group(1).split()), _norm(m.group(2))
@@ -187,7 +195,8 @@ def _classify(text: str, saved: list[str], user_entries: list[str], pending: lis
         for entry in user_entries:
             if _fact(entry)[0] == fact[0]:
                 return Candidate(text, Kind.CONFLICT, existing=entry)
-    if _ACTION.match(text) and not re.match(r"^(?:e-?mail|phone)\s*:\s*\S", text, re.IGNORECASE):
+    plain = _matching_text(text)
+    if _ACTION.match(plain) and not re.match(r"^(?:e-?mail|phone)\s*:\s*\S", plain, re.IGNORECASE):
         return Candidate(text, Kind.ACTION)
     return Candidate(text, Kind.NEW)
 

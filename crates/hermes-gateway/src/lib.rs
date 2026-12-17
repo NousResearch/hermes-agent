@@ -11,6 +11,7 @@ pub mod adapters;
 pub mod dashboard_api;
 pub mod guard;
 pub mod protocol;
+pub(crate) mod responses_api;
 pub mod server;
 pub mod stream;
 pub mod telegram_poller;

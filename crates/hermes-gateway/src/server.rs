@@ -590,31 +590,31 @@ impl GatewayState {
 }
 
 pub(crate) struct RuntimeState {
-    agent: Arc<dyn GatewayAgent>,
+    pub(crate) agent: Arc<dyn GatewayAgent>,
     pub(crate) store: Arc<StateStore>,
     pub(crate) cron: Arc<CronScheduler>,
     _coordinator: Option<Arc<crate::guard::SessionTurnCoordinator>>,
-    pairing: Arc<Mutex<PairingGate>>,
+    pub(crate) pairing: Arc<Mutex<PairingGate>>,
     bearer_token: Option<Zeroizing<String>>,
     webhook_secret: Option<Zeroizing<String>>,
     whatsapp_app_secret: Option<Zeroizing<String>>,
     whatsapp_verify_token: Option<Zeroizing<String>>,
     msgraph_client_state: Option<Zeroizing<String>>,
     redaction_secrets: Arc<SecretScope>,
-    approval_broker: Option<Arc<GatewayApprovalBroker>>,
+    pub(crate) approval_broker: Option<Arc<GatewayApprovalBroker>>,
     telegram_health: Option<Arc<TelegramPollerHealth>>,
     web_dist_dir: Option<PathBuf>,
     pub(crate) hermes_home: Option<PathBuf>,
-    config: GatewayConfig,
-    controls: Arc<TurnControls>,
-    turn_permits: Arc<tokio::sync::Semaphore>,
+    pub(crate) config: GatewayConfig,
+    pub(crate) controls: Arc<TurnControls>,
+    pub(crate) turn_permits: Arc<tokio::sync::Semaphore>,
     read_permits: Arc<tokio::sync::Semaphore>,
     pub(crate) storage_permits: Arc<tokio::sync::Semaphore>,
     ws_control_permits: Arc<tokio::sync::Semaphore>,
     readyz_probes: Arc<tokio::sync::Semaphore>,
     ws_conn_permits: Arc<tokio::sync::Semaphore>,
     ws_preauth_permits: Arc<tokio::sync::Semaphore>,
-    shutdown: Option<watch::Receiver<bool>>,
+    pub(crate) shutdown: Option<watch::Receiver<bool>>,
     ws_auth_timeout: Duration,
     max_concurrent_turns_per_conn: usize,
     max_concurrent_ws_controls_per_conn: usize,
@@ -639,7 +639,7 @@ impl RuntimeState {
     }
 
     #[allow(clippy::unnecessary_wraps)]
-    fn secrets(&self) -> Option<&SecretScope> {
+    pub(crate) fn secrets(&self) -> Option<&SecretScope> {
         Some(self.redaction_secrets.as_ref())
     }
 }
@@ -1466,6 +1466,7 @@ fn router_from_runtime(state: Arc<RuntimeState>) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .merge(v1_routes)
+        .merge(crate::responses_api::routes(Arc::clone(&state)))
         .merge(crate::dashboard_api::routes(Arc::clone(&state)))
         .route("/ws", get(websocket_upgrade))
         .route("/api/ws", get(websocket_upgrade))
@@ -1659,7 +1660,7 @@ pub(crate) fn has_json_content_type(headers: &HeaderMap) -> bool {
     })
 }
 
-async fn v1_request_guard(
+pub(crate) async fn v1_request_guard(
     State(state): State<Arc<RuntimeState>>,
     request: Request,
     next: Next,
@@ -3152,7 +3153,7 @@ pub(crate) fn redact_json_value(value: Value) -> Value {
     redact_json_value_with_secrets(value, None)
 }
 
-fn redact_json_value_with_secrets(value: Value, secrets: Option<&SecretScope>) -> Value {
+pub(crate) fn redact_json_value_with_secrets(value: Value, secrets: Option<&SecretScope>) -> Value {
     match value {
         Value::String(text) => Value::String(Redactor::redact_text(&text, secrets)),
         Value::Array(items) => Value::Array(
@@ -4534,7 +4535,7 @@ fn is_session_exists_error(error: &HermesError) -> bool {
     }
 }
 
-async fn ensure_session_for_agent(
+pub(crate) async fn ensure_session_for_agent(
     state: &RuntimeState,
     id: &SessionId,
     platform: &str,
@@ -4604,7 +4605,7 @@ fn sanitize_hermes_error_message(error: &HermesError) -> String {
     }
 }
 
-fn hermes_error(error: &HermesError, secrets: Option<&SecretScope>) -> Response {
+pub(crate) fn hermes_error(error: &HermesError, secrets: Option<&SecretScope>) -> Response {
     let status = match error {
         HermesError::Validation(_) | HermesError::Protocol(_) => StatusCode::BAD_REQUEST,
         HermesError::NotFound(_) => StatusCode::NOT_FOUND,
@@ -4772,7 +4773,7 @@ async fn serve_runtime(
     Ok(())
 }
 
-fn shutdown_requested(shutdown: Option<&watch::Receiver<bool>>) -> bool {
+pub(crate) fn shutdown_requested(shutdown: Option<&watch::Receiver<bool>>) -> bool {
     let Some(receiver) = shutdown else {
         return false;
     };

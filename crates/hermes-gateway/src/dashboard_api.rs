@@ -14,10 +14,10 @@ use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hermes_core::{HermesError, Message, SessionId};
-use hermes_storage::StateStore;
+use hermes_storage::{CronRunRecord, MemoryEntry, MemoryScope, StateStore};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -35,6 +35,22 @@ const DEFAULT_MESSAGE_LIMIT: usize = 200;
 const MAX_MESSAGE_LIMIT: usize = 1_000;
 /// Maximum accepted cron job identifier length in bytes.
 const MAX_JOB_ID_BYTES: usize = 256;
+/// Default number of cron runs returned by `GET /api/jobs/{id}/runs`.
+const DEFAULT_JOB_RUN_LIMIT: usize = 20;
+/// Maximum number of cron runs returned by `GET /api/jobs/{id}/runs`.
+const MAX_JOB_RUN_LIMIT: usize = 100;
+/// Default number of memory entries returned by `GET /api/memory`.
+const DEFAULT_MEMORY_LIMIT: usize = 50;
+/// Maximum number of memory entries returned by `GET /api/memory`.
+const MAX_MEMORY_LIMIT: usize = 200;
+/// Maximum accepted memory key length in bytes (aligned with `MemoryTool`).
+const MAX_MEMORY_KEY_BYTES: usize = 128;
+/// Maximum accepted memory content length in bytes (aligned with `MemoryTool`).
+const MAX_MEMORY_CONTENT_BYTES: usize = 4_096;
+/// Maximum number of tags accepted on one memory entry (aligned with `MemoryTool`).
+const MAX_MEMORY_TAGS: usize = 16;
+/// Maximum accepted memory tag length in bytes (aligned with `MemoryTool`).
+const MAX_MEMORY_TAG_BYTES: usize = 48;
 
 /// Refuse dashboard mutations on managed installations or pinned environment keys.
 ///
@@ -86,9 +102,14 @@ pub(crate) fn routes(state: Arc<RuntimeState>) -> Router<Arc<RuntimeState>> {
         )
         .route("/api/sessions/{id}/messages", get(session_messages))
         .route("/api/sessions/{id}/fork", post(fork_session))
-        .route("/api/jobs", get(list_jobs))
+        .route("/api/jobs", get(list_jobs).post(create_job))
+        .route("/api/jobs/{id}", delete(delete_job))
+        .route("/api/jobs/{id}/runs", get(job_runs))
         .route("/api/jobs/{id}/pause", post(pause_job))
         .route("/api/jobs/{id}/resume", post(resume_job))
+        .route("/api/memory", get(list_memory).put(upsert_memory))
+        .route("/api/memory/{scope}/{key}", delete(delete_memory))
+        .route("/api/pairing", get(pairing_status))
         .route_layer(middleware::from_fn_with_state(state, dashboard_auth))
         .layer(DefaultBodyLimit::max(DASHBOARD_BODY_LIMIT_BYTES))
 }
@@ -104,7 +125,8 @@ async fn dashboard_auth(
     if !crate::server::request_origin_allowed(request.headers(), &state) {
         return crate::server::error_response(StatusCode::FORBIDDEN, "Forbidden origin");
     }
-    if request.method() == Method::POST && !crate::server::has_json_content_type(request.headers())
+    if matches!(*request.method(), Method::POST | Method::PUT)
+        && !crate::server::has_json_content_type(request.headers())
     {
         return crate::server::error_response(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -124,9 +146,68 @@ struct ForkRequest {
     title: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct CreateJobRequest {
+    name: String,
+    schedule: String,
+    prompt: String,
+    platform: Option<String>,
+    target: Option<String>,
+}
+
+#[derive(Serialize)]
+struct JobResponse {
+    job: hermes_storage::CronJobRecord,
+}
+
+#[derive(Serialize)]
+struct JobRunsResponse {
+    runs: Vec<CronRunRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct MemoryQuery {
+    scope: Option<String>,
+    limit: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpsertMemoryRequest {
+    scope: String,
+    key: String,
+    content: String,
+    tags: Option<Vec<String>>,
+}
+
+#[derive(Serialize)]
+struct MemoryResponse {
+    memory: MemoryEntry,
+}
+
+#[derive(Serialize)]
+struct MemoryListResponse {
+    memories: Vec<MemoryEntry>,
+}
+
+#[derive(Serialize)]
+struct PairingStatusResponse {
+    tracked_senders: usize,
+    locked: bool,
+}
+
 #[derive(Serialize)]
 struct MessagesResponse {
     messages: Vec<Message>,
+}
+
+#[derive(Serialize)]
+struct SessionsResponse {
+    sessions: Vec<hermes_core::SessionMetadata>,
+}
+
+#[derive(Serialize)]
+struct JobsResponse {
+    jobs: Vec<hermes_storage::CronJobRecord>,
 }
 
 fn parse_limit(
@@ -134,7 +215,15 @@ fn parse_limit(
     default_limit: usize,
     maximum: usize,
 ) -> Result<usize, Response> {
-    let Some(raw) = query.limit.as_deref() else {
+    parse_limit_value(query.limit.as_deref(), default_limit, maximum)
+}
+
+fn parse_limit_value(
+    raw: Option<&str>,
+    default_limit: usize,
+    maximum: usize,
+) -> Result<usize, Response> {
+    let Some(raw) = raw else {
         return Ok(default_limit);
     };
     let parsed = raw.parse::<usize>().map_err(|_| {
@@ -163,6 +252,77 @@ fn validate_job_id(raw: &str) -> Result<(), Response> {
     } else {
         Ok(())
     }
+}
+
+fn parse_memory_scope(raw: &str) -> Option<MemoryScope> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "user" => Some(MemoryScope::User),
+        "agent" | "memory" => Some(MemoryScope::Agent),
+        _ => None,
+    }
+}
+
+fn is_forbidden_memory_char(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0085}'
+            | '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
+}
+
+fn validate_memory_key(raw: &str) -> Result<String, Response> {
+    let key = raw.trim();
+    if key.is_empty()
+        || raw.len() > MAX_MEMORY_KEY_BYTES
+        || raw
+            .chars()
+            .any(|character| character.is_control() || is_forbidden_memory_char(character))
+    {
+        Err(crate::server::error_response(
+            StatusCode::BAD_REQUEST,
+            "Invalid memory key",
+        ))
+    } else {
+        Ok(key.to_owned())
+    }
+}
+
+fn validate_memory_tags(raw_tags: Vec<String>) -> Result<Vec<String>, Response> {
+    if raw_tags.len() > MAX_MEMORY_TAGS {
+        return Err(crate::server::error_response(
+            StatusCode::BAD_REQUEST,
+            "Too many memory tags",
+        ));
+    }
+    let mut tags = Vec::with_capacity(raw_tags.len());
+    for raw in raw_tags {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || raw.len() > MAX_MEMORY_TAG_BYTES
+            || raw
+                .chars()
+                .any(|character| character.is_control() || is_forbidden_memory_char(character))
+        {
+            return Err(crate::server::error_response(
+                StatusCode::BAD_REQUEST,
+                "Invalid memory tag",
+            ));
+        }
+        tags.push(trimmed.to_owned());
+    }
+    Ok(tags)
 }
 
 async fn enforce_managed_write(state: &RuntimeState) -> Result<(), Response> {
@@ -211,18 +371,29 @@ async fn capabilities() -> Response {
                 "/v1/capabilities",
                 "/v1/models",
                 "/v1/chat/completions",
+                "/v1/responses",
+                "/v1/responses/{id}",
                 "/api/status",
                 "/api/sessions",
                 "/api/sessions/{id}",
                 "/api/sessions/{id}/messages",
                 "/api/sessions/{id}/fork",
                 "/api/jobs",
+                "/api/jobs/{id}",
+                "/api/jobs/{id}/runs",
                 "/api/jobs/{id}/pause",
-                "/api/jobs/{id}/resume"
+                "/api/jobs/{id}/resume",
+                "/api/memory",
+                "/api/memory/{scope}/{key}",
+                "/api/pairing"
             ],
             "features": {
                 "sessions_fork": true,
+                "responses_api": true,
                 "responses_store": true,
+                "memory_api": true,
+                "pairing_status": true,
+                "jobs_crud": true,
                 "managed_lock_guard": true,
                 "jobs": true
             }
@@ -268,7 +439,7 @@ async fn list_sessions(
     })
     .await;
     match sessions {
-        Ok(sessions) => Json(json!({ "sessions": sessions })).into_response(),
+        Ok(sessions) => Json(SessionsResponse { sessions }).into_response(),
         Err(error) => store_failure(&error),
     }
 }
@@ -404,8 +575,217 @@ async fn list_jobs(State(state): State<Arc<RuntimeState>>) -> Response {
         crate::server::run_blocking_storage(&state.storage_permits, move || store.list_cron_jobs())
             .await;
     match jobs {
-        Ok(jobs) => Json(json!({ "jobs": jobs })).into_response(),
+        Ok(jobs) => Json(JobsResponse { jobs }).into_response(),
         Err(error) => store_failure(&error),
+    }
+}
+
+async fn create_job(State(state): State<Arc<RuntimeState>>, body: Bytes) -> Response {
+    if let Err(response) = enforce_managed_write(&state).await {
+        return response;
+    }
+    let Ok(request) = serde_json::from_slice::<CreateJobRequest>(&body) else {
+        return crate::server::error_response(StatusCode::BAD_REQUEST, "Invalid JSON request body");
+    };
+    let CreateJobRequest {
+        name,
+        schedule,
+        prompt,
+        platform,
+        target,
+    } = request;
+    let platform = platform.unwrap_or_else(|| "cli".to_owned());
+    let cron = Arc::clone(&state.cron);
+    let created = crate::server::run_blocking_storage(&state.storage_permits, move || {
+        cron.create_job(&name, &schedule, &prompt, &platform, target)
+    })
+    .await;
+    match created {
+        Ok(job) => (StatusCode::CREATED, Json(JobResponse { job })).into_response(),
+        Err(error) => store_failure(&error),
+    }
+}
+
+async fn delete_job(
+    State(state): State<Arc<RuntimeState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(response) = validate_job_id(&id) {
+        return response;
+    }
+    if let Err(response) = enforce_managed_write(&state).await {
+        return response;
+    }
+    let cron = Arc::clone(&state.cron);
+    let deleted =
+        crate::server::run_blocking_storage(&state.storage_permits, move || cron.delete_job(&id))
+            .await;
+    match deleted {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => crate::server::error_response(StatusCode::NOT_FOUND, "Job not found"),
+        Err(error) => store_failure(&error),
+    }
+}
+
+async fn job_runs(
+    State(state): State<Arc<RuntimeState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<LimitQuery>,
+) -> Response {
+    if let Err(response) = validate_job_id(&id) {
+        return response;
+    }
+    let limit = match parse_limit(&query, DEFAULT_JOB_RUN_LIMIT, MAX_JOB_RUN_LIMIT) {
+        Ok(limit) => limit,
+        Err(response) => return response,
+    };
+    let store = Arc::clone(&state.store);
+    let runs = crate::server::run_blocking_storage(&state.storage_permits, move || {
+        if store.get_cron_job(&id)?.is_none() {
+            return Ok(None);
+        }
+        store.list_cron_runs(&id, limit).map(Some)
+    })
+    .await;
+    match runs {
+        Ok(Some(runs)) => Json(JobRunsResponse { runs }).into_response(),
+        Ok(None) => crate::server::error_response(StatusCode::NOT_FOUND, "Job not found"),
+        Err(error) => store_failure(&error),
+    }
+}
+
+async fn list_memory(
+    State(state): State<Arc<RuntimeState>>,
+    Query(query): Query<MemoryQuery>,
+) -> Response {
+    let scope = match query.scope.as_deref() {
+        Some(raw) => match parse_memory_scope(raw) {
+            Some(scope) => Some(scope),
+            None => {
+                return crate::server::error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid memory scope",
+                );
+            }
+        },
+        None => None,
+    };
+    let limit = match parse_limit_value(
+        query.limit.as_deref(),
+        DEFAULT_MEMORY_LIMIT,
+        MAX_MEMORY_LIMIT,
+    ) {
+        Ok(limit) => limit,
+        Err(response) => return response,
+    };
+    let store = Arc::clone(&state.store);
+    let memories = crate::server::run_blocking_storage(&state.storage_permits, move || {
+        if !store.memory_enabled() {
+            return Ok(None);
+        }
+        store
+            .list_memory_bounded(scope, limit, crate::server::SESSION_HISTORY_MAX_BYTES)
+            .map(Some)
+    })
+    .await;
+    match memories {
+        Ok(Some(memories)) => Json(MemoryListResponse { memories }).into_response(),
+        Ok(None) => crate::server::error_response(StatusCode::NOT_FOUND, "Memory is disabled"),
+        Err(error) => store_failure(&error),
+    }
+}
+
+async fn upsert_memory(State(state): State<Arc<RuntimeState>>, body: Bytes) -> Response {
+    if let Err(response) = enforce_managed_write(&state).await {
+        return response;
+    }
+    let Ok(request) = serde_json::from_slice::<UpsertMemoryRequest>(&body) else {
+        return crate::server::error_response(StatusCode::BAD_REQUEST, "Invalid JSON request body");
+    };
+    let UpsertMemoryRequest {
+        scope: raw_scope,
+        key: raw_key,
+        content,
+        tags,
+    } = request;
+    let Some(scope) = parse_memory_scope(&raw_scope) else {
+        return crate::server::error_response(StatusCode::BAD_REQUEST, "Invalid memory scope");
+    };
+    let key = match validate_memory_key(&raw_key) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
+    if content.len() > MAX_MEMORY_CONTENT_BYTES
+        || content.chars().any(|character| {
+            (character.is_control() && character != '\n' && character != '\t')
+                || is_forbidden_memory_char(character)
+        })
+    {
+        return crate::server::error_response(StatusCode::BAD_REQUEST, "Invalid memory content");
+    }
+    let tags = match validate_memory_tags(tags.unwrap_or_default()) {
+        Ok(tags) => tags,
+        Err(response) => return response,
+    };
+    let store = Arc::clone(&state.store);
+    let saved = crate::server::run_blocking_storage(&state.storage_permits, move || {
+        if !store.memory_enabled() {
+            return Ok(None);
+        }
+        store
+            .upsert_memory_bounded(scope, &key, &content, &tags, store.memory_max_entries())
+            .map(Some)
+    })
+    .await;
+    match saved {
+        Ok(Some(memory)) => Json(MemoryResponse { memory }).into_response(),
+        Ok(None) => crate::server::error_response(StatusCode::NOT_FOUND, "Memory is disabled"),
+        Err(error) => store_failure(&error),
+    }
+}
+
+async fn delete_memory(
+    State(state): State<Arc<RuntimeState>>,
+    AxumPath((raw_scope, raw_key)): AxumPath<(String, String)>,
+) -> Response {
+    let Some(scope) = parse_memory_scope(&raw_scope) else {
+        return crate::server::error_response(StatusCode::BAD_REQUEST, "Invalid memory scope");
+    };
+    let key = match validate_memory_key(&raw_key) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
+    if let Err(response) = enforce_managed_write(&state).await {
+        return response;
+    }
+    let store = Arc::clone(&state.store);
+    let deleted = crate::server::run_blocking_storage(&state.storage_permits, move || {
+        if !store.memory_enabled() {
+            return Ok(None);
+        }
+        store.delete_memory(scope, &key).map(Some)
+    })
+    .await;
+    match deleted {
+        Ok(Some(true)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Some(false)) => crate::server::error_response(StatusCode::NOT_FOUND, "Memory not found"),
+        Ok(None) => crate::server::error_response(StatusCode::NOT_FOUND, "Memory is disabled"),
+        Err(error) => store_failure(&error),
+    }
+}
+
+async fn pairing_status(State(state): State<Arc<RuntimeState>>) -> Response {
+    (StatusCode::OK, Json(pairing_summary(&state))).into_response()
+}
+
+fn pairing_summary(state: &RuntimeState) -> PairingStatusResponse {
+    let guard = match state.pairing.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    PairingStatusResponse {
+        tracked_senders: guard.tracked_sender_count(),
+        locked: guard.is_locked(),
     }
 }
 
@@ -585,6 +965,8 @@ mod tests {
         base: String,
         session: SessionMetadata,
         home: TempDir,
+        store: Arc<StateStore>,
+        pairing: Arc<Mutex<PairingGate>>,
         server: JoinHandle<()>,
     }
 
@@ -610,11 +992,12 @@ mod tests {
             .append_message(&session.id, &Message::user("dashboard message"))
             .unwrap();
         store.upsert_cron_job(&test_job()).unwrap();
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"dashboard-test-pairing").unwrap(),
+        ));
         let (router, _, _) = build_router_for_test_with_options(
             Arc::new(DashboardAgent),
-            Arc::new(Mutex::new(
-                PairingGate::new(b"dashboard-test-pairing").unwrap(),
-            )),
+            Arc::clone(&pairing),
             TestRouterOptions {
                 bearer_token: bearer_token.map(|token| Zeroizing::new(token.to_owned())),
                 store: Some(Arc::clone(&store)),
@@ -633,6 +1016,8 @@ mod tests {
             base: format!("http://{address}"),
             session,
             home,
+            store,
+            pairing,
             server,
         }
     }
@@ -663,6 +1048,14 @@ mod tests {
             .unwrap();
         assert_eq!(capabilities["api_version"], "v1");
         assert!(capabilities["features"]["sessions_fork"].as_bool().unwrap());
+        assert!(capabilities["features"]["responses_api"].as_bool().unwrap());
+        assert!(capabilities["features"]["memory_api"].as_bool().unwrap());
+        assert!(
+            capabilities["features"]["pairing_status"]
+                .as_bool()
+                .unwrap()
+        );
+        assert!(capabilities["features"]["jobs_crud"].as_bool().unwrap());
 
         let status: Value = client
             .get(format!("{}/api/status", fixture.base))
@@ -939,5 +1332,282 @@ mod tests {
         assert_eq!(bad_limit.status(), StatusCode::BAD_REQUEST);
         let body: Value = bad_limit.json().await.unwrap();
         assert!(body.to_string().contains("limit must be an integer"));
+    }
+
+    #[tokio::test]
+    async fn dashboard_jobs_create_runs_delete_round_trip() {
+        let fixture = dashboard_fixture().await;
+        let client = test_client();
+
+        let created = client
+            .post(format!("{}/api/jobs", fixture.base))
+            .bearer_auth("dashboard-token")
+            .json(&json!({
+                "name": "API job",
+                "schedule": "0 8 * * *",
+                "prompt": "Run the API job"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created: Value = created.json().await.unwrap();
+        assert_eq!(created["job"]["name"], "API job");
+        assert_eq!(created["job"]["platform"], "cli");
+        let job_id = created["job"]["id"].as_str().unwrap().to_owned();
+        assert!(fixture.store.get_cron_job(&job_id).unwrap().is_some());
+
+        let runs: Value = client
+            .get(format!("{}/api/jobs/{job_id}/runs?limit=5", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(runs["runs"].as_array().unwrap().len(), 0);
+
+        let deleted = client
+            .delete(format!("{}/api/jobs/{job_id}", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        let missing = client
+            .get(format!("{}/api/jobs/{job_id}/runs", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let missing_delete = client
+            .delete(format!("{}/api/jobs/{job_id}", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_delete.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn dashboard_memory_crud_enforces_json_and_managed_lock() {
+        let fixture = dashboard_fixture().await;
+        let client = test_client();
+
+        let saved = client
+            .put(format!("{}/api/memory", fixture.base))
+            .bearer_auth("dashboard-token")
+            .json(&json!({
+                "scope": "user",
+                "key": "note",
+                "content": "hello memory",
+                "tags": ["test"]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(saved.status(), StatusCode::OK);
+        let saved: Value = saved.json().await.unwrap();
+        assert_eq!(saved["memory"]["scope"], "user");
+        assert_eq!(saved["memory"]["key"], "note");
+
+        let listed: Value = client
+            .get(format!("{}/api/memory?scope=user&limit=10", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(listed["memories"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["memories"][0]["content"], "hello memory");
+
+        let deleted = client
+            .delete(format!("{}/api/memory/user/note", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        let empty: Value = client
+            .get(format!("{}/api/memory?scope=user", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(empty["memories"].as_array().unwrap().len(), 0);
+
+        let missing_ct = client
+            .put(format!("{}/api/memory", fixture.base))
+            .bearer_auth("dashboard-token")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_ct.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        std::fs::write(fixture.home.path().join(".managed"), b"managed").unwrap();
+        let managed = client
+            .put(format!("{}/api/memory", fixture.base))
+            .bearer_auth("dashboard-token")
+            .json(&json!({
+                "scope": "user",
+                "key": "blocked",
+                "content": "blocked"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(managed.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn dashboard_pairing_returns_counts_without_codes() {
+        let fixture = dashboard_fixture().await;
+        let code = {
+            let mut pairing = fixture.pairing.lock().unwrap();
+            pairing.issue_code().unwrap()
+        };
+        let client = test_client();
+        let status: Value = client
+            .get(format!("{}/api/pairing", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status["tracked_senders"], 0);
+        assert!(!status["locked"].as_bool().unwrap());
+        let object = status.as_object().unwrap();
+        assert_eq!(object.len(), 2);
+        assert!(object.get("code").is_none());
+        assert!(!status.to_string().contains(code.as_str()));
+    }
+
+    #[tokio::test]
+    async fn dashboard_memory_respects_policy_bounds_and_validation() {
+        let fixture = dashboard_fixture().await;
+        fixture.store.set_memory_policy(true, 1);
+        let client = test_client();
+
+        let created = client
+            .put(format!("{}/api/memory", fixture.base))
+            .bearer_auth("dashboard-token")
+            .json(&json!({
+                "scope": "user",
+                "key": " first ",
+                "content": "initial",
+                "tags": [" alpha "]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+        let created_body: Value = created.json().await.unwrap();
+        assert_eq!(created_body["memory"]["key"], "first");
+        assert_eq!(created_body["memory"]["tags"], json!(["alpha"]));
+
+        // Updating an existing entry at capacity remains allowed.
+        let updated = client
+            .put(format!("{}/api/memory", fixture.base))
+            .bearer_auth("dashboard-token")
+            .json(&json!({
+                "scope": "user",
+                "key": "first",
+                "content": "updated"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(updated.status(), StatusCode::OK);
+
+        // Inserting a second distinct key hits memory_max_entries().
+        let capped = client
+            .put(format!("{}/api/memory", fixture.base))
+            .bearer_auth("dashboard-token")
+            .json(&json!({
+                "scope": "user",
+                "key": "second",
+                "content": "over cap"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(capped.status(), StatusCode::BAD_REQUEST);
+
+        // Invalid scope, blank tag, and control char in content return 400.
+        let bogus_scope = client
+            .get(format!("{}/api/memory?scope=bogus", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bogus_scope.status(), StatusCode::BAD_REQUEST);
+
+        for bad_body in [
+            json!({"scope": "user", "key": "k", "content": "ok", "tags": ["   "]}),
+            json!({"scope": "user", "key": "k", "content": "bad\x07ctrl"}),
+            json!({"scope": "user", "key": "k\n", "content": "ok"}),
+        ] {
+            let bad = client
+                .put(format!("{}/api/memory", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&bad_body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad.status(), StatusCode::BAD_REQUEST, "body={bad_body}");
+        }
+
+        // DELETE trims the key to match PUT.
+        let deleted = client
+            .delete(format!("{}/api/memory/user/%20first%20", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+
+        // Disabling memory returns 404 across GET, PUT, and DELETE.
+        fixture.store.set_memory_policy(false, 1);
+        assert_eq!(
+            client
+                .get(format!("{}/api/memory", fixture.base))
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            client
+                .put(format!("{}/api/memory", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({"scope": "user", "key": "x", "content": "y"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            client
+                .delete(format!("{}/api/memory/user/first", fixture.base))
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
     }
 }

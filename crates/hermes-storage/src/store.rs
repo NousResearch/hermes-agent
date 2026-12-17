@@ -1380,6 +1380,50 @@ impl StateStore {
         rows.collect::<rusqlite::Result<Vec<_>>>().storage()
     }
 
+    /// List up to `limit` memory entries whose cumulative approximate field
+    /// bytes do not exceed `max_bytes`, optionally filtered by scope.
+    ///
+    /// Enforces `LIMIT` in SQL so callers never scan or materialize the entire
+    /// `memories` table. Returns an empty vector when `limit == 0` or
+    /// `max_bytes == 0`.
+    pub fn list_memory_bounded(
+        &self,
+        scope: Option<MemoryScope>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> HermesResult<Vec<MemoryEntry>> {
+        if limit == 0 || max_bytes == 0 {
+            return Ok(Vec::new());
+        }
+        let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let connection = self.lock()?;
+        let query = format!(
+            "SELECT {MEMORY_COLUMNS} FROM memories \
+             WHERE (?1 IS NULL OR scope = ?1) \
+             ORDER BY scope ASC, updated_at DESC, key ASC \
+             LIMIT ?2"
+        );
+        let mut statement = connection.prepare(&query).storage()?;
+        let rows = statement
+            .query_map(
+                params![scope.map(MemoryScope::as_str), sql_limit],
+                memory_from_row,
+            )
+            .storage()?;
+        let mut entries = Vec::new();
+        let mut used_bytes = 0_usize;
+        for row in rows {
+            let entry = row.storage()?;
+            let entry_bytes = approx_memory_bytes(&entry);
+            if used_bytes.saturating_add(entry_bytes) > max_bytes {
+                break;
+            }
+            used_bytes = used_bytes.saturating_add(entry_bytes);
+            entries.push(entry);
+        }
+        Ok(entries)
+    }
+
     /// Delete a scoped memory entry, returning whether it existed.
     pub fn delete_memory(&self, scope: MemoryScope, key: &str) -> HermesResult<bool> {
         let connection = self.lock()?;
@@ -2038,6 +2082,21 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         name: row.get(5)?,
         created_at: column_time(row, 6)?,
     })
+}
+
+fn approx_memory_bytes(entry: &MemoryEntry) -> usize {
+    let tags_bytes: usize = entry
+        .tags
+        .iter()
+        .map(String::len)
+        .fold(0_usize, usize::saturating_add);
+    entry
+        .id
+        .len()
+        .saturating_add(entry.scope.as_str().len())
+        .saturating_add(entry.key.len())
+        .saturating_add(entry.content.len())
+        .saturating_add(tags_bytes)
 }
 
 fn approx_message_bytes(message: &Message) -> usize {
@@ -3292,6 +3351,63 @@ mod hs18_19_tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn list_memory_bounded_enforces_limit_and_byte_budget() {
+        let store = StateStore::open_in_memory().unwrap();
+        let first = store
+            .upsert_memory(
+                MemoryScope::User,
+                "k1",
+                &"a".repeat(120),
+                &["tag1".to_owned()],
+            )
+            .unwrap();
+        let second = store
+            .upsert_memory(
+                MemoryScope::User,
+                "k2",
+                &"b".repeat(120),
+                &["tag2".to_owned()],
+            )
+            .unwrap();
+        store
+            .upsert_memory(MemoryScope::Agent, "a1", &"c".repeat(120), &[])
+            .unwrap();
+
+        assert_eq!(
+            store
+                .list_memory_bounded(None, 0, usize::MAX)
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(store.list_memory_bounded(None, 10, 0).unwrap().len(), 0);
+        assert_eq!(
+            store
+                .list_memory_bounded(Some(MemoryScope::User), 1, usize::MAX)
+                .unwrap()
+                .len(),
+            1
+        );
+        let one_budget = approx_memory_bytes(&first).max(approx_memory_bytes(&second));
+        let single = store
+            .list_memory_bounded(Some(MemoryScope::User), 10, one_budget)
+            .unwrap();
+        assert_eq!(single.len(), 1);
+        let both = store
+            .list_memory_bounded(
+                Some(MemoryScope::User),
+                10,
+                approx_memory_bytes(&first) + approx_memory_bytes(&second),
+            )
+            .unwrap();
+        assert_eq!(both.len(), 2);
+        let tiny = store
+            .list_memory_bounded(Some(MemoryScope::User), 10, 10)
+            .unwrap();
+        assert_eq!(tiny.len(), 0);
     }
 
     fn tempdir() -> std::io::Result<tempfile::TempDir> {

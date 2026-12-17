@@ -57,7 +57,7 @@ class _Events:
         self.lock = threading.RLock()
         self.published = []
 
-    def publish(self, session_id, payload, event_type):
+    def publish(self, session_id, payload, event_type, private=None):
         self.published.append((event_type, payload))
 
 

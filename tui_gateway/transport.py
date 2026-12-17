@@ -305,21 +305,26 @@ class FanoutTransport:
 
     @accepts_encoded
     def write(self, obj: dict, *, overflow: Callable[[Transport], Optional[dict]] | None = None,
-              encoded: str | None = None) -> bool:
+              encoded: str | None = None,
+              variant: tuple[Callable[[Transport], bool], str] | None = None) -> bool:
         """Fan *obj* out. A peer whose bounded backlog is full loses its subscription; *overflow*
         (called with its transport, under the membership lock) may return one final frame that
         replaces the dropped backlog, so a socket that is still healthy learns it must resume
         rather than silently continuing with partial history. Without such a notice the peer's
-        transport is closed so the client notices, reconnects and replays."""
+        transport is closed so the client notices, reconnects and replays. *variant*
+        ``(accepts, line)``: peers whose transport ``accepts`` get that encoded line instead."""
         # Freeze the queued frame so a caller cannot mutate it after admission. Same serialization
         # guard as the single-peer transports: an unserializable frame reaches every peer as -32603.
-        encoded = encoded or serialize_frame(obj, "fanout", logger)
-        size = len(encoded.encode("utf-8", errors="surrogatepass"))
+        shared = encoded or serialize_frame(obj, "fanout", logger)
+        lines = {False: (shared, len(shared.encode("utf-8", errors="surrogatepass")))}
+        if variant is not None:
+            lines[True] = (variant[1], len(variant[1].encode("utf-8", errors="surrogatepass")))
         overflowed: list[Transport] = []
         with self._lock:
             for peer in list(self._peers):
                 if not peer.attached:
                     continue
+                encoded, size = lines[variant is not None and variant[0](peer.transport) is True]
                 if (len(peer.pending) >= self._MAX_PENDING_FRAMES
                         or peer.pending_bytes + size > self._MAX_PENDING_BYTES):
                     logger.warning("fanout subscriber backlog full; detaching peer")

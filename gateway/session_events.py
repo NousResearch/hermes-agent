@@ -10,7 +10,7 @@ import weakref
 
 from persistence.core.io_guard import MemoryLock
 from tui_gateway import event_replay
-from tui_gateway.transport import FanoutTransport
+from tui_gateway.transport import FanoutTransport, serialize_frame
 from session_rules.hosted_rooms import room_tool_name
 
 # Finished tool calls kept per execution for a hosted room's record; the room bounds it again on publication.
@@ -51,6 +51,8 @@ class SessionEvents:
         # Set by the authority that attaches transports: retires the subscription of a
         # peer whose bounded backlog overflowed, so it cannot linger looking subscribed.
         self.on_overflow = None
+        # Set by the authority: ``transport -> bool``, the live peers a ``private`` payload goes to.
+        self.private_viewer = None
         # The running execution's open tool calls and its last frame time; a hosted room's info
         # poll reports them so the room shows which tool a member is in (``progress_for``).
         self._progress: dict[str, Any] | None = None
@@ -156,8 +158,10 @@ class SessionEvents:
                 return result
         raise Overtaken(f'{reads} reads overtaken by durable frames')
 
-    def publish(self, session_id, payload, *, event_type="message.complete", execution=None):
+    def publish(self, session_id, payload, *, event_type="message.complete", execution=None, private=None):
         # ``execution`` stamps this frame alone; the shared stamp is read without the lock elsewhere.
+        # ``private``: the payload live peers ``private_viewer`` accepts get instead of *payload* (same seq);
+        # replay, observers and every other peer get *payload*, so a reconnect reads it from a snapshot.
         with self.lock:
             self.watermark()
             frame_params: dict[str, Any] = {
@@ -183,7 +187,11 @@ class SessionEvents:
                 return {'jsonrpc': '2.0', 'method': 'event', 'params': {
                     'type': 'session.replay_gap', 'session_id': session_id,
                     'payload': {'replay_epoch': self.epoch, 'latest_seq': self.sequence}}}
-            delivered = self.fanout.write(frame, overflow=overflow, encoded=line)
+            variant = None
+            if private is not None and self.private_viewer is not None:
+                variant = (self.private_viewer, serialize_frame(
+                    {**frame, 'params': {**frame['params'], 'payload': private}}, 'fanout', logging.getLogger(__name__)))
+            delivered = self.fanout.write(frame, overflow=overflow, encoded=line, variant=variant)
             for observer in tuple(self.observers):
                 try:
                     observer(frame)

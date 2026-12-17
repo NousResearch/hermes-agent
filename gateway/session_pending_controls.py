@@ -4,10 +4,45 @@ Ordinary approvals and clarify prompts share the existing native waiters.
 Secret/sudo prompts remain native; no response is published or journaled here.
 """
 from copy import deepcopy
+from functools import partial
 
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
 from approval.gate import list_gateway_approvals, resolve_gateway_approval
+
+# What only the local user's own native client sees of a project-scope offer (EDGE-022).
+_PROJECT_FIELDS = ('project_root', 'allow_project')
+
+
+def shared_view(prompt):
+    """*prompt* as every viewer may see it: no project folder and no ``project`` choice."""
+    if not any(k in prompt for k in _PROJECT_FIELDS) and 'project' not in (prompt.get('choices') or ()):
+        return prompt
+    view = {k: v for k, v in prompt.items() if k not in _PROJECT_FIELDS}
+    view['choices'] = [c for c in prompt.get('choices') or () if c != 'project']
+    return view
+
+
+def project_scope_viewer(authority, actor):
+    """The one viewer a project offer is shown to and answered from: an operator socket opened with this
+    host's native ticket (local TUI/Desktop), never a browser, a dashboard-relayed login or a grant."""
+    if 'session:operator' not in getattr(actor, 'capabilities', ()):
+        return False
+    identity = getattr(authority.events.get(actor.transport_id), 'auth_identity', None) or {}
+    return identity.get('native_bootstrap') is True and identity.get('relayed_login') is not True
+
+
+def project_scope_transport(authority, live, transport):
+    """Whether *transport* belongs to a subscriber of *live* that ``project_scope_viewer`` accepts."""
+    return any(authority.events.get(member.transport_id) is transport and project_scope_viewer(authority, member)
+               for member in tuple(live.subscribers.values()))
+
+
+def refuse_project_answer(authority, actor, kind, response):
+    """A project-lifetime grant is answered only from the client ``project_scope_viewer`` accepts."""
+    if (kind == 'approval' and isinstance(response, dict) and response.get('choice') == 'project'
+            and not project_scope_viewer(authority, actor)):
+        raise AuthorityRefusal('permission_denied')
 
 
 class PendingControls:
@@ -44,7 +79,9 @@ class PendingControls:
             if timeout_s is not None:
                 prompt['timeout_s'] = timeout_s
             self.pending[prompt_id] = (route, prompt)
-            self.events.publish(session_id, prompt, event_type='approval.request')
+            # Replay, observers and other viewers get the shared view; the native viewer the offer.
+            self.events.publish(session_id, shared_view(prompt), event_type='approval.request',
+                                **({'private': prompt} if project else {}))
 
     def register_clarify(self, session_id, generation, entry, *, timeout_s=None):
         from gateway.run import _redact_approval_command
@@ -68,7 +105,14 @@ class PendingControls:
                                not route.event.is_set() if prompt['kind'] == 'clarify' else
                                any(p['request_id'] == prompt_id for p in list_gateway_approvals(route)))})
 
-    def snapshot(self, session_id, generation):
+    def joined(self, authority, live, session_id, actor, handle):
+        """A viewer's attach: later offers reach eligible live peers; its snapshot of *handle*'s running turn."""
+        self.events.private_viewer = partial(project_scope_transport, authority, live)
+        generation = handle.execution_generation if handle.execution_state == 'running' else None
+        return self.snapshot(session_id, generation, full=project_scope_viewer(authority, actor))
+
+    def snapshot(self, session_id, generation, *, full=False):
+        """The open prompts; the shared view unless *full* (the caller checked ``project_scope_viewer``)."""
         with self.events.lock:
             for prompt_id, (route, prompt) in list(self.pending.items()):
                 active = (prompt_id in self.remote_responders or
@@ -79,7 +123,7 @@ class PendingControls:
                     self.remote_responders.pop(prompt_id, None)
                     self.events.publish(session_id, {'prompt_id': prompt_id,
                         'execution_generation': prompt['execution_generation']}, event_type=prompt['kind'] + '.settled')
-            return tuple(deepcopy(prompt) for _, prompt in self.pending.values())
+            return tuple(deepcopy(prompt if full else shared_view(prompt)) for _, prompt in self.pending.values())
 
     def respond(self, session_id, generation, prompt_id, response, *, kind="approval"):
         with self.events.lock:

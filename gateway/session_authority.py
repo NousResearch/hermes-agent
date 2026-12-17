@@ -23,7 +23,7 @@ from gateway.session_contract import (
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_events import READ_THEN_LOCK_READS, SessionEvents
 from gateway.session_live_listing import masked_pending, shown_before_read
-from gateway.session_pending_controls import PendingControls
+from gateway.session_pending_controls import PendingControls, refuse_project_answer
 from gateway.reply_delivery import reconcile_local_replies
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
@@ -494,8 +494,7 @@ class SessionAuthority:
             live.event_stream.fanout.attach(transport)
             live.event_stream.on_overflow = partial(self._retire_overflowed, ref.session_id)
             note_device_connection(self, ref.session_id, transport)  # a declared user computer becomes the chat's
-        active_generation = handle.execution_generation if handle.execution_state == "running" else None
-        prompts = live.controls.snapshot(ref.session_id, active_generation)
+        prompts = live.controls.joined(self, live, ref.session_id, actor, handle)
         epoch, sequence = live.event_stream.watermark()
         return SubscriptionSnapshot(subscription, handle, epoch, sequence, history, pending, prompts,
                                     transcript_target=target)
@@ -1487,10 +1486,7 @@ class SessionAuthority:
         if capability is None:
             raise AuthorityRefusal("invalid_params")
         self.authorize(actor, ref, capability)
-        # A project-lifetime grant is answered only from the local user's own native client.
-        if (kind == "approval" and isinstance(response, dict) and response.get("choice") == "project"
-                and "session:operator" not in actor.capabilities):
-            raise AuthorityRefusal("permission_denied")
+        refuse_project_answer(self, actor, kind, response)
         live = self.sessions[ref.session_id]
         with live.event_stream.lock:
             if actor not in live.subscribers.values():

@@ -327,6 +327,55 @@ def _authority_ambiguity(url: str, *, floor: bool = False) -> Optional[str]:
     return None
 
 
+# One DNS label after IDNA: letters, digits, hyphen, underscore (seen in real CDN/service names), 1-63 chars.
+_HOST_LABEL = re.compile(r"[a-z0-9_-]{1,63}")
+
+
+def http_url_syntax_error(url: str) -> Optional[str]:
+    """Why *url* is not a well-formed http(s) URL with a dialable host, else None. Pure syntax: no
+    DNS, no fetch; path and query (signed URLs) are untouched. After every :func:`_authority_ambiguity`
+    rule, the host must be either a bracketed IPv6 address that parses as one, or a name that IDNA
+    encodes to dot-separated labels of ``[a-z0-9_-]{1,63}`` (253 characters at most, one trailing dot
+    allowed). That allowlist is the whole rule: any other ASCII character in a host is refused."""
+    try:
+        parts = urlsplit(url.strip(_URL_EDGE_WHITESPACE))
+        _ = parts.port
+    except ValueError as exc:
+        return f"malformed URL ({exc})"
+    if parts.scheme.lower() not in _HTTP_SCHEMES:
+        return "not an http(s) URL"
+    if not parts.hostname:
+        return "URL has no host"
+    if problem := _authority_ambiguity(url):
+        return problem
+    raw_host = parts.netloc.rpartition("@")[2]
+    if raw_host.startswith("["):
+        try:
+            ipaddress.IPv6Address(parts.hostname)
+        except ValueError:
+            return "bracketed host is not an IPv6 address"
+        return None
+    try:
+        host = parts.hostname.encode("idna").decode("ascii")
+    except UnicodeError:
+        return "host is not a valid internationalized domain name"
+    labels = host[:-1].split(".") if host.endswith(".") else host.split(".")
+    if len(host.rstrip(".")) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in labels):
+        return "invalid character or empty label in host"
+    if not all(_is_valid_a_label(label) for label in labels if label.startswith("xn--")):
+        return "host has an invalid punycode label"
+    return None
+
+
+def _is_valid_a_label(label: str) -> bool:
+    """An ``xn--`` label must decode to a non-ASCII U-label (``xn--`` alone or ``xn--a-`` do not)."""
+    try:
+        decoded = label[4:].encode("ascii").decode("punycode")
+    except UnicodeError:
+        return False
+    return bool(decoded) and not decoded.isascii()
+
+
 def _parse_ip(hostname: str) -> Optional[_IPAddress]:
     """IP object for a literal-IP hostname, else None."""
     try:

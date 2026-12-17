@@ -502,13 +502,20 @@ export const frOverrides = {
       codeSkewRestartRequired:
         "Ce backend exécute encore l'ancien code après une mise à jour. Redémarrez-le pour charger le nouveau code.",
       rpcOutOfSync: "L'application et le backend ne sont pas sur la même version. Mettez-les tous les deux à jour.",
-      restartHermesFailed: 'Impossible de redémarrer Hermes'
+      restartHermesFailed: 'Impossible de redémarrer Hermes',
+      gatewayNoReply: 'Hermes met trop de temps à répondre. Il est peut-être occupé ; réessayez dans un instant.',
+      gatewayDisconnected: "La connexion à Hermes a été perdue. Elle se rétablit d'elle-même ; réessayez dans un instant.",
+      gatewayConnectionChanged: "Hermes s'est reconnecté pendant l'opération. Réessayez.",
+      gatewayNotConnected: "Hermes n'est pas encore connecté. Réessayez dans un instant.",
+      gatewayUnreachable: "Hermes est injoignable. Vérifiez qu'il est lancé, puis réessayez.",
+      gatewayRestarting: 'Hermes redémarre. Réessayez dans un instant.'
     },
     actions: {
       restartHermes: 'Redémarrer Hermes',
       openKeys: 'Ouvrir les clés',
       openGateways: 'Ouvrir les gateways',
-      openMaintenance: 'Ouvrir Maintenance'
+      openMaintenance: 'Ouvrir Maintenance',
+      undoArchive: 'Annuler'
     },
     voice: {
       configureSpeechToText: 'Configurez la reconnaissance vocale pour utiliser le mode vocal.',
@@ -680,6 +687,7 @@ export const frOverrides = {
       'session.focusSearch': 'Rechercher des sessions',
       'session.togglePin': 'Épingler / désépingler la session actuelle',
       'session.archive': 'Archiver la session actuelle',
+      'session.undoArchive': "Annuler l'archivage",
       'workspace.newWorktree': 'Nouveau worktree',
       'workspace.openFolder': 'Ouvrir le dossier comme projet',
       'composer.focus': 'Mettre le focus sur le compositeur',
@@ -1170,6 +1178,8 @@ export const frOverrides = {
       },
       backdropTitle: 'Arrière-plan de la conversation',
       backdropDesc: "L'image de statue discrète derrière la conversation.",
+      edgeHoverRevealTitle: 'Afficher les barres latérales masquées au survol du bord',
+      edgeHoverRevealDesc: "Survoler le bord de la fenêtre fait glisser la barre latérale ou le panneau de fichiers masqué. Désactivé, ils restent fermés jusqu'au bouton ou au raccourci.",
       userBubbleTitle: 'Bulle des messages',
       userBubbleDesc: 'Transparence de vos messages : fond opaque à 0 ; seul le contour reste visible à 100.',
       textDirectionTitle: 'Sens du texte',
@@ -2490,6 +2500,9 @@ export const frOverrides = {
       clearDirFailed: 'Impossible de vider le répertoire par défaut'
     },
     backup: {
+      restoreUnknown:
+        'Impossible de savoir si la restauration est terminée. L’agent reste réservé. « Vérifier à nouveau » consulte l’état sans relancer la restauration.',
+      sourceChanged: 'L’adresse source a changé ou n’a pas pu être vérifiée. Recommencez pour confirmer la source avant le transfert.',
       unavailableHere:
         'Indisponible pour cet agent : ses réglages sont stockés dans une configuration distante plutôt que dans un fichier de réglages sur sa machine, et la sauvegarde comme le transfert copient ce fichier.'
     },
@@ -2908,7 +2921,7 @@ export const frOverrides = {
     agentsCount: count => `${count} ${count === 1 ? 'agent' : 'agents'}`,
     activeCount: count => `${count} actifs`,
     failedCount: count => `${count} échoués`,
-    toolsCount: count => `${count} outils`,
+    toolsCount: count => `${count} outil${count > 1 ? 's' : ''}`,
     filesCount: count => `${count} fichiers`,
     updatedAgo: age => `mis à jour il y a ${age}`,
     ageNow: 'maintenant',
@@ -4937,6 +4950,7 @@ export const frOverrides = {
       xhigh: 'Très élevé',
       max: 'Max',
       ultra: 'Ultra',
+      persistent: 'Persistant',
       sendsOnRoute: (level: string) => `envoie ${level} sur cette route`,
       updateFailed: "Échec de la mise à jour de l'option du modèle",
       fastFailed: 'Échec de la mise à jour du mode rapide',
@@ -4964,6 +4978,7 @@ export const frOverrides = {
       machineStatus: (machine, status) => `État de ${machine} : ${status}`,
 
       address: 'Adresse',
+      cloudMachine: 'Machine Hermes Cloud',
       deviceActions: device => `Détails et actions de l’appareil : ${device}`,
       expandAgentsFor: device => `Développer les agents de ${device}`,
       collapseAgentsFor: device => `Réduire les agents de ${device}`,
@@ -5073,6 +5088,16 @@ export const frOverrides = {
         toggle: 'Ressources système'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `L’usage n’a pas pu être actualisé (prochain essai ${when})`,
+          freshChat: 'Tous les chats de ce forfait le partagent. Un nouveau chat libère du contexte, pas du quota.',
+          lastRead: ago => `Dernière lecture ${ago}, pas en direct.`,
+          resetsIn: when => `réinitialisé dans ${when}`,
+          throttled: when => `Les lectures d’usage sont limitées (prochain essai ${when})`,
+          title: 'Quota du forfait',
+          unavailable: 'Utilisation indisponible pour le moment',
+          used: percent => `${percent} utilisé`
+        },
         categories: {
           conversation: 'Conversation',
           mcp: 'MCP',
@@ -5190,9 +5215,9 @@ export const frOverrides = {
     binaryTitle: 'Cela ressemble à un fichier binaire',
     binaryBody: label => `L'aperçu de ${label} peut afficher du texte illisible.`,
     largeTitle: 'Ce fichier est volumineux',
-    largeBody: (label, size) => `${label} fait ${size}. Hermes n'affichera que les 512 Ko premiers.`,
+    largeBody: (label, size) => `${label} fait ${size}. Les fichiers volumineux peuvent mettre un instant à charger.`,
     previewAnyway: 'Aperçu quand même',
-    truncated: 'Affichage des 512 Ko premiers.',
+    truncated: 'Aperçu tronqué à la limite de taille.',
     noInlineTitle: 'Aucun aperçu en ligne',
     noInlineBody: mimeType => `${mimeType || 'Ce type de fichier'} peut tout de même être joint en tant que contexte.`,
     edit: 'Modifier',
@@ -5537,6 +5562,10 @@ export const frOverrides = {
       errorRetryAtResetShort: time => `Réessayer à ${time}`,
       errorRateLimitResetBody: (provider, time) =>
         `Vous avez atteint la limite de requêtes de ${provider}. Elle se réinitialise à ${time}.`,
+      errorRateLimitQuotaTitle: provider => `Limite d'utilisation de ${provider} atteinte`,
+      errorRateLimitQuotaResetBody: provider =>
+        `Votre limite d'utilisation de ${provider} a été réinitialisée. Réessayez pour l'envoyer à nouveau.`,
+      errorResolvedNote: title => `${title} · Résolu, une réponse suivante est arrivée.`,
       errorGenericProvider: "Le service d'IA",
       errorToastTitle: "Hermes n'a pas pu terminer la réponse",
       errorRetry: 'Réessayer',
@@ -5925,6 +5954,7 @@ export const frOverrides = {
     newChatsProfile: name => `Les nouvelles conversations utiliseront le profil ${name}.`,
     setProfileFailed: 'Échec de la définition du profil',
     sttDisabled: 'La reconnaissance vocale est désactivée dans les paramètres.',
+    sttCheckFailed: 'Impossible de vérifier si la reconnaissance vocale est activée pour cet agent. Réessayez.',
     stopFailed: "Échec de l'arrêt",
     stopRetry: 'Réessayer',
     regenerateFailed: 'Échec de la régénération',

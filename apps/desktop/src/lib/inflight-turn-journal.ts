@@ -689,14 +689,37 @@ function attachmentSignature(message: ChatMessage): string {
   return (message.attachmentRefs ?? []).join('\n')
 }
 
-function userMessagesMatch(left: ChatMessage, right: ChatMessage): boolean {
-  return (
-    left.role === 'user' &&
-    right.role === 'user' &&
-    (left.rowId === undefined || right.rowId === undefined || left.rowId === right.rowId) &&
-    normalizedText(chatMessageText(left)) === normalizedText(chatMessageText(right)) &&
-    attachmentSignature(left) === attachmentSignature(right)
+function promptSubmissionId(message: ChatMessage): string | undefined {
+  return message.submissionId || SUBMITTED_PROMPT_ID.exec(message.id)?.[1]
+}
+
+function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage): number {
+  const compatible = (message: ChatMessage) =>
+    message.role === 'user' &&
+    (prompt.rowId === undefined || message.rowId === undefined || message.rowId === prompt.rowId)
+  const submissionId = promptSubmissionId(prompt)
+
+  // A pasted image has a blob URL in the optimistic bubble and a retained path in history.
+  if (submissionId) {
+    const exact = messages.findLastIndex(message => compatible(message) && promptSubmissionId(message) === submissionId)
+
+    if (exact >= 0) {
+      return exact
+    }
+  }
+
+  // Only the newest content match can stand in for a missing ID. Skipping a different
+  // submission to reach a legacy copy would let its old answer retire this turn.
+  const text = normalizedText(chatMessageText(prompt))
+  const attachments = attachmentSignature(prompt)
+  const fallback = messages.findLastIndex(
+    message =>
+      compatible(message) &&
+      normalizedText(chatMessageText(message)) === text &&
+      attachmentSignature(message) === attachments
   )
+
+  return fallback >= 0 && submissionId && promptSubmissionId(messages[fallback]) ? -1 : fallback
 }
 
 function partHasRecoverableContent(part: ChatMessagePart): boolean {
@@ -862,11 +885,12 @@ function withoutBaseIds(rows: ChatMessage[], baseMessages: ChatMessage[]): ChatM
   return rows.filter(row => !baseIds.has(row.id))
 }
 
-/** Without a matched user interval, a journal can only be stale relative to
- *  the turn that most recently committed. A live row (no durable id yet) is
- *  covered by an equal reply in that last turn; a durable row needs identity.
- *  An older turn saying the same thing does not retire this journal. */
-function journalTailAlreadyCommitted(tailAssistants: ChatMessage[], baseMessages: ChatMessage[]): boolean {
+/** Equal text in the last turn can retire a live row only if the prompts don't identify different sends. */
+function journalTailAlreadyCommitted(
+  tailAssistants: ChatMessage[],
+  baseMessages: ChatMessage[],
+  journalPrompt?: ChatMessage
+): boolean {
   const recoverable = tailAssistants.filter(assistantHasRecoverableContent)
 
   if (recoverable.length === 0) {
@@ -875,9 +899,13 @@ function journalTailAlreadyCommitted(tailAssistants: ChatMessage[], baseMessages
 
   // Hidden prompts (bots mode, slash commands) start turns too.
   const lastTurnStart = baseMessages.findLastIndex(message => message.role === 'user')
+  const lastSubmission = lastTurnStart >= 0 ? promptSubmissionId(baseMessages[lastTurnStart]) : undefined
+  const journalSubmission = journalPrompt && promptSubmissionId(journalPrompt)
+  const canMatchByText = !lastSubmission || !journalSubmission || lastSubmission === journalSubmission
 
   const identityCovers = (base: ChatMessage, index: number, journaled: ChatMessage) =>
-    base.id === journaled.id || (journaled.rowId === undefined ? index > lastTurnStart : base.rowId === journaled.rowId)
+    base.id === journaled.id ||
+    (journaled.rowId === undefined ? canMatchByText && index > lastTurnStart : base.rowId === journaled.rowId)
 
   return recoverable.every(message =>
     baseMessages.some(
@@ -1320,7 +1348,9 @@ function mergeUnmatchedTail(
     return truncated
   }
 
-  if (journalTailAlreadyCommitted(tailAssistants, baseMessages)) {
+  const prompt = tail.find(message => message.role === 'user')
+
+  if (journalTailAlreadyCommitted(tailAssistants, baseMessages, prompt)) {
     return { ...noop, caughtUp: true }
   }
 
@@ -1369,7 +1399,7 @@ export function mergeInFlightMessages(
       continue
     }
 
-    matchingUserIndex = baseMessages.findLastIndex(message => userMessagesMatch(message, tailUser))
+    matchingUserIndex = findPromptIndex(baseMessages, tailUser)
 
     if (matchingUserIndex >= 0) {
       tailUserIndex = index
@@ -1602,7 +1632,7 @@ export function journalFallbackAnchors(
 
   const tailUsers = tail.filter(message => message.role === 'user')
 
-  if (tailUsers.some(tailUser => baseMessages.some(message => userMessagesMatch(message, tailUser)))) {
+  if (tailUsers.some(tailUser => findPromptIndex(baseMessages, tailUser) >= 0)) {
     return empty
   }
 
@@ -1618,15 +1648,7 @@ export function journalFallbackAnchors(
     return empty
   }
 
-  const submissionIds = new Set(
-    tailUsers.flatMap(message => {
-      if (message.submissionId) {
-        return [message.submissionId]
-      }
-
-      return SUBMITTED_PROMPT_ID.exec(message.id)?.slice(1, 2) ?? []
-    })
-  )
+  const submissionIds = new Set(tailUsers.map(promptSubmissionId).filter(id => id !== undefined))
 
   const toolCalls = new Map<string, string>()
 

@@ -134,6 +134,19 @@ def _should_mount_headless(application: FastAPI) -> bool:
     return os.environ.get("HERMES_SERVE_HEADLESS") == "1"
 
 
+def _bundle_css_candidate(dist: Path, filename: str) -> Path | None:
+    """``<dist>/assets/<filename>.css`` if it stays inside ``assets`` lexically, else None.
+
+    Checked before any filesystem call: the CSS route admits ``\\`` (a separator on Windows), so
+    the name can carry ``..`` segments or a drive/UNC path.
+    """
+    assets_dir = os.path.abspath(dist / "assets")
+    candidate = os.path.normpath(os.path.join(assets_dir, f"{filename}.css"))
+    if not candidate.startswith(assets_dir + os.sep):
+        return None
+    return Path(candidate)
+
+
 def mount_spa(application: FastAPI):
     """Mount the built SPA; unmatched paths fall back to index.html for client-side routing.
 
@@ -254,8 +267,14 @@ def mount_spa(application: FastAPI):
     @application.get("/assets/{filename}.css")
     async def serve_css(filename: str, request: Request):
         dist = web_dist()
-        css_path = dist / "assets" / f"{filename}.css"
-        if not css_path.is_file() or not css_path.resolve().is_relative_to(dist.resolve()):
+        candidate = _bundle_css_candidate(dist, filename)
+        if candidate is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        try:
+            css_path = candidate.resolve(strict=True)
+        except (OSError, RuntimeError, ValueError):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if not css_path.is_relative_to(dist.resolve()) or not css_path.is_file():
             return JSONResponse({"error": "not found"}, status_code=404)
         prefix = _normalise_prefix(request.headers.get("x-forwarded-prefix"))
         css = css_path.read_text(encoding="utf-8-sig")
@@ -298,11 +317,6 @@ def mount_spa(application: FastAPI):
             return JSONResponse({"detail": f"No such API endpoint: /{full_path}"}, status_code=404)
         dist = web_dist()
         file_path = dist / full_path
-        index = dist / "index.html"
-        if (not policy(application.state).html_token and file_path.is_file() and index.is_file()
-                and file_path.samefile(index)):
-            # No spelling of the entry document may bypass bootstrap or policy.
-            return _serve_index(request, prefix)
         # Prevent path traversal via url-encoded sequences (%2e%2e/)
         if (
             full_path
@@ -310,6 +324,10 @@ def mount_spa(application: FastAPI):
             and file_path.exists()
             and file_path.is_file()
         ):
+            index = dist / "index.html"
+            if not policy(application.state).html_token and index.is_file() and file_path.samefile(index):
+                # No spelling of the entry document may bypass bootstrap or policy.
+                return _serve_index(request, prefix)
             headers = _NO_STORE if full_path in NO_STORE_STATIC_FILES else None
             return FileResponse(file_path, headers=headers)
         if is_static_asset_path(full_path):

@@ -22,7 +22,7 @@ def may_answer_live_turn(runner, event) -> bool:
     clarify or approval prompt, busy steer/interrupt), a pending clarify (an idle plugin command's
     ``ask_choice`` registers one before any turn slot is claimed) or an idle-time prompt
     (slash-confirm, ``/update``). A read only: nothing is routed before the delivery is prepared,
-    and a miss only means it queues like any follow-up."""
+    and a miss is checked again after native preparation."""
     from approval import clarify_gateway, slash_confirm
     key = runner._session_key_for_source(event.source)
     if runner._is_session_running(key) or clarify_gateway.has_pending(key) or slash_confirm.get_pending(key):
@@ -41,10 +41,24 @@ async def answers_live_turn(runner, event) -> bool:
     replay = _replay_key(event)
     consumed = await _route(runner, event)
     if consumed and replay is not None:
-        _consumed[replay] = None
-        while len(_consumed) > _CONSUMED_MAX:
-            _consumed.popitem(last=False)
+        _remember(replay)
     return consumed
+
+
+def _remember(replay):
+    _consumed[replay] = None
+    while len(_consumed) > _CONSUMED_MAX:
+        _consumed.popitem(last=False)
+
+
+def _stopped_key(event, replay):
+    # Match the native principal and revision: stopping an input doesn't stop a later edit.
+    return (*replay, event.source.thread_id, event.source.user_id, event.edit_revision)
+
+
+def remember_stopped(event):
+    if (replay := _replay_key(event)) is not None:
+        _remember(_stopped_key(event, replay))
 
 
 def _replay_key(event):
@@ -58,7 +72,7 @@ def was_consumed(event) -> bool:
     """A re-send of a delivery this module already consumed: nothing left to do, whether or not
     the work that consumed it is still running."""
     replay = _replay_key(event)
-    return replay is not None and replay in _consumed
+    return replay is not None and (replay in _consumed or _stopped_key(event, replay) in _consumed)
 
 
 async def _route(runner, event) -> bool:

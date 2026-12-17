@@ -487,13 +487,20 @@ describe('ConnectionSheet', () => {
 
     expect(screen.getByRole('heading', { level: 2, name: 'Gmail' })).toBeTruthy()
     expect(screen.getByText('Connected')).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 3, name: 'Available to agents' })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 3, name: 'Available to this agent' })).toBeTruthy()
     expect(screen.getByRole('heading', { level: 3, name: 'Account' })).toBeTruthy()
     expect(screen.getByText('Work')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Review all 4' })).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('switch', { name: 'Available to agents' }))
+    fireEvent.click(screen.getByRole('switch', { name: 'Available to this agent' }))
     expect(onToggleForMe).toHaveBeenCalledWith(false)
+  })
+
+  it('counts a single tool in the singular on the tool permissions card', async () => {
+    renderSheet()
+
+    expect(await screen.findByText('1 tool · Permanent deletion')).toBeTruthy()
+    expect(screen.getByText(/^2 tools · /)).toBeTruthy()
   })
 
   it('describes a local server switch as this agent only, with no sign-in claim', () => {

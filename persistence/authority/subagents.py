@@ -63,7 +63,7 @@ class SubagentState(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class SubagentRecord:
-    """One stored row: the columns typed, ``document`` the decoded run record (never carrying ``state``, ``stop_cause``; ``auto_claim`` and ``auto_cancel`` only while a claim holds the row)."""
+    """One stored row: the columns typed, ``document`` the decoded run record (never carrying ``state``, ``stop_cause``; ``auto_claim`` only on a claim, ``auto_cancel`` on a manual claim or a running child stopped by its session)."""
 
     subagent_id: str
     state: SubagentState
@@ -228,7 +228,7 @@ class SubagentLedger(Protocol):
     # ── run records ──
 
     def put_subagent(self, *, subagent_id: str, write: SubagentWrite, expected: Optional[SubagentRecord], limits: Optional[SubagentLimits] = None, now: Optional[float] = None) -> bool:
-        """Upsert the row while the stored one equals ``expected`` (None: no row yet); ``created_at`` is kept on update. With ``limits``, :meth:`apply_subagent_limits` runs in the same write (a stopped record's write). False when the row moved, with nothing written."""
+        """Upsert the row while the stored one equals ``expected`` (None: no row yet); ``created_at`` is kept on update. A cancellation on a manual claim or a running child survives a running write and overrides a resumable outcome (``stopped`` also unpins; see :meth:`supersede_subagents_for_session`). With ``limits``, :meth:`apply_subagent_limits` runs in the same write (a stopped record's write). False when the row moved, with nothing written."""
         ...
 
     def start_auto_resumed_run(self, *, subagent_id: str, write: SubagentWrite, expected: SubagentRecord, owner_pid: int, now: Optional[float] = None) -> AutoStart:
@@ -279,8 +279,8 @@ class SubagentLedger(Protocol):
         """Right before dispatch, in one write: None while the row is ``claimed`` by an automatic continue whose parent still wants it; a superseded parent notes the row ``superseded`` (as an unstarted claim) and answers ``"<AUTO_RESUME_CANCELLED>: <note>"``; any other row answers :data:`AUTO_RESUME_CANCELLED`."""
         ...
 
-    def settle_auto_refusal(self, *, subagent_id: str, kind: AutoRefusal, attempts: int, note: str, owner_pid: int) -> None:
-        """A continue refused before anything ran: ``cancelled`` and ``transient`` store ``auto_attempts`` ``attempts`` (``transient`` also ``auto_note``), ``permanent`` stores ``auto_off`` and ``auto_note``; ``auto_claim`` removed; a row ``claimed`` by ``owner_pid`` returns to ``resumable``. ``updated_at`` does not move."""
+    def settle_auto_refusal(self, *, subagent_id: str, claimed_at: float, kind: AutoRefusal, attempts: int, note: str, owner_pid: int) -> None:
+        """Only the automatic claim by ``owner_pid`` at ``claimed_at`` may settle; cancelled and transient refusals refund only the attempt count on stopped or superseded rows. For a continue refused before anything ran: ``cancelled`` and ``transient`` store ``auto_attempts`` ``attempts`` (``transient`` also ``auto_note``), ``permanent`` stores ``auto_off`` and ``auto_note``; ``auto_claim`` removed; a row ``claimed`` by ``owner_pid`` returns to ``resumable``. ``updated_at`` does not move."""
         ...
 
     def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
@@ -288,7 +288,9 @@ class SubagentLedger(Protocol):
         ...
 
     def supersede_subagents_for_session(self, *, note: str, session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "", promised_only: bool = False) -> int:
-        """A person stopped, reset or closed a conversation, in one write: every child row of a ledger unit matching any given selector (``origin_session``, ``origin_ui_session_id``, ``parent_session_id``) that is ``claimed``, ``resumable`` (owed only with ``promised_only``) or owed ``expired`` is noted ``superseded`` (an unstarted automatic claim included), or its expired debt cancelled, or a manual claim's cancel recorded. Returns how many; no selector is 0 with no write."""
+        """A person stopped, reset or closed a conversation, in one write: every child row of a ledger unit matching any given selector (``origin_session``, ``origin_ui_session_id``, ``parent_session_id``) that is ``claimed``, ``resumable`` (owed only with ``promised_only``) or owed ``expired`` is noted ``superseded`` (an unstarted automatic claim included), or its expired debt cancelled, or a manual claim's cancel recorded. Returns how many; no selector is 0 with no write.
+
+        Mark matching running children with ``auto_cancel`` without counting them or changing their owner, state or pins. This also applies with ``promised_only``: the setting can change before the child finishes. A later resumable outcome, including boot recovery, honors the recorded cancellation with no automatic retry or report. Other outcomes stand. Drop delivery for the session's running units with recorded children, retaining late outcomes without waking the parent."""
         ...
 
     def dismiss_subagent(self, *, expected: SubagentRecord, note: str, now: Optional[float] = None) -> Optional[Literal["dismissed", "recorded"]]:

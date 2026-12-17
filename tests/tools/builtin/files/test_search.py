@@ -225,6 +225,37 @@ def test_a_page_that_holds_every_row_is_complete_and_one_row_short_is_truncated(
     assert "complete" not in short and f"offset={rows - 1}" in short["_hint"]
 
 
+@pytest.mark.parametrize("change", [{"context": 1}, {"output_mode": "count"}])
+def test_repeat_guard_distinguishes_search_result_shapes(tmp_path, monkeypatch, change):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "sample.txt"
+    path.write_text("before\nhit\nafter\n", encoding="utf-8")
+
+    def search(**kwargs):
+        return _j(search_tool("hit", path=str(path), task_id="repeat-shape", **kwargs))
+
+    for _ in range(3):
+        assert search()["matches"][0]["content"] == "hit"
+    changed = search(**change)
+    assert "error" not in changed and "_warning" not in changed
+    if "context" in change:
+        assert [m["content"] for m in changed["matches"]] == ["before", "hit", "after"]
+    else:
+        assert list(changed["counts"].values()) == [1]
+    search(**change)
+    assert "_warning" in search(**change)
+    assert search(**change)["already_searched"] == 4
+
+
+def test_negative_context_values_share_one_repeat_key(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "sample.txt"
+    path.write_text("before\nhit\nafter\n", encoding="utf-8")
+    seq = [_j(search_tool("hit", path=str(path), context=c, task_id="neg-ctx")) for c in (-1, -2, -3, -4)]
+    assert [m["content"] for m in seq[0]["matches"]] == ["hit"]
+    assert "_warning" in seq[2] and seq[3]["already_searched"] == 4
+
+
 def test_later_pages_and_context_rows_never_feed_the_claim(tmp_path, monkeypatch):
     proj = _completeness_proj(tmp_path, monkeypatch)
     task = "t-complete-pages"

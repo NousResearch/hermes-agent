@@ -515,7 +515,7 @@ def _taken_by_loop_tick(session_id: str, text: str) -> bool:
     loop = load_loop(session_id) if skills else None
     words = loop.prompt.split() if loop is not None and loop.status != "cleared" else []
     command = words[1] if words[:1] == ["/skill"] and len(words) > 1 else words[0][1:] if words[:1] and words[0][:1] == "/" else ""
-    if not command or slugify_skill_name(command) not in skills:
+    if loop is None or not command or slugify_skill_name(command) not in skills:
         return False
     with _lock:
         before_us = loop.ticks_fired if (loop.last_fired_at or 0) < _STARTED_AT else 0

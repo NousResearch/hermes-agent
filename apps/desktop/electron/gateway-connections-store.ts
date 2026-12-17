@@ -263,6 +263,13 @@ function replaceDoc(file: string, doc: unknown, corrupt: boolean, stillOurs: () 
     // must happen before it becomes visible under the real name (Windows DACL;
     // POSIX create-time mode is already owner-only).
     tightenSecretFileMode(temp)
+    // A slow Windows ACL call can outlast the lock: another writer can evict
+    // this lock and save in the meantime. Re-check ownership so the rename
+    // below does not overwrite that newer save.
+    if (!stillOurs()) {
+      throw new Error('gateway connections store is busy')
+    }
+
     fs.renameSync(temp, file)
   } catch (error) {
     fs.rmSync(temp, { force: true })

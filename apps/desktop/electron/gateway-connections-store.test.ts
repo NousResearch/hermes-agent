@@ -10,6 +10,7 @@ import { afterEach, test, vi } from 'vitest'
 
 const aclExec = vi.hoisted(() => ({
   calls: [] as { args: readonly string[]; file: string }[],
+  onStage: undefined as ((target: string) => void) | undefined,
   sid: 'S-1-5-21-200-300-400-500'
 }))
 
@@ -24,7 +25,15 @@ vi.mock('node:child_process', async importActual => {
 
     aclExec.calls.push({ args, file })
 
-    return file === 'icacls' ? '' : `"CORP\\me","${aclExec.sid}"\r\n`
+    if (file === 'icacls') {
+      if (String(args[0]).endsWith('.tmp')) {
+        aclExec.onStage?.(String(args[0]))
+      }
+
+      return ''
+    }
+
+    return `"CORP\\me","${aclExec.sid}"\r\n`
   }) as typeof actual.execFileSync
 
   return { ...actual, default: { ...actual, execFileSync }, execFileSync }
@@ -37,7 +46,8 @@ import {
   GATEWAY_CONNECTION_TOKENS_FILE,
   GATEWAY_CONNECTIONS_FILE,
   readLegacyUserDataRegistry,
-  registryChanges
+  registryChanges,
+  withStoreLockSync
 } from './gateway-connections-store'
 import { createNativeAccessTokenCoordinator, NativeAuthChangedError } from './native-access-token'
 import { createNativeTokenCache, loadNativeTokenSet, persistNativeTokenSet } from './native-token-store'
@@ -474,6 +484,54 @@ test('a win32 write gives the registry and token temp files the owner-only DACL'
     assert.ok(call.args.includes('*S-1-5-18:F'))
     assert.ok(call.args.includes('*S-1-5-32-544:F'))
   }
+})
+
+test('a lock reclaimed during the win32 ACL call keeps the newer save', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const file = path.join(root, GATEWAY_CONNECTIONS_FILE)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  let stageError: unknown
+  let otherSaved = false
+
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+  aclExec.onStage = () => {
+    try {
+      // The DACL call is slow enough that this writer's lock now looks stale.
+      fs.utimesSync(`${file}.lock`, 0, 0)
+      withStoreLockSync(file, () => {
+        writeJson(file, {
+          version: 3,
+          revision: 9,
+          connections: [{ id: 'other', kind: 'ssh', label: 'Other', host: 'o' }]
+        })
+        otherSaved = true
+      })
+    } catch (error) {
+      stageError = error
+    }
+  }
+
+  try {
+    const seen = store.read()
+    assert.throws(
+      () =>
+        store.write({
+          ...seen,
+          connections: [...seen.connections, { id: 'ours', kind: 'ssh', label: 'Ours', host: 'h' }]
+        }),
+      /gateway connections store is busy/,
+      'the writer that lost the lock must not rename over the newer save'
+    )
+  } finally {
+    aclExec.onStage = undefined
+    Object.defineProperty(process, 'platform', platform)
+  }
+
+  assert.equal(stageError, undefined)
+  assert.equal(otherSaved, true, 'the other writer committed while the ACL call was in flight')
+  assert.deepEqual(readJson(file).connections.map((row: { id: string }) => row.id), ['other'])
+  assert.deepEqual(fs.readdirSync(root).filter(name => name.endsWith('.tmp')), [], 'the staging file is dropped')
 })
 
 test('a v2 user keeps every connection, field, secret, quarantined entry and sign-in', () => {

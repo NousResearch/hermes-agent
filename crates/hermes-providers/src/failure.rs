@@ -416,6 +416,8 @@ fn classify_transport(message: &str, transport_fallback: bool) -> ProviderFailur
     let message = message.to_ascii_lowercase();
     if contains_any(&message, &["timed out", "timeout", "deadline exceeded"]) {
         ProviderFailureClass::Timeout
+    } else if is_hosted_byte_cap(&message) {
+        ProviderFailureClass::ContextOverflow
     } else if transport_fallback {
         ProviderFailureClass::Transport
     } else {
@@ -477,7 +479,8 @@ fn classify_status(status: u16, message: &str) -> ProviderFailureClass {
         402 => ProviderFailureClass::Billing,
         401 | 403 => ProviderFailureClass::Auth,
         408 => ProviderFailureClass::Timeout,
-        413 => ProviderFailureClass::ContextOverflow,
+        400 if is_hosted_byte_cap(&message) => ProviderFailureClass::ContextOverflow,
+        413 => classify_413(&message),
         429 if contains_any(&message, &["overloaded", "at capacity", "over capacity"]) => {
             ProviderFailureClass::Overloaded
         }
@@ -491,6 +494,212 @@ fn classify_status(status: u16, message: &str) -> ProviderFailureClass {
 
 fn contains_any(message: &str, patterns: &[&str]) -> bool {
     patterns.iter().any(|pattern| message.contains(pattern))
+}
+
+/// Byte-size units recognized inside size-cap wording.
+const BYTE_UNITS: [&str; 8] = ["byte", "bytes", "kb", "kib", "mb", "mib", "gb", "gib"];
+
+/// Body-too-large phrases that keep a size-capped error on the byte path.
+///
+/// Mirrors the upstream payload patterns minus `"error code: 413"`, which rides on
+/// every proxied 413, including pure throttles.
+const PAYLOAD_TOO_LARGE_PHRASES: [&str; 5] = [
+    "request entity too large",
+    "payload too large",
+    "request_too_large",
+    "request exceeds the maximum size",
+    "make sure your payload is below",
+];
+
+/// Throttle wording that routes a 413 to backoff instead of a size cap.
+///
+/// `try again in` demands a time qualifier such as "try again in a few
+/// minutes", so generic retry advice like "try again with a smaller request"
+/// is treated as a size cap rather than a throttle, and `throttl` stems over
+/// "throttle", "throttled", and "throttling".
+const THROTTLE_PHRASES: [&str; 12] = [
+    "rate limit",
+    "rate_limit",
+    "rate limited",
+    "rate-limited",
+    "too many requests",
+    "try again in",
+    "slow down",
+    "quota exceeded",
+    "exceeded your quota",
+    "requests per minute",
+    "requests per second",
+    "throttl",
+];
+
+/// Route an HTTP 413 by what it caps instead of always treating it as bytes.
+///
+/// A 413 names a size, not which one: byte quantities, payload phrases, and
+/// token-cap or TPM wording classify as `ContextOverflow` (Groq reports
+/// per-request TPM oversize as a 413) even when throttle prose rides along,
+/// while throttle wording — rate limits, request frequency, quotas, "slow
+/// down", or time-qualified retry advice such as "try again in a few
+/// minutes" — classifies as `RateLimit`. Every other 413, including generic
+/// "try again" advice, names neither a cap nor a throttle and falls back to
+/// `ContextOverflow` as a byte cap.
+fn classify_413(message: &str) -> ProviderFailureClass {
+    if names_byte_quantity(message)
+        || contains_any(message, &PAYLOAD_TOO_LARGE_PHRASES)
+        || names_token_cap(message)
+    {
+        ProviderFailureClass::ContextOverflow
+    } else if contains_any(message, &THROTTLE_PHRASES) {
+        ProviderFailureClass::RateLimit
+    } else {
+        ProviderFailureClass::ContextOverflow
+    }
+}
+
+/// Return whether a 400 or status-less message reports a whole-body byte cap.
+///
+/// Hosted gateways enforce byte caps with a 400 instead of a 413: "The message
+/// size (30037042 bytes) exceeds 30.000MB limit.", Anthropic's re-wrapped
+/// "Request exceeds the maximum size", NVIDIA NIM's "make sure your payload is
+/// below 26214400 bytes", and proxies embedding "decoded body exceeds N
+/// bytes". The `message size` wording is anchored to `the` so system, tool,
+/// and image message length caps stay format errors, token-cap wording keeps
+/// its own class, and non-byte `maximum size of N <unit>` caps are excluded.
+fn is_hosted_byte_cap(message: &str) -> bool {
+    if message.contains("the message size (")
+        && message.contains("exceeds")
+        && names_byte_quantity(message)
+    {
+        return true;
+    }
+    if message.contains("request exceeds the maximum size")
+        && !names_token_cap(message)
+        && !names_non_byte_max_size(message)
+    {
+        return true;
+    }
+    if message.contains("make sure your payload is below") && message.contains("byte") {
+        return true;
+    }
+    (message.contains("decoded body exceeds") || message.contains("request body exceeds"))
+        && names_byte_quantity(message)
+}
+
+/// Return whether the message names a byte quantity such as `26214400 bytes`,
+/// `25MB`, or `30.000 mb`, so a size-capped error that counts bytes stays on
+/// the byte path even when token or throttle prose rides along.
+fn names_byte_quantity(message: &str) -> bool {
+    let mut previous_was_number = false;
+    for raw in message.split_whitespace() {
+        let token = trim_punctuation(raw);
+        if token.is_empty() {
+            continue;
+        }
+        if is_numbered_byte_unit(token) || (is_byte_unit(token) && previous_was_number) {
+            return true;
+        }
+        previous_was_number = is_plain_number(token);
+    }
+    false
+}
+
+/// Return whether the message carries explicit token-cap or TPM wording:
+/// a counted cap like `8k tokens`, `token(s) limit`, `too many tokens`,
+/// `prompt is too long`, context-size phrasing, or Groq TPM markers.
+fn names_token_cap(message: &str) -> bool {
+    contains_any(
+        message,
+        &[
+            "(tpm)",
+            "tokens per minute",
+            "tokens/min",
+            "token limit",
+            "tokens limit",
+            "too many tokens",
+            "prompt is too long",
+            "context length",
+            "context size",
+            "maximum context",
+        ],
+    ) || names_token_count(message)
+}
+
+/// Return whether the message counts tokens with a number, like
+/// `250000 tokens` or `max size: 8k tokens`.
+fn names_token_count(message: &str) -> bool {
+    let mut previous_was_count = false;
+    for raw in message.split_whitespace() {
+        let token = trim_punctuation(raw);
+        if token.is_empty() {
+            continue;
+        }
+        if (token == "token" || token == "tokens") && previous_was_count {
+            return true;
+        }
+        previous_was_count = is_numeric_count(token);
+    }
+    false
+}
+
+/// Return whether a `maximum size` phrase caps something other than body
+/// bytes, like `maximum size of 100 tools` or `maximum size allowed for
+/// max_tokens`.
+fn names_non_byte_max_size(message: &str) -> bool {
+    if message.contains("maximum size allowed for") {
+        return true;
+    }
+    let mut rest = message;
+    while let Some(found) = rest.find("maximum size of ") {
+        let after = &rest[found + "maximum size of ".len()..];
+        let number_end = after
+            .find(|character: char| !matches!(character, '0'..='9' | ',' | '.'))
+            .unwrap_or(after.len());
+        let unit: String = after[number_end..]
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect();
+        if number_end > 0 && !unit.is_empty() && !is_byte_unit(&unit) {
+            return true;
+        }
+        rest = &rest[found + 1..];
+    }
+    false
+}
+
+/// Trim ASCII punctuation from both ends of a whitespace-separated token.
+fn trim_punctuation(token: &str) -> &str {
+    token.trim_matches(|character: char| !character.is_ascii_alphanumeric())
+}
+
+/// Return whether `token` is exactly a byte unit such as `bytes` or `mb`.
+fn is_byte_unit(token: &str) -> bool {
+    BYTE_UNITS.contains(&token)
+}
+
+/// Return whether `token` is a number immediately followed by a byte unit,
+/// like `25MB` or `30.000kb`.
+fn is_numbered_byte_unit(token: &str) -> bool {
+    BYTE_UNITS
+        .iter()
+        .any(|unit| token.strip_suffix(unit).is_some_and(is_plain_number))
+}
+
+/// Return whether `token` is a plain numeric count like `4096` or `1,000,000`.
+fn is_plain_number(token: &str) -> bool {
+    !token.is_empty()
+        && token.chars().any(|character| character.is_ascii_digit())
+        && token
+            .chars()
+            .all(|character| character.is_ascii_digit() || matches!(character, ',' | '.'))
+}
+
+/// Return whether `token` is a numeric count optionally suffixed with one
+/// `k`/`m` magnitude marker, like `4096`, `1,000,000`, or `8k`.
+fn is_numeric_count(token: &str) -> bool {
+    let body = token
+        .strip_suffix(|character: char| matches!(character, 'k' | 'm'))
+        .unwrap_or(token);
+    is_plain_number(body)
 }
 
 #[cfg(test)]
@@ -580,6 +789,186 @@ mod tests {
             )),
             ProviderFailureClass::Timeout
         );
+    }
+
+    #[test]
+    fn http_413_routes_by_what_it_caps() {
+        let cases = [
+            // A 413 naming bytes stays a byte cap even with token or throttle prose.
+            (
+                "Request Entity Too Large",
+                ProviderFailureClass::ContextOverflow,
+            ),
+            (
+                "413 Request Entity Too Large. Please reduce the size and try again in a few minutes.",
+                ProviderFailureClass::ContextOverflow,
+            ),
+            (
+                "Request too large. Max body size is 20MB (about 1,000,000 tokens).",
+                ProviderFailureClass::ContextOverflow,
+            ),
+            (
+                "413 Request Entity Too Large. Tip: large images use ~1600 tokens; reduce image size.",
+                ProviderFailureClass::ContextOverflow,
+            ),
+            (
+                "Request body too large (25MB > 20MB). Reduce images or tokens.",
+                ProviderFailureClass::ContextOverflow,
+            ),
+            (
+                "request exceeds the maximum size",
+                ProviderFailureClass::ContextOverflow,
+            ),
+            // Token-cap / TPM wording compacts instead of shrinking images.
+            (
+                "prompt is too long: 250000 tokens > 200000 maximum",
+                ProviderFailureClass::ContextOverflow,
+            ),
+            (
+                "Request body too large. Max size: 8k tokens.",
+                ProviderFailureClass::ContextOverflow,
+            ),
+            (
+                "Request too large for model `llama-3.3-70b-versatile` on tokens per minute (TPM): \
+                 Limit 6000, Requested 7934, please reduce your message size (code: rate_limit_exceeded)",
+                ProviderFailureClass::ContextOverflow,
+            ),
+            (
+                "Request too large (TPM): Limit 6000, Requested 7934",
+                ProviderFailureClass::ContextOverflow,
+            ),
+            (
+                "Payload size exceeds the token limit of 8192",
+                ProviderFailureClass::ContextOverflow,
+            ),
+            // Pure throttle wording backs off instead of shrinking a single body.
+            (
+                "Rate limit exceeded: too many requests, try again in 20s",
+                ProviderFailureClass::RateLimit,
+            ),
+            // Fallback: a 413 with no recognized wording is treated as bytes.
+            (
+                "Error code: 413 - {\"error\": \"request too large\", \"max_tokens\": 4096}",
+                ProviderFailureClass::ContextOverflow,
+            ),
+        ];
+        for (message, expected) in cases {
+            let wire = format!("HTTP 413: {message}");
+            assert_eq!(
+                ProviderFailureClass::from_provider_error(&ProviderError::Http(wire)),
+                expected,
+                "413 message: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_413_backs_off_only_for_throttle_wording() {
+        // Generic "try again" advice signals no cap and no throttle, so it
+        // falls back to the byte-cap class instead of backing off.
+        let generic = "The request is too large. Please try again with a smaller request.";
+        assert_eq!(classify_413(generic), ProviderFailureClass::ContextOverflow);
+        let wire = format!("HTTP 413: {generic}");
+        assert_eq!(
+            ProviderFailureClass::from_provider_error(&ProviderError::Http(wire)),
+            ProviderFailureClass::ContextOverflow
+        );
+        // Time-qualified retry advice and explicit throttle wording still
+        // back off.
+        for message in [
+            "Request Entity Too Large ... try again in a few minutes",
+            "rate limit exceeded",
+            "too many requests",
+            "requests per minute exceeded",
+            "requests per second exceeded",
+            "request throttled",
+            "please slow down",
+        ] {
+            assert_eq!(
+                classify_413(message),
+                ProviderFailureClass::RateLimit,
+                "413 throttle wording: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn hosted_400_byte_caps_recover_instead_of_failing_the_turn() {
+        let byte_caps = [
+            "The message size (30037042 bytes) exceeds 30.000MB limit.",
+            "Request exceeds the maximum size",
+            "Please make sure your payload is below 26214400 bytes in size. For larger payloads, \
+             please use the Assets API.",
+            "Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes",
+        ];
+        for message in byte_caps {
+            let wire = format!("HTTP 400: {message}");
+            assert_eq!(
+                ProviderFailureClass::from_provider_error(&ProviderError::Http(wire)),
+                ProviderFailureClass::ContextOverflow,
+                "hosted 400 byte cap: {message}"
+            );
+            // Status-less re-wraps reach the same recovery through the transport path.
+            assert_eq!(
+                ProviderFailureClass::from_provider_error(&ProviderError::Http(message.to_owned())),
+                ProviderFailureClass::ContextOverflow,
+                "status-less byte cap: {message}"
+            );
+        }
+
+        let not_byte_caps = [
+            (
+                "system message size exceeds 32 kb",
+                ProviderFailureClass::Format,
+            ),
+            (
+                "tool message size exceeds 1 kb limit",
+                ProviderFailureClass::Format,
+            ),
+            (
+                "image message size exceeds 5 mb",
+                ProviderFailureClass::Format,
+            ),
+            (
+                "message size exceeds 1000 characters",
+                ProviderFailureClass::Format,
+            ),
+            (
+                "Request exceeds the maximum size of 100 tools",
+                ProviderFailureClass::Format,
+            ),
+            (
+                "request exceeds the maximum size allowed for max_tokens",
+                ProviderFailureClass::Format,
+            ),
+            (
+                "response body exceeds 50331648 bytes",
+                ProviderFailureClass::Format,
+            ),
+        ];
+        for (message, expected) in not_byte_caps {
+            let wire = format!("HTTP 400: {message}");
+            assert_eq!(
+                ProviderFailureClass::from_provider_error(&ProviderError::Http(wire)),
+                expected,
+                "non-body 400 cap: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_token_cap_400_is_context_overflow() {
+        for message in [
+            "Payload size exceeds the token limit of 8192",
+            "Request body too large: too many tokens",
+        ] {
+            let wire = format!("HTTP 400: {message}");
+            assert_eq!(
+                ProviderFailureClass::from_provider_error(&ProviderError::Http(wire)),
+                ProviderFailureClass::ContextOverflow,
+                "token cap 400: {message}"
+            );
+        }
     }
 
     #[test]

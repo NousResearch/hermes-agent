@@ -77,7 +77,7 @@ import {
   REAP_PROBE_TIMEOUT_MS
 } from './backend-claim'
 import { createBackendConnectionState } from './backend-connection-state'
-import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
+import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, retireFailedDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
 import { BackendDialClaims } from './backend-dial-claim'
 import { buildDesktopBackendEnv, POSIX_SANE_PATH_ENTRIES, profileBackendParentEnv } from './backend-env'
 import { isNousCloudAgentUrl, isReauthRequiredError, waitForHermesReady } from './backend-health'
@@ -205,6 +205,7 @@ import {
   profileMetadataFromApiProfiles,
   reconcileAppliedGlobalConnection,
   registryDialConnectionId,
+  registryLocalDescriptorKeys,
   registrySourceOwnsPrimaryBackend,
   rememberSshEnumeration,
   type ResolvedConnectionDescriptor,
@@ -9693,7 +9694,9 @@ async function forgetRemoteGatewayDescriptor(connectionId, profile, failed?: unk
 // Registry twin of forgetLocalGatewayDescriptor: a 'local' registry connection
 // either delegates to the v1 profile route or pools a forced-local child under
 // its composite key, so the stale descriptor lives wherever ensureRegistryBackend
-// put it.
+// put it. With the failed descriptor in hand, that is found by identity: the
+// route re-resolved here lacks the request's scope (This device, auth host) and
+// may name a different entry than the one that failed, such as the primary.
 async function forgetRegistryLocalGatewayDescriptor(connectionId, profile, failed?) {
   const profileKey = String(profile ?? '').trim() || 'default'
 
@@ -9701,6 +9704,16 @@ async function forgetRegistryLocalGatewayDescriptor(connectionId, profile, faile
   // own key, or rides the primary: retire exactly the one that failed. This machine's route stays.
   if (backendScopeKey(connectionId, profile) !== profileKey) {
     return forgetRemoteGatewayDescriptor(connectionId, profile, failed)
+  }
+
+  if (failed !== undefined) {
+    const retired = await retireFailedDescriptor(backendPool, registryLocalDescriptorKeys(profileKey, primaryProfileKey()), failed, backendConnectionState)
+
+    if (retired) {
+      rememberLog(`[gateway] forgot stale canonical endpoint "${retired}" for connection "${String(connectionId || '').trim() || 'primary'}"; re-ensuring`)
+    }
+
+    return
   }
 
   const localRoute = resolveRegistryLocalRoute(profileKey, {
@@ -9798,6 +9811,11 @@ async function ensureRegistryBackend(
     throw new Error(`No connection with id "${id}".`)
   }
 
+  // A This device mutation never falls back to another source (the primary, an SSH host).
+  if (opts.thisDeviceOnly && source.kind !== 'local') {
+    throw new Error(`Connection "${id}" is not This device; refusing a This device operation.`)
+  }
+
   if (source.kind === 'ssh') {
     managedConnectionUpdateGate.assertCanDial(id, managedUpdateCorrelation)
   }
@@ -9889,7 +9907,7 @@ async function ensureRegistryBackend(
       authHost: opts.authHost, globalRemote: globalRemoteActive(),
       profileRemoteOverride: Boolean(profileHasRemoteOverride(profileKey)),
       ...(rawProfile ? { localProfileExists } : {}),
-      ...(opts.thisDeviceOnly ? { thisDeviceOnly: true, primaryRemote: primaryBackendIsRemote() } : {})
+      ...(opts.thisDeviceOnly ? { thisDeviceOnly: true } : {})
     })
 
     if (localRoute.refuse) {

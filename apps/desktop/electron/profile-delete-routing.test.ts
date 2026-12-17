@@ -13,16 +13,17 @@ import {
   resolveRouteProfile
 } from './profile-delete-routing'
 
-test('registry local route: a This device mutation never delegates to a remote primary or override', () => {
-  // An explicit This device profile DELETE dispatches unprofiled. Delegating would follow the primary's
-  // route (a remote override on the active profile) and delete the remote host's same-named profile.
+test('registry local route: a This device mutation always takes the forced-local child, never the primary', () => {
+  // An explicit This device profile DELETE dispatches unprofiled. Delegating follows the primary's cached
+  // descriptor, which can still be another host after the registry primary moved back to This device
+  // (config reads local, cache reads remote): the DELETE would remove that host's same-named profile.
   const local = { delegate: false, poolKey: 'conn:local::default' }
 
-  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true, primaryRemote: true }), local)
+  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true }), local)
+  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true, globalRemote: true }), local)
   assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true, profileRemoteOverride: true }), local)
-  // Control: a genuinely local primary keeps the byte-identical delegation, and only the mutation opts in.
-  assert.deepEqual(resolveRegistryLocalRoute(null, { thisDeviceOnly: true }), { delegate: true, poolKey: 'default' })
-  assert.deepEqual(resolveRegistryLocalRoute(null, { primaryRemote: true }), { delegate: true, poolKey: 'default' })
+  // Control: every other caller keeps the byte-identical delegation for a local route.
+  assert.deepEqual(resolveRegistryLocalRoute(null, {}), { delegate: true, poolKey: 'default' })
 })
 
 // ---------------------------------------------------------------------------

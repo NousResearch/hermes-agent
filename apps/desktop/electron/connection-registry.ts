@@ -590,6 +590,15 @@ function normalizedSshTarget(route: { host?: unknown; port?: unknown; user?: unk
 }
 
 /**
+ * Every cache key a 'local' registry descriptor for `profileKey` can live under: the forced-local
+ * child, the delegated v1 pool entry, and the pool entry an unprofiled delegation keys by the primary
+ * profile. The primary's own descriptor is checked separately.
+ */
+export function registryLocalDescriptorKeys(profileKey: string, primaryProfileKey: string): string[] {
+  return [`${backendScopePrefix(LOCAL_CONNECTION_ID)}${profileKey}`, profileKey, primaryProfileKey]
+}
+
+/**
  * Delegate when legacy routing already reaches this machine. Otherwise use a separate
  * `conn:local::<profile>` pool: the bare profile key may hold a remote descriptor, and
  * colons cannot occur in profile names. Never spawn missing named profiles locally;
@@ -602,8 +611,6 @@ export function resolveRegistryLocalRoute(
     authHost?: boolean
     globalRemote?: boolean
     localProfileExists?: boolean
-    /** The primary backend (what an unprofiled delegation dials) resolves remote. */
-    primaryRemote?: boolean
     profileRemoteOverride?: boolean
     /** The caller mutates THIS machine (an explicit This device profile delete). */
     thisDeviceOnly?: boolean
@@ -613,10 +620,12 @@ export function resolveRegistryLocalRoute(
   const profileKey = raw || 'default'
   const concrete = raw.length > 0
 
-  // A This device mutation must reach this machine's runtime. Delegating follows the v1 route, which
-  // for an override or (unprofiled) a remote primary is another host: an explicit local profile
-  // DELETE would then remove that host's same-named profile.
-  if (opts.thisDeviceOnly && (opts.profileRemoteOverride || (!concrete && opts.primaryRemote))) {
+  // A This device mutation must reach this machine's runtime. Delegating follows the v1 primary,
+  // whose cached descriptor can still be a remote host after the registry primary moved back to
+  // This device: an explicit local profile DELETE would then remove that host's same-named profile.
+  // The forced-local child attaches to this host's one canonical gateway (`gateway ensure`), so it
+  // never starts a second one.
+  if (opts.thisDeviceOnly) {
     return { delegate: false, poolKey: `${backendScopePrefix(LOCAL_CONNECTION_ID)}${profileKey}` }
   }
 

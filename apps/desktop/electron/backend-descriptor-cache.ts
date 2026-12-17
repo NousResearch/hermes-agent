@@ -105,3 +105,40 @@ export async function forgetStaleConnectionDescriptor<TEntry extends BackendDesc
 
   return null
 }
+
+/** The primary's cached descriptor, as `backendConnectionState` holds it. */
+export interface PrimaryDescriptorSlot {
+  clearPromiseForAttempt(attempt: { generation: number; promise: Promise<unknown> | null }): boolean
+  getPromise(): Promise<unknown> | null
+  startAttempt(): { generation: number; promise: Promise<unknown> | null }
+}
+
+/**
+ * Retire the descriptor a redial found stale (`failed`) wherever it is cached: one of `keys`, else
+ * the primary. Matched by identity only, so a route that resolved elsewhere (a forced-local child
+ * beside a primary still caching another host) retires exactly the failed entry and leaves the
+ * rest alone. Returns the key retired, `'primary'`, or null.
+ */
+export async function retireFailedDescriptor<TEntry extends BackendDescriptorEntry>(
+  cache: Map<string, TEntry>,
+  keys: readonly string[],
+  failed: unknown,
+  primary: PrimaryDescriptorSlot
+): Promise<null | string> {
+  for (const key of new Set(keys)) {
+    if (await forgetStaleDescriptor(cache, key, failed)) {
+      return key
+    }
+  }
+
+  const current = primary.getPromise()
+
+  if (!current || !sameGatewayDescriptor(await Promise.resolve(current).catch(() => null), failed)) {
+    return null
+  }
+
+  const attempt = primary.startAttempt()
+  attempt.promise = current
+
+  return primary.clearPromiseForAttempt(attempt) ? 'primary' : null
+}

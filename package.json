@@ -34,7 +34,7 @@
     "eslint-plugin-unused-imports": "4.4.1",
     "lefthook": "2.2.4",
     "oxfmt": "0.79.0",
-    "oxlint": "1.94.0",
+    "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2007",
     "tsrs": "7.1.0-beta.tsrs2",
     "typescript": "6.0.3"

@@ -605,7 +605,8 @@ class HostedRoomRuntime:
         approval, action = info.get("pending_approval") or info.get("approval"), None
         if isinstance(approval, Mapping):
             choices = [c for c in approval.get("choices") or () if c in {"once", "deny"}]
-            safe_approval = {**approval, "choices": choices or ["once", "deny"]}
+            safe_approval = {**{k: v for k, v in approval.items() if k not in ("project_root", "allow_project")},
+                             "choices": choices or ["once", "deny"]}
             action = {
                 "kind": "approval", "task_id": task["identity"].task_id,
                 "execution_generation": int(task["execution_generation"]),

@@ -22,6 +22,7 @@ def gateway(monkeypatch, tmp_path):
     for k in ("HERMES_CRON_SESSION", "HERMES_YOLO_MODE", "HERMES_INTERACTIVE", "HERMES_EXEC_ASK"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "tui")  # project scope: native viewers only
     monkeypatch.setenv("HERMES_SESSION_KEY", SESSION_KEY)
     monkeypatch.setattr(mod, "_YOLO_MODE_FROZEN", False)
     config = {"mode": "manual", "timeout": 60, "project_scope": True}

@@ -25,11 +25,19 @@ class PendingControls:
                 choices.append('session')
             if data.get('allow_permanent', True) and not data.get('smart_denied', False):
                 choices.append('always')
+            root = data.get('project_root')
+            # Only an explicit gate offer naming its folder (the gate offers it to native viewers only).
+            project = (data.get('allow_project') is True and isinstance(root, str) and bool(root)
+                       and 'session' in choices and 'edit' not in data)
+            if project:
+                choices.insert(choices.index('session') + 1, 'project')
             prompt = {'kind': 'approval', 'prompt_id': prompt_id,
                       'execution_generation': generation,
                       'command': _redact_approval_command(data.get('command', '')),
                       'description': _redact_approval_command(data.get('description', '')),
                       'choices': choices}
+            if project:
+                prompt['project_root'] = root
             if 'edit' in data:
                 prompt['edit'] = deepcopy(data['edit'])
                 prompt['choices'] = ['once', 'deny']

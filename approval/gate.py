@@ -1178,7 +1178,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # named now (the local backend's workspace inside a git work tree). The identity offered is the
     # one a ``project`` answer binds; an answer of ``project`` the gate did not offer counts as once.
     project_offer = None
-    if spec is _COMMAND_GATE and not one_shot and project_scope_enabled():
+    if spec is _COMMAND_GATE and not one_shot and project_scope_enabled() and _native_viewer_turn():
         project_offer = active_project()
 
     def deny(template: str, outcome: str, **fmt) -> dict:
@@ -1627,6 +1627,26 @@ _EXECUTE_CODE_DESCRIPTION = (
     "execute_code script execution. The script can spawn subprocesses or "
     "mutate files without passing through terminal command approval; approval is one-shot for this run."
 )
+
+
+# Native clients that render the folder a ``project`` answer binds (TUI, Desktop). Group chats, API
+# runs, ACP editors and the classic CLI prompt never offer it.
+_PROJECT_SCOPE_SURFACES = frozenset({"tui", "desktop"})
+
+
+def _native_viewer_turn() -> bool:
+    """Project scope is offered only to the local user's own TUI/Desktop: a turn on such a session that
+    is not a delegate child and, on the session authority, is the viewer's own prompt with an approver
+    attached (never a hosted-room task, plugin injection or other producer turn)."""
+    from agent.delegation_context import is_delegated_child_process_context
+    from hermes_cli.plugin_session import session_surface
+    if session_surface() not in _PROJECT_SCOPE_SURFACES or is_delegated_child_process_context():
+        return False
+    try:
+        from gateway.session_policy import active_policy
+    except ImportError:
+        return True
+    return active_policy() is None or approval_context.is_viewer_turn_with_approver()
 
 
 def _is_local_viewer_turn() -> bool:

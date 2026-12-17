@@ -1487,6 +1487,10 @@ class SessionAuthority:
         if capability is None:
             raise AuthorityRefusal("invalid_params")
         self.authorize(actor, ref, capability)
+        # A project-lifetime grant is answered only from the local user's own native client.
+        if (kind == "approval" and isinstance(response, dict) and response.get("choice") == "project"
+                and "session:operator" not in actor.capabilities):
+            raise AuthorityRefusal("permission_denied")
         live = self.sessions[ref.session_id]
         with live.event_stream.lock:
             if actor not in live.subscribers.values():

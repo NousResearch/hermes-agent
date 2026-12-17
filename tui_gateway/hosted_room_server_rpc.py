@@ -150,7 +150,10 @@ class HostedRoomServerRPC:
             pending_reader = getattr(self.server, "_pending_approval_request_payload", None)
             if callable(pending_reader) and (pending := pending_reader(str(record.get("session_key") or ""))):
                 result["status"] = "waiting_for_approval"
-                result["pending_approval"] = pending
+                # A room answers once/deny only, and never sees the local project folder.
+                result["pending_approval"] = {
+                    **{k: v for k, v in pending.items() if k not in ("project_root", "allow_project")},
+                    "choices": [c for c in pending.get("choices") or () if c in ("once", "deny")]}
             return result
 
     def approve(self, *, session_id: str, request_id: str, choice: str) -> Mapping[str, Any]:

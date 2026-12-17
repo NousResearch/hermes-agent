@@ -563,4 +563,279 @@ describe("OperationsView admin parity", () => {
     expect(screen.queryByText(/No memory records matched "stale-term"/i)).not.toBeInTheDocument();
     expect(screen.getByText(/No memory records indexed for this scope yet/i)).toBeInTheDocument();
   });
+
+  it("renders Toolsets tab counts, pills, empty/loading/error states, refresh, and passes a11y audit", async () => {
+    const onRefreshToolsets = vi.fn(async () => true);
+    const { container, rerender } = renderWithProviders(
+      <OperationsView
+        connectionState="connected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshToolsets={onRefreshToolsets}
+        skills={[]}
+        tools={[]}
+        toolsets={{
+          toolsets: [
+            { name: "core", tool_count: 2, tools: ["read_file", "search"] },
+            { name: "opaque", tool_count: 3, tools: [] },
+          ],
+          count: 2,
+          total_tools: 5,
+        }}
+        toolsetsError={null}
+        toolsetsLoading={false}
+        usingOfflineCatalog={false}
+      />,
+    );
+
+    openTab(/Toolsets \(2\)/i);
+    expect(screen.getByText("2 toolsets")).toBeInTheDocument();
+    expect(screen.getByText("5 total tools")).toBeInTheDocument();
+    expect(screen.getByText("core")).toBeInTheDocument();
+    expect(screen.getByText("read_file")).toBeInTheDocument();
+    expect(screen.getByText("search")).toBeInTheDocument();
+    expect(screen.getByText("opaque")).toBeInTheDocument();
+    expect(screen.getByText("No tool names enumerated")).toBeInTheDocument();
+    await expectNoA11yViolations(container);
+
+    fireEvent.click(screen.getByRole("button", { name: /Refresh toolsets/i }));
+    await waitFor(() => expect(onRefreshToolsets).toHaveBeenCalledTimes(1));
+
+    // Empty toolsets state
+    rerender(
+      <OperationsView
+        connectionState="connected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshToolsets={onRefreshToolsets}
+        skills={[]}
+        tools={[]}
+        toolsets={{ toolsets: [], count: 0, total_tools: 0 }}
+        toolsetsError={null}
+        toolsetsLoading={false}
+        usingOfflineCatalog={false}
+      />,
+    );
+    expect(screen.getByText(/No toolsets are registered on this gateway/i)).toBeInTheDocument();
+
+    // Error state shows alert and hides generic unavailable fallback
+    rerender(
+      <OperationsView
+        connectionState="connected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshToolsets={onRefreshToolsets}
+        skills={[]}
+        tools={[]}
+        toolsets={null}
+        toolsetsError="Gateway request failed (503)"
+        toolsetsLoading={false}
+        usingOfflineCatalog={false}
+      />,
+    );
+    expect(screen.getByText("Gateway request failed (503)")).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Toolset catalog is unavailable on this server/i),
+    ).not.toBeInTheDocument();
+
+    // Loading state
+    rerender(
+      <OperationsView
+        connectionState="connected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshToolsets={onRefreshToolsets}
+        skills={[]}
+        tools={[]}
+        toolsets={null}
+        toolsetsError={null}
+        toolsetsLoading={true}
+        usingOfflineCatalog={false}
+      />,
+    );
+    expect(screen.getByText(/Loading toolsets/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Refresh toolsets/i })).toBeDisabled();
+
+    // Disconnected state
+    rerender(
+      <OperationsView
+        connectionState="disconnected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshToolsets={onRefreshToolsets}
+        skills={[]}
+        tools={[]}
+        toolsets={null}
+        toolsetsError={null}
+        toolsetsLoading={false}
+        usingOfflineCatalog={true}
+      />,
+    );
+    expect(
+      screen.getByText(/Gateway is disconnected\. Connect to load live toolsets/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Refresh toolsets/i })).toBeDisabled();
+  });
+
+  it("supports SessionsView active model switcher, disables when managedLocked, and passes a11y audit", async () => {
+    const [baseSession] = SAMPLE_SESSIONS;
+    if (!baseSession) {
+      throw new Error("missing sample session fixture");
+    }
+    const secondSession: SessionMetadata = {
+      ...baseSession,
+      id: "sess-2",
+      title: "Second Session",
+    };
+    const localSession: SessionMetadata = {
+      ...baseSession,
+      id: "local-draft-1",
+      title: "Local Draft",
+    };
+    const allSessions: SessionMetadata[] = [baseSession, secondSession, localSession];
+    const onSwitchSessionModel = vi.fn(async (sessionId: string, model: string) => ({
+      session_id: sessionId,
+      model,
+      scope: "agent",
+    }));
+    const { container, rerender } = renderWithProviders(
+      <SessionsView
+        activeSessionId="sess-1"
+        availableModels={["hermes", "claude-sonnet-4"]}
+        connectionState="connected"
+        loadingHistory={false}
+        loadingSessions={false}
+        messages={[]}
+        onCreateSession={vi.fn()}
+        onOpenInChat={vi.fn()}
+        onRefresh={vi.fn()}
+        onSelectSession={vi.fn()}
+        onSwitchSessionModel={onSwitchSessionModel}
+        selectedModel="hermes"
+        sessions={allSessions}
+      />,
+    );
+
+    const input = screen.getByLabelText(/Active model/i) as HTMLInputElement;
+    const submit = screen.getByRole("button", { name: /Switch model/i });
+    expect(input).toHaveValue("hermes");
+    expect(input).toHaveAttribute("maxlength", "128");
+    expect(screen.getByText(/shared agent/i)).toBeInTheDocument();
+    expect(screen.getByText(/scope: "agent"/i)).toBeInTheDocument();
+    await expectNoA11yViolations(container);
+
+    // Client-side validation rejects internal whitespace and >128 UTF-8 bytes
+    fireEvent.change(input, { target: { value: "bad model" } });
+    fireEvent.click(submit);
+    expect(screen.getByRole("alert")).toHaveTextContent(/whitespace/i);
+    fireEvent.change(input, { target: { value: "é".repeat(128) } });
+    fireEvent.click(submit);
+    expect(screen.getByRole("alert")).toHaveTextContent(/128 UTF-8 bytes/i);
+    expect(onSwitchSessionModel).not.toHaveBeenCalled();
+
+    // Valid submission calls handler with trimmed value and renders status
+    fireEvent.change(input, { target: { value: "  claude-sonnet-4  " } });
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(onSwitchSessionModel).toHaveBeenCalledWith("sess-1", "claude-sonnet-4"),
+    );
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/claude-sonnet-4/i));
+    await expectNoA11yViolations(container);
+
+    // Server-redacted model and server-returned scope override raw user-typed value
+    onSwitchSessionModel.mockResolvedValueOnce({
+      session_id: "sess-1",
+      model: "[REDACTED]",
+      scope: "custom",
+    });
+    fireEvent.change(input, { target: { value: "sk-secret-model" } });
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(
+        'Active model switched to [REDACTED] (scope: "custom").',
+      ),
+    );
+    expect(input).toHaveValue("[REDACTED]");
+    expect(container.textContent).not.toContain("sk-secret-model");
+
+    // Switching sessions clears draft and feedback
+    fireEvent.change(input, { target: { value: "unsaved-draft" } });
+    rerender(
+      <SessionsView
+        activeSessionId="sess-2"
+        availableModels={["hermes", "claude-sonnet-4"]}
+        connectionState="connected"
+        loadingHistory={false}
+        loadingSessions={false}
+        messages={[]}
+        onCreateSession={vi.fn()}
+        onOpenInChat={vi.fn()}
+        onRefresh={vi.fn()}
+        onSelectSession={vi.fn()}
+        onSwitchSessionModel={onSwitchSessionModel}
+        selectedModel="claude-sonnet-4"
+        sessions={allSessions}
+      />,
+    );
+    expect(input).toHaveValue("claude-sonnet-4");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // Managed lock resets rejected draft and disables input and submit button
+    fireEvent.change(input, { target: { value: "rejected-draft" } });
+    rerender(
+      <SessionsView
+        activeSessionId="sess-2"
+        availableModels={["hermes", "claude-sonnet-4"]}
+        connectionState="connected"
+        loadingHistory={false}
+        loadingSessions={false}
+        managedLocked={true}
+        managedLockMessage="Gateway is managed (read-only)."
+        messages={[]}
+        onCreateSession={vi.fn()}
+        onOpenInChat={vi.fn()}
+        onRefresh={vi.fn()}
+        onSelectSession={vi.fn()}
+        onSwitchSessionModel={onSwitchSessionModel}
+        selectedModel="claude-sonnet-4"
+        sessions={allSessions}
+      />,
+    );
+    expect(input).toBeDisabled();
+    expect(input).toHaveValue("claude-sonnet-4");
+    expect(screen.getByRole("button", { name: /Switch model/i })).toBeDisabled();
+
+    // Unsaved local-* draft session disables switcher
+    rerender(
+      <SessionsView
+        activeSessionId="local-draft-1"
+        availableModels={["hermes", "claude-sonnet-4"]}
+        connectionState="connected"
+        loadingHistory={false}
+        loadingSessions={false}
+        managedLocked={false}
+        messages={[]}
+        onCreateSession={vi.fn()}
+        onOpenInChat={vi.fn()}
+        onRefresh={vi.fn()}
+        onSelectSession={vi.fn()}
+        onSwitchSessionModel={onSwitchSessionModel}
+        selectedModel="claude-sonnet-4"
+        sessions={allSessions}
+      />,
+    );
+    expect(input).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Switch model/i })).toBeDisabled();
+    expect(screen.getByText(/Unavailable for unsaved local drafts/i)).toBeInTheDocument();
+  });
 });

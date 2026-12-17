@@ -1123,4 +1123,190 @@ describe("HermesGatewayClient", () => {
     await expect(badIntClient.searchMemory("x")).rejects.toBeInstanceOf(GatewayApiError);
     await expect(badIntClient.getConfig()).rejects.toBeInstanceOf(GatewayApiError);
   });
+
+  it("calls listToolsets and setSessionModel with strict validation, traversal guards, and error redaction", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const secret = "tok-super/secret=99";
+    const sampleToolsets = {
+      toolsets: [
+        { name: "core", tool_count: 2, tools: ["read_file", "search"] },
+        { name: "hidden", tool_count: 1, tools: [] },
+      ],
+      count: 2,
+      total_tools: 3,
+    };
+
+    const client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      bearerToken: secret,
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        calls.push({ url, init });
+        const parsed = new URL(url);
+        if (init?.method === "GET" && parsed.pathname === "/v1/toolsets") {
+          return new Response(JSON.stringify(sampleToolsets), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (init?.method === "POST" && parsed.pathname === "/api/sessions/sess%2F1/model") {
+          const body = JSON.parse(String(init.body)) as { model: string };
+          return new Response(
+            JSON.stringify({
+              session_id: "sess/1",
+              model: body.model,
+              scope: "agent",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (init?.method === "POST" && parsed.pathname === "/api/sessions/locked/model") {
+          return new Response(
+            JSON.stringify({
+              error: {
+                message: `Installation is managed; token ${secret} and ${encodeURIComponent(secret)} refused`,
+              },
+            }),
+            { status: 409, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (init?.method === "POST" && parsed.pathname === "/api/sessions/missing/model") {
+          return new Response(JSON.stringify({ error: { message: "Session not found" } }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (init?.method === "POST" && parsed.pathname === "/api/sessions/conflict/model") {
+          return new Response(JSON.stringify({ error: { message: "Conflict" } }), {
+            status: 409,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+
+    const controller = new AbortController();
+    expect(await client.listToolsets(controller.signal)).toEqual(sampleToolsets);
+    expect(calls[0]?.url).toBe("http://127.0.0.1:8787/v1/toolsets");
+    expect(calls[0]?.init?.signal).toBe(controller.signal);
+
+    const switched = await client.setSessionModel(
+      "sess/1",
+      "  claude-sonnet-4  ",
+      controller.signal,
+    );
+    expect(switched).toEqual({
+      session_id: "sess/1",
+      model: "claude-sonnet-4",
+      scope: "agent",
+    });
+    expect(calls[1]?.url).toBe("http://127.0.0.1:8787/api/sessions/sess%2F1/model");
+    expect(calls[1]?.init?.body).toBe(JSON.stringify({ model: "claude-sonnet-4" }));
+    expect((calls[1]?.init?.headers as Record<string, string> | undefined)?.["Content-Type"]).toBe(
+      "application/json",
+    );
+
+    // 409 managed lock redacts raw & URL-encoded bearer token
+    try {
+      await client.setSessionModel("locked", "gpt-4o");
+      expect.unreachable("expected GatewayApiError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(GatewayApiError);
+      const apiErr = err as GatewayApiError;
+      expect(apiErr.status).toBe(409);
+      expect(apiErr.isManagedLocked).toBe(true);
+      expect(apiErr.message).not.toContain(secret);
+      expect(apiErr.message).not.toContain(encodeURIComponent(secret));
+      expect(apiErr.message).toContain("[REDACTED]");
+    }
+
+    await expect(client.setSessionModel("missing", "gpt-4o")).rejects.toMatchObject({
+      status: 404,
+      isManagedLocked: false,
+      message: "Session not found",
+    });
+    await expect(client.setSessionModel("conflict", "gpt-4o")).rejects.toMatchObject({
+      status: 409,
+      isManagedLocked: false,
+      message: "Conflict",
+    });
+
+    // Traversal and invalid session IDs rejected without sending a request
+    const callsBeforeInvalid = calls.length;
+    for (const badId of ["", "   ", ".", "..", "sess\u0000x"]) {
+      await expect(client.setSessionModel(badId, "gpt-4o")).rejects.toThrow(/Invalid session id/);
+    }
+    // Invalid model names rejected without sending a request
+    for (const badModel of [
+      "",
+      "   ",
+      "a".repeat(129),
+      "é".repeat(65),
+      "gpt 4o",
+      "gpt\t4o",
+      "gpt-4o\n",
+      "gpt\u00004o",
+      "gpt\u007f4o",
+      "gpt\u009f4o",
+      "gpt\u200b4o",
+      "gpt\u{e0001}4o",
+    ]) {
+      await expect(client.setSessionModel("sess-1", badModel)).rejects.toThrow(
+        /Invalid model name/,
+      );
+    }
+    expect(calls).toHaveLength(callsBeforeInvalid);
+
+    // Malformed listToolsets payloads rejected with non-secret GatewayApiError
+    const malformedToolsets: unknown[] = [
+      null,
+      [],
+      { toolsets: "nope", count: 0, total_tools: 0 },
+      { toolsets: [], count: -1, total_tools: 0 },
+      { toolsets: [], count: 0.5, total_tools: 0 },
+      { toolsets: [], count: 0, total_tools: Number.MAX_SAFE_INTEGER + 1 },
+      { toolsets: [], count: 1, total_tools: 0 },
+      { toolsets: [{ name: "a", tool_count: 0, tools: [] }], count: 0, total_tools: 0 },
+      { toolsets: [{ name: 42, tool_count: 0, tools: [] }], count: 1, total_tools: 0 },
+      { toolsets: [{ name: "", tool_count: 0, tools: [] }], count: 1, total_tools: 0 },
+      { toolsets: [{ name: "   ", tool_count: 0, tools: [] }], count: 1, total_tools: 0 },
+      { toolsets: [{ name: "a", tool_count: -1, tools: [] }], count: 1, total_tools: 0 },
+      { toolsets: [{ name: "a", tool_count: 1, tools: ["x", "y"] }], count: 1, total_tools: 1 },
+      { toolsets: [{ name: "a", tool_count: 1, tools: [123] }], count: 1, total_tools: 1 },
+    ];
+    for (const payload of malformedToolsets) {
+      const badClient = new HermesGatewayClient({
+        baseUrl: "http://127.0.0.1:8787",
+        bearerToken: secret,
+        fetchImpl: async () => new Response(JSON.stringify(payload), { status: 200 }),
+      });
+      await expect(badClient.listToolsets()).rejects.toMatchObject({
+        status: 200,
+        message: "Invalid toolsets response",
+      });
+    }
+
+    // Malformed setSessionModel payloads rejected
+    for (const payload of [
+      {},
+      { session_id: "", model: "m", scope: "agent" },
+      { session_id: "   ", model: "m", scope: "agent" },
+      { session_id: "other", model: "m", scope: "agent" },
+      { session_id: "s", model: "", scope: "agent" },
+      { session_id: "s", model: "   ", scope: "agent" },
+      { session_id: "s", model: "m", scope: "" },
+      { session_id: "s", model: "m", scope: "   " },
+      { session_id: "s", model: 1, scope: "agent" },
+    ]) {
+      const badClient = new HermesGatewayClient({
+        baseUrl: "http://127.0.0.1:8787",
+        fetchImpl: async () => new Response(JSON.stringify(payload), { status: 200 }),
+      });
+      await expect(badClient.setSessionModel("s", "m")).rejects.toMatchObject({
+        status: 200,
+        message: "Invalid set session model response",
+      });
+    }
+  });
 });

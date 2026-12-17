@@ -164,6 +164,27 @@ export interface PairingStatusResponse {
   locked: boolean;
 }
 
+/** Per-toolset entry mirroring `dashboard_api::ToolsetSummary` (`GET /v1/toolsets`). */
+export interface ToolsetSummary {
+  name: string;
+  tool_count: number;
+  tools: string[];
+}
+
+/** Response mirroring `dashboard_api::ToolsetsResponse` (`GET /v1/toolsets`). */
+export interface ToolsetsResponse {
+  toolsets: ToolsetSummary[];
+  count: number;
+  total_tools: number;
+}
+
+/** Response mirroring `dashboard_api::SetSessionModelResponse` (`POST /api/sessions/{id}/model`). */
+export interface SetSessionModelResponse {
+  session_id: string;
+  model: string;
+  scope: string;
+}
+
 const MANAGED_LOCK_MESSAGE_RE = /managed|read-only|pinned|lock/i;
 
 /** Typed HTTP error thrown by authenticated dashboard REST calls. */

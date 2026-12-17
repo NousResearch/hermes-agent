@@ -17,8 +17,11 @@ import type {
   MemoryScope,
   MemorySearchResponse,
   Message,
+  OpenAiModelEntry,
   PairingStatusResponse,
   SessionMetadata,
+  SetSessionModelResponse,
+  ToolsetsResponse,
   TurnSendResult,
   UpsertMemoryRequest,
 } from "@/api/types";
@@ -48,9 +51,14 @@ interface FakeClientHandle {
     typeof vi.fn<(update: { baseUrl?: string; bearerToken?: string; wsPath?: string }) => void>
   >;
   connect: ReturnType<typeof vi.fn<() => Promise<void>>>;
+  listModels: ReturnType<typeof vi.fn<() => Promise<OpenAiModelEntry[]>>>;
+  listToolsets: ReturnType<typeof vi.fn<() => Promise<ToolsetsResponse>>>;
   getStatus: ReturnType<typeof vi.fn<() => Promise<GatewayStatusResponse>>>;
   getConfig: ReturnType<typeof vi.fn<() => Promise<GatewayConfigResponse>>>;
   getPairingStatus: ReturnType<typeof vi.fn<() => Promise<PairingStatusResponse>>>;
+  setSessionModel: ReturnType<
+    typeof vi.fn<(sessionId: string, model: string) => Promise<SetSessionModelResponse>>
+  >;
   forkSession: ReturnType<
     typeof vi.fn<(id: string, body?: ForkSessionRequest) => Promise<SessionMetadata>>
   >;
@@ -115,6 +123,19 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
   const connect = vi.fn<() => Promise<void>>(async () => {
     state = "connected";
   });
+  const listModels = vi.fn<() => Promise<OpenAiModelEntry[]>>(async () => []);
+  const listToolsets = vi.fn<() => Promise<ToolsetsResponse>>(async () => ({
+    toolsets: [],
+    count: 0,
+    total_tools: 0,
+  }));
+  const setSessionModel = vi.fn<
+    (sessionId: string, model: string) => Promise<SetSessionModelResponse>
+  >(async (sessionId, model) => ({
+    session_id: sessionId,
+    model,
+    scope: "agent",
+  }));
   const getStatus = vi.fn<() => Promise<GatewayStatusResponse>>(async () => ({
     status: "ok",
     version: "0.2.0",
@@ -227,7 +248,8 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
       protocol: "hermes-gateway-v1",
       version: "0.2.0",
     })),
-    listModels: vi.fn(async () => []),
+    listModels,
+    listToolsets,
     listCronJobs: vi.fn(async () => []),
     listToolsOptional: vi.fn(async () => null),
     listSkillsOptional: vi.fn(async () => null),
@@ -243,6 +265,7 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     getStatus,
     getConfig,
     getPairingStatus,
+    setSessionModel,
     forkSession,
     deleteSession,
     createJob,
@@ -276,9 +299,12 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     respondApproval,
     configure,
     connect,
+    listModels,
+    listToolsets,
     getStatus,
     getConfig,
     getPairingStatus,
+    setSessionModel,
     forkSession,
     deleteSession,
     createJob,
@@ -1099,5 +1125,204 @@ describe("useGatewayDashboard session isolation and approvals", () => {
     });
     expect(runResult).toBeNull();
     expect(result.current.managedLocked).toBe(false);
+  });
+
+  it("loads and resets toolsets with seq guards, and handles switchSessionModel success, 409 lock, errors, and stale guards", async () => {
+    const fake = createFakeClient("disconnected");
+    const initialToolsets: ToolsetsResponse = {
+      toolsets: [{ name: "core", tool_count: 1, tools: ["read_file"] }],
+      count: 1,
+      total_tools: 1,
+    };
+    fake.listToolsets.mockResolvedValueOnce(initialToolsets);
+    fake.listModels.mockResolvedValueOnce([
+      { id: "hermes", object: "model", created: 1, owned_by: "system" },
+    ]);
+
+    const { result } = renderHook(() =>
+      useGatewayDashboard({ client: fake.client, autoConnect: false }),
+    );
+
+    // Disconnected returns false without calling client
+    await act(async () => {
+      expect(await result.current.refreshToolsets()).toBe(false);
+      expect(await result.current.switchSessionModel("sess-1", "gpt-4o")).toBeNull();
+    });
+    expect(fake.setSessionModel).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.connectGateway();
+    });
+    expect(result.current.toolsets).toEqual(initialToolsets);
+    expect(result.current.toolsetsLoading).toBe(false);
+    expect(result.current.toolsetsError).toBeNull();
+
+    // Stale-sequence suppression on refreshToolsets (including #1 resolving before #2 keeps loading true)
+    const firstTs = deferred<ToolsetsResponse>();
+    const secondTs = deferred<ToolsetsResponse>();
+    fake.listToolsets.mockReturnValueOnce(firstTs.promise).mockReturnValueOnce(secondTs.promise);
+    let ts1!: Promise<boolean>;
+    let ts2!: Promise<boolean>;
+    act(() => {
+      ts1 = result.current.refreshToolsets();
+      ts2 = result.current.refreshToolsets();
+    });
+    expect(result.current.toolsetsLoading).toBe(true);
+    await act(async () => {
+      firstTs.resolve({
+        toolsets: [{ name: "stale", tool_count: 0, tools: [] }],
+        count: 1,
+        total_tools: 0,
+      });
+      expect(await ts1).toBe(false);
+    });
+    expect(result.current.toolsetsLoading).toBe(true);
+    expect(result.current.toolsets).toEqual(initialToolsets);
+    const freshToolsets: ToolsetsResponse = {
+      toolsets: [{ name: "web", tool_count: 2, tools: ["web_fetch", "web_search"] }],
+      count: 1,
+      total_tools: 2,
+    };
+    await act(async () => {
+      secondTs.resolve(freshToolsets);
+      expect(await ts2).toBe(true);
+    });
+    expect(result.current.toolsets).toEqual(freshToolsets);
+    expect(result.current.toolsetsLoading).toBe(false);
+
+    // switchSessionModel success returns response, updates selectedModel & refreshes availableModels
+    fake.setSessionModel.mockResolvedValueOnce({
+      session_id: "sess-1",
+      model: "claude-sonnet-4",
+      scope: "agent",
+    });
+    fake.listModels.mockResolvedValueOnce([
+      { id: "hermes", object: "model", created: 1, owned_by: "system" },
+      { id: "claude-sonnet-4", object: "model", created: 2, owned_by: "anthropic" },
+    ]);
+    await act(async () => {
+      expect(await result.current.switchSessionModel("sess-1", "claude-sonnet-4")).toEqual({
+        session_id: "sess-1",
+        model: "claude-sonnet-4",
+        scope: "agent",
+      });
+    });
+    expect(result.current.selectedModel).toBe("claude-sonnet-4");
+    expect(result.current.availableModels).toEqual(["hermes", "claude-sonnet-4"]);
+    expect(result.current.lastError).toBeNull();
+
+    // switchSessionModel still returns result and keeps result.model when follow-up listModels() rejects
+    fake.setSessionModel.mockResolvedValueOnce({
+      session_id: "sess-1",
+      model: "gemini-2.5-pro",
+      scope: "agent",
+    });
+    fake.listModels.mockRejectedValueOnce(new Error("models endpoint down"));
+    await act(async () => {
+      expect(await result.current.switchSessionModel("sess-1", "gemini-2.5-pro")).toEqual({
+        session_id: "sess-1",
+        model: "gemini-2.5-pro",
+        scope: "agent",
+      });
+    });
+    expect(result.current.selectedModel).toBe("gemini-2.5-pro");
+    expect(result.current.availableModels).toContain("gemini-2.5-pro");
+
+    // Non-lock error returns null and surfaces message without latching managedLocked
+    fake.setSessionModel.mockRejectedValueOnce(new GatewayApiError(404, "Session not found"));
+    await act(async () => {
+      expect(await result.current.switchSessionModel("missing", "gpt-4o")).toBeNull();
+    });
+    expect(result.current.managedLocked).toBe(false);
+    expect(result.current.lastError).toBe("Session not found");
+
+    // 409 managed lock returns null and sets managedLocked
+    fake.setSessionModel.mockRejectedValueOnce(
+      new GatewayApiError(409, "installation is managed; write refused"),
+    );
+    await act(async () => {
+      expect(await result.current.switchSessionModel("sess-1", "gpt-4o")).toBeNull();
+    });
+    expect(result.current.managedLocked).toBe(true);
+    expect(result.current.lastError).toBe("installation is managed; write refused");
+
+    // Stale-sequence guard on switchSessionModel
+    const firstSwitch = deferred<SetSessionModelResponse>();
+    const secondSwitch = deferred<SetSessionModelResponse>();
+    fake.setSessionModel
+      .mockReturnValueOnce(firstSwitch.promise)
+      .mockReturnValueOnce(secondSwitch.promise);
+    let sw1!: Promise<SetSessionModelResponse | null>;
+    let sw2!: Promise<SetSessionModelResponse | null>;
+    act(() => {
+      sw1 = result.current.switchSessionModel("sess-1", "old-model");
+      sw2 = result.current.switchSessionModel("sess-1", "new-model");
+    });
+    await act(async () => {
+      secondSwitch.resolve({ session_id: "sess-1", model: "new-model", scope: "agent" });
+      expect(await sw2).toEqual({ session_id: "sess-1", model: "new-model", scope: "agent" });
+    });
+    expect(result.current.selectedModel).toBe("new-model");
+    await act(async () => {
+      firstSwitch.resolve({ session_id: "sess-1", model: "old-model", scope: "agent" });
+      expect(await sw1).toBeNull();
+    });
+    expect(result.current.selectedModel).toBe("new-model");
+
+    // Unexpected disconnect resets toolsets and suppresses stale in-flight switchSessionModel
+    const lateSwitch = deferred<SetSessionModelResponse>();
+    fake.setSessionModel.mockReturnValueOnce(lateSwitch.promise);
+    let latePromise!: Promise<SetSessionModelResponse | null>;
+    act(() => {
+      latePromise = result.current.switchSessionModel("sess-1", "ghost-model");
+    });
+    act(() => {
+      fake.setConnectionState("disconnected");
+    });
+    expect(result.current.toolsets).toBeNull();
+    expect(result.current.toolsetsError).toBeNull();
+    expect(result.current.toolsetsLoading).toBe(false);
+    expect(result.current.managedLocked).toBe(false);
+    await act(async () => {
+      lateSwitch.resolve({ session_id: "sess-1", model: "ghost-model", scope: "agent" });
+      expect(await latePromise).toBeNull();
+    });
+    expect(result.current.selectedModel).toBe("new-model");
+
+    // Older connectGateway listModels() resolving after switchSessionModel() does not overwrite new model
+    const slowConnectModels = deferred<OpenAiModelEntry[]>();
+    fake.listModels.mockReturnValueOnce(slowConnectModels.promise);
+    let reconnectPromise!: Promise<void>;
+    act(() => {
+      reconnectPromise = result.current.connectGateway();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    fake.setSessionModel.mockResolvedValueOnce({
+      session_id: "sess-1",
+      model: "fresh-after-connect",
+      scope: "agent",
+    });
+    fake.listModels.mockResolvedValueOnce([
+      { id: "fresh-after-connect", object: "model", created: 3, owned_by: "anthropic" },
+    ]);
+    await act(async () => {
+      expect(await result.current.switchSessionModel("sess-1", "fresh-after-connect")).toEqual({
+        session_id: "sess-1",
+        model: "fresh-after-connect",
+        scope: "agent",
+      });
+    });
+    await act(async () => {
+      slowConnectModels.resolve([
+        { id: "stale-boot-model", object: "model", created: 0, owned_by: "legacy" },
+      ]);
+      await reconnectPromise;
+    });
+    expect(result.current.selectedModel).toBe("fresh-after-connect");
+    expect(result.current.availableModels).toEqual(["fresh-after-connect"]);
   });
 });

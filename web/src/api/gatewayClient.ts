@@ -32,9 +32,12 @@ import {
   type RpcRequest,
   type RpcResponse,
   type SessionMetadata,
+  type SetSessionModelResponse,
   type SkillDescriptor,
   type TokenUsage,
   type ToolDescriptor,
+  type ToolsetSummary,
+  type ToolsetsResponse,
   type TurnCancelResult,
   type TurnSendResult,
   type TurnSteerResult,
@@ -54,6 +57,7 @@ const TURN_RPC_TIMEOUT_MS = 300_000;
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
 const MAX_ERROR_MESSAGE_CHARS = 512;
 export const MAX_MEMORY_QUERY_BYTES = 256;
+export const MAX_MODEL_NAME_BYTES = 128;
 
 export class GatewayRpcError extends Error {
   readonly code: number;
@@ -265,6 +269,54 @@ function requireMemorySearchQuery(query: string): string {
     throw new Error("Invalid search query");
   }
   return trimmed;
+}
+
+export function hasForbiddenModelChars(value: string): boolean {
+  for (let i = 0; i < value.length; ) {
+    const cp = value.codePointAt(i) ?? 0;
+    if (
+      cp <= 0x1f ||
+      (cp >= 0x7f && cp <= 0x9f) ||
+      cp === 0x00ad ||
+      cp === 0x034f ||
+      cp === 0x061c ||
+      cp === 0x180e ||
+      (cp >= 0x200b && cp <= 0x200f) ||
+      (cp >= 0x2028 && cp <= 0x202e) ||
+      (cp >= 0x2060 && cp <= 0x2064) ||
+      (cp >= 0x2066 && cp <= 0x2069) ||
+      cp === 0xfeff ||
+      (cp >= 0xe0000 && cp <= 0xe007f)
+    ) {
+      return true;
+    }
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return false;
+}
+
+export function validateModelName(model: string): string | null {
+  const trimmed = model.trim();
+  if (trimmed.length === 0) {
+    return "Model name is required.";
+  }
+  if (hasForbiddenModelChars(model)) {
+    return "Model name contains unsupported control or invisible characters.";
+  }
+  if (/\s/.test(trimmed)) {
+    return "Model name must not contain whitespace.";
+  }
+  if (new TextEncoder().encode(trimmed).length > MAX_MODEL_NAME_BYTES) {
+    return `Model name must be ${MAX_MODEL_NAME_BYTES} UTF-8 bytes or fewer.`;
+  }
+  return null;
+}
+
+function requireModelName(model: string): string {
+  if (validateModelName(model) !== null) {
+    throw new Error("Invalid model name");
+  }
+  return model.trim();
 }
 
 function isNonNegativeSafeInteger(value: unknown): value is number {
@@ -838,6 +890,75 @@ export class HermesGatewayClient {
   async deleteSession(id: string, signal?: AbortSignal): Promise<void> {
     const encodedId = encodeURIComponent(requirePathSegment(id, "session id"));
     await this.#fetchRest("DELETE", `/api/sessions/${encodedId}`, { signal });
+  }
+
+  async setSessionModel(
+    sessionId: string,
+    model: string,
+    signal?: AbortSignal,
+  ): Promise<SetSessionModelResponse> {
+    const rawSessionId = requirePathSegment(sessionId, "session id");
+    const encodedId = encodeURIComponent(rawSessionId);
+    const trimmed = requireModelName(model);
+    const response = await this.#fetchRest("POST", `/api/sessions/${encodedId}/model`, {
+      body: { model: trimmed },
+      signal,
+    });
+    const rec = await this.#readJsonRecord(response, "set session model");
+    if (
+      typeof rec.session_id !== "string" ||
+      rec.session_id.trim().length === 0 ||
+      rec.session_id !== rawSessionId ||
+      typeof rec.model !== "string" ||
+      rec.model.trim().length === 0 ||
+      typeof rec.scope !== "string" ||
+      rec.scope.trim().length === 0
+    ) {
+      throw new GatewayApiError(response.status, "Invalid set session model response");
+    }
+    return {
+      session_id: rec.session_id,
+      model: rec.model,
+      scope: rec.scope,
+    };
+  }
+
+  async listToolsets(signal?: AbortSignal): Promise<ToolsetsResponse> {
+    const response = await this.#fetchRest("GET", "/v1/toolsets", { signal });
+    const rec = await this.#readJsonRecord(response, "toolsets");
+    if (
+      !Array.isArray(rec.toolsets) ||
+      !isNonNegativeSafeInteger(rec.count) ||
+      !isNonNegativeSafeInteger(rec.total_tools) ||
+      rec.count !== rec.toolsets.length
+    ) {
+      throw new GatewayApiError(response.status, "Invalid toolsets response");
+    }
+    const toolsets: ToolsetSummary[] = [];
+    for (const item of rec.toolsets) {
+      const entry = asRecord(item);
+      if (
+        !entry ||
+        typeof entry.name !== "string" ||
+        entry.name.trim().length === 0 ||
+        !isNonNegativeSafeInteger(entry.tool_count) ||
+        !Array.isArray(entry.tools) ||
+        entry.tools.some((tool) => typeof tool !== "string") ||
+        (entry.tools.length > 0 && entry.tool_count < entry.tools.length)
+      ) {
+        throw new GatewayApiError(response.status, "Invalid toolsets response");
+      }
+      toolsets.push({
+        name: entry.name,
+        tool_count: entry.tool_count,
+        tools: [...(entry.tools as string[])],
+      });
+    }
+    return {
+      toolsets,
+      count: rec.count,
+      total_tools: rec.total_tools,
+    };
   }
 
   async createJob(body: CreateJobRequest, signal?: AbortSignal): Promise<CronJobRecord> {

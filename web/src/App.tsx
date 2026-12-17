@@ -225,6 +225,7 @@ export function App({
           ) : activeTab === "sessions" ? (
             <SessionsView
               activeSessionId={dashboard.activeSessionId}
+              availableModels={dashboard.availableModels}
               connectionState={dashboard.connectionState}
               error={dashboard.lastError}
               loadingHistory={dashboard.loadingHistory}
@@ -242,6 +243,8 @@ export function App({
               }}
               onRefresh={() => void dashboard.refreshSessions()}
               onSelectSession={(id) => void dashboard.selectSession(id)}
+              onSwitchSessionModel={dashboard.switchSessionModel}
+              selectedModel={dashboard.selectedModel}
               sessions={dashboard.sessions}
             />
           ) : activeTab === "operations" ? (
@@ -264,6 +267,7 @@ export function App({
               onPauseJob={dashboard.pauseJob}
               onRefresh={() => void dashboard.refreshOperations()}
               onRefreshMemory={dashboard.refreshMemory}
+              onRefreshToolsets={dashboard.refreshToolsets}
               onResumeJob={dashboard.resumeJob}
               onRunJob={dashboard.runJob}
               onSearchMemory={dashboard.searchMemory}
@@ -271,6 +275,9 @@ export function App({
               pairingStatus={dashboard.pairingStatus}
               skills={dashboard.skills}
               tools={dashboard.tools}
+              toolsets={dashboard.toolsets}
+              toolsetsError={dashboard.toolsetsError}
+              toolsetsLoading={dashboard.toolsetsLoading}
               usingOfflineCatalog={dashboard.usingOfflineCatalog}
             />
           ) : (

@@ -2,7 +2,13 @@ import { Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle } from "
 import { Clock, GitFork, MessageSquare, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import type React from "react";
 import { useEffect, useId, useRef, useState } from "react";
-import type { ConnectionState, Message, SessionMetadata } from "@/api/types";
+import { MAX_MODEL_NAME_BYTES, validateModelName } from "@/api/gatewayClient";
+import type {
+  ConnectionState,
+  Message,
+  SessionMetadata,
+  SetSessionModelResponse,
+} from "@/api/types";
 import { SafeMarkdown } from "@/components/SafeMarkdown";
 
 export interface SessionsViewProps {
@@ -12,6 +18,8 @@ export interface SessionsViewProps {
   loadingSessions: boolean;
   loadingHistory: boolean;
   connectionState?: ConnectionState;
+  availableModels?: string[];
+  selectedModel?: string;
   managedLocked?: boolean;
   managedLockMessage?: string | null;
   error?: string | null;
@@ -20,6 +28,10 @@ export interface SessionsViewProps {
   onCreateSession: () => void;
   onSelectSession: (sessionId: string) => void;
   onOpenInChat: (sessionId: string) => void;
+  onSwitchSessionModel?: (
+    sessionId: string,
+    model: string,
+  ) => Promise<SetSessionModelResponse | null>;
   onForkSession?: (sessionId: string) => Promise<unknown>;
   onDeleteSession?: (sessionId: string) => Promise<unknown>;
 }
@@ -31,6 +43,8 @@ export function SessionsView({
   loadingSessions,
   loadingHistory,
   connectionState = "disconnected",
+  availableModels = [],
+  selectedModel = "",
   managedLocked = false,
   managedLockMessage = null,
   error = null,
@@ -39,27 +53,46 @@ export function SessionsView({
   onCreateSession,
   onSelectSession,
   onOpenInChat,
+  onSwitchSessionModel,
   onForkSession,
   onDeleteSession,
 }: SessionsViewProps): React.JSX.Element {
+  const activeModel = selectedModel || availableModels[0] || "";
   const [query, setQuery] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
+  const [modelInput, setModelInput] = useState(activeModel);
+  const [switchingModel, setSwitchingModel] = useState(false);
+  const [modelFeedback, setModelFeedback] = useState<{
+    kind: "success" | "error";
+    text: string;
+    fallback?: boolean;
+  } | null>(null);
+  const modelSwitchSeqRef = useRef(0);
   const searchId = useId();
+  const modelInputId = useId();
+  const modelHelpId = useId();
+  const modelListId = useId();
 
   const isConnected = connectionState === "connected";
-  const prevGuardRef = useRef({ activeSessionId, isConnected, managedLocked });
+  const prevGuardRef = useRef({ activeSessionId, isConnected, managedLocked, activeModel });
   useEffect(() => {
     const prev = prevGuardRef.current;
-    prevGuardRef.current = { activeSessionId, isConnected, managedLocked };
-    if (
+    prevGuardRef.current = { activeSessionId, isConnected, managedLocked, activeModel };
+    const contextChanged =
       prev.activeSessionId !== activeSessionId ||
       prev.isConnected !== isConnected ||
-      prev.managedLocked !== managedLocked
-    ) {
+      prev.managedLocked !== managedLocked;
+    if (contextChanged) {
       setConfirmDeleteId(null);
+      modelSwitchSeqRef.current += 1;
+      setSwitchingModel(false);
+      setModelFeedback(null);
     }
-  }, [activeSessionId, isConnected, managedLocked]);
+    if (contextChanged || prev.activeModel !== activeModel) {
+      setModelInput(activeModel);
+    }
+  }, [activeSessionId, isConnected, managedLocked, activeModel]);
 
   const normalizedQuery = query.trim().toLowerCase();
   const filtered = sessions.filter((session) => {
@@ -75,6 +108,63 @@ export function SessionsView({
   });
 
   const activeSession = sessions.find((item) => item.id === activeSessionId) ?? null;
+  const isActiveLocalDraft = activeSession?.id.startsWith("local-") ?? false;
+  const modelSwitcherDisabled =
+    !activeSession ||
+    !isConnected ||
+    managedLocked ||
+    switchingModel ||
+    isActiveLocalDraft ||
+    !onSwitchSessionModel;
+
+  const handleModelSubmit = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    if (!activeSession || modelSwitcherDisabled || !onSwitchSessionModel) {
+      return;
+    }
+    const validationError = validateModelName(modelInput);
+    if (validationError) {
+      setModelFeedback({ kind: "error", text: validationError });
+      return;
+    }
+    const trimmed = modelInput.trim();
+    const targetSessionId = activeSession.id;
+    modelSwitchSeqRef.current += 1;
+    const reqSeq = modelSwitchSeqRef.current;
+    setSwitchingModel(true);
+    setModelFeedback(null);
+    try {
+      const result = await onSwitchSessionModel(targetSessionId, trimmed);
+      if (modelSwitchSeqRef.current !== reqSeq) {
+        return;
+      }
+      if (result !== null) {
+        setModelInput(result.model);
+        setModelFeedback({
+          kind: "success",
+          text: `Active model switched to ${result.model} (scope: "${result.scope}").`,
+        });
+      } else {
+        setModelFeedback({
+          kind: "error",
+          text: "Failed to switch active model.",
+          fallback: true,
+        });
+      }
+    } catch (err) {
+      if (modelSwitchSeqRef.current !== reqSeq) {
+        return;
+      }
+      setModelFeedback({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to switch active model.",
+      });
+    } finally {
+      if (modelSwitchSeqRef.current === reqSeq) {
+        setSwitchingModel(false);
+      }
+    }
+  };
 
   const handleFork = async (sessionId: string): Promise<void> => {
     if (!onForkSession || !isConnected || managedLocked) {
@@ -317,6 +407,73 @@ export function SessionsView({
               </Button>
             ) : null}
           </CardHeader>
+
+          {activeSession ? (
+            <form
+              aria-label="Model switcher"
+              className="border-b border-line-subtle bg-inset/40 px-4 py-3"
+              noValidate
+              onSubmit={(event) => void handleModelSubmit(event)}
+            >
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                <div className="min-w-0 flex-1">
+                  <label
+                    className="mb-1 block text-xs font-medium text-content"
+                    htmlFor={modelInputId}
+                  >
+                    Active model
+                  </label>
+                  <input
+                    aria-describedby={modelHelpId}
+                    aria-invalid={modelFeedback?.kind === "error" ? true : undefined}
+                    className="w-full rounded-md border border-line-control bg-inset px-2.5 py-1.5 text-xs text-content placeholder:text-content-muted disabled:cursor-not-allowed disabled:opacity-60"
+                    disabled={modelSwitcherDisabled}
+                    id={modelInputId}
+                    list={availableModels.length > 0 ? modelListId : undefined}
+                    maxLength={MAX_MODEL_NAME_BYTES}
+                    onChange={(event) => {
+                      setModelInput(event.target.value);
+                      if (modelFeedback) {
+                        setModelFeedback(null);
+                      }
+                    }}
+                    placeholder={activeModel || "hermes"}
+                    type="text"
+                    value={modelInput}
+                  />
+                  {availableModels.length > 0 ? (
+                    <datalist id={modelListId}>
+                      {availableModels.map((modelId) => (
+                        <option key={modelId} value={modelId} />
+                      ))}
+                    </datalist>
+                  ) : null}
+                </div>
+                <Button
+                  disabled={modelSwitcherDisabled}
+                  size="sm"
+                  type="submit"
+                  variant="secondary"
+                >
+                  {switchingModel ? "Switching…" : "Switch model"}
+                </Button>
+              </div>
+              <p className="mt-1.5 mb-0 text-[11px] text-content-muted" id={modelHelpId}>
+                Applies to the shared agent (<code>scope: "agent"</code>) across all sessions.
+                {isActiveLocalDraft ? " Unavailable for unsaved local drafts." : ""}
+              </p>
+              {modelFeedback && !(modelFeedback.fallback && error) ? (
+                <p
+                  className={`mt-1.5 mb-0 text-xs ${
+                    modelFeedback.kind === "error" ? "text-status-danger-fg" : "text-status-ok-fg"
+                  }`}
+                  role={modelFeedback.kind === "error" ? "alert" : "status"}
+                >
+                  {modelFeedback.text}
+                </p>
+              ) : null}
+            </form>
+          ) : null}
 
           <CardContent className="hermes-scroll flex-1 space-y-3 overflow-y-auto pt-4">
             {loadingHistory ? (

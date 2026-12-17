@@ -31,9 +31,11 @@ import type {
   PairingStatusResponse,
   PendingApproval,
   SessionMetadata,
+  SetSessionModelResponse,
   SkillDescriptor,
   SubagentStatus,
   ToolDescriptor,
+  ToolsetsResponse,
   UpsertMemoryRequest,
 } from "@/api/types";
 import {
@@ -85,6 +87,9 @@ export interface GatewayDashboardState {
 
   cronJobs: CronJobRecord[];
   tools: ToolDescriptor[];
+  toolsets: ToolsetsResponse | null;
+  toolsetsLoading: boolean;
+  toolsetsError: string | null;
   skills: SkillDescriptor[];
   memory: MemoryEntry[];
   memoryDisabled: boolean;
@@ -109,10 +114,12 @@ export interface GatewayDashboardState {
   pingHealth: () => Promise<void>;
   refreshSessions: () => Promise<void>;
   refreshOperations: () => Promise<void>;
+  refreshToolsets: () => Promise<boolean>;
   refreshMemory: (scope?: MemoryScope, limit?: number) => Promise<void>;
   searchMemory: (query: string, scope?: MemoryScope, limit?: number) => Promise<boolean>;
   createSession: (model?: string) => Promise<SessionMetadata | null>;
   selectSession: (sessionId: string) => Promise<void>;
+  switchSessionModel: (sessionId: string, model: string) => Promise<SetSessionModelResponse | null>;
   forkSession: (sessionId: string, body?: ForkSessionRequest) => Promise<SessionMetadata | null>;
   deleteSession: (sessionId: string) => Promise<boolean>;
   createJob: (input: CreateJobInput) => Promise<CronJobRecord | null>;
@@ -190,6 +197,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
 
   const [cronJobs, setCronJobs] = useState<CronJobRecord[]>([]);
   const [tools, setTools] = useState<ToolDescriptor[]>(DEFAULT_TOOL_CATALOG);
+  const [toolsets, setToolsets] = useState<ToolsetsResponse | null>(null);
+  const [toolsetsLoading, setToolsetsLoading] = useState(false);
+  const [toolsetsError, setToolsetsError] = useState<string | null>(null);
   const [skills, setSkills] = useState<SkillDescriptor[]>(DEFAULT_SKILL_CATALOG);
   const [memory, setMemory] = useState<MemoryEntry[]>(DEFAULT_MEMORY_PREVIEW);
   const [memoryDisabled, setMemoryDisabled] = useState(false);
@@ -223,6 +233,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
   const turnRequestSeqRef = useRef(0);
   const operationsRequestSeqRef = useRef(0);
   const memoryRequestSeqRef = useRef(0);
+  const toolsetsSeqRef = useRef(0);
+  const modelSwitchSeqRef = useRef(0);
+  const modelsSeqRef = useRef(0);
 
   const pendingApproval = pendingApprovals[0] ?? null;
   const pendingApprovalCount = pendingApprovals.length;
@@ -234,6 +247,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     setGatewayStatus(null);
     setGatewayConfig(null);
     setPairingStatus(null);
+    setToolsets(null);
+    setToolsetsLoading(false);
+    setToolsetsError(null);
   }, []);
 
   const handleMutationError = useCallback((error: unknown, fallback: string) => {
@@ -354,6 +370,38 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     [],
   );
 
+  const refreshToolsets = useCallback(async (): Promise<boolean> => {
+    const client = clientRef.current;
+    if (client?.connectionState !== "connected") {
+      setToolsets(null);
+      setToolsetsLoading(false);
+      setToolsetsError(null);
+      return false;
+    }
+    const epoch = connectionEpochRef.current;
+    toolsetsSeqRef.current += 1;
+    const reqSeq = toolsetsSeqRef.current;
+    setToolsetsLoading(true);
+    setToolsetsError(null);
+    try {
+      const result = await client.listToolsets();
+      if (connectionEpochRef.current !== epoch || toolsetsSeqRef.current !== reqSeq) {
+        return false;
+      }
+      setToolsets(result);
+      setToolsetsLoading(false);
+      setToolsetsError(null);
+      return true;
+    } catch (error) {
+      if (connectionEpochRef.current !== epoch || toolsetsSeqRef.current !== reqSeq) {
+        return false;
+      }
+      setToolsetsLoading(false);
+      setToolsetsError(error instanceof Error ? error.message : "Failed to load toolsets");
+      return false;
+    }
+  }, []);
+
   const refreshOperations = useCallback(async () => {
     const client = clientRef.current;
     if (client?.connectionState !== "connected") {
@@ -361,6 +409,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
       setGatewayStatus(null);
       setGatewayConfig(null);
       setPairingStatus(null);
+      setToolsets(null);
+      setToolsetsLoading(false);
+      setToolsetsError(null);
       setMemoryDisabled(false);
       return;
     }
@@ -369,6 +420,10 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     const opsSeq = operationsRequestSeqRef.current;
     memoryRequestSeqRef.current += 1;
     const memSeq = memoryRequestSeqRef.current;
+    toolsetsSeqRef.current += 1;
+    const tsSeq = toolsetsSeqRef.current;
+    setToolsetsLoading(true);
+    setToolsetsError(null);
     try {
       const memoryPromise = client
         .listMemory()
@@ -379,6 +434,13 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
           }
           return { kind: "unavailable" as const };
         });
+      const toolsetsPromise = client
+        .listToolsets()
+        .then((data) => ({ kind: "ok" as const, data }))
+        .catch((error: unknown) => ({
+          kind: "error" as const,
+          message: error instanceof Error ? error.message : "Failed to load toolsets",
+        }));
       const [
         jobs,
         remoteTools,
@@ -388,6 +450,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
         status,
         pairing,
         config,
+        toolsetsOutcome,
       ] = await Promise.all([
         client.listCronJobs().catch(() => [] as CronJobRecord[]),
         client.listToolsOptional(),
@@ -397,6 +460,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
         client.getStatus().catch(() => null),
         client.getPairingStatus().catch(() => null),
         client.getConfig().catch(() => null),
+        toolsetsPromise,
       ]);
       if (connectionEpochRef.current !== epoch || operationsRequestSeqRef.current !== opsSeq) {
         return;
@@ -415,6 +479,15 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
         } else {
           setManagedLocked(false);
           setManagedLockMessage(null);
+        }
+      }
+      if (toolsetsSeqRef.current === tsSeq) {
+        setToolsetsLoading(false);
+        if (toolsetsOutcome.kind === "ok") {
+          setToolsets(toolsetsOutcome.data);
+          setToolsetsError(null);
+        } else {
+          setToolsetsError(toolsetsOutcome.message);
         }
       }
 
@@ -450,6 +523,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     } catch (error) {
       if (connectionEpochRef.current !== epoch || operationsRequestSeqRef.current !== opsSeq) {
         return;
+      }
+      if (toolsetsSeqRef.current === tsSeq) {
+        setToolsetsLoading(false);
       }
       setLastError(error instanceof Error ? error.message : "Failed to inspect gateway operations");
     }
@@ -612,6 +688,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
         sessionRequestSeqRef.current += 1;
         operationsRequestSeqRef.current += 1;
         memoryRequestSeqRef.current += 1;
+        toolsetsSeqRef.current += 1;
+        modelSwitchSeqRef.current += 1;
+        modelsSeqRef.current += 1;
         resetLiveAdminState();
         setMemory(DEFAULT_MEMORY_PREVIEW);
         setUsingOfflineCatalog(true);
@@ -646,8 +725,12 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
       return;
     }
     connectionEpochRef.current += 1;
+    const epoch = connectionEpochRef.current;
     operationsRequestSeqRef.current += 1;
     memoryRequestSeqRef.current += 1;
+    toolsetsSeqRef.current += 1;
+    modelSwitchSeqRef.current += 1;
+    modelsSeqRef.current += 1;
     setLastError(null);
     resetLiveAdminState();
     try {
@@ -660,11 +743,22 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
 
     try {
       await client.connect();
+      if (connectionEpochRef.current !== epoch) {
+        return;
+      }
       setActiveWsUrl(client.activeWebSocketUrl);
       const rpcHealth = await client.rpcHealth();
+      if (connectionEpochRef.current !== epoch) {
+        return;
+      }
       setHealth(rpcHealth);
+      modelsSeqRef.current += 1;
+      const modelsSeq = modelsSeqRef.current;
       const models = await client.listModels().catch(() => []);
-      if (models.length > 0) {
+      if (connectionEpochRef.current !== epoch) {
+        return;
+      }
+      if (modelsSeqRef.current === modelsSeq && models.length > 0) {
         const ids = models.map((entry) => entry.id).filter(Boolean);
         if (ids.length > 0) {
           setAvailableModels(ids);
@@ -685,6 +779,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     turnRequestSeqRef.current += 1;
     operationsRequestSeqRef.current += 1;
     memoryRequestSeqRef.current += 1;
+    toolsetsSeqRef.current += 1;
+    modelSwitchSeqRef.current += 1;
+    modelsSeqRef.current += 1;
     abortControllerRef.current?.abort();
     clientRef.current?.disconnect();
     setIsTurnRunning(false);
@@ -866,6 +963,49 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
       }
     },
     [selectedModel],
+  );
+
+  const switchSessionModel = useCallback(
+    async (sessionId: string, model: string): Promise<SetSessionModelResponse | null> => {
+      const client = clientRef.current;
+      if (client?.connectionState !== "connected") {
+        return null;
+      }
+      const epoch = connectionEpochRef.current;
+      modelSwitchSeqRef.current += 1;
+      const reqSeq = modelSwitchSeqRef.current;
+      try {
+        const result = await client.setSessionModel(sessionId, model);
+        if (connectionEpochRef.current !== epoch || modelSwitchSeqRef.current !== reqSeq) {
+          return null;
+        }
+        setSelectedModel(result.model);
+        setAvailableModels((prev) =>
+          prev.includes(result.model) ? prev : [result.model, ...prev],
+        );
+        setLastError(null);
+        modelsSeqRef.current += 1;
+        const modelsSeq = modelsSeqRef.current;
+        const refreshed = await client.listModels().catch(() => []);
+        if (connectionEpochRef.current !== epoch || modelSwitchSeqRef.current !== reqSeq) {
+          return null;
+        }
+        if (modelsSeqRef.current === modelsSeq && refreshed.length > 0) {
+          const ids = refreshed.map((entry) => entry.id).filter(Boolean);
+          if (ids.length > 0) {
+            setAvailableModels(ids.includes(result.model) ? ids : [result.model, ...ids]);
+          }
+        }
+        return result;
+      } catch (error) {
+        if (connectionEpochRef.current !== epoch || modelSwitchSeqRef.current !== reqSeq) {
+          return null;
+        }
+        handleMutationError(error, "Failed to switch model");
+        return null;
+      }
+    },
+    [handleMutationError],
   );
 
   const forkSession = useCallback(
@@ -1501,6 +1641,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     respondingApproval,
     cronJobs,
     tools,
+    toolsets,
+    toolsetsLoading,
+    toolsetsError,
     skills,
     memory,
     memoryDisabled,
@@ -1520,10 +1663,12 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     pingHealth,
     refreshSessions,
     refreshOperations,
+    refreshToolsets,
     refreshMemory,
     searchMemory,
     createSession,
     selectSession,
+    switchSessionModel,
     forkSession,
     deleteSession,
     createJob,

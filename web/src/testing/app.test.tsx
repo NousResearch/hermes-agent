@@ -406,4 +406,99 @@ describe("Hermes Dashboard App", () => {
     fireEvent.click(screen.getByRole("button", { name: /Clear Token/i }));
     expect(window.sessionStorage.getItem("hermes.gateway.bearerToken")).toBeNull();
   });
+
+  it("wires the SessionsView model switcher and OperationsView Toolsets tab through App", async () => {
+    const ws = new ScriptedWebSocket();
+    const modelPosts: Array<{ url: string; body: string }> = [];
+    let lockWrites = false;
+    const client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const parsed = new URL(url);
+        if (parsed.pathname === "/v1/models") {
+          return new Response(
+            JSON.stringify({
+              object: "list",
+              data: [{ id: "hermes", object: "model", created: 1, owned_by: "system" }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (parsed.pathname === "/v1/toolsets") {
+          return new Response(
+            JSON.stringify({
+              toolsets: [{ name: "core", tool_count: 1, tools: ["read_file"] }],
+              count: 1,
+              total_tools: 1,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (init?.method === "POST" && parsed.pathname === "/api/sessions/sess-alpha/model") {
+          const body = String(init.body ?? "");
+          modelPosts.push({ url, body });
+          if (lockWrites) {
+            return new Response(
+              JSON.stringify({ error: { message: "Gateway is managed (read-only)." } }),
+              { status: 409, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          const payload = JSON.parse(body) as { model: string };
+          return new Response(
+            JSON.stringify({ session_id: "sess-alpha", model: payload.model, scope: "agent" }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ status: "ok", protocol: "hermes-gateway-v1", version: "0.2.0" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+      webSocketFactory: () => {
+        queueMicrotask(() => ws.open());
+        return ws;
+      },
+    });
+
+    const { container } = renderWithProviders(
+      <App autoConnect={true} client={client} initialTab="sessions" />,
+      "dark",
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Release Audit").length).toBeGreaterThanOrEqual(1);
+    });
+    const input = screen.getByLabelText(/Active model/i);
+    await waitFor(() => expect(input).toBeEnabled());
+
+    fireEvent.change(input, { target: { value: "claude-sonnet-4" } });
+    fireEvent.click(screen.getByRole("button", { name: /Switch model/i }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/claude-sonnet-4/i));
+    expect(modelPosts).toEqual([
+      {
+        url: "http://127.0.0.1:8787/api/sessions/sess-alpha/model",
+        body: JSON.stringify({ model: "claude-sonnet-4" }),
+      },
+    ]);
+
+    // 409 managed lock disables the switcher and resets the rejected draft
+    lockWrites = true;
+    fireEvent.change(input, { target: { value: "gpt-4o" } });
+    fireEvent.click(screen.getByRole("button", { name: /Switch model/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Managed installation \(read-only\)/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Active model/i)).toHaveValue("claude-sonnet-4");
+    });
+    expect(screen.getByLabelText(/Active model/i)).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Switch model/i })).toBeDisabled();
+    await expectNoA11yViolations(container);
+
+    // Operations -> Toolsets tab reflects GET /v1/toolsets
+    fireEvent.click(screen.getByRole("button", { name: /Operations/i }));
+    const toolsetsTab = await screen.findByRole("tab", { name: /Toolsets \(1\)/i });
+    fireEvent.mouseDown(toolsetsTab);
+    fireEvent.click(toolsetsTab);
+    expect(await screen.findByText("read_file")).toBeInTheDocument();
+  });
 });

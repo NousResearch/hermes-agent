@@ -18,6 +18,7 @@ import {
   ChevronRight,
   Columns3,
   Database,
+  Layers,
   Lock,
   Pause,
   Pencil,
@@ -48,6 +49,7 @@ import type {
   PairingStatusResponse,
   SkillDescriptor,
   ToolDescriptor,
+  ToolsetsResponse,
   UpsertMemoryRequest,
 } from "@/api/types";
 import type { CreateJobInput } from "@/state/useGatewayDashboard";
@@ -56,6 +58,9 @@ export interface OperationsViewProps {
   connectionState: ConnectionState;
   usingOfflineCatalog: boolean;
   tools: ToolDescriptor[];
+  toolsets?: ToolsetsResponse | null;
+  toolsetsLoading?: boolean;
+  toolsetsError?: string | null;
   skills: SkillDescriptor[];
   memory: MemoryEntry[];
   memoryDisabled?: boolean;
@@ -69,6 +74,7 @@ export interface OperationsViewProps {
   error?: string | null;
   onDismissError?: () => void;
   onRefresh: () => void;
+  onRefreshToolsets?: () => Promise<boolean> | undefined;
   onRefreshMemory?: (scope?: MemoryScope) => Promise<void> | undefined;
   onSearchMemory?: (query: string, scope?: MemoryScope, limit?: number) => Promise<boolean>;
   onUpsertMemory?: (body: UpsertMemoryRequest) => Promise<unknown>;
@@ -118,6 +124,9 @@ export function OperationsView({
   connectionState,
   usingOfflineCatalog,
   tools,
+  toolsets = null,
+  toolsetsLoading = false,
+  toolsetsError = null,
   skills,
   memory,
   memoryDisabled = false,
@@ -131,6 +140,7 @@ export function OperationsView({
   error = null,
   onDismissError,
   onRefresh,
+  onRefreshToolsets,
   onRefreshMemory,
   onSearchMemory,
   onUpsertMemory,
@@ -613,6 +623,12 @@ export function OperationsView({
             <span className="inline-flex items-center gap-1.5">
               <Columns3 aria-hidden="true" className="h-3.5 w-3.5" />
               <span>Kanban ({kanban.length})</span>
+            </span>
+          </TabsTrigger>
+          <TabsTrigger value="toolsets">
+            <span className="inline-flex items-center gap-1.5">
+              <Layers aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>Toolsets{isConnected && toolsets ? ` (${toolsets.count})` : ""}</span>
             </span>
           </TabsTrigger>
           <TabsTrigger value="config">
@@ -1331,6 +1347,123 @@ export function OperationsView({
               );
             })}
           </div>
+        </TabsContent>
+
+        <TabsContent className="hermes-scroll mt-3 flex-1 overflow-y-auto" value="toolsets">
+          <Card surface="surface">
+            <CardHeader className="flex flex-col gap-3 pb-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle className="text-sm">Registered Toolsets</CardTitle>
+                <p className="mt-1 mb-0 text-xs text-content-muted">
+                  {isConnected
+                    ? "Read-only toolset catalog reported by GET /v1/toolsets."
+                    : "Connect to a live Hermes gateway to inspect registered toolsets."}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {isConnected && toolsets ? (
+                  <>
+                    <Badge tone="neutral">
+                      <span className="tabular-nums">
+                        {toolsets.count} {toolsets.count === 1 ? "toolset" : "toolsets"}
+                      </span>
+                    </Badge>
+                    <Badge tone="info">
+                      <span className="tabular-nums">
+                        {toolsets.total_tools} total {toolsets.total_tools === 1 ? "tool" : "tools"}
+                      </span>
+                    </Badge>
+                  </>
+                ) : null}
+                <Badge tone="neutral">Read-only</Badge>
+                <Button
+                  aria-label="Refresh toolsets"
+                  disabled={!isConnected || toolsetsLoading}
+                  leftIcon={
+                    <RefreshCw
+                      aria-hidden="true"
+                      className={`h-3.5 w-3.5 ${toolsetsLoading ? "animate-spin" : ""}`}
+                    />
+                  }
+                  onClick={() => {
+                    if (onRefreshToolsets) {
+                      void onRefreshToolsets();
+                    } else {
+                      onRefresh();
+                    }
+                  }}
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                >
+                  Refresh
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3 pt-0">
+              {isConnected && toolsetsError ? (
+                <Alert description={toolsetsError} tone="danger" />
+              ) : null}
+              {!isConnected ? (
+                <div className="rounded-lg border border-dashed border-line-subtle p-6 text-center text-xs text-content-muted">
+                  Gateway is disconnected. Connect to load live toolsets.
+                </div>
+              ) : toolsetsLoading && !toolsets ? (
+                <p className="m-0 text-xs text-content-muted" role="status">
+                  Loading toolsets…
+                </p>
+              ) : !toolsets ? (
+                toolsetsError ? null : (
+                  <div className="rounded-lg border border-dashed border-line-subtle p-6 text-center text-xs text-content-muted">
+                    Toolset catalog is unavailable on this server.
+                  </div>
+                )
+              ) : toolsets.toolsets.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-line-subtle p-6 text-center text-xs text-content-muted">
+                  No toolsets are registered on this gateway.
+                </div>
+              ) : (
+                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {toolsets.toolsets.map((group) => (
+                    <section
+                      aria-label={`Toolset ${group.name}`}
+                      className="rounded-lg border border-line-subtle bg-inset p-3"
+                      key={group.name}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="m-0 truncate font-mono text-xs font-semibold text-content">
+                          {group.name}
+                        </h3>
+                        <Badge tone="neutral">
+                          <span className="tabular-nums">
+                            {group.tool_count} {group.tool_count === 1 ? "tool" : "tools"}
+                          </span>
+                        </Badge>
+                      </div>
+                      {group.tools.length === 0 ? (
+                        <p className="mt-2 mb-0 text-[11px] text-content-muted">
+                          No tool names enumerated
+                        </p>
+                      ) : (
+                        <ul
+                          aria-label={`Tools in ${group.name}`}
+                          className="m-0 mt-2 flex list-none flex-wrap gap-1.5 p-0"
+                        >
+                          {group.tools.map((toolName) => (
+                            <li key={toolName}>
+                              <Badge tone="accent">
+                                <code className="text-[11px]">{toolName}</code>
+                              </Badge>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </section>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </TabsContent>
 
         <TabsContent className="hermes-scroll mt-3 flex-1 overflow-y-auto" value="config">

@@ -4880,15 +4880,13 @@ def _exit_after_graceful_shutdown(exit_code: int) -> None:
     def _stop_shell_hooks() -> None:  # a turn that outlived the drain may have started one after the sweep
         from terminal_backends.environment_foreground import stop_shell_hook_runs
         stop_shell_hook_runs(fence=True)
-    def _release_locks() -> None:
-        # BEFORE the log drain (bounded, but could take its full timeout on a wedged disk); idempotent.
+    def _release_locks() -> None:  # BEFORE the log drain (bounded, but may take its full timeout on a wedged disk)
         from gateway.status import remove_pid_file, release_gateway_runtime_lock
         remove_pid_file()
         release_gateway_runtime_lock()
 
-    def _mark_exited() -> None:
-        # Single funnel every graceful exit passes through, so the next boot's unclean-death detector
-        # fires only for genuine SIGKILL/OOM/VM deaths. Ownership-guarded against an old --replace life.
+    def _mark_exited() -> None:  # the one funnel every graceful exit passes: the next boot's unclean-death
+        # detector fires only for real SIGKILL/OOM/VM deaths. Ownership-guarded against an old --replace life.
         from hermes_cli.observability.shared_metrics_process import stamp_exit
         stamp_exit("clean")  # the exit-metrics marker too: os._exit skips its atexit stamp (never raises)
         from gateway.lifecycle_ledger import mark_exited
@@ -4902,9 +4900,8 @@ def _exit_after_graceful_shutdown(exit_code: int) -> None:
         from hermes_cli.cpu_profile import write_cpu_profile
         write_cpu_profile()
 
-    def _drain_logs() -> None:
-        # os._exit bypasses the listener's atexit drain. Bounded, no restart — NOT flush_log_queue():
-        # a listener wedged on the rotation lock would re-freeze shutdown in an unbounded stop() join.
+    def _drain_logs() -> None:  # os._exit bypasses the listener's atexit drain. Bounded, no restart, NOT
+        # flush_log_queue(): a listener wedged on the rotation lock would re-freeze shutdown in an unbounded stop() join.
         from hermes_logging import drain_log_queue
         drain_log_queue(timeout=1.0)
 

@@ -126,8 +126,9 @@ def _communicate_tail(proc: subprocess.Popen, stdin_json: str, timeout: float, l
 
     def feed() -> None:
         with suppress(OSError):  # a hook that never reads its payload closes the pipe on exit
-            proc.stdin.write(stdin_json)
-            proc.stdin.close()
+            if proc.stdin is not None:
+                proc.stdin.write(stdin_json)
+                proc.stdin.close()
 
     def drain(name: str) -> None:
         fd = getattr(proc, name).fileno()

@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 # (home, event, matcher, command) wired in this process: matcher in the key (one script may register
 # per-tool under one event), home so multiplexed-gateway profiles can register identical triples.
-_registered: set[tuple[str, str, Optional[str], str]] = set()
+_registered: set[tuple[str, str, Optional[str], str, bool]] = set()
 
 _registered_lock = threading.Lock()
 

@@ -125,3 +125,35 @@ def test_browser_location_requires_a_route_not_a_tool_prefix():
     assert receipt(sid).verdict is Verdict.UNKNOWN
     note_tool_place(agent, "browser_exec", {}, sid, "cloud")
     assert receipt(sid).verdict is Verdict.CLOUD
+
+
+def test_same_session_id_in_another_profile_cannot_read_or_extend_the_receipt(tmp_path):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    sid, child = _sid(), _sid()
+    link_child(sid, child)
+    note_model_call(child, kind="planner", model="private", base_url=_ENDPOINTS["cloud"], ok=True)
+    before = receipt(sid)
+    token = set_hermes_home_override(tmp_path / "other")
+    try:
+        assert receipt(sid).verdict is Verdict.NOTHING
+        note_tool_call(sid, "terminal", "local")
+        link_child(sid, child)
+        assert receipt(sid).verdict is Verdict.UNKNOWN
+    finally:
+        reset_hermes_home_override(token)
+    assert receipt(sid) == before
+
+
+def test_child_tool_retains_its_kind_and_eviction_cannot_make_parent_local(monkeypatch):
+    from agent import where_ran
+
+    monkeypatch.setattr(where_ran, "_ledgers", where_ran.OrderedDict())
+    monkeypatch.setattr(where_ran, "_MAX_SESSIONS", 2)
+    sid, child = _sid(), _sid()
+    note_tool_call(child, "web_search")
+    link_child(sid, child)
+    note_tool_call(sid, "terminal", "local")
+    assert receipt(sid).steps[-1].kind == "web"
+    note_tool_call(_sid(), "terminal", "local")
+    assert receipt(sid).verdict is Verdict.UNKNOWN

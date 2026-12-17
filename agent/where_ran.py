@@ -27,6 +27,8 @@ from enum import Enum
 from typing import Any, Iterable, Optional
 from urllib.parse import urlparse
 
+from hermes_constants import hermes_home_key
+
 from agent.i18n import t
 from agent.model_metadata import is_local_endpoint
 
@@ -114,17 +116,18 @@ class Receipt:
 
 
 _lock = threading.Lock()
-_ledgers: OrderedDict[str, _Ledger] = OrderedDict()
+_ledgers: OrderedDict[tuple[str, str], _Ledger] = OrderedDict()
 
 
 def _ledger(session_id: str) -> _Ledger:
-    ledger = _ledgers.get(session_id)
+    key = (hermes_home_key(), session_id)
+    ledger = _ledgers.get(key)
     if ledger is None:
-        ledger = _ledgers[session_id] = _Ledger()
+        ledger = _ledgers[key] = _Ledger()
         while len(_ledgers) > _MAX_SESSIONS:
             _ledgers.popitem(last=False)
     else:
-        _ledgers.move_to_end(session_id)
+        _ledgers.move_to_end(key)
     return ledger
 
 
@@ -272,10 +275,12 @@ def _collect(session_id: str, kind_override: str = "", seen: Optional[set[str]] 
     if session_id in seen:
         return []
     seen.add(session_id)
-    ledger = _ledgers.get(session_id)
+    ledger = _ledgers.get((hermes_home_key(), session_id))
     if ledger is None:
-        return []
-    out = [replace(s, kind=kind_override or s.kind) for s in ledger.steps.values()]
+        # A linked child without observations may have fallen out of the bounded cache.
+        return [Step("subagent", "", "", Place.UNKNOWN)] if kind_override else []
+    out = [replace(s, kind=kind_override if kind_override and s.kind == "planner" else s.kind)
+           for s in ledger.steps.values()]
     for child in ledger.children:
         out += _collect(child, "subagent", seen)
     return out
@@ -297,7 +302,7 @@ def receipt(session_id: str, *, transcript_model_calls: int = 0, transcript_tool
     tool results): anything beyond what this process observed ran unrecorded and counts as unknown."""
     with _lock:
         steps = _collect(session_id)
-        own = _ledgers.get(session_id)
+        own = _ledgers.get((hermes_home_key(), session_id))
         seen_tools = own.observed_tools if own else 0
         own_steps = list(own.steps.values()) if own is not None else []
     seen_model = sum(s.calls for s in own_steps if s.kind == "planner")
@@ -414,10 +419,10 @@ def export_observations(session_ids: Iterable[str]) -> dict:
         for sid in dict.fromkeys(s for s in session_ids if s):
             if sid in seen:
                 continue
-            ledger = _ledgers.get(sid)
+            ledger = _ledgers.get((hermes_home_key(), sid))
             steps += _collect(sid, "", seen)
-            # Parent-added ``_Ledger.observed_tools`` (top-level tools incl. in-process ones), when present.
-            observed_tools += int(getattr(ledger, "observed_tools", 0) or 0) if ledger is not None else 0
+            if ledger is not None:
+                observed_tools += ledger.observed_tools
     return {"v": _WIRE_VERSION, "steps": [_wire_step(s) for s in steps[:_WIRE_MAX_STEPS]],
             "observed_tools": observed_tools}
 
@@ -427,7 +432,7 @@ def _count(value: Any) -> bool:
 
 
 def _accept_wire_step(raw: Any) -> Optional[Step]:
-    if not isinstance(raw, dict) or set(raw) != _WIRE_STEP_FIELDS or raw["kind"] not in _WIRE_KINDS:
+    if not isinstance(raw, dict) or set(raw) != _WIRE_STEP_FIELDS or not isinstance(raw["kind"], str) or raw["kind"] not in _WIRE_KINDS:
         return None
     if any(not isinstance(raw[k], str) or len(raw[k]) > _WIRE_MAX_TEXT for k in ("name", "host", "task", "place")):
         return None
@@ -452,13 +457,18 @@ def merge_observations(session_id: str, payload: Any) -> bool:
     if (payload["v"] != _WIRE_VERSION or not isinstance(raw_steps, list) or len(raw_steps) > _WIRE_MAX_STEPS
             or not _count(payload["observed_tools"])):
         return False
-    incoming = [_accept_wire_step(raw) for raw in raw_steps]
-    if any(step is None for step in incoming):
-        return False
+    incoming: list[Step] = []
+    for raw in raw_steps:
+        parsed = _accept_wire_step(raw)
+        if parsed is None:
+            return False
+        incoming.append(parsed)
     with _lock:
         ledger = _ledger(session_id)
         for step in incoming:
             key = (step.kind, step.task, step.name, step.host)
+            if step.kind in {"tools", "web", "other"}:
+                key = (step.kind, step.name, step.place)
             entry = ledger.steps.get(key)
             if entry is None:
                 ledger.steps[key] = step
@@ -467,6 +477,5 @@ def merge_observations(session_id: str, payload: Any) -> bool:
             entry.failed += step.failed
             entry.cost_usd += step.cost_usd
             entry.included = entry.included or step.included
-        if payload["observed_tools"] and hasattr(ledger, "observed_tools"):
-            ledger.observed_tools += payload["observed_tools"]
+        ledger.observed_tools += payload["observed_tools"]
     return True

@@ -62,3 +62,6 @@ def test_explicit_uids_are_exact_and_win_over_ids():
     assert _uids([folded, _tool("k", uid="k2")]) == ["k1"]
     anon = {"type": "function", "function": {"name": "terminal", "arguments": "{}"}}
     assert _uids([_asst(anon, uid="m9")]) == ["anon:m9:0"]
+    # A generated disambiguator must not consume another call's real saved identity.
+    mixed = _asst(_call("x"), _call("x"), _call("y"), uids={"y": "x#2"})
+    assert _uids([mixed]) == ["x", "x#3", "x#2"]

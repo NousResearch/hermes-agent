@@ -886,8 +886,8 @@ def _exec_on_backend(env_type: str, command: str, timeout: int) -> tuple[int, st
     ControlMaster; ``probe_only`` skips remote dir setup / file sync). Raises when the environment
     cannot be built; returns ``(returncode, output)``. Single source for every prompt-build backend exec."""
     from tools import terminal_tool  # heavy; only reached on remote backends
-    from tools.terminal_tool_backends import _container_config_from_config, _create_environment, _ssh_config_from_config
-    from tools.terminal_tool_lifecycle import _cleanup_env
+    from terminal_backends.backends import _container_config_from_config, _create_environment, _ssh_config_from_config
+    from terminal_backends.lifecycle import _cleanup_env
 
     config = terminal_tool._get_env_config()
     env = _create_environment(
@@ -936,7 +936,7 @@ def _remote_backend_active() -> str:
     ``Path.is_dir()`` check drops the declared session workspace (``/Users/…`` does not exist here), so
     project context discovery finds nothing and the model runs the repo without its AGENTS.md (#45893).
     """
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     backend = (_tenv_read("TERMINAL_ENV") or "local").strip().lower()
     if backend in {"", "local"} or not host_feature_enabled("backend_probe"):
         return ""

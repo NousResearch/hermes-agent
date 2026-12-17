@@ -15,6 +15,8 @@ transforming on Darwin), ``test_bare_open_file_is_transformed_on_darwin`` and
 ``test_open_dash_a_file_is_transformed_on_darwin`` FAIL.
 """
 
+import shlex
+
 import pytest
 
 from terminal_backends import macos_open
@@ -208,36 +210,39 @@ def _run_ladder_with_stub_tools(tmp_path, command, front_name):
 
 
 def _script_and_arguments(argv):
+    """Split osascript argv the way its getopt option parsing does."""
     scripts, rest = [], list(argv)
-    while len(rest) >= 2 and rest[0] == "-e":
-        scripts.append(rest[1])
-        rest = rest[2:]
+    while rest and rest[0].startswith("-") and rest[0] != "-":
+        option = rest.pop(0)
+        if option == "--":
+            break
+        if option.startswith("-e"):
+            scripts.append(option[2:] or rest.pop(0))
     return scripts, rest
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize(
-    "command",
-    [
-        "open -a 'Odd \"Quoted\" App' /tmp/file.txt",  # name typed in the command
-        "open /tmp/file.txt",  # name read back from the frontmost process
-    ],
-)
-def test_app_name_is_passed_to_osascript_as_an_argument(tmp_path, command):
-    app_name = 'Odd "Quoted" App'
+@pytest.mark.parametrize("app_name", ['Odd "Quoted" App', '-eOdd "Quoted" App'])
+@pytest.mark.parametrize("typed", [True, False], ids=["open-a", "bare-open"])
+def test_app_name_is_passed_to_osascript_as_an_argument(tmp_path, app_name, typed):
+    # The name is either typed in the command or read back from the
+    # frontmost process.
+    command = (
+        f"open -a {shlex.quote(app_name)} /tmp/file.txt" if typed else "open /tmp/file.txt"
+    )
     calls = _run_ladder_with_stub_tools(tmp_path, command, front_name=app_name)
 
-    named = 0
+    named = {"activate": 0, "get frontmost of": 0}
     for argv in calls:
         scripts, arguments = _script_and_arguments(argv)
         assert scripts, argv
-        # A quote in the name must never be able to end an AppleScript string
-        # literal: the name is never part of the program text.
-        assert not any(app_name in script for script in scripts), argv
-        if app_name in arguments:
-            named += 1
-    # The activate and frontmost rungs all receive the name, as data.
-    assert named >= 3, calls
+        # Neither a quote nor a leading option letter in the name may reach
+        # the AppleScript program text.
+        assert not any("Quoted" in script for script in scripts), argv
+        for rung in named:
+            if any(rung in script for script in scripts) and app_name in arguments:
+                named[rung] += 1
+    assert all(named.values()), (named, calls)
 
 
 @pytest.mark.platforms("macos")

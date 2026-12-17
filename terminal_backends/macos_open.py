@@ -49,12 +49,13 @@ def _osascript_app(script: str) -> str:
     """Wrap an AppleScript snippet in an `osascript -e` invocation.
 
     ``script`` may reference the target app as ``_APP_REF``, bound from the
-    ``$_H_APP`` argument. Errors are suppressed so a swallowed AppleEvent
-    simply falls through to the next rung of the ladder.
+    ``$_H_APP`` argument; ``--`` keeps a name starting with ``-`` (``-e...``)
+    from being parsed as another osascript option. Errors are suppressed so a
+    swallowed AppleEvent simply falls through to the next rung of the ladder.
     """
     return (
         f"osascript -e 'on run argv' -e 'set {_APP_REF} to item 1 of argv' "
-        f"-e '{script}' -e 'end run' \"$_H_APP\" 2>/dev/null"
+        f"-e '{script}' -e 'end run' -- \"$_H_APP\" 2>/dev/null"
     )
 
 

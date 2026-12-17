@@ -5722,6 +5722,7 @@ export const deOverrides = {
       delegateDone: (done, total) => `${done} von ${total} fertig`,
       delegateRunning: count => `${count} laufen`,
       delegateWaiting: count => `${count} warten`,
+      delegateCancelled: count => `${count} abgebrochen`,
       statusError: 'Fehler',
       statusRecovered: 'Wiederhergestellt',
       statusDone: 'Fertig',

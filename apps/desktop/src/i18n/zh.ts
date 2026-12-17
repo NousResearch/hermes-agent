@@ -4998,6 +4998,7 @@ export const zhOverrides = {
       delegateDone: (done, total) => `已完成 ${done}/${total}`,
       delegateRunning: count => `${count} 个运行中`,
       delegateWaiting: count => `${count} 个等待中`,
+      delegateCancelled: count => `${count} 个已取消`,
       statusError: '错误',
       statusRecovered: '已恢复',
       statusDone: '完成',

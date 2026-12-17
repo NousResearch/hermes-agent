@@ -460,6 +460,7 @@
     "assistant.tool.copyQuery",
     "assistant.tool.copyResults",
     "assistant.tool.copyUrl",
+    "assistant.tool.delegateCancelled",
     "assistant.tool.delegateDone",
     "assistant.tool.delegateRunning",
     "assistant.tool.delegateWaiting",

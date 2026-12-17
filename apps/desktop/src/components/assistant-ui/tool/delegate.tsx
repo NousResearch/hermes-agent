@@ -14,7 +14,7 @@ import { AlertCircle, CheckCircle2, RefreshCw } from '@/lib/icons'
 import { displayModelName } from '@/lib/model-status-label'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { $subagentsBySession } from '@/store/subagents'
+import { $settledSubagentsBySession, $subagentsBySession } from '@/store/subagents'
 import { openSessionInNewWindow } from '@/store/windows'
 
 import {
@@ -140,12 +140,13 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
 function DelegateProgressLine({ rows }: { rows: readonly DelegateRow[] }) {
   const { t } = useI18n()
   const copy = t.assistant.tool
-  const { done, running, total, waiting } = delegateProgress(rows)
+  const { cancelled, done, running, total, waiting } = delegateProgress(rows)
 
   const parts = [
     copy.delegateDone(done, total),
     running > 0 ? copy.delegateRunning(running) : '',
-    waiting > 0 ? copy.delegateWaiting(waiting) : ''
+    waiting > 0 ? copy.delegateWaiting(waiting) : '',
+    cancelled > 0 ? copy.delegateCancelled(cancelled) : ''
   ].filter(Boolean)
 
   return (
@@ -171,10 +172,12 @@ function DelegateProgressLine({ rows }: { rows: readonly DelegateRow[] }) {
 export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> = ({ args, result, toolCallId }) => {
   const sessionId = useStore(useSessionView().$runtimeId)
   const live = useSessionSlice($subagentsBySession, sessionId)
+  // A finished child pruned from the live list at a turn boundary still settles its row.
+  const settled = useSessionSlice($settledSubagentsBySession, sessionId)
 
   const rows = useMemo(
-    () => mergeDelegateRows(delegateRowsFromCall(args, result, toolCallId), live, toolCallId),
-    [args, live, result, toolCallId]
+    () => mergeDelegateRows(delegateRowsFromCall(args, result, toolCallId), [...live, ...settled], toolCallId),
+    [args, live, result, settled, toolCallId]
   )
 
   if (rows.length === 0) {

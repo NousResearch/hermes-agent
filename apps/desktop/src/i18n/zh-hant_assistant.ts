@@ -429,6 +429,7 @@ export const zhHantAssistant = {
       delegateDone: (done, total) => `已完成 ${done}/${total}`,
       delegateRunning: count => `${count} 個執行中`,
       delegateWaiting: count => `${count} 個等待中`,
+      delegateCancelled: count => `${count} 個已取消`,
       statusError: '錯誤',
       statusRecovered: '已復原',
       statusDone: '完成',

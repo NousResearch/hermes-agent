@@ -4559,6 +4559,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       delegateRunning: (count: number) => string
       /** Children not started yet (queued behind the call's running window) or not being watched. */
       delegateWaiting: (count: number) => string
+      delegateCancelled: (count: number) => string
       statusError: string
       statusRecovered: string
       statusDone: string

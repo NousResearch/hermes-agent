@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { $subagentsBySession, reconcileSubagentSnapshot, type SubagentProgress, upsertSubagent } from '@/store/subagents'
+import {
+  $settledSubagentsBySession,
+  $subagentsBySession,
+  pruneFinishedSessionSubagents,
+  reconcileSubagentSnapshot,
+  type SubagentProgress,
+  upsertSubagent
+} from '@/store/subagents'
 
 import { delegateGoals, delegateProgress, delegateRowsFromCall, mergeDelegateRows } from './delegate-model'
 
@@ -331,7 +338,7 @@ describe('delegateProgress', () => {
 
     upsertSubagent(sid, event(0, 'completed', '1'), true, 'subagent.complete')
 
-    expect(before).toEqual({ done: 1, running: 1, total: 5, waiting: 3 })
+    expect(before).toEqual({ cancelled: 0, done: 1, running: 1, total: 5, waiting: 3 })
     expect(delegateProgress(mergeDelegateRows(rows, live(), 'call-p'))).toEqual(before)
   })
 
@@ -342,6 +349,57 @@ describe('delegateProgress', () => {
     )
 
     expect(rows.map(r => r.status)).toEqual(['completed', 'interrupted'])
-    expect(delegateProgress(rows)).toEqual({ done: 2, running: 0, total: 2, waiting: 0 })
+    expect(delegateProgress(rows)).toEqual({ cancelled: 1, done: 1, running: 0, total: 2, waiting: 0 })
+  })
+
+  // A background fan-out of five in a window of two: every child is announced
+  // up front, two start, one is never started (spend ceiling), and the parent's
+  // completion turn then prunes the finished rows from the live list.
+  it('counts announced children as waiting, and keeps settled counts after the completion turn prunes them', () => {
+    const sid = 'progress-window'
+    const goals = ['Item 0', 'Item 1', 'Item 2', 'Item 3', 'Item 4']
+    const rows = delegateRowsFromCall(
+      { tasks: goals.map(goal => ({ goal })) },
+      { delegation_id: 'deleg_w', goals, status: 'dispatched' },
+      'call-w'
+    )
+    const event = (index: number, extra: Record<string, unknown> = {}) => ({
+      delegation_id: 'deleg_w',
+      goal: goals[index],
+      subagent_id: `sa-w${index}`,
+      task_count: 5,
+      task_index: index,
+      ...extra
+    })
+    const progress = () =>
+      delegateProgress(
+        mergeDelegateRows(
+          rows,
+          [...($subagentsBySession.get()[sid] ?? []), ...($settledSubagentsBySession.get()[sid] ?? [])],
+          'call-w'
+        )
+      )
+
+    goals.forEach((_goal, index) => upsertSubagent(sid, event(index), true, 'subagent.spawn_requested'))
+    upsertSubagent(sid, event(0), true, 'subagent.start')
+    upsertSubagent(sid, event(1), true, 'subagent.start')
+    upsertSubagent(sid, event(1), true, 'subagent.spawn_requested') // a replay never un-starts a child
+    expect(progress()).toEqual({ cancelled: 0, done: 0, running: 2, total: 5, waiting: 3 })
+
+    for (const index of [0, 1, 2, 3]) {
+      upsertSubagent(sid, event(index, { status: 'completed' }), true, 'subagent.complete')
+    }
+    upsertSubagent(
+      sid,
+      event(4, { status: 'interrupted', summary: 'max_cost_usd_per_call reached' }),
+      true,
+      'subagent.complete'
+    )
+    const finished = progress()
+    expect(finished).toEqual({ cancelled: 1, done: 4, running: 0, total: 5, waiting: 0 })
+
+    pruneFinishedSessionSubagents(sid)
+    expect($subagentsBySession.get()[sid]).toEqual([])
+    expect(progress()).toEqual(finished)
   })
 })

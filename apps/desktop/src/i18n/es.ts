@@ -5705,6 +5705,7 @@ export const esOverrides = {
       delegateDone: (done, total) => `${done} de ${total} listas`,
       delegateRunning: count => `${count} en ejecución`,
       delegateWaiting: count => `${count} en espera`,
+      delegateCancelled: count => `${count} cancelados`,
       statusError: 'Error',
       statusRecovered: 'Recuperado',
       statusDone: 'Listo',

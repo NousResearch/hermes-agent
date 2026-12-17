@@ -198,8 +198,7 @@ export function mergeDelegateRows(
   const sameShape = rows.length === live.length
 
   return rows.map((row, index) => {
-    const matched =
-      byGoal[index] ?? (sameShape ? claim(c => ours(row, c) && c.taskIndex === index) : undefined)
+    const matched = byGoal[index] ?? (sameShape ? claim(c => ours(row, c) && c.taskIndex === index) : undefined)
 
     return matched ? fromSubagent(matched, row.id, row.goal) : row
   })
@@ -208,6 +207,8 @@ export function mergeDelegateRows(
 export const isDelegateRowLive = (status: DelegateRowStatus): boolean => status === 'running' || status === 'queued'
 
 export interface DelegateProgress {
+  /** Stopped, or never started (a spend ceiling, a fail-fast group). */
+  cancelled: number
   done: number
   running: number
   total: number
@@ -223,13 +224,15 @@ export interface DelegateProgress {
  * call's running window, or parked in a reloaded transcript.
  */
 export function delegateProgress(rows: readonly DelegateRow[]): DelegateProgress {
-  const progress: DelegateProgress = { done: 0, running: 0, total: rows.length, waiting: 0 }
+  const progress: DelegateProgress = { cancelled: 0, done: 0, running: 0, total: rows.length, waiting: 0 }
 
   for (const row of rows) {
     if (row.status === 'running') {
       progress.running += 1
     } else if (row.status === 'queued' || row.status === 'dispatched') {
       progress.waiting += 1
+    } else if (row.status === 'interrupted') {
+      progress.cancelled += 1
     } else {
       progress.done += 1
     }

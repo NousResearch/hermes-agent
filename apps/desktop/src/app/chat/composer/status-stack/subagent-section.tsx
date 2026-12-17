@@ -182,7 +182,8 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
       id: item.id,
       line: item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity),
       onActivate: () => setSelected(selected === item.id ? null : item.id),
-      startedAt: item.startedAt,
+      // A waiting child has not started: no timer counting its queue wait.
+      startedAt: item.status === 'queued' ? undefined : item.startedAt,
       status: item.status === 'queued' ? 'queued' : 'running'
     })
 

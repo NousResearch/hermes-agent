@@ -269,7 +269,10 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
       upsertSubagent(
         sessionId,
         payload as Record<string, unknown>,
-        event.type === 'subagent.spawn_requested' || event.type === 'subagent.start',
+        // A terminal completion lands even when its row is gone (a waiting
+        // child a roster snapshot omitted, then cancelled): it is the only
+        // word on how that child ended. Retired ids still drop replays.
+        event.type === 'subagent.spawn_requested' || event.type === 'subagent.start' || acceptWhileInterrupted,
         event.type
       )
 

@@ -1,6 +1,6 @@
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { atom } from 'nanostores'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { I18nProvider } from '@/i18n/context'
@@ -257,5 +257,55 @@ describe('delegate card after its children are pruned', () => {
 
     const settled = $settledSubagentsBySession.get()[SESSION] ?? []
     expect(settled.every(item => !('filesRead' in item) && item.stream.length <= 1)).toBe(true)
+  })
+})
+
+// A fan-out wider than its running window: only the admitted children run.
+// The waiting ones must not draw the running mark or a ticking timer, and a
+// child's timer counts from when it started, not from when it was queued.
+describe('delegate card with waiting children', () => {
+  it('marks only running children live and times them from their start', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+
+    try {
+      const goals = ['First', 'Second', 'Third']
+      const child = (index: number) => ({
+        delegation_id: 'deleg_q',
+        goal: goals[index],
+        subagent_id: `deleg_q:${index}`,
+        task_count: 3,
+        task_index: index
+      })
+
+      goals.forEach((_goal, index) =>
+        upsertSubagent(SESSION, { ...child(index), status: 'queued' }, true, 'subagent.spawn_requested')
+      )
+      upsertSubagent(SESSION, { ...child(0), status: 'running' }, true, 'subagent.start')
+
+      const { container } = renderCard(
+        { tasks: goals.map(goal => ({ goal })) },
+        { delegation_id: 'deleg_q', goals, status: 'dispatched' },
+        'call-q'
+      )
+
+      const marks = () => [...container.querySelectorAll('[aria-label]')].map(node => node.getAttribute('aria-label'))
+      const timers = () => [...container.querySelectorAll('[data-slot="activity-timer"]')].map(node => node.textContent)
+
+      expect(progressLine(container)).toBe('0 of 3 done · 1 running · 2 waiting')
+      expect(marks()).toEqual(['Running', 'Queued', 'Queued'])
+      expect(timers()).toHaveLength(1)
+
+      act(() => {
+        vi.setSystemTime(1_009_000)
+        upsertSubagent(SESSION, { ...child(1), status: 'running' }, true, 'subagent.start')
+      })
+
+      expect(marks()).toEqual(['Running', 'Running', 'Queued'])
+      // The second child waited 9 s; its timer starts at its start.
+      expect(timers()[1]).toBe('0s')
+      expect($subagentsBySession.get()[SESSION]?.[1]?.startedAt).toBe(1_009_000)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

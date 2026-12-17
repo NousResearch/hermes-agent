@@ -262,7 +262,8 @@ export function applyDelegationOutcomes(
   })
 }
 
-export const isDelegateRowLive = (status: DelegateRowStatus): boolean => status === 'running' || status === 'queued'
+/** Only a running child ticks: a queued one has not started, so it shows no live mark or timer. */
+export const isDelegateRowLive = (status: DelegateRowStatus): boolean => status === 'running'
 
 export interface DelegateProgress {
   /** Stopped, or never started (a spend ceiling, a fail-fast group). */

@@ -48,6 +48,12 @@ function statusGlyph(status: DelegateRowStatus, label: string): ReactNode {
     return <AlertCircle aria-label={label} className="size-3.5 text-destructive" />
   }
 
+  if (status === 'queued') {
+    // Waiting for a slot in its call's running window: not started, so no live
+    // mark and no timer, only the parked dot with a name a reader can hear.
+    return <span aria-label={label} className="size-1.5 rounded-full bg-(--ui-text-tertiary)" role="img" />
+  }
+
   if (status === 'dispatched') {
     // Parked, not watched: the children outlived the turn that spawned them
     // and nothing in this transcript is streaming their progress. A spinner
@@ -74,14 +80,18 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
   const copy = t.assistant.tool
   const { sessionId } = row
   const live = isDelegateRowLive(row.status)
-  const elapsed = useElapsedSeconds(live, `delegate:${row.id}`)
+  // Keyed only once running: the keyed origin is fixed on first read, so a
+  // queued row must not claim it or the timer would count its queue wait.
+  const elapsed = useElapsedSeconds(live, live ? `delegate:${row.id}` : undefined)
   const activity = row.activity.slice(-TICKER_DEPTH)
 
   const statusLabel = live
     ? copy.statusRunning
-    : row.status === 'failed' || row.status === 'interrupted'
-      ? copy.statusError
-      : copy.statusDone
+    : row.status === 'queued'
+      ? t.agents.queued
+      : row.status === 'failed' || row.status === 'interrupted'
+        ? copy.statusError
+        : copy.statusDone
 
   const meta = [
     row.model ? displayModelName(row.model) : '',

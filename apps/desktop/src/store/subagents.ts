@@ -53,24 +53,62 @@ const TOOL_PREVIEW_MAX = 96
 
 export const $subagentsBySession = atom<Record<string, SubagentProgress[]>>({})
 
+/** How one pruned child ended: what its delegate card row needs, nothing more. */
+export type SettledSubagentOutcome = Pick<
+  SubagentProgress,
+  'delegationId' | 'durationSeconds' | 'goal' | 'id' | 'model' | 'sessionId' | 'status' | 'taskIndex'
+> & { stream: SubagentStreamEntry[] }
+
 /**
  * Children that settled and were then pruned from the live list (a turn
  * boundary, Stop). The list is a display of what is running; a delegate card
- * still has to say how its finished children ended, so their last terminal
- * state is kept here until the session itself is cleared. Bounded per session.
+ * still has to say how its finished children ended, so a compact outcome is
+ * kept here until the session itself is cleared.
+ *
+ * Only children that name their call are kept (a delegation id, or the
+ * delegate fallback's tool-call id prefix): a card reads just its own call's
+ * outcomes, so an unscoped child could only ever be matched by goal into some
+ * other call. The bound is whole calls, oldest first, so a large fan-out never
+ * loses some of its outcomes and reads as still waiting.
  */
-export const $settledSubagentsBySession = atom<Record<string, SubagentProgress[]>>({})
-const MAX_SETTLED = 500
+export const $settledSubagentsBySession = atom<Record<string, SettledSubagentOutcome[]>>({})
+const MAX_SETTLED_CALLS = 32
+
+/** The call a child belongs to; async units of one call (`…-1`, `…-2`) share it. */
+export const subagentCallKey = (item: Pick<SubagentProgress, 'delegationId' | 'id'>): string => {
+  if (item.delegationId) {
+    return item.delegationId.replace(/-\d+$/, '')
+  }
+
+  return item.id.startsWith('delegate-tool:') ? item.id.slice(0, item.id.lastIndexOf(':') + 1) : ''
+}
+
+const settledOutcome = (item: SubagentProgress): SettledSubagentOutcome => ({
+  delegationId: item.delegationId,
+  durationSeconds: item.durationSeconds,
+  goal: item.goal,
+  id: item.id,
+  model: item.model,
+  sessionId: item.sessionId,
+  status: item.status,
+  stream: item.stream.slice(-1),
+  taskIndex: item.taskIndex
+})
 
 function keepSettled(sid: string, dropped: readonly SubagentProgress[]) {
-  if (!dropped.length) {
+  const scoped = dropped.filter(item => subagentCallKey(item))
+
+  if (!scoped.length) {
     return
   }
 
   const map = $settledSubagentsBySession.get()
-  const ids = new Set(dropped.map(item => item.id))
-  const kept = (map[sid] ?? []).filter(item => !ids.has(item.id))
-  $settledSubagentsBySession.set({ ...map, [sid]: [...kept, ...dropped].slice(-MAX_SETTLED) })
+  const ids = new Set(scoped.map(item => item.id))
+  const merged = [...(map[sid] ?? []).filter(item => !ids.has(item.id)), ...scoped.map(settledOutcome)]
+  const calls = [...new Set(merged.map(subagentCallKey))]
+  const keptCalls = new Set(calls.slice(-MAX_SETTLED_CALLS))
+
+  $settledSubagentsBySession.set({ ...map, [sid]: merged.filter(item => keptCalls.has(subagentCallKey(item))) })
 }
 
 // A turn prunes display rows, not child identities. Keep retired IDs with the

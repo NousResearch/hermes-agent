@@ -63,7 +63,11 @@ def test_turn_lease_of_sibling_namespace_is_not_stolen(backend, scope_a) -> None
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("pid_text", [str(2 ** 70), "1e309"])  # past the C int range; a float that parses as inf
+@pytest.mark.parametrize("pid_text", [
+    str(2 ** 70),  # past the C int range
+    "1e309",  # a float that parses as inf
+    "[" * 1990 + "0" + "]" * 1990,  # fits the 4096-byte read; exhausts the JSON decoder's recursion on 3.11
+], ids=["huge-int", "inf", "deep-nesting"])
 def test_held_flock_with_an_out_of_range_holder_pid_defers(tmp_path, pid_text) -> None:
     """A malformed holder record is indeterminate: the timed-out acquire defers instead of raising."""
     import fcntl

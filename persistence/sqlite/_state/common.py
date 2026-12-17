@@ -177,7 +177,7 @@ def _read_lock_holder_record(handle):
         handle.seek(0)
         raw = handle.read(4096)
         record = json.loads(raw.decode("utf-8", "replace")) if raw else None
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):  # RecursionError: deep nesting on 3.11
         return None
     return record if isinstance(record, dict) else None
 
@@ -229,7 +229,7 @@ def _lock_holder_provably_dead(record) -> bool:
     except (OSError, OverflowError):  # PermissionError: PID exists; OverflowError: malformed record — closed
         return False
     recorded_ticks = record.get("start_ticks")
-    if type(recorded_ticks) is not int:  # absent (legacy) or malformed: a mismatch would prove nothing
+    if type(recorded_ticks) is not int:  # unstamped or malformed: a mismatch would prove nothing
         return False
     current_ticks = _proc_start_ticks(pid)
     return current_ticks is not None and current_ticks != recorded_ticks  # different start time: PID recycled

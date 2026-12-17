@@ -331,7 +331,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     def _dispatch(next_args: dict[str, Any]) -> Any:
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
-            return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
+            return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id,
+                                           ids.session_id)
         if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
             from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
             if parked_server := lookup_parked_mcp_tool(function_name):
@@ -461,6 +462,12 @@ def handle_function_call(
             return _emit(tool_error("Connectors are not available in this session."))
         if is_connector_name(function_name) and parse_connector_name(function_name) is None:
             return _emit(tool_error("Malformed connector tool name; expected connectors__<connector>__{tool}."))
+        if is_connector_name(function_name):
+            # Hooks, middleware and approval prompts see the account the user pinned with @app:.
+            from tools.connectors.account_pin import pin_tool_args  # health: allow PLC0415 -- connectors stay lazy
+            function_args, pin_refusal = pin_tool_args(function_name, function_args, ids.session_id)
+            if pin_refusal is not None:
+                return _emit(pin_refusal, status="blocked", error_type="account_pinned", error_message=pin_refusal)
 
     original_args = dict(function_args)
     if not skip_tool_request_middleware:

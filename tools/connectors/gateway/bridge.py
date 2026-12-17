@@ -127,6 +127,7 @@ def run_remote(
     client_factory: Optional[Callable[[], Any]],
     turn_id: Optional[str] = None,
     task_id: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     try:
         available = (availability or connectors_available)()
@@ -140,13 +141,15 @@ def run_remote(
         )
 
     # An app the user pinned to one account with ``@app:`` runs under that account or not at all.
+    # Checked here, after every hook and middleware could have rewritten the arguments.
     from tools.connectors.account_pin import check_call
-    checked = [check_call(plan) for plan in planned]
+    checked = [check_call(plan, session_id) for plan in planned]
     refused = {slot: entry for slot, (_, entry) in enumerate(checked) if entry is not None}
     if refused:
         allowed = [slot for slot in range(len(planned)) if slot not in refused]
         ran = iter(run_remote([checked[slot][0] for slot in allowed], dispatch_id, availability=lambda: True,
-                              client_factory=client_factory, turn_id=turn_id, task_id=task_id) if allowed else [])
+                              client_factory=client_factory, turn_id=turn_id, task_id=task_id,
+                              session_id=session_id) if allowed else [])
         return [refused[slot] if slot in refused else next(ran) for slot in range(len(planned))]
     planned = [plan for plan, _ in checked]
     # Try the conventional prefix first; only confirmed misses get a literal retry.

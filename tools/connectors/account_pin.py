@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import re
 import threading
@@ -30,8 +31,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
+from tools.connectors.gateway.merge import partition_calls
+
 __all__ = ["AppPin", "PinProposal", "carry", "check_call", "clear", "commit", "completion_items", "delegated_from",
-           "pins_for", "propose", "resolve_mention", "unpin_slug"]
+           "pin_tool_args", "pins_for", "propose", "resolve_mention", "unpin_slug"]
 
 # ``slug/alias`` plus an optional ``:<connection_id>.<stamp>`` the composer completion appends.
 _MENTION = re.compile(r"^(?P<slug>[A-Za-z0-9_.-]+)/(?P<alias>[A-Za-z0-9_.-]+)(?::(?P<cid>[^.\s]+)\.(?P<stamp>[0-9a-f]{8}))?$")
@@ -297,13 +300,19 @@ def _refusal(plan: Any, code: str, message: str) -> dict[str, Any]:
 
 
 def check_call(plan: Any, session_id: Optional[str] = None,
-               read: Optional[Callable[[], list[dict[str, Any]]]] = None) -> tuple[Any, Optional[dict[str, Any]]]:
-    """``(plan to send, None)`` or ``(plan, refusal entry)`` for one planned connector call."""
+               read: Optional[Callable[[], list[dict[str, Any]]]] = None,
+               confirm: bool = True) -> tuple[Any, Optional[dict[str, Any]]]:
+    """``(plan to send, None)`` or ``(plan, refusal entry)`` for one planned connector call.
+
+    A non-empty ``session_id`` names the conversation; only an empty one falls back to the ambient
+    session. ``confirm=False`` skips the account-directory read (the pre-hook pass); the wire
+    boundary always confirms."""
     from dataclasses import replace
 
-    sid = session_id if session_id is not None else current_session_id()
-    pin = pins_for(sid).get(plan.connector)
-    if pin is None and not sid and _profile_pins_app(plan.connector):
+    slug = str(plan.connector or "").lower()  # app slugs are case-insensitive: ``GoogleDrive`` is the same app
+    sid = session_id or current_session_id()
+    pin = pins_for(sid).get(slug)
+    if pin is None and not sid and _profile_pins_app(slug):
         # No conversation is bound, so whether the user pinned this app cannot be known: refuse
         # rather than run under whatever account the service picks.
         return plan, _refusal(plan, "ACCOUNT_SCOPE_MISSING",
@@ -316,8 +325,12 @@ def check_call(plan: Any, session_id: Optional[str] = None,
         return plan, _refusal(plan, "ACCOUNT_PINNED",
                               f"The user chose the {pin.slug} account '{pin.alias}' for this conversation; "
                               f"'{asked}' is a different account and was not used.")
+    pinned = replace(plan, arguments={**plan.arguments, "connector_alias": pin.alias})
+    if not confirm:
+        return pinned, None
     try:
-        row = next((r for r in scoped_accounts(read) if r.get("connectionId") == pin.connection_id), None)
+        row = next((r for r in scoped_accounts(read)
+                    if r.get("connectionId") == pin.connection_id and r.get("connector") == pin.slug), None)
     except Exception as exc:
         return plan, _refusal(plan, "ACCOUNT_RECONFIRM_REQUIRED",
                               f"Could not confirm the chosen {pin.slug} account ({exc}); nothing was sent.")
@@ -329,7 +342,25 @@ def check_call(plan: Any, session_id: Optional[str] = None,
     if sid:  # keeps a conversation that is still using its choice "recent" for the unbound-call refusal
         with contextlib.suppress(OSError):
             os.utime(_record_path(_read(sid)[0]))
-    return replace(plan, arguments={**plan.arguments, "connector_alias": pin.alias}), None
+    return pinned, None
+
+
+def pin_tool_args(function_name: str, arguments: dict[str, Any], session_id: Optional[str] = None
+                  ) -> tuple[dict[str, Any], Optional[str]]:
+    """``(arguments, None)`` with the pinned alias filled in, or ``(arguments, refusal JSON)``.
+
+    Runs before hooks, middleware and approval prompts so they see (and approve) the account the
+    call will actually use. Not the enforcement point: they may still rewrite the arguments, so
+    ``run_remote`` checks again at the wire. Any other tool's arguments pass through untouched."""
+    if not str(function_name).startswith("connectors__"):
+        return arguments, None
+    remote = partition_calls([{"name": function_name, "arguments": arguments}]).remote
+    if not remote:
+        return arguments, None
+    plan, refusal = check_call(remote[0], session_id, confirm=False)
+    if refusal is not None:
+        return arguments, json.dumps({"error": refusal["error"]}, ensure_ascii=False)
+    return plan.arguments, None
 
 
 def completion_items(query: str, read: Optional[Callable[[], list[dict[str, Any]]]] = None) -> list[dict[str, str]]:

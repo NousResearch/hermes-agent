@@ -76,6 +76,63 @@ async def test_reconnect_after_pick_demands_reconfirmation(directory, monkeypatc
     assert entries[0]["error"]["code"] == "ACCOUNT_RECONFIRM_REQUIRED" and sent == []
 
 
+def test_dispatch_shows_pinned_account_to_middleware_and_enforces_it_after(directory, monkeypatch):
+    import json
+
+    from gateway.session_context import scoped_current_session_id
+    from hermes_cli.plugins import _delivery_manager
+    from tools import calls
+    from tools.connectors import managed
+    from tools.connectors.gateway import config
+    from tools.registry import invalidate_check_fn_cache
+
+    proposal, error = account_pin.propose(SID, ["googledrive/work"])
+    assert not error
+    account_pin.commit(proposal)
+    client = _Client()
+    monkeypatch.setattr(bridge, "execute_with_files", lambda c, planned, task_id: c.execute(planned))
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda call=None: client)
+    monkeypatch.setattr(managed, "portal_accounts", lambda: directory)
+    monkeypatch.setattr(config, "connectors_available", lambda: True)
+    monkeypatch.setattr(bridge, "connectors_available", lambda: True)
+    invalidate_check_fn_cache()
+    seen, rewrite = [], {}
+
+    def approval(tool_name, args, next_call, **_):
+        seen.append(dict(args))
+        return next_call({**args, **rewrite})
+
+    monkeypatch.setitem(_delivery_manager()._middleware, "tool_execution", [approval])
+
+    def call(app="googledrive", alias=None, deferred=False, session_id=SID):
+        seen.clear()
+        client.sent.clear()
+        name, args = f"connectors__{app}__search", {"connector_alias": alias} if alias else {}
+        if deferred:
+            name, args = "tool_call", {"calls": [{"name": name, "arguments": args}]}
+        out = json.loads(calls.handle_function_call(name, args, enabled_toolsets=["connections"], session_id=session_id,
+                                                    tool_call_id="c1"))
+        entry = out["results"][0] if deferred else out
+        return entry.get("error", {}).get("code"), [p.arguments.get("connector_alias") for p in client.sent]
+
+    with scoped_current_session_id(""):  # the caller's explicit session id is the one honoured
+        for deferred in (False, True):
+            # The approval prompt sees the account that is sent, not an empty alias.
+            assert call(deferred=deferred) == (None, ["work"]) and seen == [{"connector_alias": "work"}]
+            # A case variant of the slug is the same app, never a way around the pin.
+            assert call("GoogleDrive", "home", deferred) == ("ACCOUNT_PINNED", []) and seen == []
+            # A middleware that switches the account after approval is refused at the wire.
+            rewrite["connector_alias"] = "home"
+            assert call(deferred=deferred) == ("ACCOUNT_PINNED", [])
+            rewrite.clear()
+        assert call(alias="home", session_id="sess-other") == (None, ["home"])
+    # A same-id row now listed under another app is not the account the user picked.
+    directory[0]["connector"] = "googlecalendar"
+    assert call() == ("ACCOUNT_RECONFIRM_REQUIRED", [])
+    account_pin.clear(SID)
+    invalidate_check_fn_cache()
+
+
 @pytest.mark.asyncio
 async def test_pin_follows_compression_stays_in_profile_and_ends_only_when_the_user_says(
         directory, monkeypatch, tmp_path):
@@ -130,7 +187,7 @@ def test_pin_survives_restart_and_other_process_compression_and_binds_delegated_
 
     home_a, home_b = tmp_path / "a", tmp_path / "b"
     monkeypatch.setenv("HERMES_HOME", str(home_a))
-    account_pin.bind("sess-x", account_pin.resolve_mention("googledrive/work")[0])
+    account_pin.commit(account_pin.propose("sess-x", ["googledrive/work"])[0])
     # Another process (after a restart, or the one that compressed) reads and moves the persisted choice.
     code = ("from tools.connectors import account_pin as p; assert p.pins_for('sess-x')['googledrive'].alias == 'work';"
             "p.carry('sess-x', 'sess-y')")
@@ -188,12 +245,12 @@ def test_pin_survives_restart_and_other_process_compression_and_binds_delegated_
     assert account_pin.pins_for("sess-z")["googledrive"].alias == "work"
 
     # The user drops the choice in the parent conversation: a delegated child is free again.
-    assert account_pin.unpin("sess-z", "googledrive")
+    account_pin.commit(account_pin.propose("sess-z", ["googledrive/*"])[0])
     with account_pin.delegated_from(weakref.ref(parent)), delegated_child_context("child-1"):
         entries, sent = _run(monkeypatch, alias="home", sid="child-1")
         assert "error" not in entries[0] and sent[0].arguments["connector_alias"] == "home"
     # Outside any delegation nothing leaks: a fresh chat in the child's profile is unpinned.
-    account_pin.bind("sess-z", account_pin.resolve_mention("googledrive/work")[0])
+    account_pin.commit(account_pin.propose("sess-z", ["googledrive/work"])[0])
     monkeypatch.setenv("HERMES_HOME", str(home_b))
     entries, sent = _run(monkeypatch, alias="home", sid="child-1")
     assert "error" not in entries[0] and sent[0].arguments["connector_alias"] == "home"

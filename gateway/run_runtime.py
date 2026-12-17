@@ -65,7 +65,8 @@ async def _build_profile_authority(runner, name, home, *, register):
                 register=register)
         except BaseException:
             reference.close()
-            registry.remove(home)
+            if not register:  # the launch slot is never removed: the boot fails with the build's own error
+                registry.remove(home)
             raise
         authority.store_reference = reference
     registry.replace(home, authority)

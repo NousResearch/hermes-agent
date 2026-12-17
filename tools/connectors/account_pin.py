@@ -54,10 +54,10 @@ _SAFE_ID = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$")
 # A pin recorded this recently counts as a live conversation for the unbound-call refusal; older
 # records still hold their own conversation but no longer refuse calls that carry no session.
 _LIVE_SECONDS = 24 * 3600
-# Delegated children: (parent profile home, live parent session id) per ancestor, outermost first.
+# Delegated children: (parent profile home, originating session id) per ancestor, outermost first.
 # A child converses under its own session id (and maybe another profile), but the account the user
 # chose in the conversation that delegated it still binds its calls.
-_DELEGATED_FROM: ContextVar[tuple[tuple[str, Callable[[], str]], ...]] = ContextVar("app_pin_delegated_from",
+_DELEGATED_FROM: ContextVar[tuple[tuple[str, str], ...]] = ContextVar("app_pin_delegated_from",
                                                                                      default=())
 
 
@@ -219,8 +219,7 @@ def pins_for(session_id: Optional[str]) -> dict[str, AppPin]:
     """The session's own pins, overlaid by every delegating ancestor's (the user's choice in the
     conversation that delegated the work wins over anything the child bound)."""
     pins = _decode(_read(session_id)[1]) if session_id else {}
-    for home, parent_session in reversed(_DELEGATED_FROM.get()):
-        sid = parent_session()
+    for home, sid in reversed(_DELEGATED_FROM.get()):
         if sid:
             pins.update(_decode(_read(sid, home)[1]))
     return pins
@@ -256,30 +255,27 @@ def carry(old_session_id: Optional[str], new_session_id: Optional[str]) -> None:
         live, record = _read(old_session_id)
         if not record or live == new_session_id:
             return
-        _, existing = _read(new_session_id)
+        destination, existing = _read(new_session_id)
+        if destination == live:
+            return
         pins = {**(record.get("pins") or {}), **(existing.get("pins") or {})}
-        _write(new_session_id, {**existing, "pins": pins})
-        _write(live, {"forward": new_session_id})
+        _write(destination, {**existing, "pins": pins})
+        _write(live, {"forward": destination})
 
 
 @contextmanager
 def delegated_from(parent_ref: Any) -> Iterator[None]:
     """Hold a delegated child's connector calls to the account choices of the conversation that
     delegated it. Entered in the PARENT's profile scope (before the child's), so the parent's store is
-    named; the parent's session id is read live, so its compression or an explicit unpin reaches the
-    running child."""
+    named. Follow the original chat's compression forwards rather than a mutable agent's next chat.
+    Re-read its record on every call so an explicit unpin still reaches the running child."""
     parent = parent_ref() if callable(parent_ref) else None
-    if parent is None:
-        yield
-        return
     entered = str(getattr(parent, "session_id", "") or "")
     del parent
-
-    def parent_session() -> str:
-        live = parent_ref()
-        return str(getattr(live, "session_id", "") or "") if live is not None else entered
-
-    token = _DELEGATED_FROM.set(_DELEGATED_FROM.get() + ((_profile(), parent_session),))
+    if not entered:
+        yield
+        return
+    token = _DELEGATED_FROM.set(_DELEGATED_FROM.get() + ((_profile(), entered),))
     try:
         yield
     finally:

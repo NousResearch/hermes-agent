@@ -231,6 +231,10 @@ def test_pin_survives_restart_and_other_process_compression_and_binds_delegated_
             compress.join()
             parent.session_id = "sess-z"
             seen.append(_run(monkeypatch, alias="home", sid="child-1"))
+            # The same parent agent may start an unrelated chat before this child completes.
+            parent.session_id = "another-chat"
+            seen.append(_run(monkeypatch, alias="home", sid="child-1"))
+            parent.session_id = "sess-z"
             return {"final_response": "ok", "completed": True, "api_calls": 0, "messages": []}
 
     parent = Parent()
@@ -238,10 +242,11 @@ def test_pin_survives_restart_and_other_process_compression_and_binds_delegated_
     child._delegate_parent_ref = weakref.ref(parent)
     spawn._run_single_child(0, "use drive", child, parent)
     assert seen[0] == str(home_b)
-    (ok, ok_sent), (other, other_sent), (after, after_sent) = seen[1:]
+    (ok, ok_sent), (other, other_sent), (after, after_sent), (switched, switched_sent) = seen[1:]
     assert "error" not in ok[0] and ok_sent[0].arguments["connector_alias"] == "work"
     assert other[0]["error"]["code"] == "ACCOUNT_PINNED" and other_sent == []
     assert after[0]["error"]["code"] == "ACCOUNT_PINNED" and after_sent == []
+    assert switched_sent == [] and switched[0]["error"]["code"] == "ACCOUNT_PINNED"
     assert account_pin.pins_for("sess-z")["googledrive"].alias == "work"
 
     # The user drops the choice in the parent conversation: a delegated child is free again.

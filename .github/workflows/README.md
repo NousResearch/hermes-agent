@@ -386,7 +386,8 @@ tags stay until someone deletes them; no job here deletes anything.
 To request a preview, review the PR's head commit, then comment `/preview <sha>` on the open PR
 (forks included), where `<sha>` is that commit's full 40-character SHA in lowercase, as GitHub's
 copy button gives it. The comment must be exactly `/preview`, one space and the SHA, with nothing
-else: no other text or link, no space or line break before or after it. The commit must be the
+else: no other text or link and no space or line break before it. Spaces or line breaks after the
+SHA are ignored, so pressing Enter before posting is fine. The commit must be the
 PR's head when `auth` reads it: an older commit of the PR, or any commit that is not the PR's,
 builds nothing. If you are an active `all-of-nous` member, the workflow replies once: "Preview
 build started …" with the commit and run link, and edits that same comment when the run ends
@@ -411,7 +412,7 @@ workflow never overwrites a tag it finds (see L11 for the remaining race). A run
 |---|---|---|
 | `auth` | environment `trusted-automation` (the repository's GitHub App, token limited to `members: read`), `contents: read`, `pull-requests: read` | Checks that a newly created comment by a user (not a bot) on attempt 1 is `/preview` and the full SHA, the commenter's `active` membership of `NousResearch/all-of-nous` with an App token limited to `members: read`, and that the named commit is the PR's head SHA (else no build, and the head for `notify`'s reply). |
 | `admit` | `actions: read` | Decides whether another admitted run of the PR is still unfinished (ignored) or whether it cannot tell (could not start). One decision per PR at a time (group `docker-preview-admit-pr-<N>`, never cancelled); its own success is what the next decision looks for. |
-| `ack`, `notify`, `finish` | `issues: write` | Post the "started" comment, post the "ignored", "could not start" or "not started" (with the PR's current head) reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
+| `ack`, `notify`, `finish` | `pull-requests: write` | Post the "started" comment, post the "ignored", "could not start" or "not started" (with the PR's current head) reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
 | `plan` | `contents: read` | Base, version and tags from git data of the head; which variants the registry does not hold yet. |
 | `build` | nothing | Runs the release pipeline's profile-export check (`scripts/ci/check_profile_archive_boundary.py` of the trusted checkout) on the PR tree, then builds each missing variant with BuildKit on `blacksmith-8vcpu-ubuntu-2404` into an OCI archive (a run artifact kept 1 day). Skipped on a re-run. |
 | `publish` | environment `container-publish` (the release Docker Hub credentials), `contents: read`, `pull-requests: read` | Validates the archives offline, then per variant checks the PR is open at the same head, pushes the image by digest with no tag (`skopeo copy --preserve-digests`, digest verified), checks again that the PR is open at the same head and that the tag is absent, and only then writes this run's preview tag on that manifest (digest verified). A tag that already exists is never overwritten: it is `existing` when it holds the manifest digest this run built, or, for a variant this run did not build, when its platform and its six build metadata values (revision, source, version, PR, variant and base) are this head's (a metadata match, not a byte comparison); anything else is `conflict`. |

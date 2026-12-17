@@ -99,6 +99,27 @@ def _side_question_task_config() -> dict[str, Any]:
     return task if isinstance(task, dict) else {}
 
 
+def _question_message(fork, prompt: str, paths: list[str]) -> Any:
+    """Keep native media on capable routes. For text routes describe only admitted images,
+    using the session's existing vision access, never a model-supplied path or URL."""
+    from agent.media_input import split_media_paths
+    from tui_gateway.side_attachments import side_run_message
+
+    images, audio, video = split_media_paths(paths)
+    message = side_run_message(fork, prompt, paths)
+    if not images or (isinstance(message, list) and any(p.get("type") == "image_url" for p in message)):
+        return message
+
+    notes = []
+    for path in images:
+        if "vision_analyze" in getattr(fork, "valid_tool_names", ()):
+            description = fork._describe_image_for_anthropic_fallback(path, "user")
+            notes.append(description.partition("\n[If you need a closer look,")[0])
+        else:
+            notes.append(f"[Image at {path} is not visible on this route. Do not infer its contents.]")
+    return side_run_message(fork, "\n\n".join([*notes, prompt]), [*audio, *video])
+
+
 def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[dict[str, Any]]],
                      on_fork: Optional[Callable[[Any], None]] = None,
                      attachments: Optional[list[str]] = None) -> str:
@@ -109,33 +130,24 @@ def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[di
     ``on_fork(fork)`` publishes the built fork so an owner can interrupt it, and
     ``on_fork(None)`` follows its teardown.
 
-    ``attachments`` (verified local files) ride the side question as native content parts when
-    the fork's route takes them, else as path notes; then — and only then — ``vision_analyze``
-    is the one tool the fork may call, so a text-only route can still look at an attached image.
+    Attachments are evidence, never permission to call tools. Only the admitted files can be
+    described by the fixed preprocessing step; the fork cannot choose an image path or URL.
     """
     from agent.background_review import _digest_history, build_cache_parity_fork, release_cache_parity_fork
     from hermes_cli.plugins import clear_thread_tool_whitelist, set_thread_tool_whitelist
 
     files = list(attachments or ())
     fork, _rt, routed = build_cache_parity_fork(parent_agent, _side_question_task_config(),
-                                                max_iterations=_FORK_MAX_ITERATIONS + len(files),
+                                                max_iterations=_FORK_MAX_ITERATIONS,
                                                 write_origin="side_question")
     if on_fork is not None:
         on_fork(fork)
     try:
         prompt = f"{_FORK_PROMPT}\n\nSide question: {question}"
-        message: Any = prompt
-        if files:
-            from tui_gateway.side_attachments import side_run_message
-            message = side_run_message(fork, prompt, files)
-        # On a text route the attachment note asks for vision_analyze. Do not contradict it.
-        if files and isinstance(message, str):
-            message = message.replace("Do NOT call any tools — they are disabled for this side question.",
-                                      "Only vision_analyze may be used to inspect the attached images.", 1)
-        allowed = {"vision_analyze"} if files and isinstance(message, str) else set()
-        set_thread_tool_whitelist(allowed, deny_msg_fmt=(
+        set_thread_tool_whitelist(set(), deny_msg_fmt=(
             "Side question (/btw) denied tool call: {tool_name}. "
             "Tools are disabled here — answer directly from the conversation context."))
+        message = _question_message(fork, prompt, files) if files else prompt
         snapshot = trim_snapshot_for_fork(history)
         result = fork.run_conversation(user_message=message,
                                        conversation_history=_digest_history(snapshot) if routed else snapshot)

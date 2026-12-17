@@ -286,7 +286,7 @@ class DetachedRPC:
         return getattr(self.rpc, name)
 
     def __call__(self, method, **params):
-        recovered_finish_epoch = False
+        recovered_stale_epoch = False
         while True:
             with self.channel.lock:
                 seen = self.channel.attachments
@@ -312,16 +312,19 @@ class DetachedRPC:
                     raise
                 if isinstance(exc, WorkerPersistenceError) and str(exc) in {
                     'stale_epoch', 'stale_generation', 'permission_denied',
+                    'admission_conflict', 'not_found', 'invalid_params',
                 }:
                     # A successor can expose RPC before confirming this worker's control channel.
-                    # Its old-epoch finish had no effect; only a verified handoff permits one retry.
-                    if (str(exc) != 'stale_epoch' or params.get('operation') != 'execution.finish'
-                            or recovered_finish_epoch or not self.channel.await_reattach(seen)):
+                    # apply_worker_receipt checks the owner epoch before any mutation or receipt,
+                    # so a stale_epoch refusal had no effect; only a verified newer-epoch handoff
+                    # permits one retry of the exact same pending worker.persist entry.
+                    if (str(exc) != 'stale_epoch' or recovered_stale_epoch
+                            or not self.channel.await_reattach(seen)):
                         raise
                     with self.channel.lock:
                         if self.channel.epoch is None or self.channel.epoch <= params['epoch']:
                             raise
-                    recovered_finish_epoch = True
+                    recovered_stale_epoch = True
                     continue
                 if isinstance(exc, (WorkerOwnerStarting, WorkerOwnerUnreachable)) and reattached_at is not None:
                     startup_deadline = reattached_at + REATTACH_SERVE_SECONDS

@@ -6,10 +6,10 @@ description: "Add or override UI languages for the CLI, gateway, TUI and Desktop
 
 # Language Packs
 
-Hermes ships 17 UI languages (`display.language`). The list is **pluggable**: a language pack is a
-plugin (or a folder in your Hermes home) that adds a new language or overrides the wording of an
-existing one — for the Python side (CLI approval prompts, gateway replies, tool verbs, tips), the
-`hermes --tui` interface and the Desktop app, all from one pack.
+Hermes ships English. Choose another language with `/language` in the CLI or TUI, in the Desktop
+language picker, or with `hermes config set display.language <id>`. A language pack supplies
+translations for CLI approval prompts, gateway replies, tips, the TUI and Desktop. The dashboard
+has its own picker and uses the official pack's dashboard translations.
 
 What a pack translates is the **static UI text**. Agent responses, tool output, logs and slash-command
 *names* stay as they are; to make the agent itself answer in another language, say so in your prompt.
@@ -22,30 +22,35 @@ When Hermes looks up a string it walks these layers, top first, and takes the fi
    loaded wins when two packs cover the same key).
 2. **Your overlay** — `<HERMES_HOME>/locales/<lang>.yaml` (per agent: each agent home has its own
    `locales/` folder).
-3. **Bundled** — the `locales/<lang>.yaml` files shipped with Hermes.
-4. The same three layers for English, then the raw key.
+3. **Downloaded community data** — the selected language's cached translations for this profile.
+4. **English fallback** — the English layers, including the bundled catalog, then the raw key.
 
-Every layer may be **partial**: a pack or overlay only needs the keys it changes.
-
-`hermes config set display.language <id>` accepts any id one of these layers supplies. Unknown ids
-are refused with the list of available languages:
-
-```
-$ hermes config set display.language pl
-✗ Unknown language 'pl' for display.language. Available: en, af, ar, de, es, ...
-  Install a language pack plugin (hermes plugins install <pack>) or drop <HERMES_HOME>/locales/<id>.yaml to add one.
-```
+Every layer may be **partial**. Missing translations fall back to English.
 
 ## Using a pack
 
 ```bash
-hermes plugins install https://github.com/teknium1/hermes-lang-pl   # or a catalog name
-hermes config set display.language pl
+hermes config set display.language de  # official pack
+hermes config set display.language pl  # community translation data
+hermes config set display.language en  # no download
 ```
 
-Restart running gateways/TUIs so they pick up the pack. The TUI and Desktop language switchers list
-bundled languages, your overlay languages and every installed pack by their native name (endonym).
-The `HERMES_LANGUAGE` entry in `.env` still overrides `display.language`.
+The first choice can take a minute. Hermes checks the catalog pin before installing the official
+pack. Selecting a community language downloads only its translation files, not the plugin's code.
+A failed download leaves the existing setting in place. Installed translations work offline.
+`HERMES_LANGUAGE` still takes precedence over `display.language`.
+
+### Upgrading with a saved language
+
+If you previously selected a language that moved out of core, you don't have to select it again.
+CLI, TUI and gateway startup can install the official pack for that profile. Desktop also asks the
+connected backend to restore its saved preference. If the download fails, Hermes keeps your choice,
+shows English and backs off before retrying. To retry now, explicitly select the language again.
+
+Hermes won't automatically download community translations, override a disabled pack, reinstall a
+pack removed after automatic installation, or bypass `security.allow_lazy_installs: false`.
+The dashboard only reads an installed pack on reload. If a browser preference is the only place
+you saved a language, select it in the dashboard to authorize the first download.
 
 ## Writing a pack
 
@@ -88,7 +93,8 @@ When the manifest declares `provides_locales`, the plugin loader registers every
   `pl.desktop.yaml` translates it under `redesign.<area>.*` (for example
   `redesign.settingsHome.sections.account.title` or `redesign.connections.page.title`). These keys
   are in `_keys.desktop.json` too. A list entry takes its position as the last key segment
-  (`redesign.pinnedEmpty.0`).
+  (`redesign.pinnedEmpty.0`). To override a catalog key only in the redesigned shell, prefix its
+  base key with `redesign.catalog.` (for example `redesign.catalog.common.save`).
 - YAML values must be **text**. A number, list, `true`/`false` or empty value is rejected.
 - Never use YAML reserved words (`on`, `off`, `yes`, `no`) as keys.
 
@@ -152,6 +158,5 @@ on the next start or the next `display.language` change.
 - **A translated string still shows in English** — the key is not in the English catalog (run
   `hermes plugins validate`; unknown keys are listed), or the placeholder set differs from English.
 - **Language listed but the TUI/Desktop is still English** — the pack has no `.tui.yaml` /
-  `.desktop.yaml`; those surfaces render English plus whatever the pack provides. For the 16 bundled
-  languages the TUI ships its own `locales/<lang>.tui.yaml` in the Hermes tree (the Desktop bundles
-  its translations in-app), so a pack for one of those only needs the keys it wants to override.
+  `.desktop.yaml`, the backend is too old to serve it, or the download hasn't completed. Check the
+  installed pack and update the connected backend before trying the picker again.

@@ -103,6 +103,10 @@ def _check_locale_file(report, lang_id: str, surface: str, path: Path) -> None:
         report.add(label, True, f"{path.name}: {len(flat)} key(s); no {surface} key reference available, key check skipped")
         return
     unknown = sorted(set(flat) - reference)
+    if surface == "desktop":
+        # A locale can use shell-specific wording even where English uses the same text in both.
+        unknown = [key for key in unknown if not (key.startswith("redesign.catalog.")
+                   and key.removeprefix("redesign.catalog.") in reference)]
     if unknown:
         report.warn(f"{path.name}: {len(unknown)} key(s) not in the English {surface} catalog (ignored at runtime): "
                     + ", ".join(unknown))

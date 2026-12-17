@@ -193,3 +193,26 @@ def test_expansion_preserves_connector_batches_and_rejects_bad_envelopes():
         assert anthropic["id"] == bedrock["toolUseId"] == child.id
         assert anthropic["name"] == bedrock["name"] == child.function.name == "tool_call"
         assert anthropic["input"] == bedrock["input"] == json.loads(child.function.arguments) == {"calls": [entry]}
+
+
+def test_expansion_keeps_native_blocks_paired_when_a_sibling_is_renamed():
+    """A sibling whose id equals a generated child id is uniquified; its native
+    block must follow, or the replay pairs two blocks with one call."""
+    from agent.message_sanitization import deterministic_call_id
+    from agent.tool_call_batches import expand_local_tool_batches
+
+    local = {"name": "mcp__fixture__read", "arguments": {"path": "alpha"}}
+    remote = {"name": "connectors__drive__list", "arguments": {}}
+    child_id = deterministic_call_id("tool_call", "batch" + json.dumps({"calls": [remote]}, ensure_ascii=False), 1)
+    batch = _call([local, remote])
+    sibling = SimpleNamespace(id=child_id, type="function",
+                              function=SimpleNamespace(name="read_file", arguments='{"path": "x"}'))
+    signed = {"type": "thinking", "thinking": "opaque", "signature": "signed"}
+    data = {"anthropic_content_blocks": [signed,
+            {"type": "tool_use", "id": "batch", "name": "tool_call", "input": json.loads(batch.function.arguments)},
+            {"type": "tool_use", "id": child_id, "name": "read_file", "input": {"path": "x"}}]}
+    expanded = expand_local_tool_batches([batch, sibling], provider_data=data)
+    ids = [c.id for c in expanded]
+    assert len(set(ids)) == 3
+    assert [b["id"] for b in data["anthropic_content_blocks"][1:]] == ids
+    assert data["anthropic_content_blocks"][0] is signed

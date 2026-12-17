@@ -77,3 +77,43 @@ def test_startup_key_keeps_openai_key_for_its_paired_base_url(monkeypatch):
     cli = HermesCLI.__new__(HermesCLI)
     cli._init_model_and_provider(model=None, provider="custom", api_key=None, base_url=proxy)
     assert cli.api_key == _OPENAI
+
+
+@pytest.mark.parametrize("via_env", [True, False])
+def test_mirror_status_is_neutral_until_resolution(monkeypatch, capsys, via_env):
+    from datetime import datetime
+
+    from cli import CLI_CONFIG, HermesCLI
+
+    mirror = "https://mirror.invalid/v1"
+    model = {"provider": "openrouter"}
+    if via_env:
+        monkeypatch.setenv("OPENROUTER_BASE_URL", mirror)
+    else:
+        monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
+        model["base_url"] = mirror
+    monkeypatch.setitem(CLI_CONFIG, "model", model)
+    monkeypatch.setenv("OPENROUTER_API_KEY", _OPENROUTER)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("HERMES_DEFER_AGENT_STARTUP", "1")
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._init_model_and_provider(model="m1", provider="openrouter", api_key=None, base_url=None)
+    assert cli.base_url == mirror
+    cli.agent = None
+    cli.enabled_toolsets = []
+    cli.max_turns = 5
+    cli.verbose = False
+    cli.session_start = datetime.now()
+    cli._console_print = print
+
+    cli._show_status()
+    cli.show_config()
+    before = capsys.readouterr().out
+    assert "○" in before and "—" in before and "Not set!" not in before
+
+    cli._provider_source = "environment"
+    cli.api_key = _OPENROUTER
+    cli._show_status()
+    cli.show_config()
+    after = capsys.readouterr().out
+    assert "[green bold]●" in after and f"{_OPENROUTER[:8]}...{_OPENROUTER[-4:]}" in after

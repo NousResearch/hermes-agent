@@ -86,16 +86,17 @@ def _changed_request_fields(saved_json: str, retry_json: str) -> list[str]:
     """The keys whose values differ between the frozen request and the retry, as
     ``same_create_request`` compares them; empty when it matches. Names only: a value may be
     a credential, and the refusal that carries them is logged and framed to the client."""
-    derived = json.loads(saved_json).get('route_derived')
+    saved_raw, retry_raw = json.loads(saved_json), json.loads(retry_json)
+    derived = saved_raw.get('route_derived')
     saved = client_request(saved_json, derived)
     retry = client_request(retry_json, derived)
     if saved == retry:
         return []
-    fallback = json.loads(retry_json)
+    fallback = dict(retry_raw)
     if fallback.get('model_requested') == fallback.get('model'):
         fallback.pop('model_requested', None)
         fallback.pop('route_derived', None)
-    if json.loads(saved_json) == fallback:
+    if saved_raw == fallback:
         return []
     # ``route_derived`` is the owner's provenance (the fields the route filled), not a field the
     # client sent: naming it would send it chasing a value a retry cannot set. An explicit ``null``
@@ -105,8 +106,21 @@ def _changed_request_fields(saved_json: str, retry_json: str) -> list[str]:
             if key != 'route_derived' and saved.get(key, missing) != retry.get(key, missing)}
     # A route field the owner derived on one side and the client sent on the other (an alias's
     # ``provider`` sent explicitly) differs only in that provenance: name the field itself.
-    keys |= _sent_vs_derived(saved_json, retry_json) | _sent_vs_derived(retry_json, saved_json)
-    return sorted(keys) or ['request']
+    sent_derived = _sent_vs_derived(saved_json, retry_json) | _sent_vs_derived(retry_json, saved_json)
+    if 'base_url' in sent_derived and _same_typed_model(saved_raw, retry_raw):
+        # An explicit base_url skips alias resolution and its model_requested stamp: the model
+        # name the client typed is unchanged, only the endpoint's provenance moved.
+        keys.difference_update(('model', 'model_requested'))
+    # Owner-derived route values never pass for fields the client changed; only the ones whose
+    # client-vs-owner provenance differs are named.
+    keys.difference_update(_derived_names(saved_raw) | _derived_names(retry_raw))
+    return sorted(keys | sent_derived) or ['request']
+
+
+def _same_typed_model(a: dict, b: dict) -> bool:
+    """Whether one request's resolved alias was typed as the other's literal ``model``."""
+    return any(x.get('model_requested') is not None and x['model_requested'] == y.get('model')
+               for x, y in ((a, b), (b, a)))
 
 
 def _derived_names(request: dict) -> set[str]:

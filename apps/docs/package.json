@@ -55,7 +55,7 @@
     "dompurify": "3.5.1",
     "katex": "0.19.1",
     "mermaid": "11.17.2",
-    "postcss-selector-parser": "7.1.6"
+    "postcss-selector-parser": "7.2.1"
   },
   "engines": {
     "node": ">=26.0",

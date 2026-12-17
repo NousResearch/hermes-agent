@@ -58,10 +58,10 @@ import type { CreateBackendSessionForSend } from '../use-session-actions/create-
 import { resolveSessionOwner, resolveSessionProfile } from '../use-session-actions/utils'
 
 import {
-  CONFIRMED_BUSY,
-  CONFIRMED_EXISTING_CHAT,
-  confirmedDeliveryRefusal,
-  confirmedReceiptRefusal
+  refuseConfirmedBusy,
+  refuseConfirmedDelivery,
+  refuseConfirmedExistingChat,
+  settleConfirmedReceipt
 } from './confirmed-delivery'
 import {
   adoptPreparedSubmission,
@@ -526,6 +526,131 @@ function firstTitlePreview(attachments: ComposerAttachment[]): string | undefine
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
 }
 
+/** Freeze `@terminal:` chips into transport text before send. Queue drains already carry frozen
+ *  transport (tokens stripped at enqueue): never re-resolve against the live selection map, or a later
+ *  Cmd+L that reused the same shell:row label silently injects unrelated output (#77078). Null: a
+ *  chip's selection is gone (warned; the draft stays). */
+function freezeSubmitTransport(
+  rawText: string,
+  options: SubmitTextOptions | undefined
+): { bubbleOverride: string | undefined; transportRaw: string } | null {
+  let bubbleOverride = options?.displayText
+
+  if (options?.fromQueue) {
+    return { bubbleOverride, transportRaw: rawText }
+  }
+
+  const frozen = freezeComposerTransportPayload(rawText)
+
+  if (frozen.missingLabels.length > 0) {
+    notify({
+      kind: 'warning',
+      title: translateNow('composer.terminalSelectionMissingTitle'),
+      message: translateNow('composer.terminalSelectionMissingBody')
+    })
+
+    return null
+  }
+
+  if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
+    bubbleOverride = frozen.displayText
+  }
+
+  return { bubbleOverride, transportRaw: frozen.transportText }
+}
+
+/** Typing barge-in: a new send silences any in-flight spoken reply. */
+function bargeInSpokenReply(): void {
+  if (isVoicePlaybackActive()) {
+    markVoicePlaybackInterrupted()
+    stopVoicePlayback()
+  }
+}
+
+/** The gateway already told us this profile has no usable provider (a credential warning arrived with
+ *  the session's runtime info, deferred instead of popping onboarding on the mere profile switch). The
+ *  user is now actually trying to chat: THIS is the moment to open onboarding, before a send the
+ *  gateway said will fail. The draft stays in the composer; once a provider is configured they just
+ *  hit Enter again. True when onboarding took the send. */
+function openDeferredOnboarding(options: SubmitTextOptions | undefined): boolean {
+  if (options?.fromQueue) {
+    return false
+  }
+
+  const deferredCredentialWarning = consumePendingCredentialWarning()
+
+  if (deferredCredentialWarning) {
+    requestDesktopOnboarding(deferredCredentialWarning)
+  }
+
+  return Boolean(deferredCredentialWarning)
+}
+
+/** A cron run's write gate is re-evaluated against its authoritative row (#88443): a verdict recorded
+ *  when the run looked idle must not outlive the run ticking or closing, and a tab restored after a
+ *  restart (no verdict yet) is gated too. True when the user moved to another chat meanwhile: drop the
+ *  send rather than route it on a stale target (the draft stays). */
+async function cronGateMovedView(
+  storedSessionId: null | string,
+  selectedStoredSessionIdRef: MutableRefObject<string | null>
+): Promise<boolean> {
+  const viewBeforeGate = selectedStoredSessionIdRef.current
+
+  await refreshCronRunWriteGate(storedSessionId, id =>
+    resolveSessionOwner(id).then(owner => getSession(id, profileScopeForSessionOwner(owner)))
+  )
+
+  return selectedStoredSessionIdRef.current !== viewBeforeGate
+}
+
+/** A read-only stored-transcript open (#94724: owner unresolvable under registry topology, or a
+ *  never-closed cron run the scheduler no longer owns) has no routable live runtime: refuse the send
+ *  with the explanation rather than minting a prompt on a backend that never owned the session. */
+function refuseReadOnlyTranscript(storedSessionId: null | string, copy: SubmitPromptDeps['copy']): boolean {
+  if (!isStoredTranscriptReadOnly(storedSessionId)) {
+    return false
+  }
+
+  notify({ kind: 'info', message: copy.readOnlyTranscriptSendBlocked })
+
+  return true
+}
+
+// A QUEUED runtime id is authoritative ONLY while it still belongs to its stored session. On a
+// session switch the composer's queue key flips with the route while the foreground runtime id lags a
+// resume behind, so a drain can fire with storedSessionId=B but sessionId=A-runtime, and the
+// prompt.submit would land B's queued prompt (and its whole answer turn) inside A. Verify the pair
+// against the central binding and drop a stale queued id: the targetStoredSessionId resume path then
+// rebinds the right runtime, exactly as a background drain with an unknown binding does.
+//
+// Scoped to fromQueue on purpose. Only a drain pairs identifiers from two different clocks; every
+// other explicit-target caller resolves both ids in the same tick and is authoritative by
+// construction. A slash skill dispatch into a fresh ⌘T tab (slash.ts) passes exactly this shape
+// (sessionId=tab-runtime, storedSessionId=tab-stored, no central binding recorded yet), so an
+// unscoped check would null the target and silently drop the kickoff.
+//
+// The identity pair (storedSessionId === sessionId) is the fresh-chat fallback: an unpersisted
+// conversation's queue key IS its runtime id, so it has no central binding to check against and is
+// left untouched.
+function drainBoundRuntimeId(
+  options: SubmitTextOptions | undefined,
+  sessionId: null | string,
+  getRuntimeIdForStoredSession: SubmitPromptDeps['getRuntimeIdForStoredSession']
+): null | string {
+  if (
+    !options?.fromQueue ||
+    !options.sessionId ||
+    !options.storedSessionId ||
+    options.storedSessionId === options.sessionId
+  ) {
+    return sessionId
+  }
+
+  const boundRuntimeId = getRuntimeIdForStoredSession(options.storedSessionId)
+
+  return boundRuntimeId !== options.sessionId ? boundRuntimeId : sessionId
+}
+
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
   const {
     activeSessionIdRef,
@@ -562,33 +687,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       const titlePreview = firstTitlePreview(attachments)
 
-      // Freeze `@terminal:` chips into transport text before send. Queue drains
-      // already carry frozen transport (tokens stripped at enqueue) — never
-      // re-resolve against the live selection map, or a later Cmd+L that reused
-      // the same shell:row label silently injects unrelated output (#77078).
-      let transportRaw = rawText
-      let bubbleOverride = options?.displayText
+      const frozenTransport = freezeSubmitTransport(rawText, options)
 
-      if (!options?.fromQueue) {
-        const frozen = freezeComposerTransportPayload(rawText)
-
-        if (frozen.missingLabels.length > 0) {
-          notify({
-            kind: 'warning',
-            title: translateNow('composer.terminalSelectionMissingTitle'),
-            message: translateNow('composer.terminalSelectionMissingBody')
-          })
-
-          return false
-        }
-
-        transportRaw = frozen.transportText
-
-        if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
-          bubbleOverride = frozen.displayText
-        }
+      if (!frozenTransport) {
+        return false
       }
 
+      const { bubbleOverride, transportRaw } = frozenTransport
       const visibleText = sanitizeComposerInput(transportRaw).trim()
       const hasImage = attachments.some(a => a.kind === 'image')
 
@@ -636,14 +741,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const queueAdmission =
         serverQueue && admitsToOwnerQueue(options, guardSessionId, busyRef.current, selectedStoredSessionIdRef.current)
 
-      // A confirmed submit is one fresh admission or nothing: never queued behind, steered into or
-      // retried against a running turn.
       if (
-        options?.confirmed &&
-        (options.fromQueue || queueAdmission || isTargetSessionBusy($sessionStates.get(), guardSessionId, busyRef.current))
+        refuseConfirmedBusy(options?.confirmed, () =>
+          Boolean(
+            options?.fromQueue || queueAdmission || isTargetSessionBusy($sessionStates.get(), guardSessionId, busyRef.current)
+          )
+        )
       ) {
-        options.confirmed.settle(CONFIRMED_BUSY)
-
         return false
       }
 
@@ -656,27 +760,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         return false
       }
 
-      // Typing barge-in: a new send silences any in-flight spoken reply.
-      if (isVoicePlaybackActive()) {
-        markVoicePlaybackInterrupted()
-        stopVoicePlayback()
-      }
+      bargeInSpokenReply()
 
-      // The gateway already told us this profile has no usable provider (a
-      // credential warning arrived with the session's runtime info, deferred
-      // instead of popping onboarding on the mere profile switch). The user
-      // is now actually trying to chat — THIS is the moment to open
-      // onboarding, before a send the gateway said will fail. The draft
-      // stays in the composer; once a provider is configured they just hit
-      // Enter again.
-      if (!options?.fromQueue) {
-        const deferredCredentialWarning = consumePendingCredentialWarning()
-
-        if (deferredCredentialWarning) {
-          requestDesktopOnboarding(deferredCredentialWarning)
-
-          return false
-        }
+      if (openDeferredOnboarding(options)) {
+        return false
       }
 
       // Barged mid-speech (here or via the voice loop's VAD)? Flag the submit
@@ -688,32 +775,15 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // to another chat.
       let targetStoredSessionId = options?.storedSessionId ?? selectedStoredSessionIdRef.current
 
-      // A cron run's write gate is re-evaluated against its authoritative row
-      // right here (#88443): a verdict recorded when the run looked idle
-      // must not outlive the run ticking or closing, and a tab restored
-      // after a restart (no verdict yet) is gated too. No-op for non-cron
-      // sessions. If the user moved to another chat meanwhile, drop the send
-      // rather than route it on a stale target — the draft stays.
-      if (cronRunWriteGateApplies(targetStoredSessionId)) {
-        const viewBeforeGate = selectedStoredSessionIdRef.current
-
-        await refreshCronRunWriteGate(targetStoredSessionId, id =>
-          resolveSessionOwner(id).then(owner => getSession(id, profileScopeForSessionOwner(owner)))
-        )
-
-        if (selectedStoredSessionIdRef.current !== viewBeforeGate) {
-          return false
-        }
+      // No-op (and no await) for non-cron sessions.
+      if (
+        cronRunWriteGateApplies(targetStoredSessionId) &&
+        (await cronGateMovedView(targetStoredSessionId, selectedStoredSessionIdRef))
+      ) {
+        return false
       }
 
-      // A read-only stored-transcript open (#94724: owner unresolvable under
-      // registry topology, or a never-closed cron run the scheduler no longer
-      // owns) has no routable live runtime — refuse the send with the
-      // explanation rather than minting a prompt on a backend that never owned
-      // the session.
-      if (isStoredTranscriptReadOnly(targetStoredSessionId)) {
-        notify({ kind: 'info', message: copy.readOnlyTranscriptSendBlocked })
-
+      if (refuseReadOnlyTranscript(targetStoredSessionId, copy)) {
         return false
       }
 
@@ -732,39 +802,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       let sessionId: null | string = options?.sessionId ?? (isBackgroundQueueDrain ? null : activeSessionIdRef.current)
 
-      // A QUEUED runtime id is authoritative ONLY while it still belongs to its
-      // stored session. On a session switch the composer's queue key flips with
-      // the route while the foreground runtime id lags a resume behind, so a
-      // drain can fire with storedSessionId=B but sessionId=A-runtime — and the
-      // prompt.submit below would land B's queued prompt (and its whole answer
-      // turn) inside A. Verify the pair against the central binding and drop a
-      // stale queued id: the targetStoredSessionId resume path below then
-      // rebinds the right runtime, exactly as a background drain with an
-      // unknown binding does.
-      //
-      // Scoped to fromQueue on purpose. Only a drain pairs identifiers from two
-      // different clocks; every other explicit-target caller resolves both ids
-      // in the same tick and is authoritative by construction. A slash skill
-      // dispatch into a fresh ⌘T tab (slash.ts) passes exactly this shape —
-      // sessionId=tab-runtime, storedSessionId=tab-stored, no central binding
-      // recorded yet — so an unscoped check would null the target and silently
-      // drop the kickoff.
-      //
-      // The identity pair (storedSessionId === sessionId) is the fresh-chat
-      // fallback — an unpersisted conversation's queue key IS its runtime id,
-      // so it has no central binding to check against and is left untouched.
-      if (
-        options?.fromQueue &&
-        options.sessionId &&
-        options.storedSessionId &&
-        options.storedSessionId !== options.sessionId
-      ) {
-        const boundRuntimeId = getRuntimeIdForStoredSession(options.storedSessionId)
-
-        if (boundRuntimeId !== options.sessionId) {
-          sessionId = boundRuntimeId
-        }
-      }
+      // A drain's stale queued runtime id is dropped (drainBoundRuntimeId).
+      sessionId = drainBoundRuntimeId(options, sessionId, getRuntimeIdForStoredSession)
 
       // Pin the foreground session context for the whole async submit pipeline.
       // Without this, a fast session switch during session.resume / file.attach
@@ -796,11 +835,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const captured =
         options?.destination ?? captureSubmissionDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway)
 
-      // Without an explicit follow-up runtime, a confirmed submit only ever creates its chat: any
-      // runtime or stored chat it would resolve into is an existing conversation.
-      if (options?.confirmed && !options.sessionId && (sessionId || targetStoredSessionId || routedStoredSessionId)) {
-        options.confirmed.settle(CONFIRMED_EXISTING_CHAT)
-
+      if (
+        refuseConfirmedExistingChat(options?.confirmed, options?.sessionId, [
+          sessionId,
+          targetStoredSessionId,
+          routedStoredSessionId
+        ])
+      ) {
         return false
       }
 
@@ -1448,19 +1489,15 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         // The confirmed send's linearization point: nothing awaits between this and prompt.submit.
-        const confirmedRefusal =
-          options?.confirmed &&
-          confirmedDeliveryRefusal(options.confirmed, {
+        if (
+          refuseConfirmedDelivery(options?.confirmed, {
             destination,
             optimisticId,
             pinnedRuntimeId: confirmedRuntimeId,
             requireModel: !createdHere,
             runtimeId: liveSessionId
           })
-
-        if (confirmedRefusal) {
-          options?.confirmed?.settle(confirmedRefusal)
-
+        ) {
           return abortForSessionSwitch(liveSessionId)
         }
 
@@ -1472,7 +1509,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           })
         let submitErr: unknown = null
         let legacyAccepted = false
-        let confirmedNotAdmitted: ReturnType<typeof confirmedReceiptRefusal> = null
+        let confirmedNotAdmitted: ReturnType<typeof settleConfirmedReceipt> = null
         // The identity the backend actually accepted: the live runtime id,
         // replaced below when a stale binding was recovered.
         let acceptedRuntimeSessionId = liveSessionId
@@ -1676,11 +1713,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           }
 
           // Settled first, so the composer's own admission callback below can no longer report it.
-          confirmedNotAdmitted = options?.confirmed ? confirmedReceiptRefusal(result) : null
-
-          if (confirmedNotAdmitted) {
-            options?.confirmed?.settle(confirmedNotAdmitted)
-          }
+          confirmedNotAdmitted = settleConfirmedReceipt(options?.confirmed, result)
 
           acceptedRuntimeSessionId = receiptSessionId
           acceptedByServer = true

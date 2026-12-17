@@ -58,9 +58,18 @@ def _acp_launch(runner, source) -> bool:
 
 class GatewayTurnPersistenceMixin:
     @staticmethod
-    def _is_intentional_silence(agent_result, response) -> bool:
+    def _is_intentional_silence(agent_result, response, display_kind=None) -> bool:
         try:
-            from gateway.response_filters import is_intentional_silence_agent_result
+            from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+            from gateway.response_filters import is_intentional_silence_agent_result, is_machinery_display_kind
+
+            # A wire placeholder echoed as the entire notification reply is not a chat message.
+            # Never turn it into a general silence token: humans can legitimately quote it.
+            if (is_machinery_display_kind(display_kind) and isinstance(response, str)
+                    and response.strip() == _INTERRUPTED_PLACEHOLDER and isinstance(agent_result, dict)):
+                return (agent_result.get("completed") is not False and not any(
+                    agent_result.get(k) for k in ("failed", "partial", "interrupted", "error", "failure_reason")
+                ))
             return is_intentional_silence_agent_result(agent_result, response)
         except Exception:
             return False
@@ -119,13 +128,13 @@ class GatewayTurnPersistenceMixin:
         # and would be delivered verbatim (peer agents would ingest it as a completed turn).
         if _is_gateway_hidden_reasoning_incomplete_turn(agent_result):
             response = ""
-        _intentional_silence = self._is_intentional_silence(agent_result, response)
         # A queued (/queue) chain's TERMINAL turn owns the silence verdict, not the event that
         # opened the chain: an internal follow-up, or a message not addressed to the bot, may go
         # silent; any other human one must not.
         from gateway.response_filters import is_machinery_display_kind, strip_trailing_silence_marker
         from gateway.run_turn import _unexpected_silence_reply
         _silence_kind = agent_result.get("queued_terminal_display_kind", persist_user_display_kind)
+        _intentional_silence = self._is_intentional_silence(agent_result, response, _silence_kind)
         _silence_reply_expected = agent_result.get("queued_terminal_reply_expected", reply_expected)
         _silence_source = agent_result.get("queued_terminal_source", source)
         # A bot peer expects no reply even when it addressed us (a DM, a mention): its message may end

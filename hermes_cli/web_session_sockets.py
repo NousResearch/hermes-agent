@@ -118,14 +118,17 @@ _lock = threading.Lock()
 _live: dict[int, tuple[weakref.ref, asyncio.AbstractEventLoop, str]] = {}
 
 
-def ticket_refusal(info: dict[str, Any], socket: Optional[str], *, auth_required: bool) -> Optional[str]:
-    """Why a redeemed ticket may not open *socket*, or None when it may.
+def ticket_refusal(info: dict[str, Any], socket: Optional[str], *, auth_required: bool, conn) -> Optional[str]:
+    """Why a redeemed ticket may not open *socket* on *conn*'s listener, or None when it may.
 
     A ticket named for a socket opens only that socket; an unnamed ticket opens any socket except
     one that takes only its own ticket. A ticket minted under the browser credential (with the
     session token, or by a Webapp login bound to it) opens nothing once that credential is replaced,
-    and one minted with the session token opens nothing behind the sign-in gate.
+    and one minted with the session token opens nothing behind the sign-in gate. A ticket minted by a
+    signed-in device (``dashboard_auth.viewer_grants``) opens nothing once that device is revoked.
     """
+    from hermes_cli.dashboard_auth import viewer_grants
+
     named = info.get("socket")
     if named != socket and (named is not None or socket in OWN_TICKET_SOCKETS):
         return f"ticket for {named or 'any socket'} presented to {socket or 'an unnamed socket'}"
@@ -134,6 +137,8 @@ def ticket_refusal(info: dict[str, Any], socket: Optional[str], *, auth_required
         return "ticket minted under a browser credential that has since been replaced"
     if auth_required and info.get("session_token") is not None:
         return "ticket minted with the session token, which opens nothing behind the sign-in gate"
+    if viewer_grants.grant_refused(conn, info.get(viewer_grants.TICKET_KEY)):
+        return "ticket minted by a revoked device"
     return None
 
 
@@ -269,7 +274,7 @@ def redeem_plugin_ws_ticket(ws, plugin_name: str, *, auth_required: bool) -> tup
         info = consume_ticket(ticket)
     except TicketInvalid as exc:
         return _reject(str(exc))
-    refusal = ticket_refusal(info, PLUGIN_SOCKET, auth_required=auth_required)
+    refusal = ticket_refusal(info, PLUGIN_SOCKET, auth_required=auth_required, conn=ws)
     if refusal is not None:
         return _reject(refusal)
     if info.get("provider") == "bot-desktop":
@@ -307,10 +312,13 @@ def strip_plugin_ticket_scope(scope: dict[str, Any]) -> dict[str, Any]:
 
 
 class _TrackedPluginSocket:
-    """Handle tracked by :func:`track` so browser sign-out closes live plugin WebSockets."""
+    """Handle tracked by :func:`track` so browser sign-out closes live plugin WebSockets, and by
+    ``viewer_grants.track_socket`` so revoking the device that opened one closes it. *scope* is the
+    upgrade's, which names the listener whose device grants apply."""
 
-    def __init__(self, send) -> None:
+    def __init__(self, send, scope: Optional[dict[str, Any]] = None) -> None:
         self._send = send
+        self.scope = scope or {}
         self.closed = False
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
@@ -320,10 +328,11 @@ class _TrackedPluginSocket:
         await self._send({"type": "websocket.close", "code": code, "reason": reason})
 
 
-def wrap_plugin_ws_send(send):
+def wrap_plugin_ws_send(send, scope: Optional[dict[str, Any]] = None):
     """Wrap ASGI *send* so plugin ``ws.accept()`` negotiates ``hermes-plugin-v1`` without echoing
-    a ticket protocol, and return ``(wrapped_send, tracked_socket)`` for sign-out tracking."""
-    tracked = _TrackedPluginSocket(send)
+    a ticket protocol, and return ``(wrapped_send, tracked_socket)`` for sign-out and device-revoke
+    tracking (*scope* is the upgrade's)."""
+    tracked = _TrackedPluginSocket(send, scope)
 
     async def wrapped(message: dict[str, Any]) -> None:
         msg_type = message.get("type")

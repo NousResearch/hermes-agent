@@ -402,14 +402,11 @@ def _consume_ws_ticket(ws: WebSocket, reject, socket: Optional[str] = None, *,
     except TicketInvalid as exc:
         reject(str(exc))
         return "ticket_invalid", "ticket"
-    refusal = ticket_refusal(info, socket, auth_required=auth_required)
+    refusal = ticket_refusal(info, socket, auth_required=auth_required, conn=ws)
     if refusal is not None:
         reject(refusal)
         return "ticket_invalid", "ticket"
     from hermes_cli.dashboard_auth import viewer_grants
-    if viewer_grants.grant_refused(ws, info.get(viewer_grants.TICKET_KEY)):
-        reject("ticket minted by a revoked device")
-        return "ticket_invalid", "ticket"
     if info.get("provider") == "bot-desktop":
         # A display ticket admits one RFB bridge on /api/display/ws (a watch-only capability handed
         # to a screen viewer); it must not double as a login here.

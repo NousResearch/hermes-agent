@@ -1172,6 +1172,7 @@ class PluginApiWebSocketGate:
         await send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
 
     async def _handle_plugin_ticket_ws(self, scope, receive, send, ws: WebSocket, name: str) -> None:
+        from hermes_cli.dashboard_auth import viewer_grants
         from hermes_cli.web_server_plugin_profiles import refuse_secondary_plugin_socket
         from hermes_cli.web_server_profiles import _config_profile_scope, _hermes_home_scope
         from hermes_cli.web_session_sockets import (
@@ -1194,9 +1195,10 @@ class PluginApiWebSocketGate:
             principal["issuer"] = info["issuer"]
         state["plugin_ws_ticket_principal"] = principal
         wrapped_scope["state"] = state
-        wrapped_send, tracked = wrap_plugin_ws_send(send)
+        wrapped_send, tracked = wrap_plugin_ws_send(send, scope)
         if (admitted := admitted_with(info)) is not None:
             track(tracked, admitted)
+        viewer_grants.track_socket(tracked, info.get(viewer_grants.TICKET_KEY))
         profile_home = info.get("profile_home")
         home_ctx = _hermes_home_scope(profile_home) if profile_home else nullcontext()
         with home_ctx, _config_profile_scope(None):

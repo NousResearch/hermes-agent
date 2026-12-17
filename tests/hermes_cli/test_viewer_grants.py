@@ -6,6 +6,7 @@ Revoking the phone's grant closes only the phone's socket (4401) and refuses its
 working. The owner-only route refuses a remote viewer, and the shared deployment token is reported as
 not individually revocable.
 """
+import contextlib
 import time
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -15,6 +16,7 @@ import pytest
 from tests.hermes_cli.test_webapp_gated_sign_out import (
     _native_app_sign_in, _sign_in_with_password, _socket_close_code, _tokens, gated as gated_app)
 from tests.hermes_cli.test_webapp_sign_out_sockets import _close_code
+from tests.hermes_cli.test_webapp_relay_proxy import live_other  # the fixture, over the gated webapp below
 
 
 gated = gated_app
@@ -251,3 +253,159 @@ def test_a_refresh_in_flight_when_its_device_is_revoked_hands_out_nothing(gated,
     assert gated.browser().get("/api/auth/me", headers=bearer(issued[0].access_token)).status_code == 401
     assert _socket_close_code(gated.browser(), "/api/ws", quote(issued[0].access_token)) == 4401
     assert gated.browser().post("/auth/native/refresh", json={"refresh_token": laptop_rt}).status_code == 200
+
+
+def _kiosk_and_desk(gated):
+    from tests.hermes_cli.test_webapp_gated_sign_out import _sign_in_with_password
+
+    kiosk, desk = gated.browser(), gated.browser()
+    for client, device in ((kiosk, "Kiosk"), (desk, "Desk")):
+        client.headers["X-Hermes-Device-Name"] = device
+        _sign_in_with_password(client)
+    return kiosk, desk
+
+
+def _dial_code(client, url, **kwargs):
+    """The code *url* closed with on dialing, or None while it stays open."""
+    from starlette.websockets import WebSocketDisconnect
+
+    try:
+        with client.websocket_connect(url, **kwargs) as ws:
+            return _close_code(ws, 0.5)
+    except WebSocketDisconnect as closed:
+        return closed.code
+
+
+def test_revoking_a_browser_closes_its_plugin_socket_and_refuses_its_plugin_ticket(
+        gated, grants, monkeypatch, tmp_path):
+    """A browser's plugin socket (``PluginApiWebSocketGate``, a ``hermes-plugin-ticket.`` ticket)
+    closes with 4401 when that browser is revoked, and a plugin ticket it minted before the revoke
+    is refused before the plugin's own code runs; another browser's plugin socket and tickets keep
+    working."""
+    import sys
+
+    from hermes_cli import plugins as plugins_mod
+    from hermes_cli import web_server
+    from tests.hermes_cli.conftest_plugin_ws_tickets import _plugin_protocols, _write_probe_plugin
+    from tests.hermes_cli.test_webapp_gated_sign_out import WEBAPP
+
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    entered = _write_probe_plugin(bundled, "probe")
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: bundled)
+    monkeypatch.setattr(web_server, "_dashboard_plugins_cache", None)
+    routes = list(web_server.app.router.routes)
+    app, url, origin = gated.server.app, "ws://hermes.lan:9120/api/plugins/probe/events", {"Origin": WEBAPP}
+    try:
+        kiosk, desk = _kiosk_and_desk(gated)
+        assert kiosk.get("/api/plugins/probe/ping").status_code == 200
+
+        def mint(client):
+            minted = client.post("/api/webapp/socket-ticket", params={"socket": "plugin", "plugin": "probe"})
+            assert minted.status_code == 200, minted.text
+            return minted.json()["ticket"]
+        k_live, k_unused, d_live = mint(kiosk), mint(kiosk), mint(desk)
+        with kiosk.websocket_connect(url, headers=dict(origin), subprotocols=_plugin_protocols(k_live)) as k_ws, \
+                desk.websocket_connect(url, headers=dict(origin), subprotocols=_plugin_protocols(d_live)) as d_ws:
+            k_ws.receive_json()
+            d_ws.receive_json()
+            kiosk_id = next(r["id"] for r in grants.inventory(app) if r["device"] == "Kiosk")
+            assert grants.revoke(app, kiosk_id)["closed_sockets"] == 1
+            assert _close_code(k_ws, 2.0) == 4401
+            d_ws.send_text("still here")
+            assert d_ws.receive_json() == {"echo": "still here"}
+        runs = entered.read_text()
+        assert _dial_code(gated.browser(), url, headers=dict(origin),
+                          subprotocols=_plugin_protocols(k_unused)) == 4401
+        assert entered.read_text() == runs  # refused at the gate: the plugin never saw it
+        assert _dial_code(desk, url, headers=dict(origin), subprotocols=_plugin_protocols(mint(desk))) is None
+    finally:
+        web_server.app.router.routes[:] = routes
+        sys.modules.pop("hermes_dashboard_plugin_probe", None)
+
+
+@pytest.fixture
+def webapp(gated):
+    """``live_other`` relays from the gated Webapp: browsers there sign in, one device at a time."""
+    return gated
+
+
+def test_revoking_a_browser_closes_its_relayed_socket_and_refuses_its_relay_ticket(live_other, grants):
+    """A browser's socket through ``/api/relay/<connection>/`` to a saved gateway (a real one on a
+    loopback port) closes with 4401 when that browser is revoked, and a relay ticket it minted before
+    the revoke is refused without dialing the saved gateway; another browser's relayed socket keeps
+    carrying frames."""
+    import json
+
+    from tests.hermes_cli.test_webapp_gated_sign_out import WEBAPP
+
+    gated, connection_id, seen, _stop = live_other
+    app = gated.server.app
+    kiosk, desk = _kiosk_and_desk(gated)
+
+    def url(client):
+        minted = client.post("/api/webapp/socket-ticket?socket=relay")
+        assert minted.status_code == 200, minted.text
+        return (f"ws://hermes.lan:9120/api/relay/{connection_id}/api/audio/speak-stream"
+                f"?relay_ticket={minted.json()['ticket']}")
+    k_live, k_unused, d_live = url(kiosk), url(kiosk), url(desk)
+    with kiosk.websocket_connect(k_live, headers={"Origin": WEBAPP}) as k_ws, \
+            desk.websocket_connect(d_live, headers={"Origin": WEBAPP}) as d_ws:
+        for ws in (k_ws, d_ws):
+            ws.send_text(json.dumps({"hello": 1}))
+            assert json.loads(ws.receive_text()) == {"echo": {"hello": 1}}
+        kiosk_id = next(r["id"] for r in grants.inventory(app) if r["device"] == "Kiosk")
+        assert grants.revoke(app, kiosk_id)["closed_sockets"] == 1
+        assert _close_code(k_ws, 2.0) == 4401
+        assert _close_code(d_ws, 0.5) is None
+    # Dialed on a real listener: the in-process client stops the handler at its refusal, a server
+    # does not, so only a real one shows whether the revoked ticket went on to dial the saved gateway.
+    with _listening(app) as port:
+        dials = len(seen["dials"])
+        assert _real_dial(port, k_unused) == 403
+        with _real_dial(port, url(desk)) as d_ws:
+            d_ws.send(json.dumps({"hello": 2}))
+            assert json.loads(d_ws.recv(timeout=5)) == {"echo": {"hello": 2}}
+    # The desk's dial is the only one since: the revoked ticket never reached the saved gateway.
+    assert len(seen["dials"]) == dials + 1
+
+
+@contextlib.contextmanager
+def _listening(app):
+    """*app* on a real loopback port for the duration."""
+    import threading
+
+    import uvicorn
+
+    from tests.loopback_ports import listen_port
+    from tests.waiting import wait_until
+
+    port = listen_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, lifespan="off",
+                                           log_level="warning", ws="websockets"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    wait_until(lambda: server.started or not thread.is_alive(), timeout=15, what="the Webapp listening")
+    try:
+        yield port
+    finally:
+        server.should_exit = True
+        thread.join(10)
+
+
+def _real_dial(port, url):
+    """Dial *url* (named on the Webapp's own host) over the loopback *port*: the open connection, or
+    the HTTP status a refused handshake answered."""
+    import socket
+
+    from websockets.exceptions import InvalidStatus
+    from websockets.sync.client import connect
+    from websockets.typing import Origin
+
+    from tests.hermes_cli.test_webapp_gated_sign_out import WEBAPP
+
+    try:
+        return connect(url, sock=socket.create_connection(("127.0.0.1", port)), origin=Origin(WEBAPP),
+                       open_timeout=10)
+    except InvalidStatus as refused:
+        return refused.response.status_code

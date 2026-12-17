@@ -5114,7 +5114,7 @@ export interface ListedProfileRoom {
   profile: string
 }
 export interface CanonicalShellExecParams {
-  session_id: string
+  session_id?: string | null
   command: string
   profile?: string | null
 }
@@ -7823,7 +7823,7 @@ export interface CanonicalRpcMethods {
   'session.transcript': { params: StoredTranscriptParams; result: StoredTranscriptResult }
   /** The git checkouts this conversation and its subagents ran commands or edited files in, one row per (folder, lane); folders that no longer exist are omitted. */
   'session.worktrees': { params: CanonicalSessionParams; result: SessionWorktreesResult }
-  /** Ink ``!cmd`` / ``{!cmd}`` on the shared owner: one safe command for a local session, in its frozen launch cwd (``gateway/session_shell.py``). */
+  /** Ink ``!cmd`` / ``{!cmd}``, or a plugin's command with no session, on the shared owner: one safe command for a local session in its frozen launch cwd, else in the owner's cwd (``gateway/session_shell.py``). */
   'shell.exec': { params: CanonicalShellExecParams; result: ShellExecResult }
   /** Adopt a registered execution after verifying the live producer claim. */
   'worker.adopt': { params: WorkerScopeParams; result: WorkerExecution }

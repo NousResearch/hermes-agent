@@ -39,7 +39,14 @@ async def probe():
             receipt['ran'] = ran.get('result', ran.get('error'))
             dangerous = await rpc(ws, 'shell.exec', session_id=sid, command='rm -rf /')
             receipt['dangerous'] = dangerous.get('error', dangerous.get('result'))
-            receipt['sessionless'] = (await rpc(ws, 'shell.exec', command='pwd')).get('error', {}).get('code')
+            # A Desktop plugin has no session: the call it makes for ``!cmd`` output carries only a
+            # command, and the owner serves it in the owner's own cwd behind the same refusals.
+            sessionless = await rpc(ws, 'shell.exec', command='pwd')
+            receipt['sessionless'] = sessionless.get('result', sessionless.get('error'))
+            sessionless_dangerous = await rpc(ws, 'shell.exec', command='rm -rf /')
+            receipt['sessionless_dangerous'] = sessionless_dangerous.get('error', sessionless_dangerous.get('result'))
+            sessionless_empty = await rpc(ws, 'shell.exec', command='  ')
+            receipt['sessionless_empty'] = sessionless_empty.get('error', sessionless_empty.get('result'))
     finally:
         await stop_gateway_api(api)
     (home / 'receipt.json').write_text(json.dumps(receipt))

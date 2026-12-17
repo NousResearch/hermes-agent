@@ -38,6 +38,24 @@ def handlers(connection):
 
 def authorize(connection, ref, params, capability):
     connection.authority.authorize(connection.actor, ref, capability)
+    require_profile(connection, params)
+
+
+def authorize_unscoped(connection, ref, params, capability):
+    """A verb a plugin connection reaches without naming a session (``shell.exec`` from a Desktop
+    plugin, #143503): the same capability and the same profile scope as a session-scoped call, and
+    the same serving fence, with no session to look up."""
+    from gateway.session_authorities import require_serving
+    authority = connection.authority
+    require_serving(authority)
+    if connection.actor.profile_id != authority.profile_id or ref.profile_id != authority.profile_id:
+        raise AuthorityRefusal('profile_mismatch')
+    if capability not in connection.actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    require_profile(connection, params)
+
+
+def require_profile(connection, params):
     # The contract's ``profile`` is nullable; null means this owner, as an omitted key does.
     if params.get('profile') is not None:
         from hermes_cli.profiles import profile_matches_home

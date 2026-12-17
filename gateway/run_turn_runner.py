@@ -1194,10 +1194,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 persist_user_message_override = run_message[:-len(ctx.message) or None] + persist_user_message_override
             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
-            if _accepts_keyword(agent.run_conversation, "hold_silence_reply"):
-                from gateway.response_filters import silence_allowed
-                kwargs["hold_silence_reply"] = (ctx.source.platform == Platform.LOCAL and not ctx.mute_notification_reply
-                    and silence_allowed(ctx.persist_user_display_kind, ctx.reply_expected))
             from gateway.session_api_turn import api_execution
             api = api_execution.get()
             if api is not None and api.get('relay_metadata') and _accepts_keyword(agent.run_conversation, "relay_metadata"):
@@ -1243,6 +1239,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 # marker that follows a written reply on that reply, before transform/persistence.
                 agent._silence_marker_needs_reply = not silence_allowed(
                     ctx.persist_user_display_kind, ctx.reply_expected)
+                if (not agent._silence_marker_needs_reply and not ctx.mute_notification_reply
+                        and ctx.source.platform == Platform.LOCAL and _accepts_keyword(agent.run_conversation, "hold_silence_reply")):
+                    kwargs["hold_silence_reply"] = True
                 try:
                     result = agent.run_conversation(api_message, **kwargs)
                 finally:

@@ -12,9 +12,7 @@ import { $storedIdByRuntime } from './stored-id-by-runtime'
  * (the inline transcript panel is gone). Fed from two places:
  *
  * - live `todo` tool events (use-message-stream)
- * - stored-session hydration (desktop-controller) — but only when the list is
- *   still in flight, so reopening an old chat doesn't pin its finished plan
- *   above the composer forever.
+ * - session snapshots that restore work in flight or finish a live list.
  */
 export const $todosBySession = atom<Record<string, TodoItem[]>>({})
 export const $todoRevisionsBySession = atom<Record<string, number>>({})
@@ -59,8 +57,8 @@ export const $todoProgressBySession = computed(
 // history. Rehydration runs *after* a turn completes, so an active list (last
 // item still pending/in_progress) is stale — the turn ended without a final
 // `todo` update — and must NOT be re-pinned (that would undo the turn-end
-// clear and, because it's read back from history, resurrect on restart). Only
-// a finished list is restored, so its short linger shows the last checkmark.
+// clear and, because it's read back from history, resurrect on restart). A
+// finished list can still supply the last checkmark for an existing panel.
 // Returns null when there's nothing to restore (caller should clear).
 export function todosForHydration(todos: readonly TodoItem[] | null): TodoItem[] | null {
   return todos && !todoListActive(todos) ? [...todos] : null
@@ -109,6 +107,22 @@ function retainSessionTodos(sid: string, todos: TodoItem[]) {
   }
 }
 
+function sameChecklist(live: readonly TodoItem[], todos: readonly TodoItem[]) {
+  return (
+    live.length === todos.length &&
+    todos.every((item, index) => {
+      const previous = live[index]
+
+      return (
+        item.id === previous.id &&
+        item.content === previous.content &&
+        item.status === previous.status &&
+        item.parent === previous.parent
+      )
+    })
+  )
+}
+
 export function setSessionTodos(sid: string, todos: TodoItem[], revision?: null | number) {
   if (!sid) {
     return
@@ -123,10 +137,23 @@ export function setSessionTodos(sid: string, todos: TodoItem[], revision?: null 
     retainSessionTodos(sid, todos)
   }
 
+  const finished = !todoListActive(todos)
+
+  // The linger is for a live list's last checkmark. Resume and transcript
+  // refresh can replay the same result, sometimes without its revision.
+  // Keep it for review, but don't open a panel or restart its countdown.
+  if (finished) {
+    const live = getSessionTodos($todosBySession.get(), sid)
+
+    if (!live?.length || sameChecklist(live, todos)) {
+      return
+    }
+  }
+
   clearTimers.cancel(sid)
   $todosBySession.set({ ...$todosBySession.get(), [sid]: todos })
 
-  if (!todoListActive(todos)) {
+  if (finished) {
     clearTimers.schedule(sid, FINISHED_LINGER_MS, () => dropSessionTodos(sid, false))
   }
 }

@@ -245,8 +245,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('keeps an idle Todo snapshot for review when post-turn history refresh clears the live panel', async () => {
-  const todos = [{ id: 'next', content: 'Next task', status: 'in_progress' as const }]
+it.each(['in_progress', 'completed'])('keeps idle %s tasks review-only on history refresh', async status => {
+  const todos = [{ id: 'next', content: 'Next task', status }]
 
   const saved: SessionMessage[] = [
     ...history,
@@ -299,6 +299,7 @@ it('keeps an idle Todo snapshot for review when post-turn history refresh clears
     })
   })
   expect($retainedTodosBySession.get()[RUNTIME]).toEqual(todos)
+  expect($todosBySession.get()[RUNTIME]).toBeUndefined()
 
   // A legacy unversioned empty result is still an explicit clear. An older
   // revisioned snapshot must not keep the previous button pinned.

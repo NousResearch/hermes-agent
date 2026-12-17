@@ -110,6 +110,15 @@ export function autoFallbackMode(
   return LIVE_ENGINE_MODES.find(mode => !refused.includes(mode) && status?.engines[mode]?.available) ?? 'chained'
 }
 
+/** The live engine a conversation starts on now, or null for Voice Chat: the engine the backend
+ *  resolved, when it says that engine can start (an expired Nous login the call refreshes counts:
+ *  the start resolves it and reports a real refusal). */
+export function liveEngineToStart(status: null | VoiceLiveStatus = $voiceLiveStatus.get()): LiveEngineMode | null {
+  const mode = selectedVoiceChatMode(status)
+
+  return isLiveEngineMode(mode) && engineStatusFor(status, mode)?.available ? mode : null
+}
+
 /** What the user picked (`auto` stays `auto`): the checked row in the engine menu. */
 export function configuredVoiceChatMode(status: null | VoiceLiveStatus = $voiceLiveStatus.get()): VoiceChatMode {
   return status?.selected ?? 'chained'
@@ -157,7 +166,11 @@ async function writeVoiceConfig(key: string, value: string): Promise<null | Voic
   // The profile rides in the params too: on a backend shared by several
   // profiles an unscoped write edits its launch profile.
   const profile = activeGatewayProfileKey()
-  await requestGatewayForActiveRoute(profile, 'config.set', { key, profile, value })
+  await requestGatewayForActiveRoute(profile, 'config.set', {
+    key,
+    profile,
+    value
+  })
 
   writeEpoch += 1
   // A prewarmed grant carries the old engine's persona/voice.

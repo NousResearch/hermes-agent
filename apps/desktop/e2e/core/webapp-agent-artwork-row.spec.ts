@@ -170,6 +170,29 @@ function assertStackedStartAlignedWrap(m: ArtworkRowMeasurement, context: string
   }
 }
 
+type LayoutAssertion = (m: ArtworkRowMeasurement, context: string) => void
+
+// The layout each viewport width must show, without and with an uploaded photo. The full-width
+// Agent Settings page (chrome=false, HADESK-380) is a >= 42rem row from 1024px up. The orb plus
+// artwork, pet and upload actions (~28rem) fit beside the label there and on one stacked line
+// down to 768; with a photo the fourth action (~35rem) needs a ~48rem row beside the label, so
+// 1024 stacks on one line and 800/768 wrap. Phone widths always wrap, start-aligned (HADESK-394).
+const ARTWORK_ROW_LAYOUTS: {
+  width: number
+  noPhoto: LayoutAssertion
+  photo: LayoutAssertion
+  shot: (withPhoto: boolean) => boolean
+}[] = [
+  { width: 1440, noPhoto: assertSideBySideLayout, photo: assertSideBySideLayout, shot: () => false },
+  { width: 1280, noPhoto: assertSideBySideLayout, photo: assertSideBySideLayout, shot: () => true },
+  { width: 1024, noPhoto: assertSideBySideLayout, photo: assertStackedSingleRowLayout, shot: p => p },
+  { width: 900, noPhoto: assertStackedSingleRowLayout, photo: assertStackedSingleRowLayout, shot: p => p },
+  { width: 800, noPhoto: assertStackedSingleRowLayout, photo: assertStackedStartAlignedWrap, shot: () => false },
+  { width: 768, noPhoto: assertStackedSingleRowLayout, photo: assertStackedStartAlignedWrap, shot: () => false },
+  { width: 640, noPhoto: assertStackedStartAlignedWrap, photo: assertStackedStartAlignedWrap, shot: p => p },
+  { width: 390, noPhoto: assertStackedStartAlignedWrap, photo: assertStackedStartAlignedWrap, shot: p => p }
+]
+
 async function openGeneralSettingsInMode(page: Page, mode: 'dark' | 'light') {
   await page.setViewportSize({ height: 900, width: 1280 })
   await page.emulateMedia({ colorScheme: mode })
@@ -212,7 +235,7 @@ async function checkLocalizedLabels(page: Page) {
   const originalTexts = await page.evaluate(() => {
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('.agent-avatar-setting-actions button')]
     const prev = buttons.map(btn => btn.textContent ?? '')
-    const localized = ['Grafik auswählen', 'Foto hochladen', 'Foto entfernen']
+    const localized = ['Grafik auswählen', 'Haustier auswählen', 'Foto hochladen', 'Foto entfernen']
 
     buttons.forEach((btn, idx) => {
       if (localized[idx]) {
@@ -254,7 +277,8 @@ async function checkNameColorSheet(page: Page, mode: 'dark' | 'light', shotDir?:
   await waitForLayoutSettle(page, '.agent-sheet')
 
   const desktopSheet = await measureArtworkRow(page, '.agent-sheet .agent-avatar-setting')
-  assertStackedSingleRowLayout(desktopSheet, `${mode} sheet@1280 withPhoto`)
+  // The sheet is narrower than the orb plus four photo actions (~35rem): they wrap, start-aligned.
+  assertStackedStartAlignedWrap(desktopSheet, `${mode} sheet@1280 withPhoto`)
 
   if (shotDir) {
     await page.locator('.agent-sheet').screenshot({ path: join(shotDir, `sheet-withPhoto-${mode}-1280.png`) })
@@ -295,47 +319,13 @@ test('Agent Settings artwork actions stay aligned without right-aligned wrapping
           await setUploadedPhoto(page, withPhoto)
           const photoTag = withPhoto ? 'withPhoto' : 'noPhoto'
 
-          // Full-width Agent Settings page (chrome=false, HADESK-380): >= 42rem row width at 1024px+.
-          for (const width of [1440, 1280, 1024] as const) {
+          for (const { width, noPhoto, photo, shot } of ARTWORK_ROW_LAYOUTS) {
             await page.setViewportSize({ height: 900, width })
             await waitForLayoutSettle(page)
-            const m = await measureArtworkRow(page)
-            assertSideBySideLayout(m, `${mode}@${width} ${photoTag}`)
+            const assertLayout = withPhoto ? photo : noPhoto
+            assertLayout(await measureArtworkRow(page), `${mode}@${width} ${photoTag}`)
 
-            if (shotDir && (width === 1280 || (width === 1024 && withPhoto))) {
-              await page
-                .locator('.agent-settings-card')
-                .first()
-                .screenshot({ path: join(shotDir, `card-${photoTag}-${mode}-${width}.png`) })
-            }
-          }
-
-          for (const width of [900, 800, 768] as const) {
-            await page.setViewportSize({ height: 900, width })
-            await waitForLayoutSettle(page)
-            const m = await measureArtworkRow(page)
-            assertStackedSingleRowLayout(m, `${mode}@${width} ${photoTag}`)
-
-            if (shotDir && width === 900 && withPhoto) {
-              await page
-                .locator('.agent-settings-card')
-                .first()
-                .screenshot({ path: join(shotDir, `card-${photoTag}-${mode}-${width}.png`) })
-            }
-          }
-
-          for (const width of [640, 390] as const) {
-            await page.setViewportSize({ height: 900, width })
-            await waitForLayoutSettle(page)
-            const m = await measureArtworkRow(page)
-
-            if (withPhoto) {
-              assertStackedStartAlignedWrap(m, `${mode}@${width} ${photoTag}`)
-            } else {
-              assertStackedSingleRowLayout(m, `${mode}@${width} ${photoTag}`)
-            }
-
-            if (shotDir && withPhoto) {
+            if (shotDir && shot(withPhoto)) {
               await page
                 .locator('.agent-settings-card')
                 .first()

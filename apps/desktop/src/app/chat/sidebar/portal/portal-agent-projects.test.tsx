@@ -38,6 +38,7 @@ import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { $activeProjectId, $projectTree, $startWorkSessionRequest, setActiveProject } from '@/store/projects'
 import type * as ProjectsStore from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $userSessionOpenRevision, _resetUserSessionOpenForTests } from '@/store/session-open-intent'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -87,6 +88,8 @@ function renderProjectList(opts: {
   onNewSessionSplit?: NewSessionSplitHandler
   /** Render the project chats through the real row list, tag pills included. */
   sessionRows?: boolean
+  /** A text search or status filter: projects open on their matches (HADESK-792). */
+  searching?: boolean
   wrapper?: (props: { children: React.ReactNode }) => React.ReactElement
 }) {
   const owner = opts.owner ?? remoteOwner
@@ -160,7 +163,7 @@ function renderProjectList(opts: {
             </div>
           )
         }
-        searching={false}
+        searching={opts.searching ?? false}
         sessionsByProject={sessionsByProject}
       />
     </TooltipProvider>
@@ -205,6 +208,7 @@ afterEach(() => {
   $selectedStoredSessionId.set(null)
   $startWorkSessionRequest.set(null)
   $confirmRequest.set(null)
+  _resetUserSessionOpenForTests()
 })
 
 describe('PortalAgentProjects (HADESK-230)', () => {
@@ -351,6 +355,22 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     expect(agentPortalProjectsFor($portalAgentProjects.get(), remoteOwner).projects.map(p => p.id)).toContain('p_old')
   })
 
+  it('draws the default folder for a stored icon it cannot render (HADESK-811)', () => {
+    mergeBackendPortalProjects(remoteOwner, [
+      { created_at: 1, folders: [{ path: '/srv/t' }], icon: '🎯', id: 'p_emoji', name: 'Target', primary_path: '/srv/t' },
+      { created_at: 2, folders: [{ path: '/srv/u' }], icon: 'not-a-codicon', id: 'p_unknown', name: 'Unknown', primary_path: '/srv/u' },
+      { created_at: 3, folders: [{ path: '/srv/s' }], icon: 'squirrel', id: 'p_cli', name: 'Squirrel', primary_path: '/srv/s' }
+    ])
+
+    renderProjectList({})
+
+    const glyph = (name: RegExp) => screen.getByRole('button', { name }).querySelector('.portal-project-icon')
+    expect(glyph(/^Target/)?.classList.contains('codicon-folder')).toBe(true)
+    expect(glyph(/^Unknown/)?.classList.contains('codicon-folder')).toBe(true)
+    // A real codicon outside the picker's grid (set from the CLI) still draws as itself.
+    expect(glyph(/^Squirrel/)?.classList.contains('codicon-squirrel')).toBe(true)
+  })
+
   it('does not issue RPCs for local-only projects when expanded', () => {
     const localOwner = { connectionId: null, profile: 'default' }
     const created = createPortalProject(localOwner, 'Local scratch')!
@@ -363,6 +383,32 @@ describe('PortalAgentProjects (HADESK-230)', () => {
 
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'New chat' })).toBeTruthy()
+  })
+
+  it('lets a click collapse and reopen a project a search or filter opened, leaving its saved state alone (HADESK-792)', () => {
+    const localOwner = { connectionId: null, profile: 'default' }
+    const created = createPortalProject(localOwner, 'Local results')!
+    const match = makeSessionInfo({ id: 'hit-1', profile: 'default', title: 'Matching chat' })
+
+    renderProjectList({
+      agent: { ...remoteAgent, connectionId: null },
+      owner: localOwner,
+      searching: true,
+      sessionsByProject: new Map([[created.project.id, [match]]])
+    })
+
+    const row = screen.getByRole('button', { name: /^Local results/ })
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('Matching chat')).toBeTruthy()
+
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('Matching chat')).toBeNull()
+    expect($portalProjectExpanded.get()[created.project.id]).toBeUndefined()
+
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('Matching chat')).toBeTruthy()
   })
 
   it('shows persisted older-chat count on a collapsed local-only project after reload with zero fetches', () => {
@@ -456,13 +502,15 @@ describe('PortalAgentProjects New chat (HADESK-437)', () => {
       }
     ])
 
-  it('takes the main chat when the project New chat is clicked and main is empty', () => {
+  it('takes the main chat and marks it user-opened for a folder-backed project when main is empty', () => {
     projectWithPath()
     renderProjectList({})
+    const previousRevision = $userSessionOpenRevision.get()
 
     fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
 
     expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+    expect($userSessionOpenRevision.get()).toBeGreaterThan(previousRevision)
   })
 
   it('opens the project New chat as a tab once main already holds a chat', () => {

@@ -69,10 +69,7 @@ class _PendingClose:
 
 
 async def close_viewer_session(authority, session_id, reason):
-    """``session.detach {end_reason}`` left *session_id* without viewers: close it now, or once idle.
-    Its own async delegations end now, mid-turn too, as main's CLI exit and TUI close ended them
-    (#134889 LC-7); each returns as an interrupted completion, and ones its still-running turn starts
-    later are refused until a viewer attaches again. Other sessions' work is untouched."""
+    """``session.detach {end_reason}`` left *session_id* without viewers: close it now, or once idle."""
     live = authority.sessions[session_id]
     if live.subscribers:
         return  # a viewer attached while the detach was off the loop: nothing closes or ends
@@ -437,6 +434,18 @@ async def _run_close_lifecycle(authority, live, target, platform, reason):
     evict = getattr(runner, '_evict_cached_agent_at_boundary', None)
     if evict is not None:
         evict(live.route)
+    # Cache eviction is soft because a message session can resume. A viewer's explicit close is
+    # different: its finished, unobserved session must release the cua-driver immediately, not
+    # keep a process pair alive for the default 30-minute idle window (#146772). It runs under
+    # the profile that owns the session, as the turns that cached the driver did.
+    release_in_scope = getattr(runner, '_run_release_in_profile_scope', None)
+    if release_in_scope is not None:
+        from tools.computer_use.tool import release_computer_use_session  # health: allow PLC0415 -- gateway import stays free of the computer_use chain
+
+        try:
+            await asyncio.to_thread(release_in_scope, release_computer_use_session, (target,), live.route)
+        except Exception:
+            logger.warning('Failed to release computer_use for closed session %s', target, exc_info=True)
     finalize = getattr(runner, '_finalize_session_off_loop', None)
     if finalize is None:
         return

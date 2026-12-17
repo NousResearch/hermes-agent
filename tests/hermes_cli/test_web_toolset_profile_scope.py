@@ -97,7 +97,8 @@ def test_every_toolset_route_resolves_the_name_in_the_target_profile(client, met
 
 def test_an_unset_stt_provider_reports_what_autodetect_runs_in_that_profile(client, homes, monkeypatch):
     """Unset stt.provider is autodetect: the picker must name what a transcription would actually run
-    for THIS profile (a cloud key there wins over a missing local engine), not assume Local Whisper."""
+    for THIS profile, not assume Local Whisper: here nothing can run, and the profile's own Groq key
+    never counts (an unset provider never bills a paid API)."""
     _root, work = homes
     (work / ".env").write_text("GROQ_API_KEY=gsk-work\n", encoding="utf-8")
     for key in ("GROQ_API_KEY", "OPENAI_API_KEY", "VOICE_TOOLS_OPENAI_KEY", "MISTRAL_API_KEY", "XAI_API_KEY",
@@ -109,8 +110,22 @@ def test_an_unset_stt_provider_reports_what_autodetect_runs_in_that_profile(clie
     monkeypatch.setattr(transcriber, "_has_local_command", lambda: False)
     monkeypatch.setattr(transcriber, "_HAS_OPENAI", True)
 
-    assert client.get("/api/tools/toolsets/stt/config?profile=work").json()["stt_auto_provider"] == "groq"
+    assert client.get("/api/tools/toolsets/stt/config?profile=work").json()["stt_auto_provider"] == "none"
     assert client.get("/api/tools/toolsets/stt/config").json()["stt_auto_provider"] == "none"
+
+
+def test_local_browser_pick_beats_legacy_engine_on_first_profile_save(client, homes):
+    root, work = homes
+    before = _config(root)
+    (work / ".env").write_text("AGENT_BROWSER_ENGINE=lightpanda\nAGENT_BROWSER_HEADED=true\n", encoding="utf-8")
+
+    resp = client.put("/api/tools/toolsets/browser/provider?profile=work", json={"provider": "Local Browser"})
+    assert resp.status_code == 200, resp.text
+    saved = yaml.safe_load(_config(work))
+    assert "_config_version" in saved
+    assert saved["browser"]["engine"] == "auto"
+    assert saved["browser"]["headed"] is True  # unrelated legacy settings are still adopted
+    assert _config(root) == before
 
 
 def test_the_stt_pick_reports_the_keys_it_owns_and_what_it_wrote(client, homes):

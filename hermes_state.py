@@ -513,13 +513,12 @@ class _SessionDB:
         deleted_ids: "Optional[list]" = None, **filters: "Any",
     ) -> "int":
         from persistence.housekeeping.maintenance import PruneCriteria
-        from session_retention import after_sessions_removed
+        from session_retention import prune_with_cleanup
 
-        outcome = self._store.maintenance.prune_sessions(
-            older_than_days, source, criteria=PruneCriteria(**filters),
-            exclude_active_write_guards=exclude_active_write_guards, media_root=_media_root())
-        after_sessions_removed(self._store, self._store.scope.profile_dir, outcome.deleted_ids, reason="prune",
-                               sessions_dir=sessions_dir)
+        outcome = prune_with_cleanup(
+            self._store, self._store.scope.profile_dir, sessions_dir, older_than_days, source,
+            criteria=PruneCriteria(**filters), exclude_active_write_guards=exclude_active_write_guards,
+            media_root=_media_root())
         if deleted_ids is not None:
             deleted_ids.extend(outcome.deleted_ids)
         return outcome.count

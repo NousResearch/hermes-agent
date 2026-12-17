@@ -142,8 +142,9 @@ def _claim(sid: str, parent_agent: Any, auto: bool = False,
     if spec is None and record is not None:
         spec, err = _durable_spec(sid, record, parent_agent)
         if spec is None:
-            from agent.subagents.resumable import release
-            release(parent_agent, sid, record)
+            if not auto:  # the scheduler settles an automatic refusal against its original claim
+                from agent.subagents.resumable import release
+                release(parent_agent, sid, record)
             return None, None, err
     return (spec, record, None) if spec else (None, None, err)
 
@@ -250,7 +251,7 @@ def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent
         result, err = None, f"Could not continue subagent '{sid}': {exc}"
     if result is None:
         _release_resume(sid, spec)
-        if record is not None:
+        if record is not None and not auto:
             from agent.subagents.resumable import release
             release(parent_agent, sid, record)
         return tool_error(err)

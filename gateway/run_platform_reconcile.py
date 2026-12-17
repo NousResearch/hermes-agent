@@ -142,10 +142,12 @@ def _requirements_met(entry: Any) -> Optional[bool]:
     return False
 
 
-def platform_build_print(platform: Any, platform_config: Any, home: Optional[Path]) -> BuildPrint:
+def platform_build_print(platform: Any, platform_config: Any, home: Optional[Path], *,
+                         dotenv: Optional[dict] = None) -> BuildPrint:
     """The :class:`BuildPrint` of building ``platform`` from ``platform_config`` with ``home``'s ``.env``
-    (None: config only). Blocking (reads ``.env``, may resolve a deferred plugin entry, runs the entry's
-    requirements probe): run off-loop."""
+    (None: config only), or with ``dotenv``, the ``.env`` values already in the environment adapters
+    read. Blocking (reads ``.env``, may resolve a deferred plugin entry, runs the entry's requirements
+    probe): run off-loop."""
     from gateway.platform_registry import platform_registry
     from hermes_cli.plugins import settled_plugin_registrations
     # Read between sweeps: mid force-reload (another plugin installed or enabled) every plugin platform is
@@ -165,7 +167,9 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
     from hermes_cli.profile_channels import platform_env_prefixes
     skip = _runner_read_env(entry)
     prefixes = platform_env_prefixes(platform.value)
-    owned = {k: v for k, v in load_env_file(Path(home) / ".env").items()
+    if dotenv is None:
+        dotenv = load_env_file(Path(home) / ".env")
+    owned = {k: v for k, v in dotenv.items()
              if k.startswith(prefixes) and k not in skip and not k.startswith(tuple(f"{n}_" for n in skip))}
     return BuildPrint(config, _digest(owned), _requirements_met(entry), plugin)
 
@@ -276,6 +280,24 @@ def _credential_print(home: Path) -> str:
         return ""
 
 
+@dataclass(frozen=True)
+class BootPlatformBaseline:
+    """The launch profile's files as the gateway start's config read saw them: what the platform watcher
+    compares against once the runner runs. Taken just before that read, so an edit landing anywhere in
+    the boot after it (the plugin-recovery head start, MCP discovery) reads as a change."""
+    home: Path
+    credential_print: str
+    dotenv: dict
+    signature: tuple
+
+
+def boot_platform_baseline(home: Path) -> BootPlatformBaseline:
+    """Blocking."""
+    from gateway.run_profile_reconcile import profile_serve_signature
+    home = Path(home)
+    return BootPlatformBaseline(home, _credential_print(home), _read_dotenv(home), profile_serve_signature(home))
+
+
 def _dependency_blocked(config: Any) -> dict:
     """Blocking. Configured plugin platforms (activation evidence present) the config sweep left out
     because their dependency probe fails in this process: ``{name: why}``. A dependency installed after
@@ -362,6 +384,7 @@ class GatewayPlatformReconcileMixin:
     """Per-profile platform adapter reconcile (primary and multiplexed secondaries)."""
 
     _primary_platform_signature: Optional[tuple] = None
+    _boot_platform_baseline: Optional[BootPlatformBaseline] = None  # the gateway start's, before its config read
     _primary_platform_plan: Optional[PlatformPlan] = None
     _primary_credential_print: Optional[str] = None
     _primary_dotenv: Optional[dict] = None  # the .env values the last read put into os.environ (standalone)
@@ -385,14 +408,18 @@ class GatewayPlatformReconcileMixin:
     # ── triggers ─────────────────────────────────────────────────────────────────────────────────
 
     async def _note_boot_platform_signature(self) -> None:
-        """Startup, before any adapter is built: the files the boot config was just read from are the
-        baseline, so an edit landing during a slow startup reads as a change at the watcher's start."""
-        from gateway.run_profile_reconcile import profile_serve_signature
+        """Startup, before any adapter is built: the files the boot config was read from are the baseline,
+        so an edit landing during a slow startup reads as a change at the watcher's start. The gateway
+        start took them just before its read; a runner started some other way reads them now."""
+        from hermes_constants import hermes_home_key
         home = self._primary_platform_home()
         with _log_suppressed(logging.DEBUG, "primary platform baseline failed", exc_info=True):
-            self._primary_credential_print = await asyncio.to_thread(_credential_print, home)
-            self._primary_dotenv = await asyncio.to_thread(_read_dotenv, home)
-            self._primary_platform_signature = await asyncio.to_thread(profile_serve_signature, home)
+            baseline = self._boot_platform_baseline
+            if baseline is None or hermes_home_key(baseline.home) != hermes_home_key(home):
+                baseline = await asyncio.to_thread(boot_platform_baseline, home)
+            self._primary_credential_print = baseline.credential_print
+            self._primary_dotenv = baseline.dotenv
+            self._primary_platform_signature = baseline.signature
 
     def _primary_config_is_file_backed(self) -> bool:
         """Only a config ``load_gateway_config()`` produced belongs to this home's config.yaml/.env.
@@ -593,7 +620,9 @@ class GatewayPlatformReconcileMixin:
             from gateway.run import _profile_runtime_scope
             with _profile_runtime_scope(home):
                 return platform_build_print(platform, platform_config, home)
-        return platform_build_print(platform, platform_config, home)
+        # Standalone adapters read os.environ: hash the .env values the last read put there (boot's are
+        # the baseline's), not the file now, or an edit since that read is in the print and no adapter.
+        return platform_build_print(platform, platform_config, home, dotenv=self._primary_dotenv)
 
     async def _prepare_primary_adapter(self, platform, platform_config, build_print: BuildPrint):
         """Create + wire one primary adapter (no connect): boot's per-platform step, shared with a
@@ -854,6 +883,22 @@ class GatewayPlatformReconcileMixin:
             built.pop(platform, None)
             logger.info("Platform reconcile: %s %s (profile: %s)", platform.value,
                         "restarting" if platform in plan.restart else "stopped", profile_name)
+        self._disown_removed_secondary_bots(profile_name, wanted)
+
+    def _disown_removed_secondary_bots(self, profile_name: str, wanted: dict) -> None:
+        """The profile's bot ownership outlives a disconnect (cron and delivery keep its routed homes off
+        the primary's bot meanwhile), not the bot's removal from its config: drop the record for a bot the
+        config no longer wants once nothing runs, is queued or still holds its claim. A held one (a fatal
+        teardown, a cancelled reconnect still settling) gets a rescan when its hold is released."""
+        held = {*(getattr(self, "_secondary_held_claims", None) or {}),
+                *(key for _owner, key, _claims in (getattr(self, "_teardown_held_claims", None) or {}).values())}
+        running = self._secondary_running_platforms(profile_name)
+        owned = (getattr(self, "_profile_bot_platforms", None) or {}).get(profile_name) or set()
+        for platform in owned - wanted.keys() - running:
+            if (profile_name, platform) in held:
+                self._rescan_on_release.add((profile_name, platform))  # ty: ignore[missing-attribute]
+            else:
+                self._disown_secondary_platform(profile_name, platform)  # ty: ignore[missing-attribute]
 
     async def _retire_secondary_platform(self, profile_name, profile_home, platform, queued, claimed) -> None:
         from gateway.run import _profile_runtime_scope
@@ -862,11 +907,17 @@ class GatewayPlatformReconcileMixin:
             task.cancel()  # awaited: its claim hold must be gone before the rebuild below
             _done, unsettled = await asyncio.wait([task], timeout=self._adapter_disconnect_timeout_secs())
             if unsettled:
-                # Still releasing (its hold blocks the rebuild below): rebuild once it settles.
+                # Still releasing (its hold blocks the rebuild below): rebuild once it settles. When the
+                # task holds the claim its release is that moment, and it already brings a rescan.
                 logger.info("Platform reconcile: %s reconnect still settling; rebuilding when it does "
                             "(profile: %s)", platform.value, profile_name)
-                task.add_done_callback(
-                    lambda _t: self._schedule_platform_reconcile(profile_name, "reconnect-settled"))
+                key = (profile_name, platform)
+                hold = (getattr(self, "_secondary_held_claims", None) or {}).get(key)
+                if hold is not None and hold[0] is task:
+                    self._rescan_on_release.add(key)  # ty: ignore[missing-attribute]
+                else:
+                    task.add_done_callback(
+                        lambda _t: self._schedule_platform_reconcile(profile_name, "reconnect-settled"))
         profile_map = self._profile_adapters.get(profile_name) or {}
         adapter = profile_map.get(platform)
         if adapter is None:

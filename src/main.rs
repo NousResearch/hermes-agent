@@ -101,6 +101,11 @@ pub(crate) enum Command {
     /// Manage persisted chat sessions and backups.
     #[command(subcommand)]
     Sessions(SessionsCommand),
+    /// Inspect and roll back shadow-git workspace checkpoints.
+    #[command(subcommand)]
+    Checkpoints(CheckpointsCommand),
+    /// Show a concise, secret-free summary of installed tool interceptors.
+    Hooks,
     /// Discover and manage reusable skills.
     #[command(subcommand)]
     Skills(SkillsCommand),
@@ -262,10 +267,32 @@ pub(crate) enum SessionsCommand {
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
     },
+    /// Compact a persisted session transcript to reclaim context window space.
+    Compress {
+        /// Session identifier.
+        id: String,
+    },
     /// Write a consistent SQLite backup to a destination path.
     Backup {
         /// Destination file path.
         dest: PathBuf,
+    },
+}
+
+/// Workspace checkpoint commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum CheckpointsCommand {
+    /// List workspace checkpoints recorded for a session.
+    List {
+        /// Session identifier.
+        session_id: String,
+    },
+    /// Roll back the current workspace to a prior checkpoint (latest when omitted).
+    Rollback {
+        /// Session identifier.
+        session_id: String,
+        /// Optional checkpoint identifier; defaults to the latest checkpoint for the session.
+        checkpoint_id: Option<String>,
     },
 }
 

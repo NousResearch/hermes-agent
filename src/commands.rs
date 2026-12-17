@@ -1,5 +1,6 @@
 //! Command dispatch for interactive chat, headless turns, and management surfaces.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -9,7 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
-use hermes_agent::{AllowAllApprovalHandler, ApprovalHandler, DenyAllApprovalHandler};
+use hermes_agent::{
+    AIAgent, AllowAllApprovalHandler, ApprovalHandler, CheckpointInfo, CheckpointManager,
+    DEFAULT_MAX_CHECKPOINTS, DenyAllApprovalHandler,
+};
 use hermes_core::{
     ApprovalMode, GatewayConfig, HermesConfig, HermesError, HermesResult, Message, Role,
     SecretScope, SessionId, SessionMetadata, ThemeName,
@@ -30,15 +34,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::app::{
-    AgentJobExecutor, Environment, build_full_native_registry, ensure_session, initial_tui_state,
-    resolve_home, resolve_web_dist_dir, selected_theme,
+    AgentJobExecutor, Environment, build_full_native_registry, canonical_workspace, ensure_session,
+    initial_tui_state, resolve_home, resolve_web_dist_dir, selected_theme,
 };
 use crate::driver::{AgentTuiDriver, InteractiveApprovalHandler};
 use crate::output::{Printer, redact_display_text, redact_value, redacted_config_value};
 use crate::{
-    ChatArguments, Cli, Command, ConfigCommand, CronCommand, GatewayCommand, McpCommand,
-    MemoryCommand, ModelCommand, SessionExportFormat, SessionsCommand, SkillsCommand, ThemeCommand,
-    ToolsCommand, commands_extra, doctor,
+    ChatArguments, CheckpointsCommand, Cli, Command, ConfigCommand, CronCommand, GatewayCommand,
+    McpCommand, MemoryCommand, ModelCommand, SessionExportFormat, SessionsCommand, SkillsCommand,
+    ThemeCommand, ToolsCommand, commands_extra, doctor,
 };
 
 /// Maximum Unicode scalar values accepted for `sessions fork --title`.
@@ -47,6 +51,8 @@ const MAX_FORK_TITLE_CHARS: usize = 128;
 const MAX_SESSION_EXPORT_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum messages fetched per `sessions export` query.
 const MAX_SESSION_EXPORT_MESSAGES: usize = 10_000;
+/// Maximum Unicode scalar values preserved in redacted CLI error messages.
+const MAX_CLI_ERROR_CHARS: usize = 256;
 
 /// Execute parsed CLI arguments using `output` for all normal command output.
 pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<()> {
@@ -57,7 +63,9 @@ pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<(
         Some(Command::Model(command)) => run_model(cli, command, &mut printer),
         Some(Command::Tools(command)) => run_tools(cli, command, &mut printer),
         Some(Command::Config(command)) => run_config(cli, command, &mut printer),
-        Some(Command::Sessions(command)) => run_sessions(cli, command, &mut printer),
+        Some(Command::Sessions(command)) => run_sessions(cli, command, &mut printer).await,
+        Some(Command::Checkpoints(command)) => run_checkpoints(cli, command, &mut printer).await,
+        Some(Command::Hooks) => run_hooks(cli, &mut printer),
         Some(Command::Skills(command)) => run_skills(cli, command, &mut printer).await,
         Some(Command::Memory(command)) => run_memory(cli, command, &mut printer),
         Some(Command::Cron(command)) => run_cron(cli, command, &mut printer).await,
@@ -416,7 +424,7 @@ fn run_config(cli: &Cli, command: &ConfigCommand, printer: &mut Printer<'_>) -> 
     }
 }
 
-fn run_sessions(
+async fn run_sessions(
     cli: &Cli,
     command: &SessionsCommand,
     printer: &mut Printer<'_>,
@@ -514,10 +522,284 @@ fn run_sessions(
             &environment.secrets,
             printer,
         ),
+        SessionsCommand::Compress { id } => {
+            let trimmed_id = validate_identifier(id, "session id")?;
+            let session_id = SessionId(trimmed_id.to_owned());
+            if store.get_session(&session_id)?.is_none() {
+                let safe_id = scrub_cli_text(trimmed_id, &environment.secrets, true);
+                return Err(HermesError::NotFound(format!("session {safe_id}")));
+            }
+            drop(store);
+            let runtime = environment
+                .build_agent_with_approval(cli, Arc::new(DenyAllApprovalHandler))
+                .await?;
+            run_session_compress(&runtime.agent, &session_id, &environment.secrets, printer).await
+        }
         SessionsCommand::Backup { dest } => {
             store.backup_to(dest)?;
             mutation_result(printer, "backed_up", &dest.display().to_string())
         }
+    }
+}
+
+async fn run_session_compress(
+    agent: &AIAgent,
+    session_id: &SessionId,
+    secrets: &SecretScope,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let outcome = agent
+        .compact_session(session_id, cancel_rx)
+        .await
+        .map_err(|err| redact_cli_error(err, secrets))?;
+    render_compression_outcome(
+        session_id.as_str(),
+        outcome.compressed,
+        outcome.before_messages,
+        outcome.after_messages,
+        secrets,
+        printer,
+    )
+}
+
+fn render_compression_outcome(
+    session_id: &str,
+    compressed: bool,
+    before_messages: usize,
+    after_messages: usize,
+    secrets: &SecretScope,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let safe_id = scrub_cli_text(session_id, secrets, true);
+    if printer.json {
+        printer.value(&json!({
+            "session_id": safe_id,
+            "compressed": compressed,
+            "before_messages": before_messages,
+            "after_messages": after_messages,
+        }))
+    } else if compressed {
+        printer.line(&format!(
+            "Compacted session {safe_id}: {before_messages} -> {after_messages} messages."
+        ))
+    } else {
+        printer.line(&format!(
+            "Session {safe_id} did not require compaction ({before_messages} messages)."
+        ))
+    }
+}
+
+fn cmp_checkpoint(left: &CheckpointInfo, right: &CheckpointInfo) -> Ordering {
+    left.turn
+        .cmp(&right.turn)
+        .then_with(|| left.created_at_epoch_secs.cmp(&right.created_at_epoch_secs))
+        .then_with(|| left.id.cmp(&right.id))
+}
+
+async fn run_checkpoints(
+    cli: &Cli,
+    command: &CheckpointsCommand,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    match command {
+        CheckpointsCommand::List { session_id } => {
+            let _ = validate_identifier(session_id, "session id")?;
+        }
+        CheckpointsCommand::Rollback {
+            session_id,
+            checkpoint_id,
+        } => {
+            let _ = validate_identifier(session_id, "session id")?;
+            if let Some(raw_checkpoint) = checkpoint_id.as_deref() {
+                let _ = validate_identifier(raw_checkpoint, "checkpoint id")?;
+            }
+        }
+    }
+    let environment = Environment::load(cli)?;
+    let _config = environment.effective_config(cli)?;
+    let manager = CheckpointManager::new(
+        environment.home.root().to_path_buf(),
+        DEFAULT_MAX_CHECKPOINTS,
+    )
+    .map_err(|err| redact_checkpoint_error(err, &environment.secrets))?;
+    let workspace =
+        canonical_workspace().map_err(|err| redact_checkpoint_error(err, &environment.secrets))?;
+    match command {
+        CheckpointsCommand::List { session_id } => {
+            run_checkpoints_list(
+                Some(&manager),
+                &workspace,
+                session_id,
+                &environment.secrets,
+                printer,
+            )
+            .await
+        }
+        CheckpointsCommand::Rollback {
+            session_id,
+            checkpoint_id,
+        } => {
+            run_checkpoints_rollback(
+                Some(&manager),
+                &workspace,
+                session_id,
+                checkpoint_id.as_deref(),
+                &environment.secrets,
+                printer,
+            )
+            .await
+        }
+    }
+}
+
+async fn run_checkpoints_list(
+    checkpoints: Option<&CheckpointManager>,
+    workspace: &Path,
+    session_id: &str,
+    secrets: &SecretScope,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let trimmed_session = validate_identifier(session_id, "session id")?;
+    let Some(manager) = checkpoints else {
+        return Err(HermesError::Validation(
+            "checkpoints are not configured for this profile".to_owned(),
+        ));
+    };
+    let mut entries = manager
+        .list(workspace, trimmed_session)
+        .await
+        .map_err(|err| redact_checkpoint_error(err, secrets))?;
+    entries.sort_by(cmp_checkpoint);
+    let safe_session = scrub_cli_text(trimmed_session, secrets, true);
+    let rows: Vec<Value> = entries
+        .iter()
+        .map(|entry| {
+            json!({
+                "id": scrub_cli_text(&entry.id, secrets, true),
+                "turn": entry.turn,
+                "created_at_epoch_secs": entry.created_at_epoch_secs,
+                "summary": scrub_cli_text(&entry.summary, secrets, true),
+            })
+        })
+        .collect();
+    if printer.json {
+        return printer.value(&json!({
+            "session_id": safe_session,
+            "checkpoints": rows,
+            "count": rows.len(),
+        }));
+    }
+    if entries.is_empty() {
+        return printer.line(&format!("No checkpoints found for session {safe_session}."));
+    }
+    for entry in &entries {
+        let safe_id = scrub_cli_text(&entry.id, secrets, true);
+        let safe_summary = scrub_cli_text(&entry.summary, secrets, true);
+        if safe_summary.is_empty() {
+            printer.line(&format!(
+                "{safe_id}  turn {}  {}",
+                entry.turn, entry.created_at_epoch_secs
+            ))?;
+        } else {
+            printer.line(&format!(
+                "{safe_id}  turn {}  {}  {safe_summary}",
+                entry.turn, entry.created_at_epoch_secs
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+async fn run_checkpoints_rollback(
+    checkpoints: Option<&CheckpointManager>,
+    workspace: &Path,
+    session_id: &str,
+    checkpoint_id: Option<&str>,
+    secrets: &SecretScope,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let trimmed_session = validate_identifier(session_id, "session id")?;
+    let explicit_id = match checkpoint_id {
+        Some(raw) => Some(validate_identifier(raw, "checkpoint id")?),
+        None => None,
+    };
+    let Some(manager) = checkpoints else {
+        return Err(HermesError::Validation(
+            "checkpoints are not configured for this profile".to_owned(),
+        ));
+    };
+    let safe_session = scrub_cli_text(trimmed_session, secrets, true);
+    let target_id = if let Some(explicit) = explicit_id {
+        explicit.to_owned()
+    } else {
+        let latest = manager
+            .list(workspace, trimmed_session)
+            .await
+            .map_err(|err| redact_checkpoint_error(err, secrets))?
+            .into_iter()
+            .max_by(cmp_checkpoint);
+        let Some(latest) = latest else {
+            return Err(HermesError::NotFound(format!(
+                "no checkpoints found for session {safe_session}"
+            )));
+        };
+        latest.id
+    };
+    let restored = manager
+        .rollback(workspace, trimmed_session, &target_id)
+        .await
+        .map_err(|err| redact_checkpoint_error(err, secrets))?;
+    let safe_id = scrub_cli_text(&restored.id, secrets, true);
+    if printer.json {
+        printer.value(&json!({
+            "session_id": safe_session,
+            "checkpoint_id": safe_id,
+            "turn": restored.turn,
+            "restored": true,
+        }))
+    } else {
+        printer.line(&format!(
+            "Rolled back workspace to checkpoint {safe_id} (turn {}).",
+            restored.turn
+        ))
+    }
+}
+
+fn run_hooks(cli: &Cli, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let environment = Environment::load(cli)?;
+    let _config = environment.effective_config(cli)?;
+    // `src/app.rs::build_agent_inner` does not currently register custom tool
+    // interceptors or attach a `PlanMode` gate, and `HermesConfig` defines no
+    // hook entries; keep `hermes hooks` strictly read-only without building an
+    // agent so it never spawns MCP servers or requires provider credentials.
+    render_hooks_summary(0, false, false, printer)
+}
+
+fn render_hooks_summary(
+    total: usize,
+    has_plan: bool,
+    plan_active: bool,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let custom = total.saturating_sub(usize::from(has_plan));
+    let plan_gate = if !has_plan {
+        "unconfigured"
+    } else if plan_active {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    if printer.json {
+        printer.value(&json!({
+            "total_interceptors": total,
+            "custom_interceptors": custom,
+            "plan_gate": plan_gate,
+        }))
+    } else {
+        printer.line(&format!(
+            "Tool interceptors: {total} total ({custom} custom) | plan gate: {plan_gate}"
+        ))
     }
 }
 
@@ -1095,6 +1377,70 @@ fn scrub_cli_text(text: &str, secrets: &SecretScope, inline: bool) -> String {
         })
         .collect();
     redact_display_text(&stripped, secrets)
+}
+
+fn validate_identifier<'a>(raw: &'a str, label: &str) -> HermesResult<&'a str> {
+    if raw
+        .chars()
+        .any(|character| character.is_control() || is_bidi_char(character))
+    {
+        return Err(HermesError::Validation(format!(
+            "{label} must not contain control or bidi characters"
+        )));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(HermesError::Validation(format!(
+            "{label} must not be empty"
+        )));
+    }
+    Ok(trimmed)
+}
+
+fn scrub_error_text(text: &str, secrets: &SecretScope) -> String {
+    scrub_cli_text(text, secrets, true)
+        .chars()
+        .take(MAX_CLI_ERROR_CHARS)
+        .collect()
+}
+
+fn redact_cli_error(error: HermesError, secrets: &SecretScope) -> HermesError {
+    match error {
+        HermesError::Config(msg) => HermesError::Config(scrub_error_text(&msg, secrets)),
+        HermesError::Io(err) => HermesError::Io(std::io::Error::new(
+            err.kind(),
+            scrub_error_text(&err.to_string(), secrets),
+        )),
+        HermesError::Serialization(msg) => {
+            HermesError::Serialization(scrub_error_text(&msg, secrets))
+        }
+        HermesError::NotFound(msg) => HermesError::NotFound(scrub_error_text(&msg, secrets)),
+        HermesError::Security(msg) => HermesError::Security(scrub_error_text(&msg, secrets)),
+        HermesError::Provider(msg) => HermesError::Provider(scrub_error_text(&msg, secrets)),
+        HermesError::Tool(msg) => HermesError::Tool(scrub_error_text(&msg, secrets)),
+        HermesError::Storage(msg) => HermesError::Storage(scrub_error_text(&msg, secrets)),
+        HermesError::Conflict(msg) => HermesError::Conflict(scrub_error_text(&msg, secrets)),
+        HermesError::Protocol(msg) => HermesError::Protocol(scrub_error_text(&msg, secrets)),
+        HermesError::Validation(msg) => HermesError::Validation(scrub_error_text(&msg, secrets)),
+        HermesError::Cancelled(msg) => HermesError::Cancelled(scrub_error_text(&msg, secrets)),
+        HermesError::Timeout(msg) => HermesError::Timeout(scrub_error_text(&msg, secrets)),
+    }
+}
+
+fn redact_checkpoint_error(error: HermesError, secrets: &SecretScope) -> HermesError {
+    let redacted = redact_cli_error(error, secrets);
+    match redacted {
+        HermesError::Tool(_) => {
+            tracing::warn!(error = %redacted, "checkpoint operation failed");
+            HermesError::Tool("Checkpoint operation failed.".to_owned())
+        }
+        HermesError::Io(ref err) => {
+            let kind = err.kind();
+            tracing::warn!(error = %redacted, "checkpoint operation failed");
+            HermesError::Io(std::io::Error::new(kind, "Checkpoint operation failed."))
+        }
+        other => other,
+    }
 }
 
 fn validate_fork_title(title: Option<&str>) -> HermesResult<Option<String>> {
@@ -2898,5 +3244,404 @@ mod cli_parity_tests {
         assert!(!text_out.contains(PATTERN_SECRET), "{text_out}");
         assert!(!text_out.contains(raw_prompt), "{text_out}");
         assert!(text_out.contains(&job.id), "{text_out}");
+    }
+
+    #[test]
+    fn cli_parses_sessions_compress_checkpoints_and_hooks() {
+        let compress_cli =
+            Cli::try_parse_from(["hermes", "--json", "sessions", "compress", "sess-9"]).unwrap();
+        assert!(compress_cli.json);
+        assert!(matches!(
+            compress_cli.command,
+            Some(Command::Sessions(SessionsCommand::Compress { ref id })) if id == "sess-9"
+        ));
+
+        let list_cli = Cli::try_parse_from(["hermes", "checkpoints", "list", "sess-9"]).unwrap();
+        assert!(matches!(
+            list_cli.command,
+            Some(Command::Checkpoints(CheckpointsCommand::List { ref session_id }))
+                if session_id == "sess-9"
+        ));
+
+        let rollback_latest =
+            Cli::try_parse_from(["hermes", "checkpoints", "rollback", "sess-9"]).unwrap();
+        assert!(matches!(
+            rollback_latest.command,
+            Some(Command::Checkpoints(CheckpointsCommand::Rollback {
+                ref session_id,
+                checkpoint_id: None,
+            })) if session_id == "sess-9"
+        ));
+
+        let rollback_specific =
+            Cli::try_parse_from(["hermes", "checkpoints", "rollback", "sess-9", "1-0"]).unwrap();
+        assert!(matches!(
+            rollback_specific.command,
+            Some(Command::Checkpoints(CheckpointsCommand::Rollback {
+                ref session_id,
+                ref checkpoint_id,
+            })) if session_id == "sess-9" && checkpoint_id.as_deref() == Some("1-0")
+        ));
+
+        let hooks_cli = Cli::try_parse_from(["hermes", "--json", "hooks"]).unwrap();
+        assert!(hooks_cli.json);
+        assert!(matches!(hooks_cli.command, Some(Command::Hooks)));
+    }
+
+    #[tokio::test]
+    async fn sessions_compress_validates_id_checks_missing_and_renders_counts_only() {
+        let (dir, home, store) = seed_test_profile();
+
+        for bad in ["", "   ", "sess\x001", "sess\u{202e}1"] {
+            let cli = test_cli(&dir, &["sessions", "compress", bad]);
+            let mut buf = Vec::new();
+            assert!(matches!(
+                execute(&cli, &mut buf).await.unwrap_err(),
+                HermesError::Validation(_)
+            ));
+        }
+
+        let missing_id = format!("missing-{OPAQUE_SECRET}");
+        let missing_cli = test_cli(&dir, &["sessions", "compress", &missing_id]);
+        let mut buf = Vec::new();
+        let err = execute(&missing_cli, &mut buf).await.unwrap_err();
+        assert!(matches!(err, HermesError::NotFound(_)));
+        assert!(!err.to_string().contains(OPAQUE_SECRET), "{err}");
+
+        // Exercise real `run_session_compress` with a deterministic 1-message session (no network).
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("OPENAI_API_KEY", OPAQUE_SECRET).unwrap();
+        let secrets = Arc::new(secrets);
+        let workspace = dir.path().join("ws");
+        fs::create_dir_all(&workspace).unwrap();
+        insert_sample_session(&store, "sess-compact", "Compact test", "hermes");
+        let agent = AIAgent::new(
+            hermes_agent::AgentConfig {
+                config: HermesConfig::default(),
+                context_window: 128_000,
+                workspace_root: workspace.clone(),
+                home: home.clone(),
+            },
+            Arc::new(hermes_providers::types::MockProvider::new(Vec::new())),
+            Arc::new(hermes_tools::build_default_registry()),
+            Arc::clone(&store),
+            Arc::new(hermes_skills::SkillManager::new(&home, Vec::new())),
+            Arc::clone(&secrets),
+            Arc::new(DenyAllApprovalHandler),
+            Arc::new(hermes_terminal::LocalTerminal::new(workspace.clone())),
+            Arc::new(hermes_terminal::BackgroundProcessRegistry::new(&workspace)),
+            Vec::new(),
+        )
+        .unwrap();
+
+        let mut json_buf = Vec::new();
+        let mut json_printer = Printer::new(&mut json_buf, true);
+        run_session_compress(
+            &agent,
+            &SessionId("sess-compact".to_owned()),
+            &secrets,
+            &mut json_printer,
+        )
+        .await
+        .unwrap();
+        let parsed: Value = serde_json::from_slice(&json_buf).unwrap();
+        assert_eq!(parsed["session_id"], "sess-compact");
+        assert_eq!(parsed["compressed"], false);
+        assert_eq!(parsed["before_messages"], 0);
+        assert_eq!(parsed["after_messages"], 0);
+        assert!(parsed.get("note").is_none());
+
+        let mut text_buf = Vec::new();
+        let mut text_printer = Printer::new(&mut text_buf, false);
+        render_compression_outcome("sess-compact", true, 12, 4, &secrets, &mut text_printer)
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(text_buf).unwrap().trim(),
+            "Compacted session sess-compact: 12 -> 4 messages."
+        );
+
+        let mut noop_buf = Vec::new();
+        let mut noop_printer = Printer::new(&mut noop_buf, false);
+        render_compression_outcome("sess-compact", false, 2, 2, &secrets, &mut noop_printer)
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(noop_buf).unwrap().trim(),
+            "Session sess-compact did not require compaction (2 messages)."
+        );
+    }
+
+    #[tokio::test]
+    async fn checkpoints_reject_invalid_ids_and_unconfigured_or_empty() {
+        let (dir, home, _store) = seed_test_profile();
+        let workspace = dir.path().join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("OPENAI_API_KEY", OPAQUE_SECRET).unwrap();
+
+        // Reject blank and control/bidi session IDs and checkpoint IDs.
+        for bad_session in ["", "   ", "sess\n1", "sess\u{202e}1"] {
+            let mut buf = Vec::new();
+            let mut printer = Printer::new(&mut buf, false);
+            assert!(matches!(
+                run_checkpoints_list(None, &workspace, bad_session, &secrets, &mut printer)
+                    .await
+                    .unwrap_err(),
+                HermesError::Validation(_)
+            ));
+            let mut buf = Vec::new();
+            let mut printer = Printer::new(&mut buf, false);
+            assert!(matches!(
+                run_checkpoints_rollback(
+                    None,
+                    &workspace,
+                    bad_session,
+                    None,
+                    &secrets,
+                    &mut printer,
+                )
+                .await
+                .unwrap_err(),
+                HermesError::Validation(_)
+            ));
+        }
+        for bad_cp in ["", "   ", "1-0\n", "1-0\x00", "1-0\u{202e}"] {
+            let mut buf = Vec::new();
+            let mut printer = Printer::new(&mut buf, false);
+            assert!(matches!(
+                run_checkpoints_rollback(
+                    None,
+                    &workspace,
+                    "sess-cp",
+                    Some(bad_cp),
+                    &secrets,
+                    &mut printer,
+                )
+                .await
+                .unwrap_err(),
+                HermesError::Validation(_)
+            ));
+        }
+
+        // Unconfigured checkpoints manager fails closed with Validation.
+        let mut buf = Vec::new();
+        let mut printer = Printer::new(&mut buf, false);
+        assert!(matches!(
+            run_checkpoints_list(None, &workspace, "sess-cp", &secrets, &mut printer)
+                .await
+                .unwrap_err(),
+            HermesError::Validation(_)
+        ));
+        let mut buf = Vec::new();
+        let mut printer = Printer::new(&mut buf, false);
+        assert!(matches!(
+            run_checkpoints_rollback(None, &workspace, "sess-cp", None, &secrets, &mut printer)
+                .await
+                .unwrap_err(),
+            HermesError::Validation(_)
+        ));
+
+        // Empty manager returns empty list and NotFound rollback without creating store dirs.
+        let manager =
+            CheckpointManager::new(home.root().to_path_buf(), DEFAULT_MAX_CHECKPOINTS).unwrap();
+        let mut empty_text = Vec::new();
+        let mut printer = Printer::new(&mut empty_text, false);
+        run_checkpoints_list(
+            Some(&manager),
+            &workspace,
+            "sess-cp",
+            &secrets,
+            &mut printer,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(empty_text).unwrap().trim(),
+            "No checkpoints found for session sess-cp."
+        );
+        let mut empty_json = Vec::new();
+        let mut printer = Printer::new(&mut empty_json, true);
+        run_checkpoints_list(
+            Some(&manager),
+            &workspace,
+            "sess-cp",
+            &secrets,
+            &mut printer,
+        )
+        .await
+        .unwrap();
+        let parsed_empty: Value = serde_json::from_slice(&empty_json).unwrap();
+        assert_eq!(parsed_empty["count"], 0);
+        assert_eq!(parsed_empty["checkpoints"].as_array().unwrap().len(), 0);
+        let mut buf = Vec::new();
+        let mut printer = Printer::new(&mut buf, false);
+        assert!(matches!(
+            run_checkpoints_rollback(
+                Some(&manager),
+                &workspace,
+                "sess-cp",
+                None,
+                &secrets,
+                &mut printer,
+            )
+            .await
+            .unwrap_err(),
+            HermesError::NotFound(_)
+        ));
+        assert!(!home.root().join("checkpoints").exists());
+    }
+
+    #[tokio::test]
+    async fn checkpoints_list_sorts_redacts_and_rolls_back_real_snapshots() {
+        let (dir, home, _store) = seed_test_profile();
+        let workspace = dir.path().join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("OPENAI_API_KEY", OPAQUE_SECRET).unwrap();
+        let manager =
+            CheckpointManager::new(home.root().to_path_buf(), DEFAULT_MAX_CHECKPOINTS).unwrap();
+
+        // Real shadow-git snapshots: verify ordering, path/secret redaction, and rollback.
+        let note_file = workspace.join("note.txt");
+        fs::write(&note_file, "v1\n").unwrap();
+        let cp1 = manager
+            .snapshot(
+                &workspace,
+                "sess-cp",
+                1,
+                &format!("turn one {OPAQUE_SECRET} {PATTERN_SECRET}"),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        fs::write(&note_file, "v2\n").unwrap();
+        let cp2 = manager
+            .snapshot(&workspace, "sess-cp", 2, "turn two")
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut list_json = Vec::new();
+        let mut printer = Printer::new(&mut list_json, true);
+        run_checkpoints_list(
+            Some(&manager),
+            &workspace,
+            "sess-cp",
+            &secrets,
+            &mut printer,
+        )
+        .await
+        .unwrap();
+        let list_raw = String::from_utf8(list_json).unwrap();
+        assert!(!list_raw.contains(OPAQUE_SECRET), "{list_raw}");
+        assert!(!list_raw.contains(PATTERN_SECRET), "{list_raw}");
+        assert!(
+            !list_raw.contains(workspace.to_str().unwrap()),
+            "raw workspace path leaked: {list_raw}"
+        );
+        let parsed_list: Value = serde_json::from_str(&list_raw).unwrap();
+        assert_eq!(parsed_list["session_id"], "sess-cp");
+        assert_eq!(parsed_list["count"], 2);
+        let items = parsed_list["checkpoints"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["id"], cp1.id);
+        assert_eq!(items[0]["turn"], 1);
+        assert_eq!(items[1]["id"], cp2.id);
+        assert_eq!(items[1]["turn"], 2);
+        assert!(items[0].get("workspace").is_none());
+        assert!(items[0].get("commit").is_none());
+
+        // Mutate file then roll back to latest (None -> cp2).
+        fs::write(&note_file, "dirty\n").unwrap();
+        let mut rb_json = Vec::new();
+        let mut printer = Printer::new(&mut rb_json, true);
+        run_checkpoints_rollback(
+            Some(&manager),
+            &workspace,
+            "sess-cp",
+            None,
+            &secrets,
+            &mut printer,
+        )
+        .await
+        .unwrap();
+        let parsed_rb: Value = serde_json::from_slice(&rb_json).unwrap();
+        assert_eq!(parsed_rb["session_id"], "sess-cp");
+        assert_eq!(parsed_rb["checkpoint_id"], cp2.id);
+        assert_eq!(parsed_rb["turn"], 2);
+        assert_eq!(parsed_rb["restored"], true);
+        assert_eq!(fs::read_to_string(&note_file).unwrap(), "v2\n");
+
+        // Roll back explicitly to cp1.
+        let mut rb_text = Vec::new();
+        let mut printer = Printer::new(&mut rb_text, false);
+        run_checkpoints_rollback(
+            Some(&manager),
+            &workspace,
+            "sess-cp",
+            Some(&cp1.id),
+            &secrets,
+            &mut printer,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(rb_text).unwrap().trim(),
+            format!("Rolled back workspace to checkpoint {} (turn 1).", cp1.id)
+        );
+        assert_eq!(fs::read_to_string(&note_file).unwrap(), "v1\n");
+
+        // Checkpoint error redaction masks Tool/Io payloads and scrubs secrets.
+        let masked_tool = redact_checkpoint_error(
+            HermesError::Tool(format!("git failed with {OPAQUE_SECRET} in /secret/path")),
+            &secrets,
+        );
+        assert_eq!(
+            masked_tool.to_string(),
+            "tool error: Checkpoint operation failed."
+        );
+    }
+
+    #[tokio::test]
+    async fn hooks_command_renders_counts_and_plan_gate_states_without_secrets() {
+        let (dir, _home, _store) = seed_test_profile();
+        let home_str = dir.path().to_str().unwrap();
+
+        let mut text_buf = Vec::new();
+        execute(&test_cli(&dir, &["hooks"]), &mut text_buf)
+            .await
+            .unwrap();
+        let text_out = String::from_utf8(text_buf).unwrap();
+        assert_eq!(
+            text_out.trim(),
+            "Tool interceptors: 0 total (0 custom) | plan gate: unconfigured"
+        );
+        assert!(!text_out.contains(OPAQUE_SECRET));
+        assert!(!text_out.contains(home_str));
+
+        let mut json_buf = Vec::new();
+        execute(&test_cli(&dir, &["--json", "hooks"]), &mut json_buf)
+            .await
+            .unwrap();
+        let json_raw = String::from_utf8(json_buf).unwrap();
+        assert!(!json_raw.contains(OPAQUE_SECRET));
+        assert!(!json_raw.contains(home_str));
+        let parsed: Value = serde_json::from_str(&json_raw).unwrap();
+        assert_eq!(parsed["total_interceptors"], 0);
+        assert_eq!(parsed["custom_interceptors"], 0);
+        assert_eq!(parsed["plan_gate"], "unconfigured");
+
+        for (total, has_plan, active, expected_custom, expected_gate) in [
+            (2, false, false, 2, "unconfigured"),
+            (1, true, false, 0, "disabled"),
+            (3, true, true, 2, "enabled"),
+        ] {
+            let mut buf = Vec::new();
+            let mut printer = Printer::new(&mut buf, true);
+            render_hooks_summary(total, has_plan, active, &mut printer).unwrap();
+            let val: Value = serde_json::from_slice(&buf).unwrap();
+            assert_eq!(val["total_interceptors"], total);
+            assert_eq!(val["custom_interceptors"], expected_custom);
+            assert_eq!(val["plan_gate"], expected_gate);
+        }
     }
 }

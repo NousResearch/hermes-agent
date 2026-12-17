@@ -297,6 +297,11 @@ def test_forced_stall_of_one_unit_releases_its_queued_children_at_once_with_ever
     from agent.subagents.registry import _active_subagents
     from tests.tools.test_async_delegation import _drain_one
 
+    from agent.daemon_pool import DaemonThreadPoolExecutor
+    from tests.waiting import wait_until
+
+    pool = DaemonThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(bg, "_get_executor", lambda max_workers: pool)
     release, launched, closed = threading.Event(), [], []
 
     def build(**kw):
@@ -320,16 +325,14 @@ def test_forced_stall_of_one_unit_releases_its_queued_children_at_once_with_ever
         done = _drain_one(timeout=10)
         assert done and done["status"] == "stalled", done
         assert [(r["task_index"], r.get("key")) for r in done["results"]] == [(i, f"item-{i}") for i in range(3)]
-        deadline = time.monotonic() + 5
-        while sorted(closed) != [1, 2] and time.monotonic() < deadline:
-            time.sleep(0.02)
+        wait_until(lambda: sorted(closed) == [1, 2], timeout=5, what="queued children to close")
         assert sorted(closed) == [1, 2], "queued children stayed open behind the wedged worker"
         assert "sa-1" not in _active_subagents and "sa-2" not in _active_subagents
         assert launched == [0]
     finally:
         release.set()
         bg._monitor_stop.set()
-    time.sleep(0.3)  # the wedged worker unwinds; its queued siblings must not be released (closed) twice
+        pool.shutdown(wait=True)  # observe the worker unwind before checking for double cleanup
     assert sorted(closed) == [1, 2] and launched == [0]
 
 

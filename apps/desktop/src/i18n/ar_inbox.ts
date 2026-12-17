@@ -15,5 +15,13 @@ export const arInbox: InboxCopy = {
   refreshing: 'جارٍ التحديث…',
   markReadFailed: 'تعذّر تعليم النتيجة كمقروءة',
   newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام المجدولة`,
-  newResultsBody: 'افتح صندوق الوارد لقراءتها.'
+  newResultsBody: 'افتح صندوق الوارد لقراءتها.',
+  today: 'اليوم',
+  earlier: 'سابقًا',
+  saveAsChat: 'حفظ كمحادثة',
+  openSaved: 'فتح المحادثة المحفوظة',
+  askFollowUp: 'طرح سؤال متابعة',
+  openFollowUp: 'فتح المتابعة',
+  keepFailed: 'تعذّر الاحتفاظ بهذه النتيجة',
+  savedNotice: 'تم الحفظ كمحادثة. تبقى بعد خروج هذه النتيجة من اليوم.'
 }

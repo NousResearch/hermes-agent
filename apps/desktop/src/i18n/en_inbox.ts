@@ -15,5 +15,13 @@ export const enInbox: InboxCopy = {
   refreshing: 'Refreshing…',
   markReadFailed: 'Could not mark the result as read',
   newResultsTitle: (count: number) => `${count} new scheduled job results`,
-  newResultsBody: 'Open the Inbox to read them.'
+  newResultsBody: 'Open the Inbox to read them.',
+  today: 'Today',
+  earlier: 'Earlier',
+  saveAsChat: 'Save as chat',
+  openSaved: 'Open saved chat',
+  askFollowUp: 'Ask follow-up',
+  openFollowUp: 'Open follow-up',
+  keepFailed: 'Could not keep this result',
+  savedNotice: 'Saved as a chat. It stays after this result leaves Today.'
 }

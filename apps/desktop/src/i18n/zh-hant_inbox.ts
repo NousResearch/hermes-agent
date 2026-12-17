@@ -14,5 +14,13 @@ export const zhHantInbox: InboxCopy = {
   refreshing: '正在重新整理…',
   markReadFailed: '無法將結果標記為已讀',
   newResultsTitle: (count: number) => `${count} 則新的排程工作結果`,
-  newResultsBody: '開啟收件匣查看。'
+  newResultsBody: '開啟收件匣查看。',
+  today: '今天',
+  earlier: '更早',
+  saveAsChat: '儲存為對話',
+  openSaved: '開啟已儲存的對話',
+  askFollowUp: '追問',
+  openFollowUp: '開啟追問',
+  keepFailed: '無法保留此結果',
+  savedNotice: '已儲存為對話。此結果離開「今天」後對話仍會保留。'
 }

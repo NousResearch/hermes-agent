@@ -15,5 +15,13 @@ export const deInbox: InboxCopy = {
   refreshing: 'Wird aktualisiert…',
   markReadFailed: 'Ergebnis konnte nicht als gelesen markiert werden',
   newResultsTitle: (count: number) => `${count} neue Ergebnisse geplanter Jobs`,
-  newResultsBody: 'Öffne den Posteingang, um sie zu lesen.'
+  newResultsBody: 'Öffne den Posteingang, um sie zu lesen.',
+  today: 'Heute',
+  earlier: 'Früher',
+  saveAsChat: 'Als Chat speichern',
+  openSaved: 'Gespeicherten Chat öffnen',
+  askFollowUp: 'Nachfrage stellen',
+  openFollowUp: 'Nachfrage öffnen',
+  keepFailed: 'Ergebnis konnte nicht behalten werden',
+  savedNotice: 'Als Chat gespeichert. Er bleibt, wenn dieses Ergebnis aus „Heute“ verschwindet.'
 }

@@ -21,10 +21,13 @@ import {
   $inboxLoaded,
   $inboxLoadError,
   type InboxItem,
+  type InboxKeepKind,
+  keepInboxItem,
   markInboxItemRead,
-  refreshInbox
+  refreshInbox,
+  splitInboxEdition
 } from '@/store/inbox'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -109,6 +112,118 @@ export function InboxView(props: InboxViewProps) {
     }
   }
 
+  const [keeping, setKeeping] = useState<null | string>(null)
+
+  // Save as chat / Ask follow-up: one chat per result and kind, adopted when it exists. The follow-up
+  // opens; a save stays here and says where the chat lives.
+  const keep = async (item: InboxItem, kind: InboxKeepKind) => {
+    const existing = item.kept?.[kind]
+
+    if (existing) {
+      openSession(existing, navigate)
+
+      return
+    }
+
+    setKeeping(`${item.session_id}:${kind}`)
+
+    try {
+      const chatId = await keepInboxItem(item.session_id, kind)
+
+      if (kind === 'follow_up') {
+        openSession(chatId, navigate)
+      } else {
+        notify({ kind: 'success', message: copy.savedNotice })
+      }
+    } catch (error) {
+      notifyError(error, copy.keepFailed)
+    } finally {
+      setKeeping(null)
+    }
+  }
+
+  const { earlier, today } = splitInboxEdition(items, now)
+
+  const keepActions = (item: InboxItem, offer: boolean) => {
+    const actions = (
+      [
+        ['save', copy.saveAsChat, copy.openSaved],
+        ['follow_up', copy.askFollowUp, copy.openFollowUp]
+      ] as const
+    ).filter(([kind]) => offer || item.kept?.[kind])
+
+    if (item.running || actions.length === 0) {
+      return null
+    }
+
+    return (
+      <span className="flex flex-wrap gap-1.5 px-4 pb-3 pl-8">
+        {actions.map(([kind, label, openLabel]) => (
+          <Button
+            disabled={keeping === `${item.session_id}:${kind}`}
+            key={kind}
+            onClick={() => void keep(item, kind)}
+            size="xs"
+            variant="outline"
+          >
+            {item.kept?.[kind] ? openLabel : label}
+          </Button>
+        ))}
+      </span>
+    )
+  }
+
+  const row = (item: InboxItem, inToday: boolean) => (
+    <li
+      className="flex flex-col rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card)"
+      data-edition={inToday ? 'today' : 'earlier'}
+      key={item.session_id}
+    >
+      <RowButton
+        className="flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 py-3 text-left hover:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
+        onClick={() => open(item)}
+      >
+        <span
+          aria-label={item.unread ? copy.unread : undefined}
+          className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', item.unread ? 'bg-(--ui-success)' : 'bg-transparent')}
+          role={item.unread ? 'status' : undefined}
+        />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-2">
+            <span
+              className={cn(
+                'min-w-0 truncate text-[0.8125rem]',
+                item.unread ? 'font-semibold text-foreground' : 'font-medium text-(--ui-text-secondary)'
+              )}
+            >
+              {item.job_name}
+            </span>
+            {item.running && (
+              <Badge size="xs" variant="warn">
+                {copy.running}
+              </Badge>
+            )}
+            <span className="ml-auto shrink-0 text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums">
+              {relativeTime(item.delivered_at * 1000, now, locale)}
+            </span>
+          </span>
+          <span className="line-clamp-2 text-xs leading-relaxed text-(--ui-text-tertiary)">
+            {item.preview || copy.noPreview}
+          </span>
+        </span>
+      </RowButton>
+      {keepActions(item, inToday)}
+    </li>
+  )
+
+  const section = (label: string, list: InboxItem[], inToday: boolean) =>
+    list.length > 0 && (
+      <section aria-label={label} className="flex flex-col gap-2">
+        <h2 className="px-1 text-[0.6875rem] font-medium tracking-wide text-(--ui-text-tertiary) uppercase">{label}</h2>
+        <ul className="flex flex-col gap-2">{list.map(item => row(item, inToday))}</ul>
+      </section>
+    )
+
   const portal = usePortalShell()
 
   const refreshControl = (
@@ -152,48 +267,10 @@ export function InboxView(props: InboxViewProps) {
       </div>
     ) : (
       <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
-        <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
-          {items.map(item => (
-            <li key={item.session_id}>
-              <RowButton
-                className="flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 py-3 text-left hover:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
-                onClick={() => open(item)}
-              >
-                <span
-                  aria-label={item.unread ? copy.unread : undefined}
-                  className={cn(
-                    'mt-1.5 size-1.5 shrink-0 rounded-full',
-                    item.unread ? 'bg-(--ui-success)' : 'bg-transparent'
-                  )}
-                  role={item.unread ? 'status' : undefined}
-                />
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className={cn(
-                        'min-w-0 truncate text-[0.8125rem]',
-                        item.unread ? 'font-semibold text-foreground' : 'font-medium text-(--ui-text-secondary)'
-                      )}
-                    >
-                      {item.job_name}
-                    </span>
-                    {item.running && (
-                      <Badge size="xs" variant="warn">
-                        {copy.running}
-                      </Badge>
-                    )}
-                    <span className="ml-auto shrink-0 text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums">
-                      {relativeTime(item.delivered_at * 1000, now, locale)}
-                    </span>
-                  </span>
-                  <span className="line-clamp-2 text-xs leading-relaxed text-(--ui-text-tertiary)">
-                    {item.preview || copy.noPreview}
-                  </span>
-                </span>
-              </RowButton>
-            </li>
-          ))}
-        </ul>
+        <div className="mx-auto flex max-w-3xl flex-col gap-4 px-3 pt-1 pb-3">
+          {section(copy.today, today, true)}
+          {section(copy.earlier, earlier, false)}
+        </div>
       </div>
     )
 

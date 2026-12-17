@@ -15,5 +15,13 @@ export const frInbox: InboxCopy = {
   refreshing: 'Actualisation…',
   markReadFailed: 'Impossible de marquer le résultat comme lu',
   newResultsTitle: (count: number) => `${count} nouveaux résultats de tâches planifiées`,
-  newResultsBody: 'Ouvrez la boîte de réception pour les lire.'
+  newResultsBody: 'Ouvrez la boîte de réception pour les lire.',
+  today: 'Aujourd’hui',
+  earlier: 'Plus tôt',
+  saveAsChat: 'Enregistrer comme discussion',
+  openSaved: 'Ouvrir la discussion enregistrée',
+  askFollowUp: 'Poser une question',
+  openFollowUp: 'Ouvrir le suivi',
+  keepFailed: 'Impossible de conserver ce résultat',
+  savedNotice: 'Enregistré comme discussion. Elle reste quand ce résultat quitte Aujourd’hui.'
 }

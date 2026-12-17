@@ -218,7 +218,7 @@ export const trOverrides: TranslationOverrides = {
       text: 'Telegram, Discord, Slack ve daha fazlası — aynı agent, aynı memory'
     },
     artifacts: {
-      title: 'Hermes tarafından oluşturulan her şey',
+      text: "Her session""dan görüntüler, dosyalar ve linkler, tek bir yerde indekslend",
       text: 'Her session'dan görüntüler, dosyalar ve linkler, tek bir yerde indekslendi'
     },
     cron: {
@@ -231,7 +231,7 @@ export const trOverrides: TranslationOverrides = {
     },
     profiles: {
       title: 'Profiller ayrı',
-      text: 'Her birinin kendi Hermes'sı — kendi anahtarları, kendi memory, kendi sessionlar'
+      text: "Her birinin kendi Hermes'sı — kendi anahtarları, kendi memory, kendi sessionlar",
     }
   },
 

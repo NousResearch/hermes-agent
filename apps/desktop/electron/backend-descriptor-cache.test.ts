@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import { createBackendConnectionState } from './backend-connection-state'
 import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, forgetStaleDescriptor, retireFailedDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
-import { backendScopeKey, registryLocalDescriptorKeys } from './connection-registry'
+import { backendScopeKey } from './connection-registry'
+import { registryLocalDescriptorKeys } from './registry-local-backend'
 import { resolveSharedSshProfileBackend } from './ssh-shared-profile-backend'
 
 // The descriptor cache never owns a process: an entry is a promise for a

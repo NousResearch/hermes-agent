@@ -205,7 +205,6 @@ import {
   profileMetadataFromApiProfiles,
   reconcileAppliedGlobalConnection,
   registryDialConnectionId,
-  registryLocalDescriptorKeys,
   registrySourceOwnsPrimaryBackend,
   rememberSshEnumeration,
   type ResolvedConnectionDescriptor,
@@ -554,6 +553,7 @@ import {
   probeCachedConnectionInstallId,
   rememberConnectionInstallId
 } from './registry-backend-identity'
+import { ensureRegistryLocalBackend, type RegistryLocalBackendDeps, registryLocalDescriptorKeys } from './registry-local-backend'
 import { collectRegistrySessionSources } from './registry-session-sources'
 import { releaseHolderRetry } from './release-holder-consent'
 import * as remoteLifecycle from './remote-lifecycle'
@@ -9789,6 +9789,13 @@ async function ensureBackend(
   return connection
 }
 
+const registryLocalBackendDeps: RegistryLocalBackendDeps<PoolEntry> = {
+  assertCanStart: key => profileDeletionGate.assertCanStart(key), backendPool, delegate: ensureBackend,
+  dialForcedLocal: dialPoolBackend, globalRemote: globalRemoteActive, logSpawnFailure: logPoolSpawnFailure, newEntry: newPoolEntry,
+  localProfileExists: raw => directoryExists(path.join(HERMES_HOME, 'profiles', raw.toLowerCase())),
+  profileRemoteOverride: key => Boolean(profileHasRemoteOverride(key))
+}
+
 // ── Registry-scoped backends (multi-connection, PR 2 of the campaign) ──────
 // Resolve a backend for (connectionId, profile) against the v2 registry.
 // The LOCAL connection routes through ensureBackend() when the v1 route is
@@ -9884,62 +9891,7 @@ async function ensureRegistryBackend(
   }
 
   if (source.kind === 'local') {
-    // The registry's 'local' entry means THIS machine's runtime — always.
-    // ensureBackend() follows the v1 routing table, which resolves to a
-    // REMOTE descriptor when the v1 global mode is remote (or the profile
-    // has its own remote override). A migrated remote-mode user would then
-    // see the roster's "This device" rows enumerate + dial the remote box
-    // (every profile duplicated, -slug handles forced). Delegate only when
-    // the v1 route is genuinely local; otherwise spawn/reuse a forced-local
-    // child pooled under the composite 'conn:local::<profile>' key so it
-    // can't collide with the v1 remote descriptor cached at the bare key.
-    profileDeletionGate.assertCanStart(profileKey)
-
-    const rawProfile = String(profile ?? '').trim()
-
-    const localProfileExists = rawProfile
-      ? directoryExists(path.join(HERMES_HOME, 'profiles', rawProfile.toLowerCase()))
-      : undefined
-
-    // Pass the raw profile, not profileKey: profileKey collapses null to
-    // 'default' and would refuse an unprofiled enumeration as a concrete dial.
-    const localRoute = resolveRegistryLocalRoute(rawProfile || null, {
-      authHost: opts.authHost, globalRemote: globalRemoteActive(),
-      profileRemoteOverride: Boolean(profileHasRemoteOverride(profileKey)),
-      ...(rawProfile ? { localProfileExists } : {}),
-      ...(opts.thisDeviceOnly ? { thisDeviceOnly: true } : {})
-    })
-
-    if (localRoute.refuse) {
-      throw new Error(localRoute.refuse)
-    }
-
-    if (localRoute.delegate) {
-      return ensureBackend(profile, { passive })
-    }
-
-    const existingLocal = backendPool.get(localRoute.poolKey)
-
-    if (existingLocal) {
-      return existingLocal.connectionPromise
-    }
-
-    assertNotPassiveSpawn(passive, localRoute.poolKey)
-    const localEntry = newPoolEntry()
-
-    localEntry.connectionPromise = dialPoolBackend(profileKey, localEntry, {
-      forceLocal: true,
-      poolKey: localRoute.poolKey
-    }).catch(error => {
-      // Same trace rule as the v1 path: a forced-local dial that rejects must
-      // still land in desktop.log.
-      logPoolSpawnFailure(`"${profileKey}" (forced-local)`, error)
-      forgetFailedPoolEntry(localRoute.poolKey, localEntry)
-      throw error
-    })
-    backendPool.set(localRoute.poolKey, localEntry)
-
-    return localEntry.connectionPromise
+    return ensureRegistryLocalBackend(registryLocalBackendDeps, profile, { authHost: opts.authHost, passive, thisDeviceOnly: opts.thisDeviceOnly })
   }
 
   const key = backendScopeKey(id, profile)

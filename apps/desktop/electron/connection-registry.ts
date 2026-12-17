@@ -590,15 +590,6 @@ function normalizedSshTarget(route: { host?: unknown; port?: unknown; user?: unk
 }
 
 /**
- * Every cache key a 'local' registry descriptor for `profileKey` can live under: the forced-local
- * child, the delegated v1 pool entry, and the pool entry an unprofiled delegation keys by the primary
- * profile. The primary's own descriptor is checked separately.
- */
-export function registryLocalDescriptorKeys(profileKey: string, primaryProfileKey: string): string[] {
-  return [`${backendScopePrefix(LOCAL_CONNECTION_ID)}${profileKey}`, profileKey, primaryProfileKey]
-}
-
-/**
  * Delegate when legacy routing already reaches this machine. Otherwise use a separate
  * `conn:local::<profile>` pool: the bare profile key may hold a remote descriptor, and
  * colons cannot occur in profile names. Never spawn missing named profiles locally;

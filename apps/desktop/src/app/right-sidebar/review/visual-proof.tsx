@@ -7,9 +7,9 @@ import { cn } from '@/lib/utils'
 import { $reviewVisualProof, type VisualProofReceipt } from '@/store/review-visual-proof'
 
 const OUTCOME_TONE: Record<VisualProofReceipt['outcome'], string> = {
-  changed: 'text-amber-600 dark:text-amber-400',
+  changed: 'text-ds-warning',
   inconclusive: 'text-(--ui-text-tertiary)',
-  match: 'text-emerald-600 dark:text-emerald-400'
+  match: 'text-ds-success'
 }
 
 /** Visual comparison proof attached to the checkout Review shows (`hermes visual-proof attach`).
@@ -102,7 +102,7 @@ function ProofRow({ receipt }: { receipt: VisualProofReceipt }) {
           .filter(Boolean)
           .join(' · ')}
       </div>
-      {staleLabel && <div className="text-[0.64rem] text-amber-600 dark:text-amber-400">{staleLabel}</div>}
+      {staleLabel && <div className="text-[0.64rem] text-ds-warning">{staleLabel}</div>}
       {vp && (receipt.regions.length > 0 || maskRects.length > 0) && (
         <svg
           aria-label={c.regionMap(receipt.step)}
@@ -125,11 +125,10 @@ function ProofRow({ receipt }: { receipt: VisualProofReceipt }) {
           ))}
           {receipt.regions.map(([x, y, w, h], index) => (
             <rect
+              className="fill-ds-warning/25 stroke-ds-warning"
               data-kind="region"
-              fill="rgb(245 158 11 / 0.25)"
               height={h}
               key={`r${index}`}
-              stroke="rgb(245 158 11)"
               strokeWidth={Math.max(2, vp.width / 200)}
               width={w}
               x={x}

@@ -26,7 +26,7 @@ from agent.subagents.progress import (
 )
 from agent.subagents.registry import _capture_gateway_steer_authority, _forget_queued_subagent
 from agent.subagents.results import _finalize_child_results
-from agent.subagents.waves import WaveGate
+from agent.subagents.waves import STALLED_NOT_STARTED, WaveGate
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -192,6 +192,14 @@ def _run_waved(batch: _Batch, run: Any, honor_parent_interrupt: bool, i: int, ta
     for never_ran in unstarted:
         _release_unstarted_child(batch.parent_agent, never_ran, str(entry.get("error") or "Never started"))
     return entry
+
+def _abandon_unit(unit: _Batch) -> None:
+    """The stale monitor force-finalized ``unit``. Children that never got a slot are released now: they may wait in
+    the unit's executor queue behind its wedged worker, so no slot gate would ever turn them away."""
+    assert unit.waves is not None
+    by_index = {i: child for i, _, child in unit.children}
+    for i in unit.waves.abandon(unit.unit_key):
+        _release_unstarted_child(unit.parent_agent, by_index[i], STALLED_NOT_STARTED)
 
 def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interrupt: bool) -> None:
     """Run the batch's children in parallel, appending entries to ``results`` (sorted by task_index on return, one
@@ -561,7 +569,8 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         runner=lambda: _execute_and_aggregate(unit, honor_parent_interrupt=False),
         interrupt_fn=_interrupt, delegation_id=unit_id, slot_key=slot_key,
         never_started=partial(_never_started_unit, unit),  # a waited start the scheduler refused
-        abandon_fn=partial(unit.waves.abandon, unit.unit_key) if unit.waves is not None else None,
+        # Bound to the dispatcher's context: a released child hands its durable claim back to this profile's store.
+        abandon_fn=partial(contextvars.copy_context().run, _abandon_unit, unit) if unit.waves is not None else None,
         # A call queued behind its window holds no more worker threads than it can run children; ungated calls
         # never have more units than children that may run at once.
         unit_limit=unit.waves.limit if unit.waves is not None else None,

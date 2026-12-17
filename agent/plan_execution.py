@@ -506,22 +506,44 @@ def _cost_lines(record: ExecutionRecord, chat_usage: Mapping[str, Any]) -> list[
     return [f"Cost: executor run {executor} · this chat {chat}"]
 
 
+_LIVE_UNIT_STATES = ("running", "stalling")
+# Hops one status may follow: a resume's unit, then its result, per automatic attempt (agent.subagents.auto_resume
+# allows two), plus the stop that started the wait and a give-up.
+_MAX_HOPS = 8
+
+
+def _final_result(saved: Optional[Mapping[str, Any]]) -> Optional[Mapping[str, Any]]:
+    """A ledger row's result once its unit ended. A running unit stores each finished child as a ``partial``
+    result (``record_unit_child``): a child's entry there is not the unit's report and is never taken as one."""
+    if not isinstance(saved, Mapping) or str(saved.get("state") or "") in _LIVE_UNIT_STATES:
+        return None
+    result = saved.get("result")
+    return result if isinstance(result, Mapping) and not result.get("partial") else None
+
+
 def _follow_resume(ctx: ExecuteContext, record: ExecutionRecord) -> None:
-    """A waiting executor reports once: its resumed run's unit (a new delegation id on its subagent record), or ONE
-    give-up failure on its own ledger row. A resume nobody will run any more ends the handoff as failed."""
+    """A waiting executor reports once: the unit of a run the scheduler started (``run_origin: auto`` on its
+    subagent record), or ONE give-up failure on its own ledger row. A run its parent continued by hand
+    (``run_origin: continue``, joined with no unit or dispatched as a new one) answers that parent's own message,
+    not this plan, and ends automatic resumes, so the handoff fails. So does a resume nobody will run any more."""
     from agent.subagents.auto_resume import gave_up_delegation_id
     sid = record.subagent_id
     doc = ctx.resume_record(sid)
     if not isinstance(doc, Mapping):
         return
     unit = str(doc.get("unit_id") or "")
+    origin = str(doc.get("run_origin") or "")
     if reason := doc.get("auto_gave_up"):
-        saved = ctx.lookup(gave_up_delegation_id(unit, sid)) if unit else None
-        if saved and isinstance(saved.get("result"), Mapping):
-            _absorb_result(record, saved["result"])
+        result = _final_result(ctx.lookup(gave_up_delegation_id(unit, sid))) if unit else None
+        if result is not None:
+            _absorb_result(record, result)
         if record.state == "running":
             record.state, record.error, record.subagent_id = "failed", f"automatic resume {reason}", ""
-    elif unit and unit != record.delegation_id:
+    elif origin == "continue":
+        record.state, record.subagent_id = "failed", ""
+        record.error = (f"subagent {sid} was continued by hand, so its next result answers that message, not this "
+                        "plan, and it will not resume automatically")
+    elif unit and unit != record.delegation_id:  # a new unit not continued by hand: the scheduler's resume
         record.delegation_id, record.subagent_id = unit, ""
     elif str(doc.get("state") or "") in ("stopped", "superseded", "expired"):
         note = doc.get("auto_note") or doc.get("state")
@@ -529,14 +551,17 @@ def _follow_resume(ctx: ExecuteContext, record: ExecutionRecord) -> None:
 
 
 def _refresh(ctx: ExecuteContext, record: ExecutionRecord) -> None:
-    if record.state != "running":
-        return
-    if record.subagent_id:
-        _follow_resume(ctx, record)
-    if record.state == "running" and record.delegation_id and not record.subagent_id:
-        saved = ctx.lookup(record.delegation_id)
-        if saved and isinstance(saved.get("result"), Mapping):
-            _absorb_result(record, saved["result"])
+    """Follow the ledger as far as it already went: a stop promising a resume, the resumed unit, its result."""
+    for _ in range(_MAX_HOPS):
+        if record.state != "running":
+            return
+        before = (record.delegation_id, record.subagent_id)
+        if record.subagent_id:
+            _follow_resume(ctx, record)
+        elif record.delegation_id and (result := _final_result(ctx.lookup(record.delegation_id))) is not None:
+            _absorb_result(record, result)
+        if (record.delegation_id, record.subagent_id) == before:
+            return
 
 
 def _status(ctx: ExecuteContext, _arg: str) -> str:

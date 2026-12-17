@@ -127,6 +127,13 @@ def test_a_failing_legacy_env_cleanup_still_clears_the_other_variable(tmp_path, 
 
     live_cfg = sys.modules["hermes_cli.config"]
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    # save_env_value publishes the cleared value into os.environ, and get_env_value reads
+    # os.environ before .env. setenv records each name with monkeypatch even when it is unset
+    # (delenv alone skips an absent key), so teardown removes the published "" and a later
+    # test's v13 cleanup is not skipped; delenv drops an inherited value shadowing the .env.
+    for name in ("LLM_MODEL", "OPENAI_MODEL"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     (tmp_path / "config.yaml").write_text("_config_version: 12\n", encoding="utf-8")
     (tmp_path / ".env").write_text("LLM_MODEL=old-model\nOPENAI_MODEL=old-openai\n", encoding="utf-8")
     save = live_cfg.save_env_value

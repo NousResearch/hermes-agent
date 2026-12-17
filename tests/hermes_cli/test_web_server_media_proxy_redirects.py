@@ -113,14 +113,17 @@ async def test_proxy_bounds_reads_across_redirect(monkeypatch, chunks, status, r
 @pytest.mark.asyncio
 async def test_proxy_requests_identity_and_skips_encoded_body(monkeypatch):
     encodings = []
+    response = httpx.Response(
+        200, headers={"content-type": "image/png", "content-encoding": "gzip"}, stream=httpx.ByteStream(b"")
+    )
 
     def handler(request):
         encodings.append(request.headers.get("accept-encoding"))
-        return httpx.Response(200, headers={"content-type": "image/png", "content-encoding": "gzip"},
-                              stream=httpx.ByteStream(b""))
+        return response
 
     _route_through(monkeypatch, handler)
     with pytest.raises(HTTPException) as exc:
         await files.proxy_remote_media("https://fal.run/image", Request({"type": "http"}))
     assert exc.value.status_code == 502
     assert encodings == ["identity"]
+    assert not response.is_stream_consumed

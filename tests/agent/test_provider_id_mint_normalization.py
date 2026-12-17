@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from types import SimpleNamespace
 
 import pytest
@@ -251,7 +252,9 @@ def test_real_responses_cross_turn_collisions_are_uniquified_at_both_mint_sites(
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
-@pytest.mark.parametrize("ids", [("call_0", "call_0"), ("chatcmpl-tool-aa", "chatcmpl-tool-bb")])
+# Dotted ids are sanitized in captured Anthropic blocks but not in tool calls.
+@pytest.mark.parametrize("ids", [("call_0", "call_0"), ("chatcmpl-tool-aa", "chatcmpl-tool-bb"),
+                                 ("chatcmpl-tool-a.0", "chatcmpl-tool-b.1")])
 def test_native_replay_uses_final_ids_after_history_and_batch_collisions(provider, ids):
     from agent.anthropic_message_convert import convert_messages_to_anthropic
     from agent.bedrock_adapter import convert_messages_to_converse
@@ -262,6 +265,7 @@ def test_native_replay_uses_final_ids_after_history_and_batch_collisions(provide
     agent = _agent()
     prior = _mint([_tool_call(i, n) for n, i in enumerate(ids)])
     history = [{"role": "assistant", "tool_calls": prior}]
+    before = copy.deepcopy(history)
     if provider == "anthropic":
         blocks = [SimpleNamespace(type="thinking", thinking="plan", signature="signed")]
         blocks.extend(SimpleNamespace(type="tool_use", id=i, name="read_file", input={"path": str(n)})
@@ -297,6 +301,7 @@ def test_native_replay_uses_final_ids_after_history_and_batch_collisions(provide
         assert sent[0]["reasoningContent"]["reasoningText"]["signature"] == "signed"
         assert [b["toolUse"]["toolUseId"] for b in sent if "toolUse" in b] == expected
         assert [b["toolResult"]["toolUseId"] for b in sent if "toolResult" in b] == expected
+    assert history == before
 
 
 def test_unencodable_provider_ids_do_not_crash_and_stay_distinct():

@@ -55,9 +55,13 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
             expanded.append(child)
             children.append(child)
         replacements[parent_id] = children
-    uniquify_tool_call_ids(expanded)
     if provider_data and replacements:
         replace_native_tool_blocks(provider_data, replacements)
+    before = [coalesce_tool_call_id(tc) for tc in expanded]
+    uniquify_tool_call_ids(expanded)
+    if provider_data and replacements:
+        # Uniquifying may rename a sibling, not just a child: keep every block paired.
+        sync_native_tool_ids(provider_data, before, expanded)
     return expanded
 
 
@@ -66,13 +70,16 @@ def sync_native_tool_ids(provider_data: dict, original: list[str], calls: list) 
     final = [coalesce_tool_call_id(tc) for tc in calls]
     if final == original:
         return
+    from agent.anthropic_message_convert import _sanitize_tool_id
     for key, tool_id in (("anthropic_content_blocks", _anthropic_tool_id),
                          ("bedrock_content_blocks", _bedrock_tool_id)):
         blocks = provider_data.get(key)
         if not isinstance(blocks, list):
             continue
         positions = [i for i, block in enumerate(blocks) if tool_id(block) is not None]
-        if [tool_id(blocks[i]) for i in positions] != original:
+        seen = [tool_id(blocks[i]) for i in positions]
+        # Anthropic capture stores sanitized ids ([a-zA-Z0-9_-]); calls keep the raw ones.
+        if seen != original and seen != [_sanitize_tool_id(i) for i in original]:
             continue
         updated = blocks.copy()
         for i, new_id in zip(positions, final):

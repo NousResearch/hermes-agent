@@ -25,6 +25,18 @@ _PREVIEW_HEAD_CHARS = 63
 _PREVIEW_SCAFFOLD_WINDOW = 400
 
 
+def sender_scope_sql(scope, alias: str = "s") -> tuple[str, list]:
+    """``SenderScope`` as a predicate on the sessions row ``alias`` (same rule as ``SenderScope.admits``); ``None``
+    matches every row. A blank scope ``user_id`` matches nothing; a row with no stored ``user_id`` never equals one."""
+    if scope is None:
+        return "1", []
+    if not scope.user_id:
+        return "0", []
+    dm = f" OR {alias}.chat_type = 'dm'" if scope.include_dms else ""
+    return (f"({alias}.source = ? AND {alias}.user_id = ? AND ({alias}.chat_id = ?{dm}))",
+            [scope.source, scope.user_id, scope.chat_id])
+
+
 def escape_like(text: str) -> str:
     """Escape LIKE wildcards (``%``, ``_``) so derived text matches literally; pair with ``ESCAPE '\\'``.
     ``_`` is common in branch names/titles/paths and a substring match must not silently widen."""

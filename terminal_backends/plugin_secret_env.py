@@ -8,6 +8,7 @@ they stay registrable, unlike the provider tier."""
 import os
 from pathlib import Path
 
+from agent.safe_worker_policy import safe_worker_enabled
 from hermes_cli.config import _platform_manifest_env_entries
 from hermes_cli.plugins_discovery import scan_directory
 from hermes_cli.plugins_settings.fields import _field_type, secret_env_name
@@ -54,6 +55,8 @@ def _manifest_stamp(root: str, depth: int = 0) -> tuple:
 def plugin_secret_env() -> frozenset:
     """Upper-folded secret names of the plugins installed in the bound profile's ``<home>/plugins``
     (bundled plugins are not scanned), cached per home on the manifest stamp."""
+    if safe_worker_enabled():
+        return frozenset()
     home = get_hermes_home()
     root = str(home / "plugins")
     key, stamp = hermes_home_key(home), _manifest_stamp(root)

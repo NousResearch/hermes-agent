@@ -811,7 +811,7 @@ def resolve_skill_config_values(config_vars: list[dict[str, Any]]) -> dict[str, 
 SKILL_PROMPT_DESC_LIMIT = 60
 # Frontmatter descriptions are capped at 1024 (tools/skill_manager_tool.py::MAX_DESCRIPTION_LENGTH).
 _SKILL_PROMPT_DESC_LIMIT_MAX = 1024
-_LAST_WHITESPACE_RE = re.compile(r"\s\S*$")
+_LAST_WHITESPACE_RE = re.compile(r"\s\S*\Z")
 _CLIP_TRAIL_RE = re.compile(r"[\s.,;:\-\u2013\u2014(/]+$")
 
 

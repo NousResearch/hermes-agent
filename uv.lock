@@ -1928,7 +1928,7 @@ wheels = [
 
 [[package]]
 name = "google-cloud-pubsub"
-version = "2.43.0"
+version = "2.44.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "google-api-core", extra = ["grpc"] },
@@ -1941,9 +1941,9 @@ dependencies = [
     { name = "proto-plus" },
     { name = "protobuf" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/25/ce/210febb5edd160e9490f1a7a8190fd870f0997fa8be558b2c902461a27d7/google_cloud_pubsub-2.43.0.tar.gz", hash = "sha256:9a0e01876024ecd5e101a3c41cd67fa50ef0c4e39aa56f53b81524599f90e346", size = 398611, upload-time = "2026-10-15T17:49:51.415Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d6/cc/97fb5a6328f7744c1005af24474cc94ac0c636b0fc2a24831646090cef65/google_cloud_pubsub-2.44.1.tar.gz", hash = "sha256:8ee717fa2dfacd721b3368e509d0b2d3febd5b7425673b69e652ff3ab8f60314", size = 399182, upload-time = "2026-12-10T15:49:39.497Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ea/fe/05daee3bd9ca21bf90ce7cf0f62b95bae07c397e107dc1b6762a809a0098/google_cloud_pubsub-2.43.0-py3-none-any.whl", hash = "sha256:db5436dd2d99774171d13c1bf1fb960b6bf3aa23c15694c50090aa569316d19a", size = 323338, upload-time = "2026-10-15T17:49:22.528Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/21/aa70096d3007b74ae4c79b315fb155483c468bd47d0c3aaba15d034ab471/google_cloud_pubsub-2.44.1-py3-none-any.whl", hash = "sha256:53d8cb8142e286b1b886b7a588fe2fdbf1782144a7b0afc0cd35b5ab7462690e", size = 323195, upload-time = "2026-12-10T15:49:37.952Z" },
 ]
 
 [[package]]
@@ -2434,7 +2434,7 @@ requires-dist = [
     { name = "google-auth", marker = "extra == 'vertex'", specifier = "==2.63.6" },
     { name = "google-auth-httplib2", marker = "extra == 'google'", specifier = "==0.4.4" },
     { name = "google-auth-oauthlib", marker = "extra == 'google'", specifier = "==1.5.0" },
-    { name = "google-cloud-pubsub", marker = "(platform_machine != 'ARM64' and extra == 'google-chat') or (sys_platform != 'win32' and extra == 'google-chat')", specifier = "==2.43.0" },
+    { name = "google-cloud-pubsub", marker = "(platform_machine != 'ARM64' and extra == 'google-chat') or (sys_platform != 'win32' and extra == 'google-chat')", specifier = "==2.44.1" },
     { name = "hermes-agent", extras = ["acp"], marker = "extra == 'all'" },
     { name = "hermes-agent", extras = ["acp"], marker = "extra == 'termux'" },
     { name = "hermes-agent", extras = ["cron"], marker = "extra == 'all'" },

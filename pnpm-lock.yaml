@@ -15,7 +15,7 @@ overrides:
   brace-expansion: 5.1.2
   dompurify: 3.5.1
   katex: 0.19.0
-  ip-address: 10.7.4
+  ip-address: 10.7.7
   nanoid@^3: 3.3.20
   nanoid@^6: 6.0.2
   js-yaml@^4: 4.3.2
@@ -4705,8 +4705,8 @@ packages:
   interval-tree-1d@1.0.4:
     resolution: {integrity: sha512-wY8QJH+6wNI0uh4pDQzMvl+478Qh7Rl4qLmqiluxALlNvl+I+o5x38Pw3/z7mDPTPS1dQalZJXsmbvxx5gclhQ==}
 
-  ip-address@10.7.4:
-    resolution: {integrity: sha512-DWBMKyeM25D70nrIiTkgQth59/G+naKOTep6huF9j+GmeK3DMD60Zvxg5d5qQnz+38AHgou6ean2LECX+lrKDg==}
+  ip-address@10.7.7:
+    resolution: {integrity: sha512-He15rAs4jip5AEAz7XM9L+S6Y8LBMIDj6YewbYuJfmDnOCKWb+3TLOGnHFBTAIW7wpm5ohtZ+Xyo5PEaG+O2vQ==}
     engines: {node: '>= 12'}
 
   is-alphabetical@2.0.1:
@@ -10971,7 +10971,7 @@ snapshots:
     dependencies:
       binary-search-bounds: 2.0.5
 
-  ip-address@10.7.4:
+  ip-address@10.7.7:
     optional: true
 
   is-alphabetical@2.0.1: {}
@@ -12646,7 +12646,7 @@ snapshots:
 
   socks@2.8.10:
     dependencies:
-      ip-address: 10.7.4
+      ip-address: 10.7.7
       smart-buffer: 4.2.0
     optional: true
 

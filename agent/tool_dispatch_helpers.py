@@ -20,6 +20,7 @@ from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
+from tools.mcp.fast_path import resource_keys_overlap
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
     tool_may_have_side_effect,
@@ -255,7 +256,7 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
             _extend_sequential([tool_call])
             continue
         scoped_paths, is_writer, target = admission
-        if target in reserved_targets or any(
+        if any(resource_keys_overlap(target, reserved) for reserved in reserved_targets) or any(
             (is_writer or existing_is_writer) and _paths_overlap(scoped_path, existing)
             for scoped_path in scoped_paths
             for existing, existing_is_writer in reserved_paths

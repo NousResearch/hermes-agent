@@ -15,12 +15,17 @@ from tools.registry import registry
         ("Cosa ho in calendario domani?", ProductivityIntent.CALENDAR),
         ("Show my appointments for Friday", ProductivityIntent.CALENDAR),
         ("Elenca le attività per oggi", ProductivityIntent.TASKS),
+        ("Ci sono cose che devo fare oggi?", ProductivityIntent.TASKS),
+        ("Oggi, c'è qualcosa da fare?", ProductivityIntent.TASKS),
+        ("Ho delle cose da fare per domani", ProductivityIntent.TASKS),
         ("Completa i promemoria di oggi", ProductivityIntent.TASKS),
         ("Show Apple Reminders for today", ProductivityIntent.TASKS),
         ("Apri Promemoria di Apple", ProductivityIntent.TASKS),
         ("Check Microsoft To Do", ProductivityIntent.TASKS),
         ("Sposta l'appuntamento e le attività", None),
         ("Come funziona Microsoft To Do?", None),
+        ("Cosa devo fare oggi per preparare un colloquio?", None),
+        ("Ci sono cose da fare oggi nel calendario?", ProductivityIntent.CALENDAR),
         ("/queue mostra il calendario", None),
         ("Remind me in two hours", None),
     ],
@@ -34,6 +39,7 @@ def test_recognize_intent(ask, intent):
     [
         ("Mostra il calendario di oggi", "calendar_events"),
         ("List my tasks", "task_items"),
+        ("Ci sono cose che devo fare oggi?", "task_items"),
     ],
 )
 def test_first_model_round_uses_a_direct_schema(hermes_home, monkeypatch, ask, tool):

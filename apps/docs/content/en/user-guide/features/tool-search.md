@@ -153,7 +153,8 @@ Put the few tools you use most in `quick_routes`. Their schemas stay in the
 session's normal tool inventory from its first request, and the existing schema
 cache can reuse them when building other sessions in the same profile. Hermes
 adds a short note to a clear calendar or task request in English or Italian to
-point the model to the visible tools. Ambiguous requests use the regular
+point the model to the visible tools. This includes questions such as “Ci sono
+cose che devo fare oggi?”. Ambiguous requests use the regular
 selection flow. Use `/new` to apply the new inventory without changing the
 cached prefix of an existing conversation.
 
@@ -188,6 +189,7 @@ mcp_servers:
           ttl_seconds: 300
           invalidate_on: [create-todo-task-list, update-todo-task-list, delete-todo-task-list]
       parallel_by:
+        list-todo-tasks: [todoTaskListId]
         update-todo-task: [todoTaskListId, todoTaskId]
         get-todo-task: [todoTaskListId, todoTaskId]
       verify_updates:
@@ -198,7 +200,9 @@ If the same Microsoft To Do lists are shown in Apple Reminders, keep Microsoft
 To Do as the source for those items. One Microsoft update changes the shared item.
 Calendar events continue through the calendar tools. For several changes in one
 list, the note asks the model to resolve the list once, look up the matching
-items together, and verify the updated IDs in one round of point reads.
+items together, and verify the updated IDs in one round of point reads. When a
+day overview needs several lists, independent list reads can overlap. A list
+read and an edit within that list run in order.
 Tool authorization and approvals still run on every call. Keep server-initiated
 input enabled if the server needs it. In that case the transport runs calls serially.
 

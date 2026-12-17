@@ -31,6 +31,12 @@ def resource_key(fields: object, args: dict) -> tuple[str, ...] | None:
     return tuple(values)
 
 
+def resource_keys_overlap(left: tuple[object, ...], right: tuple[object, ...]) -> bool:
+    """Reserve a resource and its descendants, including a list's individual items."""
+    length = min(len(left), len(right))
+    return length > 0 and left[:length] == right[:length]
+
+
 @dataclass(frozen=True, slots=True)
 class LookupCachePolicy:
     ttl: int
@@ -115,9 +121,19 @@ class FastPathState:
             self._lookups.popitem(last=False)
 
     async def reserve(self, key: tuple[str, ...]) -> None:
-        while prior := self._active.get(key):
+        while True:
+            prior = next(
+                (
+                    done
+                    for held, done in self._active.items()
+                    if resource_keys_overlap(key, held)
+                ),
+                None,
+            )
+            if prior is None:
+                self._active[key] = asyncio.Event()
+                return
             await prior.wait()
-        self._active[key] = asyncio.Event()
 
     def release(self, key: tuple[str, ...]) -> None:
         self._active.pop(key).set()

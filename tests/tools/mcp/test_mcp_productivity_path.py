@@ -1,5 +1,6 @@
 """Exercise the MCP fast path through the registry and a real stdio child."""
 
+import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -13,6 +14,7 @@ from agent.tool_dispatch_helpers import _plan_tool_batch_segments
 from approval.context import reset_current_session_key, set_current_session_key
 from approval.gate import approve_session, clear_session
 from tests.tools.mcp.fixtures import reset_mcp_state, stdio_server_config
+from tools.mcp.fast_path import FastPathState
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.policy import _trust_approval_key
 from tools.mcp.runtime import shutdown_mcp_servers
@@ -31,7 +33,7 @@ def clean_mcp():
         yield
 
 
-def connect(*, trust="full", overlap=False, invalidators=()):
+def connect(*, trust="full", overlap="", invalidators=()):
     policy = {
         "protocol": "stateless",
         "connect_timeout": 60,
@@ -47,6 +49,7 @@ def connect(*, trust="full", overlap=False, invalidators=()):
                 }
             },
             "parallel_by": {
+                "list-todo-tasks": ["todoTaskListId"],
                 "update-todo-task": ["todoTaskListId", "todoTaskId"],
                 "get-todo-task": ["todoTaskListId", "todoTaskId"],
             },
@@ -54,7 +57,7 @@ def connect(*, trust="full", overlap=False, invalidators=()):
         },
     }
     config = stdio_server_config(
-        env={"FAKE_PRODUCTIVITY_OVERLAP": "1"} if overlap else {}, extra=policy
+        env={"FAKE_PRODUCTIVITY_OVERLAP": overlap} if overlap else {}, extra=policy
     )
     config["args"] = [
         str(Path(__file__).with_name("fixtures") / "productivity_server.py")
@@ -121,8 +124,57 @@ def _model_call(name, args):
     )
 
 
+def test_distinct_lists_read_in_parallel_and_a_write_to_the_same_list_waits():
+    connect(overlap="reads")
+    first = {"todoTaskListId": "fixture-list-a", "filter": "a"}
+    second = {"todoTaskListId": "fixture-list-other", "filter": "b"}
+    reads = [_model_call("list_todo_tasks", args) for args in (first, second)]
+    edit = _model_call(
+        _UPDATE,
+        {**_arguments(first["todoTaskListId"], "a"), "body": {"status": "completed"}},
+    )
+    assert _plan_tool_batch_segments(reads) == [("parallel", reads)]
+    assert _plan_tool_batch_segments([reads[0], edit]) == [
+        ("sequential", [reads[0], edit])
+    ]
+    assert _plan_tool_batch_segments([reads[1], edit]) == [
+        ("parallel", [reads[1], edit])
+    ]
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        pending = [
+            workers.submit(call, "list_todo_tasks", args) for args in (first, second)
+        ]
+        assert [
+            payload(result.result(timeout=12))["value"][0]["id"] for result in pending
+        ] == ["a", "b"]
+    assert payload(call("fixture_stats"))["max_in_flight"] == 2
+
+
+@pytest.mark.asyncio
+async def test_list_reservation_blocks_an_item_call_outside_the_model_batch():
+    state = FastPathState()
+    parent, child, other = ("list-a",), ("list-a", "task-a"), ("list-b", "task-a")
+    attempted = asyncio.Event()
+
+    async def reserve_child():
+        attempted.set()
+        await state.reserve(child)
+
+    await state.reserve(parent)
+    async with asyncio.TaskGroup() as group:
+        pending = group.create_task(reserve_child())
+        await attempted.wait()
+        assert not pending.done()
+        await asyncio.wait_for(state.reserve(other), timeout=2)
+        state.release(parent)
+        await asyncio.wait_for(pending, timeout=2)
+    state.release(child)
+    state.release(other)
+
+
 def test_independent_mutations_overlap_and_targeted_reads_verify_each_item():
-    connect(overlap=True)
+    connect(overlap="writes")
     trace = TurnTrace()
     scope = TURN_TRACE.set(trace)
     try:

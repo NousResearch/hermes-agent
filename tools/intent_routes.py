@@ -26,6 +26,15 @@ _TASKS = re.compile(
     r"(?:completa|aggiorna|spunta|mostra|leggi|elenca|aggiungi) (?:\w+ )?(?:task|promemoria))\b",
     re.IGNORECASE,
 )
+_TASK_QUESTION = (
+    r"(?:(?:(?:ci sono|ho) (?:delle )?cose|(?:c['’]è|ho) qualcosa) "
+    r"(?:da fare|che devo fare)|(?:che )?cosa devo fare)"
+)
+_DAY = r"(?:per )?(?:oggi|domani)"
+_TASKS_BY_DAY = re.compile(
+    rf"(?:{_TASK_QUESTION} {_DAY}|{_DAY},? {_TASK_QUESTION})\s*[?.!]*",
+    re.IGNORECASE,
+)
 _EXPLANATION = re.compile(
     r"^\s*[\"“]?(?:what is|how (?:does|do|can i)|explain|cos['’]è|come (?:funziona|posso|si)|spiega)\b",
     re.IGNORECASE,
@@ -34,10 +43,10 @@ _GUIDANCE = {
     ProductivityIntent.CALENDAR: "Use the configured calendar for events and appointments. Keep task lists separate.",
     ProductivityIntent.TASKS: (
         "Use the configured task service for tasks, including items shown in a synced reminders app. "
-        "Update each item once in its source. For updates in the same list, resolve the list once and use one "
-        "targeted task query for all requested items. Ask if a target is ambiguous. Send patches for different "
-        "items in the same tool round, then verify the changed IDs in one round of point reads. "
-        "Keep required approvals and report any failed or unverified items."
+        "Resolve list IDs once. Scope reads to the requested dates and lists, and group independent list reads. "
+        "For several edits, use one targeted query per list and patch each item once in its source. "
+        "Send distinct patches in the same round and verify their IDs in one round of point reads. "
+        "Ask if a target is ambiguous. Keep required approvals and report failed or unverified items."
     ),
 }
 
@@ -88,7 +97,8 @@ def recognize_intent(user_text: str) -> ProductivityIntent | None:
         or _EXPLANATION.search(text)
     ):
         return None
-    calendar, tasks = bool(_CALENDAR.search(text)), bool(_TASKS.search(text))
+    calendar = bool(_CALENDAR.search(text))
+    tasks = bool(_TASKS.search(text) or _TASKS_BY_DAY.fullmatch(" ".join(text.split())))
     if calendar == tasks:
         return None
     return ProductivityIntent.CALENDAR if calendar else ProductivityIntent.TASKS

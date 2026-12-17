@@ -2521,6 +2521,8 @@ export const en: Translations = {
     searchPlaceholder: 'Search sessions, views, and actions',
     goTo: 'Go to',
     goToSession: 'Go to session',
+    unsentDrafts: 'Unsent drafts',
+    unsentDraftsPlaceholder: 'Search unsent drafts…',
     branches: 'Branches',
     projects: 'Projects',
     openFolder: 'Open folder as project…',
@@ -3583,7 +3585,8 @@ export const en: Translations = {
       ageNow: 'now',
       ageDay: 'd',
       ageHour: 'h',
-      ageMin: 'm'
+      ageMin: 'm',
+      draft: 'Draft'
     },
     dateDivider: {
       today: 'Earlier today',

@@ -542,7 +542,7 @@ export function ChatBar({
     gateway: gateway ?? null,
     sessionId: sessionId ?? null,
     cwd: cwd ?? null,
-    profile: profile ?? null
+    profile
   })
 
   const slash = useSlashCompletions({

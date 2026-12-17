@@ -161,6 +161,7 @@ beforeEach(() => {
   hostMock.requestProfile = vi.fn(async () => ({}))
   hostMock.retainProfileSocket = vi.fn(() => vi.fn())
   delete hostMock.connections
+  delete hostMock.relayOwnerId
 })
 
 afterEach(() => {
@@ -812,6 +813,82 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
 
     expect(sync.params.desktop).toBe(expected)
     expect(drain.params.desktop).toBe(expected)
+
+    stopBotRelay()
+  })
+
+  it('names this Desktop on the roster-clearing push, or the gateway keeps the departed machine', async () => {
+    // A gateway replaces only the calling Desktop's rows, so an unnamed clear would leave them.
+    hostMock.relayOwnerId = vi.fn(async () => 'f'.repeat(32))
+    hostMock.profileRoutes = vi.fn(async () => [route('a')])
+
+    const calls = respondWith(() => ({}))
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(calls.map(call => call.params)).toEqual([{ agents: [], desktop: 'f'.repeat(32) }])
+
+    stopBotRelay()
+  })
+
+  it('asks a gateway that predates the identity without it, from its first refusal on', async () => {
+    // Remote machines update on their own schedule, and their params are a closed set: the
+    // unknown key is refused, and a swallowed refusal would stop the relay to that machine.
+    hostMock.relayOwnerId = vi.fn(async () => 'f'.repeat(32))
+
+    const calls = respondWith(call => {
+      if (call.connectionId === 'a' && 'desktop' in call.params) {
+        throw Object.assign(new Error('invalid params'), { code: 4000 })
+      }
+
+      return call.method === 'profiles.list' ? { profiles: [{ name: call.connectionId }] } : { envelopes: [] }
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    const named = (connectionId: string) =>
+      calls
+        .filter(call => call.method === 'bot_relay.roster.sync' && call.connectionId === connectionId)
+        .map(call => call.params.desktop)
+
+    expect(named('a')).toEqual(['f'.repeat(32), undefined, undefined])
+    expect(named('b')).toEqual(['f'.repeat(32), 'f'.repeat(32)])
+
+    stopBotRelay()
+  })
+
+  it('keeps naming itself to a gateway that refused for another reason', async () => {
+    // The session authority answers 4001 for a profile that is still starting, too. Dropping the
+    // identity then would leave this Desktop's own envelopes unclaimed once the profile is up.
+    hostMock.relayOwnerId = vi.fn(async () => 'f'.repeat(32))
+
+    let refusals = 1
+
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.roster.sync' && call.connectionId === 'a' && refusals-- > 0) {
+        throw Object.assign(new Error('runtime_draining'), { code: 4001, data: { reason: 'runtime_draining' } })
+      }
+
+      return call.method === 'profiles.list' ? { profiles: [{ name: call.connectionId }] } : { envelopes: [] }
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(
+      calls
+        .filter(call => call.method === 'bot_relay.roster.sync' && call.connectionId === 'a')
+        .map(call => call.params.desktop)
+    ).toEqual(['f'.repeat(32), 'f'.repeat(32)])
 
     stopBotRelay()
   })

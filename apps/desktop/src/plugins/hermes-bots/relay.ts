@@ -58,8 +58,8 @@ const RELAY_FOLLOW_UP_MAX_MS = 10_000
 interface RelayLifecycle {
   disposed: boolean
   drainBusy: boolean
-  /** This Desktop's relay identity, resolved once per run; null until then. */
-  ownerId: null | string
+  /** This Desktop's relay identity; '' until a fetch answers one (a failed fetch is asked again). */
+  ownerId: string
   /** A push landing while a drain is ALREADY running would be lost forever —
    *  the gateway signature is monotone (one event per new envelope, never
    *  re-broadcast) — so remember it and re-schedule after the drain finishes. */
@@ -80,7 +80,7 @@ interface RelayLifecycle {
 const relay: RelayLifecycle = {
   disposed: false,
   drainBusy: false,
-  ownerId: null,
+  ownerId: '',
   drainRerun: false,
   drainTimer: null,
   followUpDelayMs: RELAY_FOLLOW_UP_MIN_MS,
@@ -348,26 +348,53 @@ async function connectionLabels(): Promise<Map<string, string>> {
   }
 }
 
-/** This Desktop's relay identity, fetched once per run. The gateway keeps a roster per
- *  publishing Desktop and hands each Desktop back only the envelopes addressed through it:
- *  connection ids are registry-local — every Desktop calls its own machine `local` — so without
- *  this a second Desktop on the same gateway erased the first's roster and could claim, and then
- *  deliver to its OWN machine, a message addressed to the other's. "" on a shell without the
- *  door keeps the single-Desktop behaviour. */
+/** This Desktop's relay identity. The gateway keeps a roster per publishing Desktop and hands
+ *  each Desktop back only the envelopes addressed through it: connection ids are registry-local
+ *  — every Desktop calls its own machine `local` — so without this a second Desktop on the same
+ *  gateway erased the first's roster and could claim, and then deliver to its OWN machine, a
+ *  message addressed to the other's. '' on a shell without the door. */
 async function relayOwnerId(): Promise<string> {
-  if (relay.ownerId === null) {
-    relay.ownerId = typeof host.relayOwnerId === 'function' ? await host.relayOwnerId() : ''
+  if (!relay.ownerId && typeof host.relayOwnerId === 'function') {
+    relay.ownerId = await host.relayOwnerId()
   }
 
   return relay.ownerId
 }
 
-/** `{ desktop }` when this shell can name itself, `{}` otherwise — an older shell's requests stay
- *  byte-identical to today's. */
-async function relayOwnerParams(): Promise<{ desktop?: string }> {
-  const owner = await relayOwnerId()
+/** Routes whose gateway refused `desktop` — a backend older than the field. They are asked
+ *  without it until the relay restarts, which is the single-Desktop behaviour they implement. */
+const relayRoutesWithoutOwner = new Set<string>()
 
-  return owner ? { desktop: owner } : {}
+/** `bot_relay.roster.sync` / `bot_relay.outbox.drain`, naming this Desktop. Every call that
+ *  writes or reads the gateway's per-Desktop state goes through here, so none can forget to. */
+async function relayOwnedRequest<T>(
+  route: ProfileRoute,
+  method: 'bot_relay.outbox.drain' | 'bot_relay.roster.sync',
+  params: Record<string, unknown> = {}
+): Promise<T> {
+  const routeKey = JSON.stringify(route)
+  const desktop = relayRoutesWithoutOwner.has(routeKey) ? '' : await relayOwnerId()
+
+  if (!desktop) {
+    return host.requestProfile<T>(route, method, params)
+  }
+
+  try {
+    return await host.requestProfile<T>(route, method, { ...params, desktop })
+  } catch (error: any) {
+    // The params were refused (4000 on the legacy door, 4001 `invalid_params` on the session
+    // authority's; its other 4001s are about the profile, not the request). Only a gateway that
+    // predates `desktop` then accepts the same request without it.
+    if (error?.code !== 4000 && !(error?.code === 4001 && error?.data?.reason === 'invalid_params')) {
+      throw error
+    }
+
+    const res = await host.requestProfile<T>(route, method, params)
+
+    relayRoutesWithoutOwner.add(routeKey)
+
+    return res
+  }
 }
 
 /** The agents living on one connection, as relay roster rows.
@@ -470,7 +497,9 @@ async function syncRelayRosters() {
     }
 
     const labels = await connectionLabels()
-    const owner = await relayOwnerParams()
+
+    // Fetched on this side of the fence: the pushes below then read it without an IPC round trip.
+    await relayOwnerId()
 
     if (!isCurrent()) {
       return
@@ -491,7 +520,7 @@ async function syncRelayRosters() {
             }
 
             try {
-              await host.requestProfile(connection.route, 'bot_relay.roster.sync', { agents: [] })
+              await relayOwnedRequest(connection.route, 'bot_relay.roster.sync', { agents: [] })
 
               return true
             } catch {
@@ -567,10 +596,7 @@ async function syncRelayRosters() {
         }
 
         try {
-          await host.requestProfile(connection.route, 'bot_relay.roster.sync', {
-            agents: others,
-            ...owner
-          })
+          await relayOwnedRequest(connection.route, 'bot_relay.roster.sync', { agents: others })
         } catch {
           // Older backend without the relay RPCs — skip this connection.
         }
@@ -679,11 +705,7 @@ async function drainRelayOutboxes() {
       }
 
       try {
-        const res = await host.requestProfile<{ envelopes?: RelayEnvelope[] }>(
-          sender.route,
-          'bot_relay.outbox.drain',
-          await relayOwnerParams()
-        )
+        const res = await relayOwnedRequest<{ envelopes?: RelayEnvelope[] }>(sender.route, 'bot_relay.outbox.drain')
 
         if (generation !== relay.rosterGeneration) {return}
 
@@ -1088,6 +1110,7 @@ export function stopBotRelay() {
   relay.drainRerun = false
   routesWithOutboxWork.clear()
   drainedRelayRoutes.clear()
+  relayRoutesWithoutOwner.clear()
   relayDeliveriesInLane.clear()
   // Queued deliveries check `disposed` before they run; forget the lane tails
   // so a restart starts every target fresh instead of behind stale chains.

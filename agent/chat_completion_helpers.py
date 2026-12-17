@@ -3008,7 +3008,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 continue
             model_name, response_id, upstream_provider = self._chunk_identity(
                 _diag, chunk, model_name, response_id, upstream_provider)
-            usage_obj = stream_chunk_usage(self.agent, chunk) or usage_obj
+            usage_obj = stream_chunk_usage(self.agent, getattr(chunk, "usage", None)) or usage_obj
             if not chunk.choices:
                 finish_reason = self._choiceless_chunk(chunk, finish_reason)
                 self._mark_finish_seen(_diag, finish_reason)

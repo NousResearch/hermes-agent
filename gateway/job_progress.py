@@ -5,6 +5,7 @@ from __future__ import annotations
 from threading import Lock
 from typing import Any
 
+from agent.turn_usage import job_capture
 from agent.usage_pricing import CanonicalUsage
 
 
@@ -22,13 +23,11 @@ class JobProgress:
         self._final_reports = 0
 
     def run(self, agent, message, **kwargs):
-        # A cached agent can serve another turn. Never leave its collector installed.
-        previous = getattr(agent, "_job_progress", None)
-        agent._job_progress = self
+        token = job_capture.set((agent, self))
         try:
             return agent.run_conversation(message, **kwargs)
         finally:
-            agent._job_progress = previous
+            job_capture.reset(token)
 
     def start_call(self) -> None:
         with self._lock:

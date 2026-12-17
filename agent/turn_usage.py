@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -141,16 +142,25 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
-def stream_chunk_usage(agent, chunk):
+# Stream workers inherit the turn context. Delegates can inherit it too, so
+# require the actual owner before attributing a call, delta or usage report.
+job_capture: ContextVar[tuple[object, Any] | None] = ContextVar("job_capture", default=None)
+
+
+def job_progress_for(agent):
+    bound = job_capture.get()
+    return bound[1] if bound is not None and bound[0] is agent else None
+
+
+def stream_chunk_usage(agent, usage):
     """Both text and final, choice-free frames can carry cumulative usage."""
-    usage = getattr(chunk, "usage", None)
-    if usage and (progress := getattr(agent, "_job_progress", None)) is not None:
+    if usage and (progress := job_progress_for(agent)) is not None:
         progress.usage(normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode), final=False)
     return usage
 
 
 def _record_job_usage(agent, usage):
-    if (progress := getattr(agent, "_job_progress", None)) is not None:
+    if (progress := job_progress_for(agent)) is not None:
         progress.usage(usage)
 
 

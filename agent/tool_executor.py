@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from agent.turn_usage import job_progress_for
 from agent.display import (
     KawaiiSpinner,
     build_tool_preview as _build_tool_preview,
@@ -227,7 +228,7 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str) 
         agent._last_persistence_error_cause = classify_persistence_error(exc)
         logger.warning("Incremental tool-call persistence failed after %s: %s", stage, exc)
         return False
-    if persisted and (progress := getattr(agent, "_job_progress", None)) is not None:
+    if persisted and (progress := job_progress_for(agent)) is not None:
         progress.tool(messages)
     return persisted
 

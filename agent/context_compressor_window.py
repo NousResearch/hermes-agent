@@ -211,8 +211,21 @@ class CompactionWindowMixin:
                 else self._strip_context_summary_handoff_message(msg)) is not None
         )
         # What the committed transcript really keeps: assembly drops standalone handoffs from the head and tail.
-        kept = [*self._assemble_head(messages, start), {"content": summary},
-                *self._assemble_tail(messages, end, scan.tail_start, scan.summary_indices)]
+        from agent.context_compressor import _last_template_visible_role
+
+        kept_head = self._assemble_head(messages, start)
+        kept_tail = self._assemble_tail(messages, end, scan.tail_start, scan.summary_indices)
+        _, merge_into_tail, force_user_leading, first_tail_visible_idx = self._summary_placement(
+            kept_head, kept_tail, start,
+        )
+        if (
+            merge_into_tail
+            and force_user_leading
+            and first_tail_visible_idx
+            and _last_template_visible_role(kept_head) in {None, "system"}
+        ):
+            kept_tail = kept_tail[first_tail_visible_idx:]
+        kept = [*kept_head, {"content": summary}, *kept_tail]
         return self._assemble_compressed(messages, start, end, scan, summary + archive_list_for_summary(named, kept))
 
     def _offload_window_results(

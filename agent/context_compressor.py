@@ -5041,7 +5041,7 @@ Write only the summary body. Do not include any preamble or prefix."""
                 msg[_COMPACTION_TAIL_MARKER] = True  # archive_and_compact treats originals as superseded (#86366)
             if merge_into_tail and tail_idx == merge_target_idx:
                 self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
-                stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized])))
+                stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized, *tail_messages[:tail_offset]])))
             compressed.append(msg)
         return compressed
 

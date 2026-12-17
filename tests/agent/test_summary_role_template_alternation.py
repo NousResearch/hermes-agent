@@ -302,7 +302,7 @@ class TestForcedUserGuardsStillWin:
             {"role": "system", "content": "system prompt"},
             {"role": "user", "content": "old ask"},
             {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]},
-            {"role": "tool", "tool_call_id": "t1", "content": "ok"},
+            {"role": "tool", "tool_call_id": "t1", "content": "ok", "data_use": ["internal"]},
             {"role": "user", "content": "new ask"},
         ]
         scan = SimpleNamespace(tail_start=2, summary_indices=set())
@@ -311,4 +311,5 @@ class TestForcedUserGuardsStillWin:
         assert out[0]["role"] == "system"
         assert out[1]["role"] == "user", [m.get("role") for m in out]
         assert "new ask" in str(out[1].get("content"))
+        assert "internal" in (out[1].get("data_use") or ())
         assert _mistral_alternation_ok(out)

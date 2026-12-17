@@ -38,8 +38,7 @@ from agent.surface_switch import (
     identity_line_value, note_inert_pinned_tools, runtime_host_value, stage_surface_switch_note,
 )
 from agent.turn_context import (
-    PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context, history_before_current_turn,
-    spend_refusal_before_send,
+    PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context, spend_refused_turn_result,
 )
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
@@ -1645,16 +1644,9 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
-    if (refusal := spend_refusal_before_send(agent)) is not None:
-        # Nothing was sent: no finalize (no memory mirror, review or stored turn), only the clean
-        # pre-turn history, so a resume or replay never carries the unsent prompt.
-        from agent.agent_runtime_helpers import note_turn_persisted
-        note_turn_persisted(agent)
-        return {**refusal, "messages": history_before_current_turn(
-            s.messages, s.current_turn_user_idx, s.conversation_history)}
-    if agent.api_mode == "codex_app_server":
-        return _codex_app_server_turn(agent, s)
-    return None
+    if (refused := spend_refused_turn_result(agent, s)) is not None:
+        return refused
+    return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
 
 
 def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:

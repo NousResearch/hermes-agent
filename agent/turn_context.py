@@ -1146,6 +1146,19 @@ def spend_refusal_before_send(agent: Any) -> Optional[dict[str, Any]]:
             "turn_exit_reason": reason, "spend_ceiling": report}
 
 
+def spend_refused_turn_result(agent: Any, s: Any) -> Optional[dict[str, Any]]:
+    """The finished turn result when the spend ceiling refuses it before sending, else None.
+
+    Nothing was sent: no finalize (no memory mirror, review or stored turn), only the clean
+    pre-turn history, so a resume or replay never carries the unsent prompt."""
+    if (refusal := spend_refusal_before_send(agent)) is None:
+        return None
+    from agent.agent_runtime_helpers import note_turn_persisted
+    note_turn_persisted(agent)
+    return {**refusal, "messages": history_before_current_turn(
+        s.messages, s.current_turn_user_idx, s.conversation_history)}
+
+
 def _memory_turn_start_and_prefetch(
     agent: Any, original_user_message: Any, turn_author: Optional[dict[str, Any]], previous_message: str,
 ) -> str:

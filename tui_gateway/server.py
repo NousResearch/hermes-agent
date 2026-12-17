@@ -653,6 +653,11 @@ def _approval_request_payload(data: dict | None) -> dict:
         payload["choices"] = choices + ["deny"]
     from gateway.run import _redact_approval_command  # description too: consent prompts carry MCP/vault text
     payload.update({k: _redact_approval_command(payload[k]) for k in ("command", "description", "path", "host", "label", "risk") if k in payload})
+    if isinstance(effect := payload.get("effect"), dict):
+        payload["effect"] = {**effect, **{k: [_redact_approval_command(v) for v in effect[k] if isinstance(v, str)]
+                                          for k in ("recipients", "unreadable") if isinstance(effect.get(k), list)},
+                             **({"account": _redact_approval_command(effect["account"])}
+                                if isinstance(effect.get("account"), str) else {})}
     return payload
 
 

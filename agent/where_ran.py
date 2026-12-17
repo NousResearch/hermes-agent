@@ -229,6 +229,13 @@ def _live_route(agent: Any) -> tuple[str, str]:
 def begin_dispatch(agent: Any) -> None:
     """A main-loop request is about to leave on *agent*'s current route."""
     client = getattr(agent, "client", None) if getattr(agent, "provider", None) == "moa" else None
+    if client is not None:
+        # An outer fallback can replace the facade before the turn settles.
+        owners = getattr(agent, "_turn_advisor_sources", None)
+        if not isinstance(owners, dict):
+            agent._turn_advisor_sources = owners = {}
+        model, endpoint = _live_route(agent)
+        owners[id(client)] = (client, ("moa", endpoint, model))
     # MoA resolves the actual destination inside the call. The client replaces this
     # dictionary on dispatch, so its previous value cannot identify a new request.
     setattr(agent, _DISPATCH_ATTR, (_live_route(agent), client, getattr(client, "last_aggregator_route", None)))

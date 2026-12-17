@@ -855,6 +855,9 @@ def finalize_turn(
     if isinstance(final_response, str):
         final_response = _sanitize_surrogates(final_response)
 
+    # Include unconsumed advisor charges in the session totals returned to the caller.
+    from agent.turn_usage import settle_moa_reference_spend
+    settle_moa_reference_spend(agent)
     result = {
         "final_response": final_response,
         "last_reasoning": _last_turn_reasoning(messages),

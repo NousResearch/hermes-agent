@@ -146,11 +146,20 @@ def settle_moa_reference_spend(agent: Any, *, closing: bool = False) -> None:
     agent, is charged when it lands instead of waiting for a turn that may never come. *closing*
     (agent close, before its store is released): later deposits are dropped, never written to a
     released store. Idempotent: the facade pops what it hands out, so a second call finds nothing."""
+    sources = getattr(agent, "_turn_advisor_sources", None)
+    if not isinstance(sources, dict):
+        sources = {}
+    else:
+        agent._turn_advisor_sources = {}
     client = _usage_client(agent)
-    if not isinstance(client, _ReferenceUsageSource):
-        return
-    # The route is captured now, so a late deposit is stamped with the turn's route, not a later /model's.
-    route = (agent.provider, agent.base_url, agent.model)
+    if isinstance(client, _ReferenceUsageSource) and id(client) not in sources:
+        sources[id(client)] = (client, (agent.provider, agent.base_url, agent.model))
+    for source, route in sources.values():
+        if isinstance(source, _ReferenceUsageSource):
+            _settle_advisor_source(agent, source, route, closing)
+
+
+def _settle_advisor_source(agent: Any, client: _ReferenceUsageSource, route: tuple, closing: bool) -> None:
     late_settler = _drop_late_reference_spend if closing else functools.partial(
         charge_moa_reference_spend, agent, route=route)
     try:
@@ -158,7 +167,7 @@ def settle_moa_reference_spend(agent: Any, *, closing: bool = False) -> None:
     except Exception as exc:  # pragma: no cover - accounting never breaks a turn exit
         logger.debug("MoA pending advisor spend drain failed: %s", exc, exc_info=True)
         return
-    charge_moa_reference_spend(agent, pending)
+    charge_moa_reference_spend(agent, pending, route=route)
 
 
 def _drop_late_reference_spend(pending: dict[Any, tuple[Any, Any]]) -> None:

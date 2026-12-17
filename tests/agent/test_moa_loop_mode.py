@@ -502,6 +502,27 @@ def test_max_iterations_summary_keeps_the_data_use_requirement_on_every_moa_slot
     assert calls == [("moa_reference", {"no_training"}), ("moa_aggregator", {"no_training"})]
 
 
+def test_summary_receipt_includes_the_final_aggregator_route(monkeypatch):
+    from agent import chat_completion_helpers as helpers
+    from agent.where_ran import Verdict, receipt
+
+    agent = _moa_settle_agent("summary-route-test")
+    agent.client = SimpleNamespace(last_aggregator_route=None)
+    agent.max_iterations, agent.api_mode, agent.suppress_status_output = 1, "chat_completions", True
+
+    def attempt(retry):
+        agent.client.last_aggregator_route = {"model": "actual", "base_url": (
+            "https://cloud.example/v1" if retry else "http://127.0.0.1:11434/v1")}
+        return "summary" if retry else ""
+
+    monkeypatch.setattr(helpers, "_iteration_summary_api_messages", lambda *_: [])
+    monkeypatch.setattr(helpers, "_chat_summary_attempt", lambda *_: attempt)
+    assert helpers.handle_max_iterations(agent, [], 1) == "summary"
+    result = receipt(agent.session_id)
+    assert result.verdict is Verdict.CLOUD
+    assert sorted((s.host, s.failed) for s in result.steps) == [("127.0.0.1", 1), ("cloud.example", 0)]
+
+
 def test_reference_messages_ends_with_user_not_assistant_prefill():
     """Advisory reference views must never end on an assistant turn.
 
@@ -1148,10 +1169,13 @@ def test_advisor_spend_without_acting_usage_settles_on_its_own_session_once(tmp_
 
     monkeypatch.setattr(moa_loop, "call_llm", failing_aggregator)
     agent = _moa_settle_agent("sess-A")
+    from agent.where_ran import begin_dispatch, note_failed_attempt
     agent.client = moa_loop.MoAClient("review", agent=agent)
+    begin_dispatch(agent)
     with pytest.raises(RuntimeError):
         agent.client.chat.completions.create(messages=[{"role": "user", "content": "go"}], tools=[])
-
+    note_failed_attempt(agent)
+    agent.client, agent.provider = object(), "custom"  # outer fallback replaces the acting client
     settle_moa_reference_spend(agent)
     settle_moa_reference_spend(agent)  # idempotent: nothing left to charge
 

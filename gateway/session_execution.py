@@ -19,6 +19,7 @@ from agent.interrupt_compat import _accepts_keyword
 from agent.native_compaction import apply_live_compaction_settings
 from agent.replay_cleanup import strip_stale_dangerous_confirmations
 from gateway.config import Platform
+from gateway.run_agent_cache import refresh_cached_agent_credential_pool
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.session_api_turn import api_runtime_locked
@@ -263,6 +264,7 @@ class GatewaySessionAgentMixin:
         if found.reused and agent is not None:
             self._runner._apply_fallback_chain_to_agent(agent, None if locked else runner._refresh_fallback_model())
             _refresh_local_compaction(agent)
+            refresh_cached_agent_credential_pool(agent, turn_route["runtime"])
         self._displaced_agent = found.evicted  # the turn runner's notice dedupe reads it
         if found.evicted is not None:
             self._release_evicted_agent(found.evicted)

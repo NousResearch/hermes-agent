@@ -8,8 +8,10 @@ Usage:
     python search_arxiv.py --author "Yann LeCun" --max 5
     python search_arxiv.py --category cs.AI --sort date --max 10
     python search_arxiv.py --id 2402.03300
-    python search_arxiv.py --id 2402.03300,2401.12345
+    python search_arxiv.py --id 2402.03300,2401.12345 --metadata  # compact JSON Lines
 """
+import json
+import re
 import sys
 import urllib.request
 import urllib.parse
@@ -21,11 +23,14 @@ except ImportError:  # a bare Python: stdlib, which never fetches external entit
 
 NS = {'a': 'http://www.w3.org/2005/Atom'}
 
-def search(query=None, author=None, category=None, ids=None, max_results=5, sort="relevance"):
+def search(query=None, author=None, category=None, ids=None, max_results=None, sort="relevance", metadata=False):
     params = {}
+    requested = [p.strip() for p in ids.split(',')] if ids else []
+    if max_results is None:
+        max_results = len(requested) or 5
     
     if ids:
-        params['id_list'] = ids
+        params['id_list'] = urllib.parse.quote(','.join(requested), safe=',/')
     else:
         parts = []
         if query:
@@ -54,6 +59,24 @@ def search(query=None, author=None, category=None, ids=None, max_results=5, sort
     root = _xml_fromstring(data)  # noqa: S314 -- defusedxml when installed; the stdlib fallback runs only on a Python without it
     entries = root.findall('a:entry', NS)
     
+    if metadata:
+        found = set()
+        for entry in entries:
+            paper_id = entry.findtext('a:id', '', NS).strip().split('/abs/')[-1]
+            title = ' '.join(entry.findtext('a:title', '', NS).split())
+            published = entry.findtext('a:published', '', NS)[:10]
+            author = entry.findtext('a:author/a:name', '', NS).strip()
+            if not all((paper_id, title, author, published)) or paper_id.startswith(('http:', 'https:')):
+                sys.exit('Incomplete or error entry in arXiv response')
+            found.update((paper_id, re.sub(r'v[0-9]+$', '', paper_id)))
+            print(json.dumps(dict(id=paper_id, title=title, first_author=author, published=published),
+                             ensure_ascii=False, separators=(',', ':')))
+        missing = [p for p in requested if p not in found]
+        if missing:
+            print('Missing arXiv IDs: ' + ', '.join(missing), file=sys.stderr)
+            sys.exit(1)
+        return
+
     if not entries:
         print("No results found.")
         return
@@ -66,7 +89,7 @@ def search(query=None, author=None, category=None, ids=None, max_results=5, sort
         title = entry.find('a:title', NS).text.strip().replace('\n', ' ')
         raw_id = entry.find('a:id', NS).text.strip()
         full_id = raw_id.split('/abs/')[-1] if '/abs/' in raw_id else raw_id
-        arxiv_id = full_id.split('v')[0]  # base ID for links
+        arxiv_id = re.sub(r'v[0-9]+$', '', full_id)  # base ID for links
         published = entry.find('a:published', NS).text[:10]
         updated = entry.find('a:updated', NS).text[:10]
         authors = ', '.join(a.find('a:name', NS).text for a in entry.findall('a:author', NS))
@@ -93,13 +116,17 @@ if __name__ == "__main__":
     author = None
     category = None
     ids = None
-    max_results = 5
+    max_results = None
+    metadata = False
     sort = "relevance"
     
     i = 0
     positional = []
     while i < len(args):
-        if args[i] == "--max" and i + 1 < len(args):
+        if args[i] == "--metadata":
+            metadata = True
+            i += 1
+        elif args[i] == "--max" and i + 1 < len(args):
             max_results = int(args[i + 1]); i += 2
         elif args[i] == "--sort" and i + 1 < len(args):
             sort = args[i + 1]; i += 2
@@ -115,4 +142,4 @@ if __name__ == "__main__":
     if positional:
         query = " ".join(positional)
     
-    search(query=query, author=author, category=category, ids=ids, max_results=max_results, sort=sort)
+    search(query=query, author=author, category=category, ids=ids, max_results=max_results, sort=sort, metadata=metadata)

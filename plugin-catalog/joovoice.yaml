@@ -1,0 +1,26 @@
+name: joovoice
+title: JooVoice
+repo: https://github.com/JooCorp/joovoice-hermes-plugin
+sha: d3e895f6363b70b896d1b7f1df1ca80574e72343
+version: "0.1.0"
+description: >-
+  Ask Hermes to call a business, change a booking or check an appointment
+  and report the outcome. Two skills and a fixed turn reminder guide setup,
+  call approval and credit warnings. Requires a JooVoice account and a
+  separate OAuth connection through Hermes MCP. Requests send call details
+  to JooVoice. Calls reach real people and can spend credits. Results can
+  include recordings and transcripts. JooVoice serves the remote tools at
+  runtime, outside this plugin's pinned commit.
+maintainer: JooCorp
+tier: community
+category: voice
+docs_url: https://joovoice.com/docs/hermes
+requires_hermes: ">=0.23.1"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

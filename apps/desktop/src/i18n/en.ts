@@ -3896,6 +3896,8 @@ export const en: Translations = {
     goalPaused: 'Goal paused',
     goalWaiting: 'Goal waiting',
     subagents: count => `${count} Subagent${count === 1 ? '' : 's'}`,
+    phaseProgress: (label, settled, expected, running, waiting) =>
+      `${label} · ${settled}/${expected} done · ${running} running · ${waiting} waiting`,
     todos: (done, total) => `Tasks ${done}/${total}`,
     previousTodos: (done, total) => `Previous tasks ${done}/${total}`,
     running: 'Running',

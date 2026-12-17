@@ -4374,6 +4374,8 @@ export const deOverrides = {
     goalPaused: 'Ziel pausiert',
     goalWaiting: 'Ziel wartet',
     subagents: count => `${count} Subagent${count === 1 ? '' : 'en'}`,
+    phaseProgress: (label, settled, expected, running, waiting) =>
+      `${label} · ${settled}/${expected} fertig · ${running} laufen · ${waiting} wartend`,
     todos: (done, total) => `Aufgaben ${done}/${total}`,
     previousTodos: (done, total) => `Frühere Aufgaben ${done}/${total}`,
     running: 'Läuft',

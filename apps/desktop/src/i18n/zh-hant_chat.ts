@@ -272,6 +272,8 @@ export const zhHantChat = {
     goalPaused: '目標已暫停',
     goalWaiting: '目標等待中',
     subagents: count => `${count} 個子代理`,
+    phaseProgress: (label, settled, expected, running, waiting) =>
+      `${label} · 已完成 ${settled}/${expected} · 執行中 ${running} · 等待中 ${waiting}`,
     todos: (done, total) => `任務 ${done}/${total}`,
     previousTodos: (done, total) => `先前任務 ${done}/${total}`,
     running: '執行中',

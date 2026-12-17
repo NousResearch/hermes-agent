@@ -2965,6 +2965,8 @@ export const jaOverrides = {
     goalPaused: '目標一時停止中',
     goalWaiting: '目標待機中',
     subagents: count => `サブエージェント ${count} 件`,
+    phaseProgress: (label, settled, expected, running, waiting) =>
+      `${label} · 完了 ${settled}/${expected} · 実行中 ${running} · 待機中 ${waiting}`,
     todos: (done, total) => `タスク ${done}/${total}`,
     previousTodos: (done, total) => `以前のタスク ${done}/${total}`,
     running: '実行中',

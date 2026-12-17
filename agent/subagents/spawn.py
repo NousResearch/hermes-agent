@@ -234,6 +234,8 @@ def _build_child_agent(
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
     expect_endpoint: Optional[tuple] = None,  # endpoint_identity it first ran on; a different one refuses
+    # Call-level identity every relayed event carries from spawn_requested on (``_phase_identities``).
+    progress_identity: Optional[dict[str, Any]] = None,
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
     inheritance so children can run on a different provider:model pair. ``profile_home`` builds (and later runs,
@@ -269,7 +271,7 @@ def _build_child_agent(
 
     # Shared ref: session_id once the child exists, delegation_id once
     # delegate_task stamps it — both ride on every relayed event.
-    child_session_ref: dict[str, Any] = {}
+    child_session_ref: dict[str, Any] = dict(progress_identity or {})
     child_progress_cb = _build_child_progress_callback(
         task_index, goal, parent_agent, task_count, subagent_id=subagent_id, parent_id=parent_subagent_id,
         depth=max(0, child_depth - 1),  # 0 = first-level child for the UI
@@ -507,6 +509,19 @@ def _discard_built_children(children: list[tuple], parent_agent) -> None:
         _close_child(built, "Failed to close child after a failed sibling")
 
 
+def _phase_identities(task_list: list[dict[str, Any]], live_deleg_id: Optional[str]) -> list[dict[str, Any]]:
+    """Per-task progress identity: the call's delegation id plus, for a task naming a ``phase``, that label and
+    how many of the call's tasks share it. Clients count a phase from this (across delivery groups), not from
+    the model's context."""
+    phases = [str(t.get("phase")).strip() if t.get("phase") not in (None, "") else "" for t in task_list]
+    counts: dict[str, int] = {}
+    for phase in phases:
+        if phase:
+            counts[phase] = counts.get(phase, 0) + 1
+    base = {"delegation_id": live_deleg_id} if live_deleg_id else {}
+    return [{**base, **({"phase": p, "phase_count": counts[p]} if p else {})} for p in phases]
+
+
 def _build_children(
     task_list: list[dict[str, Any]], task_schemas: list[Optional[dict[str, Any]]], routes: list[Any], *,
     top_role: str, max_iterations: int, parent_agent,
@@ -519,6 +534,7 @@ def _build_children(
     from agent.subagents.live_log import wrap_progress_callback
     from agent.subagents.output_schema import append_output_contract
     children = []
+    identities = _phase_identities(task_list, live_deleg_id)
     for i, t in enumerate(task_list):
         route = routes[i]
         if route.error:
@@ -531,13 +547,14 @@ def _build_children(
             child = _build_child_preserving_parent_tools(
                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
-                **_route_overrides(route),
+                **_route_overrides(route), progress_identity=identities[i],
                 # A spawn always inherits the parent's toolsets; a continued child keeps its own.
                 **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
             )
             # Registered before any post-build setup: a failure below (a route report, a progress
             # tee, a resumed child's route write) must release child ``i`` too, not only 0..i-1.
             children.append((i, t, child))
+            child._delegate_phase = {k: v for k, v in identities[i].items() if k.startswith("phase")} or None
             pin_child_service_tier(child, route.creds)
             if isinstance(getattr(child, "_delegate_resume", None), dict):
                 child._delegate_resume["route"] = route

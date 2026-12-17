@@ -11,6 +11,7 @@ import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import type { SubagentPopoverTask } from '@/store/session-subagent-summary'
+import { $subagentPhasesBySession, phaseKeyOf, phaseProgress } from '@/store/subagent-phases'
 import { $subagentsBySession, type SubagentProgress } from '@/store/subagents'
 
 import { SubagentControls } from './subagent-controls'
@@ -111,6 +112,7 @@ function LiveSubagentDetailRow({ detail }: { detail: SubagentProgress }) {
 export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [], sessionId }: SubagentSectionProps) {
   const { t } = useI18n()
   const items = useSessionSlice($subagentsBySession, sessionId)
+  const phaseLedger = useSessionSlice($subagentPhasesBySession, sessionId)
   // The branch each child works on, from the conversation's checkout record (`session.worktrees`).
   // Polled here too: the coding row (and its chip) is hidden while the chat's own folder is no checkout.
   const worktrees = useSessionWorktrees(sessionId)
@@ -198,6 +200,24 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
     })
 
   const detail = live.find(item => item.id === selected)
+  const phases = phaseProgress(phaseLedger, live)
+  const phased = new Set(phases.map(phase => phase.key))
+  const unphased = live.filter(item => !item.phase || !phased.has(phaseKeyOf(item)))
+
+  const liveRows = [
+    ...phases.flatMap(phase => [
+      <div
+        className="truncate px-3 pt-1.5 pb-0.5 text-[0.65rem] font-medium text-(--ui-text-tertiary)"
+        data-phase={phase.label}
+        data-slot="composer-subagent-phase"
+        key={`phase:${phase.key}`}
+      >
+        {t.statusStack.phaseProgress(phase.label, phase.settled, phase.expected, phase.running, phase.waiting)}
+      </div>,
+      ...live.filter(item => item.phase && phaseKeyOf(item) === phase.key).map(row)
+    ]),
+    ...unphased.map(row)
+  ]
 
   return (
     <div className="composer-no-drag min-w-0" data-slot="composer-subagents">
@@ -216,7 +236,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
         label={t.statusStack.subagents(count)}
       >
         <div className="max-h-[25vh] overflow-y-auto overscroll-y-auto">
-          {hasLive ? live.map(row) : seeds.map(seedRow)}
+          {hasLive ? liveRows : seeds.map(seedRow)}
         </div>
         {detail && sessionId && (
           <div

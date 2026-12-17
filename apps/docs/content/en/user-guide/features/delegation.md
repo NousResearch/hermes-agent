@@ -217,6 +217,16 @@ This is off by default because every unit is a new turn for the orchestrator: a 
 
 The dispatch handle lists each unit (`units[].delegation_id`, `group`, `task_indexes`); unit ids are the call's id suffixed `-1`, `-2`, …, and every unit of one call shares a single slot of `delegation.max_concurrent_children`, so grouping never changes capacity accounting (the worker pool grows to the number of live units so no unit waits behind a full pool). An orchestrator subagent waits for its whole batch in the current turn so it can synthesize the results.
 
+**Phases.** A task can also carry an optional `phase` label (advertised alongside `group`). A phase changes neither execution nor delivery: it names a stage of the fan-out, and several delivery groups can share one. Every child's progress events carry the label and how many of the call's tasks share it (`phase`, `phase_count`), so Desktop's subagent stack shows a line per phase, such as `Review · 1/4 done · 2 running · 1 waiting`, above that phase's rows. The count is kept by task, so a completion replayed after a reconnect or a turn boundary is counted once. Nothing about phases is added to the model's context beyond the optional field itself. After a full Desktop window reload, tasks that finished before the reload are shown as waiting for the rest of that phase.
+
+```json
+{"tasks": [
+  {"goal": "Review the parser ...", "group": "parser", "phase": "Review"},
+  {"goal": "Review the lexer ...", "group": "lexer", "phase": "Review"},
+  {"goal": "Review the printer ...", "group": "lexer", "phase": "Review"}
+]}
+```
+
 - **Maximum concurrency:** 10 tasks by default (configurable via `delegation.max_concurrent_children`; floor of 1, no hard ceiling). Batches larger than the limit return a tool error rather than being silently truncated.
 - **Thread pool:** Uses `ThreadPoolExecutor` with the configured concurrency limit as max workers
 - **Progress display:** In CLI mode, a tree-view shows tool calls from each subagent in real-time with per-task completion lines. In gateway mode, progress is batched and relayed to the parent's progress callback. CLI and TUI completion notices use task-first titles such as `Subagent Task Completed: Review changes`; multi-task groups use the group name and task count. Unsuccessful or incomplete work gets a corresponding status label. These compact notices do not replace the full results delivered to the parent agent.

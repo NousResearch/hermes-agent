@@ -3347,6 +3347,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     goalPaused: string
     goalWaiting: string
     subagents: (count: number) => string
+    /** A fan-out phase header: label, settled/expected tasks, running, waiting. */
+    phaseProgress: (label: string, settled: number, expected: number, running: number, waiting: number) => string
     todos: (done: number, total: number) => string
     previousTodos: (done: number, total: number) => string
     running: string

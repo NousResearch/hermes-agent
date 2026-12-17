@@ -7324,6 +7324,7 @@
     "statusStack.goalPaused",
     "statusStack.goalWaiting",
     "statusStack.hideStack",
+    "statusStack.phaseProgress",
     "statusStack.previousTodos",
     "statusStack.running",
     "statusStack.showStack",

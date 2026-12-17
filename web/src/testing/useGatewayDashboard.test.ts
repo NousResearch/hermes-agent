@@ -21,6 +21,7 @@ import type {
   PairingStatusResponse,
   SessionMetadata,
   SetSessionModelResponse,
+  SkillsResponse,
   ToolsetsResponse,
   TurnSendResult,
   UpsertMemoryRequest,
@@ -53,6 +54,7 @@ interface FakeClientHandle {
   connect: ReturnType<typeof vi.fn<() => Promise<void>>>;
   listModels: ReturnType<typeof vi.fn<() => Promise<OpenAiModelEntry[]>>>;
   listToolsets: ReturnType<typeof vi.fn<() => Promise<ToolsetsResponse>>>;
+  listSkills: ReturnType<typeof vi.fn<() => Promise<SkillsResponse>>>;
   getStatus: ReturnType<typeof vi.fn<() => Promise<GatewayStatusResponse>>>;
   getConfig: ReturnType<typeof vi.fn<() => Promise<GatewayConfigResponse>>>;
   getPairingStatus: ReturnType<typeof vi.fn<() => Promise<PairingStatusResponse>>>;
@@ -128,6 +130,10 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     toolsets: [],
     count: 0,
     total_tools: 0,
+  }));
+  const listSkills = vi.fn<() => Promise<SkillsResponse>>(async () => ({
+    skills: [],
+    count: 0,
   }));
   const setSessionModel = vi.fn<
     (sessionId: string, model: string) => Promise<SetSessionModelResponse>
@@ -250,6 +256,7 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     })),
     listModels,
     listToolsets,
+    listSkills,
     listCronJobs: vi.fn(async () => []),
     listToolsOptional: vi.fn(async () => null),
     listSkillsOptional: vi.fn(async () => null),
@@ -301,6 +308,7 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     connect,
     listModels,
     listToolsets,
+    listSkills,
     getStatus,
     getConfig,
     getPairingStatus,
@@ -1324,5 +1332,128 @@ describe("useGatewayDashboard session isolation and approvals", () => {
     });
     expect(result.current.selectedModel).toBe("fresh-after-connect");
     expect(result.current.availableModels).toEqual(["fresh-after-connect"]);
+  });
+
+  it("loads skills on connect, guards refreshSkills by seq and loading state, clears errors, and resets on disconnect", async () => {
+    const fake = createFakeClient("disconnected");
+    const initialSkills: SkillsResponse = {
+      skills: [{ name: "arxiv-search", description: "Search papers", category: "research" }],
+      count: 1,
+    };
+    fake.listSkills.mockResolvedValueOnce(initialSkills);
+    fake.listMemory.mockRejectedValueOnce(new Error("memory unavailable"));
+
+    const { result } = renderHook(() =>
+      useGatewayDashboard({ client: fake.client, autoConnect: false }),
+    );
+
+    // Disconnected returns false without calling client
+    await act(async () => {
+      expect(await result.current.refreshSkills()).toBe(false);
+    });
+    expect(fake.listSkills).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.connectGateway();
+    });
+    expect(result.current.skills).toEqual(initialSkills);
+    expect(result.current.skillsLoading).toBe(false);
+    expect(result.current.skillsError).toBeNull();
+    expect(result.current.usingOfflineCatalog).toBe(true);
+
+    // #1 resolving before #2 while #2 is in flight keeps skillsLoading === true and ignores stale data
+    const first = deferred<SkillsResponse>();
+    const second = deferred<SkillsResponse>();
+    fake.listSkills.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    let p1!: Promise<boolean>;
+    let p2!: Promise<boolean>;
+    act(() => {
+      p1 = result.current.refreshSkills();
+      p2 = result.current.refreshSkills();
+    });
+    expect(result.current.skillsLoading).toBe(true);
+    await act(async () => {
+      first.resolve({
+        skills: [{ name: "stale-early", description: "", category: null }],
+        count: 1,
+      });
+      expect(await p1).toBe(false);
+    });
+    expect(result.current.skillsLoading).toBe(true);
+    expect(result.current.skills).toEqual(initialSkills);
+
+    const freshSkills: SkillsResponse = {
+      skills: [
+        { name: "deploy-check", description: "Verify release", category: "ops" },
+        { name: "notes", description: "", category: null },
+      ],
+      count: 2,
+    };
+    await act(async () => {
+      second.resolve(freshSkills);
+      expect(await p2).toBe(true);
+    });
+    expect(result.current.skills).toEqual(freshSkills);
+    expect(result.current.skillsLoading).toBe(false);
+
+    // #1 resolving after #2 does not overwrite #2
+    const slow = deferred<SkillsResponse>();
+    const fast = deferred<SkillsResponse>();
+    fake.listSkills.mockReturnValueOnce(slow.promise).mockReturnValueOnce(fast.promise);
+    let pSlow!: Promise<boolean>;
+    let pFast!: Promise<boolean>;
+    act(() => {
+      pSlow = result.current.refreshSkills();
+      pFast = result.current.refreshSkills();
+    });
+    const newerSkills: SkillsResponse = {
+      skills: [{ name: "newer", description: "Latest", category: null }],
+      count: 1,
+    };
+    await act(async () => {
+      fast.resolve(newerSkills);
+      expect(await pFast).toBe(true);
+    });
+    await act(async () => {
+      slow.resolve({
+        skills: [{ name: "stale-late", description: "", category: null }],
+        count: 1,
+      });
+      expect(await pSlow).toBe(false);
+    });
+    expect(result.current.skills).toEqual(newerSkills);
+
+    // Error sets skillsError without polluting lastError, and refreshOperations clears it immediately
+    fake.listSkills.mockRejectedValueOnce(new GatewayApiError(503, "Skills unavailable"));
+    await act(async () => {
+      expect(await result.current.refreshSkills()).toBe(false);
+    });
+    expect(result.current.skillsError).toBe("Skills unavailable");
+    expect(result.current.lastError).toBeNull();
+
+    const opsSkills = deferred<SkillsResponse>();
+    fake.listSkills.mockReturnValueOnce(opsSkills.promise);
+    let opsPromise!: Promise<void>;
+    act(() => {
+      opsPromise = result.current.refreshOperations();
+    });
+    expect(result.current.skillsLoading).toBe(true);
+    expect(result.current.skillsError).toBeNull();
+
+    // Unexpected disconnect resets skills/loading/error and ignores stale in-flight opsSkills
+    act(() => {
+      fake.setConnectionState("disconnected");
+    });
+    expect(result.current.skills).toBeNull();
+    expect(result.current.skillsLoading).toBe(false);
+    expect(result.current.skillsError).toBeNull();
+    await act(async () => {
+      opsSkills.resolve({
+        skills: [{ name: "ghost-skill", description: "", category: null }],
+        count: 1,
+      });
+      await opsPromise;
+    });
+    expect(result.current.skills).toBeNull();
   });
 });

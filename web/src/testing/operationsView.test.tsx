@@ -104,7 +104,7 @@ describe("OperationsView admin parity", () => {
         onRefreshMemory={onRefreshMemory}
         onUpsertMemory={onUpsertMemory}
         pairingStatus={{ tracked_senders: 3, locked: true }}
-        skills={[]}
+        skills={null}
         tools={[]}
         usingOfflineCatalog={false}
       />,
@@ -160,7 +160,7 @@ describe("OperationsView admin parity", () => {
         memory={[]}
         memoryDisabled={true}
         onRefresh={vi.fn()}
-        skills={[]}
+        skills={null}
         tools={[]}
         usingOfflineCatalog={false}
       />,
@@ -197,7 +197,7 @@ describe("OperationsView admin parity", () => {
         onPauseJob={onPauseJob}
         onRefresh={vi.fn()}
         onResumeJob={onResumeJob}
-        skills={[]}
+        skills={null}
         tools={[]}
         usingOfflineCatalog={false}
       />,
@@ -253,7 +253,7 @@ describe("OperationsView admin parity", () => {
         onDeleteJob={onDeleteJob}
         onResumeJob={onResumeJob}
         onRefresh={vi.fn()}
-        skills={[]}
+        skills={null}
         tools={[]}
         usingOfflineCatalog={false}
       />,
@@ -276,7 +276,7 @@ describe("OperationsView admin parity", () => {
         onDeleteJob={vi.fn(async () => true)}
         onDeleteMemory={vi.fn(async () => true)}
         onRefresh={vi.fn()}
-        skills={[]}
+        skills={null}
         tools={[]}
         usingOfflineCatalog={false}
       />,
@@ -380,7 +380,7 @@ describe("OperationsView admin parity", () => {
         onResumeJob={vi.fn(async () => ({ id: "job-1", enabled: true }))}
         onUpsertMemory={vi.fn(async () => null)}
         pairingStatus={{ tracked_senders: 2, locked: false }}
-        skills={[]}
+        skills={null}
         tools={[]}
         usingOfflineCatalog={false}
       />,
@@ -436,7 +436,7 @@ describe("OperationsView admin parity", () => {
         onRefreshMemory={onRefreshMemory}
         onRunJob={onRunJob}
         onSearchMemory={onSearchMemory}
-        skills={[]}
+        skills={null}
         tools={[]}
         usingOfflineCatalog={false}
       />,
@@ -498,7 +498,7 @@ describe("OperationsView admin parity", () => {
         kanban={[]}
         memory={[]}
         onRefresh={vi.fn()}
-        skills={[]}
+        skills={null}
         tools={[]}
         usingOfflineCatalog={true}
       />,
@@ -531,7 +531,7 @@ describe("OperationsView admin parity", () => {
         onRefresh={vi.fn()}
         onRefreshMemory={onRefreshMemory}
         onSearchMemory={onSearchMemory}
-        skills={[]}
+        skills={null}
         tools={[]}
         usingOfflineCatalog={false}
       />,
@@ -574,7 +574,7 @@ describe("OperationsView admin parity", () => {
         memory={[]}
         onRefresh={vi.fn()}
         onRefreshToolsets={onRefreshToolsets}
-        skills={[]}
+        skills={null}
         tools={[]}
         toolsets={{
           toolsets: [
@@ -612,7 +612,7 @@ describe("OperationsView admin parity", () => {
         memory={[]}
         onRefresh={vi.fn()}
         onRefreshToolsets={onRefreshToolsets}
-        skills={[]}
+        skills={null}
         tools={[]}
         toolsets={{ toolsets: [], count: 0, total_tools: 0 }}
         toolsetsError={null}
@@ -631,7 +631,7 @@ describe("OperationsView admin parity", () => {
         memory={[]}
         onRefresh={vi.fn()}
         onRefreshToolsets={onRefreshToolsets}
-        skills={[]}
+        skills={null}
         tools={[]}
         toolsets={null}
         toolsetsError="Gateway request failed (503)"
@@ -653,7 +653,7 @@ describe("OperationsView admin parity", () => {
         memory={[]}
         onRefresh={vi.fn()}
         onRefreshToolsets={onRefreshToolsets}
-        skills={[]}
+        skills={null}
         tools={[]}
         toolsets={null}
         toolsetsError={null}
@@ -673,7 +673,7 @@ describe("OperationsView admin parity", () => {
         memory={[]}
         onRefresh={vi.fn()}
         onRefreshToolsets={onRefreshToolsets}
-        skills={[]}
+        skills={null}
         tools={[]}
         toolsets={null}
         toolsetsError={null}
@@ -837,5 +837,183 @@ describe("OperationsView admin parity", () => {
     expect(input).toBeDisabled();
     expect(screen.getByRole("button", { name: /Switch model/i })).toBeDisabled();
     expect(screen.getByText(/Unavailable for unsaved local drafts/i)).toBeInTheDocument();
+  });
+
+  it("renders Skills tab counts, categories, filter, all states, refresh, and passes a11y audit", async () => {
+    const onRefreshSkills = vi.fn(async () => true);
+    const populatedSkills = {
+      skills: [
+        { name: "arxiv-search", description: "Search preprints", category: "research" },
+        { name: "scratchpad", description: "   ", category: null },
+        { name: "deploy-audit", description: "Check cluster rollout", category: "ops" },
+      ],
+      count: 3,
+    };
+    const { container, rerender } = renderWithProviders(
+      <OperationsView
+        connectionState="connected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshSkills={onRefreshSkills}
+        skills={populatedSkills}
+        skillsError={null}
+        skillsLoading={false}
+        tools={[]}
+        usingOfflineCatalog={false}
+      />,
+    );
+
+    openTab(/Skills \(3\)/i);
+    expect(screen.getByText("3 skills")).toBeInTheDocument();
+    expect(screen.getByText("arxiv-search")).toBeInTheDocument();
+    expect(screen.getByText("research")).toBeInTheDocument();
+    expect(screen.getByText("Search preprints")).toBeInTheDocument();
+    expect(screen.getByText("scratchpad")).toBeInTheDocument();
+    expect(screen.getByText("No description")).toBeInTheDocument();
+    expect(screen.getByText("deploy-audit")).toBeInTheDocument();
+    expect(screen.getByText("ops")).toBeInTheDocument();
+    await expectNoA11yViolations(container);
+
+    // Client-side case-insensitive filter across category, description, and name
+    const filterInput = screen.getByLabelText(/Filter skills/i);
+    fireEvent.change(filterInput, { target: { value: "RESEARCH" } });
+    expect(screen.getByText("1 matching")).toBeInTheDocument();
+    expect(screen.getByText("arxiv-search")).toBeInTheDocument();
+    expect(screen.queryByText("scratchpad")).not.toBeInTheDocument();
+
+    fireEvent.change(filterInput, { target: { value: "rollout" } });
+    expect(screen.getByText("deploy-audit")).toBeInTheDocument();
+    expect(screen.queryByText("arxiv-search")).not.toBeInTheDocument();
+
+    // No-matches state + Clear button
+    fireEvent.change(filterInput, { target: { value: "does-not-exist" } });
+    expect(screen.getByText("0 matching")).toBeInTheDocument();
+    expect(screen.getByText(/No skills match your filter/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Clear skill filter/i }));
+    expect(filterInput).toHaveValue("");
+    expect(screen.getByText("arxiv-search")).toBeInTheDocument();
+
+    // Refresh click invokes onRefreshSkills
+    fireEvent.click(screen.getByRole("button", { name: /Refresh skills/i }));
+    await waitFor(() => expect(onRefreshSkills).toHaveBeenCalledTimes(1));
+
+    // Set a filter query before disconnecting so we can assert it resets on reconnect
+    fireEvent.change(filterInput, { target: { value: "arxiv" } });
+
+    // Empty state
+    rerender(
+      <OperationsView
+        connectionState="connected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshSkills={onRefreshSkills}
+        skills={{ skills: [], count: 0 }}
+        skillsError={null}
+        skillsLoading={false}
+        tools={[]}
+        usingOfflineCatalog={false}
+      />,
+    );
+    expect(screen.getByText(/No skills are registered on this gateway/i)).toBeInTheDocument();
+
+    // Error state hides generic unavailable fallback
+    rerender(
+      <OperationsView
+        connectionState="connected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshSkills={onRefreshSkills}
+        skills={null}
+        skillsError="Gateway request failed (503)"
+        skillsLoading={false}
+        tools={[]}
+        usingOfflineCatalog={false}
+      />,
+    );
+    expect(screen.getByText("Gateway request failed (503)")).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Skill catalog is unavailable on this server/i),
+    ).not.toBeInTheDocument();
+
+    // Unavailable state (null skills, no error, not loading)
+    rerender(
+      <OperationsView
+        connectionState="connected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshSkills={onRefreshSkills}
+        skills={null}
+        skillsError={null}
+        skillsLoading={false}
+        tools={[]}
+        usingOfflineCatalog={false}
+      />,
+    );
+    expect(screen.getByText(/Skill catalog is unavailable on this server/i)).toBeInTheDocument();
+
+    // Loading state
+    rerender(
+      <OperationsView
+        connectionState="connected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshSkills={onRefreshSkills}
+        skills={null}
+        skillsError={null}
+        skillsLoading={true}
+        tools={[]}
+        usingOfflineCatalog={false}
+      />,
+    );
+    expect(screen.getByText(/Loading skills/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Refresh skills/i })).toBeDisabled();
+
+    // Disconnected state resets filter query
+    rerender(
+      <OperationsView
+        connectionState="disconnected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshSkills={onRefreshSkills}
+        skills={null}
+        skillsError={null}
+        skillsLoading={false}
+        tools={[]}
+        usingOfflineCatalog={true}
+      />,
+    );
+    expect(
+      screen.getByText(/Gateway is disconnected\. Connect to load live skills/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Refresh skills/i })).toBeDisabled();
+
+    rerender(
+      <OperationsView
+        connectionState="connected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshSkills={onRefreshSkills}
+        skills={populatedSkills}
+        skillsError={null}
+        skillsLoading={false}
+        tools={[]}
+        usingOfflineCatalog={false}
+      />,
+    );
+    expect(screen.getByLabelText(/Filter skills/i)).toHaveValue("");
   });
 });

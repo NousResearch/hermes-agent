@@ -47,7 +47,7 @@ import type {
   MemoryEntry,
   MemoryScope,
   PairingStatusResponse,
-  SkillDescriptor,
+  SkillsResponse,
   ToolDescriptor,
   ToolsetsResponse,
   UpsertMemoryRequest,
@@ -61,7 +61,9 @@ export interface OperationsViewProps {
   toolsets?: ToolsetsResponse | null;
   toolsetsLoading?: boolean;
   toolsetsError?: string | null;
-  skills: SkillDescriptor[];
+  skills?: SkillsResponse | null;
+  skillsLoading?: boolean;
+  skillsError?: string | null;
   memory: MemoryEntry[];
   memoryDisabled?: boolean;
   cronJobs: CronJobRecord[];
@@ -75,6 +77,7 @@ export interface OperationsViewProps {
   onDismissError?: () => void;
   onRefresh: () => void;
   onRefreshToolsets?: () => Promise<boolean> | undefined;
+  onRefreshSkills?: () => Promise<boolean> | undefined;
   onRefreshMemory?: (scope?: MemoryScope) => Promise<void> | undefined;
   onSearchMemory?: (query: string, scope?: MemoryScope, limit?: number) => Promise<boolean>;
   onUpsertMemory?: (body: UpsertMemoryRequest) => Promise<unknown>;
@@ -127,7 +130,9 @@ export function OperationsView({
   toolsets = null,
   toolsetsLoading = false,
   toolsetsError = null,
-  skills,
+  skills = null,
+  skillsLoading = false,
+  skillsError = null,
   memory,
   memoryDisabled = false,
   cronJobs,
@@ -141,6 +146,7 @@ export function OperationsView({
   onDismissError,
   onRefresh,
   onRefreshToolsets,
+  onRefreshSkills,
   onRefreshMemory,
   onSearchMemory,
   onUpsertMemory,
@@ -188,6 +194,9 @@ export function OperationsView({
   const [busyMemoryId, setBusyMemoryId] = useState<string | null>(null);
   const [confirmDeleteMemoryId, setConfirmDeleteMemoryId] = useState<string | null>(null);
 
+  // Skills filter state
+  const [skillFilter, setSkillFilter] = useState("");
+
   const jobNameId = useId();
   const jobScheduleId = useId();
   const jobPromptId = useId();
@@ -197,6 +206,7 @@ export function OperationsView({
   const memKeyId = useId();
   const memContentId = useId();
   const memTagsId = useId();
+  const skillFilterId = useId();
 
   const prevConnLockRef = useRef({ isConnected, managedLocked });
   useEffect(() => {
@@ -216,12 +226,24 @@ export function OperationsView({
         setMemSearchQuery("");
         setActiveSearchQuery(null);
         setMemSearchError(null);
+        setSkillFilter("");
       }
     }
   }, [isConnected, managedLocked]);
 
   const visibleMemory =
     scopeFilter === "all" ? memory : memory.filter((entry) => entry.scope === scopeFilter);
+
+  const normalizedSkillFilter = skillFilter.trim().toLowerCase();
+  const skillEntries = skills?.skills ?? [];
+  const filteredSkills = normalizedSkillFilter
+    ? skillEntries.filter(
+        (skill) =>
+          skill.name.toLowerCase().includes(normalizedSkillFilter) ||
+          skill.description.toLowerCase().includes(normalizedSkillFilter) ||
+          (skill.category ?? "").toLowerCase().includes(normalizedSkillFilter),
+      )
+    : skillEntries;
 
   const handleCreateJobSubmit = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -604,7 +626,7 @@ export function OperationsView({
           <TabsTrigger value="skills">
             <span className="inline-flex items-center gap-1.5">
               <BookOpen aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>Skills ({skills.length})</span>
+              <span>Skills{isConnected && skills ? ` (${skills.count})` : ""}</span>
             </span>
           </TabsTrigger>
           <TabsTrigger value="memory">
@@ -674,33 +696,146 @@ export function OperationsView({
         </TabsContent>
 
         <TabsContent className="hermes-scroll mt-3 flex-1 overflow-y-auto" value="skills">
-          <div className="grid gap-3 md:grid-cols-2">
-            {skills.map((skill) => (
-              <Card key={skill.name} surface="surface">
-                <CardHeader className="pb-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <CardTitle className="text-sm">{skill.name}</CardTitle>
-                    <Badge tone={skill.installed ? "accent" : "neutral"}>{skill.category}</Badge>
+          <Card surface="surface">
+            <CardHeader className="flex flex-col gap-3 pb-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle className="text-sm">Registered Skills</CardTitle>
+                <p className="mt-1 mb-0 text-xs text-content-muted">
+                  {isConnected
+                    ? "Read-only skill catalog reported by GET /v1/skills."
+                    : "Connect to a live Hermes gateway to inspect registered skills."}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {isConnected && skills ? (
+                  <>
+                    <Badge tone="neutral">
+                      <span className="tabular-nums">
+                        {skills.count} {skills.count === 1 ? "skill" : "skills"}
+                      </span>
+                    </Badge>
+                    {normalizedSkillFilter && skills.count > 0 ? (
+                      <Badge tone="info">
+                        <span className="tabular-nums">{filteredSkills.length} matching</span>
+                      </Badge>
+                    ) : null}
+                  </>
+                ) : null}
+                <Badge tone="neutral">Read-only</Badge>
+                <Button
+                  aria-label="Refresh skills"
+                  disabled={!isConnected || skillsLoading}
+                  leftIcon={
+                    <RefreshCw
+                      aria-hidden="true"
+                      className={`h-3.5 w-3.5 ${skillsLoading ? "animate-spin" : ""}`}
+                    />
+                  }
+                  onClick={() => {
+                    if (onRefreshSkills) {
+                      void onRefreshSkills();
+                    } else {
+                      onRefresh();
+                    }
+                  }}
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                >
+                  Refresh
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3 pt-0">
+              {isConnected && skillsError ? (
+                <Alert description={skillsError} tone="danger" />
+              ) : null}
+              {isConnected && skills && skills.skills.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="sr-only" htmlFor={skillFilterId}>
+                    Filter skills
+                  </label>
+                  <div className="relative min-w-[200px] flex-1">
+                    <Search
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-content-muted"
+                    />
+                    <input
+                      className="w-full rounded-md border border-line-control bg-inset py-1.5 pr-3 pl-8 text-xs text-content placeholder:text-content-muted"
+                      id={skillFilterId}
+                      onChange={(event) => setSkillFilter(event.target.value)}
+                      placeholder="Filter by name, description, or category…"
+                      type="search"
+                      value={skillFilter}
+                    />
                   </div>
-                </CardHeader>
-                <CardContent className="space-y-3 pt-0">
-                  <p className="m-0 text-xs leading-relaxed text-content-secondary">
-                    {skill.description}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {skill.triggers.map((trigger) => (
-                      <code
-                        className="rounded border border-line-subtle bg-inset px-2 py-0.5 text-[11px] text-accent-text"
-                        key={trigger}
+                  {skillFilter.length > 0 ? (
+                    <Button
+                      aria-label="Clear skill filter"
+                      leftIcon={<X aria-hidden="true" className="h-3 w-3" />}
+                      onClick={() => setSkillFilter("")}
+                      size="sm"
+                      type="button"
+                      variant="ghost"
+                    >
+                      Clear
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+              {!isConnected ? (
+                <div className="rounded-lg border border-dashed border-line-subtle p-6 text-center text-xs text-content-muted">
+                  Gateway is disconnected. Connect to load live skills.
+                </div>
+              ) : skillsLoading && !skills ? (
+                <p className="m-0 text-xs text-content-muted" role="status">
+                  Loading skills…
+                </p>
+              ) : !skills ? (
+                skillsError ? null : (
+                  <div className="rounded-lg border border-dashed border-line-subtle p-6 text-center text-xs text-content-muted">
+                    Skill catalog is unavailable on this server.
+                  </div>
+                )
+              ) : skills.skills.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-line-subtle p-6 text-center text-xs text-content-muted">
+                  No skills are registered on this gateway.
+                </div>
+              ) : filteredSkills.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-line-subtle p-6 text-center text-xs text-content-muted">
+                  No skills match your filter.
+                </div>
+              ) : (
+                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {filteredSkills.map((skill) => {
+                    const category = skill.category?.trim() ?? "";
+                    const hasDescription = skill.description.trim().length > 0;
+                    return (
+                      <section
+                        aria-label={`Skill ${skill.name}`}
+                        className="rounded-lg border border-line-subtle bg-inset p-3"
+                        key={skill.name}
                       >
-                        {trigger}
-                      </code>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="m-0 truncate font-mono text-xs font-semibold text-content">
+                            {skill.name}
+                          </h3>
+                          {category.length > 0 ? <Badge tone="accent">{category}</Badge> : null}
+                        </div>
+                        <p
+                          className={`mt-2 mb-0 text-xs leading-relaxed ${
+                            hasDescription ? "text-content-secondary" : "text-content-muted"
+                          }`}
+                        >
+                          {hasDescription ? skill.description : "No description"}
+                        </p>
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </TabsContent>
 
         <TabsContent className="hermes-scroll mt-3 flex-1 space-y-3 overflow-y-auto" value="memory">

@@ -267,6 +267,7 @@ export function App({
               onPauseJob={dashboard.pauseJob}
               onRefresh={() => void dashboard.refreshOperations()}
               onRefreshMemory={dashboard.refreshMemory}
+              onRefreshSkills={dashboard.refreshSkills}
               onRefreshToolsets={dashboard.refreshToolsets}
               onResumeJob={dashboard.resumeJob}
               onRunJob={dashboard.runJob}
@@ -274,6 +275,8 @@ export function App({
               onUpsertMemory={dashboard.upsertMemory}
               pairingStatus={dashboard.pairingStatus}
               skills={dashboard.skills}
+              skillsError={dashboard.skillsError}
+              skillsLoading={dashboard.skillsLoading}
               tools={dashboard.tools}
               toolsets={dashboard.toolsets}
               toolsetsError={dashboard.toolsetsError}

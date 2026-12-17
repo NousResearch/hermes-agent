@@ -34,6 +34,8 @@ import {
   type SessionMetadata,
   type SetSessionModelResponse,
   type SkillDescriptor,
+  type SkillSummary,
+  type SkillsResponse,
   type TokenUsage,
   type ToolDescriptor,
   type ToolsetSummary,
@@ -958,6 +960,40 @@ export class HermesGatewayClient {
       toolsets,
       count: rec.count,
       total_tools: rec.total_tools,
+    };
+  }
+
+  async listSkills(signal?: AbortSignal): Promise<SkillsResponse> {
+    const response = await this.#fetchRest("GET", "/v1/skills", { signal });
+    const rec = await this.#readJsonRecord(response, "skills");
+    if (
+      !Array.isArray(rec.skills) ||
+      !isNonNegativeSafeInteger(rec.count) ||
+      rec.count !== rec.skills.length
+    ) {
+      throw new GatewayApiError(response.status, "Invalid skills response");
+    }
+    const skills: SkillSummary[] = [];
+    for (const item of rec.skills) {
+      const entry = asRecord(item);
+      if (
+        !entry ||
+        typeof entry.name !== "string" ||
+        entry.name.trim().length === 0 ||
+        typeof entry.description !== "string" ||
+        (entry.category !== null && typeof entry.category !== "string")
+      ) {
+        throw new GatewayApiError(response.status, "Invalid skills response");
+      }
+      skills.push({
+        name: entry.name,
+        description: entry.description,
+        category: entry.category,
+      });
+    }
+    return {
+      skills,
+      count: rec.count,
     };
   }
 

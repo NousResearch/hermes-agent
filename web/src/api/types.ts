@@ -178,6 +178,19 @@ export interface ToolsetsResponse {
   total_tools: number;
 }
 
+/** Per-skill metadata entry mirroring `dashboard_api::SkillSummary` (`GET /v1/skills`). */
+export interface SkillSummary {
+  name: string;
+  description: string;
+  category: string | null;
+}
+
+/** Response mirroring `dashboard_api::SkillsResponse` (`GET /v1/skills`). */
+export interface SkillsResponse {
+  skills: SkillSummary[];
+  count: number;
+}
+
 /** Response mirroring `dashboard_api::SetSessionModelResponse` (`POST /api/sessions/{id}/model`). */
 export interface SetSessionModelResponse {
   session_id: string;

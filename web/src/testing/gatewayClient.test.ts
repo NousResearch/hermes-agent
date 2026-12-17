@@ -1309,4 +1309,97 @@ describe("HermesGatewayClient", () => {
       });
     }
   });
+
+  it("calls listSkills with strict validation and 401 bearer-token redaction", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const secret = "tok-skills/secret=77";
+    const sampleSkills = {
+      skills: [
+        { name: "arxiv-search", description: "Search research preprints", category: "research" },
+        { name: "scratchpad", description: "", category: null },
+      ],
+      count: 2,
+    };
+
+    const client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      bearerToken: secret,
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        calls.push({ url, init });
+        return new Response(JSON.stringify(sampleSkills), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+
+    const controller = new AbortController();
+    expect(await client.listSkills(controller.signal)).toEqual(sampleSkills);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("http://127.0.0.1:8787/v1/skills");
+    expect(calls[0]?.init?.method).toBe("GET");
+    expect(calls[0]?.init?.signal).toBe(controller.signal);
+    expect((calls[0]?.init?.headers as Record<string, string> | undefined)?.Authorization).toBe(
+      `Bearer ${secret}`,
+    );
+
+    // 401 unauthorized redacts raw & URL-encoded bearer token
+    const unauthClient = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      bearerToken: secret,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message: `Unauthorized: rejected ${secret} (${encodeURIComponent(secret)})`,
+            },
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    try {
+      await unauthClient.listSkills();
+      expect.unreachable("expected GatewayApiError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(GatewayApiError);
+      const apiErr = err as GatewayApiError;
+      expect(apiErr.status).toBe(401);
+      expect(apiErr.message).not.toContain(secret);
+      expect(apiErr.message).not.toContain(encodeURIComponent(secret));
+      expect(apiErr.message).toContain("[REDACTED]");
+    }
+
+    // Malformed payloads rejected with non-secret GatewayApiError
+    const malformedPayloads: unknown[] = [
+      null,
+      [],
+      { skills: "nope", count: 0 },
+      { skills: [], count: -1 },
+      { skills: [], count: 0.5 },
+      { skills: [], count: Number.MAX_SAFE_INTEGER + 1 },
+      { skills: [], count: 1 },
+      { skills: [{ name: "a", description: "", category: null }], count: 0 },
+      { skills: [null], count: 1 },
+      { skills: [{ name: 42, description: "", category: null }], count: 1 },
+      { skills: [{ name: "", description: "", category: null }], count: 1 },
+      { skills: [{ name: "   ", description: "", category: null }], count: 1 },
+      { skills: [{ name: "a", description: 123, category: null }], count: 1 },
+      { skills: [{ name: "a", description: "" }], count: 1 },
+      { skills: [{ name: "a", description: "", category: 99 }], count: 1 },
+      { skills: [{ name: "a", description: "", category: true }], count: 1 },
+      { skills: [{ name: "a", description: "", category: [] }], count: 1 },
+    ];
+    for (const payload of malformedPayloads) {
+      const badClient = new HermesGatewayClient({
+        baseUrl: "http://127.0.0.1:8787",
+        bearerToken: secret,
+        fetchImpl: async () => new Response(JSON.stringify(payload), { status: 200 }),
+      });
+      await expect(badClient.listSkills()).rejects.toMatchObject({
+        status: 200,
+        message: "Invalid skills response",
+      });
+    }
+  });
 });

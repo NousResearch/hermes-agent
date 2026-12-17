@@ -32,7 +32,7 @@ import type {
   PendingApproval,
   SessionMetadata,
   SetSessionModelResponse,
-  SkillDescriptor,
+  SkillsResponse,
   SubagentStatus,
   ToolDescriptor,
   ToolsetsResponse,
@@ -41,7 +41,6 @@ import type {
 import {
   DEFAULT_KANBAN_PREVIEW,
   DEFAULT_MEMORY_PREVIEW,
-  DEFAULT_SKILL_CATALOG,
   DEFAULT_TOOL_CATALOG,
 } from "./offlineCatalog";
 
@@ -90,7 +89,9 @@ export interface GatewayDashboardState {
   toolsets: ToolsetsResponse | null;
   toolsetsLoading: boolean;
   toolsetsError: string | null;
-  skills: SkillDescriptor[];
+  skills: SkillsResponse | null;
+  skillsLoading: boolean;
+  skillsError: string | null;
   memory: MemoryEntry[];
   memoryDisabled: boolean;
   kanban: KanbanCardItem[];
@@ -115,6 +116,7 @@ export interface GatewayDashboardState {
   refreshSessions: () => Promise<void>;
   refreshOperations: () => Promise<void>;
   refreshToolsets: () => Promise<boolean>;
+  refreshSkills: () => Promise<boolean>;
   refreshMemory: (scope?: MemoryScope, limit?: number) => Promise<void>;
   searchMemory: (query: string, scope?: MemoryScope, limit?: number) => Promise<boolean>;
   createSession: (model?: string) => Promise<SessionMetadata | null>;
@@ -200,7 +202,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
   const [toolsets, setToolsets] = useState<ToolsetsResponse | null>(null);
   const [toolsetsLoading, setToolsetsLoading] = useState(false);
   const [toolsetsError, setToolsetsError] = useState<string | null>(null);
-  const [skills, setSkills] = useState<SkillDescriptor[]>(DEFAULT_SKILL_CATALOG);
+  const [skills, setSkills] = useState<SkillsResponse | null>(null);
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [skillsError, setSkillsError] = useState<string | null>(null);
   const [memory, setMemory] = useState<MemoryEntry[]>(DEFAULT_MEMORY_PREVIEW);
   const [memoryDisabled, setMemoryDisabled] = useState(false);
   const [kanban, setKanban] = useState<KanbanCardItem[]>(DEFAULT_KANBAN_PREVIEW);
@@ -234,6 +238,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
   const operationsRequestSeqRef = useRef(0);
   const memoryRequestSeqRef = useRef(0);
   const toolsetsSeqRef = useRef(0);
+  const skillsSeqRef = useRef(0);
   const modelSwitchSeqRef = useRef(0);
   const modelsSeqRef = useRef(0);
 
@@ -250,6 +255,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     setToolsets(null);
     setToolsetsLoading(false);
     setToolsetsError(null);
+    setSkills(null);
+    setSkillsLoading(false);
+    setSkillsError(null);
   }, []);
 
   const handleMutationError = useCallback((error: unknown, fallback: string) => {
@@ -402,6 +410,38 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     }
   }, []);
 
+  const refreshSkills = useCallback(async (): Promise<boolean> => {
+    const client = clientRef.current;
+    if (client?.connectionState !== "connected") {
+      setSkills(null);
+      setSkillsLoading(false);
+      setSkillsError(null);
+      return false;
+    }
+    const epoch = connectionEpochRef.current;
+    skillsSeqRef.current += 1;
+    const reqSeq = skillsSeqRef.current;
+    setSkillsLoading(true);
+    setSkillsError(null);
+    try {
+      const result = await client.listSkills();
+      if (connectionEpochRef.current !== epoch || skillsSeqRef.current !== reqSeq) {
+        return false;
+      }
+      setSkills(result);
+      setSkillsLoading(false);
+      setSkillsError(null);
+      return true;
+    } catch (error) {
+      if (connectionEpochRef.current !== epoch || skillsSeqRef.current !== reqSeq) {
+        return false;
+      }
+      setSkillsLoading(false);
+      setSkillsError(error instanceof Error ? error.message : "Failed to load skills");
+      return false;
+    }
+  }, []);
+
   const refreshOperations = useCallback(async () => {
     const client = clientRef.current;
     if (client?.connectionState !== "connected") {
@@ -412,6 +452,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
       setToolsets(null);
       setToolsetsLoading(false);
       setToolsetsError(null);
+      setSkills(null);
+      setSkillsLoading(false);
+      setSkillsError(null);
       setMemoryDisabled(false);
       return;
     }
@@ -424,6 +467,10 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     const tsSeq = toolsetsSeqRef.current;
     setToolsetsLoading(true);
     setToolsetsError(null);
+    skillsSeqRef.current += 1;
+    const skillsSeq = skillsSeqRef.current;
+    setSkillsLoading(true);
+    setSkillsError(null);
     try {
       const memoryPromise = client
         .listMemory()
@@ -441,33 +488,39 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
           kind: "error" as const,
           message: error instanceof Error ? error.message : "Failed to load toolsets",
         }));
+      const skillsPromise = client
+        .listSkills()
+        .then((data) => ({ kind: "ok" as const, data }))
+        .catch((error: unknown) => ({
+          kind: "error" as const,
+          message: error instanceof Error ? error.message : "Failed to load skills",
+        }));
       const [
         jobs,
         remoteTools,
-        remoteSkills,
         memoryOutcome,
         remoteKanban,
         status,
         pairing,
         config,
         toolsetsOutcome,
+        skillsOutcome,
       ] = await Promise.all([
         client.listCronJobs().catch(() => [] as CronJobRecord[]),
         client.listToolsOptional(),
-        client.listSkillsOptional(),
         memoryPromise,
         client.listKanbanOptional(),
         client.getStatus().catch(() => null),
         client.getPairingStatus().catch(() => null),
         client.getConfig().catch(() => null),
         toolsetsPromise,
+        skillsPromise,
       ]);
       if (connectionEpochRef.current !== epoch || operationsRequestSeqRef.current !== opsSeq) {
         return;
       }
       setCronJobs(jobs);
       setTools(remoteTools ?? DEFAULT_TOOL_CATALOG);
-      setSkills(remoteSkills ?? DEFAULT_SKILL_CATALOG);
       setKanban(remoteKanban ?? DEFAULT_KANBAN_PREVIEW);
       setGatewayStatus(status);
       setPairingStatus(pairing);
@@ -488,6 +541,15 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
           setToolsetsError(null);
         } else {
           setToolsetsError(toolsetsOutcome.message);
+        }
+      }
+      if (skillsSeqRef.current === skillsSeq) {
+        setSkillsLoading(false);
+        if (skillsOutcome.kind === "ok") {
+          setSkills(skillsOutcome.data);
+          setSkillsError(null);
+        } else {
+          setSkillsError(skillsOutcome.message);
         }
       }
 
@@ -515,7 +577,6 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
       }
       setUsingOfflineCatalog(
         remoteTools === null &&
-          remoteSkills === null &&
           memoryOutcome.kind === "unavailable" &&
           legacyMemory === null &&
           remoteKanban === null,
@@ -526,6 +587,9 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
       }
       if (toolsetsSeqRef.current === tsSeq) {
         setToolsetsLoading(false);
+      }
+      if (skillsSeqRef.current === skillsSeq) {
+        setSkillsLoading(false);
       }
       setLastError(error instanceof Error ? error.message : "Failed to inspect gateway operations");
     }
@@ -689,6 +753,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
         operationsRequestSeqRef.current += 1;
         memoryRequestSeqRef.current += 1;
         toolsetsSeqRef.current += 1;
+        skillsSeqRef.current += 1;
         modelSwitchSeqRef.current += 1;
         modelsSeqRef.current += 1;
         resetLiveAdminState();
@@ -729,6 +794,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     operationsRequestSeqRef.current += 1;
     memoryRequestSeqRef.current += 1;
     toolsetsSeqRef.current += 1;
+    skillsSeqRef.current += 1;
     modelSwitchSeqRef.current += 1;
     modelsSeqRef.current += 1;
     setLastError(null);
@@ -780,6 +846,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     operationsRequestSeqRef.current += 1;
     memoryRequestSeqRef.current += 1;
     toolsetsSeqRef.current += 1;
+    skillsSeqRef.current += 1;
     modelSwitchSeqRef.current += 1;
     modelsSeqRef.current += 1;
     abortControllerRef.current?.abort();
@@ -1645,6 +1712,8 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     toolsetsLoading,
     toolsetsError,
     skills,
+    skillsLoading,
+    skillsError,
     memory,
     memoryDisabled,
     kanban,
@@ -1664,6 +1733,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     refreshSessions,
     refreshOperations,
     refreshToolsets,
+    refreshSkills,
     refreshMemory,
     searchMemory,
     createSession,

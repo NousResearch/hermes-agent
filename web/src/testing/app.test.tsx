@@ -501,4 +501,51 @@ describe("Hermes Dashboard App", () => {
     fireEvent.click(toolsetsTab);
     expect(await screen.findByText("read_file")).toBeInTheDocument();
   });
+
+  it("wires the OperationsView Skills tab through App", async () => {
+    const ws = new ScriptedWebSocket();
+    const client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      fetchImpl: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const parsed = new URL(url);
+        if (parsed.pathname === "/v1/skills") {
+          return new Response(
+            JSON.stringify({
+              skills: [
+                {
+                  name: "arxiv-search",
+                  description: "Search research preprints",
+                  category: "research",
+                },
+              ],
+              count: 1,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ status: "ok", protocol: "hermes-gateway-v1", version: "0.2.0" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+      webSocketFactory: () => {
+        queueMicrotask(() => ws.open());
+        return ws;
+      },
+    });
+
+    const { container } = renderWithProviders(
+      <App autoConnect={true} client={client} initialTab="operations" />,
+      "dark",
+    );
+
+    const skillsTab = await screen.findByRole("tab", { name: /Skills \(1\)/i });
+    fireEvent.mouseDown(skillsTab);
+    fireEvent.click(skillsTab);
+    expect(await screen.findByText("arxiv-search")).toBeInTheDocument();
+    expect(screen.getByText("Search research preprints")).toBeInTheDocument();
+    expect(screen.getByText("research")).toBeInTheDocument();
+    await expectNoA11yViolations(container);
+  });
 });

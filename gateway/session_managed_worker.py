@@ -813,7 +813,7 @@ async def execute_managed(authority, ref, row, policy):
         await asyncio.to_thread(worker.send, frame)
         worker.detachable = detach is not None
         worker.writer.start()
-        return await _pump(authority, ref, row, worker, process, scope)
+        return await _pump(authority, ref, row, worker, process, scope, bootstrap=bootstrap)
     except (Exception, asyncio.CancelledError) as exc:  # health: allow BLE001 -- every loss settles unknown (or hands off)
         return await _turn_lost(authority, ref, row, policy, worker, scope, exc)
     finally:
@@ -875,7 +875,7 @@ async def resume_managed(authority, ref, row, record):
             await asyncio.to_thread(_closer(worker))
 
 
-async def _pump(authority, ref, row, worker, process, scope):
+async def _pump(authority, ref, row, worker, process, scope, *, bootstrap=None):
     """Consume frames; expose the pending result only after execution.finish returns."""
     from gateway.run_turn_progress import publish_worker_tool_event
     accepted = usage = None
@@ -912,11 +912,14 @@ async def _pump(authority, ref, row, worker, process, scope):
                 await asyncio.to_thread(process.wait, 10)
             accepted = _with_stop_cause(accepted, worker)
             await _finalize_managed_refusal(authority, scope['session_id'], accepted)
+            from gateway.reply_delivery import settle_managed_reply
+            response = await asyncio.to_thread(settle_managed_reply, authority.persistence, accepted, bootstrap or {},
+                                               session_id=authority.physical_target(ref))
             # Like in-process execution, settlement belongs to the drain's stream lock.
             authority.pending_results[row['admission_id']] = {
                 'result': {**accepted, 'local_viewer': True}, 'usage': usage,
                 **await asyncio.to_thread(_settled_session_usage, authority, scope['session_id'], accepted, scope['execution_id'])}
-            return accepted['final_response']
+            return response
         raise AuthorityRefusal('invalid_worker_frame')
 
 

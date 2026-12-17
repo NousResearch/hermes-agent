@@ -325,6 +325,20 @@ def test_the_table_scan_reads_literals_constants_and_fts5_shadows(tmp_path):
     assert "scratch" not in tables and "{}" not in tables
 
 
+def test_a_tree_whose_backend_creates_no_tables_is_still_judged(tmp_path):
+    _write(tmp_path, {
+        "persistence/sqlite/__init__.py": "",
+        "hermes_cli/probe.py": "import sqlite3\n\ndef read(home):\n    return sqlite3.connect(home / 'state.db')\n",
+        "hermes_cli/clean.py": "def ok():\n    return 1\n",
+    })
+
+    result = _run(tmp_path)
+
+    assert result.returncode == 1, result.stdout
+    assert "hermes_cli/probe.py:4 state-db-connect" in result.stdout
+    assert "could not run" not in result.stdout
+
+
 def test_every_table_a_fresh_store_creates_is_in_the_scanned_set(tmp_path):
     from persistence_assembly import open_persistence, profile_scope
 

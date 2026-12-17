@@ -972,6 +972,31 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
     return name, raw_args, None
 
 
+@dataclass(frozen=True)
+class DeferredCall:
+    """A local target, a wrapper-owned call, or a refusal before execution."""
+
+    name: str | None
+    args: dict[str, Any]
+    error: str | None = None
+    scope_block: str | None = None
+    probe_error: str | None = None
+
+
+def resolve_session_call(args: dict[str, Any], current_defs: list[dict[str, Any]]) -> DeferredCall:
+    """Check the session catalog and the concrete schema before either executor unwraps a call.
+
+    Unresolved names and connector batches retain wrapper policy. A parked MCP name
+    may still be revived by the bridge, after its separate scope and approval checks.
+    """
+    name, params, error = resolve_underlying_call(args, session_tool_names(current_defs))
+    if error or not name or name == CONNECTOR_BATCH_SENTINEL:
+        return DeferredCall(name, params, error=error)
+    if name not in scoped_deferrable_names(current_defs):
+        return DeferredCall(name, params, scope_block=scope_block_reason(name))
+    return DeferredCall(name, params, probe_error=validate_deferred_call_args(name, params))
+
+
 __all__ = [
     "BRIDGE_TOOL_NAMES",
     "CONNECTOR_BATCH_SENTINEL",
@@ -996,6 +1021,7 @@ __all__ = [
     "load_config",
     "normalize_tool_call_entries",
     "out_of_scope_reason",
+    "resolve_session_call",
     "resolve_underlying_call",
     "scope_block_reason",
     "scoped_deferrable_names",

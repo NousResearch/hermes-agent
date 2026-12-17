@@ -107,3 +107,33 @@ def test_an_automation_turn_is_found_by_its_identity_and_an_interrupted_reply_is
     assert resumed == [ids["partial"]]
     assert get(db, ids["partial"])["payload"]["crash_resume_v1"] == {"attempt": 1, "stored": True}
     assert get(db, ids["answered"])["status"] == "unknown"
+
+
+def test_a_lost_batch_resumes_as_the_one_execution_it_was_or_not_at_all(seeded):
+    """A grouped claim is one turn: its members are requeued on one shared attempt, and a Stop or a
+    final reply recorded against its head keeps the fence of every sibling."""
+    def seed(db, epoch):
+        batches = {}
+        for sid in ("lost", "stopped", "answered"):
+            db.create_session(sid, source="desktop")
+            head, sibling = (admit(db, sid, f"{sid}-{n}")["admission_id"] for n in (1, 2))
+            db.store.admissions.claim(epoch=epoch, session_id=sid, head=head, batch=(sibling,))
+            db.append_message(sid, role="user", content="1\n\n2", platform_message_id=head)
+            batches[sid] = [head, sibling]
+        db.append_message("answered", role="assistant", content="both done")
+        return batches
+
+    _path, store, batches = seeded(seed)
+    db = BackendSeed(store)
+    for attempt in (1, 2):
+        epoch = begin_epoch(db, f"owner-{attempt + 1}")
+        recover(db, epoch)
+        resumed = store.admissions.resume_lost(epoch=epoch, cutoff=time.time() - 900, max_attempts=2,
+                                               skip_admissions=(batches["stopped"][0],))
+        assert resumed == batches["lost"]
+        head, sibling = batches["lost"]
+        for member in (head, sibling):
+            assert get(db, member)["payload"]["crash_resume_v1"] == {"attempt": attempt, "stored": True, "batch": head}
+        for fenced in (*batches["stopped"], *batches["answered"]):
+            assert get(db, fenced)["status"] == "unknown"
+        store.admissions.claim(epoch=epoch, session_id="lost", head=head, batch=(sibling,))

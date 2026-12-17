@@ -336,7 +336,9 @@ class AdmissionRepository(Protocol):
                     skip_sessions: Sequence[str] = (), skip_admissions: Sequence[str] = ()) -> builtins.list[str]:
         """Requeue, in its FIFO place, each fresh ``unknown`` turn with resume attempts left, marked
         ``crash_resume_v1`` (process death is not the user's Stop; the turn resumes with a recovery note).
-        Rows of ``skip_principals``, rows targeting ``skip_sessions`` and ``skip_admissions`` keep their fence."""
+        Rows of ``skip_principals``, rows targeting ``skip_sessions`` and ``skip_admissions`` keep their fence.
+        Every ``unknown`` member of an execution is requeued (one attempt, the marker's ``batch`` its head's id)
+        or keeps its fence together."""
         ...
 
     def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None) -> AdmissionRecord:

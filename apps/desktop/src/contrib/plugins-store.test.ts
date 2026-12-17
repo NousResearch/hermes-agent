@@ -11,6 +11,7 @@ import {
   dropPlugin,
   pluginActive,
   publishPlugin,
+  recordBundledDecisions,
   seedBundledDecisions,
   setPluginEnabled
 } from './plugins-store'
@@ -53,6 +54,25 @@ it('adopts pre-existing per-origin bundled choices into the machine map without 
   $bundledPluginDecisions.set({ probe: false })
   seedBundledDecisions(['probe'])
   expect($bundledPluginDecisions.get().probe).toBe(false)
+})
+
+it('rebuilds a seed an applied snapshot pruned, keeping the machine’s answer', () => {
+  $pluginDecisions.set({ 'hermes-bots': false, kanban: false })
+
+  seedBundledDecisions(['hermes-bots', 'kanban'])
+  expect($bundledPluginDecisions.get()).toEqual({ 'hermes-bots': false, kanban: false })
+
+  // A joined snapshot carries Bot Mode on; applying it prunes the ids the store lacks.
+  $bundledPluginDecisions.set({ 'hermes-bots': true })
+  recordBundledDecisions()
+
+  // The machine's Bot Mode survives, and the old local Kanban choice is back in the map.
+  expect($bundledPluginDecisions.get()).toEqual({ 'hermes-bots': true, kanban: false })
+
+  // A map the machine already answers in full is left alone.
+  $bundledPluginDecisions.set({ 'hermes-bots': true, kanban: true })
+  recordBundledDecisions()
+  expect($bundledPluginDecisions.get()).toEqual({ 'hermes-bots': true, kanban: true })
 })
 
 it('gives SDK readers one effective view, with the machine switch winning for a bundled id', () => {

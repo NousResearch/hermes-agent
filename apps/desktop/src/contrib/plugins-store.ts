@@ -12,7 +12,7 @@ import { atom, computed } from 'nanostores'
 
 import type { Codec } from '@/lib/persisted'
 import { persistentAtom } from '@/lib/persisted'
-import { markProvisionalPreference, readKey, writeKey } from '@/lib/storage'
+import { readKey, writeKey } from '@/lib/storage'
 
 export type PluginKind = 'bundled' | 'disk' | 'runtime'
 export type PluginStatus = 'disabled' | 'error' | 'loaded'
@@ -140,37 +140,58 @@ export const $effectivePluginDecisions = computed(
   (local, shared) => ({ ...local, ...shared })
 )
 
-/** Adopt the per-origin choices for these bundled ids into the machine-wide map. Discovery calls
- *  this once: a switch stored before the shared map existed (Kanban enabled in the desktop app)
- *  must reach its Webapp origins, and an id the machine already answers is never overwritten. */
-export function seedBundledDecisions(ids: readonly string[]): void {
+/** Bundled ids discovery adopted from this origin's pre-shared-map choices. A snapshot apply can
+ *  prune them out of the machine map (the store lacks the key), so `recordBundledDecisions`
+ *  rebuilds the map from these once the store has answered. */
+let migratedIds: string[] = []
+
+/** Fill in the ids the machine map has no answer for from this origin's pre-shared-map choices.
+ *  Returns true when it adopted something. */
+function adoptLocalChoices(ids: readonly string[]): boolean {
   const local = $pluginDecisions.get()
   const shared = $bundledPluginDecisions.get()
   const adopted = Object.fromEntries(ids.filter(id => !(id in shared) && id in local).map(id => [id, local[id]]))
 
-  if (Object.keys(adopted).length > 0) {
-    $bundledPluginDecisions.set({ ...shared, ...adopted })
+  if (Object.keys(adopted).length === 0) {
+    return false
   }
+
+  $bundledPluginDecisions.set({ ...shared, ...adopted })
+
+  return true
 }
 
-/** Re-emit the bundled switch map as a local change. Discovery creates (and may adopt into) this
- *  key while the app's modules evaluate, which is before `startUiPreferencesSync` listens and
- *  after boot.ts captured this origin's own keys: without this the first-contact import skips the
- *  key and an upgrade's local switches never reach the machine store (#167887 review).
+/** Adopt the per-origin choices for these bundled ids into the machine-wide map. Discovery calls
+ *  this once: a switch chosen before the machine-wide store existed (Kanban enabled in the desktop
+ *  app) must reach its Webapp origins, and an id the machine already answers is never overwritten. */
+export function seedBundledDecisions(ids: readonly string[]): void {
+  const shared = $bundledPluginDecisions.get()
+  const local = $pluginDecisions.get()
+
+  migratedIds = ids.filter(id => !(id in shared) && id in local)
+  adoptLocalChoices(migratedIds)
+}
+
+/** Publish the migrated bundled switches to the machine store. Discovery writes this key while
+ *  the app's modules evaluate: after boot captured this origin's own keys, and before the sync
+ *  listens for writes, so the first-contact import skips it. Boot passes this as the sync's
+ *  `onSynced` callback, where a write is a normal recorded change.
  *
- *  The seed write lands while the key is absent, which the persistence choke point marks
- *  PROVISIONAL (a load-time default, never shared) and the sync ignores. Adopted ids are the
- *  user's pre-existing per-origin choices, not defaults, so clear that mark before re-emitting or
- *  the migration would never leave this origin (and every later toggle would stay provisional
- *  too). Boot passes this as the sync's `onSynced` callback, once the store has answered. */
+ *  Applying a joined snapshot prunes shared keys the store lacks, which removes the map discovery
+ *  seeded; rebuild it from the ids discovery adopted, so the machine's answer still wins where it
+ *  has one and the upgraded origin's choice lands where it does not (#167887 review). */
 export function recordBundledDecisions(): void {
+  if (adoptLocalChoices(migratedIds)) {
+    return
+  }
+
   const current = $bundledPluginDecisions.get()
 
   if (Object.keys(current).length === 0) {
     return
   }
 
-  markProvisionalPreference(BUNDLED_DECISIONS_KEY, false)
+  // Re-emit the map as a change: the sync records this write and sends it to the store.
   $bundledPluginDecisions.set({ ...current })
 }
 

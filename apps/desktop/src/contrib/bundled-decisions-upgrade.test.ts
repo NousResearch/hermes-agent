@@ -97,3 +97,95 @@ it('shares an upgrade’s pre-existing bundled switch on boot and survives a sna
     stop()
   }
 })
+
+const JOINED = 'hermes:ui-preferences:generation'
+
+/** Boot an install that already joined this machine's store: `entry.ts` captures its own keys,
+ *  the app's modules register plugins, and `main.tsx` starts the sync, publishing the migration
+ *  through `onSynced` once the store was read and its snapshot applied. */
+async function bootJoinedStore(file: string) {
+  const electron = await import('../../electron/ui-preferences')
+  const sync = await import('../lib/ui-preferences/sync')
+
+  window.localStorage.setItem(JOINED, electron.readUiPreferences(file).generation ?? '')
+  sync.captureOwnPreferences()
+
+  const { discoverBundledPlugins } = await import('./plugins')
+  discoverBundledPlugins()
+
+  const store = await import('./plugins-store')
+  const stop = sync.startUiPreferencesSync(
+    {
+      read: async () => electron.readUiPreferences(file),
+      write: payload => electron.writeUiPreferences(file, electron.parseUiPreferencesWrite(payload))
+    },
+    { onSynced: () => store.recordBundledDecisions() }
+  )
+
+  return { store, stop }
+}
+
+it('migrates a pre-existing switch onto an already-joined machine with a theme-only file', async () => {
+  // Upgrade: this origin chose Kanban off before the shared map existed, and the store it joined
+  // long ago holds a theme but no bundled key. A snapshot apply prunes the seeded map.
+  window.localStorage.setItem(LOCAL_CHOICES, JSON.stringify({ kanban: false }))
+
+  vi.resetModules()
+
+  const electron = await import('../../electron/ui-preferences')
+  const file = storeFile()
+
+  await electron.writeUiPreferences(
+    file,
+    electron.parseUiPreferencesWrite({ values: { [THEME]: JSON.stringify('dark') } })
+  )
+
+  const { store, stop } = await bootJoinedStore(file)
+
+  try {
+    await tick()
+
+    const { values } = electron.readUiPreferences(file)
+
+    expect(values[BUNDLED]).toBe(JSON.stringify({ kanban: false }))
+    // The rest of the machine's preferences are untouched.
+    expect(values[THEME]).toBe(JSON.stringify('dark'))
+    expect(JSON.parse(window.localStorage.getItem(BUNDLED) ?? 'null')).toEqual({ kanban: false })
+    expect(store.bundledPluginActive('kanban', true)).toBe(false)
+  } finally {
+    stop()
+  }
+})
+
+it('adds the old local switch beside a machine map that already answers another bundled id', async () => {
+  // Bot Mode was turned on in another origin; this one disabled it locally before the shared map
+  // existed, along with Kanban. The machine's Bot Mode must win, and Kanban must still migrate.
+  window.localStorage.setItem(LOCAL_CHOICES, JSON.stringify({ 'hermes-bots': false, kanban: false }))
+
+  vi.resetModules()
+
+  const electron = await import('../../electron/ui-preferences')
+  const file = storeFile()
+
+  await electron.writeUiPreferences(
+    file,
+    electron.parseUiPreferencesWrite({
+      values: { [BUNDLED]: JSON.stringify({ 'hermes-bots': true }), [THEME]: JSON.stringify('dark') }
+    })
+  )
+
+  const { store, stop } = await bootJoinedStore(file)
+
+  try {
+    await tick()
+
+    const { values } = electron.readUiPreferences(file)
+
+    expect(JSON.parse(values[BUNDLED] ?? 'null')).toEqual({ 'hermes-bots': true, kanban: false })
+    expect(values[THEME]).toBe(JSON.stringify('dark'))
+    expect(store.bundledPluginActive('hermes-bots', false)).toBe(true)
+    expect(store.bundledPluginActive('kanban', true)).toBe(false)
+  } finally {
+    stop()
+  }
+})

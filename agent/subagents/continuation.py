@@ -42,6 +42,9 @@ def _claim_resume(sid: str, parent_agent: Any) -> tuple[Optional[dict[str, Any]]
         return None, f"Subagent '{sid}' is still running: use action='steer' to send it this message."
     if record is None or not _owns_subagent_record(record, parent_agent):
         return None, _NOT_FOUND.format(sid=sid)
+    if record.get("closed"):
+        from agent.subagents.closure import closed_error
+        return None, closed_error(sid)
     with _active_subagents_lock:
         if _recent_subagents.get(sid) is not record:
             return None, _NOT_FOUND.format(sid=sid)

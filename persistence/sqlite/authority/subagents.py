@@ -43,7 +43,7 @@ _COLUMNS = ("subagent_id, state, pinned, stop_cause, owner_pid, owner_started_at
             "expires_at")
 # Callers cannot set the ledger's claim or cancellation markers by replacing the run document.
 _RUN_ONLY = ("state", "stop_cause", "auto_claim", "auto_cancel")
-_CANCEL_STATES = (SubagentState.SUPERSEDED, SubagentState.STOPPED)
+_CANCEL_STATES = (SubagentState.SUPERSEDED, SubagentState.STOPPED, SubagentState.CLOSED)
 
 # A promised record no give-up failure was delivered for: its parent is owed exactly one report.
 OWED_SQL = "json_extract(record_json, '$.auto_promised') AND json_extract(record_json, '$.auto_gave_up') IS NULL"
@@ -290,6 +290,10 @@ class SubagentLedgerVerbs:
         return self._subagent_read(lambda conn: _rows(
             conn, f"SELECT {_COLUMNS} FROM resumable_subagents WHERE state='resumable' AND {OWED_SQL} "
                   "AND (expires_at IS NULL OR expires_at > ?)", (_at(now),)), ())
+
+    def list_closed_subagents(self) -> tuple[SubagentRecord, ...]:
+        return self._subagent_read(lambda conn: _rows(
+            conn, f"SELECT {_COLUMNS} FROM resumable_subagents WHERE state='closed' ORDER BY updated_at"), ())
 
     def subagent_parent_superseded(self, *, parent_session_id: SessionId) -> Optional[str]:
         return self._subagent_read(lambda conn: _superseded_reason(conn, str(parent_session_id)))

@@ -83,6 +83,26 @@ delegate_task(
 
 Keep schemas forgiving: require only the fields you will actually read. Tasks without an `output_schema` are unaffected.
 
+## Release Boundary (`delegation.release_fields`, opt-in)
+
+Use this when a worker reads private material (on a local model, say) and only an approved result may travel back to the parent model. List the fields that are allowed to leave:
+
+```yaml
+# In ~/.hermes/config.yaml
+delegation:
+  provider: custom          # e.g. a local model for the worker
+  release_fields: [total, month]
+```
+
+With the list set, every child is told the boundary in its context, and its result is cut down before it reaches the parent:
+
+- `summary` becomes a JSON object holding only the listed top-level fields of the child's final answer. A value must be a number, string, boolean, null or a list of those; when the task has an `output_schema`, each field must also pass its own property schema. An answer that fails the whole schema still releases the approved fields that pass on their own.
+- Everything else built from the child's output is withheld: the tool trace, error text, `schema_errors` and notes, the worktree report, live text mirrored into chat, and the files and output tail of the completion preview. Accounting fields (status, tokens, cost, timing) still come back.
+- When nothing passes, the result carries `summary: null` and `release.denied: true` with a note telling the parent not to re-run the task.
+- The full result is written to a local-only receipt in `~/.hermes/delegation_receipts/` (mode 0600). The result never names the receipt's path.
+
+The boundary covers what a child returns. The parent can still read whatever its own tools reach, so limit the parent's toolsets when it must not open the private files itself.
+
 ## How Subagent Context Works
 
 :::warning[Critical: Subagents Know Nothing]

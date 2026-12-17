@@ -933,6 +933,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       backdropDesc: string
       edgeHoverRevealTitle: string
       edgeHoverRevealDesc: string
+      composerAutopredictTitle: string
+      composerAutopredictDesc: string
       userBubbleTitle: string
       userBubbleDesc: string
       textDirectionTitle: string
@@ -3181,6 +3183,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     placeholderStarting: string
     placeholderReconnecting: string
     placeholderFollowUp: string
+    /** The key hint after a next-prompt suggestion: accepting fills the draft, never sends. */
+    useSuggestion: string
     browseAllSessions: string
     newSessionPlaceholders: readonly string[]
     followUpPlaceholders: readonly string[]
@@ -4658,7 +4662,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     emptySlashCommand: string
     slashCommandIgnoredTitle: string
     slashCommandIgnoredBody: string
-    steerAttachmentsIgnoredBody: string
     desktopCommands: string
     skillCommandsAvailable: (count: number) => string
     warningLine: (message: string) => string

@@ -21,6 +21,7 @@ import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 import { PromptSnippetsDialog } from '../context-menu'
 import { useComposerAttachmentProviders } from '../contrib'
 import { GHOST_ICON_BTN } from '../control-classes'
+import { usePaneGatedMenu } from '../use-pane-gated-menu'
 
 import { PORTAL_TIP_DELAY } from './tip'
 
@@ -54,6 +55,7 @@ export function PortalAttachMenu({
   const { t } = useI18n()
   const c = t.composer
   const providers = useComposerAttachmentProviders()
+  const menu = usePaneGatedMenu()
   const pickFilesOrPhotos = onPickFilesOrPhotos ?? onPickFiles ?? onPickImages
   // Any row that can still do something keeps the menu open: Link never needs the OS picker, and
   // plugin providers and Advanced's Folder do not either, so a missing picker must not lock them.
@@ -64,10 +66,13 @@ export function PortalAttachMenu({
     <>
       <DropdownMenu
         onOpenChange={open => {
-          if (open) {
+          menu.setOpen(open)
+
+          if (open && menu.paneVisible) {
             recordAction(DESKTOP_BUTTON_ACTIONS.composerAttach, 'click')
           }
         }}
+        open={menu.open}
       >
         <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.addFilesOrLinks} placement="control">
           <DropdownMenuTrigger asChild>
@@ -83,7 +88,17 @@ export function PortalAttachMenu({
             </Button>
           </DropdownMenuTrigger>
         </Tip>
-        <DropdownMenuContent align="start" className={cn('w-60', composerPanelCard)} side="top" sideOffset={6}>
+        <DropdownMenuContent
+          align="start"
+          className={cn('w-60', composerPanelCard)}
+          onCloseAutoFocus={event => {
+            if (!menu.paneVisible) {
+              event.preventDefault()
+            }
+          }}
+          side="top"
+          sideOffset={6}
+        >
           <DropdownMenuLabel className="px-2 pb-0.5 pt-0.5 text-ds-micro font-semibold uppercase tracking-wider text-(--ui-text-tertiary)">
             {c.attachLabel}
           </DropdownMenuLabel>

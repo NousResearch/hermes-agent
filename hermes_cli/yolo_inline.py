@@ -19,12 +19,16 @@ _TOKEN = re.compile(r"(?<!\S)/yolo(?!\S)", re.IGNORECASE)
 _CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
 
 
-def _approvals(config: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
-    section = config.get("approvals") if isinstance(config, Mapping) else None
-    return section if isinstance(section, Mapping) else {}
-
-
-def _flag(value: Any) -> bool:
+def _flag(config: Optional[Mapping[str, Any]], key: str) -> bool:
+    # Some input paths receive a partial config. Respect explicit opt-outs and
+    # fail closed for malformed sections, but inherit omitted settings.
+    section = config.get("approvals", {}) if isinstance(config, Mapping) else None
+    if not isinstance(section, Mapping):
+        return False
+    if key not in section:
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+        return DEFAULT_CONFIG["approvals"][key] is True
+    value = section[key]
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "on"}
     return value is True
@@ -32,12 +36,12 @@ def _flag(value: Any) -> bool:
 
 def yolo_immediate_enabled(config: Optional[Mapping[str, Any]]) -> bool:
     """``approvals.yolo_immediate``: apply a mid-turn ``/yolo`` without queueing it."""
-    return _flag(_approvals(config).get("yolo_immediate", False))
+    return _flag(config, "yolo_immediate")
 
 
 def inline_yolo_enabled(config: Optional[Mapping[str, Any]]) -> bool:
     """``approvals.inline_yolo``: honour a ``/yolo`` token written inside a prompt."""
-    return _flag(_approvals(config).get("inline_yolo", False))
+    return _flag(config, "inline_yolo")
 
 
 def extract_inline_yolo(text: str) -> tuple[bool, str]:

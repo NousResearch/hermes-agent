@@ -317,6 +317,11 @@ class CLIModalMixin:
             if app is not None:
                 app.invalidate()
 
+        # Ctrl+G bypasses Enter. Preserve deferred prompts (including a leading
+        # /yolo) for the same composer-only check when the queue drains.
+        from hermes_cli.yolo_inline import ComposerPrompt, extract_inline_yolo, inline_yolo_enabled
+        if "/yolo" in text.lower() and inline_yolo_enabled(self.config) and extract_inline_yolo(text)[0]:
+            text = ComposerPrompt(self._apply_inline_yolo(text, require_busy=True))
         # `!<command>` shell mode is checked before slash dispatch, matching the Enter path.
         try:
             if self.handle_bang_shell(text):
@@ -327,7 +332,7 @@ class CLIModalMixin:
             _done()
             return
 
-        if _looks_like_slash_command(text):
+        if not isinstance(text, ComposerPrompt) and _looks_like_slash_command(text):
             try:
                 if not self.process_command(text):
                     self._should_exit = True

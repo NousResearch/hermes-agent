@@ -96,6 +96,15 @@ class TestInputLengthOverflowWordings:
         assert result.reason == FailoverReason.format_error
 
 
+@pytest.mark.parametrize("code", ["invalid_type", "integer_below_min_value"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_bad_max_tokens_is_not_a_prompt_overflow(code, wrapped):
+    payload = {"message": "Invalid max_tokens", "code": code, "param": "max_tokens"}
+    error = MockAPIError(payload["message"], status_code=400, body={"error": payload} if wrapped else payload)
+    result = classify_api_error(error, provider="custom", approx_tokens=90000)
+    assert (result.reason, result.should_compress, result.retryable) == (FailoverReason.format_error, False, False)
+
+
 class TestOverflowByErrorCode:
     """A gateway that hides the provider's wording still names the overflow in ``error.code``."""
 

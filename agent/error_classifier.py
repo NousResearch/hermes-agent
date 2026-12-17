@@ -1577,15 +1577,14 @@ def _classify_400(c: _Ctx) -> Verdict:
     # INVALID_REQUEST_BODY and Z.AI's "request size exceeds the limit" trips "exceeds the limit".
     if (any(p in msg for p in _PAYLOAD_TOO_LARGE_PATTERNS) and not _TOKEN_COUNT.search(msg) and not _NON_BYTE_MAX_SIZE.search(msg)) or _is_byte_size_limit_message(msg):
         return _V_PAYLOAD_TOO_LARGE
-    # Invalid API key reported as 400 (xAI ``invalid-argument``, Google ``INVALID_ARGUMENT`` +
-    # ``API_KEY_INVALID``): the credential is bad, so rotate/fall back as a 401 would. Must precede
-    # request-validation and the generic format_error tail, which neither rotate the pool nor name the key.
-    # OpenRouter's "Provider returned error" wrapper carries the UPSTREAM's key rejection in metadata.raw:
-    # the OpenRouter key is healthy, so it must not be rotated out.
+    # A 400 can mean invalid credentials (xAI, Google). Rotate before validation, except for
+    # an upstream key rejection in OpenRouter metadata.raw: the OpenRouter key is healthy.
     if (any(p in msg for p in _400_AUTH_PATTERNS) or _error_info_reasons(c) & _400_AUTH_ERROR_INFO_REASONS) \
             and not _is_openrouter_upstream_error(c.body, c.provider_slug):
         return _V_AUTH_ROTATE
-    # Before overflow: GPT-5's "Unsupported parameter: 'max_tokens'" contains it.
+    # Before overflow: a bad type or below-minimum max_tokens cannot be fixed by shrinking the prompt.
+    if code in {"invalid_type", "integer_below_min_value"} and _error_payload(c.body).get("param") == "max_tokens":
+        return _V_FORMAT_ERROR
     if any(p in msg for p in _400_VALIDATION_PATTERNS) or code in _400_VALIDATION_CODES:
         return _V_FORMAT_ERROR
     if code in _CONTEXT_OVERFLOW_ERROR_CODES:

@@ -26,6 +26,7 @@ from utils.url_safety import (
     is_safe_url,
     normalize_url_for_request,
 )
+from browser.decision_log import record as _record
 from tools.website_policy import check_website_access
 from agent.redaction.url import url_carries_secret
 
@@ -139,7 +140,27 @@ def evaluate_url_safety(url: str, *, auto_local: bool = False) -> Optional[dict]
     if err is None:
         url = normalize_url_for_request(url)
         err = _secret_url_error(url)
-    return err or _url_policy_error(url, auto_local=auto_local)
+    err = err or _url_policy_error(url, auto_local=auto_local)
+    _record_decision(url, err)
+    return err
+
+
+# Floor messages -> the short reason the opt-in decision log keeps (never the URL itself).
+_FLOOR_REASONS = {
+    "Blocked: URL contains what appears": "secret_in_url",
+    "Blocked: URL targets a cloud metadata": "cloud_metadata",
+    "Blocked: URL targets a private": "private_address",
+}
+
+
+def _record_decision(url: str, err: Optional[dict]) -> None:
+    if err is None:
+        return _record(url, "allow")
+    if err.get("blocked_by_policy"):
+        return _record(url, "deny", "website_policy")
+    message = str(err.get("error", ""))
+    reason = next((r for prefix, r in _FLOOR_REASONS.items() if message.startswith(prefix)), "other")
+    _record(url, "blocked", reason)
 
 
 def eval_ssrf_guard_active() -> bool:

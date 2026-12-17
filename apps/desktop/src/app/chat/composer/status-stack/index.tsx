@@ -13,6 +13,7 @@ import { composerDockCard } from '@/components/chat/composer-dock'
 import { StatusSection } from '@/components/chat/status-section'
 import { FreeTierNoticeStrip, useFreeTierNoticeOwner } from '@/components/free-tier/notice-strip'
 import { SharedMetricsConsentStrip, useSharedMetricsStripShown } from '@/components/shared-metrics/consent-strip'
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { type Translations, useI18n } from '@/i18n'
@@ -34,7 +35,7 @@ import { $sessionControlBySession, refreshSessionControl } from '@/store/session
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { usePortalShell } from '@/store/shell-variant'
 import { $threadScrolledUpBySession } from '@/store/thread-scroll'
-import { $retainedTodosBySession } from '@/store/todos'
+import { $retainedTodosBySession, dismissRetainedTodos } from '@/store/todos'
 import { openSessionInNewWindow } from '@/store/windows'
 
 import { useAnimationsDisabled } from '../portal/portal-placeholder'
@@ -321,12 +322,17 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
 
   // A settled snapshot is reviewable but never re-enters the live progress
   // feed. Only show this disclosure once the live Todo section has retired.
-  if (!busy && retainedTodos.length > 0 && !groups.some(group => group.type === 'todo')) {
+  if (!busy && sessionId && retainedTodos.length > 0 && !groups.some(group => group.type === 'todo')) {
     const done = retainedTodos.filter(todo => todo.status === 'completed').length
     sections.push({
       key: 'retained-todo',
       node: (
         <StatusSection
+          accessory={
+            <Button onClick={() => dismissRetainedTodos(sessionId)} size="micro" type="button" variant="text">
+              {t.statusStack.dismiss}
+            </Button>
+          }
           defaultCollapsed
           icon={<Codicon className="text-muted-foreground/70" name="checklist" size="0.8rem" />}
           label={t.statusStack.previousTodos(done, retainedTodos.length)}

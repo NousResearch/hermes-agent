@@ -254,6 +254,26 @@ export function handleEscBacktrack(
   return runBacktrackEsc(o)
 }
 
+/** A painted next-prompt suggestion answers Tab/→ first (its Esc hides it and falls through), then
+ * Esc backtrack. True when the key was consumed. */
+function handleLeadKeys(
+  key: Key,
+  composer: Pick<InputHandlerContext['composer'], 'liveInputRef' | 'suggestion'>,
+  o: Parameters<typeof handleEscBacktrack>[0]
+): boolean {
+  const suggestion = o.isVoiceKey ? null : composer.suggestion
+
+  return (
+    handlePromptSuggestionKey(
+      key,
+      suggestion,
+      o.cState.completions.length > 0,
+      o.cActions.setInput,
+      composer.liveInputRef?.current
+    ) || handleEscBacktrack(o)
+  )
+}
+
 /**
  * Approval / clarify / confirm overlays mount their own `useInput` handlers
  * for the in-prompt keys (arrows, numbers, Enter, sometimes Esc).  The global
@@ -719,11 +739,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       lastEscRef.current = isDouble || isVoiceKey ? 0 : now
     }
 
-    if (handlePromptSuggestionKey(key, isVoiceKey ? null : composer.suggestion, cState.completions.length > 0, cActions.setInput, composer.liveInputRef?.current)) {
-      return
-    }
-
-    const escHandled = handleEscBacktrack({
+    const leadHandled = handleLeadKeys(key, composer, {
       actions,
       cActions,
       cState,
@@ -736,7 +752,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       live
     })
 
-    if (escHandled) {
+    if (leadHandled) {
       return
     }
 

@@ -128,7 +128,7 @@ def stamp(updated_at: str) -> str:
 
 
 def _default_accounts() -> list[dict[str, Any]]:
-    from tools.connectors.managed import portal_accounts
+    from tools.connectors.managed import portal_accounts  # health: allow PLC0415 -- keep hosted clients off compression startup (19–100 ms)
 
     return portal_accounts()
 
@@ -136,7 +136,7 @@ def _default_accounts() -> list[dict[str, Any]]:
 def scoped_accounts(read: Optional[Callable[[], list[dict[str, Any]]]] = None) -> list[dict[str, Any]]:
     """Named, selectable accounts this agent may use: retired accounts and apps the active
     profile turned off are left out."""
-    from tools.connectors.gateway.client import agent_off
+    from tools.connectors.gateway.client import agent_off  # health: allow PLC0415 -- defer gateway and Pydantic until first use (19–100 ms)
 
     off = agent_off()
     return [row for row in (read or _default_accounts)()

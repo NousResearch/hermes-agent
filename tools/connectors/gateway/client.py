@@ -394,7 +394,7 @@ class ConnectorClient:
         pin = plan.pin
         alias = plan.arguments.get("connector_alias")
         slug = str(getattr(pin, "slug", "") or "")
-        if not slug or slug.lower() != plan.connector.lower() or not getattr(pin, "alias", None) or alias != pin.alias:
+        if pin is None or not slug or slug.lower() != plan.connector.lower() or not getattr(pin, "alias", None) or alias != pin.alias:
             return _pin_refusal(plan, "ACCOUNT_PIN_MISMATCH",
                                 "This call does not name the app and account the user chose; it was not sent.")
         try:

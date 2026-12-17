@@ -68,9 +68,9 @@ def pinned(monkeypatch):
     monkeypatch.setattr(files, "agent_off", lambda: frozenset())
     monkeypatch.setattr(files, "_FILE_INPUTS", {})
     account_pin.clear(SID)
-    pin, refusal = account_pin.resolve_mention("googledrive/work")
+    proposal, refusal = account_pin.propose(SID, ["googledrive/work"])
     assert refusal is None
-    account_pin.bind(SID, pin)
+    account_pin.commit(proposal)
     yield rows
     account_pin.clear(SID)
 
@@ -142,8 +142,8 @@ def test_reconnect_during_schema_lookup_still_sends_the_original_binding(pinned)
 
 
 def test_pin_without_a_usable_binding_is_not_sent(pinned):
-    account_pin.bind(SID, account_pin.AppPin("googledrive", "work", "ca_work", "yesterday"))
     pinned[0]["updatedAt"] = "yesterday"  # the directory agrees, but the stamp is no ISO datetime
+    account_pin.commit(account_pin.propose(SID, ["googledrive/work"])[0])
     gateway = _Gateway(lambda path, body: (200, ENFORCED, _ok("work")))
     try:
         [entry] = _run(gateway, [DRIVE])

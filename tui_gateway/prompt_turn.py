@@ -487,7 +487,8 @@ def _dispatch_followup_turn(rid, sid: str, session: dict, prompt: Any, what: str
     claim = session.get("_notif_turn_claim")
     try:
         _emit("message.start", sid)
-        _run_prompt_submit(rid, sid, session, prompt)
+        from agent.turn_author import session_wakeup_author
+        _run_prompt_submit(rid, sid, session, prompt, turn_author=session_wakeup_author())
         if on_done is not None:
             on_done()
     except Exception as exc:
@@ -1224,6 +1225,11 @@ def _run_prompt_submit(
     queued_prompt_generation: int | None = None,
     terminal_callback: Callable[[dict[str, Any]], None] | None = None,
     turn_author: dict | None = None, report_ownership_refusal: bool = True) -> bool:
+    # The lease-interrupt path and post-turn display fallback also write this metadata.
+    from agent.turn_author import is_session_wakeup_author
+    from session_rules.turns import SESSION_WAKEUP
+    if is_session_wakeup_author(turn_author):
+        display_metadata = {**(display_metadata or {}), SESSION_WAKEUP: True}
     # Every dispatch binds the session's own row (session_key, real source) before the turn writes:
     # the synthesized turns that enter here directly (crash auto-continue, queued-prompt drain,
     # wake-ups) bypass prompt.submit's persist, and a row-less turn is otherwise materialized by

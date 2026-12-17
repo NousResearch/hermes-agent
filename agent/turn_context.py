@@ -21,7 +21,7 @@ from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
-from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text
+from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, is_session_wakeup
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
@@ -31,7 +31,7 @@ from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
     PERSISTENCE_ONLY_MESSAGE_FIELDS, PRE_LLM_BLOCK_WITHHELD_PROMPT, append_message, stamp_message_timestamp,
     TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
-    data_use_requirement, stamp_message_uid,
+    data_use_requirement, stamp_message_uid, mark_session_wakeup,
 )
 from agent.model_metadata import (
     estimate_messages_tokens_rough,
@@ -41,7 +41,7 @@ from agent.model_metadata import (
 from agent.image_token_cost import bind_image_token_cost
 from tools.connectors.data_use import record_data_use
 from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
-from agent.turn_author import parse_turn_author
+from agent.turn_author import is_session_wakeup_author, parse_turn_author
 
 logger = logging.getLogger(__name__)
 
@@ -1108,7 +1108,7 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
     for message in reversed(conversation_history or []):
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        if has_scaffolding_flag(message):
+        if has_scaffolding_flag(message) or is_session_wakeup(message):
             continue
         content = message.get("content")
         if isinstance(content, str) and (clean := strip_leading_message_timestamps(content)[0]) != content:
@@ -1364,6 +1364,8 @@ def build_turn_context(
         agent, user_message, persist_user_message, persist_user_timestamp,
         persist_user_platform_id, persist_user_display_kind, persist_user_display_metadata,
     )
+    if is_session_wakeup_author(turn_author):
+        mark_session_wakeup(user_msg)
     _hydrate_from_history(agent, conversation_history)
     # Every estimator this turn prices images at the cost learned from this model's real usage.
     bind_image_token_cost(agent)

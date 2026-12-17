@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 from agent.compaction_events import publish_micro
 from agent.context_compressor_telemetry import _safe_int
 from agent.conversation_compression_scaffolding import is_user_role_scaffolding
-from session_rules.turns import _content_text_for_contains, record_absorbed_message
+from session_rules.turns import _content_text_for_contains, is_session_wakeup, record_absorbed_message
 from agent.message_metadata import data_use_requirement, stamp_data_use, typed_ask_text
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
 
@@ -560,7 +560,8 @@ class MicroCompactionMixin:
         merged: list[dict[str, Any]] = []
         for msg in result:
             prev = merged[-1] if merged else None
-            if prev is not None and _plain_user(msg) and _plain_user(prev):
+            if (prev is not None and _plain_user(msg) and _plain_user(prev)
+                    and is_session_wakeup(prev) == is_session_wakeup(msg)):
                 prev["content"] = "\n\n".join(c for c in (prev["content"], msg["content"]) if c)
                 drop_stale_api_content(prev)  # merged content invalidates the api_content sidecar
                 # The originals stay in display history as compacted rows; showing the join too

@@ -21,7 +21,9 @@ import hashlib
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Optional, TypeGuard
+
+from agent.turn_author import SESSION_WAKEUP_AUTHOR_ID
 
 # Keyed by session id, not held on the agent: a gateway may rebuild the agent between turns, and a
 # lost count would hand the chain a fresh budget. A session id change (compression rotation, turn-start
@@ -38,6 +40,10 @@ def _settings():
 def _hops(author: Optional[dict]) -> int:
     value = (author or {}).get("hops")
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _is_peer_bot_author(author: Optional[dict]) -> TypeGuard[dict]:
+    return isinstance(author, dict) and bool(author.get("is_bot")) and author.get("id") != SESSION_WAKEUP_AUTHOR_ID
 
 
 def _new_state(now: float) -> dict:
@@ -87,7 +93,7 @@ def on_turn_start(agent: Any, turn_author: Optional[dict], display_kind: Optiona
         for stale in [k for k, v in _CHAINS.items() if now - v["updated"] > settings.cooldown_seconds]:
             del _CHAINS[stale]
         state = _CHAINS.get(key)
-        if isinstance(turn_author, dict) and turn_author.get("is_bot"):
+        if _is_peer_bot_author(turn_author):
             state = _CHAINS.setdefault(key, _new_state(now))
             state["hops"] = max(state["hops"] + 1, _hops(turn_author))
             state["sent"] = max(state["sent"], state["hops"])
@@ -143,7 +149,7 @@ def admit_send(agent: Any, recipients: list[str], body: str) -> Admission:
     if not settings.enabled:
         return Admission()
     author = getattr(agent, "_turn_author", None) or {}
-    author_id = str(author.get("id") or "") if author.get("is_bot") else ""
+    author_id = str(author.get("id") or "") if _is_peer_bot_author(author) else ""
     digest = hashlib.sha256(" ".join(str(body).split()).encode()).hexdigest()
     with _LOCK:
         key = _bound_key(agent)

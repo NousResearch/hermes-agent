@@ -462,6 +462,43 @@ class TestStartLogin:
         assert parts["state"] == params["state"]
 
 
+    def test_google_issuer_requests_offline_access(self, rsa_keypair):
+        # Google issues a refresh token only with access_type=offline (#117510), and
+        # only on EVERY sign-in with prompt=consent (repeat consents otherwise return
+        # none) — without both the mobile app gets an empty RT and 400s on refresh.
+        p = oidc_plugin.SelfHostedOIDCProvider(
+            issuer="https://accounts.google.com", client_id=_CLIENT_ID
+        )
+        p._discovery = {
+            "issuer": "https://accounts.google.com",
+            "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+            "token_endpoint": "https://oauth2.googleapis.com/token",
+            "jwks_uri": "https://www.googleapis.com/oauth2/v3/certs",
+        }
+        p._discovery_fetched_at = time.time()
+        result = p.start_login(
+            redirect_uri="https://hermes.example/auth/callback"
+        )
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(result.redirect_url).query))
+        assert params["access_type"] == "offline"
+        assert params["prompt"] == "consent"
+        # PKCE params still present alongside the Google extras.
+        assert params["code_challenge_method"] == "S256"
+
+
+    def test_non_google_issuer_url_unchanged(self, provider):
+        result = provider.start_login(
+            redirect_uri="https://hermes.example/auth/callback"
+        )
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(result.redirect_url).query))
+        assert "access_type" not in params
+        assert "prompt" not in params
+        assert set(params) == {
+            "response_type", "client_id", "redirect_uri", "scope", "state",
+            "code_challenge", "code_challenge_method",
+        }
+
+
 # ---------------------------------------------------------------------------
 # complete_login
 # ---------------------------------------------------------------------------

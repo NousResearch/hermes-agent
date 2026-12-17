@@ -9,6 +9,7 @@ import asyncio
 import functools
 import math
 import re
+import sqlite3
 import time
 from contextlib import contextmanager
 from datetime import datetime
@@ -360,6 +361,34 @@ def _owner_profile_executions(canonical_job_id: str) -> list[dict[str, Any]]:
     return terminal
 
 
+def _recorded_output_writers(canonical_job_id: str) -> dict[str, list[tuple[str, str]]]:
+    """Output docs the ledger recorded at write time (owner scope): ``{name: [(id, digest)]}``."""
+    from cron.executions import execution_outputs
+
+    try:
+        return execution_outputs(canonical_job_id)
+    except (sqlite3.Error, OSError):  # an unreadable ledger names nothing; never a guess
+        _log.debug("cron output identities unreadable for %s", canonical_job_id, exc_info=True)
+        return {}
+
+
+def _exact_output_writer(path: Path, claims: Optional[list[tuple[str, str]]]) -> Optional[str]:
+    """The execution that wrote this doc, only when its record proves it: the file's bytes match
+    exactly one claimant's recorded digest. A same-second rerun overwrites the file, so a stale
+    claimant no longer matches; identical output from two runs matches both and names neither.
+    A legacy doc has no record and is never attributed (no time-window guess)."""
+    if not claims:
+        return None
+    from cron.executions import output_doc_digest
+
+    try:
+        digest = output_doc_digest(path.read_bytes())
+    except OSError:
+        return None
+    writers = {execution_id for execution_id, recorded in claims if recorded == digest}
+    return writers.pop() if len(writers) == 1 else None
+
+
 def _execution_contains(
     attempt: dict[str, Any], started_at: float, grace_seconds: float = 300.0,
 ) -> bool:
@@ -412,10 +441,11 @@ def _list_cron_output_runs(
     /api/sessions shape with source='cron_output', newest first, so the frontend
     reuses SessionInfo; ids use a cron_output: prefix that can never collide with a
     SessionDB session id. ``attempts`` are the job's terminal ledger rows, newest
-    first. A doc never records its execution, so which attempt it stands for is
-    decided by ``_reconcile_cron_runs`` beside the sessions, never here, and never
-    from ``last_run_at`` proximity, which mislabels an older doc when the newest
-    run's doc is missing.
+    first. A doc names its execution (``cron_execution_id``) only when the ledger
+    recorded it at write time and the file still holds those bytes; any other doc's
+    attempt is decided by ``_reconcile_cron_runs`` beside the sessions, never here,
+    and never from ``last_run_at`` proximity, which mislabels an older doc when the
+    newest run's doc is missing.
     """
     output_dir = _cron_output_runs_dir(profile, canonical_job_id)
     try:
@@ -428,6 +458,7 @@ def _list_cron_output_runs(
         files = []
 
     attempts = _owner_profile_executions(canonical_job_id)
+    recorded = _recorded_output_writers(canonical_job_id)
     docs: list[dict[str, Any]] = []
     for path in files[:limit]:
         started_at = _cron_output_run_timestamp(path)
@@ -437,10 +468,17 @@ def _list_cron_output_runs(
             except OSError:
                 started_at = 0.0
         preview = _cron_output_run_preview(path)
-        docs.append({
+        doc = {
             "id": f"cron_output:{canonical_job_id}:{path.stem}",
             **_cron_output_run_row(started_at, preview or "Script-only run", preview),
-        })
+        }
+        writer = _exact_output_writer(path, recorded.get(path.name))
+        if writer:
+            doc["cron_execution_id"] = writer
+        docs.append(doc)
+    writers = {execution_id for claims in recorded.values() for execution_id, _ in claims}
+    for attempt in attempts:  # its doc is known (or overwritten/pruned): never a guess candidate
+        attempt["output_recorded"] = attempt["id"] in writers
 
     if docs or any(attempt["status"] in _OUTCOME_STATES for attempt in attempts):
         return docs, attempts
@@ -603,6 +641,10 @@ def _reconcile_cron_runs(
     the doc folds into its writer's session, or into a legacy session (which names no
     execution) by time, and otherwise is its writer's row with the ledger status. A doc
     no attempt claims is matched against every session by time, and kept if none matches.
+    Execution identity is never guessed: a doc carries ``cron_execution_id`` only when its write
+    was recorded (exact pairing, ahead of every guess), and a ledger-only row always names its
+    attempt; a time-paired doc borrows its guess's status, never its id, and only an attempt
+    that recorded no write (an older writer) is a guess candidate.
     """
     def matches(doc_ts: float, sessions: list[dict[str, Any]]) -> bool:
         return any(_doc_matches_session(doc_ts, s, _SESSION_DOC_MATCH_SECONDS) for s in sessions)
@@ -611,11 +653,24 @@ def _reconcile_cron_runs(
     legacy = [s for s in session_runs if not s.get("cron_execution_id")]
     terminal = [(index, a) for index, a in enumerate(attempts) if a["status"] in _OUTCOME_STATES]
     represented = {index for index, a in terminal if a["id"] in by_execution}
-    paired: set = set()
+    exact = {doc["cron_execution_id"] for doc in docs if doc.get("cron_execution_id")}
+    paired = {index for index, a in terminal if a["id"] in exact or a.get("output_recorded")}
     merged = _with_execution_outcomes(session_runs, terminal)
 
     for doc in docs:
         doc_ts = float(doc.get("started_at") or 0)
+        writer = doc.get("cron_execution_id")
+        if writer:
+            owner = next(((i, a) for i, a in terminal if a["id"] == writer), None)
+            if owner is None:  # still running, or pruned from the ledger: the doc is its record
+                if writer not in by_execution:
+                    merged.append(doc)
+                continue
+            represented.add(owner[0])
+            if writer not in by_execution:
+                merged.append({**doc, "title": _execution_status_title(
+                    owner[1]["status"], owner[1]["error"], doc["title"])})
+            continue
         candidates = [(index, a) for index, a in terminal
                       if index not in paired and _execution_contains(a, doc_ts)]
         if not candidates:
@@ -643,6 +698,8 @@ def _reconcile_cron_runs(
             "id": f"cron_output:{canonical_job_id}:exec:{index}",
             **_cron_output_run_row(
                 when, _execution_status_title(attempt["status"], error, "Script-only run"), error or None),
+            # Built from the attempt itself, so its execution is exact.
+            **({"cron_execution_id": attempt["id"]} if attempt["id"] else {}),
         })
     merged.sort(key=lambda r: float(r.get("started_at") or 0), reverse=True)
     return merged[:limit]

@@ -3354,7 +3354,9 @@ def _prune_job_output(job_output_dir: Path, keep: int) -> int:
 
 
 def save_job_output(job_id: str, output: str):
-    """Save job output to file."""
+    """Save job output to file. Inside a fire of this job, the ledger records which doc (name +
+    digest) its execution wrote: a later run in the same second overwrites the file, so the name
+    alone cannot say whose output it holds."""
     ensure_dirs()
     job_output_dir = _job_output_dir(job_id)
     _ensure_cron_dir(job_output_dir)
@@ -3362,6 +3364,9 @@ def save_job_output(job_id: str, output: str):
     output_file = job_output_dir / f"{_hermes_now().strftime('%Y-%m-%d_%H-%M-%S')}.md"
     atomic_write_text(output_file, output, tmp_prefix=".output_", mode=0o600)
     _secure_file(output_file)
+    from cron.executions import record_execution_output
+
+    record_execution_output(job_id, output_file.name, output)
     # Bound per-job output growth so long-running deploys don't fill the disk (#52383).
     _prune_job_output(job_output_dir, _cron_output_keep())
     return output_file

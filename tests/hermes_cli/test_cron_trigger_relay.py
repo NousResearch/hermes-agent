@@ -705,6 +705,49 @@ def test_in_process_run_now_names_the_ledger_row_of_its_own_run_not_a_scheduled_
     assert rows[manual_id]["status"] == "completed"
 
 
+def test_in_process_run_now_history_names_its_script_run_exactly_once(monkeypatch, worker_home):
+    """Real store, scheduler, script-only runs and ledger: the run history (what Desktop settles
+    Run now on) names the click's execution on exactly one row, and the scheduled sibling's on
+    another, even when both fires write their output doc in the same second (the later overwrites
+    it). A doc row naming an execution holds that execution's own output."""
+    from persistence_assembly import close_stores_under
+    from cron.scheduler_provider import effective_cron_scheduler
+    from tests.fixtures.storage_seed import seed_session
+
+    counter = worker_home / "fires"
+    (worker_home / "scripts").mkdir(exist_ok=True)
+    (worker_home / "scripts" / "probe.sh").write_text(
+        f'n=$(( $(cat "{counter}" 2>/dev/null || echo 0) + 1 )); echo "$n" > "{counter}"; echo "fire-$n"\n',
+        encoding="utf-8")
+    job = _web_server_cron._call_cron_for_profile(
+        "worker_alpha", "create_job", prompt=None, schedule="every 1h", name="script-job",
+        script="probe.sh", no_agent=True, deliver="local")
+    request = _request(monkeypatch, mode="legacy")  # no relay: Run now stays in this process
+
+    answer = asyncio.run(_rt_cron.trigger_cron_job(job["id"], profile="worker_alpha", request=request))
+    with _web_server_cron._cron_store_scope(worker_home):  # a scheduled sibling, after the click
+        provider = effective_cron_scheduler()
+        sibling = provider.claim_fire(job["id"])
+        provider.fire_claimed(sibling)
+    writer = _rt_cron._open_session_db_for_profile("worker_alpha", read_only=False)
+    try:  # the profile's gateway has initialized its state.db (a script-only run writes no session)
+        seed_session(writer, "chat-unrelated", "cli")
+    finally:
+        writer.close()
+    try:
+        history = _rt_cron._list_cron_job_runs_sync(job["id"], profile="worker_alpha")["runs"]
+    finally:
+        close_stores_under(worker_home)
+
+    own_output = {answer["manual_execution_id"]: "fire-1", sibling["execution_id"]: "fire-2"}
+    named = [run for run in history if run.get("cron_execution_id")]
+    assert sorted(run["cron_execution_id"] for run in named) == sorted(own_output)
+    for run in named:
+        assert run["source"] == "cron_output"
+        if ":exec:" not in run["id"]:
+            assert own_output[run["cron_execution_id"]] in (run["preview"] or "")
+
+
 class _SplitFireWithOwnFireDue(_GatewayScheduler):
     """Implements the two-phase contract AND keeps a ``fire_due`` override: the gateway's
     ``cron-run-now`` splits it (``provider_supports_split_fire``), so the in-process path must too."""

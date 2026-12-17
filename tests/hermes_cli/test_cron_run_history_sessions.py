@@ -250,3 +250,55 @@ async def test_an_overlapping_attempt_claimed_before_a_runs_doc_keeps_its_own_ro
     assert [r['source'] for r in runs] == ['cron_output', 'cron'], runs
     assert runs[0]['title'].startswith('FAILED') and runs[0]['preview'] == 'owner_unavailable', runs
     assert (runs[1]['id'], runs[1]['cron_execution_id']) == (session_id, fire)
+
+
+def test_script_rows_name_the_execution_recorded_at_write_never_a_guess(owner, monkeypatch):
+    """Run now settles on the row whose ``cron_execution_id`` is its click's id. A doc names the
+    execution the ledger recorded when it was written: a same-second rerun that overwrote it names
+    the rerun, never the first writer; identical output and a legacy (unrecorded) doc name nobody;
+    every attempt left without its doc keeps an exact ledger row."""
+    from cron.execution_identity import enter_cron_execution, exit_cron_execution
+
+    start = hermes_time.now().replace(microsecond=0) - timedelta(hours=2)
+    job = jobs.create_job(prompt=None, schedule='every 1h', script='probe.sh', no_agent=True,
+                          deliver='local')['id']
+
+    def at(seconds):
+        when = start + timedelta(seconds=seconds)
+        monkeypatch.setattr(executions, '_hermes_now', lambda: when)
+        monkeypatch.setattr(jobs, '_hermes_now', lambda: when)
+
+    def fire(claimed, wrote, finished, output):
+        at(claimed)
+        attempt = executions.create_execution(job, source='test')
+        record = executions.mark_execution_running(attempt['id'])
+        at(wrote)
+        token = enter_cron_execution({'id': job}, attempt['id'], record)  # as the scheduler binds a fire
+        try:
+            jobs.save_job_output(job, output)
+        finally:
+            exit_cron_execution(token)
+        at(finished)
+        executions.finish_execution(attempt['id'], success=True)
+        return attempt['id']
+
+    # A scheduled tick and a Run now inside it write in the same second; the tick wins the file.
+    manual = fire(10, 15, 20, 'manual out\n')
+    tick = fire(0, 15, 40, 'tick out\n')
+    at(25)  # a legacy doc (written outside any recorded fire) inside both windows
+    legacy = jobs.save_job_output(job, 'legacy out\n')
+    # Two fires printing the same thing in the same second.
+    same_a = fire(3600, 3605, 3606, 'same\n')
+    same_b = fire(3601, 3605, 3607, 'same\n')
+
+    runs = {r['id']: r for r in _runs(job)}
+
+    def doc(seconds):
+        return runs[f"cron_output:{job}:{(start + timedelta(seconds=seconds)).strftime('%Y-%m-%d_%H-%M-%S')}"]
+
+    assert (doc(15)['cron_execution_id'], doc(15)['preview']) == (tick, 'tick out')
+    assert 'cron_execution_id' not in doc(25) and legacy.exists()
+    assert 'cron_execution_id' not in doc(3605)
+    named = [r['cron_execution_id'] for r in runs.values() if r.get('cron_execution_id')]
+    assert sorted(named) == sorted([manual, tick, same_a, same_b])  # each exactly once
+    assert {r['cron_execution_id'] for r in runs.values() if ':exec:' in r['id']} == {manual, same_a, same_b}

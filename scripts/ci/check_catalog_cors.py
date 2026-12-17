@@ -7,9 +7,6 @@ redirect to GitHub Pages needs ``Access-Control-Allow-Origin`` as much as the fi
 (#136483). ``curl -L`` never checks it, which is why the skills-index watchdog stayed green while
 every ``hermes://plugin/install?catalog=`` link failed.
 
-The default URL is the hermes-assets mirror of that feed (``deploy-site.yml``), which serves no
-redirect; pass the docs URL as the argument to probe the path Desktop fetches today.
-
 Exit 0: every hop allows the origin and the final body is a non-empty JSON array.
 Exit 1: a browser would reject the fetch (missing header, error status, unusable body).
 Exit 2: the host could not be reached after retries.
@@ -26,7 +23,7 @@ import urllib.request
 from email.message import Message
 from urllib.parse import urljoin
 
-DEFAULT_URL = "https://hermes-assets.nousresearch.com/api/plugins.json"
+DEFAULT_URL = "https://hermes-agent.nousresearch.com/docs/api/plugins.json"
 ORIGIN = "null"
 MAX_HOPS = 5
 TIMEOUT_SECONDS = 20

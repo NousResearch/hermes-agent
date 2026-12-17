@@ -7,8 +7,8 @@ name: Skills Index Freshness Check
 #
 # Triggered every 4 hours so we catch a stuck cron within one tick.
 #
-# The check-catalog-cors job watches the same host from a browser's side:
-# it fetches catalogs/plugins.json with a browser's Origin header and files
+# The check-catalog-cors job watches the same host from Hermes Desktop's side:
+# it fetches /docs/api/plugins.json with a browser's Origin header and files
 # its own issue when a browser would block the fetch.
 
 on:

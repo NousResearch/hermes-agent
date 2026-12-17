@@ -361,6 +361,74 @@ def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, stag
     return worktree if worktree.strip() else _all_add_diff(cwd, file_path)
 
 
+_CONTEXT_MAX_BYTES = 2 * 1024 * 1024
+_CONTEXT_MAX_LINES = 200
+_BINARY_SNIFF_CHARS = 8000
+
+
+def _context_source(scope: str, staged: bool) -> str | None:
+    """The revision whose content the review diff shows on its NEW side: ``HEAD`` for the
+    branch scope, the index for a staged row, ``None`` (the working tree) otherwise."""
+    if scope == "branch":
+        return "HEAD"
+    if scope != "lastTurn" and staged:
+        return ""
+    return None
+
+
+def review_context(
+    cwd: str, file_path: str, scope: str, base_ref: str | None, staged: bool,
+    start: int, count: int, expect_hash: str | None,
+) -> dict:
+    """Unchanged lines ``start..start+count-1`` (1-based) of the blob a review diff displays.
+
+    Returns ``{hash, total, lines, start, binary, tooLarge, stale}``. ``stale`` is set when
+    ``expect_hash`` (the abbreviated new-side id from the diff's ``index`` header) no longer
+    matches, so a caller never splices lines from a newer file into an older diff. Binary and
+    oversize blobs return no lines; ``count`` is clamped to ``_CONTEXT_MAX_LINES``."""
+    empty = {"hash": "", "total": 0, "lines": [], "start": 1, "binary": False, "tooLarge": False, "stale": False}
+    if not _is_dir(cwd):
+        return empty
+    rel = os.path.relpath(file_path, cwd) if os.path.isabs(file_path) else file_path
+    spec = f"./{Path(rel).as_posix()}"
+    rev = _context_source(scope, staged)
+    if rev is None:
+        rc, out, _ = _git(cwd, ["hash-object", "--", rel])
+        blob = out.strip() if rc == 0 else ""
+        try:
+            size = (Path(cwd) / rel).stat().st_size
+        except OSError:
+            return empty
+    else:
+        blob = _git_line(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}:{spec}"])
+        size_raw = _git_line(cwd, ["cat-file", "-s", blob]) if blob else ""
+        size = int(size_raw) if size_raw.isdigit() else -1
+    if not blob or size < 0:
+        return empty
+    result = {**empty, "hash": blob}
+    if expect_hash and not blob.startswith(expect_hash.lower()):
+        return {**result, "stale": True}
+    if size > _CONTEXT_MAX_BYTES:
+        return {**result, "tooLarge": True}
+    if rev is None:
+        try:
+            text = (Path(cwd) / rel).read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            return empty
+    else:
+        rc, text, _ = _git(cwd, ["cat-file", "blob", blob])
+        if rc != 0:
+            return empty
+    if "\x00" in text[:_BINARY_SNIFF_CHARS]:
+        return {**result, "binary": True}
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    first = max(1, int(start))
+    take = max(0, min(int(count), _CONTEXT_MAX_LINES))
+    return {**result, "total": len(lines), "start": first, "lines": lines[first - 1:first - 1 + take]}
+
+
 def file_diff_vs_head(cwd: str, file_path: str) -> str:
     """Working-tree-vs-HEAD diff for one file (the preview's diff view). Unlike
     review_diff, never all-adds a clean tracked file; only a genuinely untracked one."""

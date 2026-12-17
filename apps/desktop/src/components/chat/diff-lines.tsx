@@ -29,6 +29,8 @@ export interface DiffLine {
    *  shown (the preview's full diff). */
   newNo?: number
   oldNo?: number
+  /** Omitted-context row: index of the gap (0 = before the first hunk). */
+  gap?: number
 }
 
 interface ParsedHunk {
@@ -167,7 +169,7 @@ function parseHunks(diff: string): ParsedHunk[] {
 // separator kept between hunks), markers stripped, kind recorded. Old/new line
 // numbers are tracked from each `@@ -a,b +c,d @@` header so a caller that wants
 // a gutter (the preview) can render them; the blank separator carries none.
-function parseDiff(diff: string): DiffLine[] {
+function parseDiff(diff: string, gapRows = false): DiffLine[] {
   const hunks = parseHunks(diff)
 
   if (hunks.length === 0) {
@@ -182,12 +184,12 @@ function parseDiff(diff: string): DiffLine[] {
   let oldNo = 1
   let newNo = 1
 
-  for (const hunk of hunks) {
+  for (const [index, hunk] of hunks.entries()) {
     oldNo = hunk.oldStart
     newNo = hunk.newStart
 
-    if (emitted) {
-      out.push({ kind: 'context', text: '' })
+    if (emitted || (gapRows && hunk.newStart > 1)) {
+      out.push(gapRows ? { gap: index, kind: 'context', text: '' } : { kind: 'context', text: '' })
     }
 
     for (const line of hunk.lines) {
@@ -205,6 +207,10 @@ function parseDiff(diff: string): DiffLine[] {
       out.push(entry)
       emitted = true
     }
+  }
+
+  if (gapRows) {
+    out.push({ gap: hunks.length, kind: 'context', text: '' })
   }
 
   return out
@@ -326,11 +332,13 @@ function PreviewDiffRows({
   afterLines = 0,
   beforeLines = 0,
   chunks,
+  renderGap,
   tokens
 }: {
   afterLines?: number
   beforeLines?: number
   chunks: Array<LineChunk<DiffLine>>
+  renderGap?: (gap: number) => React.ReactNode
   tokens?: ThemedToken[][] | null
 }) {
   return (
@@ -341,6 +349,14 @@ function PreviewDiffRows({
           {chunk.lines.map((line, offset) => {
             const index = chunk.start + offset
             const rowTokens = tokens?.[index] ?? []
+
+            if (line.gap !== undefined && renderGap) {
+              return (
+                <span className={cn(PREVIEW_DIFF_LINE_BASE, 'flex items-center')} data-diff-gap={line.gap} key={`gap-${index}`}>
+                  {renderGap(line.gap)}
+                </span>
+              )
+            }
 
             return (
               <span className={cn(PREVIEW_DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind])} key={`${index}-${line.text}`}>
@@ -374,7 +390,8 @@ function TokenizedDiffBody({
   chunked = false,
   chunks,
   language,
-  lines
+  lines,
+  renderGap
 }: {
   afterLines?: number
   beforeLines?: number
@@ -382,6 +399,7 @@ function TokenizedDiffBody({
   chunks?: Array<LineChunk<DiffLine>>
   language: string
   lines: DiffLine[]
+  renderGap?: (gap: number) => React.ReactNode
 }) {
   const code = React.useMemo(() => lines.map(line => line.text).join('\n'), [lines])
   const theme = useThemeName()
@@ -417,6 +435,7 @@ function TokenizedDiffBody({
         afterLines={afterLines}
         beforeLines={beforeLines}
         chunks={chunks ?? chunkLines(lines, PREVIEW_CHUNK_LINES)}
+        renderGap={renderGap}
       />
     ) : (
       <DiffBody lines={lines} />
@@ -429,6 +448,7 @@ function TokenizedDiffBody({
         afterLines={afterLines}
         beforeLines={beforeLines}
         chunks={chunks ?? chunkLines(lines, PREVIEW_CHUNK_LINES)}
+        renderGap={renderGap}
         tokens={tokens}
       />
     )
@@ -567,6 +587,9 @@ interface FileDiffPanelProps {
    *  full-file view so unchanged lines are preserved between hunks. */
   fullText?: string
   path?: string
+  /** Render each omitted-context gap (before, between and after hunks) as a row
+   *  with this content, e.g. "show more" controls. Windowed panels only. */
+  renderGap?: (gap: number) => React.ReactNode
   /** Render an old/new line-number gutter (the full preview diff). The compact
    *  tool-card + inline review diff leave this off. */
   showLineNumbers?: boolean
@@ -581,12 +604,15 @@ export function FileDiffPanel({
   diff,
   fullText,
   path,
+  renderGap,
   showLineNumbers = false,
   virtualized = false
 }: FileDiffPanelProps) {
+  const gapRows = Boolean(renderGap)
+
   const lines = React.useMemo(
-    () => (fullText != null ? parseFullFileDiff(diff, fullText) : parseDiff(diff)),
-    [diff, fullText]
+    () => (fullText != null ? parseFullFileDiff(diff, fullText) : parseDiff(diff, gapRows)),
+    [diff, fullText, gapRows]
   )
 
   const lineChunks = React.useMemo(() => chunkLines(lines, PREVIEW_CHUNK_LINES), [lines])
@@ -623,9 +649,10 @@ export function FileDiffPanel({
       chunks={visibleLineChunks}
       language={language}
       lines={lines}
+      renderGap={renderGap}
     />
   ) : (
-    <PreviewDiffRows afterLines={afterRows} beforeLines={beforeRows} chunks={visibleLineChunks} />
+    <PreviewDiffRows afterLines={afterRows} beforeLines={beforeRows} chunks={visibleLineChunks} renderGap={renderGap} />
   )
 
   const compactBody = !canHighlight || !seen ? (

@@ -1,6 +1,5 @@
 import { useStore } from '@nanostores/react'
 
-import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { DiffSkeleton, TreeSkeleton } from '@/components/chat/skeletons'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -43,6 +42,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { SidebarPanelLabel } from '../../shell/sidebar-label'
 import { PaneEmptyState, RightSidebarSectionHeader } from '../index'
 
+import { ReviewFileDiff } from './file-diff'
 import { ReviewFileTree } from './file-tree'
 import { ReviewScopeRow } from './scope-row'
 import { ReviewShipBar } from './ship-bar'
@@ -226,7 +226,7 @@ export function ReviewPane() {
                 <DiffSkeleton />
               ) : null
             ) : diff ? (
-              <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff} path={selectedFile.path} virtualized />
+              <ReviewFileDiff diff={diff} path={selectedFile.path} />
             ) : (
               <div className="py-6 text-center text-[0.66rem] text-muted-foreground/60">{c.noDiff}</div>
             )}

@@ -513,6 +513,131 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   )
 }
 
+const CONTEXT_MAX_BYTES = 2 * 1024 * 1024
+const CONTEXT_MAX_LINES = 200
+const BINARY_SNIFF_BYTES = 8000
+
+export interface ReviewContext {
+  binary: boolean
+  hash: string
+  lines: string[]
+  stale: boolean
+  start: number
+  tooLarge: boolean
+  total: number
+}
+
+const EMPTY_CONTEXT: ReviewContext = {
+  binary: false,
+  hash: '',
+  lines: [],
+  stale: false,
+  start: 1,
+  tooLarge: false,
+  total: 0
+}
+
+// Unchanged lines `start..start+count-1` (1-based) of the blob the review diff
+// shows on its NEW side (HEAD for branch, the index for a staged row, else the
+// working tree), so Review can expand an omitted gap in place. `expectHash` is
+// the abbreviated new-side id from the diff's `index` header: a mismatch returns
+// `stale` instead of lines from a newer file. Binary and oversize blobs return no
+// lines; `count` is clamped. Mirrors hermes_cli/web_git.py::review_context.
+async function reviewContext(
+  repoPath,
+  filePath,
+  scope,
+  _baseRef,
+  staged,
+  start,
+  count,
+  expectHash,
+  gitBin
+): Promise<ReviewContext> {
+  if (gitBin === null || typeof filePath !== 'string' || !filePath) {
+    return EMPTY_CONTEXT
+  }
+
+  let cwd
+
+  try {
+    cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review context' })
+  } catch {
+    return EMPTY_CONTEXT
+  }
+
+  const read = await readGitFor(cwd, gitBin)
+
+  if (!read) {
+    return EMPTY_CONTEXT
+  }
+
+  const { git } = read
+  const rev = scope === 'branch' ? 'HEAD' : scope !== 'lastTurn' && staged ? '' : null
+  let blob = ''
+  let size = -1
+  let bytes: Buffer | null = null
+
+  try {
+    if (rev === null) {
+      // The working-tree file must stay inside the repository after symlinks resolve.
+      const root = await fs.realpath((await git.revparse(['--show-toplevel'])).trim())
+      const target = await fs.realpath(path.resolve(cwd, filePath))
+      const relative = path.relative(root, target)
+
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+        return EMPTY_CONTEXT
+      }
+
+      size = (await fs.stat(target)).size
+      blob = (await git.raw(['hash-object', '--', filePath])).trim()
+
+      if (size <= CONTEXT_MAX_BYTES) {
+        bytes = await fs.readFile(target)
+      }
+    } else {
+      const spec = `${rev}:./${filePath.split(path.sep).join('/')}`
+      blob = (await git.raw(['rev-parse', '--verify', '--quiet', '--end-of-options', spec])).trim()
+      size = Number((await git.raw(['cat-file', '-s', blob])).trim())
+
+      if (size <= CONTEXT_MAX_BYTES) {
+        bytes = Buffer.from(await git.binaryCatFile(['blob', blob]))
+      }
+    }
+  } catch {
+    return EMPTY_CONTEXT
+  }
+
+  if (!/^[0-9a-f]{7,64}$/.test(blob) || !Number.isFinite(size) || size < 0) {
+    return EMPTY_CONTEXT
+  }
+
+  const result = { ...EMPTY_CONTEXT, hash: blob }
+
+  if (expectHash && !blob.startsWith(String(expectHash).toLowerCase())) {
+    return { ...result, stale: true }
+  }
+
+  if (size > CONTEXT_MAX_BYTES || !bytes) {
+    return { ...result, tooLarge: true }
+  }
+
+  if (bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
+    return { ...result, binary: true }
+  }
+
+  const lines = bytes.toString('utf8').split('\n')
+
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop()
+  }
+
+  const first = Math.max(1, Math.floor(Number(start) || 1))
+  const take = Math.max(0, Math.min(Math.floor(Number(count) || 0), CONTEXT_MAX_LINES))
+
+  return { ...result, lines: lines.slice(first - 1, first - 1 + take), start: first, total: lines.length }
+}
+
 // Working-tree-vs-HEAD diff for ONE file — the "what changed since the last
 // commit" view used by the file preview. Unlike reviewDiff this never synthesizes
 // a full-add for a clean tracked file (so a pristine file shows no diff); it only
@@ -1008,6 +1133,7 @@ export {
   REVIEW_FILE_CAP,
   reviewCommit,
   reviewCommitContext,
+  reviewContext,
   reviewCreatePr,
   reviewDiff,
   reviewList,

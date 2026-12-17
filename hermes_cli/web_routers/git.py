@@ -212,6 +212,18 @@ async def git_review_diff_route(
     return {"diff": await _git_op(_web_git.review_diff, cwd, target, scope, base, staged)}
 
 
+@router.get("/api/git/review/context")
+async def git_review_context_route(
+    path: str, file: str, request: Request,
+    scope: str = "uncommitted", base: Optional[str] = None, staged: bool = False,
+    start: int = 1, count: int = 0, expect: Optional[str] = None,
+):
+    """Unchanged lines of the blob the review diff shows, to expand an omitted gap in place."""
+    cwd = _git_path(path)
+    target = await asyncio.to_thread(_diff_target, file, cwd, request)
+    return await _git_op(_web_git.review_context, cwd, target, scope, base, staged, start, count, expect)
+
+
 @router.get("/api/git/file-diff")
 async def git_file_diff_route(path: str, file: str, request: Request):
     cwd = _git_path(path)

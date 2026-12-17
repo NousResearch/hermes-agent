@@ -273,8 +273,8 @@ importers:
         specifier: 3.5.1
         version: 3.5.1
       driver.js:
-        specifier: 1.9.0
-        version: 1.9.0
+        specifier: 1.14.0
+        version: 1.14.0
       electron-updater:
         specifier: 6.8.10
         version: 6.8.10(supports-color@11.0.0)
@@ -4078,8 +4078,8 @@ packages:
     resolution: {integrity: sha512-uBq4egWHTcTt33a72vpSG0z3HnPuIl6NqYcTrKEg2azoEyl2hpW0zqlxysq2pK9HlDIHyHyakeYaYnSAwd8bow==}
     engines: {node: '>=12'}
 
-  driver.js@1.9.0:
-    resolution: {integrity: sha512-+YWVdNVUrY1/2spszQshohWYY4soIjNBnMFS6lfmousT8igos2lmswhlqyuuNMhr+qbV0EjJ+L6i2FECPr6Ygg==}
+  driver.js@1.14.0:
+    resolution: {integrity: sha512-BnCFuNU8QO2rrYiDra43Ortx6D6chqMvEMF1q3fWQfsC3xNyCX4T1P1vZDTXTxGdtcXh2v5r11hxSpNLF3DJVw==}
 
   dunder-proto@1.0.1:
     resolution: {integrity: sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A==}
@@ -10100,7 +10100,7 @@ snapshots:
 
   dotenv@16.6.1: {}
 
-  driver.js@1.9.0: {}
+  driver.js@1.14.0: {}
 
   dunder-proto@1.0.1:
     dependencies:

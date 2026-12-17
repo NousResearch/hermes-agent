@@ -51,7 +51,7 @@ def run(leg):
     time.sleep(1.5)
     why = leg.eval(f"document.querySelector('{WHY}')?.innerText ?? null")
     leg.record("why", why)
-    leg.record("why_has_rule", bool(why) and "chmod 777 build*" in why and "chmod 600" not in why)
+    leg.record("why_has_rule", bool(why) and "chmod 777 …" in why and "build" not in why and "chmod 600" not in why)
     leg.record("card_text", leg.eval(f"document.querySelector('{DENY}').closest('[data-slot]')?.parentElement?.innerText ?? null"))
     leg.shot("card")
     opened = False

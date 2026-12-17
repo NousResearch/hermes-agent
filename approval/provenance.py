@@ -11,6 +11,7 @@ names another chat or profile. Provenance never decides anything: callers build 
 the approval check reached its verdict.
 """
 
+import re
 from difflib import SequenceMatcher
 from fnmatch import fnmatchcase
 
@@ -82,6 +83,15 @@ def _shared_lead(command: str, entry: str) -> int:
     return shared
 
 
+def _displayable_rule(rule: str) -> str | None:
+    # Saved entries include detector descriptions and arbitrary credentials. Only
+    # quote a known command shape, never a user-provided target or option value.
+    if re.fullmatch(r"git (?:status|diff|log|fetch|push|pull|add|commit|show|branch|checkout)", rule):
+        return rule
+    mode = re.fullmatch(r"chmod ([0-7]{3,4}) [a-zA-Z0-9_.*?/-]+", rule)
+    return f"chmod {mode[1]} …" if mode else None
+
+
 def nearest_saved_rule(command: str, entries) -> str | None:
     """The asking profile's saved command rule (exact text or glob) closest to *command*, or None.
 
@@ -93,7 +103,7 @@ def nearest_saved_rule(command: str, entries) -> str | None:
     if not program:
         return None
     rules = {e.strip() for e in entries if isinstance(e, str) and e.strip()}
-    same = [rule for rule in rules if _program(rule) == program]
+    same = [rule for rule in rules if _program(rule) == program and _displayable_rule(rule)]
     if not same:
         return None
     return min(same, key=lambda rule: (-_shared_lead(command, rule),
@@ -113,6 +123,6 @@ def prompt_reason(layer: str, *, pending: str, covered: list[tuple[str, str]] | 
         parts.append(t("approval.why.partial", covered=labelled, pending=pending))
     # The optional example is a single inline code span on Desktop and messaging cards.
     # Omit it rather than misquote a rule or let it introduce another line of prompt text.
-    if near_rule and "`" not in near_rule and near_rule.isprintable():
+    if near_rule and (near_rule := _displayable_rule(near_rule)):
         parts.append(t("approval.why.chained" if chained else "approval.why.near_rule", rule=near_rule))
     return " ".join(parts)

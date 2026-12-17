@@ -319,9 +319,9 @@ The four options:
 Every approval prompt in the CLI, the TUI, the desktop app and messaging platforms carries one
 line saying why it asked. It names the policy that asked (Manual mode, smart review escalating or flagging the
 command, or a kind of command that is approved one run at a time), the part of the command a
-saved approval already covers when only part of it is new, and the nearest saved
-`command_allowlist` rule of the same program that did not match (including the case where the
-command joins several commands with shell operators, which saved command rules never match).
+saved approval already covers when only part of it is new, and, for recognized Git verbs and chmod modes, a summary of the closest saved
+`command_allowlist` rule that did not match. Saved targets and other arguments stay out of the prompt.
+Saved command rules never match commands joined by shell operators.
 A **session** answer covers only the chat it was given in, so the same command in another chat
 asks again; the line says so. It reads only the asking chat's and profile's own approvals:
 it never names another chat or another profile, and it never suggests a broader grant. In

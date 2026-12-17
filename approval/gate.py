@@ -894,7 +894,7 @@ def _saved_choice_context(command: str, findings: list[tuple[str, str]], scopes:
         entries = tuple(_permanent_set())
     return {"covered": [(text, scopes[key]) for key, text in findings if scopes[key] is not None],
             "near_rule": nearest_saved_rule(command, entries),
-            "chained": _has_allowlist_shell_operator(command)}
+            "chained": _has_allowlist_shell_operator(command) and any(op in command for op in ("&&", "||", ";", "|", "\n"))}
 
 
 def _allowlisted(command: str) -> dict:
@@ -1140,7 +1140,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     one_shot = smart_denied or manual_only or _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys
     allow_permanent = not one_shot
     layer = ("smart_denied" if smart_denied else "one_run" if one_shot
-             else "smart_escalated" if smart else "manual")
+             else "smart_escalated" if smart or approval_context._get_approval_mode() == "smart" else "manual")
     why_text = prompt_reason(layer, pending=description, **(why or {}))
 
     def deny(template: str, outcome: str, **fmt) -> dict:

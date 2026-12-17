@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent.secret_sources import onepassword as op
+from agent import secret_scope
+from agent.secret_sources import onepassword as op, registry
 
 
 @pytest.fixture(autouse=True)
@@ -54,6 +55,11 @@ def _err(code: int, stderr: str):
     return mock.Mock(returncode=code, stdout="", stderr=stderr)
 
 
+def _environment_row(name: str, value: str, *, concealed: bool = True) -> dict:
+    """One entry from op 2.42.0 environment secret list --reveal --format=json."""
+    return {"name": name, "value": value, "concealed": concealed}
+
+
 # ---------------------------------------------------------------------------
 # Reference validation
 # ---------------------------------------------------------------------------
@@ -78,6 +84,163 @@ def test_validate_references_filters_bad_names_and_refs():
 # ---------------------------------------------------------------------------
 # fetch_onepassword_secrets
 # ---------------------------------------------------------------------------
+
+
+def test_environment_refs_apply_and_cache_only_mapped_values(monkeypatch, tmp_path):
+    refs = {
+        "APP_KEY": "environment:///abc123/APP_KEY",
+        "APP_TOKEN": "environment:///abc123/SERVICE_TOKEN",
+        "VAULT_KEY": "op://Private/App/key",
+    }
+    expected = {"APP_KEY": "mock-key", "APP_TOKEN": "mock-token", "VAULT_KEY": "mock-vault"}
+    for name in (*refs, "SERVICE_TOKEN", "UNRELATED"):
+        monkeypatch.setenv(name, "original")
+    monkeypatch.setattr(op, "find_op", lambda binary_path: tmp_path / "op")
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd[1])
+        if cmd[1] == "read":
+            assert cmd[-1] == refs["VAULT_KEY"]
+            return _ok("mock-vault\n")
+        assert cmd[1:4] == ["environment", "secret", "list"]
+        assert "abc123" in cmd and "--reveal" in cmd
+        assert "--format=json" in cmd or ("--format" in cmd and cmd[cmd.index("--format") + 1] == "json")
+        return _ok(json.dumps([
+            _environment_row("APP_KEY", "mock-key", concealed=False),
+            _environment_row("SERVICE_TOKEN", "mock-token"),
+            _environment_row("UNRELATED", "mock-unselected"),
+        ]))
+
+    monkeypatch.setattr(op.subprocess, "run", fake_run)
+    result = op.apply_onepassword_secrets(enabled=True, env=refs, home_path=tmp_path)
+    assert not result.warnings
+    assert result.secrets == expected
+    assert {key: os.environ[key] for key in expected} == expected
+    assert os.environ["SERVICE_TOKEN"] == os.environ["UNRELATED"] == "original"
+    assert sorted(calls) == ["environment", "read"]
+    assert json.loads((tmp_path / "op_cache.json").read_text())["secrets"] == expected
+    cached, warnings = op.fetch_onepassword_secrets(references=refs, home_path=tmp_path)
+    assert cached == expected and not warnings
+    assert len(calls) == 2
+
+
+def test_environment_zero_ttl_preserves_literal_multiline_values(monkeypatch, tmp_path):
+    value = "  café '\"$HOME#=\\path\r\nsecond line\n"
+    run = mock.Mock(side_effect=[
+        _ok(json.dumps([_environment_row("KEY", current)])) for current in (value, "updated")
+    ])
+    monkeypatch.setattr(op.subprocess, "run", run)
+    monkeypatch.setattr(op, "find_op", lambda binary_path: tmp_path / "op")
+    monkeypatch.setenv("APP_KEY", "before")
+    for expected in (value, "updated"):
+        result = op.apply_onepassword_secrets(
+            enabled=True, env={"APP_KEY": "environment:///abc123/KEY"},
+            cache_ttl_seconds=0, home_path=tmp_path,
+        )
+        assert not result.warnings
+        assert os.environ["APP_KEY"] == expected
+        assert not (tmp_path / "op_cache.json").exists()
+
+
+def test_environment_swapping_same_name_bindings_invalidates_cache(monkeypatch, tmp_path):
+    def fake_run(cmd, **kwargs):
+        return _ok(json.dumps([_environment_row("KEY", f"from-{cmd[-1]}")]))
+
+    monkeypatch.setattr(op.subprocess, "run", fake_run)
+    for first, second in (("alpha", "beta"), ("beta", "alpha")):
+        values, warnings = op.fetch_onepassword_secrets(
+            references={"APP_A": f"environment:///{first}/KEY", "APP_B": f"environment:///{second}/KEY"},
+            binary=tmp_path / "op", home_path=tmp_path,
+        )
+        assert not warnings
+        assert values == {"APP_A": f"from-{first}", "APP_B": f"from-{second}"}
+        assert json.loads((tmp_path / "op_cache.json").read_text())["secrets"] == values
+
+
+def test_environment_refs_missing_key_keeps_successes_without_caching(monkeypatch, tmp_path):
+    refs = {"APP_KEY": "environment:///abc123/APP_KEY", "APP_TOKEN": "environment:///abc123/MISSING"}
+    response = _ok(json.dumps([
+        _environment_row("APP_KEY", "mock-key"),
+        _environment_row("OTHER", "mock-unselected"),
+    ]))
+    run = mock.Mock(return_value=response)
+    monkeypatch.setattr(op.subprocess, "run", run)
+    for _ in range(2):
+        secrets, warnings = op.fetch_onepassword_secrets(
+            references=refs, binary=tmp_path / "op", home_path=tmp_path,
+        )
+        assert secrets == {"APP_KEY": "mock-key"}
+        assert warnings and "mock-unselected" not in str(warnings)
+        assert not (tmp_path / "op_cache.json").exists()
+    assert run.call_count == 2
+
+
+@pytest.mark.parametrize("failure", ["exit", "timeout", "json", "shape", "duplicate", "empty", "nul"])
+def test_environment_failure_is_private_and_other_groups_still_resolve(monkeypatch, tmp_path, caplog, failure):
+    marker = "mock-sensitive-output"
+
+    def fake_run(cmd, **kwargs):
+        assert cmd[-2] == "--"
+        if cmd[-1] == "other":
+            return _ok(json.dumps([_environment_row("KEY", "  good  ")]))
+        if failure == "exit":
+            return subprocess.CompletedProcess(cmd, 1, stdout=marker, stderr=marker)
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"], output=marker, stderr=marker)
+        row = _environment_row("KEY", marker)
+        return _ok({
+            "json": marker,
+            "shape": json.dumps(row),
+            "duplicate": json.dumps([row, row]),
+            "empty": json.dumps([_environment_row("KEY", " ")]),
+            "nul": json.dumps([_environment_row("KEY", marker + "\x00")]),
+        }[failure])
+
+    monkeypatch.setattr(op.subprocess, "run", fake_run)
+    values, warnings = op.fetch_onepassword_secrets(
+        references={"BAD": "environment:///first/KEY", "GOOD": "environment:///other/KEY"},
+        binary=tmp_path / "op", home_path=tmp_path,
+    )
+    assert values == {"GOOD": "  good  "}
+    assert warnings and marker not in str(warnings) + caplog.text
+    assert not (tmp_path / "op_cache.json").exists()
+
+
+def test_environment_profile_cache_and_mcp_headers(monkeypatch, tmp_path):
+    from tools.mcp.transport import _interpolate_env_vars
+
+    monkeypatch.setenv("APP_TOKEN", "launch-value")
+    monkeypatch.setattr(op, "find_op", lambda binary_path: tmp_path / "op")
+    targets = ("APP_TOKEN", "CUSTOM_TOKEN", "HERMES_MANAGED_DIR", "PRESERVED")
+    cfg = {"onepassword": {
+        "enabled": True, "account": "demo", "service_account_token_env": "CUSTOM_TOKEN",
+        "env": {key: "environment:///abc123/KEY" for key in targets},
+    }, "preserve_existing": ["PRESERVED"]}
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        assert cmd[cmd.index("--account") + 1] == "demo"
+        child = kwargs["env"]
+        assert "APP_TOKEN" not in child and "CUSTOM_TOKEN" not in child
+        calls.append(child["OP_SERVICE_ACCOUNT_TOKEN"])
+        return _ok(json.dumps([_environment_row("KEY", f"response-{len(calls)}")]))
+
+    monkeypatch.setattr(op.subprocess, "run", fake_run)
+    for profile, auth, expected in [
+        ("a", "mock-one", 1), ("b", "mock-one", 2), ("a", "mock-one", 1), ("a", "mock-two", 3),
+    ]:
+        env = {"CUSTOM_TOKEN": auth, "PRESERVED": "keep"}
+        registry.apply_all(cfg, tmp_path / profile, environ=env)
+        assert env == {"CUSTOM_TOKEN": auth, "PRESERVED": "keep", "APP_TOKEN": f"response-{expected}"}
+        token = secret_scope.set_secret_scope(env)
+        try:
+            rendered = _interpolate_env_vars({"headers": {"Authorization": "Bearer ${APP_TOKEN}"}})
+            assert rendered["headers"]["Authorization"] == f"Bearer response-{expected}"
+        finally:
+            secret_scope.reset_secret_scope(token)
+    assert calls == ["mock-one", "mock-one", "mock-two"]
+    assert os.environ["APP_TOKEN"] == "launch-value"
 
 
 def test_fetch_happy_path(monkeypatch, tmp_path):

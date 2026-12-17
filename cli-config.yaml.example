@@ -2477,15 +2477,18 @@ updates:
 #   # ---- 1Password (op CLI) -------------------------------------------------
 #   onepassword:
 #     enabled: false
-#     # Map env-var names to op:// secret references. Each is resolved with a
-#     # single `op read` at startup.
+#     # Map local names to Vault fields or 1Password Environment variables.
+#     # Environments require op 2.42.0+. Hermes reads each whole Environment
+#     # once per fetch and retains only mapped values for injection and caching.
 #     env:
 #       OPENAI_API_KEY: "op://Private/OpenAI/api key"
 #       ANTHROPIC_API_KEY: "op://Private/Anthropic/credential"
+#       # Hermes syntax: replace abc123 with the Environment ID.
+#       MCP_TOKEN: "environment:///abc123/SERVICE_TOKEN"
 #     account: ""                                   # op --account shorthand; "" = default
 #     service_account_token_env: OP_SERVICE_ACCOUNT_TOKEN  # headless auth; unset = desktop session
 #     binary_path: ""                               # "" = resolve op via PATH; else absolute path
-#     cache_ttl_seconds: 300                        # 0 disables BOTH cache layers
+#     cache_ttl_seconds: 300                        # 0 fetches fresh values and skips disk caching
 #     override_existing: true                       # resolved values win over existing env
 #
 #   # ---- Command helper (any CLI vault) --------------------------------------

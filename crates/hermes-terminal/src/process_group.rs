@@ -51,7 +51,7 @@ pub fn kill_optional_process_group(pid: Option<u32>) {
         target_os = "wasi",
     ))
 ))]
-pub(crate) async fn wait_and_cleanup_group(
+pub async fn wait_and_cleanup_group(
     child: &mut Child,
     pgid: Option<u32>,
     before_reap: impl FnOnce(),
@@ -93,7 +93,7 @@ pub(crate) async fn wait_and_cleanup_group(
         target_os = "wasi",
     ))
 )))]
-pub(crate) async fn wait_and_cleanup_group(
+pub async fn wait_and_cleanup_group(
     child: &mut Child,
     _pgid: Option<u32>,
     _before_reap: impl FnOnce(),

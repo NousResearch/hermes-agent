@@ -539,6 +539,83 @@ impl AIAgent {
         self.checkpoints.as_ref()
     }
 
+    /// Copy a session and its complete transcript into a new root session.
+    ///
+    /// Active turns do not prevent forking because the store copies a consistent
+    /// transactional snapshot. A concurrent workspace rollback is rejected.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::Conflict`] during a checkpoint rollback, or the
+    /// store's [`HermesError::NotFound`] and storage errors.
+    pub fn fork_session(
+        &self,
+        source_id: &SessionId,
+        title: Option<&str>,
+    ) -> HermesResult<SessionMetadata> {
+        let rolling_back = {
+            let state = match self.session_activity.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            state.rolling_back.contains(source_id)
+        };
+        if rolling_back {
+            return Err(HermesError::Conflict(
+                "cannot fork session while a checkpoint rollback is active for this session"
+                    .to_owned(),
+            ));
+        }
+        self.store.fork_session(source_id, title)
+    }
+
+    /// Restore an optional checkpoint and delete transcript messages after a sequence number.
+    ///
+    /// Transcript sequences are one-based: `keep_through_seq = 0` clears every message.
+    /// Checkpoint restoration completes before transcript truncation, so checkpoint failure
+    /// leaves every message untouched.
+    ///
+    /// # Caller Invariant
+    ///
+    /// Callers **must not** invoke this method from a read-only RPC reader path
+    /// (upstream invariant `0b3996702cf`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::Validation`] for a negative sequence or missing checkpoint manager,
+    /// [`HermesError::NotFound`] for an unknown session, [`HermesError::Conflict`] while a turn,
+    /// delegated subagent, or another rollback is active, or checkpoint/storage errors.
+    pub async fn rewind_to_turn(
+        &self,
+        session_id: &SessionId,
+        keep_through_seq: i64,
+        checkpoint_id: Option<&str>,
+    ) -> HermesResult<usize> {
+        let _rollback_guard = SessionRollbackGuard::acquire(&self.session_activity, session_id)?;
+        if keep_through_seq < 0 {
+            return Err(HermesError::Validation(
+                "keep_through_seq must be non-negative; use 0 to clear the transcript".to_owned(),
+            ));
+        }
+        if self.store.get_session(session_id)?.is_none() {
+            return Err(HermesError::NotFound(format!("session {session_id}")));
+        }
+        if let Some(checkpoint_id) = checkpoint_id {
+            let checkpoints = self.checkpoints.as_ref().ok_or_else(|| {
+                HermesError::Validation("checkpoint manager is not configured".to_owned())
+            })?;
+            checkpoints
+                .rollback(
+                    &self.config.workspace_root,
+                    session_id.as_str(),
+                    checkpoint_id,
+                )
+                .await?;
+        }
+        self.store
+            .delete_messages_after(session_id, keep_through_seq)
+    }
+
     /// Restore the agent workspace to a checkpoint owned by `session_id`.
     ///
     /// This changes workspace files without deleting or rewriting session turns.
@@ -901,7 +978,6 @@ impl AIAgent {
             .await
     }
 
-    /// Create a child session linked to `parent_session_id`.
     /// Collect `session_id` and, when requested, its ancestor parent-session chain.
     fn session_lineage(
         &self,
@@ -931,6 +1007,7 @@ impl AIAgent {
         Ok(lineage)
     }
 
+    /// Create a child session linked to `parent_session_id`.
     pub(crate) fn create_child_session(
         &self,
         title: &str,
@@ -2494,7 +2571,7 @@ fn approval_pattern_for_call(call: &ToolCall) -> Option<String> {
     Some(format!("^{}$", escape_regex_literal(command)))
 }
 
-fn redact_json_value(root: &mut serde_json::Value, secrets: Option<&SecretScope>) {
+pub(crate) fn redact_json_value(root: &mut serde_json::Value, secrets: Option<&SecretScope>) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         match node {

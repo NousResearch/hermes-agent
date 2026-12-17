@@ -22,7 +22,7 @@ pub use background::{BackgroundProcessRegistry, DEFAULT_BG_TIMEOUT_SECS};
 pub use bounded::{TRUNCATION_MARKER, build_clean_env, capture_bounded, try_build_clean_env};
 pub use local::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TIMEOUT_SECS, LocalTerminal, MAX_TIMEOUT_SECS};
 pub use machines::{MAX_REGISTERED_MACHINES, MachineBinding, MachineRegistry, MachineSpec};
-pub use process_group::kill_optional_process_group;
+pub use process_group::{kill_optional_process_group, wait_and_cleanup_group};
 pub use types::{
     BackgroundProcessInfo, ExecOutput, ExecRequest, PinnedCwd, ProcessCompletionEvent,
     ProcessState, TerminalBackend,

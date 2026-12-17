@@ -10,8 +10,10 @@ pub mod checkpoints;
 pub mod compressor;
 pub mod delegate;
 pub mod engine;
+pub mod hooks;
 pub mod interceptor;
 pub mod observer;
+pub mod plan;
 pub mod prompt;
 pub mod trajectory;
 
@@ -28,11 +30,13 @@ pub use hermes_providers::diagnostics::{
     FirstOutputKind, TurnTrace, TurnTraceGuard, current_turn_trace, scope_turn_trace,
     scope_without_turn_trace,
 };
+pub use hooks::{HookDecision, HookEvent, MAX_SHELL_HOOKS, ShellHookConfig, ShellHookInterceptor};
 pub use interceptor::{
     AllowAllApprovalHandler, ApprovalHandler, ApprovalRequest, DenyAllApprovalHandler,
     NoopToolInterceptor, ToolInterceptor,
 };
 pub use observer::{NoopTurnObserver, TurnEndInfo, TurnObserver, TurnStartInfo};
+pub use plan::{PLAN_MODE_SYSTEM_NOTE, PlanMode, PlanModeInterceptor};
 pub use prompt::{DEFAULT_SKILL_INDEX_LIMIT, build_system_prompt, render_system_prompt};
 pub use trajectory::{TrajectoryTurn, TrajectoryWriter};
 
@@ -511,6 +515,155 @@ mod tests {
                 .message_count,
             1
         );
+    }
+
+    #[test]
+    fn fork_session_duplicates_the_complete_transcript() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            Vec::new(),
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let source = harness.agent.new_session("Source", "cli").unwrap();
+        seed_history(&harness.store, &source.id, 2);
+        let source_messages = harness.store.load_messages(&source.id).unwrap();
+
+        let forked = harness
+            .agent
+            .fork_session(&source.id, Some("Forked copy"))
+            .unwrap();
+
+        assert_ne!(forked.id, source.id);
+        assert_eq!(forked.title, "Forked copy");
+        assert_eq!(forked.parent_session_id, None);
+        assert_eq!(forked.message_count, source_messages.len());
+        assert_eq!(
+            harness.store.load_messages(&forked.id).unwrap(),
+            source_messages
+        );
+        assert_eq!(
+            harness.store.load_messages(&source.id).unwrap(),
+            source_messages
+        );
+    }
+
+    #[tokio::test]
+    async fn rewind_to_turn_deletes_messages_after_sequence_and_rejects_negative() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            Vec::new(),
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let session = harness.agent.new_session("Rewind", "cli").unwrap();
+        seed_history(&harness.store, &session.id, 2);
+        let original = harness.store.load_messages(&session.id).unwrap();
+
+        let error = harness
+            .agent
+            .rewind_to_turn(&session.id, -1, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)));
+        assert_eq!(harness.store.load_messages(&session.id).unwrap(), original);
+
+        let deleted = harness
+            .agent
+            .rewind_to_turn(&session.id, 3, None)
+            .await
+            .unwrap();
+        assert_eq!(deleted, 2);
+        assert_eq!(
+            harness.store.load_messages(&session.id).unwrap(),
+            original[..3].to_vec()
+        );
+        assert_eq!(
+            harness
+                .store
+                .get_session(&session.id)
+                .unwrap()
+                .unwrap()
+                .message_count,
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn rewind_to_turn_rejects_an_active_turn_with_conflict() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate_tool = Arc::new(GateTool {
+            name: "gate_tool",
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call("rewind-gate", "gate_tool", serde_json::json!({}))),
+                final_response("turn finished"),
+            ],
+            vec![gate_tool as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let session = harness.agent.new_session("Active rewind", "cli").unwrap();
+        let agent = Arc::clone(&harness.agent);
+        let session_id = session.id.clone();
+        let turn_task = tokio::spawn(async move {
+            agent
+                .run_turn(&session_id, "hold the turn", watch::channel(false).1)
+                .await
+        });
+        timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+
+        let error = harness
+            .agent
+            .rewind_to_turn(&session.id, 1, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Conflict(_)), "{error}");
+
+        release.notify_one();
+        timeout(Duration::from_secs(5), turn_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn rewind_to_turn_preserves_messages_when_checkpoint_configuration_is_missing() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            Vec::new(),
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let session = harness
+            .agent
+            .new_session("Checkpoint rewind", "cli")
+            .unwrap();
+        seed_history(&harness.store, &session.id, 2);
+        let original = harness.store.load_messages(&session.id).unwrap();
+
+        let error = harness
+            .agent
+            .rewind_to_turn(&session.id, 1, Some("missing-checkpoint"))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            HermesError::Validation(message) if message == "checkpoint manager is not configured"
+        ));
+        assert_eq!(harness.store.load_messages(&session.id).unwrap(), original);
     }
 
     #[tokio::test]

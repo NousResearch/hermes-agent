@@ -15,6 +15,8 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
+from hermes_cli.plugin_catalog import refresh_catalog_once
+
 # Only these classes have an update path `hermes plugins update <name>` can drive: a catalog install
 # re-pins to the reviewed sha, a tracked git install pulls. A pip row is a PyPI distribution that
 # Hermes never upgrades (#132494), so offering it would promise an update nothing applies.
@@ -110,6 +112,7 @@ def _print_plan(console, plan: UpdatePlan) -> None:
         console.print(f"  [dim]skipped {escape(row.name)} ({row.klass}): {escape(reason)}[/dim]")
 
 
+@refresh_catalog_once()
 def cmd_update_all(*, yes: bool = False) -> None:
     """``hermes plugins update [--yes]``: list the plugins with an update and update them all.
 

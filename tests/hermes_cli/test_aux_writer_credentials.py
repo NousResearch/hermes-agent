@@ -282,7 +282,7 @@ def test_dashboard_config_form_delegation_url_change_never_runs_on_parent_key(ho
     """A keyless ``delegation.base_url`` inherits the parent's key: a URL change must not leave one."""
     from types import SimpleNamespace
     from hermes_cli.env_loader import load_hermes_dotenv
-    from tools.delegate_tool_config import _load_config, _resolve_child_runtime, _resolve_delegation_credentials
+    from agent.subagents.config import _load_config, _resolve_child_runtime, _resolve_delegation_credentials
     _delegation_form_change(home, {"base_url": "https://b.example/v1"})
     load_hermes_dotenv(hermes_home=home)
     parent = SimpleNamespace(model="p", provider="anthropic", base_url="https://api.anthropic.com",

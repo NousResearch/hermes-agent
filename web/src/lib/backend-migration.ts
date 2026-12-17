@@ -41,11 +41,14 @@ export interface BackendMigrationStatus {
   commands?: MigrateCommands;
 }
 
-/** `hermes [-p NAME] gateway migrate --backends --status|--restore`, as the server spells them for this
- *  home: a profile outside the standard root needs `HERMES_HOME=ROOT` pinned, which only the engine knows. */
+/** `hermes [-p NAME] gateway migrate --backends --status|--restore` and `hermes [-p NAME] webapp`, as the
+ *  server spells them for this home: a profile outside the standard root needs `HERMES_HOME=ROOT` pinned,
+ *  which only the engine knows. */
 export interface MigrateCommands {
   status: string;
   restore: string;
+  /** Absent in a response from a server that does not send it yet. */
+  webapp?: string;
 }
 
 export interface BackendMigrationPlan {
@@ -58,7 +61,8 @@ export interface BackendMigrationPlan {
     pid: number | null;
     was_active: boolean;
   } | null;
-  keep_webapp_address: boolean;
+  /** Older plans may include this field. The server chooses the address. */
+  keep_webapp_address?: boolean;
   copy_env_keys: string[];
   generate_secret: boolean;
   public_url: string | null;
@@ -94,8 +98,6 @@ export interface BackendMigrationPlanResponse {
 }
 
 export interface ApplyFlags {
-  address?: string;
-  keep_webapp_address?: boolean;
   force_interrupt?: boolean;
   expect?: string;
 }
@@ -167,25 +169,73 @@ export function findingSentence(plan: BackendMigrationPlan): string {
   return `An older Hermes server is running ${where}. Phones and browsers that use it talk to a second copy of Hermes.`;
 }
 
+/** The dashboard's main pages, as its navigation labels them: named before a move, because the moved
+ *  address serves the web app and none of them. */
+export const DASHBOARD_PAGES = "Sessions, Analytics, Logs, Cron, Skills, Plugins, MCP, Channels, Pairing, Config, Keys, System";
+const PAGES = `this dashboard's pages (${DASHBOARD_PAGES} and its other pages)`;
+
+/** The server's own spelling of `hermes webapp` (a profile outside the standard root keeps its
+ *  `HERMES_HOME` pin). A server from before it sent one, such as an old backend not restarted since the
+ *  update, sends only the migrate commands: its spelling cannot change any more, so the same prefix is read
+ *  off its restore command. With no commands at all: `hermes -p <profile> webapp`. */
+export function webappCommand(profile: string | null | undefined, commands?: MigrateCommands | null): string {
+  if (commands?.webapp) return commands.webapp;
+  const tail = " gateway migrate --backends --restore";
+  const older = commands?.restore;
+  if (older?.endsWith(tail)) return `${older.slice(0, -tail.length)} webapp`;
+  return `hermes ${profile ? `-p ${profile} ` : ""}webapp`;
+}
+
+// The binds the gateway's sign-in gate leaves open as local-only.
+const LOCAL_ONLY = ["127.0.0.1", "[::1]", "localhost"];
+
+function publicHost(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url; // unreadable: never taken for a local-only one
+  }
+}
+
+/** A local-only address needs a one-use launch link. The Webapp's address and public URL decide
+ *  this, not the old server's sign-in state. */
+export function accessAfterMove(
+  plan: BackendMigrationPlan | null | undefined,
+): "launch" | "signIn" | "unknown" {
+  if (!plan?.new_address) return "unknown";
+  const host = plan.new_address.slice(0, plan.new_address.lastIndexOf(":"));
+  const url = publicHost(plan.public_url);
+  return LOCAL_ONLY.includes(host) && (url === null || LOCAL_ONLY.includes(url)) ? "launch" : "signIn";
+}
+
 /** What the move does and what people will notice, one line each. */
-export function impactLines(plan: BackendMigrationPlan): string[] {
+export function impactLines(
+  plan: BackendMigrationPlan,
+  profile?: string | null,
+  commands?: MigrateCommands | null,
+): string[] {
   const lines: string[] = [];
   const same = plan.old_address && plan.old_address === plan.new_address;
   // An address the engine could not read is null: never printed, never guessed.
   const at = plan.new_address ? ` ${plan.new_address}` : " its address";
   lines.push(
-    plan.keep_webapp_address
-      ? `The older server is switched off; the web app stays${plan.new_address ? ` at ${plan.new_address}` : " where it is"}.`
-      : same
-        ? `Hermes itself takes over the same address (${plan.old_address}); nothing becomes reachable from anywhere new.`
-        : `Hermes itself takes over${at}.`,
+    same
+      ? `Hermes itself takes over the same address (${plan.old_address}); nothing becomes reachable from anywhere new.`
+      : `Hermes itself takes over${at}.`,
+    `${plan.new_address ?? plan.old_address ?? "This address"} then serves the Hermes web app (the browser version of Hermes Desktop), `
+      + `not this dashboard: ${PAGES} are not served there.`,
   );
-  if (plan.auth_before?.auth_required) {
-    lines.push("The same username and password keep working. Everyone signs in once more afterwards.");
+  if (accessAfterMove(plan) === "launch") {
+    lines.push(
+      "No sign-in is set up on this loopback address, so typing or reloading it does not open the web app: "
+      + `run ${webappCommand(profile, commands)} on this computer, which opens it through a one-use link.`,
+    );
+  } else if (plan.auth_before?.auth_required) {
+    lines.push("Your current sign-in method keeps working. Everyone signs in once more afterwards.");
   } else {
     lines.push("Everyone signs in once more afterwards.");
   }
-  lines.push("Browsers get the new Hermes web app instead of this dashboard page.");
   if (plan.webapp_bundle_missing) {
     lines.push("The web app is built first; this can take a few minutes.");
   }
@@ -193,7 +243,15 @@ export function impactLines(plan: BackendMigrationPlan): string[] {
     lines.push("Hermes is set up to start by itself when this computer starts.");
   }
   lines.push("The address is unavailable for a few seconds during the switch.");
-  lines.push("If anything goes wrong, everything is put back the way it was.");
+  // Putting things back, and the undo command, are promised only for a move Hermes carries out and records,
+  // never for steps followed by hand.
+  if (plan.unsupported.length === 0) lines.push("If anything goes wrong, everything is put back the way it was.");
+  lines.push(
+    plan.unsupported.length > 0
+      ? "To keep this dashboard at this address, do not carry out the move."
+      : "To keep this dashboard at this address, do not move it. After a finished move, "
+        + `${migrateCommand(profile, "--restore", commands)} on this computer puts it back.`,
+  );
   return lines;
 }
 
@@ -479,6 +537,6 @@ export const backendMigrationApi = {
   /** `force_interrupt`: the read-only plan past a turn-activity blocker (a by-hand plan then lists its steps). */
   plan: (flags?: { force_interrupt?: boolean }) =>
     call<BackendMigrationPlanResponse>("GET", flags?.force_interrupt ? "/plan?force_interrupt=true" : "/plan"),
-  apply: (flags: ApplyFlags) => call<Started | Refusal>("POST", "/apply", flags),
+  apply: ({ expect, force_interrupt }: ApplyFlags) => call<Started | Refusal>("POST", "/apply", { expect, force_interrupt }),
   status: readStatus,
 };

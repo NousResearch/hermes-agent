@@ -113,3 +113,91 @@ async def test_a_stalled_setup_is_a_failed_turn_so_goal_never_grades_the_resend_
         assert GatewayRunner._turn_failed(), captured
     finally:
         execution_result.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [False, True])
+async def test_ended_setup_never_reenters_stalled_session_lookup(monkeypatch, stop):
+    monkeypatch.setenv("HERMES_AGENT_TIMEOUT", "600" if stop else "0.2")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "42")
+    runner = GatewayRunner(config=GatewayConfig())
+    runner.adapters = {Platform.TELEGRAM: _Adapter()}
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm", user_id="42")
+    if stop:
+        event = runner._loop_tick_event(source, "hello", "claim", "loop-owner", quiet=False)
+    else:
+        event = MessageEvent(text="hello", source=source)
+    completed = []
+
+    async def complete(*, session_entry, turn_id, final_response, **kwargs):
+        completed.append((session_entry.session_id, turn_id, final_response))
+
+    monkeypatch.setattr(runner, "_post_turn_loop_completion", complete)
+    key = runner._session_key_for_source(source)
+    entered = asyncio.Event()
+    lookups = []
+
+    async def resolve(source, **kwargs):
+        lookups.append(source)
+        if len(lookups) == 1:
+            entered.set()
+            await asyncio.Event().wait()
+        raise AssertionError("post-turn lookup would wait on the same worker")
+
+    monkeypatch.setattr(runner.async_session_store, "get_or_create_session", resolve)
+    task = asyncio.create_task(runner._handle_message(event))
+    await asyncio.wait_for(entered.wait(), 5)
+    if stop:
+        stop_setup = runner._session_state(key).turn.setup_stop
+        assert stop_setup and stop_setup()
+    reply = await asyncio.wait_for(task, 5)
+    assert lookups == [source]
+    assert not runner._is_session_running(key)
+    if stop:
+        assert completed == [("loop-owner", "claim", "")]
+        assert reply is None
+    else:
+        assert reply and "Turn setup stalled" in reply
+
+
+@pytest.mark.asyncio
+async def test_stop_during_setup_ack_fences_the_waiting_followup(monkeypatch):
+    import time
+    from unittest.mock import AsyncMock
+
+    from gateway.session_authority import initialize_session_authority
+
+    monkeypatch.setenv("HERMES_SESSION_STALL_TIMEOUT", "60")
+    monkeypatch.setenv("HERMES_GATEWAY_BUSY_ACK_ENABLED", "true")
+    runner = GatewayRunner(config=GatewayConfig())
+    authority = await initialize_session_authority(runner, profile_id="default", instance_id="owner")
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm", user_id="42")
+    event = MessageEvent(text="follow-up", source=source)
+    key = runner._session_key_for_source(source)
+    turn = runner._session_state(key).turn
+    turn.agent = _AGENT_PENDING_SENTINEL
+    turn.started_ts = time.time() - 400
+    runner._route_plaintext_approval_while_busy = AsyncMock(return_value=False)
+    runner._hm_busy_preempt = AsyncMock(return_value=False)
+    runner._hm_post_admission_consume = AsyncMock(return_value=(False, None))
+    sending, release = asyncio.Event(), asyncio.Event()
+    committed = []
+
+    async def slow_send(*args):
+        sending.set()
+        await release.wait()
+
+    async def capture(event, fence, after_prepare=None):
+        await release.wait()
+        fence()
+        committed.append(event.text)
+        return SimpleNamespace(status="terminal")
+
+    monkeypatch.setattr(authority, "_admit_native", capture)
+    monkeypatch.setattr(runner, "_send_busy_ack_reply", slow_send)
+    task = asyncio.create_task(runner._hm_admit_to_fifo(authority, event, source, key, True))
+    await asyncio.wait_for(sending.wait(), 5)
+    authority.fence_route(key)
+    release.set()
+    assert await asyncio.wait_for(task, 5) == (True, None)
+    assert committed == []

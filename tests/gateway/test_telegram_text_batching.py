@@ -251,7 +251,7 @@ class TestHoldInboundAcrossReconnect:
 
         old, new = _make_adapter(), _make_adapter()
         from telegram import Update
-        old._update_admission = ContextVar("claim", default=_Claim("1:1", None, Update(update_id=1)))
+        old._update_admission = ContextVar("claim", default=_Claim("1:1", None, Update(update_id=1)))  # noqa: B039 -- shared on purpose: the salvage task runs in another context and the test reads the accepted flag it sets
         old._mark_disconnected()
         new.adopt_held_inbound(old)
         old._pending_text_batches["k"] = _make_event("late-salvage")
@@ -661,7 +661,7 @@ async def test_plugin_rewrite_of_a_voice_note_reply_is_the_clarify_answer(hook_r
 
     from gateway.config import GatewayConfig, Platform, PlatformConfig
     from gateway.run import GatewayRunner
-    from tools import clarify_gateway
+    from approval import clarify_gateway
 
     adapter = _make_adapter()
     cached = SimpleNamespace(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")

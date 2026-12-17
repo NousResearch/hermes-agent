@@ -17,6 +17,7 @@ from typing import NoReturn
 from hermes_cli.cli_output import line_input
 from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.web_server_boundary import DashboardAuthRefusal
 
 _PRE_BUILD_HINT = "  Pre-build first:  pnpm install --frozen-lockfile --filter web... && pnpm --dir web run build"
 
@@ -229,19 +230,29 @@ def _restart_managed_dashboard_service(reason: str, unit: str = _DASHBOARD_SYSTE
     return True
 
 
-def _pid_unified_cgroup_entries(pid: int):
-    """Yield the ``0::<path>`` cgroup paths from ``/proc/<pid>/cgroup``; nothing when unreadable."""
+def _pid_cgroup_text(pid: int) -> str:
+    """``/proc/<pid>/cgroup``; empty when unreadable."""
     try:
         cgroup_path = Path(f"/proc/{pid}/cgroup")
-        if not cgroup_path.is_file():
-            return
-        text = cgroup_path.read_text(encoding="utf-8-sig", errors="replace")
-    except (OSError, PermissionError):
-        return
-    for line in text.splitlines():
+        return cgroup_path.read_text(encoding="utf-8-sig", errors="replace") if cgroup_path.is_file() else ""
+    except OSError:
+        return ""
+
+
+def _pid_unified_cgroup_entries(pid: int):
+    """Yield the ``0::<path>`` cgroup paths from ``/proc/<pid>/cgroup``; nothing when unreadable."""
+    for line in _pid_cgroup_text(pid).splitlines():
         parts = line.strip().split("::", 1)
         if len(parts) == 2:
             yield parts[1]
+
+
+def _pid_systemd_cgroup_entries(pid: int):
+    """The unified (``0::``) cgroup paths, then the v1 ``name=systemd`` one: systemd names units alike in both."""
+    yield from _pid_unified_cgroup_entries(pid)
+    for line in _pid_cgroup_text(pid).splitlines():
+        if ":name=systemd:" in line:
+            yield line.strip().split(":", 2)[2]
 
 
 def _get_systemd_service_for_pid(pid: int) -> str | None:
@@ -254,27 +265,24 @@ def _get_systemd_service_for_pid(pid: int) -> str | None:
     restarts an unrelated service and leaves the dashboard down. None when the PID isn't part of
     a service, ownership can't be proved, the file is unreadable, or off Linux.
     """
-    for cg_path in _pid_unified_cgroup_entries(pid):
-        if cg_path.endswith(".service"):
-            svc_name = cg_path.rsplit("/", 1)[-1]
-            if svc_name and _unit_main_pid_is(svc_name, cg_path, pid):
-                return svc_name
-    return None
+    owner = _systemd_owner_for_pid(pid)
+    return owner[0] if owner else None
 
 
-def _unit_main_pid_is(svc_name: str, cgroup_path: str, pid: int) -> bool:
-    """True when *svc_name*'s live ``MainPID`` is *pid* (read-only ``systemctl show``)."""
+def _unit_main_pid_manager(svc_name: str, cgroup_path: str, pid: int) -> str | None:
+    """``system`` / ``user``: the manager whose *svc_name* has live ``MainPID`` *pid*; both are asked when
+    the cgroup path names neither (a custom ``Slice=``). None when neither does."""
     scope = _extract_scope_from_cgroup(cgroup_path)
-    scopes = {"user": [["--user"]], "system": [[]]}.get(scope or "", [[], ["--user"]])
-    for scope_args in scopes:
+    for manager in [scope] if scope else ["system", "user"]:
+        scope_args = ["--user"] if manager == "user" else []
         try:
             result = _run_probe(
                 ["systemctl", *scope_args, "show", svc_name, "--property=MainPID", "--value"], timeout=10)
         except _SYSTEMCTL_ERRORS:
             continue
         if result.returncode == 0 and (result.stdout or "").strip() == str(pid):
-            return True
-    return False
+            return manager
+    return None
 
 
 def _extract_scope_from_cgroup(cgroup_entry: str) -> str | None:
@@ -287,18 +295,20 @@ def _extract_scope_from_cgroup(cgroup_entry: str) -> str | None:
 
 
 def _get_pid_cgroup_path(pid: int) -> str | None:
-    """The unified (``0::``) cgroup path from ``/proc/<pid>/cgroup``, or None."""
-    return next(_pid_unified_cgroup_entries(pid), None)
+    """The systemd cgroup path from ``/proc/<pid>/cgroup`` (unified, else v1 ``name=systemd``), or None. A root
+    ``/`` is skipped: a hybrid host's unused unified line, while ``name=systemd`` names the unit."""
+    return next((path for path in _pid_systemd_cgroup_entries(pid) if path.strip("/")), None)
 
 
 def _systemd_owner_for_pid(pid: int) -> tuple[str, str | None] | None:
-    """``(unit, scope)`` of the systemd unit whose live ``MainPID`` is *pid*; ``None`` when no unit
-    provably owns it (see :func:`_get_systemd_service_for_pid`). Scope is ``user``/``system`` or
-    ``None`` when the cgroup path does not say."""
-    unit = _get_systemd_service_for_pid(pid)
-    if unit is None:
-        return None
-    return unit, _extract_scope_from_cgroup(_get_pid_cgroup_path(pid) or "")
+    """``(unit, scope)`` of the systemd unit whose live ``MainPID`` is *pid*, scope being the manager
+    (``user``/``system``) that said so; ``None`` when no unit provably owns it (see
+    :func:`_get_systemd_service_for_pid`)."""
+    for cg_path in _pid_systemd_cgroup_entries(pid):
+        svc_name = cg_path.rsplit("/", 1)[-1] if cg_path.endswith(".service") else ""
+        if svc_name and (manager := _unit_main_pid_manager(svc_name, cg_path, pid)):
+            return svc_name, manager
+    return None
 
 
 def _systemd_restart_commands(unit: str, scope: str | None) -> list[str]:
@@ -450,10 +460,10 @@ def _dashboard_cmdline_for_pid(pid: int) -> list[str] | None:
         if not command:
             return None
         try:
-            argv = shlex.split(command)
+            parts = shlex.split(command)
         except ValueError:
-            argv = command.split()
-        return argv or None
+            parts = command.split()
+        return [str(p) for p in parts] or None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
 
@@ -476,6 +486,23 @@ def _respawnable_command_for_current_install(argv: list[str]) -> list[str]:
         from hermes_cli._launchers import runtime_command
         return runtime_command(root, argv[2:])
     return list(argv)
+
+
+def _popen_outliving_update(command: list[str], **popen_kwargs) -> subprocess.Popen:
+    """``popen_detached`` for a restarted backend, saying so when Windows keeps it inside the update's job
+    (the job refuses breakaway): it may then stop when the window or session that ran the update ends."""
+    from hermes_cli import _subprocess_compat as compat
+    if not compat.IS_WINDOWS:
+        # detached-spawn: ok — a restarted dashboard backend, meant to outlive the update that relaunches it
+        return compat.popen_detached(command, **popen_kwargs)
+    try:
+        return subprocess.Popen(command, **popen_kwargs, creationflags=compat.windows_detach_flags())  # detached-spawn: ok — outside the update's job
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 5:
+            raise
+    print(f"    ⚠ Windows kept the restarted dashboard inside this update's job: it may stop when this window "
+          f"closes; start it again with: {subprocess.list2cmdline(command)}")
+    return subprocess.Popen(command, **popen_kwargs, creationflags=compat.windows_detach_flags_without_breakaway())
 
 
 def _respawn_dashboard_processes(commands: list[list[str]]) -> list[list[str]]:
@@ -501,10 +528,10 @@ def _respawn_dashboard_processes(commands: list[list[str]]) -> list[list[str]]:
             command = [*command, "--no-open"]
         try:
             with open(log_path, "ab") as log_f:
-                proc = subprocess.Popen(
-                    command, stdin=subprocess.DEVNULL, stdout=log_f, stderr=subprocess.STDOUT,
-                    # detached-spawn: ok — dashboard service launch, meant to outlive the CLI that starts it
-                    start_new_session=True, close_fds=True)
+                # Outlives this update: on Windows a bare start_new_session leaves it on the update's
+                # console and job, so it died with them.
+                proc = _popen_outliving_update(
+                    command, stdin=subprocess.DEVNULL, stdout=log_f, stderr=subprocess.STDOUT, close_fds=True)
             spawned.append((original, command, proc))
         except (OSError, ValueError) as exc:
             failed.append((original, command, str(exc)))
@@ -776,6 +803,21 @@ def _dashboard_listening(host: str, port: int) -> str | None:
 def _cancel(message: str = "  Cancelled.") -> NoReturn:
     print(message)
     sys.exit(1)
+
+
+def _start_dashboard_server(start_server, **kwargs) -> None:
+    """Run ``start_server``; an auth-gate refusal leaves with its ``exit_status``, not 1.
+
+    A ``SystemExit(<message>)`` exits 1 like a crash, so a supervisor (the Docker s6 dashboard
+    slot, whose finish script parks on EX_CONFIG) restarts a refusal the configuration decided
+    into the same refusal forever (#49567). The message still goes to stderr, where the
+    interpreter would have printed it.
+    """
+    try:
+        start_server(**kwargs)
+    except DashboardAuthRefusal as refusal:
+        print(refusal.code, file=sys.stderr, flush=True)
+        raise SystemExit(refusal.exit_status) from None
 
 
 def _maybe_setup_dashboard_auth_interactively(args) -> None:
@@ -1086,16 +1128,52 @@ def _attach_to_host_backend(args, headless_backend: bool) -> None:
     wanted = getattr(args, "open_profile", "") or profile
     from hermes_cli.url_utils import format_url_host
 
-    url = f"http://{format_url_host(hr.dial_host(record))}:{record.port}/?profile={wanted}"
+    origin = f"http://{format_url_host(hr.dial_host(record))}:{record.port}"
+    url = f"{origin}/?profile={wanted}"
 
     kind = "backend" if headless_backend else "dashboard"
     print(f"Hermes {kind} already running on this host: PID {record.pid}, port {record.port}.")
     print(f"  Managing profile '{wanted}': {url}")
-    if not headless_backend and not args.no_open:
-        with contextlib.suppress(Exception):
-            import webbrowser
-            webbrowser.open(url)
+    if not headless_backend:
+        _open_attached_dashboard(record, origin, url, wanted, no_open=args.no_open)
     sys.exit(0)
+
+
+def _open_attached_dashboard(record, origin: str, url: str, profile: str, *, no_open: bool) -> None:
+    """Open the running dashboard: an unauthenticated one serves no credential in its pages, so this
+    user's process mints a one-use link with the token the owner wrote user-only beside its host
+    record. A dashboard behind sign-in (no link to mint) opens at its address."""
+    from gateway import host_rendezvous as hr
+    from hermes_cli.web_routers.webapp import WINDOW_TICKET_TTL_SECONDS, launch_link
+    from hermes_cli.web_server_lifecycle import _terminal_stdout
+    from hermes_cli.webapp_launcher import _open, _open_privately
+    from hermes_constants import get_hermes_home
+
+    link = None
+    with contextlib.suppress(Exception):
+        import httpx
+        token = hr.read_token(record.role)
+        answer = httpx.post(f"{origin}/api/webapp/window-ticket", headers={"X-Hermes-Session-Token": token},
+                            timeout=5.0, trust_env=False) if token else None
+        if answer is not None and answer.status_code == 200:
+            link = launch_link(origin, answer.json()["ticket"], f"?profile={profile}")
+    if link is None:
+        if not no_open:
+            _open(url)
+        return
+    # Nothing checks who spends this ticket, so it never crosses a browser launcher's argv.
+    if not no_open and _open_privately(get_hermes_home(), link):
+        print("  Opened it in your browser.")
+        print("  If no browser opened, run `hermes dashboard --no-open` for a link.")
+        return
+    out = _terminal_stdout()  # the real stdout when it is an open terminal; logs and pipes never get a link
+    with contextlib.suppress(OSError, ValueError):  # optional output never aborts the reattach
+        if out is None:
+            print("  Run `hermes dashboard` in a terminal on this computer for a one-use link that opens it.")
+            return
+        print(f"  Open it with this one-use link (valid for {WINDOW_TICKET_TTL_SECONDS} seconds; "
+              "run `hermes dashboard` again for a new one):", file=out)
+        print(f"  {link}", file=out)
 
 
 def _route_named_profile_dashboard(
@@ -1140,11 +1218,12 @@ def _route_named_profile_dashboard(
         (_ssh_owner_nonce, ["--ssh-owner-nonce", _ssh_owner_nonce]),
         (_token_file, ["--ssh-session-token-file", _token_file]),
         (args.no_open, ["--no-open"]),
+        (getattr(args, "external_supervisor", False), ["--external-supervisor"]),
         (getattr(args, "insecure", False), ["--insecure"]),
         (getattr(args, "skip_build", False), ["--skip-build"])):
         if enabled:
             reexec_argv.extend(extra)
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
     # HERMES_HOME is pinned to the machine root below — the factory must not
     # re-inject a profile home.
     env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False)

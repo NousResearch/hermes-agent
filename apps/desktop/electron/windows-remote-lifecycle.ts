@@ -403,7 +403,7 @@ async function detectRemotePlatform(ssh, explicitHermesPath = '') {
   }
 }
 
-function helperCommand(runtime, operation, args = []) {
+function helperCommand(runtime, operation, args: string[] = []) {
   const argv = windowsHelperArgv(runtime, operation, args)
 
   const script = [
@@ -416,7 +416,7 @@ function helperCommand(runtime, operation, args = []) {
   return powerShellCommand(script)
 }
 
-async function helper(ssh, runtime, operation, args = [], stdinData?) {
+async function helper(ssh, runtime, operation, args: string[] = [], stdinData?) {
   const output = await ssh.exec(helperCommand(runtime, operation, args), stdinData == null ? {} : { stdinData })
 
   const lines = stripPowerShellNoise(output)

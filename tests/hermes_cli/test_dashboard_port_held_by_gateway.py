@@ -40,7 +40,8 @@ def test_the_old_command_on_the_gateways_port_names_the_gateway_and_stops_retryi
     assert out.count("BACKEND_PORT_IN_USE") == 1
     assert "held by this profile's Hermes gateway" in out
     assert "serves the Webapp" in out
-    assert f"`{name}` is no longer needed here" in out
+    assert "not the Web Dashboard's pages" in out
+    assert f"`{name}` cannot start on this port while the gateway holds it" in out
     assert "hermes webapp" in out
     assert "HERMES_BACKEND_READY" not in out
 

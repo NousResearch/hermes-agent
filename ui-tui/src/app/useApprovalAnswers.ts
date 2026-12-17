@@ -20,10 +20,11 @@ interface ApprovalAnswerDeps {
   sys: (text: string) => void
 }
 
-// An approval answered with "tell Hermes instead" is committed to a deny. While its steer is in flight
-// ('steering') every answer is refused: a repeated Enter would steer twice and an allow would release
-// the command. Once steered ('told') only the promised deny may still be sent (a retry after a failed
-// respond). Keyed by the approval object, so a new prompt starts clean.
+// An approval answered with "tell Hermes instead" is committed to a deny only once its words are
+// steered or queued; a failed queue save releases the lock and leaves the prompt open. While its steer
+// is in flight ('steering') every answer is refused: a repeated Enter would steer twice and an allow
+// would release the command. Once steered ('told') only the promised deny may still be sent (a retry
+// after a failed respond). Keyed by the approval object, so a new prompt starts clean.
 const tellState = new WeakMap<object, 'steering' | 'told'>()
 
 /** The approval prompt's answers: a gateway choice, or "No, and tell Hermes what to do instead". */
@@ -62,12 +63,16 @@ export function approvalAnswers({ approval, canonical, enqueue, respondWith, rpc
 
   // "No, and tell Hermes what to do instead": the instruction is steered into the held turn FIRST, so it
   // rides on the blocked tool result; then the command is denied. A refused steer (the turn is
-  // ending) keeps the words as the next prompt, the same fallback /steer uses.
+  // ending) keeps the words as the next prompt, the same fallback /steer uses. When that queue save
+  // fails too, the prompt's input is the only copy of the words: no deny, the prompt stays open with
+  // them for another Enter, as a composer draft is kept when its save fails.
   const answerApprovalTell = (text: string) => {
     const destination = captureDestination()
     const sid = destination.sid
 
-    if (!sid || !approval || tellState.has(approval) || !capturePromptResponseGuard('approval', approval)()) {
+    const fresh = capturePromptResponseGuard('approval', approval)
+
+    if (!sid || !approval || tellState.has(approval) || !fresh()) {
       return
     }
 
@@ -79,10 +84,22 @@ export function approvalAnswers({ approval, canonical, enqueue, respondWith, rpc
       rpc,
       sys,
       text
-    }).finally(() => {
-      tellState.set(approval, 'told')
-      answerApproval('deny')
-    })
+    }).then(
+      () => {
+        tellState.set(approval, 'told')
+        void answerApproval('deny')
+      },
+      error => {
+        tellState.delete(approval)
+
+        if (!fresh()) {
+          return
+        }
+
+        sys(t('canonical.queue.notSavedDraftKept', (error as Error).message))
+        patchUiState({ status: t('canonical.queue.statusInputNotSaved') })
+      }
+    )
   }
 
   return { answerApproval, answerApprovalTell }

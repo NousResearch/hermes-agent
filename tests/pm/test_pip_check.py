@@ -112,6 +112,20 @@ def test_stdlib_fallback_reads_the_real_lock_like_tomllib(monkeypatch):
     assert with_tomllib, "Hermes's lock declares overrides; an empty read means the parser missed them"
 
 
+@pytest.fixture(scope="module")
+def _module_tool_store(tmp_path_factory):
+    return tmp_path_factory.mktemp("pm-tools")
+
+
+@pytest.fixture(autouse=True)
+def _shared_tool_store(_module_tool_store, monkeypatch):
+    """One PM tool store per module. A build provisions the locked uv/Python toolchain into the
+    store, which each test's isolated home would otherwise download and unpack again; the
+    module's first build still provisions it cold. Set before any project env is copied from
+    ``os.environ``, so build children resolve the same store."""
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(_module_tool_store))
+
+
 @pytest.fixture
 def overridden_project(tmp_path):
     """A real project whose dependency pins shared-dep==1.0, overridden to 2.0."""

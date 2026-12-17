@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -26,6 +27,53 @@ function png(size: number): Uint8Array {
 
   return bytes
 }
+
+describe('browser upload routing', () => {
+  async function onMini() {
+    seedWebappSession('served-token')
+    vi.stubGlobal('fetch', async () => Response.json({ connections: [{ id: 'mini', kind: 'remote' }] }))
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const desktop = window.hermesDesktop!
+    await desktop.connections!.list()
+    const local = await desktop.getConnection('default')
+    $connection.set({ ...local, connectionId: 'mini', profile: 'research' })
+    const uploads: URL[] = []
+    vi.stubGlobal('fetch', async (url: URL) => {
+      uploads.push(url)
+
+      return Response.json({ path: '/uploads/file' })
+    })
+
+    return { desktop, local, uploads }
+  }
+
+  it('keeps the gateway and profile from before image and clip encoding', async () => {
+    const { desktop, local, uploads } = await onMini()
+    const image = desktop.saveImageBuffer(png(8), '.png')
+    const clip = desktop.stageFileForAttach!(new File(['clip'], 'clip.mp4', { type: 'video/mp4' }))
+    $connection.set(local)
+    await Promise.all([image, clip])
+
+    expect(uploads.map(url => [url.pathname, url.searchParams.get('profile')]).sort()).toEqual([
+      ['/api/relay/mini/api/chat/image-upload', 'research'],
+      ['/api/relay/mini/api/chat/media-upload', 'research']
+    ])
+  })
+
+  it('stages files on the gateway and profile that opened the picker', async () => {
+    const { desktop, local, uploads } = await onMini()
+    vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) {
+      $connection.set(local)
+      Object.defineProperty(this, 'files', { value: [new File(['hello'], 'notes.txt')] })
+      this.dispatchEvent(new Event('change'))
+    })
+
+    await desktop.selectPaths({})
+    const url = uploads[0]!
+    expect(url.pathname).toBe('/api/relay/mini/api/chat/file-upload')
+    expect(url.searchParams.get('profile')).toBe('research')
+  })
+})
 
 describe('browser image paste size', () => {
   // A pasted or dropped image is staged on the host, and sending the message reads it back through

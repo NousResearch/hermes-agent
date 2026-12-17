@@ -145,13 +145,11 @@ class SlashCommandsMixin:
         current_provider, target_provider, new_model = self._switch_model(state, args)
         provider_label = getattr(state.agent, "provider", None) or target_provider or current_provider or "openrouter"
         logger.info("Session %s: model switched to %s", state.session_id, new_model)
-        from hermes_cli.model_picker_usage import large_model_notice
-        notice = large_model_notice(new_model, target_provider or "", lang="en")  # window plans only; cache-only read; ACP text is English
-        return f"Model switched to: {new_model}\nProvider: {provider_label}" + (f"\n⚠ {notice}" if notice else "")
+        return f"Model switched to: {new_model}\nProvider: {provider_label}"
 
     def _cmd_tools(self, args: str, state: SessionState) -> str:
         try:
-            from model_tools import get_tool_definitions
+            from tools.schemas import get_tool_definitions
             from types import SimpleNamespace
             from agent.memory_manager_tools import inject_memory_provider_tools
 
@@ -239,6 +237,8 @@ class SlashCommandsMixin:
 
     def _cmd_reset(self, args: str, state: SessionState) -> str:
         state.history.clear()
+        from agent.prepared_compaction import forget_for_agent
+        forget_for_agent(state.agent)  # /reset ends the chat: drop its prepared summary and the saved copy
         try:
             reset_session_state = getattr(state.agent, "reset_session_state", None)
             if callable(reset_session_state):

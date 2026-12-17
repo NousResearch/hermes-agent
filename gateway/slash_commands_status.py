@@ -22,7 +22,7 @@ from hermes_cli.status_report import build_status_fields
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
-    from gateway.session import SessionSource
+    from gateway.session import AsyncSessionStore, SessionSource
 
 # Log-record parity with gateway/run.py and the origin module.
 logger = logging.getLogger("gateway.run")
@@ -301,6 +301,9 @@ class GatewayStatusCommandsMixin:
     """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
 
     if TYPE_CHECKING:
+        @property
+        def async_session_store(self) -> AsyncSessionStore: ...
+
         def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
 
     async def _handle_status_command(self, event: MessageEvent) -> str:

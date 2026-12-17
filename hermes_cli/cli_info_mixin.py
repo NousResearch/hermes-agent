@@ -13,7 +13,7 @@ import os
 import shutil
 import threading
 import time
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from agent.i18n import t
 from hermes_constants import is_termux as _is_termux_environment
@@ -124,6 +124,10 @@ def banner_plan(cli, console) -> BannerPlan:
 class CLIInfoMixin:
     """Informational views and reload flows for the interactive CLI: banner, help, tools, usage,
     insights, MCP/skills reload, bang shell."""
+
+    if TYPE_CHECKING:
+        session_id: str
+        conversation_history: list[dict[str, Any]]
 
     def _show_gateway_banner(self, build_welcome_banner, inventory, banner_kw):
         """Main's banner from the gateway session's snapshot (the TUI banner's data): the CLI

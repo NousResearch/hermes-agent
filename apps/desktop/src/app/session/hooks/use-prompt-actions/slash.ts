@@ -447,10 +447,6 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
         const { render: renderSlashOutput, sessionId, storedSessionId } = resolved
 
-        if (confirmed) {
-          return runConfirmedExec(ctx, resolved)
-        }
-
         // Resolve the INVOCATION, not just the name: a command the desktop owns
         // for its management surface can still delegate individual subcommands
         // to the backend (`/skills pending` — see desktopSubcommandAllowlist).
@@ -1621,12 +1617,41 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
       // The whole dispatcher: resolve the command's desktop surface, then act on
       // its kind. No per-command ladder — behavior lives in the registry.
+      // Keep confirmed prompts out of ordinary command routing, including aliases and quick actions.
+      async function runConfirmedSlash(
+        command: string,
+        name: string,
+        arg: string,
+        sessionHint: string | undefined,
+        recordInput: boolean
+      ): Promise<void> {
+        const session = sessionHint || initialRuntimeId
+
+        if (
+          !name ||
+          options?.fromQueue ||
+          !recordInput ||
+          !confirmedSlashSurfaceAllowed(name, resolveDesktopCommand(`/${name}`)?.surface) ||
+          submittedDesktopSlashName(`/${name}`, session) !== `/${name}` ||
+          desktopRetiredSlashNotice(`/${name}`, session)
+        ) {
+          return void refuseConfirmed(CONFIRMED_SLASH_INVALID)
+        }
+
+        const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
+        const resolved = await withSlashOutput(ctx)
+
+        if (resolved) {
+          return runConfirmedExec(ctx, resolved)
+        }
+      }
+
       async function runSlash(commandText: string, sessionHint?: string, recordInput = true): Promise<void> {
         const typedCommand = commandText.trim()
         const { name: typedName, arg } = parseSlashCommand(typedCommand)
 
-        if (!typedName && confirmed) {
-          return void refuseConfirmed(CONFIRMED_SLASH_INVALID)
+        if (confirmed) {
+          return runConfirmedSlash(typedCommand, typedName, arg, sessionHint, recordInput)
         }
 
         if (!typedName) {
@@ -1654,19 +1679,6 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         const command = name === typedName ? typedCommand : `/${name}${typedCommand.replace(/^\/+\S+/, '')}`
         const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
         const surface = resolveDesktopCommand(`/${name}`)?.surface
-
-        // Before anything runs (metrics, notices, pickers, actions): a confirmed submit only
-        // takes a command the backend owns, typed once, never a queued replay.
-        if (
-          confirmed &&
-          (options?.fromQueue ||
-            !recordInput ||
-            typedName !== name ||
-            !confirmedSlashSurfaceAllowed(name, surface) ||
-            desktopRetiredSlashNotice(`/${name}`, submittingSession))
-        ) {
-          return void refuseConfirmed(CONFIRMED_SLASH_INVALID)
-        }
 
         // A retired name answers with the catalog's notice and runs nothing: no alias rewrite, no
         // skill routing. Without a catalog, slash.exec answers it the same way.

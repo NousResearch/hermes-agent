@@ -228,6 +228,14 @@ Select **Custom endpoint** and follow the prompts. It will ask for the base URL 
 
 ---
 
+## For a team on several Macs
+
+This guide sets up a model server on one Mac. When several people need Hermes on a group's own Macs, [NativeCluster](https://www.nativecluster.com/?ref=hermes-docs) is a free Mac app (Apple Silicon, macOS 13 or later) that runs open models on the Macs the group owns. Each person signs in with their own account and role, and every model request, from people, apps and agents, waits in one queue on the group's main Mac, which balances the load: it routes each request to a Mac that has the model. Prompts and answers stay on the group's own Macs.
+
+Hermes is in NativeCluster's Store: an administrator gets it once for the group, and it uses the cluster's models instead of loading its own copy. To set it up, see [NativeCluster's quickstart](https://www.nativecluster.com/docs/quickstart?ref=hermes-docs).
+
+---
+
 ## Timeouts
 
 Hermes automatically detects local endpoints (localhost, LAN IPs) and relaxes its streaming timeouts. No configuration needed for most setups.

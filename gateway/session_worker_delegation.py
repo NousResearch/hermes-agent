@@ -59,6 +59,8 @@ def persist_worker_delegation(store, *, epoch, execution_id, session_id, generat
     if name == 'unscheduled':
         workers.withdraw_delegation(**receipt, delegation_id=sent)
         return {'value': None}
+    if name == 'drops':
+        return {'value': [asdict(row) for row in workers.list_delegation_drops(**receipt, request=sent)]}
     if name in _DELIVERY:
         return {'value': getattr(workers, _DELIVERY[name])(**receipt, claim=sent)}
     raise AuthorityRefusal('invalid_params')

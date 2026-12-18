@@ -4099,6 +4099,13 @@ export const frOverrides = {
   composer: {
     ...portalComposerCopy.fr,
     message: 'Message',
+    quoteRemove: 'Retirer la citation',
+    quoteReplyingTo: 'En réponse à',
+    selectionActions: 'Actions sur le texte sélectionné',
+    selectionCopied: 'Copié',
+    selectionCopy: 'Copier le texte',
+    selectionCopyFailed: 'Copie impossible',
+    selectionReply: 'Répondre',
     switchingProfile: profile => `Passage à ${profile}…`,
     switchingProfileSlow: 'Connexion en cours. Les messages envoyés maintenant attendront et iront à cet agent.',
     switchProfileFailed: profile => `Impossible de passer à ${profile}`,

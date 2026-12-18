@@ -3540,6 +3540,13 @@ export const zhOverrides = {
   composer: {
     ...portalComposerCopy.zh,
     message: '消息',
+    quoteRemove: '移除引用',
+    quoteReplyingTo: '回复',
+    selectionActions: '所选文本操作',
+    selectionCopied: '已复制',
+    selectionCopy: '复制文本',
+    selectionCopyFailed: '复制失败',
+    selectionReply: '回复',
     switchingProfile: profile => `正在切换到 ${profile}…`,
     switchingProfileSlow: '仍在连接。现在发送的消息会等待连接完成后发给此智能体。',
     switchProfileFailed: profile => `无法切换到 ${profile}`,

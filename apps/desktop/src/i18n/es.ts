@@ -4084,6 +4084,13 @@ export const esOverrides = {
   composer: {
     ...portalComposerCopy.es,
     message: 'Mensaje',
+    quoteRemove: 'Quitar cita',
+    quoteReplyingTo: 'Respondiendo a',
+    selectionActions: 'Acciones del texto seleccionado',
+    selectionCopied: 'Copiado',
+    selectionCopy: 'Copiar texto',
+    selectionCopyFailed: 'No se pudo copiar',
+    selectionReply: 'Responder',
     switchingProfile: profile => `Cambiando a ${profile}…`,
     switchingProfileSlow: 'Aún conectando. Los mensajes que envíes ahora esperarán y llegarán a este agente.',
     switchProfileFailed: profile => `No se pudo cambiar a ${profile}`,

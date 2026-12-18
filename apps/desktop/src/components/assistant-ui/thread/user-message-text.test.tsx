@@ -74,3 +74,63 @@ describe('a sent reference renders as the chip the composer showed', () => {
     expect(fence?.className).not.toContain('overflow-x-auto')
   })
 })
+
+describe('a sent message with quotes', () => {
+  const quotes = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll('[data-slot="aui_user-quote"]')).map(q =>
+      Array.from(q.children).map(line => line.textContent)
+    )
+
+  const fences = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll('[data-slot="aui_user-fence"]')).map(f => f.textContent)
+
+  const order = (container: HTMLElement) =>
+    Array.from(container.querySelector('[data-slot="aui_user-message-text"]')!.children).map(el =>
+      el.getAttribute('data-slot') === 'aui_user-quote' ? 'quote' : el.getAttribute('data-slot') === 'aui_user-fence' ? 'fence' : 'text'
+    )
+
+  it('shows a lone ">" the user typed, and one between ordinary lines', () => {
+    const lone = render(<UserMessageText text=">" />)
+
+    expect(lone.container.textContent).toBe('>')
+    expect(quotes(lone.container)).toEqual([])
+    cleanup()
+
+    const between = render(<UserMessageText text={'before\n>\nafter'} />)
+
+    expect(between.container.textContent).toContain('>')
+    expect(quotes(between.container)).toEqual([])
+  })
+
+  it('keeps a blank line inside one quote, with height', () => {
+    const { container } = render(<UserMessageText text={'> a\n>\n> b'} />)
+
+    expect(quotes(container)).toEqual([['a', '', 'b']])
+    expect(container.querySelectorAll('[data-slot="aui_user-quote"] > span')[1].className).toContain('min-h-lh')
+  })
+
+  it('keeps a replied-to code fence inside its quote, then the comment', () => {
+    const { container } = render(<UserMessageText text={'> ```js\n> foo()\n> ```\n\ncomment'} />)
+
+    expect(quotes(container)).toEqual([['```js', 'foo()', '```']])
+    expect(fences(container)).toEqual([])
+    expect(order(container)).toEqual(['quote', 'text'])
+    expect(container.textContent).toContain('comment')
+  })
+
+  it('lets a real top-level fence own its "> " lines', () => {
+    const { container } = render(<UserMessageText text={'look:\n```md\n> not a quote\n```\nok'} />)
+
+    expect(quotes(container)).toEqual([])
+    expect(fences(container)).toEqual(['> not a quote\n'])
+  })
+
+  it('handles a quoted fence, a comment, a real fence and a stacked second quote in order', () => {
+    const text = '> ```js\n> foo()\n> ```\n\nmy take\n\n```py\n> x\n```\n\n> second\n\nmore'
+    const { container } = render(<UserMessageText text={text} />)
+
+    expect(order(container)).toEqual(['quote', 'text', 'fence', 'quote', 'text'])
+    expect(quotes(container)).toEqual([['```js', 'foo()', '```'], ['second']])
+    expect(fences(container)).toEqual(['> x\n'])
+  })
+})

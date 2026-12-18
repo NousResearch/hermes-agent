@@ -3166,6 +3166,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     message: string
     switchingProfile: (profile: string) => string
     switchingProfileSlow: string
+    quoteRemove: string
+    quoteReplyingTo: string
+    selectionActions: string
+    selectionCopied: string
+    selectionCopy: string
+    selectionCopyFailed: string
+    selectionReply: string
     switchProfileFailed: (profile: string) => string
     willSendTo: (profile: string) => string
     placeholderStarting: string

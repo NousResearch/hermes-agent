@@ -950,6 +950,11 @@
   --ref-color: color-mix(in srgb, var(--ui-warm) 82%, var(--foreground));
 }
 
+/* Select-to-reply quotes wear the Accent picked in Settings (Portal brand ink); other skins fall back to their primary. */
+[data-ref='quote'] {
+  --ref-color: var(--portal-text-brand, var(--dt-primary));
+}
+
 /* Bot Mode group-room mentions (#91359): a routed @bot reads as an agent
    reference, @user as a human handoff the room is waiting on, and
    @everyone/@all as a quieter broadcast. Text, not pills — same contract. */
@@ -1009,6 +1014,169 @@
 
 .ref > i.codicon {
   font-size: 0.875em;
+}
+
+/* Select-to-reply quote in the composer: a block of its own — italic, accent bar — with the typing
+   line underneath. Theme-driven: only --ref-color / --ui-* variables, no hardcoded colour. */
+[data-slot='composer-rich-input'] .ref[data-ref='quote'] {
+  position: relative;
+  display: block;
+  margin: 0.25rem 0;
+  padding: 0.4rem 1.75rem 0.4rem 0.75rem;
+  border-left: 3px solid var(--ref-color);
+  border-radius: 0.25rem 0.625rem 0.625rem 0.25rem;
+  background: color-mix(in srgb, var(--ref-color) 9%, transparent);
+  color: var(--ui-text-secondary);
+  font-style: italic;
+  white-space: normal;
+  user-select: none;
+}
+
+[data-slot='composer-rich-input'] .ref[data-ref='quote'] [data-quote-caption] {
+  display: flex;
+  align-items: center;
+  margin-bottom: 0.125rem;
+  color: var(--ref-color);
+  font-size: 0.68rem;
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+[data-slot='composer-rich-input'] .ref[data-ref='quote'] [data-quote-caption] > svg {
+  width: 0.85em;
+  height: 0.85em;
+  flex: none;
+  margin-inline-end: 0.35em;
+}
+
+[data-slot='composer-rich-input'] .ref[data-ref='quote'] [data-quote-text] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+[data-slot='composer-rich-input'] .ref[data-ref='quote'] [data-quote-remove] {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.375rem;
+  display: grid;
+  width: 1.25rem;
+  height: 1.25rem;
+  place-items: center;
+  border-radius: 0.375rem;
+  color: var(--ui-text-quaternary);
+  cursor: pointer;
+  font-size: 1rem;
+  font-style: normal;
+  line-height: 1;
+}
+
+[data-slot='composer-rich-input'] .ref[data-ref='quote'] [data-quote-remove]:hover {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  color: var(--foreground);
+}
+
+/* Select-to-reply popup over the transcript. */
+[data-slot='selection-reply'] {
+  position: fixed;
+  z-index: var(--z-over-modal, 60);
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+  padding: 0.25rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, var(--ui-bg-elevated, var(--background)) 88%, transparent);
+  box-shadow: 0 10px 30px color-mix(in srgb, black 28%, transparent);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  animation: selection-reply-in 120ms ease-out;
+}
+
+[data-slot='selection-reply']::after {
+  position: absolute;
+  bottom: -5px;
+  left: var(--arrow-left, 50%);
+  width: 9px;
+  height: 9px;
+  border-right: 1px solid var(--ui-stroke-secondary);
+  border-bottom: 1px solid var(--ui-stroke-secondary);
+  background: inherit;
+  content: '';
+  transform: translateX(-50%) rotate(45deg);
+}
+
+[data-slot='selection-reply'][data-placement='below']::after {
+  top: -5px;
+  bottom: auto;
+  transform: translateX(-50%) rotate(225deg);
+}
+
+[data-slot='selection-reply'] button {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: 0.5rem;
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+[data-slot='selection-reply'] button:hover {
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
+}
+
+[data-slot='selection-reply'] button[data-primary] {
+  color: var(--portal-text-brand, var(--dt-primary));
+}
+
+[data-slot='selection-reply'] button svg {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+[data-slot='selection-reply'] kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.1rem;
+  height: 1.1rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 0.25rem;
+  color: color-mix(in srgb, var(--foreground) 55%, transparent);
+  font-family: var(--dt-font-kbd, inherit);
+  font-size: 0.65rem;
+  font-weight: 500;
+}
+
+[data-slot='selection-reply'] [data-divider] {
+  width: 1px;
+  height: 1.1rem;
+  background: var(--ui-stroke-secondary);
+}
+
+@keyframes selection-reply-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot='selection-reply'] {
+    animation: none;
+  }
 }
 
 /* Hover-reveal suppression — the shared, declarative escape hatch.

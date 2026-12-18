@@ -2896,6 +2896,13 @@ export const ruOverrides = {
   composer: {
     ...portalComposerCopy.ru,
     message: 'Сообщение',
+    quoteRemove: 'Удалить цитату',
+    quoteReplyingTo: 'Ответ на',
+    selectionActions: 'Действия с выделенным текстом',
+    selectionCopied: 'Скопировано',
+    selectionCopy: 'Копировать текст',
+    selectionCopyFailed: 'Не удалось скопировать',
+    selectionReply: 'Ответить',
     switchingProfile: profile => `Переключение на ${profile}…`,
     switchingProfileSlow: 'Подключение ещё идёт. Сообщения, отправленные сейчас, дождутся его и уйдут этому агенту.',
     switchProfileFailed: profile => `Не удалось переключиться на ${profile}`,

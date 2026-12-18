@@ -3,6 +3,7 @@ import { Fragment, useMemo } from 'react'
 
 import { DirectiveContent } from '@/components/assistant-ui/directive-content'
 import { referenceRe } from '@/components/assistant-ui/reference-kinds'
+import { splitQuoteBlocks } from '@/lib/reply-quote'
 import { cn } from '@/lib/utils'
 import { useForcedTextDirection } from '@/store/text-direction'
 
@@ -66,11 +67,35 @@ function inlineCodeOutsideDirectives(text: string): RegExpMatchArray[] {
   })
 }
 
+/** Is `index` on a line that starts with ">"? Fence marks there belong to a quoted passage. */
+const onQuotedLine = (text: string, index: number) => text[text.lastIndexOf('\n', index - 1) + 1] === '>'
+
+/**
+ * Top-level code fences, in reading order. A fence mark on a `> ` line is part of a quote (a
+ * replied-to passage that itself contained code), so the quote keeps it; a real fence owns
+ * everything inside it, `> ` lines included.
+ */
+function topLevelFences(text: string): RegExpMatchArray[] {
+  const found: RegExpMatchArray[] = []
+  const re = new RegExp(FENCE_RE.source, 'g')
+
+  for (let match = re.exec(text); match; match = re.exec(text)) {
+    if (onQuotedLine(text, match.index ?? 0)) {
+      // Not an opener: look again just past these backticks.
+      re.lastIndex = (match.index ?? 0) + 3
+    } else {
+      found.push(match)
+    }
+  }
+
+  return found
+}
+
 function splitFences(text: string): TopSegment[] {
   const segments: TopSegment[] = []
   let cursor = 0
 
-  for (const match of text.matchAll(FENCE_RE)) {
+  for (const match of topLevelFences(text)) {
     const start = match.index ?? 0
 
     if (start > cursor) {
@@ -139,7 +164,24 @@ export const UserMessageText: FC<UserMessageTextProps> = ({ className, text }) =
 
         return (
           <Fragment key={`inline-${segmentIndex}`}>
-            <InlineSegmentView text={segment.text} />
+            {splitQuoteBlocks(segment.text).map((block, blockIndex) =>
+              block.kind === 'quote' ? (
+                // A passage replied to via select-to-reply: the composer sends it as `> ` lines.
+                <blockquote
+                  className="my-1.5 block max-w-full border-l-[3px] border-(--portal-text-brand,var(--dt-primary)) pl-2.5 italic opacity-80 first:mt-0 last:mb-0"
+                  data-slot="aui_user-quote"
+                  key={`quote-${blockIndex}`}
+                >
+                  {block.lines.map((line, lineIndex) => (
+                    <span className="wrap-anywhere block min-h-lh" key={lineIndex}>
+                      {line}
+                    </span>
+                  ))}
+                </blockquote>
+              ) : (
+                <InlineSegmentView key={`text-${blockIndex}`} text={block.text} />
+              )
+            )}
           </Fragment>
         )
       })}

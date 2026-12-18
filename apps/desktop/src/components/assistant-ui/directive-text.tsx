@@ -7,6 +7,7 @@ import { isPastedContentPath } from '@/app/chat/composer/large-paste'
 import { type I18nContextValue, useI18n } from '@/i18n'
 import { ExternalLink, openLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
+import { quoteLabel } from '@/lib/reply-quote'
 import { useSessionLinkTitle } from '@/lib/session-link-title'
 import { parseSessionRefValue, sessionRefFallbackLabel } from '@/lib/session-refs'
 import { cn } from '@/lib/utils'
@@ -297,6 +298,10 @@ function parseDirectiveText(text: string): Unstable_DirectiveSegment[] {
  *  handed a chip reading `desktop` throws away the context you navigated for.
  *  The chip's `truncate` cuts the overflow. */
 export function refChipLabel(type: string, id: string): string {
+  if (type === 'quote') {
+    return quoteLabel(id)
+  }
+
   if (type === 'terminal') {
     return id || 'terminal'
   }

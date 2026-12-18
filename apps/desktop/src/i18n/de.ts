@@ -4093,6 +4093,13 @@ export const deOverrides = {
   composer: {
     ...portalComposerCopy.de,
     message: 'Nachricht',
+    quoteRemove: 'Zitat entfernen',
+    quoteReplyingTo: 'Antwort auf',
+    selectionActions: 'Aktionen für markierten Text',
+    selectionCopied: 'Kopiert',
+    selectionCopy: 'Text kopieren',
+    selectionCopyFailed: 'Kopieren fehlgeschlagen',
+    selectionReply: 'Antworten',
     switchingProfile: profile => `Wechsel zu ${profile}…`,
     switchingProfileSlow: 'Verbindung wird noch hergestellt. Nachrichten, die du jetzt sendest, warten und gehen an diesen Agenten.',
     switchProfileFailed: profile => `Wechsel zu ${profile} fehlgeschlagen`,

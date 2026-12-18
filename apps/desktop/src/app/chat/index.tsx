@@ -13,6 +13,7 @@ import { TranscriptWindowProvider } from '@/components/assistant-ui/thread/trans
 import { FreePlanLimitProvider, useFreePlanLimitOwner } from '@/components/assistant-ui/thread/use-free-plan-limit'
 import { Backdrop } from '@/components/Backdrop'
 import { ChatIdentityChip } from '@/components/chat-identity-chip'
+import { SelectionReply } from '@/components/chat/selection-reply'
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { IntroCopy } from '@/components/onboarding/first-run/intro-copy'
 import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -445,7 +446,10 @@ export function ChatRuntimeBoundary({
       <TranscriptWindowProvider value={transcriptWindow}>
         <FreePlanLimitProvider value={freeLimit}>
           <BranchTipProvider value={branchTip}>
-            <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
+            <AssistantRuntimeProvider runtime={runtime}>
+              {children}
+              <SelectionReply target={composerScope.target} />
+            </AssistantRuntimeProvider>
           </BranchTipProvider>
         </FreePlanLimitProvider>
       </TranscriptWindowProvider>

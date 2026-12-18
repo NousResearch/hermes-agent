@@ -36,12 +36,12 @@ def _boundary_then_merge(agent, rows, followup):
     return rows
 
 
-@pytest.mark.parametrize("standalone", [True, False])
-def test_memory_reads_followup_before_the_next_snapshot_refresh(standalone):
+@pytest.mark.parametrize(("standalone", "leading"), [(True, ""), (False, ""), (False, "    "), (False, "\n")])
+def test_memory_reads_followup_before_the_next_snapshot_refresh(standalone, leading):
     from agent.turn_context import _previous_user_message_text
     from gateway.run import _build_gateway_agent_history
 
-    rows = [{"role": "user", "content": "first request"}]
+    rows = [{"role": "user", "content": leading + "first request"}]
     if standalone:
         rows.append({"role": "assistant", "content": "working"})
     merged = _boundary_then_merge(_agent(), rows, "review the updated plan")
@@ -50,7 +50,12 @@ def test_memory_reads_followup_before_the_next_snapshot_refresh(standalone):
     assert TODO_INJECTION_HEADER in merged[-1]["content"]
     merged[-1]["timestamp"] = 1_750_000_000
     replay, _ = _build_gateway_agent_history(merged, inject_timestamps=True)
+    before = replay[-1].copy()
     assert _previous_user_message_text(replay) == expected
+    assert replay[-1] == before
+    stamped = dict(before)
+    stamped[MERGED_TURN_PREFIX] = "[2026-04-13T17:02:06+0200] " + before[MERGED_TURN_PREFIX]
+    assert _previous_user_message_text([stamped]) == expected
     # A snapshot in a person's quotation, without a merge witness, is not a generated block.
     quote = "Explain this:\n" + merged[-1]["content"]
     assert _previous_user_message_text([{"role": "user", "content": quote}]) == quote

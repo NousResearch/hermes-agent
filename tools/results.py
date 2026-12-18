@@ -468,6 +468,8 @@ def _sandbox_visible_spillover_path(host_path: str, env) -> str | None:
     try:
         from terminal_backends.credential_files import to_agent_visible_cache_path
         visible = to_agent_visible_cache_path(host_path)
+        if visible is None:
+            return None
     except Exception as exc:
         logger.debug("Spillover path translation failed: %s", exc)
         return None
@@ -539,7 +541,7 @@ def _backend_reads_host_files() -> bool:
     return _archive_backend() == "local"
 
 
-def _archive_stub_path(host_path: str) -> str:
+def _archive_stub_path(host_path: str) -> str | None:
     """Where the model's ``read_file`` finds the archive at *host_path*: the ``~/``-relative display path on
     the local backend, else the mounted/synced path (``/root/.hermes/...`` or ``~/.hermes/...``). Always
     ``/``-separated, so the reference scan finds ``cache/pruned/<name>`` in either form."""
@@ -584,7 +586,8 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
     host_path = str(archive_dir / filename)
     if _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True) is None:
         return None
-    return host_path, _archive_stub_path(host_path)
+    stub = _archive_stub_path(host_path)
+    return (host_path, stub) if stub else None
 
 
 # ── Archive-before-stub: compaction / proactive-prune originals under cache/pruned/ ──
@@ -742,8 +745,8 @@ def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str
     if not missing:
         return ""
     home = get_hermes_home()
-    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(
-        f"\n- {_archive_stub_path(str(home / ref))}" for ref in sorted(missing))
+    paths = [path for ref in sorted(missing) if (path := _archive_stub_path(str(home / ref)))]
+    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
 
 
 def discard_archives(paths: list[str]) -> None:

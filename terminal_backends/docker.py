@@ -572,7 +572,7 @@ _RO_MOUNT_SOURCES = (
     ("get_cache_directory_mounts", False, "cache dir"))
 
 
-def _readonly_skill_mount_args(*, include_caches: bool) -> list[str]:
+def _readonly_skill_mount_args(*, include_caches: bool, cache_mounts: dict[str, str] | None = None) -> list[str]:
     """``-v host:container:ro`` args for credential files, skill dirs and cache dirs. Read-only so the
     container can authenticate/read but never modify host state. Missing or wrong-kind sources are
     skipped with a warning (Docker-in-Docker auto-creates a missing file source as a directory,
@@ -595,6 +595,8 @@ def _readonly_skill_mount_args(*, include_caches: bool) -> list[str]:
                     logger.warning("Docker: skipping %s mount — %s: %s", noun.split()[0], problem, src)
                     continue
                 args.extend(["-v", f"{entry['host_path']}:{entry['container_path']}:ro"])
+                if getter == "get_cache_directory_mounts" and cache_mounts is not None:
+                    cache_mounts[entry["host_path"]] = entry["container_path"]
                 logger.info("Docker: mounting %s %s -> %s", noun, entry["host_path"], entry["container_path"])
     except Exception as e:
         logger.debug("Docker: could not load credential file mounts: %s", e)
@@ -744,7 +746,8 @@ class DockerEnvironment(BaseEnvironment):
                 mount, cwd)
             cwd = mount
             self.cwd = mount
-        volume_args.extend(_readonly_skill_mount_args(include_caches=persistent_filesystem))
+        self.cache_mounts: dict[str, str] = {}
+        volume_args.extend(_readonly_skill_mount_args(include_caches=persistent_filesystem, cache_mounts=self.cache_mounts))
         egress_label, egress_volume_args, egress_host_args, env_args, validated_extra = (
             self._egress_and_env_args(extra_args))
         volume_args.extend(egress_volume_args)

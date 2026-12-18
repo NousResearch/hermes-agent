@@ -1404,11 +1404,11 @@ class CachedMedia:
     display_name: str         # human-readable name for transcript notes
 
     def context_note(self) -> str:
-        """One-line transcript annotation pointing the agent at the file (sandbox-translated at
-        render time, never baked into ``path``: ``event.media_urls`` must hold one coordinate
-        system so the routed turn can re-home and translate every entry alike, #101134)."""
+        """Translate only at render time: routed turns still need the host path for re-homing."""
         from terminal_backends.credential_files import to_agent_visible_cache_path
-        return f"[{self.kind} '{self.display_name}' saved at: {to_agent_visible_cache_path(self.path)}]"
+        path = to_agent_visible_cache_path(self.path)
+        location = f"saved at: {path}" if path else "unavailable in this sandbox"
+        return f"[{self.kind} '{self.display_name}' {location}]"
 
 
 # MIME -> extension reverse lookup; FIRST match across image, video, document tables wins

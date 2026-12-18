@@ -1611,12 +1611,8 @@ class GatewayInboundMixin(
         return accepted
 
     @staticmethod
-    def _inbound_attachment_display_name(path: str, original_name: str = "") -> tuple[str, str]:
-        """``(display_name, agent_visible_path)``. The display name is the adapter-supplied
-        original name when known (``MessageEvent.media_filenames``), else parsed from the native
-        cache filename ``<id>_<id>_<original>``. A relay temp file (``relay_media_<random>``)
-        carries no name, so it is labelled unknown rather than shown as the random basename.
-        The path is translated to the in-container mount under a Docker backend."""
+    def _inbound_attachment_display_name(path: str, original_name: str = "") -> tuple[str, str | None]:
+        """Original or parsed name (never the relay temp name), plus a readable path if available."""
         from terminal_backends.credential_files import to_agent_visible_cache_path
         basename = os.path.basename(path)
         name = clean_attachment_filename(original_name)
@@ -1646,6 +1642,9 @@ class GatewayInboundMixin(
         ):
             for _path in paths:
                 _display, _agent_path = cls._inbound_attachment_display_name(_path, names.get(_path, ""))
+                if _agent_path is None:
+                    message_text = f"[The user sent {kind}: '{_display}'. File unavailable in this sandbox.]\n\n{message_text}"
+                    continue
                 message_text = (
                     f"[The user sent {kind}: '{_display}'. "
                     f"It is saved at: {_agent_path}. "

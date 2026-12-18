@@ -145,7 +145,7 @@ def transcript_note(transcript: str, path: str) -> str:
     made the LLM comment on voice mode instead. The path follows on its own line, as every failure
     branch keeps it: ``content`` is the only record of where the audio lives, in
     ``_build_media_placeholder``'s marker grammar so a consumer parsing media markers finds it."""
-    return f'"{transcript}"\n[User sent audio: {GatewayInboundTranscriptionMixin._agent_audio_path(path)}]'
+    return f'"{transcript}"\n[User sent audio: {GatewayInboundTranscriptionMixin._agent_audio_path(path) or "unavailable in this sandbox"}]'
 
 
 class GatewayInboundTranscriptionMixin:
@@ -166,7 +166,8 @@ class GatewayInboundTranscriptionMixin:
                 abs_path = os.path.abspath(path)
                 duration_str = await _probe_audio_duration(abs_path)
                 suffix = f" (duration: {duration_str})" if duration_str else ""
-                notes.append(f"[The user sent a voice message: {abs_path}{suffix}]")
+                location = abs_path if self._agent_audio_path(path) else "unavailable in this sandbox"
+                notes.append(f"[The user sent a voice message: {location}{suffix}]")
             return (self._prepend_media_prefix("\n\n".join(notes), user_text) if notes else user_text), []
 
         try:
@@ -331,7 +332,7 @@ class GatewayInboundTranscriptionMixin:
         return prefix
 
     @staticmethod
-    def _agent_audio_path(path: str) -> str:
+    def _agent_audio_path(path: str) -> str | None:
         from terminal_backends.credential_files import to_agent_visible_cache_path
         return to_agent_visible_cache_path(os.path.abspath(path))
 
@@ -339,7 +340,9 @@ class GatewayInboundTranscriptionMixin:
     def _untranscribed_audio_note(cls, path: str) -> str:
         """One minimal neutral marker for every STT failure. Never mention "no STT provider" or setup
         steps — persisted in history they make the model keep volunteering STT-setup advice."""
-        return f"[voice message could not be transcribed automatically; the audio is available at: {cls._agent_audio_path(path)}]"
+        visible = cls._agent_audio_path(path)
+        location = f"available at: {visible}" if visible else "unavailable in this sandbox"
+        return f"[voice message could not be transcribed automatically; the audio is {location}]"
 
     async def _transcribe_one_clip(self, path: str, transcribe_audio, transcribe_audio_local_fallback) -> tuple[Optional[str], str]:
         return await transcribe_one_clip(path, transcribe_audio, transcribe_audio_local_fallback)

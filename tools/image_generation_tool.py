@@ -14,6 +14,8 @@ import threading
 import uuid
 from typing import Any, Dict, Optional
 
+from terminal_backends.terminal_scope import terminal_env
+
 # Imported lazily by _load_fal_client() (~64 ms on every CLI cold start); a test-monkeypatched
 # value short-circuits the loader.
 fal_client: Any = None
@@ -311,16 +313,12 @@ def _active_terminal_env(task_id: str | None):
 
 
 def _agent_cache_base_for_env(env: Any) -> str | None:
-    from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- defer terminal tool registration until use
-    if _docker_session_isolation_enabled():
-        return None
     if env is not None:
         remote_home = getattr(env, "_remote_home", None)
         if remote_home:
             return f"{str(remote_home).rstrip('/')}/.hermes"
         if env.__class__.__name__ in _CONTAINER_HOME_ENVS:
             return "/root/.hermes"
-    from terminal_backends.terminal_scope import terminal_env
     backend = (terminal_env("TERMINAL_ENV") or "local").strip().lower()
     return _CACHE_BASE_BY_BACKEND.get(backend)
 
@@ -342,8 +340,9 @@ def _postprocess_image_generate_result(raw: str, task_id: str | None = None) -> 
     if not cache_base:
         return raw
     try:
-        from terminal_backends.credential_files import map_cache_path_to_container
-        agent_path = map_cache_path_to_container(image, container_base=cache_base)
+        from terminal_backends.credential_files import map_cache_path_to_container, to_agent_visible_cache_path  # health: allow PLC0415 -- load terminal registry only for local images
+        agent_path = (to_agent_visible_cache_path(image, task_id=task_id) if terminal_env("TERMINAL_ENV").strip().lower() == "docker"
+                      else map_cache_path_to_container(image, container_base=cache_base))
     except Exception as exc:
         logger.debug("Could not translate image cache path for backend: %s", exc)
         return raw

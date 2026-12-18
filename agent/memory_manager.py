@@ -19,10 +19,10 @@ from typing import Any, Callable, Dict, List, Optional
 
 from agent.redact import redact_for_egress
 
-from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
+from agent.memory_caller_scope import SessionHistory, bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
 # Moved to agent.memory_context / agent.memory_manager_tools / session_rules.turns; still importable here because agent.memory_manager is a public
 # module for plugins (hermes_cli/data/plugin_api.json).
-from agent.memory_context import StreamingContextScrubber, build_memory_context_block
+from agent.memory_context import StreamingContextScrubber, build_memory_context_block, provider_visible_messages
 from agent.memory_cron_retention import CronRunRetention
 from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
@@ -138,36 +138,11 @@ def _redact_for_provider(*values: Any, urls: bool = True) -> Any:
     return scrubbed[0] if len(scrubbed) == 1 else tuple(scrubbed)
 
 
-def _without_provider_invisible_display_data(messages: Any) -> Any:
-    """Copies of transcript rows without display-only text that must stay on the host."""
-    from agent.message_metadata import without_withheld_prompts
-
-    rows = without_withheld_prompts(messages)
-    if not isinstance(rows, list):
-        return rows
-    return [
-        {
-            **row,
-            "display_metadata": {
-                key: value
-                for key, value in row["display_metadata"].items()
-                if key not in {"display_text", "plugin_card"}
-            },
-        }
-        if (
-            isinstance(row, dict)
-            and isinstance(row.get("display_metadata"), dict)
-        )
-        else row
-        for row in rows
-    ]
-
-
 def _redact_messages_for_egress(messages: Optional[list[Any]]) -> Optional[list[Any]]:
     """Scrubbed copies of whole transcript rows safe to hand to a memory provider."""
     if messages is None:
         return None
-    return list(_redact_for_provider(_without_provider_invisible_display_data(messages)))
+    return list(_redact_for_provider(provider_visible_messages(messages)))
 
 
 class _StuckCallGate:
@@ -224,32 +199,6 @@ class _StuckCallGate:
                 state.pop(key, None)
 
 
-class _History:
-    def __init__(self, session_id: str, home: str) -> None:
-        self.session_id = session_id
-        self._scope = bound_scope(home, None)
-
-    def read(self, limit: int) -> tuple[tuple[str, str], ...]:
-        if type(limit) is not int or not 1 <= limit <= 100:
-            raise ValueError("Memory history limit must be between 1 and 100")
-        session_id = self.session_id
-        verified = caller_scope(self._scope, "memory history") if session_id else None
-        if verified is None:
-            return ()
-        from pathlib import Path
-        from persistence.conversation.messages import TranscriptRead
-        from persistence_assembly import open_persistence_reader, profile_scope, store_exists
-
-        scope = profile_scope(home=Path(verified["hermes_home"]))
-        if not store_exists(scope):
-            return ()
-        with open_persistence_reader(scope.profile_dir) as reader:
-            rows = reader.messages.read_transcript(session_id, TranscriptRead(limit=limit, latest=True))
-            texts = [(row.role, row.content) for row in rows if row.role in ("user", "assistant")
-                     and isinstance(row.content, str) and not row.display_kind]
-        return tuple(_redact_for_provider(texts))
-
-
 class MemoryManager:
     """Builtin provider (always first) plus at most one external provider.
 
@@ -293,7 +242,7 @@ class MemoryManager:
         # turn writes and recall must not reach the user's memory. "primary" until initialized, so the legacy
         # construction path keeps writing.
         self._agent_context = "primary"
-        self._history: _History | None = None
+        self._history: SessionHistory | None = None
         self._cron_retention = CronRunRetention()  # a quiet cron run hands nothing over (memory_cron_retention)
         self._tool_call_keywords_cache: dict[int, Optional[frozenset[str]]] = {}
 
@@ -793,8 +742,8 @@ class MemoryManager:
         parts = []
         checkpoint_succeeded = False
         messages, evidence_messages = _redact_for_provider(
-            _without_provider_invisible_display_data(messages or []),
-            _without_provider_invisible_display_data(evidence_messages),
+            provider_visible_messages(messages or []),
+            provider_visible_messages(evidence_messages),
         )
         for provider in self._providers:
             version = self._checkpoint_api_version(provider)
@@ -1024,7 +973,8 @@ class MemoryManager:
                 self._drop_provider(provider)
         if self._history is not None:
             self._history.session_id = ""
-        self._history = _History(session_id, kwargs["hermes_home"]) if self._agent_context == "primary" else None
+        self._history = (SessionHistory(session_id, kwargs["hermes_home"], _redact_for_provider)
+                         if self._agent_context == "primary" else None)
         if self._history is not None:
             store = SessionMemory(self._history.read)
             observers: list[MemoryProvider] = [

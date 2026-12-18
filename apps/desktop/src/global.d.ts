@@ -562,6 +562,9 @@ declare global {
         cancel: (id: string) => Promise<boolean>
       }
       openPreviewInBrowser?: (url: string) => Promise<void>
+      /** Chat attachment card's third action: launch a local file in Chrome
+       *  (falls back to the OS default browser when no Chromium is installed). */
+      openInChrome?: (target: string) => Promise<{ ok: boolean; error?: string }>
       fetchLinkTitle: (url: string) => Promise<string>
       /** A site's icon as a data URL, or '' when it has none we can read.
        *  Resolved and cached in the main process (electron/favicon.ts). */

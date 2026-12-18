@@ -2165,6 +2165,92 @@ async function openPreviewInBrowser(rawUrl: string) {
   return !(result.ok === false && result.reason === 'invalid')
 }
 
+// "Open in Chrome" for chat attachment cards. Reveal-in-folder and the in-app
+// preview do not cover the case a report actually needs: a real browser
+// context (devtools, print, extensions), and the OS default handler is not
+// always Chrome. Launch a Chromium binary explicitly; when none is installed
+// fall back to the OS association instead of failing the click.
+const CHROME_BINARIES = [
+  process.env.HERMES_CHROME_PATH,
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google\\Chrome\\Application\\chrome.exe') : null,
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome',
+  '/usr/bin/google-chrome-stable',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+].filter((candidate): candidate is string => Boolean(candidate))
+
+function resolveChromeBinary(): string | null {
+  for (const candidate of CHROME_BINARIES) {
+    try {
+      if (fs.existsSync(candidate)) {
+        return candidate
+      }
+    } catch {
+      // An unreadable candidate is not a match; keep looking.
+    }
+  }
+
+  return null
+}
+
+async function openInChrome(rawTarget: string): Promise<{ ok: boolean; error?: string }> {
+  const raw = String(rawTarget || '').trim()
+
+  if (!raw) {
+    return { ok: false, error: 'Empty target' }
+  }
+
+  let fileUrl: string
+
+  try {
+    if (/^file:/i.test(raw)) {
+      fileUrl = raw
+    } else {
+      const localPath = path.resolve(raw)
+
+      if (!fs.existsSync(localPath)) {
+        return { ok: false, error: `File not found: ${localPath}` }
+      }
+
+      fileUrl = pathToFileURL(localPath).href
+    }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+
+  const browser = resolveChromeBinary()
+
+  if (!browser) {
+    rememberLog('[chrome] no Chrome/Edge binary found; falling back to the OS default browser')
+
+    return (await openPreviewInBrowser(fileUrl)) ? { ok: true } : { ok: false, error: 'Invalid target' }
+  }
+
+  try {
+    const proc = spawn(browser, ['--new-window', fileUrl], { detached: true, stdio: 'ignore', windowsHide: true })
+
+    // 'error' fires only when the process could not be spawned at all.
+    proc.on('error', (error: Error) => rememberLog(`[chrome] launch failed: ${error.message}`))
+
+    try {
+      proc.unref()
+    } catch {
+      // unref can throw on an already-closed handle in some node versions
+    }
+
+    rememberLog(`[chrome] opened ${fileUrl}`)
+
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 // `file://` URLs come from the artifacts panel (the renderer can't open them
 // itself because Chromium blocks that navigation). Reveal the file in the
 // system file manager instead of dispatching to the OS file association:
@@ -16007,6 +16093,11 @@ ipcMain.handle('hermes:openPreviewInBrowser', async (_event, url) => {
     throw new Error('Invalid preview URL')
   }
 })
+
+// Chat attachment card: "Open in Chrome" (the third action beside reveal and
+// in-app preview). Returns the error text instead of throwing so the renderer
+// can toast it like the other card actions do.
+ipcMain.handle('hermes:openInChrome', async (_event, target) => openInChrome(String(target || '')))
 
 // User-configurable default project directory. The renderer reads this on
 // settings mount and seeds the value into the picker; writing back persists

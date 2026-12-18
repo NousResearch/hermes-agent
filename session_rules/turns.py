@@ -16,7 +16,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
-from session_rules.recovery import immediate_results, ordered_results, partial_batch_results
+from session_rules.recovery import immediate_results, project_partial_batches
 
 logger = logging.getLogger(__name__)
 
@@ -1617,24 +1617,15 @@ def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]
     repairs = 0
     pruned: list[dict] = []
     leading: list[dict] = []
-    rows = enumerate(messages)
-    for i, msg in rows:
+    for i, msg in enumerate(messages):
         if not (
             isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")
             and not _is_codex_interim(msg)
         ):
             pruned.append(msg)
             continue
-        answered, siblings = immediate_results(messages, i + 1)
+        answered, _ = immediate_results(messages, i + 1)
         kept_calls = [tc for tc in msg["tool_calls"] if tool_call_id_variants(tc) & answered]
-        pending = []
-        # A persisted sibling distinguishes a partially recorded batch from live work.
-        if (kept_calls and len(kept_calls) < len(msg["tool_calls"]) and msg.get(_DB_PERSISTED_MARKER)
-                and messages[i + 1].get(_DB_PERSISTED_MARKER)):
-            pending = list(partial_batch_results(msg["tool_calls"], answered))
-            repairs += len(pending)
-            answered.update(row["tool_call_id"] for row in pending)
-            kept_calls = [tc for tc in msg["tool_calls"] if tool_call_id_variants(tc) & answered]
         if len(kept_calls) != len(msg["tool_calls"]):
             repairs += 1
             if not kept_calls and not _msg_has_payload({k: v for k, v in msg.items() if k != "tool_calls"}):
@@ -1649,9 +1640,6 @@ def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]
             # marker, so pop it or the flush scan skips the dict and the DB keeps the old calls.
             msg.pop(_DB_PERSISTED_MARKER, None)
         pruned.append(msg)
-        if pending:
-            pending.extend(next(rows)[1] for _ in range(siblings))
-            pruned.extend(ordered_results(kept_calls, pending))
     _retire_leading_drops(pruned, leading)
     return pruned, repairs
 
@@ -1735,7 +1723,7 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
 
 
 _SEQUENCE_REPAIR_PASSES = (
-    _merge_consecutive_assistants, _drop_stray_tool_results, _prune_unanswered_tool_calls,
+    project_partial_batches, _merge_consecutive_assistants, _drop_stray_tool_results, _prune_unanswered_tool_calls,
     _merge_consecutive_users,
 )
 
@@ -1760,7 +1748,7 @@ def repair_message_sequence(agent, messages: list[dict]) -> int:
     Providers require strict alternation after the system message (violations: silent empty
     responses or 400s); this is the pre-call belt for host-fed, resumed or replayed histories.
     Passes in order: decode any sentinel-encoded multimodal rows (so an image is not merged as text);
-    merge consecutive assistant turns (BEFORE orphan detection so the merged tool_call-id union is
+    project missing effects from durable batches; merge consecutive assistants (so the tool_call-id union is
     known); drop stray tool results; prune unanswered tool_calls; merge consecutive user turns. A user
     turn directly after an assistant turn is valid and left alone.
     """

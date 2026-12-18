@@ -5,8 +5,6 @@ No test pretends to be on Windows: elevation is a host fact the functions take a
 process_is_elevated probe stands in for it on a production path), and only the native writer
 (``_grant_with_pywin32``) is replaced, to record what an elevated grant would have touched."""
 import os
-import time
-from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -200,56 +198,6 @@ def test_tree_grant_is_a_noop_unelevated(tmp_path, monkeypatch):
     monkeypatch.setattr(hermes_dir_acl, "_grant_with_pywin32", lambda *_a, **_k: pytest.fail("granted"))
     assert hermes_dir_acl.grant_tree_user_access(tmp_path, elevated=False) == (0, [], [])
     assert hermes_dir_acl.grant_tree_user_access(tmp_path) == (0, [], [])  # the probe off an elevated Windows host
-
-
-@pytest.mark.parametrize("stage", ["streamed walk", "directory listing", "link map", "subprocess wait"])
-def test_tree_grant_deadline_bounds_every_stage(tmp_path, monkeypatch, stage):
-    """#143124: the budget is an upper bound only if every stage stops at it. The walk was list()ed
-    (~1.6 GB) before the first grant; a directory was listed and sorted whole before one check; the
-    icacls fallback's link map and its whoami/icacls waits (30/60 s each) ignored it."""
-    monkeypatch.setattr(hermes_dir_acl, "_grant_with_pywin32", lambda *_a, **_k: False)
-    if stage == "streamed walk":
-        seen = []
-
-        def walk(_root, _skipped):
-            for i in range(5000):
-                seen.append(i)
-                yield tmp_path / f"e{i}", False
-
-        monkeypatch.setattr(hermes_dir_acl, "iter_tree_without_reparse_points", walk)
-        with pytest.raises(hermes_dir_acl.AclGrantDeferred):
-            hermes_dir_acl.grant_tree_user_access(tmp_path, elevated=True, deadline=time.monotonic() - 1)
-        assert len(seen) == 1  # one yielded entry, not the whole tree materialised first
-    elif stage == "directory listing":
-        home = tmp_path / "home"
-        home.mkdir()
-        for i in range(50):
-            (home / f"link{i}").symlink_to(tmp_path, target_is_directory=True)
-        clock = iter([0.0, 0.0])  # the root's grant happens inside the budget, then it is spent
-        monkeypatch.setattr(hermes_dir_acl, "time", SimpleNamespace(monotonic=lambda: next(clock, 1_000.0)))
-        checked = []
-        real_check = hermes_dir_acl.is_reparse_point
-        monkeypatch.setattr(hermes_dir_acl, "is_reparse_point", lambda p: checked.append(p) or real_check(p))
-        with pytest.raises(hermes_dir_acl.AclGrantDeferred) as deferred:
-            hermes_dir_acl.grant_tree_user_access(home, elevated=True, deadline=500.0)
-        assert deferred.value.granted == 1  # the root, granted before the budget ran out
-        assert len(checked) < 50, "the listing stopped at the deadline instead of checking every link"
-    elif stage == "link map":
-        root = tmp_path / "home"
-        with pytest.raises(hermes_dir_acl.AclGrantDeferred):
-            hermes_dir_acl._link_ancestor_dirs(root, {root / f"l{n}" for n in range(1000)}, time.monotonic() - 1)
-    else:
-        waits = []
-        monkeypatch.setattr(hermes_dir_acl.subprocess, "run", lambda argv, **kw: waits.append(kw["timeout"]) or
-                            SimpleNamespace(stdout='"h\\u","S-1-5-21-1"'))
-        hermes_dir_acl._whoami_sid.cache_clear()
-        token = hermes_dir_acl._walk_deadline.set(time.monotonic() + 5)
-        try:
-            hermes_dir_acl._grant_with_icacls(tmp_path / "f", False, expected=str(tmp_path / "f"))
-        finally:
-            hermes_dir_acl._walk_deadline.reset(token)
-            hermes_dir_acl._whoami_sid.cache_clear()
-        assert len(waits) == 2 and max(waits) <= 5  # whoami and icacls, clamped to what is left
 
 
 @pytest.mark.parametrize("shape", ["symlink-only", "symlink-before-a-file", "hardlink-only", "nested-hardlink"])

@@ -189,48 +189,6 @@ def _grant_with_pywin32(path: Path, is_dir: bool, expected: str | None = None) -
         handle.Close()
 
 
-def filtered_token_unusable(paths: list[Path]) -> list[Path] | None:
-    """Which of *paths* this user's filtered (non-elevated) token could not read and write, by the
-    kernel's own ``AccessCheck`` against each entry's security descriptor. The token stands in for
-    UAC's filtered twin the way the Windows tests build it: Administrators deny-only, every
-    privilege but SeChangeNotify removed. None when it cannot be answered (no pywin32, any error)."""
-    try:
-        import ntsecuritycon as con
-        import win32api
-        import win32file
-        import win32security
-    except ImportError:
-        return None
-    info = win32security.OWNER_SECURITY_INFORMATION | win32security.GROUP_SECURITY_INFORMATION \
-        | win32security.DACL_SECURITY_INFORMATION
-    want = con.FILE_GENERIC_READ | con.FILE_GENERIC_WRITE
-    mapping = (con.FILE_GENERIC_READ, con.FILE_GENERIC_WRITE, con.FILE_GENERIC_EXECUTE, con.FILE_ALL_ACCESS)
-    try:
-        process = win32security.OpenProcessToken(
-            win32api.GetCurrentProcess(), win32security.TOKEN_DUPLICATE | win32security.TOKEN_QUERY)
-        admins = win32security.ConvertStringSidToSid("S-1-5-32-544")
-        restricted = win32security.CreateRestrictedToken(
-            process, win32security.DISABLE_MAX_PRIVILEGE, [(admins, 0)], None, None)
-        token = win32security.DuplicateToken(restricted, win32security.SecurityIdentification)
-        unusable = []
-        for path in paths:
-            handle = win32file.CreateFile(str(path), _READ_CONTROL, _FILE_SHARE_ALL, None, _OPEN_EXISTING,
-                                          _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT, None)
-            try:
-                descriptor = win32security.GetKernelObjectSecurity(handle, info)
-            finally:
-                handle.Close()
-            # The pair is the access status and the granted mask: a refusal is (0, 0), a grant
-            # carries the mask, so its larger value decides without relying on the pair's order.
-            first, second = win32security.AccessCheck(descriptor, token, want, mapping)[:2]
-            if max(first, second) & want != want:
-                unusable.append(path)
-        return unusable
-    except Exception as exc:  # health: allow BLE001 -- pywintypes.error is not an OSError; unknown, not unusable
-        log.debug("Could not check the filtered token's access: %s", exc)
-        return None
-
-
 @functools.lru_cache(maxsize=1)
 def _whoami_sid() -> str:
     whoami = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
@@ -429,65 +387,63 @@ def _bounded_timeout(default: float) -> float:
     return min(default, left)
 
 
-#: Bound on the working set :func:`grant_tree_user_access` grants before the bulk walk.
-_WORKING_SET_CAP = 5_000
-
-
-def working_set(root: Path, names: tuple[str, ...], truncated: list[Path] | None = None,
-                ) -> list[tuple[Path, bool]]:
-    """*root*, every entry directly in it, and every entry directly in each dir *names* lists
-    under it, never a link: the bounded set a non-elevated Hermes needs to start, granted (and
-    checked) before the bulk walk. Each of those dirs gets its own share of
-    :data:`_WORKING_SET_CAP`, so a huge ``logs`` cannot crowd out ``sessions``; a dir whose
-    share ran out is appended to *truncated* (its remaining entries are left to the bulk walk)."""
-    entries: list[tuple[Path, bool]] = [(root, True)]
-    share = _WORKING_SET_CAP // (1 + len(names))
-
-    def add_children(directory: Path) -> None:
-        taken = 0
-        try:
-            with os.scandir(directory) as listing:
-                for entry in listing:
-                    if taken >= share:
-                        if truncated is not None:
-                            truncated.append(directory)
-                        return
-                    child = Path(entry.path)
-                    if not is_reparse_point(child):
-                        entries.append((child, child.is_dir()))
-                        taken += 1
-        except OSError:
-            pass
-
-    add_children(root)
+def _named(root: Path, names: tuple[str, ...], deadline: float | None, listed: list[str]) -> Iterator[Path]:
+    """The paths *names* spells under *root* (``""`` is *root*; ``"dir/*"`` is every entry directly
+    in ``dir``, listed one at a time against *deadline*, and appended to *listed* once done)."""
     for name in names:
-        directory = root / name
-        if directory.is_dir() and not is_reparse_point(directory):
-            add_children(directory)
-    return entries
+        if not name.endswith("/*"):
+            yield root / name if name else root
+            continue
+        listed.append(name)  # a missing or unlistable dir has nothing left to grant
+        directory = root / name[:-2]
+        if is_reparse_point(directory) or not directory.is_dir():
+            continue
+        try:
+            listing = os.scandir(directory)
+        except OSError:
+            continue
+        listed.pop()
+        with listing:
+            for entry in listing:
+                if _past(deadline):
+                    raise AclGrantDeferred(0, [], [])
+                yield Path(entry.path)
+        listed.append(name)
 
 
-def _grant_working_set(root: Path, real_root: str, names: tuple[str, ...],
-                       deadline: float | None) -> tuple[list[Path], set[Path]]:
-    """Grant :func:`working_set` first; return ``(left, done)``: the entries it left ungranted
-    (failed, or not reached by *deadline*) and the ones it granted, which the bulk walk then skips.
-    A link is refused and skipped, as in the bulk walk."""
-    entries = working_set(root, names)
+def _grant_named(root: Path, real_root: str, names: tuple[str, ...], deadline: float | None,
+                 ) -> tuple[list[Path], set[Path]]:
+    """Grant the named paths first; ``(left, done)``: those that exist and did not get their grant
+    (failed, or not reached by *deadline*), and those that did (the bulk walk skips them). A link
+    is refused, as in the bulk walk; a missing path is nothing to grant."""
     left: list[Path] = []
     done: set[Path] = set()
-    for index, (path, is_dir) in enumerate(entries):
-        try:
+    pending = [root / n if n else root for n in names if not n.endswith("/*")]
+    listed: list[str] = []
+    try:
+        for path in _named(root, names, deadline, listed):
+            if not os.path.lexists(path):
+                if path in pending:
+                    pending.remove(path)
+                continue
             if _past(deadline):
                 raise AclGrantDeferred(0, [], [])
-            _grant(path, is_dir, os.path.join(real_root, *path.relative_to(root).parts))
-        except ReparsePointRefused:
-            continue
-        except AclGrantDeferred:
-            return left + [p for p, _ in entries[index:]], done
-        except Exception:  # health: allow BLE001 -- pywintypes.error is not an OSError; reported as left
-            left.append(path)
-        else:
-            done.add(path)
+            try:
+                _grant(path, path.is_dir(), os.path.join(real_root, *path.relative_to(root).parts))
+            except ReparsePointRefused:
+                pass
+            except AclGrantDeferred:
+                raise
+            except Exception:  # health: allow BLE001 -- pywintypes.error is not an OSError; reported as left
+                left.append(path)
+            else:
+                done.add(path)
+            if path in pending:
+                pending.remove(path)
+    except AclGrantDeferred:
+        left += [p for p in pending if os.path.lexists(p)]
+        left += [root / n[:-2] for n in names
+                 if n.endswith("/*") and n not in listed and (root / n[:-2]).is_dir()]
     return left, done
 
 
@@ -512,10 +468,10 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     *progress*, when given, is called as ``(granted, skipped, failed)`` every
     ``_TREE_GRANT_PROGRESS_EVERY`` grants so a long repair can say it is moving.
 
-    *first* names the dirs whose direct entries, with *root* and its own direct entries, are granted
-    before the bulk walk (:func:`working_set`): the walk's order is the file system's, so without it
-    a deadline could expire in a cache while ``sessions`` or ``gateway-locks`` stayed unusable. A
-    deferral then carries the working-set entries left ungranted as ``essentials``.
+    *first* names paths under *root* (``""`` is *root*, ``"dir/*"`` the entries directly in ``dir``)
+    granted before the bulk walk: the walk's order is the file system's, so without it a deadline
+    could expire in a cache while ``sessions`` or ``gateway-locks`` stayed unusable. A deferral
+    carries the named paths left ungranted as ``essentials``.
 
     Returns ``(granted, skipped, failed)``: *skipped* are the reparse points (and hard-linked files)
     that were neither granted nor entered, *failed* the ``(path, reason)`` grants that raised. A
@@ -534,7 +490,7 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     done: set[Path] = set()
     try:
         if first:
-            essentials, done = _grant_working_set(root, real_root, first, deadline)
+            essentials, done = _grant_named(root, real_root, first, deadline)
             walk = (entry for entry in walk if entry[0] not in done)
         try:
             granted, skipped, failed = _grant_entries_streaming(
@@ -584,7 +540,7 @@ class AclGrantDeferred(RuntimeError):
         self.granted = granted
         self.skipped = skipped
         self.failed = failed
-        self.essentials: list[Path] = []  # working-set entries left ungranted (grant_tree_user_access)
+        self.essentials: list[Path] = []  # named paths left ungranted (grant_tree_user_access first=)
 
 
 class _NativeWriterMissing(Exception):

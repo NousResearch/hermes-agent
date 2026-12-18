@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -95,37 +96,80 @@ def test_repair_that_repaired_nothing_stays_owed(monkeypatch, tmp_path):
 
 
 
-def _budget_after(monkeypatch, granted, grants: int) -> None:
-    """The repair's budget runs out once *grants* grants were written (a stand-in clock)."""
-    monkeypatch.setattr(hermes_dir_acl, "time", SimpleNamespace(
-        monotonic=lambda: 0.0 if len(granted) < grants else float("inf")))
 
-
-def test_deferred_repair_grants_essentials_first_and_skips_only_its_update(monkeypatch, tmp_path, capsys):
-    """#143124 review: the walk's order is the file system's, so a budget could expire in a cache
-    with ``sessions`` / ``gateway-locks`` unusable; and a sibling step's failure re-ran the tail,
-    paying the budget again for the same update. A closed stderr must not abort the repair."""
-    from hermes_cli import venv_sync
+@pytest.mark.parametrize("case", ["named first, one deferral per update", "a named path left keeps it owed",
+                                  "deadline: directory of links", "deadline: named listing",
+                                  "deadline: link map", "deadline: subprocess waits"])
+def test_repair_budget_grants_startup_paths_first_and_bounds_every_stage(monkeypatch, tmp_path, capsys, case):
+    """#143124 review: the walk's order is the file system's, so the named startup paths are granted
+    first and the step succeeds only when each got its grant; a deferral is recorded per update, so a
+    sibling step's failure re-running the tail does not pay the budget again; a closed stderr never
+    aborts it; and every enumeration (links included), the link map and the subprocess waits stop at
+    the deadline."""
+    from hermes_cli import update_receipt
 
     home = tmp_path / "home"
-    for name in ("zzz-cache/a", "sessions/2026", "gateway-locks", "logs"):
-        (home / name).mkdir(parents=True)
-    for i in range(50):
-        (home / "zzz-cache" / "a" / f"f{i}").write_bytes(b"x")
-    (home / "gateway-locks" / "old.lock").write_text("{}")
-    (home / "sessions" / "sessions.json").write_text("{}")
+    (home / "zzz-cache").mkdir(parents=True)
     granted, _runs = _fake_elevated(monkeypatch, tmp_path)
-    essentials = {str(home / p) for p in ("", "zzz-cache", "sessions", "gateway-locks", "logs", "sessions/2026",
-                                          "sessions/sessions.json", "gateway-locks/old.lock")}
-    _budget_after(monkeypatch, granted, len(essentials))
-    pending = tmp_path / "state" / "source-completion-pending"
-    pending.parent.mkdir()
-    pending.write_text("x")
-    monkeypatch.setattr(venv_sync, "completion_pending_path", lambda _root: pending)
+    if case.startswith("deadline: directory") or case.startswith("deadline: named"):
+        where = home / ("gateway-locks" if "named" in case else "zzz-cache")
+        where.mkdir(exist_ok=True)
+        for i in range(300):
+            (where / f"link{i}").symlink_to(tmp_path, target_is_directory=True)
+        checked = []
+        real = hermes_dir_acl.is_reparse_point
+        monkeypatch.setattr(hermes_dir_acl, "is_reparse_point", lambda p: checked.append(p) or real(p))
+        monkeypatch.setattr(hermes_dir_acl, "time", SimpleNamespace(
+            monotonic=lambda: 0.0 if len(checked) < 20 else float("inf")))
+        if "named" in case:  # the token locks' listing did not finish: a named path is left
+            with pytest.raises(RuntimeError, match="may not be able to use"):
+                maint.repair_windows_home_acl(budget_s=60)
+        else:  # the bulk walk's listing stops; the named paths had their grants
+            maint.repair_windows_home_acl(budget_s=60)
+        assert len(checked) < 40, "an enumeration ran past the deadline"
+        return
+    if case == "deadline: link map":
+        with pytest.raises(hermes_dir_acl.AclGrantDeferred):
+            hermes_dir_acl._link_ancestor_dirs(home, {home / f"l{n}" for n in range(1000)}, time.monotonic() - 1)
+        return
+    if case == "deadline: subprocess waits":
+        waits = []
+        monkeypatch.setattr(hermes_dir_acl.subprocess, "run", lambda argv, **kw: waits.append(kw["timeout"]) or
+                            SimpleNamespace(stdout='"h\\\\u","S-1-5-21-1"'))
+        hermes_dir_acl._whoami_sid.cache_clear()
+        token = hermes_dir_acl._walk_deadline.set(time.monotonic() + 5)
+        try:
+            hermes_dir_acl._grant_with_icacls(home / "f", False, expected=str(home / "f"))
+        finally:
+            hermes_dir_acl._walk_deadline.reset(token)
+            hermes_dir_acl._whoami_sid.cache_clear()
+        assert len(waits) == 2 and max(waits) <= 5  # whoami and icacls, clamped to what is left
+        return
+    for name in ("sessions", "gateway-locks", "logs"):
+        (home / name).mkdir()
+    for name in ("config.yaml", "state.db", "sessions/sessions.json", "gateway-locks/old.lock", "logs/gateway.log"):
+        (home / name).write_text("{}")
+    for i in range(30):
+        (home / "zzz-cache" / f"f{i}").write_bytes(b"x")
+    named = {str(home / p).rstrip(os.sep) for p in ("", "config.yaml", "state.db", "sessions", "sessions/sessions.json",
+                                                    "gateway-locks", "gateway-locks/old.lock", "logs", "logs/gateway.log")}
+    budget = len(named) if case.startswith("named first") else 2
+    monkeypatch.setattr(hermes_dir_acl, "time", SimpleNamespace(
+        monotonic=lambda: 0.0 if len(granted) < budget else float("inf")))
+    if case == "a named path left keeps it owed":
+        with pytest.raises(RuntimeError, match="may not be able to use"):
+            maint.repair_windows_home_acl(budget_s=60)
+        assert "Hermes needs to start" in capsys.readouterr().err
+        return
+    monkeypatch.setattr(update_receipt, "current_correlation_id", lambda: "update-1")
+    record = tmp_path / "state" / "windows-acl-repair-deferred"
+    record.parent.mkdir()
+    monkeypatch.setattr("hermes_cli.venv_sync.completion_pending_path",
+                        lambda _root: record.with_name("source-completion-pending"))
 
-    maint.repair_windows_home_acl(budget_s=60)  # deferred: returns, never raises
+    maint.repair_windows_home_acl(budget_s=60)  # deferred after the named paths: returns
 
-    assert {p.rstrip(os.sep) for p in granted} == {p.rstrip(os.sep) for p in essentials}
+    assert {p.rstrip(os.sep) for p in granted} == named
     err = capsys.readouterr().err
     assert "stopped at its" in err and "/T" not in err  # never advise a junction-following icacls /T
 
@@ -138,18 +182,7 @@ def test_deferred_repair_grants_essentials_first_and_skips_only_its_update(monke
 
     monkeypatch.setattr("sys.stderr", Closed())
     maint.repair_windows_home_acl(budget_s=60)  # a tail retry of the same update: skipped
-    assert len(granted) == len(essentials)
-    os.utime(pending, ns=(1, 1))  # the next update re-arms the marker
-    maint.repair_windows_home_acl(budget_s=0)  # runs again (unbounded here), despite the closed stderr
-    assert len(granted) > len(essentials)
-
-
-def test_deferral_that_left_an_essential_unusable_fails_the_step(monkeypatch, tmp_path, capsys):
-    """Running out of budget before what Hermes needs to start is usable is a failure, not success."""
-    (tmp_path / "home" / "sessions").mkdir(parents=True)
-    granted, _runs = _fake_elevated(monkeypatch, tmp_path)
-    _budget_after(monkeypatch, granted, 0)
-
-    with pytest.raises(RuntimeError, match="cannot use"):
-        maint.repair_windows_home_acl(budget_s=60)
-    assert "Hermes needs to start" in capsys.readouterr().err
+    assert len(granted) == len(named)
+    monkeypatch.setattr(update_receipt, "current_correlation_id", lambda: "update-2")
+    maint.repair_windows_home_acl(budget_s=0)  # the next update resumes, despite the closed stderr
+    assert len(granted) > len(named)

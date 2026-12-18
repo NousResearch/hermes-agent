@@ -149,18 +149,12 @@ class GatewayTurnPersistenceMixin:
                 _platform_name, source.chat_id or "unknown",
             )
 
-        # "(empty)" = the model produced no visible content after exhausting all retries. One
-        # text with the CLI explainer and the desktop (agent/turn_explainers.py) so the user
-        # reads the same words on every surface.
         if not automatic_notices_allowed(source) and (response == "(empty)" or agent_result.get("failed")):
             # A failed or empty turn's text is runtime failure copy, never the model's answer: a bot
             # peer would take it as a message to answer (#137027).
             response = ""
-        if response == "(empty)" and not _intentional_silence:
-            from agent.turn_explainers import EMPTY_RESPONSE_EXPLANATION
-
-            _model = str(agent_result.get("model") or "").strip() or t("gateway.errors.empty_response_model_label")
-            response = t("gateway.shared.warn_passthrough", error=EMPTY_RESPONSE_EXPLANATION.format(model=_model))
+        elif automatic_notices_allowed(source) and not _intentional_silence:
+            response = _present_empty_turn(agent_result, response)
         agent_messages = agent_result.get("messages", [])
         logger.info(
             "response ready: platform=%s chat=%s session=%s time=%.1fs api_calls=%d response=%d chars",
@@ -1014,3 +1008,22 @@ class GatewayTurnPersistenceMixin:
             _quick_key or "?", run_generation,
         )
         self._pop_post_delivery_callback(self._delivery_adapter_for(source), _quick_key, run_generation)
+
+
+def _present_empty_turn(agent_result, response: str) -> str:
+    """Chat notice for a turn that ended without a final answer; any other text passes through.
+
+    An exact ``empty_response_exhausted`` terminal (the ``(empty)`` sentinel, or exactly the canonical
+    explainer) says the model gave no *final* reply: earlier commentary may already be on screen. The
+    agent result is untouched because cron, memory and API status match on its canonical text.
+    """
+    from agent.turn_explainers import is_turn_explainer_reply
+
+    model = str(agent_result.get("model") or "")
+    exhausted = agent_result.get("turn_exit_reason") == "empty_response_exhausted" and (
+        response == "(empty)" or is_turn_explainer_reply(response, "empty_response_exhausted", model=model))
+    if not exhausted and response != "(empty)":
+        return response
+    key = "gateway.errors.empty_response_final" if exhausted else "explainer.empty_response"
+    model = model.strip() or t("gateway.errors.empty_response_model_label")
+    return t("gateway.shared.warn_passthrough", error=t(key, model=model))

@@ -708,13 +708,13 @@ def forget_driven_daemons(daemons) -> list[tuple[str, ...]]:
         return [d for d in daemons if _driven_daemons.pop(d, None) is not None]
 
 
-# Daemon identity -> the lock a teardown's stop and a call's registration of that daemon share.
-_daemon_locks: dict[tuple[str, ...], threading.Lock] = {}
+# Striped locks a teardown's stop and a call's registration of the same daemon share: a fixed pool, so a
+# long-lived gateway does not keep one per session name it ever saw.
+_DAEMON_LOCKS = tuple(threading.Lock() for _ in range(64))
 
 
 def _daemon_lock(daemon: tuple[str, ...]) -> threading.Lock:
-    with _driven_daemons_lock:
-        return _daemon_locks.setdefault(daemon, threading.Lock())
+    return _DAEMON_LOCKS[hash(daemon) % len(_DAEMON_LOCKS)]
 
 
 def register_driven_daemon(daemon: tuple[str, ...]) -> None:

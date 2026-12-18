@@ -13,7 +13,8 @@ import { PROVIDER_PREVIEW_KEY, type useProviderCatalog, type useProviderUpdates 
 export function ProviderActions({ entry, onAction, disabled }: { entry: CatalogEntry; onAction: (entry: CatalogEntry, action: CatalogAction) => void; disabled: boolean }) {
   const { t } = useI18n()
   const c = t.catalog.provider
-  const actions = entry.management?.actions ?? entry.provider!.actions
+  // Search can advertise update before inventory joins. Only management has a check verdict.
+  const actions = entry.management?.actions ?? entry.provider!.actions.filter(action => action !== 'update')
 
   return <span className="inline-flex flex-wrap gap-2">{actions.map(action => <Button
     aria-label={action === 'install' ? `${t.catalog.install} ${entry.name}` : c.review(c.actions[action])}

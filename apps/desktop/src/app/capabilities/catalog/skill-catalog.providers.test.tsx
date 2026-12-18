@@ -1095,6 +1095,58 @@ async function checkRequested() {
   await waitFor(() => expect(api.mock.calls.some(([request]) => request.path === '/api/skills/hub/updates')).toBe(true))
 }
 
+function expectUninstallOnly(surface: HTMLElement) {
+  expect(within(surface).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
+  expect(within(surface).queryByRole('button', { name: 'Review update' })).toBeNull()
+  expect(within(surface).queryByText('Update')).toBeNull()
+}
+
+it.each(['unjoined', 'unsupported', 'positive'])('waits for a checked update despite advertised search actions: %s', async scenario => {
+  const item = search.results[0]
+  searchResponse = { ...search, results: [{ ...item, provider: { ...item.provider, managed_state: 'installed', actions: ['update', 'uninstall'] } }] }
+  const original = api.getMockImplementation()!
+  let answer!: (result: unknown) => void
+  api.mockImplementation(request => request.path.endsWith('/updates') ? new Promise(resolve => { answer = resolve }) : original(request))
+  const page = (pending: boolean, skills: SkillInfo[]) => (
+    <QueryClientProvider client={queryClient}><SkillCatalog installedPending={pending} profile={profile} renderInstalledDetail={() => null} skills={skills} /></QueryClientProvider>
+  )
+  const view = render(page(scenario !== 'unjoined', []))
+  const card = await teamCard()
+  expectUninstallOnly(card)
+  fireEvent.click(within(card).getByRole('button', { name: 'Example skill' }))
+  const detail = await screen.findByRole('dialog')
+  expectUninstallOnly(detail)
+  expect(requests('updates')).toHaveLength(0)
+  expect(requests('review')).toHaveLength(0)
+
+  if (scenario === 'unjoined') { return }
+
+  view.rerender(page(false, [managedAtLatest()]))
+  await checkRequested()
+  expectUninstallOnly(detail)
+  expect(requests('review')).toHaveLength(0)
+  fireEvent.click(within(detail).getAllByRole('button', { name: 'Close' })[0])
+  expectUninstallOnly(await teamCard())
+
+  if (scenario === 'unsupported') {
+    await act(async () => answer({ updates: [], provider_errors: [{ source: source.id, code: 'unsupported', message: 'Unsupported check.' }] }))
+    await screen.findByText('Unsupported check.')
+    expectUninstallOnly(await teamCard())
+    expect(requests('review')).toHaveLength(0)
+    return
+  }
+
+  reviewResponse = { ...review, action: 'update', version: '2' }
+  await act(async () => answer(updatesReady))
+  const joined = await teamCard()
+  await within(joined).findByText('Update')
+  expect(within(joined).getByRole('button', { name: 'Review update' })).toBeTruthy()
+  fireEvent.click(within(joined).getByRole('button', { name: 'Example skill' }))
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Review update' }))
+  await screen.findByRole('button', { name: 'Confirm update' })
+  expect(requests('review').map(([request]) => request.body)).toEqual([{ identifier, action: 'update', version: '2' }])
+})
+
 it('offers no update for a managed install the provider check reports current', async () => {
   setup([managedAtLatest()])
   const card = await teamCard()

@@ -277,12 +277,20 @@ def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeRep
     block = config.get('model') if isinstance(config.get('model'), dict) else {}
     if runtime.provider != provider or (runtime.base_url or '').rstrip('/') != url.rstrip('/'):
         return None
+    mode = block.get('api_mode') or runtime.api_mode
     if provider == 'openai-codex':
         from hermes_cli.runtime_provider import _pool_entry_mode_and_url
         _, configured = _pool_entry_mode_and_url(provider, None, block, model, '')
     else:
+        from hermes_cli.runtime_provider import _detect_api_mode_for_url
+        from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+        # The named runtime resolves both api_mode and transport on the selected entry,
+        # not on the model block. Changing only the protocol leaves the saved URL intact.
+        entry = _get_named_custom_provider(provider, config=config, resolve_credentials=False)
         configured = _configured_url(config, provider, launch_url)
-    if configured.rstrip('/') != url.rstrip('/') or (block.get('api_mode') or runtime.api_mode) != runtime.api_mode:
+        if entry:
+            mode = entry.get('api_mode') or _detect_api_mode_for_url(configured) or 'chat_completions'
+    if configured.rstrip('/') != url.rstrip('/') or mode != runtime.api_mode:
         return None
     route = SimpleNamespace(provider=provider, base_url=url, model=model, api_mode=runtime.api_mode)
     return _policy_replay(authority, policy, route, config)

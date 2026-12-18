@@ -243,6 +243,33 @@ async def test_idle_meter_follows_checkpoint_replay_and_the_owners_live_opt_out(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('field', ['api_mode', 'transport'])
+async def test_idle_checkpoint_follows_named_transport_at_the_same_endpoint(owner, field):
+    route = {'model': 'gpt-5.6', 'provider': 'work', 'base_url': 'https://api.openai.com/v1'}
+    entry = {'base_url': route['base_url'], field: 'codex_responses'}
+    config = {'model': {'default': route['model'], 'provider': 'work', 'context_length': 32000},
+              'providers': {'work': entry}, 'compression': {'codex_responses_native': True}}
+    profile = owner.home / 'config.yaml'
+    profile.write_text(json.dumps(config))
+    sid, stored = await _agentless_session(owner, 'named', {'version': 'v', 'tools': []}, follow_profile_config=True)
+    db = owner.authority.persistence
+    db.sessions.patch_model_config(stored, {'gateway_runtime': {**route, 'api_mode': 'codex_responses'},
+                                            '_context_route': route})
+    seed_messages(db, stored,
+                  {'role': 'assistant', 'content': 'old output ' * 24000},
+                  {'role': 'assistant', 'content': 'done', 'codex_reasoning_items': [
+                      {'type': 'compaction', 'encrypted_content': 'opaque', '_issuer_kind': 'other:' + route['base_url'],
+                       '_issuer_model': route['model']}]},
+                  {'role': 'user', 'content': 'next'})
+    compact = await owner.call('session.context_breakdown', session_id=sid)
+    assert 0 < compact['estimated_total'] < 8000
+    entry[field] = 'chat_completions'
+    profile.write_text(json.dumps(config))
+    full = await owner.call('session.context_breakdown', session_id=sid)
+    assert full['estimated_total'] > 32000
+
+
+@pytest.mark.asyncio
 async def test_resident_meter_refreshes_the_owners_policy_without_mutating_the_agent(owner, monkeypatch):
     from agent import system_prompt
     from agent.context_compressor import ContextCompressor

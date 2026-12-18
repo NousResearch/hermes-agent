@@ -509,6 +509,25 @@ hermes sessions export --format md --session-id 20250305_091523_a1b2c3d4 --delet
 
 Markdown/QMD export writes one `.md` or `.qmd` file per exported session plus a `manifest.jsonl` with the file path, message count, lineage ids, and SHA-256. Bulk export requires at least one filter; a bare bulk export is refused. `--delete-after-verified` is intentionally limited to `--session-id` and requires `--yes`. Because deleting a parent session also removes its delegate/subagent sessions, this mode exports and verifies each delegate in a separate file before deleting anything. Markdown/QMD files hold the full history shown by the session, including turns archived by in-place compaction. Deletion compares that exact display transcript and the delegate set again inside the same database transaction that performs the delete; any intervening append, rewrite, rewind, compaction, or delegate change refuses deletion. The same display-history rule applies to `--format html`, `--only user-prompts` (with either Markdown or JSONL output), and `/save md|html`. Full-session JSON/JSONL exports (`hermes sessions export` without `--only`) and `/save json` (CLI, messaging, TUI, Desktop) are backups of every stored row, archived rows included (see [Export Sessions](#export-sessions)). `--redact` scrubs secrets (API keys, tokens, credentials) from message content and tool output before writing — recommended for any export you plan to share.
 
+### Review and Revoke Shared Links
+
+When a sharing plugin publishes a chat (the catalog's Session Share plugin turns `/share` into a
+secret GitHub gist), Desktop lists every link that agent published under **Settings → Sessions →
+Shared links**: where it lives, who can open it (a secret gist opens for anyone with the URL),
+when it was shared, and whether it still opened the last time you pressed **Check**.
+
+- **Revoke** deletes the public copy through the provider (Session Share uses your own `gh`
+  login). Select several links and revoke them together. A link the provider could not delete,
+  for example because GitHub was unreachable, stays shared, stays selected and shows why; press
+  **Retry failed** (or **Retry** on its row) when the provider is back.
+- **Forget** removes only this computer's record. The link keeps working for anyone who has it.
+- Anyone who already opened a link may have saved a copy. Revoking cannot remove those copies.
+
+Each agent sees and revokes only its own links: the list reads that agent's
+`plugin-data/<plugin>/` records, and a request naming a link another agent shared changes
+nothing. The same actions are available over HTTP at `GET /api/shared-links` and
+`POST /api/shared-links/{revoke,verify,forget}` with `{"items": [{"provider", "remote_id"}]}`.
+
 ### Delete a Session
 
 ```bash

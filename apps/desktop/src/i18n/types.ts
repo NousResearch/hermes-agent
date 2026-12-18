@@ -1845,6 +1845,39 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     sessions: {
       loading: string
+      /** Settings → Sessions → Shared links (chats published with a sharing plugin). */
+      sharedLinks: {
+        title: string
+        intro: string
+        emptyTitle: string
+        emptyDesc: string
+        unsupported: string
+        failedLoad: string
+        selectAll: string
+        revoke: string
+        retry: string
+        retryFailed: string
+        check: string
+        checkFailed: string
+        forget: string
+        forgetTitle: string
+        forgetBody: string
+        forgetFailed: string
+        revokeFailed: string
+        recipientCopies: string
+        statusShared: string
+        statusRevoked: string
+        verifiedLive: string
+        verifiedGone: string
+        audienceLink: string
+        revokeConfirmTitle: (n: number) => string
+        revokeSelected: (n: number) => string
+        revokedCount: (n: number) => string
+        partialFailure: (failed: number, total: number) => string
+        lastError: (message: string) => string
+        chats: (n: number) => string
+        select: (id: string) => string
+      }
       archivedTitle: string
       archivedIntro: string
       emptyArchivedTitle: string

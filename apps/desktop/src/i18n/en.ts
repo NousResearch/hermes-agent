@@ -39,6 +39,7 @@ import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
 import { enReportExport } from './en_report_export'
 import { enSandbox } from './en_sandbox'
+import { enSharedLinks } from './en_shared_links'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
@@ -2024,6 +2025,7 @@ export const en: Translations = {
     sessions: {
       loading: 'Loading archived sessions…',
       archivedTitle: 'Archived sessions',
+      sharedLinks: enSharedLinks,
       archivedIntro:
         'Archived chats are hidden from the sidebar but keep all their messages. Alt/⌥+Shift-click a chat in the sidebar to archive it.',
       emptyArchivedTitle: 'Nothing archived',

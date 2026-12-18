@@ -28,6 +28,7 @@ import { RU_NOUN, RU_PLURAL } from './ru_plural'
 import { ruPreviewWeb } from './ru_preview_web'
 import { ruProjects } from './ru_projects'
 import { ruReportExport } from './ru_report_export'
+import { ruSharedLinks } from './ru_shared_links'
 import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
@@ -1530,6 +1531,7 @@ export const ruOverrides = {
     sessions: {
       loading: 'Загрузка архивных сеансов…',
       archivedTitle: 'Архивные сеансы',
+      sharedLinks: ruSharedLinks,
       archivedIntro:
         'Архивированные чаты скрыты из боковой панели, но сохраняют все сообщения. Чтобы архивировать чат из боковой панели — Alt/⌥+Shift-клик по нему.',
       emptyArchivedTitle: 'Архив пуст',

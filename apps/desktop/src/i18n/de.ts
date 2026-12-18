@@ -28,6 +28,7 @@ import { dePluginUpdateAll } from './de_plugin_update_all'
 import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
 import { deReportExport } from './de_report_export'
+import { deSharedLinks } from './de_shared_links'
 import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
@@ -2468,6 +2469,7 @@ export const deOverrides = {
     sessions: {
       loading: 'Archivierte Sessions werden geladen…',
       archivedTitle: 'Archivierte Sessions',
+      sharedLinks: deSharedLinks,
       archivedIntro:
         'Archivierte Chats sind in der Seitenleiste ausgeblendet, behalten aber alle Nachrichten. Alt/⌥+Umschalt/⇧-Klick auf einen Chat in der Seitenleiste archiviert ihn.',
       emptyArchivedTitle: 'Nichts archiviert',

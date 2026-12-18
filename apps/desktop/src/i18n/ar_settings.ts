@@ -1,6 +1,7 @@
 import { arDelegationRouting } from './ar_delegation_routing'
 import { arMemoryLayers } from './ar_memory_layers'
 import { arPersonalities } from './ar_personalities'
+import { arSharedLinks } from './ar_shared_links'
 import { arUpdateChannel } from './ar_update_channel'
 import type { TranslationOverrides } from './define-locale'
 
@@ -1155,6 +1156,7 @@ export const arSettings = {
     sessions: {
       loading: 'جار تحميل الجلسات المؤرشفة...',
       archivedTitle: 'الجلسات المؤرشفة',
+      sharedLinks: arSharedLinks,
       archivedIntro:
         'تُخفى المحادثات المؤرشفة من الشريط الجانبي مع الاحتفاظ بكل رسائلها. اضغط Alt/⌥+Shift مع النقر على محادثة في الشريط الجانبي لأرشفتها.',
       emptyArchivedTitle: 'لا توجد محادثات مؤرشفة',

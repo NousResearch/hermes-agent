@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 381
+   "undecided": 385
   },
   "rpc": {
    "authority": 125,
@@ -185,6 +185,7 @@
   {"current_path": "hermes_cli.web_routers.sessions:get_session_message", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/messages/{message_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:get_session_mutation_snapshot", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/mutation-snapshot", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:get_session_timeline", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/timeline", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.shared_links:list_shared_links", "decision": "undecided", "handler": "GET /api/shared-links", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.shared_metrics:get_shared_metrics_consent", "decision": "undecided", "handler": "GET /api/shared-metrics/consent", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:get_skills", "decision": "undecided", "handler": "GET /api/skills", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:get_skill_content", "decision": "undecided", "handler": "GET /api/skills/content", "kind": "http", "ref": ""},
@@ -353,6 +354,9 @@
   {"current_path": "hermes_cli.web_routers.sessions:import_sessions_endpoint", "decision": "undecided", "handler": "POST /api/sessions/import", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:backfill_session_owner_profiles", "decision": "undecided", "handler": "POST /api/sessions/owner-backfill", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:prune_sessions_endpoint", "decision": "undecided", "handler": "POST /api/sessions/prune", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.shared_links:forget_shared_links", "decision": "undecided", "handler": "POST /api/shared-links/forget", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.shared_links:revoke_shared_links", "decision": "undecided", "handler": "POST /api/shared-links/revoke", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.shared_links:verify_shared_links", "decision": "undecided", "handler": "POST /api/shared-links/verify", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:create_skill", "decision": "undecided", "handler": "POST /api/skills", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:install_skill_hub", "decision": "undecided", "handler": "POST /api/skills/hub/install", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:uninstall_skill_hub", "decision": "undecided", "handler": "POST /api/skills/hub/uninstall", "kind": "http", "ref": ""},

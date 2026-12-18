@@ -39,6 +39,7 @@ import {
 } from './settings-card'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 import { settingsPagesCopy } from './settings-pages-copy'
+import { SharedLinksSettings } from './shared-links-settings'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
 
@@ -307,6 +308,11 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
               </SettingsDisclosure>
             </>
           )}
+        </SettingsGroup>
+        <SettingsGroup title={s.sharedLinks.title}>
+          <SettingsCard>
+            <SharedLinksSettings />
+          </SettingsCard>
         </SettingsGroup>
         {includeDefaultDirectory && redesign && (
           <SettingsGroup title={pages.newSessions}>

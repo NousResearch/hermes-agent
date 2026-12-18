@@ -1,12 +1,12 @@
 name: emnemo
 title: emnemo
 repo: https://github.com/toarchkumar/mnemo
-sha: ae8fc902ad01f751cfe5458e07eb18123e898b8b
+sha: c390fd3abad68a73a91da2264b8be9147bf50031
 subdir: integrations/hermes
 version: "0.31.0"
 description: >-
   Encrypted, single-file local memory & decision provenance provider with built-in 384-dim CPU
-  embeddings and zero cloud API keys (`mnemo-engine>=0.31.0`, Apache-2.0). Exposes `emnemo_recall`,
+  embeddings and zero cloud API keys (`mnemo-engine==0.31.0`, Apache-2.0). Exposes `emnemo_recall`,
   `emnemo_remember`, `emnemo_why`, and `emnemo_forget` tools, profile-scoped capture and recall,
   and live inspection or Obsidian/GitHub Markdown wiki mirroring (`mnemo render --wiki`) while
   Hermes runs. Disclosure — stores one AES-256-GCM encrypted `.mnemo` brain (plus an optional
@@ -19,14 +19,25 @@ maintainer: toarchkumar
 tier: community
 category: memory
 requires_hermes: ">=0.19.0"
-docs_url: https://github.com/toarchkumar/mnemo/blob/ae8fc902ad01f751cfe5458e07eb18123e898b8b/integrations/hermes/README.md
-homepage_url: https://emnemo.com
-image: https://raw.githubusercontent.com/toarchkumar/mnemo/ae8fc902ad01f751cfe5458e07eb18123e898b8b/docs/img/social-preview.png
+docs_url: https://github.com/toarchkumar/mnemo/blob/c390fd3abad68a73a91da2264b8be9147bf50031/integrations/hermes/README.md
+image: https://raw.githubusercontent.com/toarchkumar/mnemo/c390fd3abad68a73a91da2264b8be9147bf50031/docs/img/social-preview.png
 readme: true
 platforms: [linux, macos, windows]
 capabilities:
-  provides_tools: []
-  provides_hooks: []
+  provides_tools:
+    - emnemo_recall
+    - emnemo_remember
+    - emnemo_why
+    - emnemo_forget
+  provides_hooks:
+    - prefetch
+    - queue_prefetch
+    - recall_status
+    - sync_turn
+    - on_pre_compress
+    - on_session_switch
+    - on_session_end
+    - on_memory_write
   provides_middleware: []
   requires_env: []
 known_issues:

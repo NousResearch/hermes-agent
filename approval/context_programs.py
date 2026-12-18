@@ -76,9 +76,12 @@ def extract_programs(content: str) -> list[str]:
     found: list[str] = []
     for match in _PROGRAM_RE.finditer(content or ""):
         rel = (match.group("script") or match.group("exe") or "").rstrip(".")
-        inline = _NOT_A_FILE_FLAGS.get(match.group("interp") or "", frozenset())
-        if match.group("script") and ("/" not in rel and "." not in rel.lstrip(".")
-                                      or not inline.isdisjoint(flag.lower() for flag in (match.group("flags") or "").split())):
+        interp = match.group("interp") or ""
+        inline = _NOT_A_FILE_FLAGS.get(interp, frozenset())
+        flags = (match.group("flags") or "").split()
+        if interp in ("pwsh", "powershell"):  # the only case-insensitive flags here: bash -C still runs its script
+            flags = [flag.lower() for flag in flags]
+        if match.group("script") and ("/" not in rel and "." not in rel.lstrip(".") or not inline.isdisjoint(flags)):
             continue  # `bun run dev`, `python -m pkg.setup`, `node -e x`: a task, module or inline code, not a file
         if rel and rel not in found:
             found.append(rel)

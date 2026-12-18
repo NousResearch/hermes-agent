@@ -395,6 +395,17 @@ export function unloadRuntimePlugin(id: string): void {
   })
 }
 
+function publishDiskShadow(id: string, { file, kind }: LoadOptions, name = id): void {
+  publishPlugin({
+    id: `${id}:disk-shadowed`,
+    name: `${name} (stale disk copy)`,
+    description: `Shadowed by the bundled "${id}" plugin — this folder is no longer used and can be deleted.`,
+    kind: kind ?? 'disk',
+    file,
+    status: 'disabled'
+  })
+}
+
 function assertExpectedId(id: string, expectedId?: string): void {
   if (expectedId && id !== expectedId) {
     throw new Error(`exports id "${id}" but its folder is "${expectedId}" — rename the folder or the id to match`)
@@ -442,7 +453,7 @@ export async function loadRuntimePlugin(
       URL.revokeObjectURL(url)
     }
 
-    if (options.isCurrent && !options.isCurrent()) {
+    if (options.isCurrent?.() === false) {
       return null
     }
 
@@ -464,14 +475,7 @@ export async function loadRuntimePlugin(
     // carries the file path so Capabilities → Plugins can reveal it for deletion.
     if ($pluginRecords.get()[plugin.id]?.kind === 'bundled') {
       console.info(`[plugins] ${origin} skipped — "${plugin.id}" already ships bundled with the app`)
-      publishPlugin({
-        id: `${plugin.id}:disk-shadowed`,
-        name: `${plugin.name ?? plugin.id} (stale disk copy)`,
-        description: `Shadowed by the bundled "${plugin.id}" plugin — this folder is no longer used and can be deleted.`,
-        kind: options.kind ?? 'disk',
-        file: options.file,
-        status: 'disabled'
-      })
+      publishDiskShadow(plugin.id, options, plugin.name)
 
       return null
     }
@@ -560,7 +564,7 @@ export async function loadRuntimePlugin(
 
     return plugin.id
   } catch (error) {
-    if (options.isCurrent && !options.isCurrent()) {
+    if (options.isCurrent?.() === false) {
       return null
     }
 
@@ -741,19 +745,6 @@ let watching = false
 /** The scan in flight, if any. */
 let scanInFlight: null | Promise<void> = null
 
-/** Drop a folder-named error record — unless that name is the live plugin id
- *  of ANOTHER disk entry (two roots can carry same-named folders; a broken one
- *  must not clobber its healthy namesake's inventory row). */
-function dropOriginRecord(origin: string, except: DiskPlugin): void {
-  for (const other of disk.values()) {
-    if (other !== except && other.id === origin) {
-      return
-    }
-  }
-
-  dropPlugin(origin)
-}
-
 /** A plugin source that could not be read in FULL. Evaluating a truncated
  *  file is never acceptable — half a module can still parse. */
 class PluginSourceOversizeError extends Error {}
@@ -819,14 +810,7 @@ function publishInertDiskPlugin(entry: DiskPlugin): void {
   // Same visible skip as an imported copy of a plugin that ships bundled.
   if ($pluginRecords.get()[id]?.kind === 'bundled') {
     entry.id = null
-    publishPlugin({
-      id: `${id}:disk-shadowed`,
-      name: `${id} (stale disk copy)`,
-      description: `Shadowed by the bundled "${id}" plugin — this folder is no longer used and can be deleted.`,
-      kind: 'disk',
-      file: entry.file,
-      status: 'disabled'
-    })
+    publishDiskShadow(id, entry)
 
     return
   }
@@ -1176,12 +1160,16 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
 function retireDiskPlugin(file: string, record: DiskPlugin): void {
   if (record.id) {
     unloadRuntimePlugin(record.id)
-    dropPlugin(record.id)
     // A later plugin reusing this id must ask the user again, never inherit.
     forgetPluginPreviewAccess(record.id)
   }
 
-  dropOriginRecord(record.origin, record)
+  // A bundled namesake owns its own row and toggle, not the disk file being retired.
+  for (const id of [record.origin, `${record.origin}:disk-shadowed`]) {
+    if ($pluginRecords.get()[id]?.file === file) {
+      dropPlugin(id)
+    }
+  }
 
   if (record.watchId) {
     void window.hermesDesktop?.stopPreviewFileWatch(record.watchId)

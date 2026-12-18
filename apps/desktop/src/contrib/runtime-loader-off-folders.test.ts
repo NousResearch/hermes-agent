@@ -175,7 +175,11 @@ describe('disk plugins that are off', () => {
   })
 
   it('a folder named like a bundled plugin is its stale copy whatever id its module exports', async () => {
-    publishPlugin({ id: 'built-in', kind: 'bundled', name: 'Built in', status: 'loaded' })
+    const activate = vi.fn()
+    publishPlugin(
+      { id: 'built-in', kind: 'bundled', name: 'Built in', status: 'disabled' },
+      { activate, deactivate: vi.fn() }
+    )
     stubDisk({ 'built-in': { 'plugin.js': countingPlugin('elsewhere') } })
 
     await discoverRuntimePlugins()
@@ -183,6 +187,13 @@ describe('disk plugins that are off', () => {
     expect(evaluated('elsewhere')).toBe(0)
     expect($pluginRecords.get()['built-in'].kind).toBe('bundled')
     expect($pluginRecords.get()['built-in:disk-shadowed']).toMatchObject({ kind: 'disk', status: 'disabled' })
+
+    stubDisk({})
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get()['built-in:disk-shadowed']).toBeUndefined()
+    expect($pluginRecords.get()['built-in'].kind).toBe('bundled')
+    await setPluginEnabled('built-in', true)
+    expect(activate).toHaveBeenCalledOnce()
   })
 
   it('a plugin uninstalled while it is being turned on stays gone', async () => {

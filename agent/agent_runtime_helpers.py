@@ -37,7 +37,7 @@ from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan
 from agent.provider_error_resets import (
     body_reset, metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
 )
-from agent.retry_utils import reset_delay_from_message, reset_envelope
+from agent.retry_utils import reset_delay_from_message, reset_envelope, retry_error_source
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
@@ -3061,6 +3061,7 @@ def _iter_pool_sockets(client: Any):
 def extract_api_error_context(error: Exception) -> dict[str, Any]:
     """Extract structured rate-limit details from provider errors."""
     context: dict[str, Any] = {}
+    error = retry_error_source(error)
     body = reset_envelope(error, getattr(error, "body", None))
     payload = (body.get("error") if isinstance(body.get("error"), dict) else body) if isinstance(body, dict) else None
     if isinstance(payload, dict):
@@ -3080,8 +3081,7 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
     for retry_after in (headers, *(s.get("retry_after") for s in (payload, body) if isinstance(s, dict))):  # header first
         set_reset_from_retry_after(context, retry_after)  # then a body retry_after, nested or beside the error object
     if headers:
-        ratelimit_reset = headers.get("x-ratelimit-reset")
-        if ratelimit_reset and "reset_at" not in context:
+        if "reset_at" not in context and (ratelimit_reset := headers.get("x-ratelimit-reset")):
             context["reset_at"] = ratelimit_reset
         record_plan_window(context, headers)
         if "reset_at" not in context:

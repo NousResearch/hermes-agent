@@ -328,7 +328,10 @@ export type DesktopOnboardingStep =
   | 'provider_local'
   | 'provider_oauth'
   | 'provider_setup'
+  | 'second_task_current'
+  | 'second_task_offer'
   | 'sign_in'
+  | 'specialist_offer'
 
 export type DesktopOnboardingEvent = 'abandoned' | 'completed' | 'reached'
 

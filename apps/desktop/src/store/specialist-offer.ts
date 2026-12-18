@@ -7,24 +7,84 @@
  * - Opt-in: taking it only drafts the request in the composer, carrying the person's own first
  *   brief, so they read and send it themselves. The specialist is a subagent of the same assistant;
  *   no team, role or profile is created.
- * - Counts nothing: no metrics are recorded for showing, taking or declining it.
+ *
+ * Comparison with current onboarding (an internal experiment, off by default):
+ * - Active only when BOTH hold: the internal build switch is on (`VITE_HERMES_SPECIALIST_EXPERIMENT=1`
+ *   at build/serve time, never set by a release build) AND this profile has opted in to usage
+ *   statistics (`desktopMetricsEnabled()`). Usage-statistics consent alone never withholds the offer.
+ * - Active at a newcomer's first result: they are put in one of two arms at random, kept in the
+ *   guidance ledger: `offer` (this offer) or `current` (onboarding as it was before it: no offer).
+ * - Each arm reports one first-run step through the existing consent-gated onboarding funnel:
+ *   `second_task_offer` / `second_task_current` is reached at the first result and completed when a
+ *   second chat finishes a task. A step still open on a later launch is reported `abandoned` by the
+ *   funnel itself. The `offer` arm also reports `specialist_offer` reached when shown and completed
+ *   when taken. Nothing else: no chat id, brief or text.
+ * - Inactive (switch off, or statistics off / not answered yet): no arm is assigned, the offer
+ *   shows, and nothing is recorded, stored or held for a later replay. An arm kept from an earlier
+ *   active period is ignored while inactive: the offer shows and nothing is sent.
  */
 
-import { computed } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
 import { getSessionMessages } from '@/api/sessions'
 import type { SessionMessage } from '@/types/hermes'
 
+import { $desktopMetricsGate, closeOnboardingStep, desktopMetricsEnabled, recordOnboarding } from './desktop-metrics'
 import { $newcomer } from './first-time-splash'
-import { $guidanceLedger, markGuidance } from './guidance-ledger'
+import { $guidanceLedger, markGuidance, type SpecialistArm } from './guidance-ledger'
 
 /** A long first brief is carried up to this many characters. */
 export const BRIEF_MAX_CHARS = 4000
 
+/** The internal experiment switch: the build flag, off unless an internal build or dev server sets
+ *  it. An atom only so tests can flip it; nothing in the app writes it. */
+export const $specialistExperimentSwitch = atom<boolean>(import.meta.env.VITE_HERMES_SPECIALIST_EXPERIMENT === '1')
+
+/** The comparison runs: the internal switch is on and this profile has opted in to statistics. */
+export const specialistExperimentActive = () => $specialistExperimentSwitch.get() && desktopMetricsEnabled()
+
 export const $specialistOfferDue = computed(
-  [$newcomer, $guidanceLedger],
-  (newcomer, ledger) => newcomer && ledger.finishedTaskChats?.length === 1 && ledger.specialistOffer === undefined
+  [$newcomer, $guidanceLedger, $desktopMetricsGate, $specialistExperimentSwitch],
+  (newcomer, ledger, gate, experiment) =>
+    newcomer &&
+    ledger.finishedTaskChats?.length === 1 &&
+    ledger.specialistOffer === undefined &&
+    !(experiment && gate === 'on' && ledger.specialistArm === 'current')
 )
+
+const SECOND_TASK_STEP = { current: 'second_task_current', offer: 'second_task_offer' } as const
+
+/** A newcomer's finished-chat count just moved to `count`. Assigns the comparison arm at the first
+ *  result (active experiment only) and reports that arm's second-task step. */
+export function noteSpecialistExperimentTask(count: number, pick: () => number = Math.random): void {
+  if (!specialistExperimentActive()) {
+    return
+  }
+
+  const ledger = $guidanceLedger.get()
+
+  if (count === 1 && !ledger.specialistArm) {
+    const arm: SpecialistArm = pick() < 0.5 ? 'current' : 'offer'
+
+    $guidanceLedger.set({ ...ledger, specialistArm: arm })
+    recordOnboarding(SECOND_TASK_STEP[arm], 'reached')
+
+    return
+  }
+
+  if (count === 2 && ledger.specialistArm) {
+    recordOnboarding(SECOND_TASK_STEP[ledger.specialistArm], 'completed')
+  }
+}
+
+const measured = () => specialistExperimentActive() && $guidanceLedger.get().specialistArm === 'offer'
+
+/** The offer is on screen (reported for the `offer` arm of an active experiment only). */
+export function noteSpecialistOfferShown(): void {
+  if (measured()) {
+    recordOnboarding('specialist_offer', 'reached')
+  }
+}
 
 function textOf(content: unknown): string {
   if (typeof content === 'string') {
@@ -67,9 +127,17 @@ export async function firstBrief(load: typeof getSessionMessages = getSessionMes
 }
 
 export function takeSpecialistOffer(): void {
+  if (measured()) {
+    recordOnboarding('specialist_offer', 'completed')
+  }
+
   markGuidance('specialistOffer', 'taken')
 }
 
 export function declineSpecialistOffer(): void {
+  if (measured()) {
+    closeOnboardingStep('specialist_offer')
+  }
+
   markGuidance('specialistOffer', 'declined')
 }

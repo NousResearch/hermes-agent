@@ -1,7 +1,14 @@
 import { useStore } from '@nanostores/react'
+import { useEffect } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { $specialistOfferDue, declineSpecialistOffer, firstBrief, takeSpecialistOffer } from '@/store/specialist-offer'
+import {
+  $specialistOfferDue,
+  declineSpecialistOffer,
+  firstBrief,
+  noteSpecialistOfferShown,
+  takeSpecialistOffer
+} from '@/store/specialist-offer'
 
 import { type ComposerTarget, requestComposerFocus, requestComposerInsert } from '../chat/composer/focus'
 
@@ -20,6 +27,12 @@ interface SpecialistOfferProps {
 export function SpecialistOffer({ target }: SpecialistOfferProps) {
   const due = useStore($specialistOfferDue)
   const copy = useSpecialistOfferCopy()
+
+  useEffect(() => {
+    if (due) {
+      noteSpecialistOfferShown()
+    }
+  }, [due])
 
   if (!due) {
     return null

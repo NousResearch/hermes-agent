@@ -36,7 +36,7 @@ def _server(delay: float, tool_name: str):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             hits.append(body)
-            time.sleep(delay)
+            time.sleep(delay)  # health: allow HX013 -- the server latency difference is the behaviour under test
             if body.get("tools"):
                 chunks = [{"tool_calls": [{"index": 0, "function": {"name": tool_name, "arguments": '{"city": "Paris"}'}}]}]
             else:
@@ -92,7 +92,7 @@ def test_unmatched_specs_are_refused_and_nothing_is_sent(tmp_path, servers, muta
     spec = _spec(tmp_path, fast, slow)
     mutate(spec)
     path = tmp_path / "spec.json"
-    path.write_text(json.dumps(spec))
+    path.write_text(json.dumps(spec), encoding="utf-8")
     with pytest.raises(harness.InvalidComparison, match=reason):
         harness.validate_spec(spec)
     assert harness.main(["run", str(path), "--run", "--out", str(tmp_path / "r.json")]) == 3
@@ -102,7 +102,7 @@ def test_unmatched_specs_are_refused_and_nothing_is_sent(tmp_path, servers, muta
 def test_opt_in_run_keeps_failures_and_never_changes_defaults(tmp_path, servers):
     (fast, fast_hits), (slow, slow_hits) = servers
     path = tmp_path / "spec.json"
-    path.write_text(json.dumps(_spec(tmp_path, fast, slow)))
+    path.write_text(json.dumps(_spec(tmp_path, fast, slow)), encoding="utf-8")
     out = tmp_path / "results.json"
 
     # Without --run: valid plan, zero requests.
@@ -110,7 +110,7 @@ def test_opt_in_run_keeps_failures_and_never_changes_defaults(tmp_path, servers)
     assert fast_hits == [] and slow_hits == [] and not out.exists()
 
     assert harness.main(["run", str(path), "--run", "--out", str(out)]) == 0
-    results = json.loads(out.read_text())
+    results = json.loads(out.read_text(encoding="utf-8-sig"))
     assert len(results["rows"]) == 2 * 2 * 3  # backends x cases x (1 cold + 2 warm)
     assert len(fast_hits) == len(slow_hits) == 6
     assert fast_hits[0]["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
@@ -129,6 +129,6 @@ def test_opt_in_run_keeps_failures_and_never_changes_defaults(tmp_path, servers)
     # A second results file measured with a different quantization cannot be merged in.
     other = copy.deepcopy(results)
     other["matched"]["model"]["quantization"] = "8bit"
-    (tmp_path / "other.json").write_text(json.dumps(other))
+    (tmp_path / "other.json").write_text(json.dumps(other), encoding="utf-8")
     with pytest.raises(harness.InvalidComparison, match="'matched'"):
         harness.report([str(out), str(tmp_path / "other.json")])

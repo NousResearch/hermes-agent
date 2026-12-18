@@ -32,6 +32,7 @@ import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
 import { $showModelPricing, setShowModelPricing } from '@/store/model-pricing'
 import { notifyError } from '@/store/notifications'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
+import { $portalDetachedPreview, setPortalDetachedPreview } from '@/store/portal-detached-preview'
 import { $portalReadingWidth, PORTAL_READING_WIDTHS, setPortalReadingWidth } from '@/store/portal-reading-width'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
 import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enabled'
@@ -753,6 +754,23 @@ function ReadingWidthRow() {
   )
 }
 
+/** Detach previews into their own resizable column beside the chat in the Portal redesign. */
+function DetachedPreviewRow() {
+  const { locale } = useI18n()
+  const [title, description] = appearanceAdvancedCopy(locale).detachedPreview
+  const detached = useStore($portalDetachedPreview)
+
+  return (
+    <ToggleRow
+      checked={detached}
+      description={description}
+      id={settingElementId(ids.detachedPreview)}
+      label={title}
+      onChange={setPortalDetachedPreview}
+    />
+  )
+}
+
 function SessionDensityRow() {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -868,6 +886,7 @@ function AppearanceWindowLayoutSettings() {
         <>
           <SpacingRow />
           <ReadingWidthRow />
+          <DetachedPreviewRow />
         </>
       ) : (
         <SessionDensityRow />
@@ -1436,6 +1455,7 @@ export function AppearanceAdvancedSettings() {
       <AdvancedGroup title={copy.groups.layout}>
         <SpacingRow />
         <ReadingWidthRow />
+        <DetachedPreviewRow />
         <ThreadTimelineRow copy={copy.timeline} />
         <ModelPricingRow copy={copy.pricing} />
         <WelcomeScreenRow copy={copy.welcome} />

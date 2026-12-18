@@ -2118,6 +2118,7 @@ export const zhOverrides = {
       allowAccessTitle: '允许访问你的 Hermes Cloud 机器',
       allowAccessHelp: '你已登录 Nous Portal。允许此 Hermes 打开你的 Hermes Cloud 机器一次，它们就会显示在这里。',
       allowAccess: '允许访问你的 Hermes Cloud 机器',
+      newAgentTitle: '新的云端机器',
       pitchTitle: '为什么迁移到 Hermes Cloud？',
       pitchPoints: [
         '始终在线：即使这台电脑休眠或关机，你的智能体也会继续工作、回复并运行例行任务。',

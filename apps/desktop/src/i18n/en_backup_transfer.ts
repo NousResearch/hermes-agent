@@ -30,10 +30,10 @@ export const enBackupTransfer: BackupTransferTranslations = {
   chooseAgent: 'Choose the cloud machine',
   provisioning: 'Setting up…',
   down: 'Offline',
-  noAgentsTitle: 'No cloud agents yet',
+  noAgentsTitle: 'No cloud machines yet',
   noAgentsHelp: 'Create one in the Nous Portal, then come back here.',
   openPortal: 'Open portal',
-  newAgentTitle: 'New cloud agent',
+  newAgentTitle: 'New cloud machine',
   newAgentHelp: 'Create one in the Nous Portal, then come back here.',
   pitchTitle: 'Why move to Hermes Cloud?',
   pitchPoints: [

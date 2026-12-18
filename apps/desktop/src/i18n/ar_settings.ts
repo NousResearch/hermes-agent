@@ -1186,6 +1186,7 @@ export const arSettings = {
       allowAccessTitle: 'السماح بالوصول إلى أجهزة Hermes Cloud الخاصة بك',
       allowAccessHelp: 'أنت مسجّل الدخول إلى Nous Portal. اسمح لـ Hermes هذا مرة واحدة بفتح أجهزة Hermes Cloud الخاصة بك، وستظهر هنا.',
       allowAccess: 'السماح بالوصول إلى أجهزة Hermes Cloud الخاصة بك',
+      newAgentTitle: 'جهاز سحابي جديد',
       pitchTitle: 'لماذا الانتقال إلى Hermes Cloud؟',
       pitchPoints: [
         'يعمل دائمًا: يواصل وكلاؤك العمل والرد وتشغيل المهام الروتينية حتى عندما يكون هذا الحاسوب في وضع السكون أو مطفأً.',

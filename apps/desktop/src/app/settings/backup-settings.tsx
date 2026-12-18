@@ -166,9 +166,10 @@ function useCloudAgents(
   // While confirming, a refresh may update the list underneath the panel, but never
   // replace the panel. Keep its token until a usable list arrives so Cancel can retry.
   const generation = useRef<DiscoveryToken | null>(null)
-  /** True once the install's own login settled this discovery (listed, or asked for consent). */
+  /** True once the install's own login settled this discovery (listed, or asked for consent); a
+   *  listing that failed is its message, for an error with Retry (never an empty account). */
   const viaInstallLogin = useCallback(
-    async (token: DiscoveryToken) => {
+    async (token: DiscoveryToken): Promise<boolean | string> => {
       const install = await installLogin(cloudMachinesBridge())
       if (token !== generation.current || install.kind === 'none') {
         return token !== generation.current
@@ -178,6 +179,9 @@ function useCloudAgents(
           onConsent()
         }
         return true
+      }
+      if (install.kind === 'error') {
+        return install.message
       }
       generation.current = null
       setOrgs(null)
@@ -194,7 +198,15 @@ function useCloudAgents(
       try {
         // This Hermes's own Nous Portal login (Settings ▸ Providers) lists the machines and mints
         // each one's pass itself: no second sign-in. Without it, the desktop's own sign-in below.
-        if (!orgId && (await viaInstallLogin(token))) {
+        const install = orgId ? false : await viaInstallLogin(token)
+        if (typeof install === 'string') {
+          // A listing that failed is not an empty account: say so, and Retry lists again.
+          if (token.view === 'list') {
+            onError(install, () => void discover(orgId))
+          }
+          return
+        }
+        if (install) {
           return
         }
         const status = await cloudStatus()
@@ -551,13 +563,9 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   }
 
   if (redesign) {
-    const description =
-      phase.kind === 'agents' && !cloud.orgs && cloud.agents && cloud.agents.length > 0
-        ? `${copy.transferHelp} ${copy.chooseAgent}`
-        : copy.transferHelp
-
+    // "Choose the cloud machine" is the machine list's own heading, not the help's last sentence.
     return (
-      <SettingsGroup description={description} title={copy.transferTitle}>
+      <SettingsGroup description={copy.transferHelp} title={copy.transferTitle}>
         <SettingsCard>
           <PitchCard copy={copy} />
         </SettingsCard>

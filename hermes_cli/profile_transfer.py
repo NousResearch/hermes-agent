@@ -20,6 +20,7 @@ The receiving side is :mod:`hermes_cli.profile_transfer_receive`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -50,6 +51,13 @@ class LocalProfile:
     @property
     def label(self) -> str:
         return self.display_name or self.name
+
+
+def run_id_for(request_key: str) -> str:
+    """The id a cloud machine gives the copy started with *request_key* (``import_ops._action_id``
+    for its default home): a client that minted the key knows the run, and its Undo, even when the
+    reply to the start was lost."""
+    return hashlib.sha256(f"default\0{request_key}".encode()).hexdigest()[:32]
 
 
 def _sign_ins(profile_dir: Path) -> tuple[str, ...]:
@@ -160,6 +168,7 @@ def stage_profile(name: str, staged: Path) -> Path:
 def pack_profiles(names: list[str], output: Path) -> list[LocalProfile]:
     """Write the transfer archive of profiles *names* to *output*; what it holds, in order."""
     from hermes_cli.archive_safe import make_targz
+    from hermes_cli.backup_atomic import _atomic_output_path
     known = {profile.name: profile for profile in local_profiles()}
     chosen = [known[name] for name in dict.fromkeys(names) if name in known]
     missing = [name for name in names if name not in known]
@@ -181,10 +190,10 @@ def pack_profiles(names: list[str], output: Path) -> list[LocalProfile]:
             manifest["profiles"].append({"root": profile.name, "display_name": profile.display_name,
                                          "sign_ins": list(profile.sign_ins)})
         (root / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
-        partial = output.with_name(f".{output.name}.partial")
-        with tarfile.open(partial, "w", format=tarfile.GNU_FORMAT) as tf:
+        # It holds raw .env files: owner-only from creation, published only once complete.
+        with _atomic_output_path(output) as partial, \
+                tarfile.open(partial, "w", format=tarfile.GNU_FORMAT) as tf:
             tf.add(str(root / MANIFEST), arcname=MANIFEST)
             for path in inner:
                 tf.add(str(path), arcname=path.name)
-        os.replace(partial, output)
     return chosen

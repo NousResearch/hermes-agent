@@ -1,0 +1,39 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import type { CloudMachinesBridge, CloudMachinesSnapshot } from '../../../electron/cloud-machines-types'
+
+import { installLogin } from './backup-install-login'
+
+const snapshot = (entry: Partial<CloudMachinesSnapshot['accounts'][number]>): CloudMachinesSnapshot => ({
+  accounts: [
+    {
+      account: { id: 'acct' } as CloudMachinesSnapshot['accounts'][number]['account'],
+      error: null,
+      errorCode: null,
+      listedAt: null,
+      machines: [],
+      state: 'idle',
+      ...entry
+    }
+  ],
+  portalBaseUrl: '',
+  self: { machineId: null }
+})
+
+describe('installLogin', () => {
+  it('reports a failed first listing as an error to retry, never as an account with no machines', async () => {
+    const failed = snapshot({ error: 'Nous Portal is unreachable', errorCode: 'portal_unreachable', state: 'error' })
+    const refresh = vi.fn(async () => failed)
+    const bridge = { refresh, snapshot: async () => failed } as unknown as CloudMachinesBridge
+
+    expect(await installLogin(bridge)).toEqual({ kind: 'error', message: 'Nous Portal is unreachable' })
+    expect(refresh).toHaveBeenCalledTimes(1) // Retry lists again: a failed listing is run once more
+  })
+
+  it('still answers a genuinely empty account with its empty list', async () => {
+    const empty = snapshot({ listedAt: 1, state: 'ready' })
+    const bridge = { refresh: vi.fn(), snapshot: async () => empty } as unknown as CloudMachinesBridge
+
+    expect(await installLogin(bridge)).toEqual({ agents: [], kind: 'machines' })
+  })
+})

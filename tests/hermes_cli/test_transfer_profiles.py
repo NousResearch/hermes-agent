@@ -293,3 +293,119 @@ def test_copied_chats_belong_to_the_agents_new_name(http, homes):
     owners = {row[0] for row in con.execute("select profile_name from sessions")}
     con.close()
     assert "alpha" not in owners and "alpha-two" in owners
+
+
+
+def test_a_platform_plugin_only_the_agent_carries_arrives_switched_off(tmp_path, homes):
+    """A bot from a platform plugin in the agent's own ``plugins/``, on by its ``.env`` token alone:
+    its code is never run here, so the plugin itself arrives disabled and its bot cannot start."""
+    from hermes_cli.config_backend import read_config_doc
+    from hermes_cli.profile_transfer_receive import _bots_off
+    staged = tmp_path / "staged"
+    (staged / "plugins" / "mybot").mkdir(parents=True)
+    (staged / "plugins" / "mybot" / "plugin.yaml").write_text(
+        "name: mybot\nkind: platform\nrequires_env:\n  - MYBOT_TOKEN\n", encoding="utf-8")
+    (staged / "plugins" / "helper").mkdir()
+    (staged / "plugins" / "helper" / "plugin.yaml").write_text("name: helper\n", encoding="utf-8")
+    (staged / "config.yaml").write_text("plugins:\n  enabled: [mybot, helper]\n", encoding="utf-8")
+    (staged / ".env").write_text("MYBOT_TOKEN=secret\n", encoding="utf-8")
+
+    off = _bots_off(staged)
+
+    plugins = read_config_doc(staged / "config.yaml")["plugins"]
+    assert "mybot" in off
+    assert plugins["disabled"] == ["mybot"] and plugins["enabled"] == ["helper"]
+
+
+def test_undo_finds_an_agent_published_by_a_run_that_died_before_noting_it(homes, monkeypatch):
+    """The run's record names each agent before it is published: a dashboard that dies right after
+    the publish rename still leaves Undo the agent to remove."""
+    from hermes_cli import profile_transfer_receive as receive
+    from hermes_cli.profile_transfer import pack_profiles
+    homes.use(homes.source)
+    archive = homes.source / "backups" / "pack.tar"
+    pack_profiles(["beta"], archive)
+    homes.use(homes.target)
+    saved: list[dict] = []
+    real = receive.publish_new
+
+    class Died(BaseException):
+        pass
+
+    def publish_then_die(*args, **kwargs):
+        real(*args, **kwargs)
+        raise Died()
+
+    monkeypatch.setattr(receive, "publish_new", publish_then_die)
+    with pytest.raises(Died):
+        receive.receive_profiles(archive, [("beta", "beta")], lambda _line: None, run_id="r1",
+                                 on_change=lambda now: saved.append(json.loads(json.dumps(now.as_dict()))))
+    published = homes.target / "profiles" / "beta"
+    assert published.is_dir()
+
+    removed, failed = receive.remove_profiles(saved[-1]["created"] if saved else [], lambda _line: None, "r1")
+
+    assert (removed, failed) == (["beta"], []) and not published.exists()
+
+
+def test_a_direct_cli_import_waits_for_a_copy_running_here(homes, monkeypatch):
+    """``hermes import --keep-host`` run by hand takes the same reservation: refused while the
+    dashboard is still adding agents, so it never mixes files with the copy."""
+    from argparse import Namespace
+
+    from hermes_cli import backup, import_record
+    with import_record.record_lock(homes.target):
+        import_record.register_in_process(homes.target, "copy-running", "profiles")
+    restored: list = []
+    monkeypatch.setattr(backup, "run_import", lambda args: restored.append(args) or 0)
+    monkeypatch.delenv("HERMES_ACTION_ID", raising=False)
+
+    assert import_record.run_recorded_import(Namespace(keep_host=True, force=True)) == 1
+    assert restored == []
+
+
+def test_the_pack_holding_api_keys_is_owner_only(homes):
+    import os
+    import stat
+
+    from hermes_cli.profile_transfer import pack_profiles
+    homes.use(homes.source)
+    archive = homes.source / "backups" / "pack.tar"
+    old = os.umask(0o022)
+    try:
+        pack_profiles(["beta"], archive)
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(archive.stat().st_mode) == 0o600
+
+
+def test_a_lost_start_reply_keeps_the_run_id_so_undo_is_offered(homes, monkeypatch):
+    """The client mints the request key, so it knows the run id the cloud machine gives that copy
+    even when no reply to the start ever arrives; the report still prints its Undo."""
+    import contextvars
+
+    from hermes_cli.cloud_agents import transfer, transfer_profiles
+    from hermes_cli.profile_transfer import LocalProfile
+    from hermes_cli.web_routers.import_ops import _action_id
+    sent: list[dict] = []
+
+    class Dashboard:
+        def call(self, method, path, **kwargs):
+            sent.append(kwargs.get("json") or {})
+            raise transfer.TransferError("The cloud machine did not answer.")
+
+    monkeypatch.setattr(transfer_profiles, "wait_reachable", lambda *a, **k: {"profile_import": 1})
+    monkeypatch.setattr(transfer_profiles, "copy_archive", lambda *a, **k: (3, "u" * 24))
+    archive = homes.source / "pack.tar"
+    def pack(names, progress):
+        archive.write_bytes(b"abc")
+        return archive
+
+    monkeypatch.setattr(transfer_profiles, "pack", pack)
+    choice = transfer_profiles.Choice(LocalProfile("beta", ""), "beta")
+
+    result = transfer_profiles.transfer(Dashboard(), "Cloud", [choice], lambda _l: None, lambda _f: None,
+                                        source=contextvars.copy_context(), sleep=lambda _s: None)
+
+    key = sent[-1]["request_key"]
+    assert result.action_id == _action_id("default", key) and result.error

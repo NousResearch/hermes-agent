@@ -155,6 +155,9 @@ export function AgentList({ agents, copy, hint, onOpenPortal, onPick }: AgentLis
   if (redesign) {
     return (
       <>
+        <h4 className="global-settings-card-body pb-1 pt-3 text-xs font-medium text-muted-foreground">
+          {copy.chooseAgent}
+        </h4>
         {agents.map(agent => (
           <AgentRow
             agent={agent}
@@ -171,7 +174,7 @@ export function AgentList({ agents, copy, hint, onOpenPortal, onPick }: AgentLis
 
   return (
     <div className="grid gap-2">
-      <p className="text-xs text-muted-foreground">{copy.chooseAgent}</p>
+      <h4 className="text-xs font-medium text-muted-foreground">{copy.chooseAgent}</h4>
       {agents.map(agent => (
         <AgentRow
           agent={agent}

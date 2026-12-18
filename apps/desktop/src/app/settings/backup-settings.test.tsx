@@ -248,6 +248,21 @@ describe('Transfer to Hermes Cloud', () => {
     expect(screen.queryByText('Sign in to Hermes Cloud')).toBeNull()
   })
 
+  it('shows a failed machine listing as an error with Retry, never as an account with no machines', async () => {
+    const failed = {
+      accounts: [{ account: { id: 'acct' }, error: 'Nous Portal is unreachable', errorCode: 'portal_unreachable',
+                   listedAt: null, machines: [], state: 'error' }],
+      portalBaseUrl: '',
+      self: { machineId: null }
+    }
+    mocks.machines = { refresh: async () => failed, snapshot: async () => failed }
+    renderPage()
+
+    expect(await screen.findByText('Nous Portal is unreachable')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    expect(screen.queryByText('No cloud machines yet')).toBeNull()
+  })
+
   it('refuses a cloud agent too old to receive agents side by side, never replacing it', async () => {
     mocks.cloudAgentNames.mockRejectedValueOnce(
       new Error('This cloud machine needs a Hermes update to receive agents side by side.')

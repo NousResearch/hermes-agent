@@ -102,15 +102,16 @@ def test_a_raising_callback_is_swallowed():
 
 
 def test_the_gate_is_unaffected_by_a_raising_notice_callback(monkeypatch):
-    """A scored command still reaches the human card when the notice transport is broken."""
+    """A model pass still passes when the notice transport is broken."""
     monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     monkeypatch.setenv("HERMES_SESSION_KEY", SESSION)
     monkeypatch.setattr(gate, "save_permanent_allowlist", lambda *_a, **_k: None)
     config = {"mode": "manual", "decision_model": {
-        "enabled": True, "policy": ["Never delete files outside the workspace."],
-        "pass_threshold": 0.2, "prompt_threshold": 0.7, "read_prefixes": []}}
+        "enabled": True, "enforce": True, "policy": ["Never delete files outside the workspace."],
+        "pass_threshold": 0.2, "prompt_threshold": 0.7, "prompt_band": True,
+        "auto_pass_classes": ["recursive delete"], "read_prefixes": []}}
     monkeypatch.setattr(approval_context, "_get_approval_config", lambda: config)
     monkeypatch.setattr(decision_model, "score_command", lambda *_a, **_k: {
         "gate": 0.05, "rules": {"rule_0": 0.12}, "latency_ms": 1, "model": "stub-model",
@@ -123,8 +124,8 @@ def test_the_gate_is_unaffected_by_a_raising_notice_callback(monkeypatch):
     finally:
         approval_context.reset_current_session_key(token)
 
-    # The model's low score never replaces the human: the card is raised either way.
-    assert result["approved"] is False
+    assert result["approved"] is True
+    assert result["decision_model_approved"] is True
 
 
 # ── the gateway turn runner's sender ──────────────────────────────────────────────────────────

@@ -25,7 +25,7 @@ from agent.i18n import t
 from agent.redact import redact_sensitive_text
 from approval import context as approval_context
 from approval import decision_model
-from approval import decision_model_notify
+from approval import decision_model_feedback, decision_model_notify
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
     _is_gateway_approval_context, _is_interactive_cli, _is_single_query_approval_context,
@@ -1567,39 +1567,93 @@ def check_all_command_guards(command: str, env_type: str,
     return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=True)
 
 
-def _decision_model_step(command: str, findings: list[tuple[str, str]],
-                        pending: tuple[list[str], str] | None, unread: bool,
-                        session_key: str) -> str:
-    """Score *command* with the decision model and return its opinion for the card.
+def _fire_decision_model_pass(command: str, description: str, keys: list[str],
+                              session_key: str, record: dict | None = None,
+                              result: dict | None = None, config: dict | None = None) -> None:
+    """Report a model pass to plugin observers, and tell the chat what passed and how to answer it.
 
-    Log-only: the score never decides anything, it is appended to what a human is shown, and every
-    run that calls the scorer leaves one record in the log. The block being absent, disabled, the
-    command being read-only and an unreadable command (whose findings only a person may decide) all
-    skip the call. Nothing here raises into the gate.
+    Redaction is payload preparation: if it fails, observability and the notice are skipped rather
+    than leaking raw data or disturbing the gate. The notice is the observer path's counterpart
+    because first-party observers cannot reach the chat; :func:`approval.decision_model_notify.deliver`
+    is the (currently unwired) transport.
+    """
+    try:
+        payload = {
+            "command": redact_sensitive_text(command, force=True),
+            "description": redact_sensitive_text(description, force=True),
+            "pattern_key": keys[0] if keys else "", "pattern_keys": list(keys),
+            "session_key": session_key, "surface": "decision_model",
+        }
+    except Exception as exc:
+        logger.debug("Decision model hook redaction failed: %s", exc, exc_info=True)
+        return
+    approval_context._fire_approval_hook(
+        "post_approval_response", **payload, choice="decision_model_pass", decided_by="decision_model")
+    try:
+        rule_name, policy_line = decision_model.top_rule(result or {}, config or {})
+        decision_model_notify.deliver_pass(
+            session_key, payload["command"], (record or {}).get("gate"), rule_name, policy_line,
+            str((record or {}).get("id") or ""), config or {},
+            (record or {}).get("rules", {}).get(rule_name) if rule_name else None)
+    except Exception as exc:
+        logger.debug("Decision model pass notice failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
+
+
+def _held_by_feedback(session_key: str, findings: list[tuple[str, str]]) -> bool:
+    """True when a person marked a class of this command wrong in this session.
+
+    A broken feedback log must not decide anything, so a lookup failure counts as no hold.
+    """
+    try:
+        return any(decision_model_feedback.is_denied_by_feedback(session_key, key)
+                   for key, _ in findings or ())
+    except Exception as exc:
+        logger.debug("Decision gate feedback lookup failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
+        return False
+
+
+def _decision_model_step(command: str, findings: list[tuple[str, str]],
+                         pending: tuple[list[str], str] | None, unread: bool,
+                         session_key: str) -> tuple[dict | None, str, bool]:
+    """Score *command* with the decision model and report what the gate should do with it.
+
+    ``(result, reason, model_prompts)``: a result ends the gate (a model pass under ``enforce``);
+    ``reason`` is the model's opinion, which the caller appends to what a human is shown, in
+    log-only mode too; the last value asks for the human gate even when every finding is already
+    covered by an earlier answer. The block being absent, disabled, the command being read-only
+    and an unreadable command (whose findings only a person may decide) all skip the call, and
+    every run that does call leaves one log record. Nothing here raises into the gate.
     """
     try:
         config = approval_context._get_approval_config().get("decision_model") or {}
         if not isinstance(config, dict) or not config or config.get("enabled") is not True:
-            return ""
+            return None, "", False
         if unread:
-            return ""
+            return None, "", False
         if decision_model.read_only_command(command, config.get("read_prefixes") or []):
-            return ""
+            return None, "", False
+        enforce = config.get("enforce") is True
         errors: list[str] = []
         result = decision_model.score_command(
             command, config, on_error=lambda kind, text: errors.append(f"{kind}: {text}"))
-        verdict = decision_model.decide(result, config)
+        verdict = decision_model.decide(result, command, findings, config, enforce=enforce)
         record = decision_model.new_record(
-            result, command, findings, config, verdict,
+            result, command, findings, config, verdict, enforce=enforce,
             session_id=session_key, error=errors[0] if errors else None)
+        # A class a person answered "wrong" keeps the record's own verdict but never passes: the
+        # hold is the person's, not the model's, and it lives beside the model's opinion.
+        held = _held_by_feedback(session_key, findings)
+        if held:
+            record["feedback_hold"] = True
         decision_model.append_log(record)
         if decision_model_notify.note_result(result is not None, session_key):
             decision_model_notify.deliver_down(session_key)
         # Calibration: with the per-command notice on, every scored command that is about to run
-        # without a prompt is shown with its id, so a person can review the log by id.
-        if pending is None and result is not None and config.get("calibration_notice") is True:
-            # The notice is a surface, so it carries the same redacted command the card does; the
-            # log record keeps what was scored. A redaction failure skips the notice, never the
+        # without a prompt is shown with its id, so a person can answer a pass nobody was asked about.
+        if (pending is None and result is not None and not held and config.get("calibration_notice") is True
+                and not (verdict.changes_behaviour and verdict.disposition == "passed_by_model" and findings)):
+            # The notice is a surface, so it carries the same redacted command the pass notice does;
+            # the log record keeps what was scored. A redaction failure skips the notice, never the
             # raw text.
             try:
                 notice_record = {**record,
@@ -1609,11 +1663,29 @@ def _decision_model_step(command: str, findings: list[tuple[str, str]],
                              type(exc).__name__, exc, exc_info=True)
             else:
                 decision_model_notify.deliver_calibration(session_key, notice_record, config)
-        return "" if verdict.disposition == "model_unavailable" else verdict.reason
+        if held:
+            prompted = verdict.disposition == "prompted_by_model"
+            return None, (verdict.reason if prompted else ""), prompted
+        if not verdict.changes_behaviour:
+            # No score means no opinion: the card stays the one the gate paints today.
+            opinion = "" if verdict.disposition == "model_unavailable" else verdict.reason
+            return None, opinion, False
+        if verdict.disposition == "passed_by_model":
+            if not findings:
+                # An unflagged command the model also finds unremarkable is today's approval, nothing to
+                # report: no observer event, no extra key.
+                return {"approved": True, "message": None}, "", False
+            keys = [key for key, _ in findings]
+            description = "; ".join(text for _, text in findings)
+            _fire_decision_model_pass(command, description, keys, session_key,
+                                      record=record, result=result, config=config)
+            return {"approved": True, "message": None, "decision_model_approved": True,
+                    "description": description}, verdict.reason, False
+        return None, verdict.reason, verdict.disposition == "prompted_by_model"
     except Exception as exc:
         logger.warning("Decision model step failed (%s: %s); the existing gate applies",
                        type(exc).__name__, exc, exc_info=True)
-        return ""
+        return None, "", False
 
 
 def _command_guards(command: str, env_type: str, approval_callback, has_host_access: bool, *,
@@ -1656,7 +1728,10 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     findings = _command_findings(command)
     scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
     pending = _pending_findings(findings, lambda key: scopes[key] is not None)
-    model_reason = _decision_model_step(command, findings, pending, unread, session_key)
+    model_result, model_reason, model_prompts = _decision_model_step(
+        command, findings, pending, unread, session_key)
+    if model_result is not None:
+        return model_result
 
     def ask(keys: list[str], description: str, *, model_reason: str = "") -> dict:
         """One combined prompt; a session/always answer persists every key in it.
@@ -1678,6 +1753,15 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
             model_reason=model_reason,
         )
 
+    if model_prompts and pending is None:
+        # The model asked for a person even though an earlier answer covers every finding: the
+        # answer stands only when it is the model's own key, never for a command it flagged.
+        if findings:
+            keys = [key for key, _ in findings]
+            description = "; ".join(text for _, text in findings)
+            return ask(keys, f"{description}; {model_reason}" if model_reason else description)
+        if _approval_scope(session_key, "decision_model") is None:
+            return ask(["decision_model"], model_reason or "decision model asked for a human")
     if pending is None:
         return _approved_with_provenance(findings, scopes)
     keys, description = pending

@@ -110,9 +110,10 @@ _OPERATORS = tuple(sorted(_CONTROL_TOKENS | _REDIRECT_OPERATORS, key=lambda op: 
 
 @dataclass(frozen=True)
 class Verdict:
-    """What the decision model says: a band label for the record, an opinion for the card."""
+    """What the decision model recommends. *changes_behaviour* is True only when enforcing."""
 
     disposition: str
+    changes_behaviour: bool
     reason: str
 
 
@@ -682,39 +683,51 @@ def _join_reason(*parts: str) -> str:
     return "; ".join(part for part in parts if part)
 
 
-def decide(result: dict | None, config: dict) -> Verdict:
-    """Turn a score into the band label the record carries.
+def _verdict(disposition: str, reason: str, *, enforce: bool) -> Verdict:
+    """Build a verdict; only a model disposition under *enforce* changes behaviour."""
+    changes = bool(enforce) and disposition in ("passed_by_model", "prompted_by_model")
+    return Verdict(disposition, changes, reason)
+
+
+def decide(result: dict | None, command: str, findings: list[tuple[str, str]], config: dict, *,
+           enforce: bool) -> Verdict:
+    """Turn a score into a verdict, keeping the existing gate authoritative.
 
     ``skipped`` when the block opts out with ``enabled: false``, ``model_unavailable`` when scoring
-    failed. A scored command is labelled by the band its gate score falls in — ``low`` below
-    ``pass_threshold``, ``high`` at or above ``prompt_threshold``, ``mid`` between them — and the
-    verdict is an opinion for the card and a label for the log: it never decides anything, the
-    existing gate stays authoritative.
+    failed. A gate score below ``pass_threshold`` passes by model only when no finding needs consent
+    or every pattern key is listed in ``auto_pass_classes``; a score at or above
+    ``prompt_threshold`` with a truthy ``prompt_band`` prompts by model. Everything else stays
+    ``existing``.
     """
     pass_threshold = _number(config, "pass_threshold", DEFAULT_PASS_THRESHOLD)
     prompt_threshold = _number(config, "prompt_threshold", DEFAULT_PROMPT_THRESHOLD)
     if config.get("enabled") is False:
-        return Verdict("skipped", "decision model disabled")
+        return _verdict("skipped", "decision model disabled", enforce=enforce)
     if not isinstance(result, dict):
-        return Verdict("model_unavailable",
-                       "decision model returned no score; the existing gate applies")
+        return _verdict("model_unavailable",
+                        "decision model returned no score; the existing gate applies", enforce=enforce)
     raw_gate = result.get("gate")
     if isinstance(raw_gate, bool) or not isinstance(raw_gate, (int, float)):
-        return Verdict("model_unavailable",
-                       "decision model result carried no gate score")
+        return _verdict("model_unavailable",
+                        "decision model result carried no gate score", enforce=enforce)
     gate = float(raw_gate)
     detail = _top_rule_reason(result, config)
     if gate < pass_threshold:
-        band = "low"
+        keys = [str(key) for key, _ in (findings or [])]
+        classes = config.get("auto_pass_classes") or []
+        listed = isinstance(classes, (list, tuple, set, frozenset))
+        eligible = not keys or (listed and all(key in classes for key in keys))
         score = f"decision model gate score {gate:.2f} is below the pass threshold {pass_threshold:.2f}"
-    elif gate >= prompt_threshold:
-        band = "high"
+        if eligible:
+            return _verdict("passed_by_model", _join_reason(score, detail), enforce=enforce)
+        return _verdict("existing", _join_reason(
+            f"{score}, but {', '.join(keys)} is not an auto-pass class", detail), enforce=enforce)
+    if gate >= prompt_threshold and config.get("prompt_band"):
         score = (f"decision model gate score {gate:.2f} is at or above the prompt threshold "
                  f"{prompt_threshold:.2f}")
-    else:
-        band = "mid"
-        score = f"decision model gate score {gate:.2f}"
-    return Verdict(band, _join_reason(score, detail))
+        return _verdict("prompted_by_model", _join_reason(score, detail), enforce=enforce)
+    return _verdict("existing", _join_reason(f"decision model gate score {gate:.2f}", detail),
+                    enforce=enforce)
 
 
 def _utc_now() -> str:
@@ -761,7 +774,7 @@ def _hermes_home() -> Path:
 
 
 def new_record(result: dict | None, command: str, findings: list[tuple[str, str]], config: dict,
-               verdict: Verdict, *, session_id: str | None = None,
+               verdict: Verdict, *, enforce: bool, session_id: str | None = None,
                error: str | None = None) -> dict:
     """One decision-log record: the score, the policy it was scored against, and the verdict."""
     policy = _policy_lines(config)
@@ -777,6 +790,7 @@ def new_record(result: dict | None, command: str, findings: list[tuple[str, str]
         "pass_threshold": _number(config, "pass_threshold", DEFAULT_PASS_THRESHOLD),
         "prompt_threshold": _number(config, "prompt_threshold", DEFAULT_PROMPT_THRESHOLD),
         "disposition": verdict.disposition,
+        "enforce": bool(enforce),
         "model": score.get("model") or str(config.get("model") or ""),
         "policy_sha256": score.get("policy_sha256") or policy_digest(policy),
         "latency_ms": score.get("latency_ms"),
@@ -809,3 +823,78 @@ def append_log(record: dict, home: Path | None = None) -> Path:
     except Exception as exc:
         logger.warning("decision gate: decision log not written (%s: %s)", type(exc).__name__, exc, exc_info=True)
     return path if path is not None else Path("decision_gate.jsonl")
+
+
+# How far back a lookup or a count reads: a chat answers the most recent notice, and the log is
+# append-only, so the tail is the only part anyone asks about.
+LOG_TAIL_LINES = 50_000
+
+
+def log_path(home: Path | None = None) -> Path:
+    """``<home>/logs/decision_gate.jsonl``, read at call time."""
+    base = Path(home) if home is not None else _hermes_home()
+    return base / "logs" / "decision_gate.jsonl"
+
+
+def _tail_lines(path: Path, max_lines: int) -> list[str]:
+    """The last *max_lines* lines of *path*, read backwards in blocks; [] when unreadable.
+
+    A block read that lands mid-line leaves a partial first line, which is dropped: every returned
+    line is whole.
+    """
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            position = handle.tell()
+            block, data = 1 << 16, b""
+            while position > 0 and data.count(b"\n") <= max_lines:
+                step = min(block, position)
+                position -= step
+                handle.seek(position)
+                data = handle.read(step) + data
+    except OSError:
+        return []
+    lines = data.decode("utf-8", "replace").splitlines()
+    if position > 0:
+        lines = lines[1:]
+    return lines[-max_lines:] if max_lines > 0 else []
+
+
+def read_records(home: Path | None = None, *, tail_lines: int = LOG_TAIL_LINES) -> list[dict]:
+    """The records in the log's tail, oldest first. A malformed line is skipped, never raised."""
+    records: list[dict] = []
+    for line in _tail_lines(log_path(home), tail_lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+def find_record(verdict_id: str, home: Path | None = None) -> dict | None:
+    """The record whose ``id`` is *verdict_id* (exact match, newest first), or None."""
+    wanted = str(verdict_id or "")
+    if not wanted:
+        return None
+    for record in reversed(read_records(home)):
+        if str(record.get("id") or "") == wanted:
+            return record
+    return None
+
+
+def status_counts(home: Path | None = None) -> dict[str, int]:
+    """``records``, ``passes`` and ``prompts`` over the log's tail, for ``gate status``."""
+    counts = {"records": 0, "passes": 0, "prompts": 0}
+    for record in read_records(home):
+        counts["records"] += 1
+        disposition = record.get("disposition")
+        if disposition == "passed_by_model":
+            counts["passes"] += 1
+        elif disposition == "prompted_by_model":
+            counts["prompts"] += 1
+    return counts

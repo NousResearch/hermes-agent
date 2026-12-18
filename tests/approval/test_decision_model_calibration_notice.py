@@ -19,12 +19,12 @@ def test_the_notice_names_the_rule_by_its_text_and_carries_the_id():
     assert lines[0] == "**Decision model 0.02 (low, asks at 0.50): ran without asking you**"
     assert lines[1:4] == ["```", "mkdir -p build", "```"]
     assert lines[4] == '**Why:** no rule applied; nearest "Read-only checks are allowed." scored 0.08'
-    assert lines[5] == "**Log:** `ab12cd34` in decision_gate.jsonl"
+    assert lines[5].startswith("**Log:** `ab12cd34` in decision_gate.jsonl") and "/gate wrong ab12cd34" in lines[5]
 
 
 def test_an_unscored_or_rule_less_record_still_renders():
     text = notice_calibration({"id": "x", "command": "make", "gate": None, "rules": {}}, {"policy": POLICY})
-    assert "unscored" in text and "no policy rule scored" in text and "`x`" in text
+    assert "unscored" in text and "no policy rule scored" in text and "/gate wrong x" in text
 
 
 def _patched(monkeypatch, tmp_path, *, calibration: bool, pending, result):
@@ -56,7 +56,7 @@ def test_the_notice_is_sent_for_a_command_that_runs_without_a_prompt(monkeypatch
     monkeypatch.setattr(gate.decision_model_notify, "deliver_calibration",
                         lambda session_key, record, config: sent.append(record) or True)
     gate._decision_model_step("mkdir -p build", [], None, False, "session-1")
-    assert len(sent) == 1 and sent[0]["disposition"] == "low"
+    assert len(sent) == 1 and sent[0]["disposition"] == "passed_by_model"
 
 
 def test_no_notice_when_a_card_or_the_pass_notice_already_covers_it(monkeypatch, tmp_path):

@@ -6,7 +6,6 @@ docs of config.yaml.
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
-from hermes_cli.config_defaults_decision_model import DECISION_MODEL_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
     AttachmentsSection,
@@ -1619,10 +1618,53 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cron_mode": "deny",
         "single_query_mode": "deny",
         "unattended_mode": "deny",
-        # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE commands touching /etc".
+        # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
+        # commands touching /etc".
         "smart_policy": "",
-        "decision_model": DECISION_MODEL_DEFAULTS,
-        # Consecutive guardian DENYs before the deny message escalates to a hard-stop (report to user / ask for /approve); resets on approval; 0 off.
+        # Decision-model pre-screen: score every flagged terminal command with a decision-model
+        # endpoint and append one record per scored call to logs/decision_gate.jsonl. Log-only until
+        # enforce is true: the model's reason is appended to the description of the approval card
+        # the pattern layer already raises, and under enforce a low-band score on an auto-pass class
+        # can end the gate with an approval. Off until enabled is true; every other key keeps the
+        # default listed here.
+        "decision_model": {
+            # Master switch: no call, no record, no notice until the block is on.
+            "enabled": False,
+            # Enforcement switch: with true, a model pass on an auto-pass class ends the gate with
+            # an approval and a prompt_band score prompts by model.
+            "enforce": False,
+            # Endpoint root, e.g. "https://decision.example"; the scorer posts <base_url>/v1/systemone.
+            "base_url": "",
+            # The endpoint's model tag.
+            "model": "",
+            # Endpoint mode name, sent in the request when set to a non-empty string.
+            "mode": "",
+            # Environment variable the bearer token is read from at call time; missing variable = no header.
+            "api_key_env": "OLLAMA_API_KEY",
+            # Who may receive the bearer header: auto (public hosts only), always (any host), never (none).
+            "auth": "auto",
+            # Band edge: a gate score below this is the low band.
+            "pass_threshold": 0.2,
+            # Band edge: a gate score at or above this is the high band.
+            "prompt_threshold": 0.5,
+            # With true, a high-band score prompts by model under enforce.
+            "prompt_band": False,
+            # Pattern-class names (as shown on approval cards) a low-band score may auto-pass under
+            # enforce; any other class stays on the normal gate.
+            "auto_pass_classes": [],
+            # One notice per scored command that runs without a prompt (carries the record id).
+            "calibration_notice": False,
+            # Request window in milliseconds.
+            "timeout_ms": 2000,
+            # A command whose every simple segment starts with one of these words skips the call.
+            "read_prefixes": [],
+            # One policy line per rule question, asked alongside the gate question.
+            "policy": [],
+            # Reserved for a later build; not implemented in this one.
+            "hold_seconds": 0,
+        },
+        # After this many consecutive guardian DENYs in a session, the deny message escalates to a
+        # hard-stop (report to user / ask for /approve). Approval resets; 0 off.
         "denial_breaker_threshold": 3,
         # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off.
         # Quote in YAML when starting with * or containing {}/!/: e.g. "git push --force*".

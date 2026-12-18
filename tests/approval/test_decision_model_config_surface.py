@@ -1,8 +1,8 @@
 """The decision-model pre-screen's config surface: defaults, example file, English docs.
 
-The block is opt-in and log-only: the defaults list it off, the example file documents every key
-commented out (so an install copied from the template never turns it on), and the English docs
-name every key with its default and valid values.
+The block is opt-in and log-only by default: the defaults list it off, the example file documents
+every key commented out (so an install copied from the template never turns it on), and the English
+docs name every key with its default and valid values.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from hermes_cli.config_defaults import DEFAULT_CONFIG
 ROOT = Path(__file__).resolve().parents[2]
 DOCUMENTED_KEYS = {
     "enabled": False,
+    "enforce": False,
     "base_url": "",
     "model": "",
     "mode": "",
@@ -23,10 +24,13 @@ DOCUMENTED_KEYS = {
     "auth": "auto",
     "pass_threshold": 0.2,
     "prompt_threshold": 0.5,
+    "prompt_band": False,
+    "auto_pass_classes": [],
     "calibration_notice": False,
     "timeout_ms": 2000,
     "read_prefixes": [],
     "policy": [],
+    "hold_seconds": 0,
 }
 
 

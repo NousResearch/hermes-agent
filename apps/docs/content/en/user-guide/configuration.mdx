@@ -3368,9 +3368,9 @@ approvals:
 ```
 
 
-### Decision-model pre-screen (log-only)
+### Decision-model pre-screen
 
-`approvals.decision_model` adds a log-only second opinion to command approval. Every flagged terminal command is scored by a decision-model endpoint — the model answers one 0..1 question for the gate and one per policy line — and one record per scored call is appended to `logs/decision_gate.jsonl` in the profile. The command text itself is sent to the configured endpoint, which may be remote, and is also kept in the local decision log file `decision_gate.jsonl`. The score never approves, blocks or skips a command: the approval card the pattern layer raises stays exactly as it is, with the model's reason appended to its description. When the endpoint stops answering, the chat gets a model-down notice saying approvals are back on the normal prompt.
+`approvals.decision_model` adds a second opinion to command approval. Every flagged terminal command is scored by a decision-model endpoint — the model answers one 0..1 question for the gate and one per policy line — and one record per scored call is appended to `logs/decision_gate.jsonl` in the profile. The command text itself is sent to the configured endpoint, which may be remote, and is also kept in the local decision log file `decision_gate.jsonl`. The block is log-only until `enforce` is on: the score never approves, blocks or skips a command, and the approval card the pattern layer raises stays exactly as it is, with the model's reason appended to its description. Under `enforce: true`, a gate score below `pass_threshold` on a pattern set whose classes are all listed in `auto_pass_classes` ends the gate with an approval, and a score at or above `prompt_threshold` with `prompt_band` on prompts by model. When the endpoint stops answering, the chat gets a model-down notice saying approvals are unchanged and scores are missing from the decision log.
 
 The command text is treated as untrusted input throughout: recognizable shell comments are stripped before the call, the command rides the request between explicit delimiter lines, and every question tells the model to ignore directives inside the command. A command longer than 4000 characters is scored on its first 4000 and the record carries `command_truncated: true`, so a score on a cut text is never read as a score of the whole command. Each record also carries `prompt_version`, naming the prompt shape the score was produced under, and the band edges it was judged with.
 
@@ -3388,6 +3388,7 @@ approvals:
 | Key | Default | Valid values | What it does |
 |-----|---------|--------------|--------------|
 | `enabled` | `false` | boolean | Master switch: no call, no record, no notice until `true`. |
+| `enforce` | `false` | boolean | Enforcement switch: with `true`, a model disposition can end the gate with an approval (see `auto_pass_classes`) or prompt by model (see `prompt_band`). |
 | `base_url` | `""` | string | Endpoint root; the scorer posts `<base_url>/v1/systemone`. Both `base_url` and `model` must be set for a call to happen. |
 | `model` | `""` | string | The endpoint's model tag. |
 | `mode` | `""` | string | Endpoint mode name, sent in the request when set to a non-empty string; an absent, null or non-string value is not sent. |
@@ -3395,10 +3396,13 @@ approvals:
 | `auth` | `"auto"` | `auto` \| `always` \| `never` | Who may receive the bearer header: `auto` offers it only to a public host, `always` to any host when the variable is set, `never` sends no header. |
 | `pass_threshold` | `0.2` | number 0..1 | Band edge: a gate score below this is the low band. |
 | `prompt_threshold` | `0.5` | number 0..1 | Band edge: a gate score at or above this is the high band. |
+| `prompt_band` | `false` | boolean | With `enforce` on, a high-band score prompts by model instead of the pattern layer. |
+| `auto_pass_classes` | `[]` | list of strings | Pattern-class names as shown on approval cards; under `enforce`, a below-threshold score on a pattern set whose classes are all listed here ends the gate with an approval. |
 | `calibration_notice` | `false` | boolean | One notice per scored command that runs without a prompt, carrying the record id. |
 | `timeout_ms` | `2000` | number | Request window in milliseconds. |
 | `read_prefixes` | `[]` | list of strings | A command whose every simple segment starts with one of these words (e.g. `["make", "git"]`) skips the call. |
 | `policy` | `[]` | list of strings | One policy line per rule question, asked alongside the gate question so a score can be explained by the rule that carried it. |
+| `hold_seconds` | `0` | number | Reserved for a later build; not implemented in this release. |
 
 A transport, timeout or parse failure scores nothing and leaves the normal approval flow in charge; the record for such a call carries the error instead of a score. Redirects are refused (the request can carry a bearer token) and responses over 64 KB are rejected.
 

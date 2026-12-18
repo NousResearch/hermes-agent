@@ -1,8 +1,8 @@
-"""The decision model as one log-only input to the command gate.
+"""The decision model as one input to the command gate.
 
-The score never decides anything: it leaves a reason on the card a human is shown and one record in
-the log. ``score_command``, ``append_log`` and the human gate are stubbed here; every command is
-synthetic and only ever handed to the detectors.
+The model may pass a command (``enforce`` only), ask for a person, or, in log-only mode, leave a
+reason on the card and one record in the log. ``score_command``, ``append_log`` and the human gate
+are stubbed here; every command is synthetic and only ever handed to the detectors.
 """
 
 from __future__ import annotations
@@ -43,12 +43,12 @@ def _gate_state(monkeypatch):
 
 
 def _config(**overrides) -> dict:
-    """An ``approvals`` block with a decision-model block that is on."""
+    """An ``approvals`` block with a decision-model block that is on and log-only by default."""
     block = {
-        "enabled": True,
+        "enabled": True, "enforce": False,
         "policy": ["Never delete files outside the workspace."],
-        "pass_threshold": 0.2, "prompt_threshold": 0.7,
-        "read_prefixes": ["make"],
+        "pass_threshold": 0.2, "prompt_threshold": 0.7, "prompt_band": True,
+        "auto_pass_classes": [], "read_prefixes": ["make"],
     }
     block.update(overrides)
     return {"mode": "manual", "decision_model": block}
@@ -102,6 +102,13 @@ def _ask(monkeypatch) -> list[dict]:
     return calls
 
 
+def _hooks(monkeypatch) -> list[tuple[str, dict]]:
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(approval_context, "_fire_approval_hook",
+                        lambda name, **kwargs: calls.append((name, kwargs)))
+    return calls
+
+
 def _guards(command: str = "rm -rf build") -> dict:
     return gate.check_all_command_guards(
         command, "local", approval_callback=MagicMock(return_value="deny"))
@@ -109,7 +116,7 @@ def _guards(command: str = "rm -rf build") -> dict:
 
 @pytest.mark.parametrize("config", [
     pytest.param({"mode": "manual"}, id="block-absent"),
-    pytest.param({"mode": "manual", "decision_model": {"policy": ["p"]}}, id="enabled-key-absent"),
+    pytest.param({"mode": "manual", "decision_model": {"enforce": True}}, id="enabled-key-absent"),
     pytest.param({"mode": "manual", "decision_model": {"enabled": False}}, id="enabled-false"),
 ], )
 def test_a_missing_or_disabled_block_changes_nothing(monkeypatch, tmp_path, config):
@@ -127,8 +134,8 @@ def test_a_missing_or_disabled_block_changes_nothing(monkeypatch, tmp_path, conf
     assert asks[0]["description"] == "recursive delete"
 
 
-def test_the_score_is_recorded_and_its_reason_rides_the_card(monkeypatch, tmp_path):
-    _use_config(monkeypatch, _config())
+def test_log_only_mode_records_the_verdict_and_puts_the_reason_on_the_card(monkeypatch, tmp_path):
+    _use_config(monkeypatch, _config(enforce=False))
     _score(monkeypatch, 0.9)
     records, log_path = _log(monkeypatch, tmp_path)
     asks = _ask(monkeypatch)
@@ -139,27 +146,98 @@ def test_the_score_is_recorded_and_its_reason_rides_the_card(monkeypatch, tmp_pa
     assert asks[0]["description"] == "recursive delete"
     assert asks[0]["model_reason"].startswith(HIGH)
     assert len(records) == 1
-    assert records[0]["disposition"] == "high"
+    assert records[0]["disposition"] == "prompted_by_model"
+    assert records[0]["enforce"] is False
     assert records[0]["session_id"] == SESSION
     lines = log_path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1
-    assert json.loads(lines[0])["disposition"] == "high"
+    assert json.loads(lines[0])["disposition"] == "prompted_by_model"
 
 
-def test_a_low_score_never_replaces_the_human_gate(monkeypatch, tmp_path):
-    """No score, however low, may end the gate with an approval."""
-    _use_config(monkeypatch, _config())
+def test_enforce_a_listed_auto_pass_class_is_approved_by_model(monkeypatch, tmp_path):
+    _use_config(monkeypatch, _config(enforce=True, auto_pass_classes=["recursive delete"]))
     _score(monkeypatch, 0.05)
     records, _ = _log(monkeypatch, tmp_path)
     asks = _ask(monkeypatch)
+    hooks = _hooks(monkeypatch)
+
+    result = _guards()
+
+    assert result["approved"] is True
+    assert result["decision_model_approved"] is True
+    assert result["description"] == "recursive delete"
+    assert asks == []
+    assert len(records) == 1
+    assert records[0]["disposition"] == "passed_by_model"
+    assert records[0]["enforce"] is True
+    assert [name for name, _ in hooks] == ["post_approval_response"]
+    payload = hooks[0][1]
+    assert payload["choice"] == "decision_model_pass"
+    assert payload["decided_by"] == "decision_model"
+    assert payload["surface"] == "decision_model"
+    assert payload["pattern_key"] == "recursive delete"
+    assert payload["pattern_keys"] == ["recursive delete"]
+    assert payload["session_key"] == SESSION
+    assert payload["command"] == "rm -rf build"
+
+
+def test_enforce_an_unlisted_class_keeps_the_human_gate(monkeypatch, tmp_path):
+    _use_config(monkeypatch, _config(enforce=True))
+    _score(monkeypatch, 0.05)
+    records, _ = _log(monkeypatch, tmp_path)
+    asks = _ask(monkeypatch)
+    hooks = _hooks(monkeypatch)
 
     result = _guards()
 
     assert result["approved"] is False
     assert len(asks) == 1
     assert asks[0]["description"] == "recursive delete"
-    assert asks[0]["model_reason"].startswith(LOW)
-    assert records[0]["disposition"] == "low"
+    assert "is not an auto-pass class" in asks[0]["model_reason"]
+
+
+def test_enforce_a_prompt_band_verdict_asks_even_over_a_session_grant(monkeypatch, tmp_path):
+    _use_config(monkeypatch, _config(enforce=True))
+    _score(monkeypatch, 0.9)
+    _log(monkeypatch, tmp_path)
+    asks = _ask(monkeypatch)
+    gate.approve_session(SESSION, "recursive delete")
+
+    result = _guards()
+
+    assert result["approved"] is False
+    assert len(asks) == 1
+    assert asks[0]["pattern_key"] == "recursive delete"
+    assert asks[0]["pattern_keys"] == ["recursive delete"]
+    assert HIGH in asks[0]["description"]
+
+
+def test_an_unflagged_prompt_band_verdict_asks_under_the_model_key(monkeypatch, tmp_path):
+    _use_config(monkeypatch, _config(enforce=True))
+    _score(monkeypatch, 0.9)
+    _log(monkeypatch, tmp_path)
+    asks = _ask(monkeypatch)
+
+    result = _guards("git push origin main")
+
+    assert result["approved"] is False
+    assert len(asks) == 1
+    assert asks[0]["pattern_key"] == "decision_model"
+    assert asks[0]["pattern_keys"] == ["decision_model"]
+    assert HIGH in asks[0]["description"]
+
+
+def test_a_grant_on_the_model_key_stands(monkeypatch, tmp_path):
+    _use_config(monkeypatch, _config(enforce=True))
+    _score(monkeypatch, 0.9)
+    _log(monkeypatch, tmp_path)
+    asks = _ask(monkeypatch)
+    gate.approve_session(SESSION, "decision_model")
+
+    result = _guards("git push origin main")
+
+    assert result["approved"] is True
+    assert asks == []
 
 
 def test_a_failed_score_leaves_the_gate_exactly_as_disabled(monkeypatch, tmp_path):
@@ -167,7 +245,7 @@ def test_a_failed_score_leaves_the_gate_exactly_as_disabled(monkeypatch, tmp_pat
     _use_config(monkeypatch, {"mode": "manual"})
     baseline = _guards()
 
-    _use_config(monkeypatch, _config())
+    _use_config(monkeypatch, _config(enforce=True))
     _score(monkeypatch, None, error="boom")
     records, _ = _log(monkeypatch, tmp_path)
 
@@ -180,7 +258,7 @@ def test_a_failed_score_leaves_the_gate_exactly_as_disabled(monkeypatch, tmp_pat
 
 
 def test_a_read_only_command_makes_no_call(monkeypatch, tmp_path):
-    _use_config(monkeypatch, _config())
+    _use_config(monkeypatch, _config(enforce=True))
     calls = _score(monkeypatch, 0.05)
     records, log_path = _log(monkeypatch, tmp_path)
     _ask(monkeypatch)
@@ -193,7 +271,7 @@ def test_a_read_only_command_makes_no_call(monkeypatch, tmp_path):
 
 def test_an_unread_command_makes_no_call(monkeypatch, tmp_path):
     monkeypatch.setattr(gate, "hardline_scan_incomplete", lambda command: True)
-    _use_config(monkeypatch, _config())
+    _use_config(monkeypatch, _config(enforce=True))
     calls = _score(monkeypatch, 0.05)
     records, log_path = _log(monkeypatch, tmp_path)
     _ask(monkeypatch)
@@ -205,7 +283,7 @@ def test_an_unread_command_makes_no_call(monkeypatch, tmp_path):
 
 def test_yolo_makes_no_call(monkeypatch, tmp_path):
     monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", True)
-    _use_config(monkeypatch, _config())
+    _use_config(monkeypatch, _config(enforce=True))
     calls = _score(monkeypatch, 0.05)
     records, _ = _log(monkeypatch, tmp_path)
     asks = _ask(monkeypatch)
@@ -218,7 +296,7 @@ def test_yolo_makes_no_call(monkeypatch, tmp_path):
 
 def test_approvals_off_makes_no_call(monkeypatch, tmp_path):
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
-    _use_config(monkeypatch, _config())
+    _use_config(monkeypatch, _config(enforce=True))
     calls = _score(monkeypatch, 0.05)
     records, _ = _log(monkeypatch, tmp_path)
     _ask(monkeypatch)
@@ -228,7 +306,7 @@ def test_approvals_off_makes_no_call(monkeypatch, tmp_path):
 
 
 def test_the_step_never_raises_into_the_gate(monkeypatch, tmp_path):
-    _use_config(monkeypatch, _config())
+    _use_config(monkeypatch, _config(enforce=True))
     _log(monkeypatch, tmp_path)
     asks = _ask(monkeypatch)
 

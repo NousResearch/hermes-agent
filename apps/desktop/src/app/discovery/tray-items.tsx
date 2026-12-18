@@ -631,12 +631,10 @@ function RoutineResultCard({ close, unseen }: TrayCardProps) {
 export function EditorialTrayCard({
   notice,
   onDismiss,
-  onRead,
   unseen
 }: {
   notice: EditorialNotice
   onDismiss?: () => void
-  onRead?: () => void
   unseen: boolean
 }) {
   const copy = useDiscoveryCopy()
@@ -679,10 +677,7 @@ export function EditorialTrayCard({
         sourceLabel: notice.sourceLabel,
         summary: notice.summary
       }}
-      onRead={() => {
-        markEditorialNoticeSeen(notice.id)
-        onRead?.()
-      }}
+      onRead={() => markEditorialNoticeSeen(notice.id)}
       unseen={unseen}
     />
   )

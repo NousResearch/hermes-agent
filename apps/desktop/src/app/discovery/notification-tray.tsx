@@ -26,14 +26,8 @@ import { NEW_CHAT_ROUTE } from '../routes'
 import { useDiscoveryCopy } from './discovery-copy'
 import { EditorialTrayCard, notificationTray, TrayItemClearContext, TrayItemReadContext, TrayTipContext } from './tray-items'
 
-const NOTHING_UNSEEN: ReadonlySet<string> = new Set()
-
 /** The header ×'s tooltip, in the one-open-tip ledger the tray shares with its cards. */
 const CLOSE_TRAY_TIP = 'close-tray'
-
-/** The header's unread count: a 12px rounded rectangle beside the title, hidden at zero. */
-const unreadCount = (ids: readonly string[], unseen: ReadonlySet<string>) =>
-  ids.reduce((count, id) => (unseen.has(id) ? count + 1 : count), 0)
 
 /**
  * The rail's bell and its tray (Figma E6 18677:29931, as a popover): what the app has to tell you,
@@ -55,7 +49,6 @@ export function NotificationBell() {
   const compact = useStore($widthClass) === 'compact'
   const collapsed = globalNavProgress(width) === 0 || compact
   const [open, setOpen] = useState(false)
-  const [newOnOpen, setNewOnOpen] = useState<ReadonlySet<string>>(NOTHING_UNSEEN)
   const [veil, setVeil] = useState(0)
   const [announcement, setAnnouncement] = useState('')
   // One tooltip at a time across the whole tray: the header's × and every card's × share this
@@ -69,27 +62,6 @@ export function NotificationBell() {
       void evaluateFreeTierNoticeExperiments('tray')
     }
   }, [open, pendingTrayExperiment])
-  // Notices can resolve while the popover is already open: they join this opening's unread snapshot
-  // so a card never dims under the pointer just because the tray re-rendered. Nothing is marked seen.
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-
-    setNewOnOpen(prev => {
-      const merged = new Set(prev)
-
-      for (const id of unseen) {
-        merged.add(id)
-      }
-
-      for (const id of editorialUnseen) {
-        merged.add(id)
-      }
-
-      return merged.size === prev.size ? prev : merged
-    })
-  }, [open, unseen, editorialUnseen])
   // Escape closes whichever tip is open (the header's or a card's) before the tray. Radix
   // dismisses only the highest layer, but its listener sits on the document capture phase; this
   // one runs on window first, so a tip-open Escape never reaches the popover underneath.
@@ -130,7 +102,6 @@ export function NotificationBell() {
   const onOpenChange = (next: boolean) => {
     if (next) {
       clearFailedFreeTierNoticeExperiments()
-      setNewOnOpen(new Set([...notificationTray.$unseen.get(), ...$editorialUnseen.get()]))
       // Every opening starts with a clean slate, so the same count reached again is announced
       // again by the live region instead of reading as unchanged text.
       setAnnouncement('')
@@ -148,22 +119,8 @@ export function NotificationBell() {
     listRef.current?.focus({ preventScroll: true })
   }
 
-  // A row's action reads only that row: it leaves this opening's unread snapshot so the card
-  // demotes where it stands, while its neighbours keep whatever they had.
-  const readOnOpen = (id: string) => {
-    setNewOnOpen(prev => {
-      if (!prev.has(id)) {
-        return prev
-      }
-
-      const next = new Set(prev)
-      next.delete(id)
-
-      return next
-    })
-  }
-
-  const hasNews = unseen.size > 0 || editorialUnseen.size > 0
+  const unread = unseen.size + editorialUnseen.size
+  const hasNews = unread > 0
   const total = listed.length + editorial.length
 
   // The row leaves with its ×, which held focus: the tray takes it, so the keyboard stays inside.
@@ -175,20 +132,12 @@ export function NotificationBell() {
   const markAllRead = () => {
     notificationTray.markAllSeen()
     markAllEditorialSeen()
-    setNewOnOpen(NOTHING_UNSEEN)
   }
 
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
     setVeil(Math.min(1, event.currentTarget.scrollTop / 24))
   }
 
-  const unread = unreadCount(
-    listed.map(({ id }) => id),
-    newOnOpen
-  ) + unreadCount(
-    editorial.map(({ id }) => id),
-    newOnOpen
-  )
   // The introduction stays one click away even after its row is cleared: the way back must never
   // leave this button. A returning user gets the rename splash, a newcomer the first-time one; the
   // two are mutually exclusive, so whichever the ledger can reopen is the one this opens.
@@ -220,7 +169,7 @@ export function NotificationBell() {
       <span className="portal-nav-row-label">{copy.tray.title}</span>
       {hasNews && (
         <span aria-hidden className="portal-nav-row-count" data-slot="nav-unread-count">
-          {unseen.size + editorialUnseen.size}
+          {unread}
         </span>
       )}
     </button>
@@ -300,13 +249,8 @@ export function NotificationBell() {
                       {native.map(({ Card, id }) => (
                         <li key={id}>
                           <TrayItemClearContext value={() => clearItem(id)}>
-                            <TrayItemReadContext
-                              value={() => {
-                                notificationTray.markItemSeen(id)
-                                readOnOpen(id)
-                              }}
-                            >
-                              <Card close={handOff} dismiss={closeTray} unseen={newOnOpen.has(id)} />
+                            <TrayItemReadContext value={() => notificationTray.markItemSeen(id)}>
+                              <Card close={handOff} dismiss={closeTray} unseen={unseen.has(id)} />
                             </TrayItemReadContext>
                           </TrayItemClearContext>
                         </li>
@@ -316,8 +260,7 @@ export function NotificationBell() {
                           <EditorialTrayCard
                             notice={notice}
                             onDismiss={() => afterDismiss(Math.max(0, total - 1))}
-                            onRead={() => readOnOpen(notice.id)}
-                            unseen={newOnOpen.has(notice.id)}
+                            unseen={editorialUnseen.has(notice.id)}
                           />
                         </li>
                       ))}

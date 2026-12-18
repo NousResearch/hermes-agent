@@ -336,7 +336,16 @@ def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _
     _import_from_workspace()
     from hermes_cli.plugin_sdk.admission import sdk_applicable, sdk_issues
 
-    if not sdk_applicable(plugin_dir) or _package(repo, subdir) in base():
+    if not sdk_applicable(plugin_dir):
+        return False
+    if _package(repo, subdir) in base():
+        if issues := sdk_issues(plugin_dir):
+            print(
+                "::warning::Existing Python plugin is not on hermes_sdk yet "
+                f"({len(issues)} issue(s)); see apps/docs/content/en/developer-guide/plugins/sdk-guide.md"
+            )
+            for issue in issues:
+                print(_report_line(issue))
         return False
     # A version cap may excuse a failed import, never an unsupported source declaration.
     if issues := sdk_issues(plugin_dir):

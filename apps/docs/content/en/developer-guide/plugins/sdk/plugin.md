@@ -374,6 +374,17 @@ class Services:
 
 See [`SettingsService`](./plugin.md#settings-service), [`SecretsService`](./plugin.md#secrets-service), [`LlmService`](./plugin.md#llm-service), [`RedactionService`](./plugin.md#redaction-service).
 
+### Services.has_provider [#services-has-provider]
+
+Check a plugin provider slot in this profile, not credentials or readiness.
+
+Use the family from `register_<family>_provider`, such as `tts` or
+`transcription`. Unknown families raise `ValueError`.
+
+```python
+Services.has_provider(family: str, name: str) -> bool
+```
+
 ### Services.data_dir [#services-data-dir]
 
 The plugin's existing profile-local data path. Create it before writing.

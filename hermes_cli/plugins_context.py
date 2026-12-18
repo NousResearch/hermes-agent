@@ -21,7 +21,7 @@ from hermes_cli.plugins_ledger import PluginRegistration
 from hermes_cli.plugins_load_guard import _ignore_after_abandoned_load, ignore_registrars_after_abandoned_load
 from hermes_cli.plugins_loader import _serialized_replacement
 from hermes_cli.plugins_manifest import PluginManifest
-from hermes_cli.plugins_registrars import register_scoped_provider, scoped_provider_registrar
+from hermes_cli.plugins_registrars import has_scoped_provider, register_scoped_provider, scoped_provider_registrar
 from hermes_cli.plugins_state import PluginState
 
 if TYPE_CHECKING:
@@ -61,6 +61,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def plugin_id(self) -> str:
         """Return the effective registry id used for this plugin's namespaces."""
         return _facade().manifest_key(self.manifest)
+
+    def has_provider(self, family: str, name: str) -> bool:
+        """Check a profile-scoped provider registration without loading or calling it."""
+        return has_scoped_provider(family, name, self._manager.scope_key)
 
     def has_plugin(self, plugin_id: str) -> bool:
         """Return True when another plugin is loaded and enabled (runtime probe for advisory

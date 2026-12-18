@@ -499,11 +499,24 @@ def test_damaged_display_index_read_never_borrows_or_fails_on_its_backfill(curso
     assert unreadable.status_code == 200
     assert [m["content"] for m in unreadable.json()["messages"]] == [f"row-{i}" for i in range(20, 30)]
 
-    def no_thread(*args, **kwargs):
-        raise RuntimeError("can't start new thread")
-    monkeypatch.setattr(sessions._DISPLAY_INDEX_HEALER, "submit", no_thread)
+    # No thread: the real submit() queues the work, then its worker fails to start. That queued work
+    # must never run once a later submission does start a worker (it would write untracked).
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    healer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="display-index-heal")
+    monkeypatch.setattr(sessions, "_DISPLAY_INDEX_HEALER", healer)
+    start = threading.Thread.start
+
+    def no_thread(self):
+        if self.name.startswith("display-index-heal"):
+            raise RuntimeError("can't start new thread")
+        return start(self)
+    monkeypatch.setattr(threading.Thread, "start", no_thread)
     starved = client.get(url)
     _drain_display_index_heals()
+    monkeypatch.setattr(threading.Thread, "start", start)
+    healer.submit(lambda: None).result(timeout=30)  # a worker now starts and drains the queue
+    healer.shutdown(wait=True)
     assert starved.status_code == 200 and _missing_slots(db, "cursor-sess") == 2
 
 

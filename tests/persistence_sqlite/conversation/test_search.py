@@ -36,6 +36,22 @@ def _seed(backend, scope, session_id: str = "s-idx-1") -> set:
     }
 
 
+def test_newest_search_only_highlights_the_returned_page(backend, scope_a):
+    from persistence.sqlite.conversation._store.search import _fts_match_sql, _FTS_ORDER_BY
+
+    _seed(backend, scope_a)
+    sql, params = _fts_match_sql("messages_fts", "quick", _FTS_ORDER_BY["newest"], limit=1, offset=1,
+                                 include_inactive=False, source_filter=None, exclude_sources=None, role_filter=None)
+    # Count evaluations around the real FTS5 highlighter, including discarded rows.
+    previews = []
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        conn.create_function("record_preview", 1, lambda text: previews.append(text) or text)
+        observed = sql.replace("snippet(", "record_preview(snippet(").replace(") AS snippet", ")) AS snippet")
+        rows = conn.execute(observed, params).fetchall()
+    assert len(rows) == 1 and rows[0][2] == "assistant"
+    assert previews == [rows[0][3]]
+
+
 def _match_set(backend, scope, text: str = "quick") -> set:
     return {hit.message_id for hit in backend.open(scope).search.search_messages(text, limit=50)}
 

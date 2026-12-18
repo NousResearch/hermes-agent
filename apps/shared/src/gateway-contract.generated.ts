@@ -2279,6 +2279,7 @@ export interface ProfileRow {
   provider?: string | null
   description?: string
   display_name?: string
+  display_name_from_machine?: boolean
   skill_count?: number
   previous_names?: string[]
   last_session?: ProfileSessionPreview | null
@@ -5993,6 +5994,7 @@ export interface CanonicalProfileRow {
   provider?: string | null
   description?: string
   display_name?: string
+  display_name_from_machine?: boolean
   skill_count?: number
   previous_names?: string[]
   last_session?: ProfileCanonicalSession | null

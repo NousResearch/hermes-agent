@@ -153,7 +153,7 @@ class CLIInfoMixin:
                          get_tool_definitions, logger)
         from hermes_cli.banner import build_welcome_banner
         self.console.clear()
-        console = self.console
+        console = self.console  # ty: ignore[missing-attribute]  # CLIInitMixin
         # Rich sends no clear, so no cursor home, to a dumb terminal, to what is no terminal, or when quiet.
         if (from_last_row and console.is_terminal and not console.is_dumb_terminal and not console.quiet
                 and _scroll_to_last_row(console.file)):

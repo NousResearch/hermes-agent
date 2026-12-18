@@ -130,7 +130,7 @@ class CLILoopsMixin:
         out.cursor_goto(out.get_size().rows, 0)  # from the last row, as at startup (CUP rows count from 1)
         out.flush()
         # Forget the erased paint: its cursor row would send the first print's erase back up the screen.
-        self._app.renderer.reset(leave_alternate_screen=False)
+        self._app.renderer.reset(leave_alternate_screen=False)  # ty: ignore[missing-attribute]  # CLIInitMixin
         _set_chrome_floor(_CHROME_FLOOR_AT_LAST_ROW)
         cc = ChatConsole()
         # The banner plan startup uses (show_banner): a gateway session's banner is the new

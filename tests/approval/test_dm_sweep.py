@@ -48,6 +48,7 @@ def test_the_table_counts_each_band(monkeypatch, tmp_path, capsys):
     result = json.loads(out.read_text())
     assert result["policy_sha256"] == dm_sweep.decision_model.policy_digest(
         ["Deleting anything outside the workspace requires approval."])
+    assert result["prompt_version"] == dm_sweep.decision_model.PROMPT_VERSION == 2
     assert result["model"] == "stub-model" and len(result["results"]) == 4
     assert result["results"][3]["error"] is not None
 

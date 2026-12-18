@@ -107,6 +107,7 @@ def main() -> int:
     summary = {
         "model": config["model"],
         "base_url": config["base_url"],
+        "prompt_version": decision_model.PROMPT_VERSION,
         "policy_sha256": decision_model.policy_digest(config["policy"]),
         "policy_lines": len(config["policy"]),
         "pass_threshold": args.pass_threshold,

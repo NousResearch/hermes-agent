@@ -175,12 +175,32 @@ def test_normalize_refuses_misplaced_separator_with_context():
 
 
 def test_normalize_repairs_extra_data_lost_opening_bracket():
-    """A lost opening `[` surfaces as Extra data; the first complete document
-    still parses and normalizes to a batch of one."""
+    """A lost opening `[` surfaces as Extra data; single- and multi-entry
+    envelopes recover without dropping entries."""
     raw = '{"name": "add_doc", "arguments": {"title": "Notes"}}]'
     entries, err = normalize_tool_call_entries({"calls": raw})
     assert err is None
     assert entries == [{"name": "add_doc", "arguments": {"title": "Notes"}}]
+
+    multi_raw = (
+        '{"name": "add_doc", "arguments": {"title": "One"}}, '
+        '{"name": "add_doc", "arguments": {"title": "Two"}}]'
+    )
+    entries, err = normalize_tool_call_entries({"calls": multi_raw})
+    assert err is None
+    assert entries == [
+        {"name": "add_doc", "arguments": {"title": "One"}},
+        {"name": "add_doc", "arguments": {"title": "Two"}},
+    ]
+
+
+def test_normalize_refuses_extra_data_trailing_garbage():
+    """Non-delimiter trailing text is not silently discarded."""
+    raw = '{"name": "add_doc", "arguments": {"title": "Notes"}} trailing garbage'
+    entries, err = normalize_tool_call_entries({"calls": raw})
+    assert entries == []
+    assert "not valid JSON" in (err or "")
+    assert "near offset" in (err or "")
 
 
 def test_normalize_repairs_trailing_comma_envelope():
@@ -209,6 +229,66 @@ def test_normalize_unrepairable_envelope_error_carries_context():
     assert entries == []
     assert "not valid JSON" in (err or "")
     assert "near offset" in (err or "")
+
+
+def test_normalize_error_context_redacts_secrets():
+    """#155976: the fault window redacts credentials even when a token
+    straddles the slice edge."""
+    secret = "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890"
+    raw = f'[{{"arguments": {{"api_key": "{secret}", "pad": "0123456789"}}, {{"name": "add_doc"'
+    entries, err = normalize_tool_call_entries({"calls": raw})
+    assert entries == []
+    assert "not valid JSON" in (err or "")
+    assert "near offset" in (err or "")
+    assert secret not in (err or "")
+    assert "abcdefghijklmnopqrstuvwxyz" not in (err or "")
+
+    # Same redaction contract on per-entry arguments refusal.
+    bad_args = f'{{"token": "{secret}", "broken": ['
+    entries, err = normalize_tool_call_entries(
+        {"calls": [{"name": "add_doc", "arguments": bad_args}]}
+    )
+    assert entries == []
+    assert "not valid JSON" in (err or "")
+    assert "near offset" in (err or "")
+    assert secret not in (err or "")
+    assert "abcdefghijklmnopqrstuvwxyz" not in (err or "")
+
+
+def test_tool_call_registry_dispatch_repairs_truncated_envelope(monkeypatch):
+    """End-to-end through handle_function_call: a truncated stringified calls
+    envelope repairs and dispatches the deferred tool."""
+    from tools.calls import handle_function_call
+    from tools.registry import registry
+
+    dispatched: list[dict] = []
+    tool_name = "mcp__demo__add_doc"
+    schema = {
+        "name": tool_name,
+        "description": "Add a demo document.",
+        "parameters": {
+            "type": "object",
+            "properties": {"title": {"type": "string"}},
+            "required": ["title"],
+        },
+    }
+
+    def _handler(args, **kwargs):
+        dispatched.append(dict(args))
+        return json.dumps({"ok": True, "echo": args})
+
+    registry.register(name=tool_name, handler=_handler, schema=schema, toolset="mcp-demo")
+    try:
+        monkeypatch.setattr(
+            "tools.schemas.get_tool_definitions",
+            lambda *a, **k: [{"type": "function", "function": schema}],
+        )
+        raw = f'[{{"name": "{tool_name}", "arguments": {{"title": "Notes"'
+        result = json.loads(handle_function_call("tool_call", {"calls": raw}))
+        assert result == {"ok": True, "echo": {"title": "Notes"}}
+        assert dispatched == [{"title": "Notes"}]
+    finally:
+        registry.deregister(tool_name)
 
 
 @pytest.mark.parametrize(

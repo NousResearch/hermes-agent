@@ -158,7 +158,8 @@ _TRANSPORT_ERROR_PHRASES = ("timeout", "timed out", "broken pipe", "remote disco
 # ``_keep_typing`` from creating a fresh card and ``stop_typing`` from deleting
 # (tombstoning) the response we just patched.
 _TYPING_CONSUMED_SENTINEL = "<consumed>"
-# Token key of the sender whose Chat message started the running turn; ``None`` outside such a turn.
+# Per-user token key of the turn running in this context (``_turn_sender_bound``): ``None`` for no
+# Chat-message turn, ``""`` for one with no single sender key (legacy token / setup notice).
 _TURN_SENDER: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("google_chat_turn_sender", default=None)
 # SSRF guard: attachment download URIs must target a Google-owned https host
 # (else the SA bearer token could be sent to e.g. the GCE metadata service).
@@ -398,6 +399,16 @@ def _create_kwargs(chat_id: str, body: dict[str, Any]) -> dict[str, Any]:
 def _sender_token_key(msg: dict[str, Any]) -> str:
     """The per-user OAuth token key of a Chat message's sender (lower-cased email, ``""`` without one)."""
     return ((msg.get("sender") or {}).get("email") or "").strip().lower()
+
+
+@contextlib.contextmanager
+def _turn_sender_bound(raw: Any) -> Any:
+    """Bind the sender of the Chat message *raw* (no turn sender when it is none) for the block."""
+    token = _TURN_SENDER.set(_sender_token_key(raw) if isinstance(raw, dict) else None)
+    try:
+        yield
+    finally:
+        _TURN_SENDER.reset(token)
 
 
 class GoogleChatAdapter(BasePlatformAdapter):
@@ -948,15 +959,28 @@ class GoogleChatAdapter(BasePlatformAdapter):
         except Exception:
             logger.exception("[GoogleChat] _dispatch_message failed")
 
+    # A later message in the space must not change whose token uploads a turn's files (``_send_file``),
+    # so every place a turn starts binds its own sender: live ingress, startup replay and busy-session
+    # dispatch (handle_message), the adapter's drain (_process_message_background) and each row of the
+    # shared session drain (claim_admission_turn).
+    async def handle_message(self, event: MessageEvent) -> None:
+        with _turn_sender_bound(event.raw_message):
+            await super().handle_message(event)
+
     async def _process_message_background(self, event: MessageEvent, session_key: str) -> None:
-        """Run one turn with its asker bound: another message in the space must not change whose
-        token uploads the files this turn sends (see ``_send_file``)."""
-        raw = event.raw_message if isinstance(event.raw_message, dict) else {}
-        token = _TURN_SENDER.set(_sender_token_key(raw) if "sender" in raw else None)
-        try:
+        with _turn_sender_bound(event.raw_message):
             await super()._process_message_background(event, session_key)
-        finally:
-            _TURN_SENDER.reset(token)
+
+    def claim_admission_turn(self, event: MessageEvent, raw_message: Any) -> Any:
+        return _turn_sender_bound(raw_message)
+
+    @contextlib.contextmanager
+    def claim_follow_up_event(self, event: MessageEvent) -> Any:
+        """A follow-up the runner drains in-band runs and is delivered in the opener's task, so from
+        here that task's files have no single asker: no per-user token."""
+        with _turn_sender_bound(event.raw_message):
+            yield event
+        _TURN_SENDER.set("")
 
     async def _handle_setup_files_command(self, chat_id: str, thread_id: Optional[str], raw_text: str,
                                           sender_email: Optional[str] = None) -> bool:

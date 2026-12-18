@@ -11,7 +11,7 @@ import { canSteerLiveDraft, type ComposerEnterKeyIntent, resolveComposerEnterKey
  * same edit explicitly — the branch's `insertLineBreak` path — because the press
  * must be consumed before anything else can act on it.
  */
-export type ComposerPressIntent = ComposerEnterKeyIntent | 'deferPause' | 'nothing'
+export type ComposerPressIntent = ComposerEnterKeyIntent | 'deferPause' | 'doubleTap' | 'nothing' | 'pause'
 
 export interface ComposerPressInput {
   /** A turn is running. */
@@ -91,8 +91,10 @@ export function resolveComposerPressIntent(input: ComposerPressInput): ComposerP
     sendOnPause: prefs.sendOnPause
   })
 
+  // Named so the caller can put the send through the grace window the user
+  // picked for that gesture (send_grace_for).
   if (owner === 'doubleTap' || owner === 'pause') {
-    return 'submit'
+    return owner
   }
 
   // The press can still become a hold, and a hold that is not configured to wait

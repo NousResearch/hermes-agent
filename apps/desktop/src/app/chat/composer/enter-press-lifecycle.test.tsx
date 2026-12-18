@@ -165,6 +165,7 @@ describe('composer Enter — a session change takes back a waiting window', () =
         enter_sends: false,
         send_on_hold: false,
         send_on_pause: true,
+        typing_idle_ms: 400,
         send_grace_for: ['pause'],
         send_grace_ms: 900
       })
@@ -175,6 +176,15 @@ describe('composer Enter — a session change takes back a waiting window', () =
 
     await act(async () => {
       editor.textContent = 'session a draft'
+      // A real character key + input event stamp the typing pause the press rule reads.
+      fireEvent.keyDown(editor, { key: 'a' })
+      fireEvent.input(editor)
+    })
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+    })
+
+    await act(async () => {
       fireEvent.keyDown(editor, { key: 'Enter' })
     })
 

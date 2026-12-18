@@ -88,6 +88,8 @@ export interface ComposerSendGestures {
   commitDeferredPause: () => void
   /** The hold fired: commit what the long press has been holding. */
   commitHeldEnter: () => void
+  /** A gesture asked to send: true when the grace window took the commit. */
+  commitGestureSend: (reason: 'doubleTap' | 'pause') => boolean
   /** A real character key landed: the idle send may count this draft as typed. */
   noteCharacterKey: () => void
   /** A composition ended just now (see the IME timing guard). */
@@ -317,6 +319,20 @@ export function useComposerSendGestures({ busy, editorRef, keyUpBase, ownerKey, 
     [cancelEnterHold, commitHeldEnter, press, sendGrace]
   )
 
+  /** A double tap or a pause send: waits when the user asked that gesture to wait. */
+  const commitGestureSend = useCallback(
+    (reason: 'doubleTap' | 'pause') => {
+      if (composerSendDelays(reason, $composerSendPrefs.get().sendGraceFor) && sendGrace.hold()) {
+        triggerHaptic('submit')
+
+        return true
+      }
+
+      return false
+    },
+    [sendGrace]
+  )
+
   /** The key came up. A press the pause rule deferred commits now: it can no
    *  longer become a hold, so nothing else was going to send it. */
   const commitDeferredPause = useCallback(() => {
@@ -352,6 +368,7 @@ export function useComposerSendGestures({ busy, editorRef, keyUpBase, ownerKey, 
 
   return {
     armIdleSend,
+    commitGestureSend,
     cancelEnterHold,
     cancelIdleSend,
     cancelPress,

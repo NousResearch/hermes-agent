@@ -118,6 +118,16 @@ export function runMultilineEnter(event: KeyboardEvent<HTMLDivElement>, deps: Mu
     return
   }
 
+  // A double tap or a typing pause asked to send: the grace window decides
+  // whether it waits (send_grace_for) or goes now.
+  if (intent === 'doubleTap' || intent === 'pause') {
+    deps.flushEditorToDraft(event.currentTarget)
+
+    if (deps.gestures.commitGestureSend(intent)) {
+      return
+    }
+  }
+
   deps.submitDraft()
 }
 

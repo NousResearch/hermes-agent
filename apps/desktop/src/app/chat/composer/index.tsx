@@ -50,7 +50,7 @@ import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { useTheme } from '@/themes'
 
 import { deriveBusySubmitState } from './busy-submit-state'
-import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
+import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner, SendHoldCue } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
 import { useCompactControlsSheet } from './compact-controls-sheet'
 import { ComposerTopSlot } from './composer-top-slot'
@@ -565,7 +565,6 @@ export function ChatBar({
   const emoji = useEmojiCompletions()
   const composerAutopredict = useStore($composerAutopredict)
   const historySuggest = useHistorySuggestion({ enabled: composerAutopredict, gateway, profile, sessionId })
-
   const { t } = useI18n()
   const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(gatewayDisabled, profile)
   // Runtime-bound controls (send, model/effort switch, queue actions) stay off
@@ -858,6 +857,7 @@ export function ChatBar({
       return
     }
 
+    gestures.noteEditorInput(!(event.currentTarget.textContent ?? '').trim())
     scheduleFlushEditorToDraft(event.currentTarget)
   }
 
@@ -1021,6 +1021,10 @@ export function ChatBar({
   }
 
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key.length === 1 && !event.metaKey && !event.ctrlKey) {
+      gestures.noteCharacterKey()
+    }
+
     // Self-heal a stale composition flag before the guard below reads it.
     // compositionend can be missed (focus jumps, input-source switches, or a
     // programmatic DOM swap mid-preedit abort the composition without the
@@ -1569,6 +1573,7 @@ export function ChatBar({
         onCut={handleCut}
         onDragOver={handleInputDragOver}
         onDrop={handleInputDrop}
+        onBlur={() => gestures.cancelPress()}
         onFocus={() => markActiveComposer(scope.target)}
         onInput={handleEditorInput}
         onKeyDown={promptSuggestion.withKeys(handleEditorKeyDown)}
@@ -1595,6 +1600,7 @@ export function ChatBar({
   return (
     <>
       <ComposerDockGlow dockProximity={dockProximity} dragging={dragging} poppedOut={poppedOut} />
+      <SendHoldCue grace={gestures.sendGrace} label={t.composer.sendHold} />
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         {/* Dock column: owns the composer's POSITION and stacks, bottom-up,
             [micro actions] · [status stack] · [composer] · [underside].

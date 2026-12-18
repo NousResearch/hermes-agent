@@ -391,3 +391,19 @@ def test_an_admitted_identity_is_never_gated_again(owner):
             _stop(authority, db)
 
     asyncio.run(probe())
+    # A job edited between the firer's gates and admission: only the edited check runs again; the
+    # monitor result (its new hash is already saved) is kept while its own source is unchanged.
+    from cron.scheduler_authority import journal_path
+    from cron.scheduler_pregate import _gate_inputs, owner_prepared
+    job = dict(jobs['wake'], monitor_script='monitor.py')
+    journal = journal_path(job['id'], 'edited')
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text(json.dumps({'params': {'job_id': job['id'], 'request_id': 'edited', 'extra_prompt': None},
+                                   'prepared': {'monitor_context': 'CHANGE', 'prerun_script': [True, 'old'],
+                                                'gate_inputs': _gate_inputs(job)}}))
+    owner_run = (None, 'sid', job['id'], 'edited')
+    assert owner_prepared(owner_run, job, None) == {'monitor_context': 'CHANGE', 'prerun_script': [True, 'old'],
+                                                    'monitor_ok': True}
+    edited = owner_prepared(owner_run, dict(job, script='gate.py'), None)
+    assert edited['monitor_ok'] and edited['prerun_script'] is None
+    assert owner_prepared(owner_run, dict(job, monitor_script='other.py'), None)['monitor_ok'] is False

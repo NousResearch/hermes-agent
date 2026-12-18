@@ -57,8 +57,13 @@ export interface PluginWorkspaceOptions {
   approvalScope?: 'per-profile'
   dock?: { before?: null | string; pane: string; pos: 'bottom' | 'center' | 'left' | 'right' | 'top' }
   headerVeto?: boolean
+  /** Optional sizing hint when `surface === 'tool-panel'`: `'software'` requests a wider default
+   *  stage (for canvas editors, web apps, IDEs) instead of the narrow inspector width. */
+  layoutHint?: 'inspector' | 'software'
   minWidth?: string
   onClose?: () => void
+  /** Optional preferred CSS width for tool-panel plugin panes (overrides default tool-panel width). */
+  preferredWidth?: string
   render: () => ReactNode
   /** `'tool-panel'` docks into the redesign's consolidated right-hand side panel beside Overview,
    *  Files, Terminal, and Browser (Classic keeps a main workspace tab). */

@@ -3,7 +3,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
-import { $paneVisible, activateTreePane, closeTabPane, revealTreePane } from '@/components/pane-shell/tree/store'
+import {
+  $paneVisible,
+  activateTreePane,
+  closeTabPane,
+  mirrorLayoutTree,
+  revealTreePane
+} from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -24,6 +30,7 @@ import { focusedReviewOrigin, openReview } from '@/store/review'
 
 import { $widthClass } from './breakpoints'
 import { prepareDeveloperToolPanel, toggleDeveloperToolPanel } from './developer-tool-panel'
+import { $sidePanelFocused, toggleSidePanelFocus } from './side-panel-focus'
 export interface OverflowTabEntry {
   active: boolean
   closeable: boolean
@@ -354,10 +361,44 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
   )
 }
 
+/** One-click Expand / Restore toggle for Portal's consolidated right side panel so rich software
+ *  plugins (pen.dev canvas, Browser, Review, IDE tools) can claim ~65% of the window and restore
+ *  the user's prior sidebar and nav-rail state on exit. */
+export function PortalPanelFocusButton() {
+  const compact = useStore($widthClass) === 'compact'
+  const focused = useStore($sidePanelFocused)
+
+  if (compact) {
+    return null
+  }
+
+  const label = focused ? 'Restore panel layout' : 'Focus software pane'
+
+  return (
+    <Tip label={label} placement="toolbar">
+      <Button
+        aria-label={label}
+        aria-pressed={focused}
+        className="portal-panel-focus-toggle [-webkit-app-region:no-drag]"
+        data-active={focused ? 'true' : undefined}
+        data-slot="portal-panel-focus-toggle"
+        onClick={() => toggleSidePanelFocus()}
+        onPointerDown={event => event.stopPropagation()}
+        size="icon-xs"
+        type="button"
+        variant="ghost"
+      >
+        <Codicon name={focused ? 'screen-normal' : 'screen-full'} size="0.8125rem" />
+      </Button>
+    </Tip>
+  )
+}
+
 /** Engineer-mode `⋮` More menu right next to `+` in the side panel tab row (Figma 2366:20758). */
 export function PortalPanelMoreMenu({ shownPanes }: { shownPanes: readonly string[] }) {
   const { t } = useI18n()
   const compact = useStore($widthClass) === 'compact'
+  const focused = useStore($sidePanelFocused)
   const closeable = shownPanes.filter(id => id !== OVERVIEW_PANE_ID)
 
   return (
@@ -378,6 +419,18 @@ export function PortalPanelMoreMenu({ shownPanes }: { shownPanes: readonly strin
         </DropdownMenuTrigger>
       </Tip>
       <DropdownMenuContent align="end" className="portal-panel-add-menu" sideOffset={6}>
+        {!compact && (
+          <>
+            <DropdownMenuItem onSelect={() => toggleSidePanelFocus()}>
+              <Codicon name={focused ? 'screen-normal' : 'screen-full'} size="0.875rem" />
+              <span>{focused ? 'Restore panel layout' : 'Focus software pane'}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => mirrorLayoutTree()}>
+              <Codicon name="arrow-swap" size="0.875rem" />
+              <span>Swap Chat &amp; panel sides</span>
+            </DropdownMenuItem>
+          </>
+        )}
         <DropdownMenuItem onSelect={() => toggleDeveloperToolPanel()}>
           <Codicon name="layout-sidebar-right-off" size="0.875rem" />
           <span>{t.titlebar.hideRightSidebar}</span>

@@ -132,7 +132,7 @@ contribution cannot claim it.
 
 Create `$HERMES_HOME/desktop-plugins/hello/plugin.js` (that's `~/.hermes/...`
 by default). Desktop plugins are app-level — one root for every agent, local
-or remote machine the window connects to. The folder name must equal the plugin `id`.
+or remote machine the window connects to. Use the plugin `id` as the folder name when possible.
 
 ```javascript
 // ~/.hermes/desktop-plugins/hello/plugin.js
@@ -155,7 +155,7 @@ function HelloPane() {
 }
 
 export default {
-  id: 'hello', // must match the folder name
+  id: 'hello', // recommended: match the folder name
   name: 'Hello',
   register(ctx) {
     ctx.register({
@@ -2829,10 +2829,11 @@ pipeline as a trust boundary.
 - **Module evaluation has a 10 s deadline.** A top-level `await` that never
   settles (waiting for a gateway that isn't up) fails the load as `import timed
   out` instead of stalling the plugin scan; do the waiting inside `register()`.
-- **The folder name is the id.** A module whose `id` differs from its folder
-  fails to load and shows `exports id "…" but its folder is "…"` on the folder's
-  row in Capabilities ▸ Plugins; rename the folder or the id. The on/off choice
-  is kept under the folder name, so two folders can never share an id.
+- **One id, one file.** The on/off choice follows the folder name so Desktop can
+  check it before import. If the module exports a different `id`, Desktop shows
+  a warning on the loaded row. Registration, `ctx.storage` and grants still use
+  the exported id. A bundled plugin with that id wins; among disk plugins the
+  first in folder-name order wins and the later one shows `duplicate id`.
 - **`ctx.socket` is a no-op on OAuth remotes.** Always have a polling fallback.
 
 ## Reference
@@ -2862,8 +2863,8 @@ human/developer reference; the skill is the working checklist.
 ## Troubleshooting
 
 **My plugin doesn't appear.** Confirm the file is at
-`$HERMES_HOME/desktop-plugins/<id>/plugin.js` and the folder name matches the
-export `id`. Run ⌘K → **Reload desktop plugins**. Check the app for an error
+`$HERMES_HOME/desktop-plugins/<folder>/plugin.js` and the plugin is on.
+Run ⌘K → **Reload desktop plugins**. Check the app for an error
 toast naming the failure, and tail `hermes logs gui -f`.
 
 **"unsupported import" on load.** A disk plugin may only import

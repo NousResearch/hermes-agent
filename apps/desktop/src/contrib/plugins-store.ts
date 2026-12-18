@@ -20,6 +20,8 @@ export interface PluginRecord {
   status: PluginStatus
   /** One-liner from the plugin's own metadata (what it adds). */
   description?: string
+  /** Disk decision key, known before the module exports its runtime id. */
+  folder?: string
   /** Sensitive doors the plugin declared (`HermesPlugin.capabilities`). */
   capabilities?: string[]
   /** Load/registration failure message (status 'error'). */
@@ -169,7 +171,7 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
       continue
     }
 
-    if (!keepUserChoice || !Object.hasOwn(decisions, record.id)) {
+    if (!keepUserChoice || !Object.hasOwn(decisions, record.folder ?? record.id)) {
       await setPluginEnabled(record.id, true)
     }
   }
@@ -177,7 +179,8 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
 
 /** Live toggle: deactivate + remember, or forget + reactivate. */
 export async function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
-  saveDecisions({ ...$pluginDecisions.get(), [id]: enabled })
+  const key = $pluginRecords.get()[id]?.folder ?? id
+  saveDecisions({ ...$pluginDecisions.get(), [key]: enabled })
 
   const handle = handles.get(id)
 

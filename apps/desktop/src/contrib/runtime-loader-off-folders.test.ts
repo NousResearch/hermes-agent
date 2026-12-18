@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesReadDirResult } from '@/global'
 
 import {
+  $pluginDecisions,
   $pluginRecords,
   dropPlugin,
   enablePackageDesktopHalf,
@@ -113,14 +114,31 @@ describe('disk plugins that are off', () => {
     expect($pluginRecords.get().solo.status).toBe('loaded')
   })
 
-  it('a module whose id differs from its folder fails on the folder row and registers nothing', async () => {
-    stubDisk({ 'renamed-folder': { 'plugin.js': countingPlugin('renamed') } })
-
+  it('loads a mismatched id and remembers its folder for the warning and switch', async () => {
+    const files = { 'plugin.js': countingPlugin('renamed') }
+    stubDisk({ 'renamed-folder': files })
     await discoverRuntimePlugins()
+    expect($pluginRecords.get().renamed).toMatchObject({ folder: 'renamed-folder', status: 'loaded' })
+    expect($pluginRecords.get()['renamed-folder']).toBeUndefined()
 
-    expect($pluginRecords.get().renamed).toBeUndefined()
-    expect($pluginRecords.get()['renamed-folder']).toMatchObject({ kind: 'disk', status: 'error' })
-    expect($pluginRecords.get()['renamed-folder'].error).toMatch(/rename the folder or the id/)
+    await setPluginEnabled('renamed', false)
+    expect($pluginDecisions.get()['renamed-folder']).toBe(false)
+    expect($pluginDecisions.get().renamed).toBeUndefined()
+    files['plugin.js'] = countingPlugin('renamed', 1)
+    await discoverRuntimePlugins()
+    expect(evaluated('renamed')).toBe(1)
+    await setPluginEnabled('renamed', true)
+    expect(evaluated('renamed')).toBe(2)
+    expect($pluginRecords.get().renamed.status).toBe('loaded')
+  })
+
+  it('never imports an off mismatched package half, then replaces its folder row on enable', async () => {
+    stubDisk({ pkg: { '.hermes-package.json': packageMarker('pkg'), 'plugin.js': countingPlugin('different') } })
+    await discoverRuntimePlugins()
+    expect(evaluated('different')).toBe(0)
+    await enablePackageDesktopHalf('pkg')
+    expect($pluginRecords.get().different).toMatchObject({ status: 'loaded', folder: 'pkg' })
+    expect($pluginRecords.get().pkg).toBeUndefined()
   })
 
   it('the choice made on a folder holds whatever id its module exports', async () => {
@@ -152,14 +170,34 @@ describe('disk plugins that are off', () => {
     }
   })
 
-  it('a module exporting the id of a bundled plugin from another folder fails on its folder row', async () => {
+  it('a module exporting a bundled id from another folder is shadowed and retired by file', async () => {
     publishPlugin({ id: 'built', kind: 'bundled', name: 'Built', status: 'loaded' })
     stubDisk({ other: { 'plugin.js': countingPlugin('built') } })
 
     await discoverRuntimePlugins()
 
-    expect($pluginRecords.get().other).toMatchObject({ kind: 'disk', status: 'error' })
+    expect($pluginRecords.get().other).toBeUndefined()
+    expect($pluginRecords.get()['built:disk-shadowed']).toMatchObject({ kind: 'disk', status: 'disabled' })
+    stubDisk({})
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().built.kind).toBe('bundled')
     expect($pluginRecords.get()['built:disk-shadowed']).toBeUndefined()
+  })
+
+  it('checks a bundled namesake against the exported id when the folder is on', async () => {
+    publishPlugin({ id: 'named', kind: 'bundled', name: 'Named', status: 'loaded' })
+    stubDisk({ named: { 'plugin.js': countingPlugin('else-id') } })
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get()['else-id']).toMatchObject({ status: 'loaded', folder: 'named' })
+    expect($pluginRecords.get().named.kind).toBe('bundled')
+  })
+
+  it('a duplicate cannot replace the first owner even when its folder is the claimed id', async () => {
+    stubDisk({ first: { 'plugin.js': countingPlugin('shared') }, shared: { 'plugin.js': countingPlugin('shared', 1) } })
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().shared).toMatchObject({ status: 'loaded', folder: 'first' })
+    const duplicate = Object.values($pluginRecords.get()).find(row => row.name === 'shared' && row.status === 'error')
+    expect(duplicate?.error).toContain('duplicate id "shared"')
   })
 
   it('a folder named like a bundled plugin that is off stays a visible stale copy, not its row', async () => {
@@ -174,12 +212,13 @@ describe('disk plugins that are off', () => {
     expect($pluginRecords.get()['twin:disk-shadowed']).toMatchObject({ kind: 'disk', status: 'disabled' })
   })
 
-  it('a folder named like a bundled plugin is its stale copy whatever id its module exports', async () => {
+  it('a bundled namesake retains its toggle when an off folder is removed', async () => {
     const activate = vi.fn()
     publishPlugin(
       { id: 'built-in', kind: 'bundled', name: 'Built in', status: 'disabled' },
       { activate, deactivate: vi.fn() }
     )
+    await setPluginEnabled('built-in', false)
     stubDisk({ 'built-in': { 'plugin.js': countingPlugin('elsewhere') } })
 
     await discoverRuntimePlugins()

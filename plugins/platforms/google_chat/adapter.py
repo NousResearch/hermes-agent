@@ -977,10 +977,12 @@ class GoogleChatAdapter(BasePlatformAdapter):
     @contextlib.contextmanager
     def claim_follow_up_event(self, event: MessageEvent) -> Any:
         """A follow-up the runner drains in-band runs and is delivered in the opener's task, so from
-        here that task's files have no single asker: no per-user token."""
+        here that task's files have a single asker only if both came from the same sender."""
+        opener = _TURN_SENDER.get()
         with _turn_sender_bound(event.raw_message):
             yield event
-        _TURN_SENDER.set("")
+        if isinstance(event.raw_message, dict) and _sender_token_key(event.raw_message) != opener:
+            _TURN_SENDER.set("")
 
     async def _handle_setup_files_command(self, chat_id: str, thread_id: Optional[str], raw_text: str,
                                           sender_email: Optional[str] = None) -> bool:

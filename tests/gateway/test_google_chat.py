@@ -1426,14 +1426,19 @@ class TestPerUserAttachmentRouting:
         assert used == ["bob@example.com"]
 
     @pytest.mark.asyncio
-    async def test_in_band_follow_up_reply_gets_no_other_users_token(self, adapter, tmp_path, monkeypatch):
-        """A follow-up the runner drains in-band is answered from the opener's task: neither the
-        opener's nor the latest sender's token may upload what follows."""
+    @pytest.mark.parametrize("follower,expected", [("bob@example.com", "legacy"),
+                                                   ("alice@example.com", "alice@example.com"),
+                                                   (None, "alice@example.com")])  # carry-over text
+    async def test_in_band_follow_up_reply_gets_no_other_users_token(
+            self, adapter, tmp_path, monkeypatch, follower, expected):
+        """A follow-up the runner drains in-band is answered from the opener's task: unless both came
+        from one sender, neither the opener's nor the latest sender's token may upload what follows."""
         from gateway.run_busy import GatewayBusySessionMixin
         runner = MagicMock(_intake_adapter_for=MagicMock(return_value=adapter))
         with self._tokens(adapter, tmp_path, monkeypatch) as used:
             alice = await self._arrives(adapter, "alice@example.com", "spaces/S/messages/A.A")
-            bob = await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            bob = await self._arrives(adapter, follower or "alice@example.com", "spaces/S/messages/B.B")
+            bob.raw_message = bob.raw_message if follower else None
 
             async def _opener_turn():
                 with _gc_mod._turn_sender_bound(alice.raw_message):
@@ -1443,7 +1448,7 @@ class TestPerUserAttachmentRouting:
                     await self._send_report(adapter, tmp_path)
 
             await asyncio.create_task(_opener_turn())
-        assert used == ["legacy"]
+        assert used == [expected]
 
 
 # ===========================================================================

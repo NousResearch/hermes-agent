@@ -26,7 +26,7 @@ export const arSettings = {
     },
     memoryLayers: arMemoryLayers,
     personalities: arPersonalities,
-    // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
+    // Window plans (Nous subscription with included usage). Other billing strings fall back to English.
     billing: {
       keepGoingOnCredits: {
         title: 'الاستمرار بالرصيد',

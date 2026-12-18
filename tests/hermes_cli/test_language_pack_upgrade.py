@@ -166,6 +166,98 @@ def test_english_or_auto_never_reads_the_catalog(use_home, installs, monkeypatch
     assert installs == []
 
 
+def test_a_partial_overlay_does_not_stand_in_for_the_pack(use_home, installs):
+    """An old-docs ``locales/de.yaml`` with a few strings must not leave every other string English."""
+    home = use_home("display:\n  language: de\n")
+    (home / "locales").mkdir()
+    (home / "locales" / "de.yaml").write_text("approval:\n  denied: Abgelehnt\n", encoding="utf-8")
+    assert lp.upgrade_saved_language(say=lambda _m: None) is UpgradeOutcome.INSTALLED
+    assert [call["name"] for call in installs] == [_OFFICIAL]
+
+
+def _register_for(home: Path) -> None:
+    i18n_layers.register_pack("de", "core", {"approval.denied": "Abgelehnt"}, source=f"plugin:{_OFFICIAL}", home=home)
+
+
+@pytest.mark.parametrize("config, outcome", [
+    ("display:\n  language: de\nsecurity:\n  allow_lazy_installs: false\n", UpgradeOutcome.LAZY_OFF),
+    (f"display:\n  language: de\nplugins:\n  disabled: [{_OFFICIAL}]\n", UpgradeOutcome.KEPT_DISABLED),
+    ("display:\n  language: de\n", UpgradeOutcome.INSTALLED),
+])
+def test_another_profiles_loaded_pack_does_not_settle_this_profile(use_home, installs, config, outcome):
+    """Multiplexed gateway: profile A loaded the pack in this process; B still gets its own decision."""
+    first = use_home("display:\n  language: de\n", name="first")
+    _register_for(first)
+    assert lp.upgrade_saved_language(say=lambda _m: None) is UpgradeOutcome.NOT_NEEDED  # A renders German
+    use_home(config, name="second")
+    said: list[str] = []
+    assert lp.upgrade_saved_language(say=said.append) is outcome
+    assert i18n.t("approval.denied", lang="de") != "Abgelehnt"
+    assert len(installs) == (outcome is UpgradeOutcome.INSTALLED)
+
+
+def test_background_start_leaves_the_download_to_a_child(use_home, installs, monkeypatch):
+    """The CLI/TUI start never runs the clone or scan itself: it hands this home to the restore child."""
+    home = use_home("display:\n  language: de\n")
+    spawned: list[Path] = []
+    monkeypatch.setattr(lp, "_spawn_restore", spawned.append)
+    said: list[str] = []
+    assert lp.upgrade_saved_language(say=said.append, background=True) is UpgradeOutcome.STARTED
+    assert installs == [] and spawned == [home]
+    assert len(said) == 1 and "in the background" in said[0]
+
+
+def test_background_start_settles_local_outcomes_without_a_child(use_home, installs, monkeypatch):
+    use_home("display:\n  language: ja\nsecurity:\n  allow_lazy_installs: false\n")
+    spawned: list[Path] = []
+    monkeypatch.setattr(lp, "_spawn_restore", spawned.append)
+    said: list[str] = []
+    assert lp.upgrade_saved_language(say=said.append, background=True) is UpgradeOutcome.LAZY_OFF
+    assert installs == [] and spawned == [] and "allow_lazy_installs" in said[0]
+
+
+def test_a_start_while_this_pack_installs_elsewhere_stays_quiet(use_home, installs):
+    """The pack lock's holder (the restore child, a gateway start) reports the outcome itself: a second
+    start neither waits on it nor queues a misleading "busy" notice."""
+    import threading
+
+    use_home("display:\n  language: de\n")
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with lp._install_lock(_OFFICIAL):
+            held.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert held.wait(10)
+        said: list[str] = []
+        assert lp.upgrade_saved_language(say=said.append) is UpgradeOutcome.BUSY
+        assert said == [] and installs == []
+    finally:
+        release.set()
+        holder.join(10)
+
+
+@pytest.mark.parametrize("result, expected", [
+    ({"ok": False, "error": "fatal: unable to access 'https://github.com/': Could not resolve host"}, "Could not resolve host"),
+    ({"ok": True, "plugin_name": _OFFICIAL, "enabled": True}, "did not register"),
+])
+def test_restore_child_reports_through_the_next_startup_notice(use_home, installs, result, expected, capsys):
+    """The child has no terminal: its outcome is kept for the home's next turn, not printed."""
+    from hermes_cli.left_core_migration import claim_kept_notices
+
+    use_home("display:\n  language: de\n")
+    installs.result = result
+    assert lp.main() == (1 if not result["ok"] else 0)
+    assert [call["name"] for call in installs] == [_OFFICIAL]
+    kept = claim_kept_notices()
+    assert len(kept) == 1 and expected in kept[0]
+    assert capsys.readouterr().out == ""
+
+
 def test_ignored_user_config_skips_the_upgrade(use_home, installs, monkeypatch):
     use_home("display:\n  language: de\n")
     monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")

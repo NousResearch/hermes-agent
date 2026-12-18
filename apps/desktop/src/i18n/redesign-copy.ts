@@ -1,11 +1,10 @@
 /**
  * The redesigned shell's per-module copy (`app/**\/*-copy.ts`) and language packs.
  *
- * Those modules keep one dictionary per bundled locale instead of catalog keys. `redesignCopy`
- * wraps such a dictionary in a resolver that also layers every registered pack's
- * `redesign.<namespace>.*` strings over it (`<lang>.desktop.yaml`, `registerAppLocale`), so a
- * pack translates the redesign the way it translates the catalog. A language Hermes does not
- * bundle starts from English. Only keys the English copy has are taken; a pack string where
+ * Those modules keep an English dictionary instead of catalog keys. `redesignCopy` wraps it in a
+ * resolver that layers every registered pack's `redesign.<namespace>.*` strings over it
+ * (`<lang>.desktop.yaml`, `registerAppLocale`), so a pack translates the redesign the way it
+ * translates the catalog. Only keys the English copy has are taken; a pack string where
  * English has a function becomes a positional `{0}`/`{1}` formatter, and an indexed key
  * (`rows.0`) replaces that tuple slot. Each resolver carries its namespace and English copy so
  * `npm run i18n:keys` exports the keys for `hermes plugins validate` (`./redesign-copy-keys`).
@@ -13,7 +12,6 @@
 
 import { type FlatMessages, formatPositional, isRecord, unflattenMessages } from '@hermes/shared/i18n'
 
-import { isBundledLocale } from './catalog'
 import { $appLocaleVersion, registeredTranslations } from './registry'
 import type { BundledLocale } from './types'
 
@@ -81,16 +79,17 @@ function packLayers(locale: string, namespace: string, english: unknown): Record
   })
 }
 
-/** A copy module's resolver: the bundled dictionary for `locale` (English otherwise), with
- *  registered packs layered on. Memoized per locale and registry version, so a render reading it
- *  once per row does no work until a pack arrives or leaves. */
-export function redesignCopy<D extends Record<BundledLocale, unknown>>(
-  namespace: string,
-  dictionaries: D
-): RedesignCopy<D[BundledLocale]> {
-  const resolved = new Map<string, { value: D[BundledLocale]; version: number }>()
+/** A copy module's dictionaries: English only. Every other language's copy is its language pack's
+ *  `redesign.<namespace>.*` strings, so a contributor adding a string writes it once, here. */
+export type EnglishCopy<T> = { readonly en: T } & { readonly [L in Exclude<BundledLocale, 'en'>]?: never }
 
-  const resolve = (locale: string): D[BundledLocale] => {
+/** A copy module's resolver: the English dictionary with every pack registered for `locale`
+ *  layered on. Memoized per locale and registry version, so a render reading it once per row does
+ *  no work until a pack arrives or leaves. */
+export function redesignCopy<T>(namespace: string, { en }: EnglishCopy<T>): RedesignCopy<T> {
+  const resolved = new Map<string, { value: T; version: number }>()
+
+  const resolve = (locale: string): T => {
     const version = $appLocaleVersion.get()
     const cached = resolved.get(locale)
 
@@ -98,17 +97,13 @@ export function redesignCopy<D extends Record<BundledLocale, unknown>>(
       return cached.value
     }
 
-    const base = dictionaries[isBundledLocale(locale) ? locale : 'en']
-    // No pack for this language leaves the bundled dictionary itself, same object as before.
-    const value = packLayers(locale, namespace, dictionaries.en).reduce<D[BundledLocale]>(
-      (merged, layer) => mergeCopy(merged, layer),
-      base
-    )
+    // No pack for this language leaves the English dictionary itself, same object as before.
+    const value = packLayers(locale, namespace, en).reduce<T>((merged, layer) => mergeCopy(merged, layer), en)
 
     resolved.set(locale, { value, version })
 
     return value
   }
 
-  return Object.assign(resolve, { english: dictionaries.en as D[BundledLocale], namespace })
+  return Object.assign(resolve, { english: en, namespace })
 }

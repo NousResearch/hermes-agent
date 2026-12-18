@@ -2,6 +2,7 @@ import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  $backendTooOldLocale,
   $installableLocales,
   type BackendLocaleRequest,
   dropBackendLocalePacks,
@@ -15,6 +16,7 @@ import { isRegisteredLocale, registerAppLocale, resetAppLocaleRegistry, resolveT
 afterEach(() => {
   resetAppLocaleRegistry()
   $installableLocales.set(new Set())
+  $backendTooOldLocale.set(null)
   vi.restoreAllMocks()
 })
 
@@ -229,5 +231,61 @@ describe('ensureBackendLocalePack', () => {
     expect(isRegisteredLocale('uk')).toBe(false)
     expect($installableLocales.get().size).toBe(0)
     expect(isRegisteredLocale('pl')).toBe(true)
+  })
+})
+
+describe('a backend too old to deliver a language Desktop no longer compiles in', () => {
+  // What a Hermes from before language packs answers: German as its own core/TUI catalog, no Desktop strings.
+  const prePackGerman = { id: 'de', endonym: 'Deutsch', rtl: false, source: 'bundled', surfaces: ['core', 'tui'] }
+
+  it('names the saved language instead of falling to English silently', async () => {
+    await syncBackendLocalePacks(backend({ languages: [prePackGerman] }, {}), 'de')
+
+    expect($backendTooOldLocale.get()).toBe('de')
+    expect(isRegisteredLocale('de')).toBe(false)
+  })
+
+  it('names it too on a backend with no i18n methods at all', async () => {
+    const request: BackendLocaleRequest = async method => {
+      throw new JsonRpcGatewayError(`unknown method: ${method}`, { code: -32601 })
+    }
+
+    await syncBackendLocalePacks(request, 'fr')
+
+    expect($backendTooOldLocale.get()).toBe('fr')
+  })
+
+  it.each([
+    ['offers the pack from the catalog', { languages: [{ id: 'de', source: 'catalog', surfaces: ['desktop'] }] }, {}],
+    [
+      'delivers the pack',
+      { languages: [{ ...prePackGerman, surfaces: ['core', 'tui', 'desktop'] }] },
+      { de: { 'common.save': 'Speichern' } }
+    ]
+  ])('stays quiet when the backend %s', async (_, languages, catalogs: Record<string, Record<string, string>>) => {
+    $backendTooOldLocale.set('de')
+
+    await syncBackendLocalePacks(backend(languages, catalogs), 'de')
+
+    expect($backendTooOldLocale.get()).toBeNull()
+  })
+
+  it('never blames the backend for a language Desktop never compiled in, or for English', async () => {
+    await syncBackendLocalePacks(
+      backend({ languages: [{ id: 'pl', source: 'bundled', surfaces: ['core'] }] }, {}),
+      'pl'
+    )
+    expect($backendTooOldLocale.get()).toBeNull()
+
+    await syncBackendLocalePacks(backend({ languages: [prePackGerman] }, {}), 'en')
+    expect($backendTooOldLocale.get()).toBeNull()
+  })
+
+  it('clears with the backend layer on a scope change', async () => {
+    await syncBackendLocalePacks(backend({ languages: [prePackGerman] }, {}), 'de')
+
+    dropBackendLocalePacks()
+
+    expect($backendTooOldLocale.get()).toBeNull()
   })
 })

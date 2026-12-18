@@ -30,10 +30,9 @@ use the provider repository listed in the plugin catalog.
 
 When Hermes looks up a string it walks these layers, top first, and takes the first hit:
 
-1. **Plugin language packs** — every installed plugin that declares `provides_locales` (the last one
-   loaded wins when two packs cover the same key).
-2. **Your overlay** — `<HERMES_HOME>/locales/<lang>.yaml` (per agent: each agent home has its own
-   `locales/` folder).
+1. **Your overlay** — `<HERMES_HOME>/locales/<lang>.yaml` overrides individual keys for this profile.
+2. **Enabled language packs** — packs loaded by this profile supply the remaining translations.
+   When two packs cover the same key, the last one loaded wins.
 3. **Downloaded community data** — the selected language's cached translations for this profile.
 4. **Native snapshot** — the official translations included at build time, where available.
 5. **English fallback** — the English layers, including the bundled catalog, then the raw key.
@@ -121,7 +120,11 @@ When the manifest declares `provides_locales`, the plugin loader registers every
   Keep every `{name}` from the English value; a missing or misspelled placeholder makes Hermes fall
   back to the untranslated string for that key.
 - TUI and Desktop entries whose English value is a *function* (it takes arguments) are written in YAML
-  as strings with **positional** placeholders: `"{0} of {1} sessions"`.
+  as strings with **positional** placeholders: `"{0} of {1} sessions"`. Any other TUI or Desktop entry
+  shows `{…}` as typed, so it keeps only the placeholders its English text has. Which entries are which
+  is exported to `locales/_placeholders.tui.json` and `locales/_placeholders.desktop.json`.
+- When downloading community translations, Hermes drops unknown keys and incompatible placeholders
+  before caching. If a surface has no keys in common with English, Hermes keeps the previous cache.
 
 ### Validate
 

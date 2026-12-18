@@ -98,7 +98,7 @@ def language_options() -> list[LanguageOption]:
     surfaces = i18n.language_surfaces(str(home), for_picker=True)
     offered = i18n.offered_language_surfaces()
     return [
-        describe_language(lang, pack=i18n_layers.pack_info(lang), overlay=lang in overlay_langs,
+        describe_language(lang, pack=i18n_layers.pack_info(lang, home), overlay=lang in overlay_langs,
                           surfaces=surfaces.get(lang, ()), bundled=lang in bundled,
                           offered=offered.get(lang))
         for lang in i18n.supported_languages(str(home))

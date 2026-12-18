@@ -4,7 +4,7 @@ import './appearance-overview.css'
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useRef } from 'react'
 
-import { LanguageSwitcher } from '@/components/language-switcher'
+import { LanguageSwitcher, useLanguageDescription } from '@/components/language-switcher'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
@@ -41,7 +41,8 @@ interface AppearanceOverviewProps {
 }
 
 export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps) {
-  const { t, locale, isSavingLocale } = useI18n()
+  const { t, locale } = useI18n()
+  const languageDescription = useLanguageDescription()
   const copy = appearanceOverviewCopy(locale)
   const pages = useSettingsPagesCopy()
   const { defaultThemeName, setTheme, themeName } = useTheme()
@@ -151,7 +152,7 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
             />
             <ListRow
               action={<LanguageSwitcher />}
-              description={isSavingLocale ? t.language.saving : copy.languageDescription}
+              description={languageDescription ?? copy.languageDescription}
               id={settingElementId(ids.language)}
               title={t.language.label}
             />

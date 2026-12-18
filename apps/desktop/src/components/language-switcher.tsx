@@ -14,7 +14,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { $appLocaleVersion, type LanguageOption, languageOptions, type Locale, localeMeta, useI18n } from '@/i18n'
-import { $installableLocales } from '@/i18n/backend-packs'
+import { $backendTooOldLocale, $installableLocales } from '@/i18n/backend-packs'
 import { triggerHaptic } from '@/lib/haptics'
 import { ChevronDown, Download, Globe, Loader2 } from '@/lib/icons'
 import { normalize } from '@/lib/text'
@@ -40,6 +40,19 @@ interface LanguageCommandProps {
   searchPlaceholder: string
   /** `menu` inside the desktop popover; the mobile sheet keeps the palette rows. */
   variant?: 'default' | 'menu'
+}
+
+/** Why the saved language shows English, when the connected Hermes is too old to deliver it
+ *  (`$backendTooOldLocale`); null otherwise. The language row shows it in place of its description. */
+export function useLanguageDescription(): null | string {
+  const { t, isSavingLocale } = useI18n()
+  const tooOld = useStore($backendTooOldLocale)
+
+  if (isSavingLocale) {
+    return t.language.saving
+  }
+
+  return tooOld ? t.language.backendTooOld(localeMeta(tooOld).endonym) : null
 }
 
 export function LanguageSwitcher({ className, collapsed = false, dropUp = false }: LanguageSwitcherProps) {

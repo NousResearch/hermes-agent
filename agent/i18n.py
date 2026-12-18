@@ -2,8 +2,10 @@
 
 Catalogs are flat dotted-key mappings resolved through layers, top first:
 
-1. plugin language packs (``PluginContext.register_locale``; last registered wins) — ``agent.i18n_layers``
-2. the user overlay ``$HERMES_HOME/locales/<lang>.yaml`` of the current profile home
+1. the user overlay ``$HERMES_HOME/locales/<lang>.yaml`` of the current profile home (partial by design,
+   so it corrects a pack instead of hiding it)
+2. the current home's plugin language packs (``PluginContext.register_locale``; last registered wins),
+   then its downloaded community data — ``agent.i18n_layers``
 3. the bundled ``locales/<lang>.yaml``, then the official pack snapshot a native build may stage under
    ``locales/language-packs/`` (data only; see :class:`PackSnapshot`)
 4. the same chain for ``en``
@@ -75,7 +77,7 @@ _LANGUAGE_ALIASES: dict[str, str] = {
     "thai": "th", "ไทย": "th", "th-th": "th",
 }
 
-# (home, lang) -> merged catalog (packs over overlay over bundled). home -> supported tuple.
+# (home, lang) -> merged catalog (overlay over packs over community data over bundled). home -> supported tuple.
 _catalog_cache: dict[tuple[str, str], dict[str, str]] = {}
 _supported_cache: dict[str, tuple[str, ...]] = {}
 _catalog_lock = threading.Lock()
@@ -186,7 +188,7 @@ def _current_home() -> str:
 
 
 def installed_languages(home: str | None = None) -> tuple[str, ...]:
-    """Languages some local layer supplies for the profile home (bundled ∪ user overlay ∪ plugin packs),
+    """Languages some local layer supplies for the profile home (bundled ∪ user overlay ∪ its plugin packs),
     ``en`` first then sorted — what ``t()`` can render. Cached until :func:`reset_language_cache`."""
     home = home or _current_home()
     with _catalog_lock:
@@ -268,13 +270,13 @@ def language_surfaces(home: str | None = None, *, for_picker: bool = False) -> d
     declared: set[tuple[str, str]] = set()
     if for_picker:
         offers = offered_language_packs()
-        declared = {(p.lang, p.surface) for p in i18n_layers.registered_packs()
+        declared = {(p.lang, p.surface) for p in i18n_layers.registered_packs(home)
                     if (offer := offers.get(p.lang)) and offer.tier == "official"
                     and p.source == f"plugin:{offer.entry}" and p.surface in offer.surfaces
                     and isinstance(p.messages, i18n_layers.DirectoryCatalog)}
-    layered = {(lang, surface) for lang, surface in i18n_layers.overlay_surfaces(home) | i18n_layers.pack_surfaces()
+    layered = {(lang, surface) for lang, surface in i18n_layers.overlay_surfaces(home) | i18n_layers.pack_surfaces(home)
                if (lang, surface) in declared or i18n_layers.overlay_layer(home, lang, surface)
-               or i18n_layers.pack_layer(lang, surface)}
+               or i18n_layers.pack_layer(lang, surface, home)}
     pairs = _bundled_surfaces(str(_locales_dir())) | layered
     found: dict[str, set[str]] = {}
     for lang, surface in pairs:
@@ -293,6 +295,15 @@ def installed_language_id(value: Any, home: str | None = None) -> str | None:
     """The installed id ``t()`` renders for *value* (alias/region-tolerant), ``None`` when it would show
     English for want of a layer. Local only: never reads the catalog."""
     return _match_language_id(value, installed_languages(home))
+
+
+def complete_language_id(value: Any, home: str | None = None) -> str | None:
+    """Like :func:`installed_language_id`, counting only layers that carry a whole language: bundled, the
+    staged snapshot, a pack this home loaded or its community data. A user overlay never counts: it is
+    a partial correction, and treating it as the language would leave every other string English."""
+    home = home or _current_home()
+    langs = set(bundled_languages()) | i18n_layers.pack_languages(home) | i18n_layers.community_languages(home)
+    return _match_language_id(value, (DEFAULT_LANGUAGE, *sorted(langs - {DEFAULT_LANGUAGE})))
 
 
 def _match_language_id(value: Any, supported: tuple[str, ...]) -> str | None:
@@ -341,7 +352,7 @@ def _flatten_into(node: Any, prefix: str, out: dict[str, str]) -> None:
 
 
 def _load_catalog(lang: str, home: str | None = None) -> dict[str, str]:
-    """Merged catalog for ``lang`` in ``home`` (packs > overlay > bundled); cached per (home, lang)."""
+    """Merged catalog for ``lang`` in ``home`` (overlay > packs > community > bundled); cached per (home, lang)."""
     home = home or _current_home()
     key = (home, lang)
     with _catalog_lock:
@@ -349,15 +360,15 @@ def _load_catalog(lang: str, home: str | None = None) -> dict[str, str]:
         if cached is not None:
             return cached
     merged = _load_bundled(lang)
-    merged.update(i18n_layers.overlay_layer(home, lang))
-    merged.update(i18n_layers.pack_layer(lang))
+    merged.update(i18n_layers.surface_catalog(home, lang))
     with _catalog_lock:
         _catalog_cache[key] = merged
     return merged
 
 
 def surface_catalog(lang: str, surface: str = i18n_layers.CORE_SURFACE) -> dict[str, str]:
-    """What ``i18n.catalog`` serves for one surface: packs > overlay > bundled ``locales/<lang>.<surface>.yaml``.
+    """What ``i18n.catalog`` serves for one surface: overlay > packs > community > bundled
+    ``locales/<lang>.<surface>.yaml``.
 
     The core surface omits the bundled layer (the Python renderer already has it); the TUI ships only an
     English catalog in-tree, so its bundled translations live in ``locales/<lang>.tui.yaml`` and ride
@@ -443,6 +454,7 @@ __all__ = [
     "OfferedPack",
     "PackSnapshot",
     "bundled_languages",
+    "complete_language_id",
     "get_language",
     "installed_language_id",
     "installed_languages",

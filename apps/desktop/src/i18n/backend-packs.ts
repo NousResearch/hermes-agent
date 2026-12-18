@@ -9,6 +9,9 @@
  * Pure: the caller hands in the JSON-RPC door. Older gateways predate both
  * methods — method-not-found is silence, not an error, and any other failure
  * leaves whatever the registry already holds (never blank the UI over i18n).
+ * A saved language Desktop used to compile in that such a backend cannot
+ * deliver is published as `$backendTooOldLocale`, so the UI can say why it
+ * shows English instead of going quiet.
  */
 
 import type { LocaleSurface } from '@hermes/shared'
@@ -41,8 +44,42 @@ export interface BackendLanguageOption {
 /** Where an offered-but-not-installed pack row comes from: the plugin catalog. */
 const CATALOG_SOURCE = 'catalog'
 
+/** A row the backend's own compiled-in catalogs supply. */
+const BUNDLED_SOURCE = 'bundled'
+
 /** Ids the backend offers as installable catalog packs (not installed yet). */
 export const $installableLocales = atom<ReadonlySet<string>>(new Set())
+
+/** The requested language when this scope's backend predates Desktop language packs: Desktop no
+ *  longer compiles it in and that Hermes cannot deliver it, so the UI shows English until Hermes is
+ *  updated. Null otherwise. */
+export const $backendTooOldLocale = atom<null | string>(null)
+
+/** Languages Desktop compiled in before they moved to language packs. A Hermes from before that
+ *  move still lists them as its own bundled core/TUI catalogs, with no Desktop strings. */
+const FORMER_DESKTOP_LOCALES: ReadonlySet<string> = new Set(['ar', 'de', 'es', 'fr', 'ja', 'ru', 'zh', 'zh-hant'])
+
+/** The one shape only a pre-pack backend produces for a former Desktop language: no
+ *  `i18n.catalog` at all, or the language listed as the backend's own bundled catalog (or with no
+ *  `surfaces`, older still) and no Desktop strings. A current backend offers these languages as a
+ *  catalog pack or serves them from an installed pack instead. */
+function predatesDesktopPacks(wanted: string, rows: BackendLanguageOption[], catalogMissing: boolean): boolean {
+  if (!FORMER_DESKTOP_LOCALES.has(wanted)) {
+    return false
+  }
+
+  if (catalogMissing) {
+    return true
+  }
+
+  const row = rows.find(option => normalizeLocaleId(option.id) === wanted)
+
+  return (
+    row !== undefined &&
+    (row.source === undefined || row.source === BUNDLED_SOURCE) &&
+    !(Array.isArray(row.surfaces) && row.surfaces.includes(DESKTOP_SURFACE))
+  )
+}
 
 /** The backend lists every language it translates for any surface (core,
  *  TUI). A language the Desktop does not bundle renders in English unless the
@@ -85,16 +122,28 @@ function catalogMessages(value: unknown): Record<string, string> {
   return messages
 }
 
-async function tolerant<T>(call: () => Promise<T>): Promise<T | null> {
+interface Answer<T> {
+  value: T | null
+  /** The backend has no such method (an older Hermes), as opposed to a failed call. */
+  missing: boolean
+}
+
+async function answer<T>(call: () => Promise<T>): Promise<Answer<T>> {
   try {
-    return await call()
+    return { value: await call(), missing: false }
   } catch (error) {
-    if (!isMissingRpcMethod(error)) {
+    const missing = isMissingRpcMethod(error)
+
+    if (!missing) {
       console.debug('[i18n] backend language pack unavailable', error)
     }
 
-    return null
+    return { value: null, missing }
   }
+}
+
+async function tolerant<T>(call: () => Promise<T>): Promise<T | null> {
+  return (await answer(call)).value
 }
 
 /**
@@ -128,6 +177,7 @@ export async function syncBackendLocalePacks(
 export function dropBackendLocalePacks(): void {
   unregisterAppLocaleSource('backend')
   $installableLocales.set(new Set())
+  $backendTooOldLocale.set(null)
 }
 
 interface BackendLocaleSync {
@@ -137,31 +187,11 @@ interface BackendLocaleSync {
   delivered: boolean
 }
 
-async function applyBackendLocalePacks(
-  request: BackendLocaleRequest,
-  lang: null | string,
-  isCurrent: () => boolean
-): Promise<BackendLocaleSync> {
-  const wanted = lang ? normalizeLocaleId(lang) : ''
-
-  const [languages, catalog] = await Promise.all([
-    tolerant(() => request<unknown>('i18n.languages', {})),
-    wanted ? tolerant(() => request<unknown>('i18n.catalog', { lang: wanted, surface: DESKTOP_SURFACE })) : null
-  ])
-
-  if (!isCurrent()) {
-    return { applied: false, delivered: false }
-  }
-
-  if (languages === null && catalog === null) {
-    // Nothing answered (old backend, socket dropped): keep the current layer.
-    return { applied: false, delivered: false }
-  }
-
+function backendListings(rows: BackendLanguageOption[]) {
   const registrations = new Map<string, { id: string } & AppLocaleRegistration>()
   const installable = new Set<string>()
 
-  for (const row of languageRows(languages)) {
+  for (const row of rows) {
     const id = normalizeLocaleId(row.id)
 
     if (id && hasDesktopStrings(id, row)) {
@@ -177,6 +207,43 @@ async function applyBackendLocalePacks(
     }
   }
 
+  return { registrations, installable }
+}
+
+async function applyBackendLocalePacks(
+  request: BackendLocaleRequest,
+  lang: null | string,
+  isCurrent: () => boolean
+): Promise<BackendLocaleSync> {
+  const wanted = lang ? normalizeLocaleId(lang) : ''
+
+  const [languagesAnswer, catalogAnswer] = await Promise.all([
+    answer(() => request<unknown>('i18n.languages', {})),
+    wanted
+      ? answer(() => request<unknown>('i18n.catalog', { lang: wanted, surface: DESKTOP_SURFACE }))
+      : { value: null, missing: false }
+  ])
+
+  const languages = languagesAnswer.value
+  const catalog = catalogAnswer.value
+
+  if (!isCurrent()) {
+    return { applied: false, delivered: false }
+  }
+
+  if (languages === null && catalog === null) {
+    // Nothing answered (old backend, socket dropped): keep the current layer. A backend with no
+    // `i18n.catalog` at all predates language packs.
+    if (catalogAnswer.missing) {
+      $backendTooOldLocale.set(predatesDesktopPacks(wanted, [], true) ? wanted : null)
+    }
+
+    return { applied: false, delivered: false }
+  }
+
+  const rows = languageRows(languages)
+  const { registrations, installable } = backendListings(rows)
+
   const messages = catalogMessages(catalog)
   const delivered = Boolean(wanted) && Object.keys(messages).length > 0
 
@@ -188,6 +255,12 @@ async function applyBackendLocalePacks(
   if (languages !== null) {
     $installableLocales.set(installable)
   }
+
+  $backendTooOldLocale.set(
+    !delivered && wanted && !installable.has(wanted) && predatesDesktopPacks(wanted, rows, catalogAnswer.missing)
+      ? wanted
+      : null
+  )
 
   replaceAppLocaleSource('backend', [...registrations.values()])
 

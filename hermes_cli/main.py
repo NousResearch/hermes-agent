@@ -1411,7 +1411,7 @@ def cmd_chat(args):
 
     _resolve_chat_session_args(args, use_tui)
     from hermes_cli.language_packs import upgrade_saved_language
-    upgrade_saved_language()  # before the banner/TUI: a saved language core stopped bundling gets its official pack
+    upgrade_saved_language(background=True)  # a saved language's official pack; any download never holds the prompt
     _warn_retired_xai_models()
 
     # The TUI owns its first-run state: it renders "Setup Required" with in-place /setup.

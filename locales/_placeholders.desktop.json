@@ -291,6 +291,7 @@
     "intro.custom",
     "keybinds.conflictWith",
     "keybinds.subtitle",
+    "language.backendTooOld",
     "messaging.advanced",
     "messaging.approvedUser",
     "messaging.approvedUsers",

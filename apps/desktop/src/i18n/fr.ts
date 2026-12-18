@@ -35,7 +35,7 @@ import { frUpdateChannel } from './fr_update_channel'
 import { frUpdateWait } from './fr_update_wait'
 import { introFr } from './intro-fr'
 import { portalComposerCopy } from './portal-composer-copy'
-import { simplifiedAgentsCopy } from './simplified-agents'
+import { simplifiedAgentsCopy } from './simplified-agents-locales'
 
 export const frOverrides = {
   catalog: {

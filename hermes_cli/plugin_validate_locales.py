@@ -75,7 +75,7 @@ def reference_placeholders(surface: str) -> Optional[PlaceholderReference]:
             raise ValueError("expected a 'positional' list and a 'named' mapping")
         return PlaceholderReference(frozenset(map(str, positional)),
                                     {str(key): frozenset(map(str, names)) for key, names in named.items()})
-    except Exception as exc:  # a broken reference is a Hermes bug, not the pack's
+    except (OSError, ValueError, TypeError, KeyError) as exc:
         logger.debug("i18n reference placeholders for %s unavailable: %s", surface, exc)
         return None
 

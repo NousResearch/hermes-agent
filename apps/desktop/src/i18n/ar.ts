@@ -13,7 +13,7 @@ import { arInbox } from './ar_inbox'
 import { arSettings } from './ar_settings'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { portalComposerCopy } from './portal-composer-copy'
-import { simplifiedAgentsCopy } from './simplified-agents'
+import { simplifiedAgentsCopy } from './simplified-agents-locales'
 
 export const arOverrides = {
   githubPrLink: {

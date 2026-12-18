@@ -35,7 +35,7 @@ import { esUpdateChannel } from './es_update_channel'
 import { esUpdateWait } from './es_update_wait'
 import { introEs } from './intro-es'
 import { portalComposerCopy } from './portal-composer-copy'
-import { simplifiedAgentsCopy } from './simplified-agents'
+import { simplifiedAgentsCopy } from './simplified-agents-locales'
 
 export const esOverrides = {
   catalog: {

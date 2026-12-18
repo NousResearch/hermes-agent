@@ -2,16 +2,19 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useCallback, useEffect, useRef } from 'react'
 
 import { $gateway } from '@/store/gateway'
+import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 
 import {
+  $backendTooOldLocale,
   type BackendLocaleRequest,
   dropBackendLocalePacks,
   ensureBackendLocalePack,
   syncBackendLocalePacks
 } from './backend-packs'
-import { I18nProvider } from './context'
+import { I18nProvider, useI18n } from './context'
+import { localeMeta } from './languages'
 import { $requestedLocale } from './runtime'
 import type { Locale } from './types'
 
@@ -82,9 +85,35 @@ export function ProfileI18nProvider({ children }: { children: ReactNode }) {
 
   return (
     <I18nProvider ensureLocale={ensureLocale} scopeKey={scopeKey}>
+      <BackendTooOldLanguageNotice scopeKey={scopeKey} />
       {children}
     </I18nProvider>
   )
+}
+
+const TOO_OLD_NOTICE_ID = 'language-backend-too-old'
+
+/** A saved language the connected Hermes is too old to deliver renders English: say so once per
+ *  scope and language, passively (no focus or navigation), instead of switching language silently.
+ *  The language row in Settings keeps saying it while it holds. */
+function BackendTooOldLanguageNotice({ scopeKey }: { scopeKey: string }) {
+  const { t } = useI18n()
+  const tooOld = useStore($backendTooOldLocale)
+  const shown = useRef<null | string>(null)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- records which notice was shown, not an atom mirror
+  useEffect(() => {
+    const key = tooOld ? JSON.stringify([scopeKey, tooOld]) : null
+
+    if (!tooOld || shown.current === key) {
+      return
+    }
+
+    shown.current = key
+    notify({ id: TOO_OLD_NOTICE_ID, kind: 'warning', message: t.language.backendTooOld(localeMeta(tooOld).endonym) })
+  }, [scopeKey, t, tooOld])
+
+  return null
 }
 
 /**

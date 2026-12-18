@@ -32,7 +32,7 @@ import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
 import { ruUpdateWait } from './ru_update_wait'
-import { simplifiedAgentsCopy } from './simplified-agents'
+import { simplifiedAgentsCopy } from './simplified-agents-locales'
 
 export const ruOverrides = {
   githubPrLink: {
@@ -439,7 +439,7 @@ export const ruOverrides = {
   settings: {
     memoryLayers: ruMemoryLayers,
     personalities: ruPersonalities,
-    // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
+    // Window plans (Nous subscription with included usage). Other billing strings fall back to English.
     billing: {
       keepGoingOnCredits: {
         title: 'Продолжать за кредиты',
@@ -1403,7 +1403,7 @@ export const ruOverrides = {
         'Tailscale SSH требует интерактивной проверки в браузере. Выполните `ssh <host> true` в терминале, завершите проверку и повторите попытку — Hermes запускает SSH неинтерактивно.',
       sshErrUnknown: 'SSH-соединение не удалось.'
     },
-    // Edit saved item. Other vault strings: overlay-gaps.json.
+    // Edit saved item. Other vault strings fall back to English.
     vault: {
       editAction: 'Изменить сохранённый элемент',
       editTitle: 'Изменить сохранённый элемент',

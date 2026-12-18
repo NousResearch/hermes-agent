@@ -3,16 +3,12 @@ import { describe, expect, it } from 'vitest'
 import { LEGACY_LOCALES, legacyCatalog } from '@/test/legacy-locales'
 
 import { TRANSLATIONS } from './catalog'
-import { deOverrides } from './de'
-import { esOverrides } from './es'
-import { frOverrides } from './fr'
 import type { BundledLocale, Translations } from './types'
 
-// Locales that shipped fully translated. They are `defineLocale` overlays like
-// ja/ru, so an English key added later falls back to English instead of
-// failing typecheck; these checks keep the translated copy structurally sound.
+// Languages that shipped fully translated, kept as language-pack sources and test fixtures. An
+// English key added later falls back to English in them, so a contributor never edits these files;
+// these checks keep the legacy copy structurally sound against today's English.
 const COMPLETE_LOCALES = ['fr', 'de', 'es'] as const satisfies readonly BundledLocale[]
-const completeOverrides = { fr: frOverrides, de: deOverrides, es: esOverrides }
 
 // Only English is bundled; the other catalogs are the language-pack sources kept on disk.
 const catalogOf = (locale: BundledLocale): Translations => (locale === 'en' ? TRANSLATIONS.en : legacyCatalog(locale))
@@ -82,10 +78,6 @@ it.each(['en', ...LEGACY_LOCALES] as const)('%s shows a reset time only when one
 
 describe.each(COMPLETE_LOCALES)('%s desktop catalog', locale => {
   const catalog = catalogLeaves(locale)
-
-  it('keeps Updates copy in the locale overlay rather than falling back to English', () => {
-    expect(Object.keys(completeOverrides[locale].updates).sort()).toEqual(Object.keys(TRANSLATIONS.en.updates).sort())
-  })
 
   it('covers exactly the English key set with matching value kinds', () => {
     expect([...catalog.keys()].sort()).toEqual([...english.keys()].sort())

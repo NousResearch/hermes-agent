@@ -129,14 +129,29 @@ def _timeout_seconds(config: dict) -> float:
     return milliseconds / 1000.0
 
 
+RESPONSE_LIMIT = 64 * 1024
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect: the target would be another host, and the request can carry a bearer
+    token. A refused redirect raises, which the caller turns into ``None`` (fail-safe)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise OSError(f"refused redirect to {str(newurl)[:120]}")
+
+
 def _post_json(url: str, body: dict, headers: dict, timeout_s: float) -> dict:
     """POST one JSON body and return the decoded response. Raises on any transport or decode error."""
     request = urllib.request.Request(
         url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
-    with urllib.request.urlopen(request, timeout=timeout_s) as response:
+    opener = urllib.request.build_opener(_NoRedirect)
+    with opener.open(request, timeout=timeout_s) as response:
         if response.status != 200:
             raise OSError(f"HTTP {response.status}")
-        payload = json.loads(response.read().decode("utf-8"))
+        raw = response.read(RESPONSE_LIMIT + 1)
+    if len(raw) > RESPONSE_LIMIT:
+        raise ValueError("response body exceeds the size limit")
+    payload = json.loads(raw.decode("utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("response is not a JSON object")
     return payload

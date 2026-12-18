@@ -205,6 +205,20 @@ def test_a_bad_response_scores_none(responder):
         assert score_command("make", _config(server)) is None
 
 
+def test_a_redirect_is_refused():
+    # A redirect would send the request, bearer token included, to another host.
+    with pytest.raises(OSError):
+        decision_model._NoRedirect().redirect_request(None, None, 302, "Found", {}, "https://other.example/x")
+
+
+def test_an_oversized_body_scores_none():
+    def responder(body):
+        return (200, {"model": MODEL, "pad": "x" * (decision_model.RESPONSE_LIMIT + 10)})
+
+    with _server(responder) as server:
+        assert score_command("make", _config(server)) is None
+
+
 def test_a_missing_rule_answer_keeps_the_gate_score():
     # The gate score is what the gate decides on; a rule answer that the model did not return is
     # left out of the explanation, not treated as a failed score.

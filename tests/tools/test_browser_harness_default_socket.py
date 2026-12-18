@@ -117,12 +117,15 @@ def test_bot_desktop_screen_keeps_the_profiles_daemon_identity(tmp_path, monkeyp
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     published = {"DISPLAY": ":20", "XDG_CONFIG_HOME": str(tmp_path / "sbx" / "xdg" / "config")}
     seen = []
-    for screen in ({}, published):
-        monkeypatch.setattr(bd_runtime, "host_published_env", lambda screen=screen: dict(screen))
-        monkeypatch.setattr(bs, "build_browser_env", lambda screen=screen: {"HOME": str(tmp_path / "u"), **screen})
+    # Screen down, screen up, and a screen that stops between two reads of the publication.
+    for reads in ([{}], [published], [published, {}]):
+        replies = iter(reads)
+        monkeypatch.setattr(bd_runtime, "host_published_env", lambda replies=replies: dict(next(replies, {})))
+        monkeypatch.setattr(bs, "build_browser_env",
+                            lambda: {"HOME": str(tmp_path / "u"), **bd_runtime.host_published_env()})
         env = bu_cli._base_subprocess_env()
         seen.append(harness_dirs.daemon_identity(env))
-    assert seen[0] == seen[1]
+    assert seen[0] == seen[1] == seen[2]
 
 
 @pytest.mark.platforms("posix")

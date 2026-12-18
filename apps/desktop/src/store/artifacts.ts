@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import { getApiRequestConnection, getApiRequestProfile } from '@/api/client'
 import { artifactContentHash, type ArtifactDetection, type ArtifactKind, artifactSlug } from '@/lib/artifact-detect'
 
 import { closeArtifactPreviewTabs, openPreview, type PreviewTarget } from './preview'
@@ -36,6 +37,8 @@ export interface ArtifactRecord {
   language: string
   sessionId: string
   slug: string
+  /** Gateway + profile the transcript was rendered from ({@link activeArtifactSource}). */
+  source: string
   title: string
   updatedAt: number
   /** Oldest → newest. The last entry is the current version. */
@@ -43,6 +46,28 @@ export interface ArtifactRecord {
 }
 
 export type ArtifactRegistry = Record<string, ArtifactRecord[]>
+
+const DEFAULT_ARTIFACT_SOURCE = 'local/default'
+
+/**
+ * The (gateway, profile) the app is talking to right now. Picking another
+ * gateway or profile is a live activation with no registry wipe, and each
+ * backend mints its own session ids, so the same id can name two different
+ * chats. Records carry the source they were rendered under and ids embed it
+ * (the primary's default profile keeps the bare `<session>:<slug>` form), so
+ * versions, notes and open tabs from one source never land on another's chat.
+ */
+export function artifactSourceKey(connectionId: null | string | undefined, profile: null | string | undefined): string {
+  return `${encodeURIComponent(connectionId?.trim() || 'local')}/${encodeURIComponent(profile?.trim() || 'default')}`
+}
+
+export const activeArtifactSource = (): string => artifactSourceKey(getApiRequestConnection(), getApiRequestProfile())
+
+/** True when `record` was rendered under `source` (default: the one active now). */
+export const isActiveSourceArtifact = (
+  record: Pick<ArtifactRecord, 'source'>,
+  source: string = activeArtifactSource()
+): boolean => (record.source || DEFAULT_ARTIFACT_SOURCE) === source
 
 export const $artifactRegistry = atom<ArtifactRegistry>({})
 
@@ -113,26 +138,10 @@ function pruneRegistry(registry: ArtifactRegistry): ArtifactRegistry {
  *    whole records; the registry's single newest record is always retained,
  *    even when it alone is over budget. Content is never truncated or
  *    rewritten — eviction removes whole version entries / whole records only.
- * 3. Explicit version selections ($artifactVersionSelection pins by array
- *    index) follow their hash: a selected surviving version keeps pointing at
- *    the same content after index shifts, and a selection whose version was
- *    evicted snaps back to newest.
+ *
+ * Version selections are re-pointed afterwards by {@link commitRegistry}.
  */
 function enforceContentBudget(entries: readonly (readonly [string, ArtifactRecord[]])[]): [string, ArtifactRecord[]][] {
-  // Capture each explicitly selected version's hash BEFORE pruning: after the
-  // array shifts, the selection index no longer names the version the user
-  // pinned, so the hash is the only stable handle.
-  const selection = $artifactVersionSelection.get()
-  const selectedHashes = new Map<string, string>()
-
-  for (const [artifactId, index] of Object.entries(selection)) {
-    const hash = findArtifact(Object.fromEntries(entries), artifactId)?.versions[index]?.hash
-
-    if (hash) {
-      selectedHashes.set(artifactId, hash)
-    }
-  }
-
   const working: [string, ArtifactRecord[]][] = entries.map(([sessionId, records]) => [
     sessionId,
     records.map(record => ({ ...record, versions: [...record.versions] }))
@@ -181,55 +190,63 @@ function enforceContentBudget(entries: readonly (readonly [string, ArtifactRecor
     }
   }
 
-  reconcileVersionSelection(working, selectedHashes)
-
   return working.filter(([, records]) => records.length > 0)
 }
 
 /**
- * Re-point explicit version selections after pruning shifted version arrays.
- * The hash of each selected version is captured against the pruned records:
- * a selected surviving version keeps pointing at the same content (whatever
- * its new index), and a selection whose version was evicted snaps back to
- * newest (absent = newest).
+ * The single write path for registry changes. `$artifactVersionSelection`
+ * pins a version by array index, and every eviction shifts those indexes:
+ * the per-artifact version cap rolling the oldest version off, the content
+ * budget dropping history, a record or source bucket going away. The pinned
+ * version's hash is read from the registry BEFORE the change (the only stable
+ * handle), then the selection follows that hash in the committed registry:
+ * a surviving pin keeps naming the same content (so notes stay bound to the
+ * version on screen), and a pin whose version or record was evicted is
+ * dropped (absent = newest) instead of silently landing on a neighbour.
  */
-function reconcileVersionSelection(
-  entries: readonly (readonly [string, ArtifactRecord[]])[],
-  selectedHashes: ReadonlyMap<string, string>
-): void {
+function commitRegistry(next: ArtifactRegistry): ArtifactRegistry {
+  const previous = $artifactRegistry.get()
   const selection = $artifactVersionSelection.get()
-  const prunedById = new Map<string, ArtifactRecord>()
+  const pinnedHashes = new Map<string, string | undefined>()
 
-  for (const [, records] of entries) {
-    for (const record of records) {
-      prunedById.set(record.id, record)
-    }
+  for (const [artifactId, index] of Object.entries(selection)) {
+    pinnedHashes.set(artifactId, findArtifact(previous, artifactId)?.versions[index]?.hash)
   }
 
-  let updated: Record<string, number> | null = null
+  const pruned = pruneRegistry(next)
 
-  for (const [artifactId, selectedHash] of selectedHashes) {
-    const record = prunedById.get(artifactId)
-    const next: Record<string, number> = updated ?? { ...selection }
-    const newIndex = record?.versions.findIndex(version => version.hash === selectedHash) ?? -1
+  $artifactRegistry.set(pruned)
+  reconcileVersionSelection(pruned, selection, pinnedHashes)
 
-    if (newIndex < 0 || newIndex === record!.versions.length - 1) {
-      // Selected version was evicted (or the record went away, or pruning
-      // left it as the newest): absent = newest.
-      delete next[artifactId]
-      updated = next
+  return pruned
+}
+
+function reconcileVersionSelection(
+  registry: ArtifactRegistry,
+  selection: Record<string, number>,
+  pinnedHashes: ReadonlyMap<string, string | undefined>
+): void {
+  const next: Record<string, number> = {}
+  let changed = false
+
+  for (const [artifactId, index] of Object.entries(selection)) {
+    const hash = pinnedHashes.get(artifactId)
+    const versions = findArtifact(registry, artifactId)?.versions ?? []
+    const newIndex = hash ? versions.findIndex(version => version.hash === hash) : -1
+
+    // Evicted, or now the newest (absent = newest): drop the pin.
+    if (newIndex < 0 || newIndex === versions.length - 1) {
+      changed = true
 
       continue
     }
 
-    if (newIndex !== selection[artifactId]) {
-      next[artifactId] = newIndex
-      updated = next
-    }
+    next[artifactId] = newIndex
+    changed ||= newIndex !== index
   }
 
-  if (updated) {
-    $artifactVersionSelection.set(updated)
+  if (changed) {
+    $artifactVersionSelection.set(next)
   }
 }
 
@@ -251,14 +268,19 @@ export function getArtifact(artifactId: string): ArtifactRecord | null {
   return findArtifact($artifactRegistry.get(), artifactId)
 }
 
-export function artifactsForSession(sessionId: string | null | undefined): ArtifactRecord[] {
+/** `sessionId`'s artifacts rendered under `source` — a split tile passes its chat's verified
+ *  owner (`artifactSourceForChat`); omitted = the source active now. */
+export function artifactsForSession(
+  sessionId: string | null | undefined,
+  source: string = activeArtifactSource()
+): ArtifactRecord[] {
   const id = sessionId?.trim()
 
   if (!id) {
     return []
   }
 
-  return $artifactRegistry.get()[id] ?? []
+  return ($artifactRegistry.get()[id] ?? []).filter(record => isActiveSourceArtifact(record, source))
 }
 
 interface UpsertResult {
@@ -271,12 +293,15 @@ interface UpsertResult {
 /**
  * Register (or version) an artifact for a session. Same slug + same content
  * hash is a no-op (streaming remounts and transcript re-renders call this
- * repeatedly); same slug + new content appends a version.
+ * repeatedly); same slug + new content appends a version. `source` is the
+ * gateway/profile that owns the chat (a split tile on another agent passes
+ * its own, never the window's); omitted = the source active now.
  */
 export function upsertArtifact(
   sessionId: string | null | undefined,
   detection: ArtifactDetection,
-  content: string
+  content: string,
+  source: string = activeArtifactSource()
 ): UpsertResult | null {
   const id = sessionId?.trim()
   const trimmed = content.trim()
@@ -288,7 +313,12 @@ export function upsertArtifact(
   const slug = artifactSlug(detection)
   const hash = artifactContentHash(trimmed)
   const registry = $artifactRegistry.get()
-  const records = registry[id] ?? []
+  const bucket = registry[id] ?? []
+  // A bucket holds one source's chat: another gateway/profile rendering the
+  // same session id replaces it instead of versioning onto it. The transcript
+  // stays the durable copy, so the evicted source re-registers when shown again.
+  const records = bucket.filter(record => isActiveSourceArtifact(record, source))
+
   const existing = records.find(record => record.slug === slug)
   const now = Date.now()
 
@@ -312,31 +342,32 @@ export function upsertArtifact(
       versions
     }
 
-    $artifactRegistry.set(
-      pruneRegistry({
-        ...registry,
-        [id]: records.map(record => (record.id === existing.id ? next : record))
-      })
-    )
+    const committed = commitRegistry({
+      ...registry,
+      [id]: records.map(record => (record.id === existing.id ? next : record))
+    })
 
-    return { artifactId: existing.id, record: next, versionAdded: true }
+    // Return the record as committed: the content budget may have dropped
+    // history, and callers map content → version index against it.
+    return { artifactId: existing.id, record: findArtifact(committed, existing.id) ?? next, versionAdded: true }
   }
 
   const record: ArtifactRecord = {
     createdAt: now,
-    id: `${id}:${slug}`,
+    id: source === DEFAULT_ARTIFACT_SOURCE ? `${id}:${slug}` : `${id}:${slug}@${source}`,
     kind: detection.kind,
     language: detection.language,
     sessionId: id,
     slug,
+    source,
     title: detection.title,
     updatedAt: now,
     versions: [{ content: trimmed, createdAt: now, hash }]
   }
 
-  $artifactRegistry.set(pruneRegistry({ ...registry, [id]: [...records, record] }))
+  const committed = commitRegistry({ ...registry, [id]: [...records, record] })
 
-  return { artifactId: record.id, record, versionAdded: true }
+  return { artifactId: record.id, record: findArtifact(committed, record.id) ?? record, versionAdded: true }
 }
 
 /** A rail tab for an artifact references the registry by id rather than

@@ -2,6 +2,7 @@ import { useAui, useAuiState, useComposerRuntime } from '@assistant-ui/react'
 import { SLASH_COMMAND_RE } from '@hermes/shared'
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+import { artifactSourceForChat } from '@/app/chat/artifact-source'
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
 import { translateNow } from '@/i18n'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
@@ -463,7 +464,13 @@ export function useComposerDraft({
           // belongs elsewhere.
           return ids.length ? ids : [freshDraftScope()]
         },
-        isActive: () => getActiveComposer('draft') === target
+        isActive: () => getActiveComposer('draft') === target,
+        reviewSource: () => artifactSourceForChat(sessionIdRef.current, activeQueueSessionKeyRef.current),
+        isVisible: () => {
+          const editor = editorRef.current
+
+          return visibleRef.current && Boolean(editor?.isConnected && !isElementInHiddenPane(editor))
+        }
       },
       {
         read: () => {
@@ -481,13 +488,20 @@ export function useComposerDraft({
             return false
           }
 
+          // A queued prompt being edited or a recalled history entry is not the
+          // draft: no persist path keeps text written over it, and leaving the
+          // mode repaints the real draft. Refuse, so a stager keeps its notes.
+          if (queueEditRef.current || isBrowsingHistory(sessionIdRef.current)) {
+            return false
+          }
+
           paintDraft(text)
 
           return true
         }
       }
     )
-  }, [inputDisabled, paintDraft, target])
+  }, [inputDisabled, paintDraft, queueEditRef, target])
 
   const loadIntoComposer = (text: string, attachments: ComposerAttachment[], preserveFocusedCaret = false) => {
     // Diagnostic breadcrumb for #59305-class reports: identifies WHAT kind of

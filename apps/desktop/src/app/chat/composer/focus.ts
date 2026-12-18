@@ -14,6 +14,7 @@ import { isElementInHiddenPane, queryAllVisible, queryVisible } from '@/componen
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
 import { dataUrlToBlob } from '@/lib/preview-annotate/pack'
+import { activeArtifactSource } from '@/store/artifacts'
 import { newSessionDraftAnnouncedFor, pendingNewSessionDraftKey } from '@/store/composer'
 
 import type { DroppedFile } from '../hooks/use-composer-actions'
@@ -567,6 +568,11 @@ export interface DraftRequestDetail {
   token: number
   ids: string[]
   active?: boolean
+  /** Append on the owning surface only while the source gateway still owns the notes. */
+  appendReviewIf?: () => boolean
+  /** Gateway + profile the review was made under; the receiving surface refuses
+   *  it under any other source, where the same session id names another chat. */
+  reviewSource?: string
   /** Set-draft payload; absent on read requests. */
   text?: string
   /** Stamped by the first owning surface so a second owner of the same id
@@ -679,6 +685,43 @@ export const requestComposerSetDraft = (ids: string[], text: string, opts?: { ac
   return promise ? promise.then(reply => reply?.ok === true) : Promise.resolve(false)
 }
 
+/** Stage review text (preview edit notes) at the end of the draft of the chat
+ *  that produced it, for the user to read and send. Never submits.
+ *
+ *  Addressed by session id over the draft bus, never by `'active'`: in a split
+ *  window, after a chat/profile switch, or when the source tab is closed, the
+ *  focused composer is someone else's chat. Exactly one surface owning one of
+ *  `sessionIds` claims each request (see {@link onComposerDraftRequests}).
+ *  Resolves true only after that surface acknowledged the write; false — the
+ *  caller keeps its notes — when no mounted composer owns the session, the
+ *  write was refused, or no reply came within the settle window. Read and append on one
+ *  surface in the same event: another composer may reuse the session id. Pass the
+ *  artifact's `reviewSource` so a chat of the same id on another gateway or
+ *  profile refuses it. */
+export const stageComposerReview = async (
+  sessionIds: readonly string[],
+  text: string,
+  appendReviewIf: () => boolean,
+  reviewSource?: string
+): Promise<boolean> => {
+  const block = text.trim()
+  const ids = [...new Set(sessionIds.map(id => id?.trim()).filter(Boolean))] as string[]
+
+  if (!block || !ids.length) {
+    return false
+  }
+
+  const reply = await requestDraftOnce('set', SET_DRAFT_EVENT, {
+    appendReviewIf,
+    ids,
+    reviewSource,
+    text: block,
+    token: ++draftToken
+  })
+
+  return reply?.ok === true
+}
+
 /** Subscribe one mounted composer to draft read/write requests. `getIds` is
  *  consulted per request (the surface's session identity changes as the user
  *  navigates); `isActive` reports whether the focus bus currently routes to
@@ -687,7 +730,12 @@ export const requestComposerSetDraft = (ids: string[], text: string, opts?: { ac
  *  — the rest stay ignored so N mounted composers coexist on the bus. `read`
  *  answers with the live text; `write` replaces the draft and reports success. */
 export const onComposerDraftRequests = (
-  address: { getIds: () => string[]; isActive: () => boolean },
+  address: {
+    getIds: () => string[]
+    isActive: () => boolean
+    isVisible?: () => boolean
+    reviewSource?: () => string
+  },
   handlers: { read: () => null | string; write: (text: string) => boolean }
 ) => {
   if (typeof window === 'undefined') {
@@ -708,7 +756,7 @@ export const onComposerDraftRequests = (
     // painted onto every mounted draft. An id-addressed request can have two
     // owners (the primary pane and a keep-alive tile showing the same session);
     // the first to see it claims it and the other skips.
-    if (e.detail.claimed) {
+    if (e.detail.claimed || (e.detail.appendReviewIf && address.isVisible?.() === false)) {
       return
     }
 
@@ -724,6 +772,12 @@ export const onComposerDraftRequests = (
       }
     }
 
+    // A visible tile can share the session ID but belong to another profile.
+    // Leave the request unclaimed for the matching tile; never read the wrong draft.
+    if (e.detail.reviewSource !== undefined && address.reviewSource && address.reviewSource() !== e.detail.reviewSource) {
+      return
+    }
+
     e.detail.claimed = true
 
     if (e.type === GET_DRAFT_EVENT) {
@@ -733,7 +787,13 @@ export const onComposerDraftRequests = (
         })
       )
     } else if (e.type === SET_DRAFT_EVENT) {
-      const ok = handlers.write(e.detail.text ?? '')
+      const { appendReviewIf, reviewSource, text = '' } = e.detail
+      // Claimed above even when refused, so no second owner of the id writes it.
+      const sourceOk = reviewSource === undefined || reviewSource === activeArtifactSource()
+      const existing = appendReviewIf && sourceOk ? handlers.read()?.replace(/\s+$/, '') : ''
+
+      const ok =
+        sourceOk && (!appendReviewIf || appendReviewIf()) && handlers.write(existing ? `${existing}\n\n${text}` : text)
 
       window.dispatchEvent(
         new CustomEvent<DraftReplyDetail>(DRAFT_REPLY_EVENT, { detail: { ok, token: e.detail.token } })

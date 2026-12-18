@@ -367,6 +367,17 @@ Explore and preview the working directory without leaving the app — useful for
 
 ### Artifacts
 
+To request changes to a generated HTML preview, turn on **Notes**. Click an element,
+select text, or hold Shift and drag over an area. Describe the change in up to
+2,000 characters and click **Add note**. Each note keeps the version you marked.
+If you switch versions while typing, return to that version and pick the same
+target to resume your draft.
+
+Choose **Add to composer** to append the notes to the original chat’s draft.
+Review the text and send it yourself. If the original composer isn't available,
+the notes stay in the preview so you can retry. Notes and unfinished drafts are
+temporary: switching gateways or reloading the window clears them.
+
 Preview links above the composer are session suggestions, not a task-completion checklist. Dismissing one keeps historical tool rows from bringing it back after navigation or reload. A new successful tool completion can offer the file again. Read-only file inspection and failed writes do not create suggestions. Files with the same name show enough directory context to distinguish them; dismissing a suggestion does not delete its file or transcript. Changing a `/goal` does not erase a conversation's artifacts.
 
 When connected to a remote machine, opening a file artifact downloads it through that machine, using the artifact’s originating agent and session. Relative paths resolve against the session’s saved working directory; home-relative paths use the remote machine’s home, never the Desktop computer’s home. Windows-style relative paths are recognized alongside forward-slash paths, and file URIs retain drive and network-share information for the remote machine to interpret. Missing sessions or working directories produce an error rather than selecting a different local file.

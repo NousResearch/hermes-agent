@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import type { ArtifactDetection } from '@/lib/artifact-detect'
 
 import {
@@ -280,5 +281,80 @@ describe('artifacts store', () => {
     expect(record.versions.some(version => version.hash === pinnedHash)).toBe(true)
     expect(selectionIndex).toBe(0)
     expect(record.versions[selectionIndex!]!.hash).toBe(pinnedHash)
+  })
+
+  it('keeps a pinned version on its content when the version cap rolls the oldest off (#171786)', () => {
+    const result = upsertArtifact('session-1', HTML_DETECTION, '<html>v1</html>')!
+
+    for (let n = 2; n <= 20; n += 1) {
+      upsertArtifact('session-1', HTML_DETECTION, `<html>v${n}</html>`)
+    }
+
+    // Pin v6 (index 5): the hash is what notes bind to.
+    selectArtifactVersion(result.artifactId, 5)
+    const pinnedHash = getArtifact(result.artifactId)!.versions[5]!.hash
+
+    // v21 rolls v1 off the 20-version cap; v6 moves to index 4.
+    upsertArtifact('session-1', HTML_DETECTION, '<html>v21</html>')
+
+    const record = getArtifact(result.artifactId)!
+    const index = $artifactVersionSelection.get()[result.artifactId]!
+
+    expect(record.versions).toHaveLength(20)
+    expect(record.versions[0]!.content).toBe('<html>v2</html>')
+    expect(index).toBe(4)
+    expect(record.versions[index]!.hash).toBe(pinnedHash)
+    expect(record.versions[index]!.content).toBe('<html>v6</html>')
+  })
+
+  it('drops a pin whose version rolled off instead of landing on its neighbour (#171786)', () => {
+    const result = upsertArtifact('session-1', HTML_DETECTION, '<html>v1</html>')!
+
+    for (let n = 2; n <= 20; n += 1) {
+      upsertArtifact('session-1', HTML_DETECTION, `<html>v${n}</html>`)
+    }
+
+    selectArtifactVersion(result.artifactId, 0)
+    upsertArtifact('session-1', HTML_DETECTION, '<html>v21</html>')
+
+    // v1 is gone: absent = newest, never the shifted-in v2.
+    expect(result.artifactId in $artifactVersionSelection.get()).toBe(false)
+    expect(getArtifact(result.artifactId)!.versions.some(version => version.content === '<html>v1</html>')).toBe(false)
+  })
+
+  it('keeps a session id reused by another gateway or profile apart from the original chat', () => {
+    const local = upsertArtifact('session-1', HTML_DETECTION, '<html>local</html>')!
+
+    $apiRequestScope.set({ connectionId: 'homelab', profile: 'research' })
+
+    try {
+      // Same session id and slug on the other backend: a new artifact, never a version of the first.
+      const remote = upsertArtifact('session-1', HTML_DETECTION, '<html>remote</html>')!
+
+      expect(remote.artifactId).not.toBe(local.artifactId)
+      expect(remote.record.versions.map(version => version.content)).toEqual(['<html>remote</html>'])
+      expect(artifactsForSession('session-1').map(record => record.id)).toEqual([remote.artifactId])
+      expect(getArtifact(local.artifactId)).toBeNull()
+    } finally {
+      $apiRequestScope.set({ connectionId: null, profile: null })
+    }
+
+    // Back on the first source the transcript re-registers under its own id.
+    expect(upsertArtifact('session-1', HTML_DETECTION, '<html>local</html>')!.artifactId).toBe(local.artifactId)
+    expect(artifactsForSession('session-1')).toHaveLength(1)
+  })
+
+  it("files a split tile's artifact under the explicit owner source while the window stays on another", () => {
+    // Window on the local default; a tile renders cloud-b/research's chat.
+    const tile = upsertArtifact('session-b', HTML_DETECTION, '<html>tile</html>', 'cloud-b/research')!
+
+    expect(tile.record.source).toBe('cloud-b/research')
+    expect(tile.artifactId).toBe(`session-b:${tile.record.slug}@cloud-b/research`)
+    expect(artifactsForSession('session-b', 'cloud-b/research').map(record => record.id)).toEqual([tile.artifactId])
+    expect(artifactsForSession('session-b')).toEqual([])
+    // The local default keeps its bare id whether named explicitly or by default.
+    expect(upsertArtifact('session-a', HTML_DETECTION, '<html>a</html>', 'local/default')!.artifactId).toBe(
+      upsertArtifact('session-a', HTML_DETECTION, '<html>a</html>')!.artifactId
+    )
   })
 })

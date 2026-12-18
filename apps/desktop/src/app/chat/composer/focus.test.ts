@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
+import { activeArtifactSource } from '@/store/artifacts'
 
 import {
   ackComposerInsert,
@@ -21,7 +23,8 @@ import {
   requestComposerInsert,
   requestComposerInsertAcked,
   requestComposerSetDraft,
-  requestModelMenuToggle
+  requestModelMenuToggle,
+  stageComposerReview
 } from './focus'
 import { caretOffsetInEditor, placeCaretEnd, RICH_INPUT_SLOT } from './rich-editor'
 
@@ -431,11 +434,11 @@ describe('composer draft requests', () => {
     disposer.splice(0).forEach(off => off())
   })
 
-  function mountDraft(id: string, text: string, active = false) {
+  function mountDraft(id: string, text: string, active = false, reviewSource?: () => string) {
     const state = { text, wrote: null as null | string }
     disposer.push(
       onComposerDraftRequests(
-        { getIds: () => [id], isActive: () => active },
+        { getIds: () => [id], isActive: () => active, reviewSource },
         {
           read: () => state.text,
           write: next => {
@@ -505,6 +508,34 @@ describe('composer draft requests', () => {
 
     expect(await requestComposerGetDraft(['nobody'])).toBeNull()
     expect(await requestComposerSetDraft(['nobody'], 'hi')).toBe(false)
+  })
+
+  it('skips a visible composer whose owner differs from the review source', async () => {
+    const source = activeArtifactSource()
+    const other = mountDraft('same', 'private', false, () => 'other/work')
+    const intended = mountDraft('same', 'draft', false, () => source)
+
+    expect(await stageComposerReview(['same'], 'notes', () => true, source)).toBe(true)
+    expect(other.wrote).toBeNull()
+    expect(intended.wrote).toBe('draft\n\nnotes')
+  })
+
+  it('refuses a review made under another gateway on a chat reusing its session id', async () => {
+    $apiRequestScope.set({ connectionId: 'homelab', profile: 'default' })
+    const source = activeArtifactSource()
+    $apiRequestScope.set({ connectionId: null, profile: null })
+
+    const local = mountDraft('sess-a', 'mine')
+    const twin = mountDraft('sess-a', 'mine too')
+
+    expect(await stageComposerReview(['sess-a'], 'notes', () => true, source)).toBe(false)
+    expect(local.wrote).toBeNull()
+    expect(twin.wrote).toBeNull()
+
+    $apiRequestScope.set({ connectionId: 'homelab', profile: 'default' })
+    expect(await stageComposerReview(['sess-a'], 'notes', () => true, source)).toBe(true)
+    expect(local.wrote).toBe('mine\n\nnotes')
+    $apiRequestScope.set({ connectionId: null, profile: null })
   })
 
   it('surfaces a write refused by the owner (a blank paint is a no-op)', async () => {

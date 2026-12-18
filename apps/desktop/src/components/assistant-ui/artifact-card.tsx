@@ -3,6 +3,8 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo } from 'react'
 
+import { $apiRequestScope } from '@/api/client'
+import { artifactSourceForChat } from '@/app/chat/artifact-source'
 import { useSessionView } from '@/app/chat/session-view'
 import { CodeCardIcon } from '@/components/chat/code-card'
 import { WIDGET_SHELL_CLASS } from '@/components/chat/widget-shell'
@@ -11,6 +13,8 @@ import type { ArtifactDetection } from '@/lib/artifact-detect'
 import { codiconForLanguage } from '@/lib/markdown-code'
 import { cn } from '@/lib/utils'
 import { $artifactRegistry, artifactsForSession, openArtifact, upsertArtifact } from '@/store/artifacts'
+import { $sessionOwnerHintsVersion } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 
 interface ArtifactCardProps {
   code: string
@@ -49,6 +53,21 @@ export function ArtifactCard({ code, detection, streaming = false }: ArtifactCar
   // The chat this card's message belongs to: prefer the live transcript's stored id when bound,
   // else fall back to runtimeId or storedId so cold-resumed / read-only transcripts still register.
   const sessionId = transcriptStoredId || runtimeId || storedId || ''
+  // The gateway + profile that owns THIS surface's chat, from its verified owner — never the
+  // focused agent: a split tile on another profile must not file its artifact under the
+  // window's source. Recomputed when owner hints land or the registry/route changes.
+  const hintsVersion = useStore($sessionOwnerHintsVersion)
+  const tiles = useStore($sessionTiles)
+  const apiScope = useStore($apiRequestScope)
+
+  const source = useMemo(() => {
+    void hintsVersion
+    void tiles
+    void apiScope
+
+    return artifactSourceForChat(runtimeId, transcriptStoredId || storedId)
+  }, [apiScope, hintsVersion, runtimeId, storedId, tiles, transcriptStoredId])
+
   const trimmed = code.trim()
 
   // Register/version the artifact once its fence has finished streaming.
@@ -56,20 +75,20 @@ export function ArtifactCard({ code, detection, streaming = false }: ArtifactCar
   // replays are no-ops.
   useEffect(() => {
     if (!streaming && sessionId && trimmed) {
-      upsertArtifact(sessionId, detection, trimmed)
+      upsertArtifact(sessionId, detection, trimmed, source)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- detection derives from code
-  }, [detection.kind, detection.language, detection.title, sessionId, streaming, trimmed])
+  }, [detection.kind, detection.language, detection.title, sessionId, source, streaming, trimmed])
 
   const record = useMemo(() => {
     void registry
 
-    const slugMatch = artifactsForSession(sessionId).find(
+    const slugMatch = artifactsForSession(sessionId, source).find(
       candidate => candidate.kind === detection.kind && candidate.versions.some(v => v.content === trimmed)
     )
 
     return slugMatch ?? null
-  }, [detection.kind, registry, sessionId, trimmed])
+  }, [detection.kind, registry, sessionId, source, trimmed])
 
   const lineCount = useMemo(() => trimmed.split('\n').length, [trimmed])
   const kindLabel = copy.kind[detection.kind]
@@ -83,7 +102,7 @@ export function ArtifactCard({ code, detection, streaming = false }: ArtifactCar
 
     // Ensure the registry row exists even if the completion effect hasn't
     // fired yet (e.g. clicked in the same frame the stream sealed).
-    const result = upsertArtifact(sessionId, detection, trimmed)
+    const result = upsertArtifact(sessionId, detection, trimmed, source)
 
     if (!result) {
       return

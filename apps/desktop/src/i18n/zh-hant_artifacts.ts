@@ -54,7 +54,15 @@ export const zhHantArtifacts = {
     openInBrowser: '在瀏覽器中開啟',
     openInBrowserFailed: '無法在瀏覽器中開啟',
     missingTitle: '產物無法使用',
-    missingBody: '此產物已不在本機註冊表中。'
+    missingBody: '此產物已不在本機註冊表中。',
+    notes: '備註',
+    notesHint: '點擊元素、選取文字或按住 Shift 拖曳區域來記錄修改。',
+    notePlaceholder: '描述修改…',
+    addNote: '新增備註',
+    removeNote: '移除備註',
+    clearNotes: '清除',
+    sendNotes: count => `將 ${count} 則加入輸入框`,
+    notesNoComposer: '請開啟一個聊天以接收備註。'
   },
 
   preview: {

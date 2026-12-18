@@ -3,9 +3,11 @@ import './discovery.css'
 import { useStore } from '@nanostores/react'
 import { useEffect, useId } from 'react'
 
+import { $apiRequestScope } from '@/api/client'
+import { artifactSourceForChat } from '@/app/chat/artifact-source'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { $artifactRegistry } from '@/store/artifacts'
+import { $artifactRegistry, isActiveSourceArtifact } from '@/store/artifacts'
 import {
   $developerViewOfferOpen,
   $developerViewPreviewing,
@@ -14,6 +16,8 @@ import {
   noteDeveloperViewOffered,
   previewDeveloperView
 } from '@/store/developer-view-offer'
+import { $sessionOwnerHintsVersion } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 
 import { useFirstTimeCopy } from './first-time-copy'
 
@@ -57,6 +61,10 @@ function useEndPreviewWhenGone(): void {
   }, [])
 }
 
+function chatArtifactSource(sessionId: string, ..._ownerInputs: unknown[]): string {
+  return artifactSourceForChat(sessionId, sessionId)
+}
+
 /**
  * "Want the developer view?" (Onboarding C6 18677:28595), floated above the composer of a chat about
  * code, for someone in Simple (store/developer-view-offer.ts). "About code" is the app's own signal:
@@ -70,7 +78,18 @@ export function DeveloperViewOffer({ sessionId }: DeveloperViewOfferProps) {
   const registry = useStore($artifactRegistry)
   const copy = useFirstTimeCopy().developerView
   const id = useId()
-  const aboutCode = Boolean(sessionId && registry[sessionId]?.some(record => record.kind === 'code'))
+  const hintsVersion = useStore($sessionOwnerHintsVersion)
+  const tiles = useStore($sessionTiles)
+  const apiScope = useStore($apiRequestScope)
+
+  // Read under the chat's own owner, the source its artifact cards filed under: another gateway's or
+  // profile's chat that reused the session id is not this chat's code. The owner ladder's inputs are
+  // passed in so the React Compiler recomputes the source when one moves.
+  const source = sessionId ? chatArtifactSource(sessionId, tiles, hintsVersion, apiScope) : ''
+
+  const aboutCode = Boolean(
+    sessionId && registry[sessionId]?.some(record => record.kind === 'code' && isActiveSourceArtifact(record, source))
+  )
   const shown = open && aboutCode
 
   useEndPreviewWhenGone()

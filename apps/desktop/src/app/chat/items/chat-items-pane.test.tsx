@@ -86,6 +86,17 @@ it('lists the focused chat’s artifacts, files and links from the shared index,
   expect(getSessionMessages).toHaveBeenCalledTimes(1)
 })
 
+it('lists no artifact another agent filed under the same session id', async () => {
+  $artifactRegistry.set({})
+  upsertArtifact('busy', { kind: 'html', language: 'html', title: 'Status page' }, PAGE, 'cloud-b/research')
+  setSelectedStoredSessionId('busy')
+  render(<ChatItemsPane />)
+
+  const tabs = await screen.findByRole('tablist', { name: 'Chat items' })
+  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /All,\s*3/ })).toBeTruthy())
+  expect(screen.queryByRole('button', { name: /Status page/ })).toBeNull()
+})
+
 it('opens an artifact inside the pane and goes back to the list', async () => {
   setSelectedStoredSessionId('busy')
   render(<ChatItemsPane />)

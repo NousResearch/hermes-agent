@@ -3908,7 +3908,15 @@ export const deOverrides = {
     openInBrowser: 'Im Browser öffnen',
     openInBrowserFailed: 'Konnte nicht im Browser geöffnet werden',
     missingTitle: 'Artifact nicht verfügbar',
-    missingBody: 'Dieses Artifact ist nicht mehr in der lokalen Registry.'
+    missingBody: 'Dieses Artifact ist nicht mehr in der lokalen Registry.',
+    notes: 'Notizen',
+    notesHint: 'Element anklicken, Text markieren oder Bereich mit Umschalt+Ziehen wählen, um eine Änderung zu notieren.',
+    notePlaceholder: 'Änderung beschreiben…',
+    addNote: 'Notiz hinzufügen',
+    removeNote: 'Notiz entfernen',
+    clearNotes: 'Leeren',
+    sendNotes: count => `${count} in Composer einfügen`,
+    notesNoComposer: 'Öffne einen Chat, um die Notizen zu empfangen.'
   },
   sidebar: {
     filter: {

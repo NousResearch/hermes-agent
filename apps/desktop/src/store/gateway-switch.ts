@@ -2,6 +2,7 @@ import { atom } from 'nanostores'
 
 import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import { resetPromptHistoryCache } from '@/app/chat/composer/prompt-history'
+import { clearAllArtifactNoteState } from '@/app/chat/right-rail/preview-artifact-notes'
 import { resetLiveRuntimeTracking } from '@/app/contrib/hooks/use-background-sync'
 import { resetSidebarBatchCapability } from '@/hermes'
 import { resetGithubPrPreviews } from '@/lib/github-pr-links'
@@ -312,8 +313,11 @@ export function wipeSessionListsForGatewaySwitch(): void {
   clearLiveReactionOverlays()
 
   // Artifacts are keyed by sessions on the previous backend, so both the
-  // registry and any rail tab pointing into it go with them.
+  // registry and any rail tab pointing into it go with them — and so do the
+  // edit notes and unsaved note drafts made on them (artifact ids embed the
+  // session id, which the next backend can reuse).
   clearArtifactRegistry()
+  clearAllArtifactNoteState()
 
   // Cached transcript tails belong to the PREVIOUS backend's sessions; a
   // different backend can recycle stored ids, and painting another machine's

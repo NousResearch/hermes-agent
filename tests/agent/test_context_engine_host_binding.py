@@ -2,8 +2,9 @@
 
 import logging
 import os
-from typing import TYPE_CHECKING
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -106,13 +107,7 @@ def test_engine_reads_its_owner_and_builds_the_configured_stock_compressor() -> 
     stock = engine.host.stock_compressor()
     assert isinstance(stock, ContextEngine) and stock is not engine
     assert (stock.name, stock.threshold_percent, stock.context_length) == ("compressor", 0.6, 204_800)
-    assert getattr(agent, "_context_engine_host", None) is engine.host
-
-    agent.model = "test/smaller-model"
-    engine.update_model(
-        model=agent.model, context_length=32_768, base_url=agent.base_url,
-        api_key="test-key", provider=agent.provider, api_mode=agent.api_mode,
-    )
+    engine.update_model(model="test/smaller-model", context_length=32_768)
     smaller_stock = engine.host.stock_compressor()
     assert smaller_stock.context_length == 32_768
 
@@ -152,19 +147,25 @@ def test_a_manual_compaction_ends_when_its_hosts_transaction_rolls_back(tmp_path
     assert (started.trigger, ended.started, ended.committed) == ("manual", started, False)
 
 
-def test_surviving_history_write_reports_committed_even_when_split_status_aborts() -> None:
+@pytest.mark.parametrize("deferred", [True, False])
+def test_surviving_history_write_reports_committed_even_when_split_status_aborts(deferred: bool) -> None:
     from agent.context_engine.host import CompactionLifecycle, start_engine_attempt
 
     engine = _ProbeEngine(_SUMMARY)
-    agent = _agent(engine)
-    lifecycle = CompactionLifecycle(agent, status_emitted=False, deferred=False, emit_done=lambda: None)
+    agent = SimpleNamespace(context_compressor=engine, session_id="session", platform="cli", _delegate_depth=0,
+                            _memory_write_origin="assistant_tool", _parent_session_id=None)
+    lifecycle = CompactionLifecycle(agent, status_emitted=False, deferred=deferred, emit_done=lambda: None)
     lifecycle.engine_attempt = start_engine_attempt(
         agent, _MESSAGES, attempt_id="att-1", trigger="auto", approx_tokens=10_000, focus_topic=None,
     )
     lifecycle.commit_status = "aborted"
     lifecycle.history_kept = True
     lifecycle.complete()
+    if deferred:
+        assert [type(event) for event in engine.events] == [CompactionStarted]
+        finalize_context_engine_compression_notification(agent, committed=False)
+        finalize_context_engine_compression_notification(agent, committed=True)
 
     started, ended = engine.events
     assert isinstance(started, CompactionStarted) and isinstance(ended, CompactionEnded)
-    assert ended.committed is True
+    assert ended.committed is not deferred

@@ -1782,13 +1782,14 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
             _ra().logger.info("Using context engine: %s", _selected_engine.name)
     else:
         agent.context_compressor = build_stock_compressor(
-            agent, cs, _custom_providers, _effective_context_length, max_tokens=_compressor_max_tokens,
+            agent, cs, _custom_providers, _effective_context_length,
+            max_tokens=_compressor_max_tokens, compressor_cls=ContextCompressor,
         )
     bind_engine_host(
         agent,
         lambda owner: build_stock_compressor(
             owner, cs, _custom_providers, current_context_length(owner, _effective_context_length),
-            max_tokens=_compressor_max_tokens,
+            max_tokens=_compressor_max_tokens, compressor_cls=ContextCompressor,
         ),
     )
     _bind_session_state = getattr(agent.context_compressor, "bind_session_state", None)

@@ -108,7 +108,7 @@ These have sensible defaults in the ABC. Override as needed:
 Hermes calls `bind_host(host)` once on each agent's engine instance, after construction and before `on_session_start()`. The `EngineHost` it receives carries two callables:
 
 - `host.owner()` returns a frozen `ContextOwner`: `session_id`, `parent_session_id`, `role` (`OwnerRole.PRIMARY`, `SUBAGENT` or `BACKGROUND_REVIEW`) and `delegate_depth`. It reads the agent at the moment you call it, because a background review fork is marked after it is built. Use it instead of inspecting the call stack.
-- `host.stock_compressor()` builds a new built-in compressor configured from the user's `compression.*` section for the agent's current model. Delegate to it (for example, prepare tool results yourself and then call its `compress()`) instead of subclassing `ContextCompressor`. Forward `update_model()` to it on a model switch.
+- `host.stock_compressor()` builds a new built-in compressor configured from the user's `compression.*` section for the agent's current model. Delegate to it (for example, prepare tool results yourself and then call its `compress()`) instead of subclassing `ContextCompressor`. Request a new compressor after a model switch. Isolated engines get one active compressor per binding: creating a new one retires the previous handle. Its usage, threshold and compression calls execute in Hermes.
 
 `on_turn_snapshot(turn)` receives a finalized `TurnSnapshot` with message rows, usage, turn and task IDs, call count, and exit information. This hook is independent of the existing `on_turn_complete`. Both turn and compaction snapshots freeze nested lists as tuples and dictionaries as read-only mappings. Opaque runtime objects become `None`.
 

@@ -6,13 +6,14 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, TypeGuard, TypeVar
 
-from agent.context_engine import (
+from .contract import (
     CompactionEnded,
     CompactionStarted,
     ContextEngine,
     ContextOwner,
     EngineHost,
     OwnerRole,
+    StockOperations,
     TurnSnapshot,
     message_snapshot,
     row_snapshot,
@@ -20,6 +21,7 @@ from agent.context_engine import (
 
 if TYPE_CHECKING:
     from agent.agent_init import CompressionSettings
+    from agent.context_compressor import ContextCompressor
 
 PENDING_CONTEXT_ENGINE_NOTIFICATION = "_pending_context_engine_compression_notification"
 
@@ -41,6 +43,7 @@ class EngineOwner(Protocol):
     _delegate_depth: int
     _memory_write_origin: str
     _context_engine_host: EngineHost | None
+    _pending_context_engine_compression_notification: "DeferredEngineNotice | None"
 
 
 _Agent = TypeVar("_Agent", bound=EngineOwner)
@@ -68,10 +71,9 @@ def build_stock_compressor(
     context_length: int | None,
     *,
     max_tokens: Callable[[EngineOwner], int | None],
+    compressor_cls: type["ContextCompressor"],
 ) -> ContextEngine:
-    from agent.context_compressor import ContextCompressor
-
-    return ContextCompressor(
+    return compressor_cls(
         model=agent.model, threshold_percent=cs.threshold,
         protect_first_n=cs.protect_first, protect_last_n=cs.protect_last,
         summary_target_ratio=cs.target_ratio, summary_model_override=None,
@@ -87,11 +89,36 @@ def build_stock_compressor(
     )
 
 
+def _stock_operations(build: Callable[[], ContextEngine]) -> StockOperations:
+    stock: ContextEngine | None = None
+    generation = 0
+
+    def open_stock() -> tuple[int, int, float, int]:
+        nonlocal stock, generation
+        stock = build()
+        generation += 1
+        return generation, stock.context_length, stock.threshold_percent, stock.threshold_tokens
+
+    def active(key: int) -> ContextEngine:
+        if stock is None or generation != key:
+            raise ReferenceError("This compressor has been replaced")
+        return stock
+
+    def compress(key: int, messages: list[dict[str, object]], tokens: int | None, topic: str | None,
+                 force: bool, memory: str) -> list[dict[str, object]]:
+        return active(key).compress(messages, current_tokens=tokens, focus_topic=topic, force=force, memory_context=memory)
+
+    return StockOperations(open_stock, lambda key, tokens: active(key).should_compress(tokens),
+                           lambda key, usage: active(key).update_from_response(usage), compress)
+
+
 def bind_engine_host(agent: _Agent, build_stock: Callable[[_Agent], ContextEngine]) -> None:
     """Hand the agent's engine its owner reader and stock compressor factory, holding the agent weakly."""
     engine = agent.context_compressor
-    if not _is_engine(engine):
+    if not _is_engine(engine) or type(engine).bind_host is ContextEngine.bind_host:
         return
+    from hermes_cli.plugin_host import is_hosted_object
+
     agent_ref = weakref.ref(agent)
 
     def live() -> _Agent:
@@ -100,8 +127,13 @@ def bind_engine_host(agent: _Agent, build_stock: Callable[[_Agent], ContextEngin
             raise ReferenceError("the agent this context engine served has been collected")
         return owner
 
+    def build() -> ContextEngine:
+        return build_stock(live())
+
     try:
-        host = EngineHost(owner=lambda: read_owner(live()), stock_compressor=lambda: build_stock(live()))
+        remote = is_hosted_object(engine)
+        host = EngineHost(lambda: read_owner(live()), None if remote else build,
+                          _stock_operations(build) if remote else None)
         agent._context_engine_host = host
         engine.bind_host(host)
     except Exception:
@@ -172,12 +204,12 @@ class DeferredEngineNotice:
     """A committed compaction's engine notices, held until a manual host's own history transaction settles."""
 
     agent: EngineOwner
-    notify: Callable[[], bool]
+    notify: Callable[[], bool] | None = None
     attempt: EngineAttempt | None = None
 
     def settle(self, committed: bool) -> bool:
         try:
-            return committed and self.notify()
+            return committed and self.notify is not None and self.notify()
         finally:
             if self.attempt is not None:
                 self.attempt.finish(committed, self.agent.session_id or "")
@@ -204,8 +236,11 @@ class CompactionLifecycle:
         if started is None:
             return
         committed = self.history_kept or self.commit_status == "committed"
-        pending = getattr(self._agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None)
-        if committed and self._deferred and isinstance(pending, DeferredEngineNotice):
+        if committed and self._deferred:
+            pending = getattr(self._agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None)
+            if pending is None:
+                pending = DeferredEngineNotice(self._agent)
+                self._agent._pending_context_engine_compression_notification = pending
             pending.attempt = started
         else:
             started.finish(committed, self._agent.session_id or "")

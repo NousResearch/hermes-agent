@@ -128,6 +128,15 @@ CONTEXT_ENGINE_PLUGIN = '''
 from agent.context_engine import ContextEngine
 
 class Ledger(ContextEngine):
+    def bind_host(self, host):
+        self.host = host
+    def get_status(self):
+        stock = self.host.stock_compressor()
+        assert stock.should_compress(10_000_000)
+        rows = stock.compress([{"role": "user", "content": "hello"}], current_tokens=3)
+        return {"session": self.host.owner().session_id, "limit": stock.context_length,
+                "compress": stock.should_compress(3), "text": rows[-1]["content"]}
+
     @property
     def name(self):
         return "hostledger"
@@ -154,11 +163,25 @@ def test_hosted_context_engine_clone_is_an_independent_engine(tmp_path, monkeypa
     manager = _load("hostledger")
     try:
         shared = manager._context_engine
+        assert shared is not None
         clone = shared.clone_for_agent()  # what every AIAgent does with a plugin engine
         assert isinstance(clone, ContextEngine) and clone.name == "hostledger"
         clone.update_from_response({"prompt_tokens": 1234})
         assert clone.last_prompt_tokens == 1234
-        assert shared.last_prompt_tokens == 0  # the agent's budget state is its own
+        assert shared.last_prompt_tokens == 0
+
+        from agent.context_compressor import ContextCompressor
+        from agent.context_engine.host import bind_engine_host
+
+        class Owner(SimpleNamespace):
+            pass
+
+        owner = Owner(session_id="one", context_compressor=clone, platform="cli", _parent_session_id=None,
+                      _memory_write_origin="assistant_tool", _delegate_depth=0, limit=32_768)
+        bind_engine_host(owner, lambda current: ContextCompressor(model="fixture", config_context_length=current.limit))
+        assert clone.get_status() == {"session": "one", "limit": 32_768, "compress": False, "text": "hello"}
+        owner.limit, owner.session_id = 65_536, "two"
+        assert clone.get_status() == {"session": "two", "limit": 65_536, "compress": False, "text": "hello"}
 
         # Core passes the options by keyword; an override taking **kw must receive them as keywords.
         compress, options = _resolve_compress_call(

@@ -479,67 +479,6 @@ class GatewaySecondaryReconnectMixin:
                 raise
         return connected
 
-    def _adapter_may_heal(self, platform, platform_config) -> bool:
-        """Whether a platform whose ``_create_adapter`` returned None can heal without a config change.
-
-        Only an unregistered plugin can (a plugin load can fail transiently). A builtin whose probe fails
-        (missing deps/creds), a registered plugin returning None, or an empty bot credential needs a config
-        change: retrying it re-warns forever at the backoff cap (#5196 fleet nodes). Shared by startup and
-        the reconnect watcher so both classify the same platform the same way."""
-        from gateway.platform_registry import platform_registry
-        from gateway.run import _BUILTIN_ADAPTERS, _platform_has_bot_credential
-        return (
-            platform not in _BUILTIN_ADAPTERS
-            and not platform_registry.is_registered(platform.value)
-            and _platform_has_bot_credential(platform, platform_config)
-        )
-
-    async def _defer_secondary_install(self, profile_name: str, profile_home: Path, platform: Platform) -> bool:
-        """Boot's batch, a platform whose dependencies must be installed first (#147606): install them in
-        the background instead of holding every profile's start, then start it through the secondary
-        reconnect (claim check against the owners live then, profile scope, publish). Its task holds the
-        platform's reconnect slot meanwhile, so a rescan neither builds it nor runs a second install, and
-        it reads "retrying". False (nothing to install): the caller builds it inline."""
-        from gateway.platform_registry import platform_registry
-        if not await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
-                platform_registry.needs_install, platform.value):
-            return False
-        pv = platform.value
-        logger.info("[MULTIPLEX] Profile '%s': %s dependencies missing — installing them in the background; "
-                    "the other platforms start now", profile_name, pv)
-        self._mark_adapter_unavailable(f"{profile_name}:{pv}", platform, retrying=True, needs_attention=False)
-        pending = self._profile_failed_platforms
-        if not isinstance(pending, dict):
-            pending = self._profile_failed_platforms = {}
-        task = asyncio.create_task(self._install_then_start_secondary(profile_name, profile_home, platform),
-                                   name=f"secondary-deferred-install:{profile_name}:{pv}")
-        pending.setdefault(profile_name, {})[platform] = self._retain_background_task(task)  # ty: ignore[missing-attribute]
-        self._startup_secondary_retry_queued = True  # startup must stay up for it, as for a queued retry
-        return True
-
-    async def _install_then_start_secondary(self, profile_name: str, profile_home: Path, platform: Platform) -> None:
-        from gateway.platform_registry import platform_registry
-        from gateway.run import _profile_runtime_scope
-        current = asyncio.current_task()
-        try:
-            # One at a time with the launch profile's deferred installs (a lazy install refuses after 10 s
-            # on the shared dependency lock).
-            async with self._deferred_install_serial():  # ty: ignore[missing-attribute]
-                with _profile_runtime_scope(profile_home, hydrate_secrets=False):
-                    deps_ok = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
-                        platform_registry.ensure_deps, platform.value)
-        finally:
-            ours = ((self._profile_failed_platforms or {}).get(profile_name) or {}).get(platform) is current
-            self._release_secondary_reconnect_slot(profile_name, platform, current)
-        if not ours:
-            return  # retired or unserved meanwhile
-        if not deps_ok:
-            self._note_unbuilt_secondary_platform(profile_name, platform, False)  # as boot's inline failure
-        elif self._running:  # ty: ignore[missing-attribute]
-            self._schedule_secondary_profile_reconnect(profile_name, platform, None)
-        else:
-            self._schedule_secondary_profile_startup_reconnect(profile_name, platform, None)
-
     def _note_unbuilt_secondary_platform(self, profile_name: str, platform: Platform, heals: bool) -> None:
         """A secondary platform whose ``_create_adapter`` returned None at startup: say why, stamp its
         ``<profile>:<platform>`` status, and queue it when it can heal (no plugin registered it in this

@@ -244,6 +244,12 @@ _PROVIDER_ENV_BASE = (
     "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SystemRoot", "APPDATA", "LOCALAPPDATA",
     "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE",
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
+    # Plumbing, not a secret: without the session-bus address, vault CLIs that
+    # speak D-Bus (op) launch their own dbus-launch bus per call and each bus
+    # outlives the call, leaking one inotify instance forever
+    # seen in production. Pass the parent's through; a stale address is
+    # harmless — op only self-launches when the variable is absent.
+    "DBUS_SESSION_BUS_ADDRESS",
     "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
     "https_proxy", "http_proxy", "all_proxy", "no_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",

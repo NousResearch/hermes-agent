@@ -228,6 +228,17 @@ def test_op_child_env_forwards_config_directory(monkeypatch):
     assert "UNRELATED_PROVIDER_TOKEN" not in env
 
 
+def test_op_child_env_forwards_session_bus(monkeypatch):
+    """An op child without DBUS_SESSION_BUS_ADDRESS launches
+    its own dbus-launch bus per call, and each bus leaks one inotify instance.
+    The child env must carry the parent's session-bus address through."""
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
+
+    env = op._op_child_env("")
+
+    assert env.get("DBUS_SESSION_BUS_ADDRESS") == "unix:path=/run/user/1000/bus"
+
+
 # ---------------------------------------------------------------------------
 # apply_onepassword_secrets
 # ---------------------------------------------------------------------------

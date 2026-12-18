@@ -851,7 +851,7 @@ export function usePromptActions({
   // One Stop of one chat. Its Retry is bound to that chat: clicked after switching chats, it must not
   // stop the chat now in front. Only the foreground chat's busy flag is written into the view.
   const stopSession = useCallback(
-    async (sessionId: string, storedSessionId: null | string) => {
+    async (sessionId: string, storedSessionId: null | string, intent?: 'advance') => {
       const inFront = () => activeSessionIdRef.current === sessionId
       const currentState = () => updateSessionState(sessionId, state => state)
 
@@ -870,7 +870,8 @@ export function usePromptActions({
         await withSessionNotFoundResume(
           sessionId,
           storedSessionId,
-          liveId => requestGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId])),
+          liveId =>
+            requestGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId], intent)),
           {
             requestGateway,
             onRecovered: recoveredId => {
@@ -909,7 +910,7 @@ export function usePromptActions({
 
         const onRetry = () => {
           if (claimStopRetry(attempt, currentState())) {
-            void stopSessionRef.current(sessionId, storedSessionId)
+            void stopSessionRef.current(sessionId, storedSessionId, intent)
           }
         }
 
@@ -922,7 +923,7 @@ export function usePromptActions({
   const stopSessionRef = useRef(stopSession)
   stopSessionRef.current = stopSession
 
-  const cancelRun = useCallback(async () => {
+  const cancelRun = useCallback(async (intent?: 'advance') => {
     // Read from the ref, not the closure-captured `activeSessionId`. The
     // actions bag is a stable ref mutated in place (Object.assign on each
     // ContribWiring render), and ChatRoutesSurface is memoized on that stable
@@ -945,7 +946,7 @@ export function usePromptActions({
       return
     }
 
-    await stopSession(sessionId, selectedStoredSessionIdRef.current)
+    await stopSession(sessionId, selectedStoredSessionIdRef.current, intent)
   }, [activeSessionIdRef, busyRef, selectedStoredSessionIdRef, stopSession])
 
   // The desktop steering action is an immediate correction: the core cancels

@@ -445,3 +445,29 @@ it('truncates oversized text on quota retry when eviction alone is insufficient'
     setItem.mockRestore()
   }
 })
+
+it('falls back to memory when localStorage throws during eviction enumeration', () => {
+  window.localStorage.setItem('hermes.desktop.pendingSubmissions.v2:["other","1"]', '{}')
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+    throw new DOMException('Quota exceeded', 'QuotaExceededError')
+  })
+  const keySpy = vi.spyOn(window.localStorage, 'key').mockImplementation(() => {
+    throw new DOMException('Storage access denied', 'SecurityError')
+  })
+
+  try {
+    expect(() => trackPendingSubmission('blocked-chat', { id: 'blk-1', text: 'hello', status: 'queued' })).not.toThrow()
+    expect(keySpy).toHaveBeenCalled()
+  } finally {
+    keySpy.mockRestore()
+    setItem.mockRestore()
+    warn.mockRestore()
+  }
+
+  expect(readPendingSubmissions('blocked-chat')['blk-1']).toMatchObject({
+    id: 'blk-1',
+    text: 'hello',
+    status: 'queued'
+  })
+})

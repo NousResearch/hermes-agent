@@ -92,16 +92,22 @@ function safeRemoveItem(key: string): void {
 
 function evictReclaimableEntries(currentSession: string, excludeKey: string, includeOtherIdle: boolean): boolean {
   const victims: string[] = []
-  for (let index = 0; index < window.localStorage.length; index += 1) {
-    const key = window.localStorage.key(index)
-    if (!key?.startsWith(ENTRY_PREFIX) || key === excludeKey) {
-      continue
+  try {
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index)
+      if (!key?.startsWith(ENTRY_PREFIX) || key === excludeKey) {
+        continue
+      }
+      const [owner] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
+      const entry = parse<null | PendingSubmission>(window.localStorage.getItem(key), null)
+      // With `includeOtherIdle`, another window's just-tracked entry (status still unset before
+      // its first receipt) can also be evicted — acceptable for a best-effort journal.
+      if (!entry || entry.status === 'retired' || (includeOtherIdle && owner !== currentSession && !entry.status)) {
+        victims.push(key)
+      }
     }
-    const [owner] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
-    const entry = parse<null | PendingSubmission>(window.localStorage.getItem(key), null)
-    if (!entry || entry.status === 'retired' || (includeOtherIdle && owner !== currentSession && !entry.status)) {
-      victims.push(key)
-    }
+  } catch {
+    return false
   }
   for (const key of victims) {
     safeRemoveItem(key)

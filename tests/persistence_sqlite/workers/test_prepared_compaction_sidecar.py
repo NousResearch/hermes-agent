@@ -28,7 +28,8 @@ def test_a_worker_saves_its_prepared_summary_on_release_and_the_next_worker_rest
     persistence, store = worker
     holder = persistence.holder()
     closing_agent = SimpleNamespace(context_compressor=_compressor(store))
-    entry = pc.PreparedSummary("owned", 1, 4, (("user", None, "d1"),), "PREPARED summary", "body")
+    identities = tuple(("user" if i % 2 == 0 else "assistant", None, f"d{i}") for i in range(4))
+    entry = pc.PreparedSummary("owned", 1, 4, identities, "PREPARED summary", "body")
     closing_agent.context_compressor.prepared_compaction._entry = entry
 
     pc.release_for_agent(closing_agent)
@@ -44,8 +45,18 @@ def test_a_worker_saves_its_prepared_summary_on_release_and_the_next_worker_rest
     with closing(worker_store(holder, store.scope, store.path.parent)) as resumed:
         compressor = _compressor(resumed)
         compressor.prepared_compaction.restore(compressor)
-        assert compressor.prepared_compaction._entry is not None
+        assert compressor.prepared_compaction._entry == entry
         assert get_session_model_config_value(holder, "owned", pc.SAVED_SUMMARY_KEY) is None
         assert resumed.failure is None
+
+        # A saved row whose identities do not cover its window (a worker may now write this key) is
+        # refused on restore and still deleted: zip() would vouch only for the identities it carries.
+        for start, end, ids in ((0, 2, []), (2, 2, [list(i) for i in identities[:2]]), (-1, 1, [list(identities[0])])):
+            resumed.patch_session_model_config("owned", {pc.SAVED_SUMMARY_KEY: {
+                **saved, "compress_start": start, "compress_end": end, "identities": ids}})
+            fresh = _compressor(resumed)
+            fresh.prepared_compaction.restore(fresh)
+            assert fresh.prepared_compaction._entry is None, (start, end)
+            assert get_session_model_config_value(holder, "owned", pc.SAVED_SUMMARY_KEY) is None
         assert resumed.flush_token_counts()
         assert resumed.finish()["status"] == "terminal"

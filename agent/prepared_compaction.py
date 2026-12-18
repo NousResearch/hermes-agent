@@ -208,6 +208,8 @@ def _mismatch(window: _Window, messages: list[dict[str, Any]], session_id: str, 
         return _Miss("head_moved", f"head moved ({window.compress_start} -> {start})")
     if window.compress_end > len(messages):
         return _Miss("transcript_shorter", "transcript shorter than the prepared window")
+    if len(window.identities) != window.compress_end:
+        return _Miss("shape_changed", "prepared window does not identify every message it covers")
     for idx, ((structure, uid, digest), msg) in enumerate(zip(window.identities, messages)):
         now_structure, now_uid, now_digest = _message_identity(msg)
         if now_structure != structure:
@@ -241,8 +243,13 @@ def _from_saved_row(row: Any) -> Optional[PreparedSummary]:
         if row.get("version") != _SAVED_VERSION:
             return None
         identities = tuple((str(s), None if u is None else str(u), str(d)) for s, u, d in row["identities"])
+        start, end = int(row["compress_start"]), int(row["compress_end"])
+        # Every message of the window needs its identity: _mismatch zips identities against the live
+        # transcript, so a short list would vouch only for the messages it covers.
+        if not 0 <= start < end or len(identities) != end:
+            return None
         return PreparedSummary(
-            str(row["session_id"]), int(row["compress_start"]), int(row["compress_end"]), identities,
+            str(row["session_id"]), start, end, identities,
             str(row["summary"]), str(row["body"]), telemetry=dict(row.get("telemetry") or {}), restored=True,
         )
     except (AttributeError, KeyError, TypeError, ValueError):

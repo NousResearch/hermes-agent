@@ -1,0 +1,17 @@
+# Webapp Button — one-click access to the Hermes Webapp from Desktop.
+name: webapp-button
+title: Webapp Button
+repo: https://github.com/g3org3yo/webapp-button
+sha: 7d89d220bd98e30c3955b8ed4f8d1ba0bc6c1aea
+description: "Webapp Button — one-click access to the Hermes Webapp (or standalone Dashboard) from Hermes Desktop: \"Webapp\" statusbar chip with a live dot and \"Webapp\" sidebar launcher that mint one-use sign-in links via authenticated plugin routes."
+maintainer: g3org3yo
+tier: community
+category: desktop
+requires_hermes: ">=0.21.2"
+version: "1.2.1"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

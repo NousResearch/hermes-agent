@@ -434,6 +434,26 @@ Pausing prevents automatic fires, not operator overrides: existing
 explicit **Run now** / force-run behavior remains available and can resume and run
 the job. It is not a security boundary against an operator who can run jobs.
 
+### Manual jobs (no clock)
+
+A job that should run only when you ask, or when an event fires it, takes the schedule `manual`
+(`manually` and `on demand` mean the same). In Desktop, pick **Manually** in the routine's
+Frequency.
+
+```bash
+hermes cron create manual "Summarise new support tickets" --name ticket-digest
+hermes cron run ticket-digest      # run it now, as often as you like
+```
+
+A manual job is enabled and has no time rule: `next_run_at` stays `null`, `hermes cron list`
+shows `Next run: only when you run it (no clock)`, and the scheduler never fires it on its own.
+Each **Run now** (`hermes cron run`, `/cron run`, Desktop Run) and each webhook `cron_job` route
+event runs it once and leaves it waiting again.
+
+This is different from a paused job. A paused job keeps its clock rule, which resume brings back,
+and pausing refuses event fires. Pausing a manual job also refuses its webhook routes; resuming
+it brings back no overdue run, because there is no clock to have missed.
+
 ## Agent-managed scheduling (cron jobs that manage cron jobs)
 
 By default, agents launched *by* the scheduler cannot use the `cronjob_manage` tool —

@@ -5,11 +5,21 @@ import type { RoutinesCopy } from './routines-copy'
 
 // "When to run" (proposal point 1: one schedule picker, read back in plain words). The picker composes
 // the schedule strings the scheduler already accepts (cron/jobs.py parse_schedule): a 5-field cron
-// expression for the recurring presets, an ISO local time for Once, and the user's own words for Custom.
+// expression for the recurring presets, an ISO local time for Once, the user's own words for Custom,
+// and `manual` for a routine with no clock at all (it runs only when run, or when an event fires it).
 
-export type Frequency = 'custom' | 'daily' | 'hourly' | 'monthly' | 'once' | 'weekdays' | 'weekly'
+export type Frequency = 'custom' | 'daily' | 'hourly' | 'manual' | 'monthly' | 'once' | 'weekdays' | 'weekly'
 
-export const FREQUENCIES: readonly Frequency[] = ['once', 'hourly', 'daily', 'weekdays', 'weekly', 'monthly', 'custom']
+export const FREQUENCIES: readonly Frequency[] = [
+  'once',
+  'hourly',
+  'daily',
+  'weekdays',
+  'weekly',
+  'monthly',
+  'custom',
+  'manual'
+]
 
 export interface SchedulePick {
   frequency: Frequency
@@ -54,6 +64,7 @@ const COMPOSE: Record<Frequency, (pick: SchedulePick) => string> = {
   custom: pick => pick.custom.trim(),
   daily: pick => cron(pick, '*', '*'),
   hourly: () => '0 * * * *',
+  manual: () => 'manual',
   monthly: pick => cron(pick, pick.monthday || '1', '*'),
   once: pick => (pick.date && CLOCK.test(pick.time) ? `${pick.date}T${pick.time}` : ''),
   weekdays: pick => cron(pick, '*', '1-5'),
@@ -144,6 +155,10 @@ export function pickForSchedule(
 ): SchedulePick {
   const base = defaultPick(nowMs)
 
+  if (schedule?.kind === 'manual') {
+    return { ...base, frequency: 'manual' }
+  }
+
   if (schedule?.kind === 'once' && schedule.run_at) {
     const match = ISO_LOCAL.exec(schedule.run_at)
 
@@ -216,6 +231,7 @@ function describeCronSteps(expr: string, copy: RoutinesCopy): null | string {
 const DESCRIBE: Record<Exclude<Frequency, 'custom'>, (pick: SchedulePick, words: ScheduleWords) => string> = {
   daily: (pick, { copy, locale }) => copy.schedule.daily(formatClock(pick.time, locale)),
   hourly: (_pick, { copy }) => copy.schedule.hourly,
+  manual: (_pick, { copy }) => copy.schedule.manual,
   monthly: (pick, { copy, locale }) => copy.schedule.monthly(pick.monthday, formatClock(pick.time, locale)),
   once: (pick, { copy, locale }) => copy.schedule.once(formatDay(pick.date, locale), formatClock(pick.time, locale)),
   weekdays: (pick, { copy, locale }) => copy.schedule.weekdays(formatClock(pick.time, locale)),

@@ -84,6 +84,7 @@ export interface RoutinesCopy {
     weekly: string
     monthly: string
     custom: string
+    manual: string
   }
   at: string
   onDay: string
@@ -109,6 +110,7 @@ export interface RoutinesCopy {
     everyHours: (count: number) => string
     everyDays: (count: number) => string
     custom: string
+    manual: string
   }
   askInChatPrompt: string
   railAttention: (count: number) => string
@@ -117,6 +119,8 @@ export interface RoutinesCopy {
   lastRan: string
   nextRunLabel: string
   notScheduled: string
+  /** Next run of a routine with no clock (a `manual` schedule). */
+  nextRunManual: string
   missedRunsHint: string
   /** The accessible name of a field's info button, whose tooltip holds its description. */
   aboutField: (label: string) => string
@@ -238,7 +242,8 @@ const en: RoutinesCopy = {
     weekdays: 'Weekdays',
     weekly: 'Every week',
     monthly: 'Every month',
-    custom: 'Custom'
+    custom: 'Custom',
+    manual: 'Manually'
   },
   at: 'at',
   onDay: 'on day',
@@ -263,7 +268,8 @@ const en: RoutinesCopy = {
     everyMinutes: count => `Every ${count} ${plural(count, 'minute', 'minutes')}`,
     everyHours: count => `Every ${count} ${plural(count, 'hour', 'hours')}`,
     everyDays: count => `Every ${count} ${plural(count, 'day', 'days')}`,
-    custom: 'On a custom schedule'
+    custom: 'On a custom schedule',
+    manual: 'Only when you run it'
   },
   askInChatPrompt: 'Set up a routine that ',
   railAttention: count => `${count} ${plural(count, 'routine needs', 'routines need')} attention`,
@@ -272,6 +278,7 @@ const en: RoutinesCopy = {
   lastRan: 'Last ran',
   nextRunLabel: 'Next run',
   notScheduled: 'Not scheduled',
+  nextRunManual: 'When you run it',
   missedRunsHint: 'What to do with runs missed while Hermes was not running.',
   aboutField: label => `About ${label}`,
   runColumns: { when: 'When', duration: 'Duration', outcome: 'Outcome' },
@@ -387,7 +394,8 @@ const fr: RoutinesCopy = {
     weekdays: 'En semaine',
     weekly: 'Chaque semaine',
     monthly: 'Chaque mois',
-    custom: 'Personnalisé'
+    custom: 'Personnalisé',
+    manual: 'Manuellement'
   },
   at: 'à',
   onDay: 'le',
@@ -412,7 +420,8 @@ const fr: RoutinesCopy = {
     everyMinutes: count => `Toutes les ${count} minutes`,
     everyHours: count => (count === 1 ? 'Toutes les heures' : `Toutes les ${count} heures`),
     everyDays: count => (count === 1 ? 'Tous les jours' : `Tous les ${count} jours`),
-    custom: 'Selon un horaire personnalisé'
+    custom: 'Selon un horaire personnalisé',
+    manual: 'Seulement quand vous la lancez'
   },
   askInChatPrompt: 'Crée une routine qui ',
   railAttention: count => `${count} ${plural(count, 'routine à vérifier', 'routines à vérifier')}`,
@@ -421,6 +430,7 @@ const fr: RoutinesCopy = {
   lastRan: 'Dernière exécution',
   nextRunLabel: 'Prochaine exécution',
   notScheduled: 'Non planifiée',
+  nextRunManual: 'Quand vous la lancez',
   missedRunsHint: 'Que faire des exécutions manquées pendant que Hermes ne tournait pas.',
   aboutField: label => `À propos : ${label}`,
   runColumns: { when: 'Quand', duration: 'Durée', outcome: 'Résultat' },
@@ -536,7 +546,8 @@ const de: RoutinesCopy = {
     weekdays: 'Werktags',
     weekly: 'Wöchentlich',
     monthly: 'Monatlich',
-    custom: 'Benutzerdefiniert'
+    custom: 'Benutzerdefiniert',
+    manual: 'Manuell'
   },
   at: 'um',
   onDay: 'am Tag',
@@ -561,7 +572,8 @@ const de: RoutinesCopy = {
     everyMinutes: count => `Alle ${count} ${plural(count, 'Minute', 'Minuten')}`,
     everyHours: count => `Alle ${count} ${plural(count, 'Stunde', 'Stunden')}`,
     everyDays: count => `Alle ${count} ${plural(count, 'Tag', 'Tage')}`,
-    custom: 'Nach eigenem Zeitplan'
+    custom: 'Nach eigenem Zeitplan',
+    manual: 'Nur wenn du sie startest'
   },
   askInChatPrompt: 'Richte eine Routine ein, die ',
   railAttention: count => `${count} ${plural(count, 'Routine braucht', 'Routinen brauchen')} Aufmerksamkeit`,
@@ -570,6 +582,7 @@ const de: RoutinesCopy = {
   lastRan: 'Zuletzt gelaufen',
   nextRunLabel: 'Nächster Lauf',
   notScheduled: 'Nicht geplant',
+  nextRunManual: 'Wenn du sie startest',
   missedRunsHint: 'Was mit Läufen geschieht, die verpasst wurden, während Hermes nicht lief.',
   aboutField: label => `Über „${label}“`,
   runColumns: { when: 'Wann', duration: 'Dauer', outcome: 'Ergebnis' },
@@ -685,7 +698,8 @@ const es: RoutinesCopy = {
     weekdays: 'Entre semana',
     weekly: 'Cada semana',
     monthly: 'Cada mes',
-    custom: 'Personalizado'
+    custom: 'Personalizado',
+    manual: 'Manualmente'
   },
   at: 'a las',
   onDay: 'el día',
@@ -710,7 +724,8 @@ const es: RoutinesCopy = {
     everyMinutes: count => `Cada ${count} ${plural(count, 'minuto', 'minutos')}`,
     everyHours: count => `Cada ${count} ${plural(count, 'hora', 'horas')}`,
     everyDays: count => `Cada ${count} ${plural(count, 'día', 'días')}`,
-    custom: 'Con un horario personalizado'
+    custom: 'Con un horario personalizado',
+    manual: 'Solo cuando la ejecutes'
   },
   askInChatPrompt: 'Configura una rutina que ',
   railAttention: count => `${count} ${plural(count, 'rutina requiere', 'rutinas requieren')} atención`,
@@ -719,6 +734,7 @@ const es: RoutinesCopy = {
   lastRan: 'Última ejecución',
   nextRunLabel: 'Próxima ejecución',
   notScheduled: 'Sin programar',
+  nextRunManual: 'Cuando la ejecutes',
   missedRunsHint: 'Qué hacer con las ejecuciones perdidas mientras Hermes no estaba en marcha.',
   aboutField: label => `Acerca de «${label}»`,
   runColumns: { when: 'Cuándo', duration: 'Duración', outcome: 'Resultado' },
@@ -834,7 +850,8 @@ const ja: RoutinesCopy = {
     weekdays: '平日',
     weekly: '毎週',
     monthly: '毎月',
-    custom: 'カスタム'
+    custom: 'カスタム',
+    manual: '手動'
   },
   at: '時刻',
   onDay: '日付',
@@ -859,7 +876,8 @@ const ja: RoutinesCopy = {
     everyMinutes: count => `${count} 分ごと`,
     everyHours: count => `${count} 時間ごと`,
     everyDays: count => `${count} 日ごと`,
-    custom: 'カスタムスケジュール'
+    custom: 'カスタムスケジュール',
+    manual: '実行したときのみ'
   },
   askInChatPrompt: '次のことをするルーティンを作って：',
   railAttention: count => `要確認のルーティンが ${count} 件あります`,
@@ -868,6 +886,7 @@ const ja: RoutinesCopy = {
   lastRan: '前回の実行',
   nextRunLabel: '次回の実行',
   notScheduled: '予定なし',
+  nextRunManual: '実行したとき',
   missedRunsHint: 'Hermes が起動していなかった間に実行できなかった分の扱いです。',
   aboutField: label => `${label} について`,
   runColumns: { when: '日時', duration: '所要時間', outcome: '結果' },
@@ -983,7 +1002,8 @@ const zh: RoutinesCopy = {
     weekdays: '工作日',
     weekly: '每周',
     monthly: '每月',
-    custom: '自定义'
+    custom: '自定义',
+    manual: '手动'
   },
   at: '时间',
   onDay: '日期',
@@ -1008,7 +1028,8 @@ const zh: RoutinesCopy = {
     everyMinutes: count => `每 ${count} 分钟`,
     everyHours: count => `每 ${count} 小时`,
     everyDays: count => `每 ${count} 天`,
-    custom: '自定义计划'
+    custom: '自定义计划',
+    manual: '仅在你运行时'
   },
   askInChatPrompt: '帮我设置一个例行任务：',
   railAttention: count => `${count} 个例行任务需要处理`,
@@ -1017,6 +1038,7 @@ const zh: RoutinesCopy = {
   lastRan: '上次运行',
   nextRunLabel: '下次运行',
   notScheduled: '未安排',
+  nextRunManual: '在你运行时',
   missedRunsHint: 'Hermes 未运行期间错过的运行如何处理。',
   aboutField: label => `关于“${label}”`,
   runColumns: { when: '时间', duration: '耗时', outcome: '结果' },
@@ -1132,7 +1154,8 @@ const zhHant: RoutinesCopy = {
     weekdays: '平日',
     weekly: '每週',
     monthly: '每月',
-    custom: '自訂'
+    custom: '自訂',
+    manual: '手動'
   },
   at: '時間',
   onDay: '日期',
@@ -1157,7 +1180,8 @@ const zhHant: RoutinesCopy = {
     everyMinutes: count => `每 ${count} 分鐘`,
     everyHours: count => `每 ${count} 小時`,
     everyDays: count => `每 ${count} 天`,
-    custom: '自訂排程'
+    custom: '自訂排程',
+    manual: '僅在你執行時'
   },
   askInChatPrompt: '幫我設定一個例行任務：',
   railAttention: count => `${count} 個例行任務需要處理`,
@@ -1166,6 +1190,7 @@ const zhHant: RoutinesCopy = {
   lastRan: '上次執行',
   nextRunLabel: '下次執行',
   notScheduled: '未安排',
+  nextRunManual: '在你執行時',
   missedRunsHint: 'Hermes 未執行期間錯過的執行如何處理。',
   aboutField: label => `關於「${label}」`,
   runColumns: { when: '時間', duration: '耗時', outcome: '結果' },
@@ -1297,7 +1322,8 @@ const ru: RoutinesCopy = {
     weekdays: 'По будням',
     weekly: 'Каждую неделю',
     monthly: 'Каждый месяц',
-    custom: 'Своё'
+    custom: 'Своё',
+    manual: 'Вручную'
   },
   at: 'в',
   onDay: 'число',
@@ -1322,7 +1348,8 @@ const ru: RoutinesCopy = {
     everyMinutes: count => `Каждые ${count} ${RU_PLURAL(count, 'минуту', 'минуты', 'минут')}`,
     everyHours: count => `Каждые ${count} ${RU_PLURAL(count, 'час', 'часа', 'часов')}`,
     everyDays: count => `Каждые ${count} ${RU_PLURAL(count, 'день', 'дня', 'дней')}`,
-    custom: 'По своему расписанию'
+    custom: 'По своему расписанию',
+    manual: 'Только когда вы её запустите'
   },
   askInChatPrompt: 'Настрой регулярную задачу, которая ',
   railAttention: count =>
@@ -1332,6 +1359,7 @@ const ru: RoutinesCopy = {
   lastRan: 'Последний запуск',
   nextRunLabel: 'Следующий запуск',
   notScheduled: 'Не запланирован',
+  nextRunManual: 'Когда вы её запустите',
   missedRunsHint: 'Что делать с запусками, пропущенными, пока Hermes не работал.',
   aboutField: label => `Подробнее: ${label}`,
   runColumns: { when: 'Когда', duration: 'Длительность', outcome: 'Результат' },
@@ -1447,7 +1475,8 @@ const ar: RoutinesCopy = {
     weekdays: 'أيام العمل',
     weekly: 'كل أسبوع',
     monthly: 'كل شهر',
-    custom: 'مخصص'
+    custom: 'مخصص',
+    manual: 'يدويًا'
   },
   at: 'في',
   onDay: 'في اليوم',
@@ -1472,7 +1501,8 @@ const ar: RoutinesCopy = {
     everyMinutes: count => `كل ${count} دقيقة`,
     everyHours: count => `كل ${count} ساعة`,
     everyDays: count => `كل ${count} يوم`,
-    custom: 'وفق جدول مخصص'
+    custom: 'وفق جدول مخصص',
+    manual: 'فقط عند تشغيلها'
   },
   askInChatPrompt: 'أعدّ لي مهمة روتينية ',
   railAttention: count => `مهام روتينية تحتاج إلى انتباه: ${count}`,
@@ -1481,6 +1511,7 @@ const ar: RoutinesCopy = {
   lastRan: 'آخر تشغيل',
   nextRunLabel: 'التشغيل التالي',
   notScheduled: 'غير مجدول',
+  nextRunManual: 'عند تشغيلها',
   missedRunsHint: 'ما يحدث لمرات التشغيل الفائتة أثناء توقف Hermes.',
   aboutField: label => `حول ${label}`,
   runColumns: { when: 'الوقت', duration: 'المدة', outcome: 'النتيجة' },

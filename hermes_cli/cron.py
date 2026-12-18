@@ -14,6 +14,7 @@ PROJECT_ROOT = Path(project_root_str())
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from cron import manual_schedule
 from hermes_cli.colors import Colors, color
 
 
@@ -139,6 +140,9 @@ def _next_run_row(job: dict[str, Any]) -> tuple[str, str]:
     user-visible trace of a dead scheduler; never present it as an upcoming run (#114309).
     """
     stamp = job.get("next_run_at", "?")
+    if stamp is None and manual_schedule.is_manual(job):  # used up its runs: promise no other
+        return ("Next run", "none (run limit reached)" if job.get("state") == "completed"
+                else manual_schedule.NEXT_RUN_TEXT)
     overdue_s = _next_run_overdue_seconds(stamp)
     if (overdue_s is None or overdue_s <= _OVERDUE_GRACE_SECONDS
             or not job.get("enabled", True) or job.get("state") in {"paused", "completed"}):
@@ -754,7 +758,9 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
     if isinstance(fire_err := job.get("last_fire_error"), dict) and fire_err.get("detail"):
         # The handoff error survives next_run_at advancing beyond the failed dispatch.
         issues.append(_missed_fire_issue(job, fire_err))
-    if job.get("enabled", True) and job.get("state") not in {"paused", "completed"}:
+    # A manual job has no clock by design, so a missing next_run_at is its healthy state.
+    if (job.get("enabled", True) and job.get("state") not in {"paused", "completed"}
+            and not manual_schedule.is_manual(job)):
         next_run = str(job.get("next_run_at") or "").strip()
         issue = _next_run_overdue_issue(next_run) if next_run else "active job has no next_run_at"
         if issue:
@@ -861,7 +867,7 @@ def cron_create(args):
     if not result.get("job", {}).get("enabled", True):
         print("  Created PAUSED — resume to schedule, or explicitly run now.")
     else:
-        print(f"  Next run: {result['next_run_at']}")
+        print(f"  Next run: {result['next_run_at'] or manual_schedule.NEXT_RUN_TEXT}")
     _warn_if_gateway_not_running()
     return 0
 

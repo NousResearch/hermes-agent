@@ -11,6 +11,7 @@ import {
   remembersLastRun,
   routineGroup,
   routineIssue,
+  routineNextRun,
   routinesInPanelOrder,
   routineStatus,
   routineTitle,
@@ -97,6 +98,17 @@ describe('grouping by status', () => {
     expect(neighbourInList(order, title => title === 'Daily brief')).toBe('Weekly review')
     expect(neighbourInList(order, title => title === 'Done once')).toBe('Switched off')
     expect(neighbourInList(['Only'], title => title === 'Only')).toBeNull()
+  })
+})
+
+describe('next run', () => {
+  it('promises a manual routine another run only while it has runs left', () => {
+    const manual = { next_run_at: null, schedule: { kind: 'manual' } } as Partial<CronJob>
+
+    expect(routineNextRun(job(manual))).toBe('manual')
+    expect(routineNextRun(job({ ...manual, state: 'completed' }))).toBe('none')
+    expect(routineNextRun(job({ ...manual, enabled: false, state: 'paused' }))).toBe('paused')
+    expect(routineNextRun(job({}))).toEqual({ at: '2026-11-13T09:00:00Z' })
   })
 })
 

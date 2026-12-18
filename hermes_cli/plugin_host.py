@@ -51,6 +51,9 @@ logger = logging.getLogger("hermes_cli.plugins")
 _HOST_MODULE = "hermes_cli.plugin_host_child"
 _START_TIMEOUT_SECS = 30.0
 _SHUTDOWN_GRACE_SECS = 3.0
+# Keyword arguments that cross to the host as callables the plugin may call back only while that one
+# invocation runs: the middleware continuation, and a CLI action's terminal line and Ctrl-C wait.
+_CONTINUATIONS = ("next_call", "cli_echo", "cli_wait")
 # A host that dies is restarted (its plugins reloaded) at most this many times per window; a plugin
 # that kills the host while loading is not reloaded, so one bad plugin cannot crash-loop the rest.
 _RESTART_BUDGET = 3
@@ -486,22 +489,24 @@ class PluginHost:
             self._releases.append(ref)
 
     def invoke(self, ref: int, args: tuple, kwargs: dict, *, generation: Optional[int] = None) -> Any:
-        continuation = kwargs.get("next_call")
-        if not callable(continuation):
+        continuations = {name: kwargs[name] for name in _CONTINUATIONS if callable(kwargs.get(name))}
+        if not continuations:
             return self._call("invoke", {"ref": ref, "args": encode(list(args)), "kwargs": encode(kwargs)},
                               generation=generation)
-        # Only the middleware continuation crosses the wire, only during this invocation.
         # A continuation must not be guessable from a provider callback's sequential ref.
-        callback_id = -1 - secrets.randbits(128)
-        self._host_callables[callback_id] = _ContinuationRef(continuation, self._channel)
+        ids = {name: -1 - secrets.randbits(128) for name in continuations}
+        for name, fn in continuations.items():
+            self._host_callables[ids[name]] = _ContinuationRef(fn, self._channel)
         try:
             def encode_continuation(value: Any) -> Optional[dict]:
-                return {"__callable__": callback_id, "name": "next_call"} if value is continuation else None
+                name = next((name for name, fn in continuations.items() if value is fn), None)
+                return None if name is None else {"__callable__": ids[name], "name": name}
 
             return self._call("invoke", {"ref": ref, "args": encode(list(args)),
                                          "kwargs": encode(kwargs, encode_continuation)}, generation=generation)
         finally:
-            self._host_callables.pop(callback_id, None)
+            for callback_id in ids.values():
+                self._host_callables.pop(callback_id, None)
 
     def obj_invoke(self, slot: _ObjectSlot, method: str, args: tuple, kwargs: dict, returns: Any = None) -> Any:
         ref, generation = slot.live()

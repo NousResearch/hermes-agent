@@ -24,6 +24,7 @@ import inspect
 import itertools
 import logging
 import os
+import signal
 import sys
 import threading
 import types
@@ -825,7 +826,14 @@ def extract_profiles_main(path: str, module_name: str) -> int:
     return 0
 
 
+def _leave_interrupt_to_hermes(_signum: int, _frame: Optional[types.FrameType]) -> None:
+    """A terminal's Ctrl-C reaches this process too. Hermes decides what stops (a CLI action's
+    ``CliContext.wait``); the host ends when its channel closes. A handler, unlike SIG_IGN, is not
+    inherited by processes a plugin starts."""
+
+
 def main() -> int:
+    signal.signal(signal.SIGINT, _leave_interrupt_to_hermes)
     reader, writer = _take_protocol_streams()
     import hermes_bootstrap
     from hermes_logging import DisplayNameFormatter

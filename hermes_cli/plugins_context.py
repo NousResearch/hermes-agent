@@ -579,42 +579,20 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             return False
         return (_facade()._plugin_settings_entry(cfg, self.plugin_id) or {}).get("allow_gateway_injection") is True
 
-    def register_cli_action(
-        self, name: str, description: str, fields: Sequence[Mapping[str, Any]], handler: Callable,
-    ) -> PluginRegistration:
-        """Keep the parser local: only declared option values may reach a hosted command."""
-        def setup(parser: Any) -> None:
-            destinations = []
-            kinds = {"str": str, "int": int, "float": float}
-            for field in fields:
-                options: dict[str, Any] = {"help": field["help"]}
-                if field["flag"]:
-                    options["action"] = "store_true"
-                else:
-                    options["type"] = kinds[field["kind"]]
-                    if field["repeat"]:
-                        options["action"] = "append"
-                    if field["choices"]:
-                        options["choices"] = field["choices"]
-                    if field["default"] is not None:
-                        options["default"] = field["default"]
-                    if field["optional"]:
-                        options["nargs"] = "?"
-                action = parser.add_argument(field["name"], **options)
-                destinations.append(action.dest)
-            parser.set_defaults(_plugin_arguments=tuple(destinations))
+    def register_cli_action(self, name: str, actions: Sequence[Mapping[str, Any]]) -> PluginRegistration:
+        """Keep the parser local: only declared option values may reach a hosted command. Each action is one
+        command ``path`` below ``hermes <name>`` with its ``description``, ``fields`` and ``handler``."""
+        import argparse
 
-        def run(namespace: Any) -> None:
-            result = handler({key: vars(namespace)[key] for key in namespace._plugin_arguments})
-            if result is None:
-                return
-            text, status = result
-            if text:
-                print(text)
-            if status:
-                raise SystemExit(status)
+        from hermes_cli.plugin_cli import add_actions, run_action
 
-        return self.register_cli_command(name, description, setup, run, description)
+        def setup(parser: argparse.ArgumentParser) -> None:
+            add_actions(parser, actions)
+
+        setup(argparse.ArgumentParser(prog=f"hermes {name}"))  # refuse a malformed tree at registration
+        root = next((action for action in actions if not action["path"]), None)
+        description = root["description"] if root is not None else self.manifest.description
+        return self.register_cli_command(name, description, setup, run_action, description)
 
     @_serialized_replacement
     def register_cli_command(

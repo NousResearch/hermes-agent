@@ -57,11 +57,11 @@ dashboard_backend = Panel()
 """
 
 
-def _history(home: Path) -> None:
+def _history(home: Path, prefix: str = "") -> None:
     with open_persistence(profile_scope(home=home)) as store:
         for sid in ("first", "second"):
             store.sessions.create(NewSession(session_id=SessionId(sid), source="cli"))
-            for role, text in (("user", "older"), ("user", sid), ("tool", "not conversation text")):
+            for role, text in (("user", "older"), ("user", prefix + sid), ("tool", "not conversation text")):
                 store.messages.append(sid, NewMessage(role=role, content=text))
         store.sessions.create(NewSession(session_id=SessionId("internal-worker"), source="tool"))
         store.messages.append("internal-worker", NewMessage(role="user", content="hidden"))
@@ -83,7 +83,7 @@ def test_memory_follows_the_bound_session_and_expires(tmp_path: Path, monkeypatc
         with monkeypatch.context() as scoped:
             sibling = tmp_path / "sibling"
             sibling.mkdir()
-            _history(sibling)
+            _history(sibling, prefix="other-")
             scoped.setenv("HERMES_HOME", str(sibling))
             assert provider.prefetch("") == f"{pid}:"
             if mode == "in_process":

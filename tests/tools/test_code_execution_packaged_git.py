@@ -103,3 +103,35 @@ def test_only_inherited_msix_git_dirs_move_in_place(packaged_git, monkeypatch, t
     assert not copied.exists()
     extra.unlink()
     assert kernel_path(path) == path.replace(str(shipped), str(copied))
+
+
+@pytest.mark.platforms("any")
+def test_terminal_children_get_the_git_copy_for_the_staged_git_bash_dirs(packaged_git, monkeypatch):
+    """The terminal puts the staged Git Bash dirs first; inside a package its node/powershell/cmd
+    children could not start that Git or its ssh (#161495), so they get the copy's dirs."""
+    from terminal_backends import local
+
+    shipped, copied = packaged_git
+    monkeypatch.setattr(local, "_git_bash_bin_dirs", lambda: [str(shipped / "usr/bin")])
+
+    path = local._user_tools_first(os.environ["PATH"]).split(os.pathsep)
+
+    assert path[0] == str(copied / "usr/bin")
+    assert not [d for d in path if str(shipped) in d]
+
+
+@pytest.mark.platforms("any")
+def test_verify_phases_run_with_the_git_copy_inside_a_package(packaged_git, monkeypatch, tmp_path):
+    """``hermes verify`` ran recipe commands on Hermes's own PATH, packaged tools first (#161495)."""
+    from agent.verify import runner
+    from pm import user_facing
+
+    shipped, copied = packaged_git
+    monkeypatch.setattr(user_facing, "applies", lambda: True)  # the fixture's store is the sealed payload
+    command = "echo %PATH%" if os.name == "nt" else 'echo "$PATH"'
+
+    result = runner._run_phase_command("test", command, tmp_path, timeout=60)
+
+    entries = result.output_tail.strip().split(os.pathsep)
+    assert str(copied / "cmd") in entries
+    assert not [d for d in entries if str(shipped) in d]

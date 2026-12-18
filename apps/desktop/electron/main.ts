@@ -14477,7 +14477,7 @@ ipcMain.handle('hermes:connection-config:save', async (_event, payload) => {
     apply: async () => undefined
   })
 
-  return sanitizeDesktopConnectionConfig(config, payload?.profile)
+  return sanitizeDesktopConnectionConfig(config, payload?.profile, loginsFor(_event.sender))
 })
 // Plugin SDK host.setProfileBackend / clearProfileBackend — see profile-backend-ipc.ts.
 registerProfileBackendIpc(ipcMain, {
@@ -14569,7 +14569,7 @@ ipcMain.handle('hermes:connection-config:apply', async (_event, payload) => {
       })
   })
 
-  return sanitizeDesktopConnectionConfig(config, payload?.profile)
+  return sanitizeDesktopConnectionConfig(config, payload?.profile, loginsFor(_event.sender))
 })
 
 registerDesktopProfilePreferenceIpc(ipcMain, desktopProfilePreferences, connectionId =>

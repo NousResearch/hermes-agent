@@ -655,6 +655,63 @@ def test_do_install_generic_when_no_index_hit_or_rate_limited(monkeypatch, meta_
     assert ("rate limit" in out) is meta_hit
 
 
+def test_clawhub_429_and_empty_bundle_not_misreported_as_stale_index(monkeypatch):
+    """ClawHub 429 exhaustion sets is_rate_limited and empty bundles report empty_bundle, not stale_index."""
+    import contextlib
+    from types import SimpleNamespace
+    import tools.skills_hub_clawhub as clawhub_mod
+    from hermes_cli.skills_hub import _print_fetch_failure
+
+    src = clawhub_mod.ClawHubSource()
+    monkeypatch.setattr(src, "_skill_detail", lambda identifier: ("demo-skill", {"slug": "demo-skill", "latestVersion": {"version": "1.0.0"}}))
+    monkeypatch.setattr(src, "_get_json", lambda *args, **kwargs: None)
+    monkeypatch.setattr(clawhub_mod.time, "sleep", lambda *_: None)
+
+    @contextlib.contextmanager
+    def _fake_429(*args, **kwargs):
+        yield SimpleNamespace(status_code=429, headers={"Retry-After": "0"})
+
+    monkeypatch.setattr(clawhub_mod, "_guarded_http_stream", _fake_429)
+    assert src.fetch("clawhub/demo-skill") is None
+    assert src.is_rate_limited is True
+
+    sink = StringIO()
+    console = Console(file=sink, force_terminal=False, color_system=None, width=200)
+    failure_class = _print_fetch_failure(console, [src], "clawhub/demo-skill", meta=object(), source=src)
+    out = sink.getvalue()
+    assert failure_class == "rate_limited"
+    assert "ClawHub API rate limit exhausted" in out
+    assert "Stale index entry" not in out
+
+    # Empty bundle (200 ZIP without SKILL.md) should report empty_bundle, not stale_index.
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("README.md", "hello")
+    zip_bytes = buf.getvalue()
+
+    @contextlib.contextmanager
+    def _fake_empty_zip(*args, **kwargs):
+        yield SimpleNamespace(
+            status_code=200,
+            headers={},
+            iter_bytes=lambda chunk_size=65536: iter([zip_bytes]),
+        )
+
+    monkeypatch.setattr(clawhub_mod, "_guarded_http_stream", _fake_empty_zip)
+    assert src.fetch("clawhub/demo-skill") is None
+    assert src.is_rate_limited is False
+
+    sink2 = StringIO()
+    console2 = Console(file=sink2, force_terminal=False, color_system=None, width=200)
+    failure_class2 = _print_fetch_failure(console2, [src], "clawhub/demo-skill", meta=object(), source=src)
+    out2 = sink2.getvalue()
+    assert failure_class2 == "empty_bundle"
+    assert "empty or incomplete skill bundle" in out2
+    assert "Stale index entry" not in out2
+
+
 # ---------------------------------------------------------------------------
 # Short-name resolution by identifier + failure exit code
 # ---------------------------------------------------------------------------

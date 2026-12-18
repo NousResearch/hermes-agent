@@ -9,6 +9,7 @@ import logging
 import subprocess
 from typing import Any, Dict, Optional
 
+from agent.delegation_context import kanban_workspace_grant
 from agent.secret_scope import get_secret, serves_routed_profile
 from terminal_backends.device import build_device_environment
 from terminal_backends.docker import DockerEnvironment as _DockerEnvironment
@@ -150,14 +151,16 @@ def _build_docker_env(*, image, cwd, timeout, cc, task_id, host_cwd, **_):
     # A session-keyed container must not outlive its session, so cross-process reuse/persist is
     # disabled for it (cleanup_vm()/idle reaper stop+rm it). The shared "default" container and
     # RL/benchmark override sandboxes keep their existing lifecycle.
-    session_scoped = (_docker_session_isolation_enabled() and task_id != "default"
-                      and not _has_isolation_overrides(task_id))
+    # A dispatcher-granted Kanban workspace is per-task too: in shared persistent mode its bind would
+    # otherwise leave one long-lived container running per dispatched card.
+    session_scoped = ((_docker_session_isolation_enabled() and task_id != "default"
+                       and not _has_isolation_overrides(task_id))
+                      or (bool(host_cwd) and host_cwd == kanban_workspace_grant({"env_type": "docker"})))
     kwargs = {out: cc.get(key, default) for out, key, default in _DOCKER_KWARGS}
     if session_scoped:
         kwargs["persist_across_processes"] = False
-    # A host cwd can only be resolved while the profile's generic mount is
-    # disabled for a dispatcher-granted Kanban workspace.  It is still a
-    # precise task mount, so it must enable Docker's cwd bind explicitly.
+    # A resolved host cwd is always a precise mount (including a Kanban grant on a profile whose
+    # generic cwd mount is off), so request Docker's cwd bind explicitly.
     if host_cwd:
         kwargs["auto_mount_cwd"] = True
     docker_env_obj = _DockerEnvironment(image=image, cwd=cwd, timeout=timeout, task_id=task_id, host_cwd=host_cwd,

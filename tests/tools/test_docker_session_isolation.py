@@ -328,6 +328,26 @@ class TestSessionScopedMountResolution:
         monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
         assert terminal_tool._resolve_config_cwd("docker", False) == ("/workspace", str(tmp_path))
 
+    def test_granted_workspace_container_does_not_persist_in_shared_mode(self, monkeypatch, tmp_path):
+        """Shared persistent mode: a per-card bind must not leave a long-lived container per card."""
+        from terminal_backends import backends as terminal_tool_backends
+
+        captured = {}
+
+        class FakeDockerEnvironment:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+        _disable_isolation(monkeypatch)
+        self._grant_env(monkeypatch, tmp_path)
+        monkeypatch.setattr(terminal_tool_backends, "_DockerEnvironment", FakeDockerEnvironment)
+        monkeypatch.setattr(terminal_tool, "_maybe_reap_docker_orphans", lambda _cc: None)
+        terminal_tool_backends._build_docker_env(
+            image="test-image", cwd="/workspace", timeout=30, task_id="default",
+            host_cwd=str(tmp_path), cc={"docker_mount_cwd_to_workspace": False},
+        )
+        assert captured["persist_across_processes"] is False
+
     def test_default_task_keeps_legacy_behavior_under_isolation(self, monkeypatch):
         """The single-session CLI parent ("default") keeps the legacy mount."""
         _enable_isolation(monkeypatch)

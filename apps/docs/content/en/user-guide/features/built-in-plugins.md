@@ -146,7 +146,8 @@ graph of agent tasks) only after you approve the exact plan. Adds one tool, `age
 - **`action: "preview"`** compiles the workflow spec and returns the plan and its digest; nothing runs.
 - **`action: "run"`** shows you the plan in the normal approval prompt (CLI card, gateway approval, Desktop
   card): every stage, whether it can write (its toolsets), its model/provider route, which stages it waits
-  for, which conversation events it receives, the subagent cap and the spend ceiling. Children launch only
+  for, which conversation events it receives, the subagent cap and the spend ceiling (with a note that it is
+  checked before each stage starts, so a running stage can overshoot it). Children launch only
   after you allow it. The card's expandable body (CLI: choose **view**) lists every stage's full task and
   context. Each child gets exactly the toolsets its stage names (no inherited tools, no MCP toolsets, no
   further delegation), and a stage must name at least one; `skills` counts as a write scope because

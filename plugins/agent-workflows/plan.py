@@ -302,9 +302,11 @@ def describe(plan: Plan) -> str:
     """The consent text: everything the approval binds, in plain words."""
     # One line per stage and MAX_STAGES kept small: the CLI approval card shows about ten description rows, and
     # consent text the user cannot see is not consent.
-    ceiling = f", spend <= ${plan.max_cost_usd:.2f}" if plan.max_cost_usd is not None else ""
-    lines = [f"Workflow '{plan.name}' #{plan.digest[:12]}: {len(plan.stages)} stages, "
-             f"<= {plan.max_children} subagents{ceiling}"]
+    lines = [f"Workflow '{plan.name}' #{plan.digest[:12]}: {len(plan.stages)} stages, <= {plan.max_children} subagents"]
+    if plan.max_cost_usd is not None:
+        # Not a hard cap: reported cost is read between stages, so a stage already running can go over it.
+        lines.append(f"Spend ceiling ${plan.max_cost_usd:.2f}: checked before each stage starts; "
+                     "a running stage can overshoot it.")
     for s in plan.stages:
         if s.continues:
             parts = [f"continues {s.continues}"] + ([f"gets {', '.join(s.receipts)}"] if s.receipts else [])

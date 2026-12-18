@@ -534,7 +534,7 @@ export function useComposerQueue({
     if (interrupt) {
       // Like Send now, not Stop: advance the queue without parking it.
       promoteQueuedPrompt(activeQueueSessionKey, entry.id)
-      void Promise.resolve(onCancel())
+      void Promise.resolve(onCancel('advance'))
     }
 
     return true
@@ -677,7 +677,7 @@ export function useComposerQueue({
         sendNowIdRef.current = id
         unparkQueuedPrompts(activeQueueSessionKey)
         triggerHaptic('selection')
-        void Promise.resolve(onCancel())
+        void Promise.resolve(onCancel('advance'))
 
         return true
       }

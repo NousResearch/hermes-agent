@@ -398,10 +398,15 @@ def _resolve_codex_usage_credentials(
         singleton_key = str(tokens.get("access_token", "") or "").strip()
         account_id = str(tokens.get("account_id", "") or "").strip() or None
         from agent.credential_pool import load_pool
-        pool = load_pool("openai-codex")
-        # A pool entry other than the singleton is the account the chat path selects. `peek` is
-        # read-only: /usage must not rotate the pool or bump request counts.
-        entry = pool.peek()
+        try:
+            pool = load_pool("openai-codex")
+            # A pool entry other than the singleton is the account the chat path selects. `choose` applies
+            # the configured pool strategy like the runtime pick, without counting, rotating or saving.
+            entry = pool.choose()
+        except Exception:  # health: allow BLE001 -- broken pool store must fall through to the singleton resolver
+            logger.debug("codex ▸ /usage could not load or choose from the credential pool", exc_info=True)
+            pool = None
+            entry = None
         if entry is not None and entry.runtime_api_key != singleton_key:
             if force_refresh:
                 refreshed = pool.try_refresh_matching(api_key_hint=entry.runtime_api_key)

@@ -110,7 +110,6 @@ class _SecondaryConnectBatch:
     deferred: list[_StagedProfileAdapter] = field(default_factory=list)
     staged_owners: set[int] = field(default_factory=set)
     pending_claims: set[tuple] = field(default_factory=set)
-    defer_installs: bool = False  # boot's batch: a platform needing a dependency install installs in the background
 
     def checkpoint(self) -> tuple[int, int]:
         return len(self.staged), len(self.deferred)

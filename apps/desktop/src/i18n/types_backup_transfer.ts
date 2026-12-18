@@ -33,6 +33,7 @@ export interface BackupTransferTranslations {
   noAgentsHelp: string
   openPortal: string
   newAgentTitle: string
+  machinesNotListed: string
   newAgentHelp: string
   /** The card above the transfer: why move to Hermes Cloud. */
   pitchTitle: string

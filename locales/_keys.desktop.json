@@ -4694,6 +4694,7 @@
     "settings.backup.errorTitle",
     "settings.backup.intro",
     "settings.backup.invalidName",
+    "settings.backup.machinesNotListed",
     "settings.backup.newAgentHelp",
     "settings.backup.newAgentTitle",
     "settings.backup.noAgentsHelp",

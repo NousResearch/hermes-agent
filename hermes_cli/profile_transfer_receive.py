@@ -4,8 +4,10 @@ Each one becomes a NEW profile under the name the sender chose; nothing that exi
 replaced or merged into. It is built in a hidden staging directory beside ``profiles/`` and
 published with one no-replace rename (:func:`publish_new`), so a name taken meanwhile loses cleanly and leaves nothing; before that rename:
 
-- its messaging bots are switched off (``backup_keep_host.messaging.messaging_off``, the transfer's
-  policy): a bot token answers on one machine at a time, and the computer it came from still runs it;
+- its messaging bots are switched off: every platform the gateway's own config loader would start
+  for it (built-in or plugin, run in that profile's scope) gets ``platforms.<id>.enabled: false``,
+  and a second load proves none still would; a bot token answers on one machine at a time, and the
+  computer it came from still runs it;
 - its scheduled jobs are paused (the transfer's ``_pause_store``), so a routine never runs twice;
 - its ``.env`` loses the host-owned names (Nous sign-in, Tool Gateway, Hermes' own switches,
   ``messaging.host_env_key``): this machine provisions those itself;
@@ -82,74 +84,65 @@ def _taken(canon: str) -> NameTaken:
     return NameTaken(f"This machine already has an agent called {canon}; nothing was written for it.")
 
 
-def _env_set(env: bytes) -> set[str]:
-    """The names *env* (a ``.env``'s bytes) sets to a value, never read against this process's env."""
-    from hermes_cli.dotenv_parser import parse_dotenv_text, resolve_dotenv_assignments
-    from hermes_cli.env_loader import dotenv_text_for_load
-    values = resolve_dotenv_assignments(parse_dotenv_text(dotenv_text_for_load(env)), lookup_env={})
-    return {name for name, value in values.items() if value}
+def enabled_bots(home: Path) -> dict[str, str]:
+    """``{platform id: label}`` for every messaging bot the gateway would start for the profile at
+    *home*: its own config loader (``load_gateway_config``), run in that profile's scope (its home,
+    its ``.env`` as the secret source, its plugins), so built-in platforms, platform plugins and
+    every env rule (tokens, ``env_enable_credentials``, legacy ``gateway.json``) count exactly as
+    the gateway counts them. Inbound endpoints (``api_server``, ``webhook`` ...) are not bots."""
+    from agent.runtime_scope import bind_state, scope_for_profile
+    from gateway.config import load_gateway_config
+    from hermes_cli.backup_keep_host.messaging import _NOT_BOTS
+    with bind_state(scope_for_profile(home), hydrate_secrets=False, terminal=False):
+        config = load_gateway_config()
+        from gateway.platform_registry import platform_registry
+        found: dict[str, str] = {}
+        for platform, platform_config in config.platforms.items():
+            pid = getattr(platform, "value", str(platform))
+            if not platform_config.enabled or pid in _NOT_BOTS:
+                continue
+            entry = platform_registry.get(pid)
+            found[pid] = str((entry and (getattr(entry, "dashboard_label", "") or entry.label)) or pid.title())
+    return found
 
 
-def _manifest_env(manifest: Any) -> set[str]:
-    return {str(item.get("name") if isinstance(item, dict) else item)
-            for item in manifest.requires_env or [] if item}
+def _switch_off(cfg: dict[str, Any], pids: list[str]) -> dict[str, Any]:
+    """*cfg* with ``platforms.<id>.enabled: false`` for each of *pids*, the switch the Messaging page
+    writes, and no ``enabled`` left in any other block the gateway merges (a later one would win)."""
+    import copy
 
-
-def _plugin_bots_off(home: Path, cfg: dict[str, Any], env: bytes) -> list[str]:
-    """Switch off, in *cfg*, each platform plugin the profile carries in its own ``plugins/``, enables,
-    AND has set up: its credentials (the manifest's ``requires_env``) are in the profile's ``.env``.
-    A default plugin that was only installed (no credentials) runs no bot and is left alone. Such a
-    platform's id lives only in its code, which is never run here, so its ``platforms.<id>`` switch
-    cannot be written: the plugin is listed in ``plugins.disabled`` (and dropped from
-    ``plugins.enabled``), so its bot cannot start until it is enabled again there."""
-    from hermes_cli.plugin_identity import keyed_identity, plugin_listed
-    from hermes_cli.plugins_discovery import scan_directory
-    from hermes_cli.plugins_manifest import manifest_key
-    raw = cfg.get("plugins")
-    section: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    listed, denied = section.get("enabled"), section.get("disabled")
-    enabled = [e for e in listed if isinstance(e, str)] if isinstance(listed, list) else []
-    disabled = list(denied) if isinstance(denied, list) else []
-    manifests = scan_directory(home / "plugins", "user")
-    keys = frozenset(manifest_key(m) for m in manifests)
-    configured = _env_set(env)
-    off: list[str] = []
-    for manifest in manifests:
-        names = keyed_identity(manifest_key(manifest), manifest.name, keys)
-        if manifest.kind != "platform" or not plugin_listed(names, enabled) \
-                or not _manifest_env(manifest) & configured:
-            continue
-        enabled = [entry for entry in enabled if entry not in names]
-        if not plugin_listed(names, disabled):
-            disabled.append(manifest_key(manifest))
-        off.append(manifest.name)
-    if off:
-        cfg["plugins"] = {**section, "enabled": enabled, "disabled": disabled}
-    return off
+    from hermes_cli.backup_keep_host.messaging import _platform_blocks
+    out = copy.deepcopy(cfg)
+    for pid in pids:
+        for block in _platform_blocks(out, pid):
+            block.pop("enabled", None)
+        if not isinstance(out.get("platforms"), dict):
+            out["platforms"] = {}
+        if not isinstance(out["platforms"].get(pid), dict):
+            out["platforms"][pid] = {}
+        out["platforms"][pid]["enabled"] = False
+    return out
 
 
 def _bots_off(home: Path) -> list[str]:
-    """Every messaging bot of the profile switched off: the built-in and registered platforms by
-    their ``platforms.<id>.enabled: false`` switch (the keep-host policy), and the platform plugins
-    only this profile carries by disabling the plugin (:func:`_plugin_bots_off`)."""
-    from hermes_cli.backup_keep_host.messaging import messaging_off
-    from hermes_cli.backup_keep_host.policy import _legacy_flags
+    """Switch off every messaging bot the gateway would start for the staged profile at *home*
+    (:func:`enabled_bots`, built-in or plugin), then load it again to prove none still would; the
+    labels of the ones switched off. One the config switch cannot stop (an env rule that outvotes
+    it) fails this agent: it never arrives with a bot running."""
     from hermes_cli.config import atomic_config_replace
     from hermes_cli.config_backend import config_exists, read_config_doc
     config = home / "config.yaml"
     cfg = (read_config_doc(config) if config_exists(config) else None) or {}
     if not isinstance(cfg, dict):
         raise ValueError("Its config.yaml is not a settings map.")
-    env = (home / ".env").read_bytes() if (home / ".env").is_file() else b""
-    legacy = (home / "gateway.json").read_bytes() if (home / "gateway.json").is_file() else b""
-    out, off = messaging_off(cfg, env, legacy=_legacy_flags(legacy) if legacy else None)
-    plugins_off = _plugin_bots_off(home, out, env)
-    # A plugin platform the keep-host policy already switched off (by its label) is not listed twice.
-    seen = {label.casefold().replace(" ", "") for label in off}
-    off = [*off, *(name for name in plugins_off if name.casefold().replace(" ", "") not in seen)]
-    if off:
-        atomic_config_replace(config, out)
-    return off
+    bots = enabled_bots(home)
+    if not bots:
+        return []
+    atomic_config_replace(config, _switch_off(cfg, sorted(bots)))
+    still = enabled_bots(home)
+    if still:
+        raise ValueError(f"Its messaging bots could not be switched off: {', '.join(sorted(still.values()))}.")
+    return [bots[pid] for pid in sorted(bots)]
 
 
 def _pause_routines(home: Path) -> int:
@@ -158,12 +151,12 @@ def _pause_routines(home: Path) -> int:
 
 
 def _drop_host_env(home: Path) -> None:
-    from hermes_cli.backup_keep_host.messaging import merge_env
+    from hermes_cli.profile_transfer import without_host_env
     env = home / ".env"
     if not env.is_file():
         return
     text = env.read_text(encoding="utf-8-sig")
-    kept = merge_env(text, "")  # an empty host side: every host-owned line is dropped
+    kept = without_host_env(text)  # an older sender's pack may still carry them
     if kept != text:
         fd = os.open(env, os.O_WRONLY | os.O_TRUNC)
         with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -285,8 +278,8 @@ def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, 
             prefix=f".{canon}.staging-", dir=profile_dir.parent, ignore_cleanup_errors=True) as staging_root:
         staged = _extract_one(outer, root, Path(staging_root), result)
         prepare_imported_tree(staged)
+        _drop_host_env(staged)  # before the bots are judged: the host's own switches never count
         off, paused = _bots_off(staged), _pause_routines(staged)
-        _drop_host_env(staged)
         profiles._strip_multiplex_flag(staged / "config.yaml")
         _own_chats(staged, root, canon)
         token = secrets.token_hex(16)

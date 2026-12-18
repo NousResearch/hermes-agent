@@ -12,8 +12,12 @@ export type InstallLogin =
   | { kind: 'consent' }
   /** No install login (or a gateway too old to say): the transfer falls back to its own sign-in. */
   | { kind: 'none' }
-  /** The listing failed and none has succeeded yet: not an empty account; offer Retry. */
+  /** No listing has succeeded (failed, still loading, or unreadable): not an empty account; offer
+   *  Retry. *message* is the listing's own error, '' when it gave none. */
   | { kind: 'error'; message: string }
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const tooOld = (error: unknown) => /^404\b/.test(errorText(error))
 
 const listable = (snapshot: CloudMachinesSnapshot) => snapshot.accounts.filter(entry => entry.account)
 const listed = (entry: CloudMachinesSnapshot['accounts'][number]) => entry.listedAt !== null && entry.errorCode === null
@@ -29,8 +33,10 @@ export async function installLogin(bridge: CloudMachinesBridge | undefined): Pro
   let snapshot: CloudMachinesSnapshot
   try {
     snapshot = bridge ? await bridge.snapshot() : { accounts: [], portalBaseUrl: '', self: { machineId: null } }
-  } catch {
-    return { kind: 'none' }
+  } catch (error) {
+    // Only a gateway too old to have the listing (404) has no install login; any other failure to
+    // read it (a 502 while the gateway restarts) is an error to retry, not a signed-out Hermes.
+    return tooOld(error) ? { kind: 'none' } : { kind: 'error', message: errorText(error) }
   }
   let accounts = listable(snapshot)
   if (!bridge || !accounts.length) {
@@ -39,19 +45,22 @@ export async function installLogin(bridge: CloudMachinesBridge | undefined): Pro
   if (!accounts.some(listed)) {
     try {
       accounts = listable(await bridge.refresh(accounts[0].account.id))
-    } catch {
+    } catch (error) {
       // The refresh records its refusal on the account; read it below.
-      accounts = listable(await bridge.snapshot())
+      try {
+        accounts = listable(await bridge.snapshot())
+      } catch {
+        return { kind: 'error', message: errorText(error) }
+      }
     }
   }
   if (!accounts.some(listed)) {
     if (accounts.some(entry => entry.errorCode === CLOUD_SCOPE_REQUIRED)) {
       return { kind: 'consent' }
     }
+    // Failed, or still loading / never run after the refresh: unresolved is not an empty account.
     const failed = accounts.find(entry => entry.errorCode !== null || entry.error !== null)
-    if (failed) {
-      return { kind: 'error', message: failed.error ?? failed.errorCode ?? '' }
-    }
+    return { kind: 'error', message: failed?.error ?? failed?.errorCode ?? '' }
   }
   const agents = accounts
     .flatMap(entry => entry.machines)

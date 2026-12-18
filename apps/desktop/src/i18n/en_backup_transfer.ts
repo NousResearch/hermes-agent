@@ -34,6 +34,7 @@ export const enBackupTransfer: BackupTransferTranslations = {
   noAgentsHelp: 'Create one in the Nous Portal, then come back here.',
   openPortal: 'Open portal',
   newAgentTitle: 'New cloud machine',
+  machinesNotListed: 'Your cloud machines could not be listed yet.',
   newAgentHelp: 'Create one in the Nous Portal, then come back here.',
   pitchTitle: 'Why move to Hermes Cloud?',
   pitchPoints: [

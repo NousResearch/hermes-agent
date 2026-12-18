@@ -59,7 +59,7 @@ def homes(tmp_path, monkeypatch):
         _chats(profiles.create_profile(name, no_alias=True, no_skills=True) / "state.db", f"src-{name}", 3)
     beta = profiles.get_profile_dir("beta")
     (beta / "config.yaml").write_text("platforms:\n  telegram:\n    enabled: true\n", encoding="utf-8")
-    (beta / ".env").write_text("TELEGRAM_BOT_TOKEN=1:a\n", encoding="utf-8")
+    (beta / ".env").write_text("TELEGRAM_BOT_TOKEN=1:abcdef\n", encoding="utf-8")
     with cron_jobs.use_cron_store(beta):
         cron_jobs.create_job("hi", "every 1h", name="beta-job")
     use(target)
@@ -296,29 +296,54 @@ def test_copied_chats_belong_to_the_agents_new_name(http, homes):
 
 
 
-def test_a_platform_plugin_only_the_agent_carries_arrives_switched_off(tmp_path, homes):
-    """A bot from a platform plugin in the agent's own ``plugins/``, on by its ``.env`` token alone:
-    its code is never run here, so the plugin itself arrives disabled and its bot cannot start."""
-    from hermes_cli.config_backend import read_config_doc
-    from hermes_cli.profile_transfer_receive import _bots_off
-    staged = tmp_path / "staged"
-    (staged / "plugins" / "mybot").mkdir(parents=True)
-    (staged / "plugins" / "mybot" / "plugin.yaml").write_text(
-        "name: mybot\nkind: platform\nrequires_env:\n  - MYBOT_TOKEN\n", encoding="utf-8")
-    (staged / "plugins" / "helper").mkdir()
-    (staged / "plugins" / "helper" / "plugin.yaml").write_text("name: helper\n", encoding="utf-8")
-    # A default plugin only installed and enabled, never set up (no credentials): no bot runs, left alone.
-    (staged / "plugins" / "qqbot").mkdir()
-    (staged / "plugins" / "qqbot" / "plugin.yaml").write_text(
-        "name: qqbot\nkind: platform\nrequires_env:\n  - name: QQ_APP_ID\n", encoding="utf-8")
-    (staged / "config.yaml").write_text("plugins:\n  enabled: [mybot, helper, qqbot]\n", encoding="utf-8")
-    (staged / ".env").write_text("MYBOT_TOKEN=secret\n", encoding="utf-8")
+_BRIDGE_PLUGIN = """def register(ctx):
+    from gateway.config import _getenv_str
+    ctx.register_platform(name="testbridge", label="TestBridge", adapter_factory=lambda c: None,
+                          check_fn=lambda: True, env_enable_credentials=("TESTBRIDGE_TOKEN",),
+                          is_connected=lambda cfg: bool(_getenv_str("TESTBRIDGE_TOKEN")))
+"""
 
+#: (config.yaml, .env, gateway.json or None) of a staged agent, each a way the gateway starts a bot,
+#: or none: a default platform plugin only installed and enabled, never set up.
+_BOT_SETUPS = {
+    "nothing": ("model:\n  default: m\n", "", None),
+    "telegram block": ("platforms:\n  telegram:\n    enabled: true\n", "TELEGRAM_BOT_TOKEN=1:abcdef\n", None),
+    "telegram token only": ("model:\n  default: m\n", "TELEGRAM_BOT_TOKEN=1:abcdef\n", None),
+    "discord shorthand": ("discord:\n  enabled: true\n", "DISCORD_BOT_TOKEN=abc.def.ghi\n", None),
+    "legacy gateway.json": ("model:\n  default: m\n", "TELEGRAM_BOT_TOKEN=1:abcdef\n",
+                            '{"platforms": {"telegram": {"enabled": true}}}'),
+    "plugin via optional_env token": ("plugins:\n  enabled: [testbridge]\n", "TESTBRIDGE_TOKEN=secret\n", None),
+    "plugin installed, not set up": ("plugins:\n  enabled: [testbridge]\n", "", None),
+}
+
+
+@pytest.mark.parametrize("setup", sorted(_BOT_SETUPS))
+def test_bots_off_switches_off_exactly_what_the_gateway_loader_would_start(tmp_path, monkeypatch, setup):
+    """Property over the gateway's own loader: whatever ``load_gateway_config`` (in the staged
+    agent's scope) reports enabled is reported switched off, and a second load reports none."""
+    from hermes_cli.profile_transfer_receive import _bots_off, enabled_bots
+    root = tmp_path / "root"
+    staged = root / "profiles" / "staged"
+    (staged / "plugins" / "testbridge").mkdir(parents=True)
+    (root / "config.yaml").write_text("model:\n  default: m\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    (staged / "plugins" / "testbridge" / "plugin.yaml").write_text(
+        "name: testbridge\nkind: platform\noptional_env:\n  - TESTBRIDGE_TOKEN\n", encoding="utf-8")
+    (staged / "plugins" / "testbridge" / "__init__.py").write_text(_BRIDGE_PLUGIN, encoding="utf-8")
+    config, env, legacy = _BOT_SETUPS[setup]
+    (staged / "config.yaml").write_text(config, encoding="utf-8")
+    (staged / ".env").write_text(env, encoding="utf-8")
+    if legacy:
+        (staged / "gateway.json").write_text(legacy, encoding="utf-8")
+
+    before = enabled_bots(staged)
     off = _bots_off(staged)
 
-    plugins = read_config_doc(staged / "config.yaml")["plugins"]
-    assert off == ["mybot"]
-    assert plugins["disabled"] == ["mybot"] and plugins["enabled"] == ["helper", "qqbot"]
+    assert off == [before[pid] for pid in sorted(before)]
+    assert enabled_bots(staged) == {}
+    assert bool(off) == (setup not in {"nothing", "plugin installed, not set up"})
+    if setup == "plugin via optional_env token":
+        assert off == ["TestBridge"]
 
 
 def test_undo_finds_an_agent_published_by_a_run_that_died_before_noting_it(homes, monkeypatch):
@@ -481,3 +506,58 @@ def test_a_refused_name_never_becomes_the_prompts_default(homes, capsys):
 
     assert asked == ["  New name for alpha [alpha-box]: "] * 2
     assert [c.name for c in settled] == ["alpha-box"]
+
+
+def test_a_busy_import_record_refuses_a_direct_cli_import(homes, monkeypatch):
+    """Contention on the record's lock (another import is starting) refuses: it never falls back to
+    restoring without a record."""
+    from argparse import Namespace
+
+    from hermes_cli import backup, import_record
+    restored: list = []
+    monkeypatch.setattr(backup, "run_import", lambda args: restored.append(args) or 0)
+    monkeypatch.delenv("HERMES_ACTION_ID", raising=False)
+
+    def busy(home):
+        raise TimeoutError("Import record busy")
+
+    monkeypatch.setattr(import_record, "record_lock", busy)
+
+    assert import_record.run_recorded_import(Namespace(keep_host=True, force=True)) == 1
+    assert restored == []
+
+
+def test_a_replayed_start_deletes_its_redundant_upload(http, homes):
+    done = _send(http, homes, [("beta", "beta")], key="again")
+    homes.use(homes.source)
+    from hermes_cli.profile_transfer import pack_profiles
+    archive = homes.source / "backups" / "pack2.tar"
+    pack_profiles(["alpha"], archive)
+    homes.use(homes.target)
+    size, upload_id = _upload(http, archive)
+    upload = homes.target / "backups" / f"transfer-upload-{upload_id}.zip"
+    assert upload.is_file()
+
+    replay = http.post("/api/ops/transfer/profiles", json={
+        "size": size, "upload_id": upload_id, "request_key": "again",
+        "profiles": [{"archive_root": "alpha", "name": "alpha-two"}]})
+
+    assert replay.json()["action_id"] == done["action_id"] and replay.json()["replayed"] is True
+    assert not upload.exists()
+
+
+def test_the_pack_leaves_out_the_names_the_cloud_provisions_itself(homes):
+    """The sender drops the host-owned ``.env`` names (the Nous sign-in key, Hermes' own switches) by
+    the receiver's own rule, so they never leave this computer."""
+    import tarfile
+
+    from hermes_cli.profile_transfer import pack_profiles
+    homes.use(homes.source)
+    archive = homes.source / "backups" / "pack.tar"
+    pack_profiles(["default"], archive)
+    with tarfile.open(archive) as outer:
+        inner = outer.extractfile("default.tar.gz")
+        with tarfile.open(fileobj=inner, mode="r:gz") as packed:
+            env = packed.extractfile("default/.env").read().decode()
+
+    assert "OPENROUTER_API_KEY=sk-or-here" in env and "NOUS_API_KEY" not in env

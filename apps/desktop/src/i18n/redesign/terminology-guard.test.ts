@@ -278,6 +278,7 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'settings.backup.transferHelp',
     'settings.backup.chooseAgent',
     'settings.backup.newAgentTitle',
+    'settings.backup.machinesNotListed',
     'settings.backup.noAgentsTitle',
     'settings.backup.allowAccessTitle',
     'settings.backup.allowAccessHelp',

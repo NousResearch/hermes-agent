@@ -207,10 +207,19 @@ export async function transferAgents(
   target: TransferEndpoint,
   choices: AgentChoice[],
   onProgress: (progress: TransferProgress) => void,
-  { onAccepted, onPending, requestKey = randomUuid(), signal, timing = realTiming }: AgentsTransferOptions = {}
+  { onAccepted, onPending, requestKey, signal, timing = realTiming }: AgentsTransferOptions = {}
 ): Promise<AgentsResult> {
   signal?.throwIfAborted()
   await cloudAgentNames(request, target)
+  if (requestKey) {
+    // A start sent before whose reply never came: if the machine has that run, follow it to its
+    // end instead of packing and uploading everything again.
+    const resumed = await resumeRun(request, target, requestKey, choices, onProgress, onAccepted, timing)
+    if (resumed) {
+      return resumed
+    }
+  }
+  requestKey ??= randomUuid()
   onProgress({ phase: 'backup' })
   const pack = await request<{ archive: string; profiles: { name: string; sign_ins?: string[] }[] }>(source, {
     body: { profiles: choices.map(choice => choice.agent.name) },
@@ -254,22 +263,58 @@ export async function transferAgents(
   }
   onAccepted?.(started.action_id)
   const done = await waitForRun(request, target, started.action_id, line => onProgress({ line, phase: 'restore' }), timing)
+  return agentsResult(started.action_id, done, choices, pack.profiles)
+}
+
+function agentsResult(
+  actionId: string,
+  done: RunStatus,
+  choices: AgentChoice[],
+  packed: { name: string; sign_ins?: string[] }[]
+): AgentsResult {
   const created = (done.result?.created ?? []).filter(row => !row.pending).map(row => row.name)
   const signIns: Record<string, string[]> = {}
   for (const choice of choices) {
-    const providers = pack.profiles.find(row => row.name === choice.agent.name)?.sign_ins ?? []
+    const providers = packed.find(row => row.name === choice.agent.name)?.sign_ins ?? []
     if (created.includes(choice.name.trim()) && providers.length) {
       signIns[choice.name.trim()] = providers
     }
   }
   return {
-    actionId: started.action_id,
+    actionId,
     created,
     failed: done.result?.failed ?? [],
     messagingOff: done.result?.messaging_off ?? {},
     routinesPaused: done.result?.routines_paused ?? {},
     signIns
   }
+}
+
+/** The run a start with `requestKey` began on `target`, followed to its end; undefined when the
+ *  machine has no such run (the start never arrived), so the caller copies as usual. */
+async function resumeRun(
+  request: TransferRequestFn,
+  target: TransferEndpoint,
+  requestKey: string,
+  choices: AgentChoice[],
+  onProgress: (progress: TransferProgress) => void,
+  onAccepted: ((actionId: string) => void) | undefined,
+  timing: TransferTiming
+): Promise<AgentsResult | undefined> {
+  const actionId = await runIdFor(requestKey)
+  try {
+    await request<RunStatus>(target, { path: `/api/ops/transfer/profiles/status?action_id=${encodeURIComponent(actionId)}` })
+  } catch (error) {
+    if (/^404:.*unknown_action/s.test(String(error instanceof Error ? error.message : error))) {
+      return undefined
+    }
+    throw error
+  }
+  onAccepted?.(actionId)
+  onProgress({ phase: 'restore' })
+  const done = await waitForRun(request, target, actionId, line => onProgress({ line, phase: 'restore' }), timing)
+  // No pack was made for this attempt, so it has no sign-in list to show (the pack carries it).
+  return agentsResult(actionId, done, choices, [])
 }
 
 /** Remove exactly the agents the run `actionId` created on the cloud machine. A run the machine has

@@ -543,7 +543,8 @@ def do_inspect(identifier: str, console: Optional[Console] = None) -> None:
     c.print(Panel("\n".join(info_lines), title=title), emoji=False)
     preview = _skill_md_preview(bundle)
     if preview is not None:
-        preview = "\n".join(map(_display_value, preview.split("\n")))
+        lines = preview.replace("\r\n", "\n").split("\n")
+        preview = "\n".join(map(_display_value, lines))
         c.print(Panel(preview, title="SKILL.md (first 50 lines)",
                       subtitle="hermes skills install <id> to install"), emoji=False)
     other_files = sorted(bundle.files.keys() - {"SKILL.md"}) if bundle else []

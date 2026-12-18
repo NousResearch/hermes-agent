@@ -967,6 +967,24 @@ def test_inspect_literal_values(monkeypatch, tag):
     assert r"[dim]:rocket:[/dim]\t\x07" in sink.getvalue()
 
 
+def test_inspect_normalizes_only_crlf_for_display(monkeypatch):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    meta = SkillMeta("demo", "Demo", "official", "owner/demo", "trusted")
+    body = "first\rpart\r\n" + "middle\r\n" * 48 + "FIFTY\r\nHIDDEN"
+    bundle = SkillBundle("demo", {"SKILL.md": body}, "official", meta.identifier, "trusted")
+    monkeypatch.setattr(hub, "_sources", list)
+    monkeypatch.setattr(hub, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
+    console, sink = _sink_console()
+    hub.do_inspect(meta.identifier, console)
+    output = sink.getvalue()
+    assert "FIFTY" in output and "HIDDEN" not in output
+    assert r"first\rpart" in output and output.count(r"\r") == 1
+    result = hub.inspect_skill(meta.identifier)
+    assert result is not None and result["skill_md_preview"].startswith("first\rpart\r\n")
+
+
 @pytest.mark.parametrize("width", [80, 160])
 def test_ordinary_styled_output_matches_main(monkeypatch, tmp_path, width):
     import importlib.util

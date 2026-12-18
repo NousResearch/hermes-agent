@@ -28,11 +28,6 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from agent.message_sanitization import (
-    _escape_invalid_chars_in_json_strings,
-    _rebalance_json_closers,
-)
-from agent.redact import redact_sensitive_text
 from hermes_cli import config as hermes_config
 from hermes_cli.config_defaults import DEFAULT_CONFIG
 from tools.registry import tool_error
@@ -223,6 +218,12 @@ def _repair_malformed_json_value(raw: str) -> Any:
     deferral bridge repairs near-complete envelopes it used to reject (#119640).
     Returns the parsed value, or ``None`` when unrepairable.
     """
+    # health: allow PLC0415 -- error-path-only repair; avoids importing agent.message_sanitization on every tools.deferral import
+    from agent.message_sanitization import (
+        _escape_invalid_chars_in_json_strings,
+        _rebalance_json_closers,
+    )
+
     text = raw.strip() if isinstance(raw, str) else ""
     if not text or text == "None":
         return None
@@ -279,6 +280,9 @@ def _json_error_context(raw: str, error: json.JSONDecodeError, bound: int = 72) 
     half = bound // 2
     # Redact a wider neighborhood before slicing so a token straddling the
     # window edge still matches the redactor and never leaks a partial secret.
+    # health: allow PLC0415 -- lazy redactor on error path only, matching tools/mcp/transport.py
+    from agent.redact import redact_sensitive_text
+
     pad = max(256, half)
     pad_start = max(0, error.pos - pad)
     pad_end = min(len(text), error.pos + pad)

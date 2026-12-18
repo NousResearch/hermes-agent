@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -377,24 +378,44 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
 
 def _caller_policy_key(name: str) -> ServerKey:
     """Consuming caller's policy-ledger key for *name* (``trust_levels``, ``cost_policies``,
-    ``parallel_safe``): session-owned server keeps ``(session_scope, name)``; otherwise a
-    bound session tool scope inherits the serving profile's own policy key (#143502, #133722)."""
+    ``parallel_safe``). Chosen by connection ownership, never by which ledger happens to hold an
+    entry: a server the bound session tool scope owns (live, lazy or connecting under its own key)
+    keeps ``(session_scope, name)``; any other server inherits the serving profile's own policy
+    key (#143502, #133722), so a stray session-keyed ledger entry cannot shadow the profile's
+    spend limit."""
     scope = _mcp_registry_scope()
     own = _server_key(name, scope, current=False)
-    if (
-        scope is None
-        or own in _store.servers
-        or own in _store.lazy_configs
-        or own in _store.trust_levels
-        or own in _store.cost_policies
-        or own in _store.parallel_safe
-    ):
+    if not _is_session_tool_scope(scope) or own in _store.servers or own in _store.lazy_configs \
+            or own in _store.connecting:
         return own
-    if _is_session_tool_scope(scope):
-        profile = _profile_scope()
-        if profile != scope:
-            return _server_key(name, profile, current=False)
-    return own
+    profile = _profile_scope()
+    return own if profile == scope else _server_key(name, profile, current=False)
+
+
+# Set only while a session registers its OWN (editor) servers; every other registration inside a
+# session tool scope is the profile's and runs under the profile (``profile_registration_scope``).
+_session_registration: contextvars.ContextVar = contextvars.ContextVar("mcp_session_registration", default=False)
+
+
+@contextlib.contextmanager
+def session_owned_registration():
+    """Mark a registration pass as the bound session's own servers (editor MCP)."""
+    token = _session_registration.set(True)
+    try:
+        yield
+    finally:
+        _session_registration.reset(token)
+
+
+def profile_registration_scope():
+    """Context for a registration or config-readiness pass: the profile's, unless the bound
+    session tool scope is registering its own servers. Config servers belong to the profile; one
+    connected under a session scope would vanish with the session (#143502)."""
+    from tools.registry import current_session_tool_scope, session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    if current_session_tool_scope() is None or _session_registration.get():
+        return contextlib.nullcontext()
+    return session_tool_scope(None)
 
 
 def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None:

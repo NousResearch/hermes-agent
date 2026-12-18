@@ -105,6 +105,13 @@ def run_preflight_compression(
         and not _compression_cooldown
         and compressor.should_compress(request_pressure_tokens)
     ):
+        # Smaller-window temporary tool route: fail open back to primary instead of
+        # compacting history that still fits under the primary model's threshold.
+        from agent.tool_turn_route import maybe_fail_open_for_smaller_window
+        if maybe_fail_open_for_smaller_window(agent, tokens=request_pressure_tokens):
+            v.active_system_prompt = getattr(agent, "_cached_system_prompt", None) or v.active_system_prompt
+            v.api_call_count = _refund_api_call(agent, v.api_call_count)
+            return _done("continue")
         # Managed local runtime: grow the context window before compressing (last
         # resort). Only for a llamacpp provider at the supervised base_url.
         _grown_window = _maybe_grow_local_window(agent, compressor, request_pressure_tokens)

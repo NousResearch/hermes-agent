@@ -112,12 +112,17 @@ def _agent_presentation_enabled(sid: str, *, diagnostic: bool) -> bool:
         return warning_notifications_enabled("tui", getattr((session or {}).get("agent"), "_notification_config", None))
 
 
-def _agent_status_update(sid: str, kind: str, text: str | None = None) -> None:
+def _agent_status_update(sid: str, kind: str, text: str | None = None, *, payload: dict | None = None) -> None:
     from agent.conversation_compression import compaction_status_kind
     from gateway.warning_notifications import is_warning_status
     if not _agent_presentation_enabled(sid, diagnostic=is_warning_status(kind, text if text is not None else kind)):
         return
-    _status_update(sid, compaction_status_kind(kind, text), None if text is None else str(text))
+    resolved_kind = compaction_status_kind(kind, text)
+    resolved_text = None if text is None else str(text)
+    if payload is not None:
+        _status_update(sid, resolved_kind, resolved_text, payload=payload)
+    else:
+        _status_update(sid, resolved_kind, resolved_text)
 
 
 def _agent_thinking_update(sid: str, text: str) -> None:
@@ -167,7 +172,7 @@ def _agent_cbs(sid: str) -> dict:
         # Affection reaction (ily / <3 / good bot) → hearts; core-detected so TUI/desktop share it.
         "reaction_callback": lambda kind: _emit("reaction", sid, {"kind": kind}),
         "reasoning_callback": lambda text: _emit_reasoning_delta(sid, text),
-        "status_callback": lambda kind, text=None: _agent_status_update(sid, kind, text),
+        "status_callback": lambda kind, text=None, *, payload=None: _agent_status_update(sid, kind, text, payload=payload),
         # Credits/notice spine: AgentNotice → notification.show; recovery → notification.clear.
         "notice_callback": lambda n: _agent_notice_update(sid, n),
         "notice_clear_callback": lambda key, scope=None: _emit(

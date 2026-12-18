@@ -1537,6 +1537,7 @@ class _LoopState:
     _llm_middleware_trace: Any = None
     api_duration: Any = None
     assistant_message: Any = None
+    executed_tool_names: list[str] = field(default_factory=list)
 
 
 # _LoopState fields seeded from TurnContext (same name minus the leading underscore).
@@ -1778,14 +1779,26 @@ def _run_conversation_turn(
                 return _ri.result
             if _ri.action == "continue":
                 continue
+            _ran_tool_round = bool(s.assistant_message.tool_calls)
+            s.executed_tool_names = []
             _v = _run_phase(
-                run_tool_round if s.assistant_message.tool_calls else finish_text_response, agent, s
+                run_tool_round if _ran_tool_round else finish_text_response, agent, s
             )
             if _v.action == "return":
                 return _v.result
             if _v.action == "break":
                 break
             if _v.action == "continue":
+                if _ran_tool_round and s.executed_tool_names:
+                    from agent.tool_turn_route import after_tool_round
+                    after_tool_round(
+                        agent,
+                        s.executed_tool_names,
+                        s.messages,
+                        system_prompt=s.active_system_prompt or "",
+                    )
+                    s.active_system_prompt = getattr(agent, "_cached_system_prompt", None) or s.active_system_prompt
+                    s.executed_tool_names = []
                 continue
         except Exception as e:
             if _run_phase(handle_outer_loop_error, agent, s, e=e).action == "break":
@@ -1827,6 +1840,7 @@ def run_conversation(
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
     from agent import turn_tool_tally
+    from agent.tool_turn_route import begin_turn as begin_tool_turn_route, restore_at_turn_end as restore_tool_turn_route
     from agent.voice_turn_route import end_voice_turn_route
     from agent.turn_observer_lifecycle import observe_turn_completion
     from tools.vision_tools_history_budget import native_turn_images
@@ -1835,6 +1849,7 @@ def run_conversation(
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
     turn_tool_tally.reset(agent)
+    begin_tool_turn_route(agent)
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
@@ -1857,6 +1872,7 @@ def run_conversation(
                 prelude=prelude,
             )
         finally:
+            restore_tool_turn_route(agent)
             end_voice_turn_route(agent)
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).

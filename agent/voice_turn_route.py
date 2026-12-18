@@ -26,21 +26,23 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from agent.route_verdicts import ROUTE_VERDICT_FIELDS
+from agent.temp_route import (
+    TempRouteSnapshot,
+    _EXTRA_FIELDS,
+    _SessionRuntimeView,
+    _fits_context_window,
+    activate_temp_route,
+    capture_temp_route_snapshot,
+    reinstall_temp_route_snapshot,
+    restore_temp_route,
+    session_runtime_view,
+)
 from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY
 
 logger = logging.getLogger(__name__)
 
 TASK = "voice_chat"
-
-# Agent fields the route swap touches outside the ``_primary_runtime``-shaped snapshot. The
-# rejection verdicts are facts about one route: binding the voice route clears them (route_verdicts)
-# and the main model gets its own back afterwards (a learned floor is remembered per route instead).
-_EXTRA_FIELDS = (
-    "_fallback_activated", "_fallback_index", "_provider_fallback_active", "_provider_fallback_route",
-    "_rate_limit_backoff_count", "_credential_pool", "_credential_pool_entry_id", "_config_context_length",
-    *ROUTE_VERDICT_FIELDS,
-)
+_fits = _fits_context_window
 
 
 _REVIEW_REASONING: ContextVar[Optional[tuple[Any, Any]]] = ContextVar("voice_review_reasoning", default=None)
@@ -257,16 +259,6 @@ def _route_target(agent: Any, cfg: dict[str, Any]) -> Optional[dict[str, Any]]:
     return {**cfg, "provider": provider, "model": model, "base_url": base_url or ""}
 
 
-def _fits(agent: Any, messages: list[dict[str, Any]], system_prompt: str) -> bool:
-    from agent.model_metadata import estimate_request_tokens_rough
-    limit = getattr(getattr(agent, "context_compressor", None), "threshold_tokens", 0) or 0
-    if not limit:
-        return True
-    tokens = estimate_request_tokens_rough(
-        messages, system_prompt=system_prompt or "", tools=getattr(agent, "tools", None) or None)
-    return tokens < limit
-
-
 def _lowest_effort(agent: Any) -> Optional[str]:
     """The weakest enabled level the active route accepts when it cannot switch reasoning OFF, else
     None (OFF goes on the wire as configured). Static knowledge only; a route that 400s on the disable
@@ -302,18 +294,19 @@ def _voice_reasoning(agent: Any, effort: Optional[dict[str, Any]]) -> Optional[d
 
 
 def _capture(agent: Any) -> dict[str, Any]:
-    from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
-    return {
-        "snapshot": _build_primary_runtime_snapshot(agent, agent.api_mode),
-        **{name: getattr(agent, name, None) for name in _EXTRA_FIELDS},
-    }
+    snap = capture_temp_route_snapshot(agent, kind="voice", name=TASK, include_runtime=True)
+    return {"snapshot": snap.primary_runtime, **snap.extra_fields}
 
 
 def _reinstall(agent: Any, state: dict[str, Any]) -> None:
-    from agent.route_binding import reinstall_runtime_snapshot
-    reinstall_runtime_snapshot(agent, state["snapshot"])
-    for name in _EXTRA_FIELDS:
-        setattr(agent, name, state[name])
+    snap = TempRouteSnapshot(
+        kind="voice",
+        name=TASK,
+        reasoning_config=state.get("reasoning_config"),
+        primary_runtime=state.get("snapshot"),
+        extra_fields={name: state[name] for name in _EXTRA_FIELDS if name in state},
+    )
+    reinstall_temp_route_snapshot(agent, snap)
 
 
 def _warn_once(agent: Any, target: dict[str, Any], reason: str) -> None:
@@ -345,66 +338,51 @@ def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_pr
         # Nothing to bind or undo; the finalizer still records what this route accepted.
         agent._voice_turn_unrouted = True
         return system_prompt
-    state: dict[str, Any] = {"reasoning_config": copy.deepcopy(getattr(agent, "reasoning_config", None))}
-    agent._voice_route_state = state
+    saved_reasoning = copy.deepcopy(getattr(agent, "reasoning_config", None))
     if target is not None:
-        state.update(_capture(agent))
-        reason = ""
-        try:
-            from agent.route_binding import bind_route_entry
-            if bind_route_entry(agent, target, target["provider"], target["model"], commit_pool_choice=False) is None:
-                reason = "provider not configured"
-        except Exception as exc:  # health: allow BLE001 -- any bind failure falls back to the main model with a notice
-            reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
-        if not reason and not _fits(agent, messages, system_prompt):
-            reason = "the conversation is larger than its context window"
-        if reason:
-            _reinstall(agent, state)
-            _warn_once(agent, target, reason)
-            agent._voice_route_state = {"reasoning_config": state["reasoning_config"]}
+        snapshot, reason = activate_temp_route(
+            agent,
+            target,
+            kind="voice",
+            name=TASK,
+            messages=messages,
+            system_prompt=system_prompt or "",
+            preserve_primary_cache=False,
+            route_task=TASK,
+            check_context_fit=True,
+            keep_fallback_flag=True,
+        )
+        if reason or snapshot is None:
+            _warn_once(agent, target, reason or "provider not configured")
+            # Keep a reasoning-only restore marker if we fell back to the main model.
+            fallback_snap = capture_temp_route_snapshot(agent, kind="voice", name=TASK, include_runtime=False)
+            fallback_snap.reasoning_config = saved_reasoning
+            agent._active_temp_route = fallback_snap
+            agent._voice_route_state = {"reasoning_config": saved_reasoning}
             return agent._cached_system_prompt or system_prompt
-        if (choice := getattr(agent, "_route_pool_choice", None)) is not None:
-            choice.commit()  # the voice model takes the turn: its pool key is now in use
-        from agent.chat_completion_helpers import rewrite_prompt_model_identity
-        rewrite_prompt_model_identity(agent, agent.model, agent.provider)
-        agent._turn_route_task = TASK
+        agent._voice_route_state = {
+            "snapshot": snapshot.primary_runtime,
+            "reasoning_config": snapshot.reasoning_config,
+            **snapshot.extra_fields,
+        }
         logger.info("Voice turn routed to %s (%s)", agent.model, agent.provider)
+    else:
+        snapshot = capture_temp_route_snapshot(agent, kind="voice", name=TASK, include_runtime=False)
+        agent._active_temp_route = snapshot
+        agent._voice_route_state = {"reasoning_config": snapshot.reasoning_config}
     # Binding another model resolves its profile effort; an unset voice effort must
     # still follow the session's live choice, not a newly resolved config default.
-    agent.reasoning_config = _voice_reasoning(agent, effort) if effort is not None else state["reasoning_config"]
+    agent.reasoning_config = _voice_reasoning(agent, effort) if effort is not None else saved_reasoning
     return agent._cached_system_prompt or system_prompt
-
-
-class _SessionRuntimeView:
-    """``agent`` with the session's own route and effort in place of a live voice turn's."""
-
-    def __init__(self, agent: Any, state: dict[str, Any]) -> None:
-        snapshot = state.get("snapshot") or {}
-        own = {name: snapshot[name] for name in
-               ("model", "provider", "requested_provider", "base_url", "api_mode") if name in snapshot}
-        if "anthropic_base_url" in snapshot:
-            own["_anthropic_base_url"] = snapshot["anthropic_base_url"]
-        own["reasoning_config"] = state.get("reasoning_config")
-        self.__dict__.update(_agent=agent, _own=own)
-
-    def __getattr__(self, name: str) -> Any:
-        own = self.__dict__["_own"]
-        return own[name] if name in own else getattr(self.__dict__["_agent"], name)
-
-
-def session_runtime_view(agent: Any) -> Any:
-    """What a surface reports or persists as the SESSION's model and effort. Mid voice turn the agent
-    runs on the voice route (often reasoning off); reported as the chat's own setting, Desktop adopted
-    it into the composer, and every new chat it opened inherited reasoning off."""
-    state = getattr(agent, "_voice_route_state", None)
-    return _SessionRuntimeView(agent, state) if state else agent
 
 
 def end_voice_turn_route(agent: Any) -> None:
     """Undo ``begin_voice_turn_route`` (idempotent; every turn exit calls it)."""
+    active = getattr(agent, "_active_temp_route", None)
+    voice_active = isinstance(active, TempRouteSnapshot) and active.kind == "voice"
     state = getattr(agent, "_voice_route_state", None)
     unrouted = getattr(agent, "_voice_turn_unrouted", False)
-    if not (state or unrouted):
+    if not (voice_active or state or unrouted):
         return
     if getattr(agent, "_turn_received_provider_response", False) and not getattr(agent, "_fallback_activated", False):
         # The last accepted request's reasoning; an omitted one (None) is the configured effort,
@@ -415,16 +393,26 @@ def end_voice_turn_route(agent: Any) -> None:
             "reasoning_config": copy.deepcopy(agent.reasoning_config if accepted is None else accepted),
             "verdicts": {name: copy.deepcopy(getattr(agent, name)) for name in _REASONING_VERDICTS if hasattr(agent, name)},
         }
-    if not state:
+    if not (voice_active or state):
         # A voice turn on the session's own route and effort: an effort the user set while it ran stays.
         agent._voice_turn_unrouted = False
         return
     agent._voice_route_state = None
+    if voice_active:
+        def _remember_floor(a: Any, snap: TempRouteSnapshot) -> None:
+            if snap.primary_runtime is not None and getattr(a, "_reasoning_floor_required", False):
+                from agent.auxiliary_reasoning_floor import remember_reasoning_floor
+                remember_reasoning_floor(a.provider, a.base_url, {"model": a.model}, None)
+
+        restore_temp_route(agent, expected_kind="voice", on_before_reinstall=_remember_floor)
+        return
+    # Legacy fallback when a caller/test populated ``_voice_route_state`` directly without ``_active_temp_route``.
+    if not isinstance(state, dict):
+        return
     agent._turn_route_task = ""
     try:
         if "snapshot" in state:
             if getattr(agent, "_reasoning_floor_required", False):
-                # The voice model 400'd on the disable this turn: start the next voice turn at the floor.
                 from agent.auxiliary_reasoning_floor import remember_reasoning_floor
                 remember_reasoning_floor(agent.provider, agent.base_url, {"model": agent.model}, None)
             _reinstall(agent, state)

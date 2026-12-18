@@ -87,6 +87,18 @@ def handle_api_error(
     if agent.thinking_callback:
         agent.thinking_callback("")
 
+    # Active temporary tool route: fail open back to the primary model immediately on
+    # API/429/overflow errors instead of mutating session verdicts, compacting, or walking
+    # the primary fallback chain.
+    from agent.interpreter_shutdown import interpreter_shutting_down
+    if not interpreter_shutting_down(api_error) and not getattr(agent, "_interrupt_requested", False):
+        from agent.tool_turn_route import on_route_error
+        if on_route_error(agent, api_error):
+            from agent.conversation_loop import _arm_fallback_restart
+            active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+            retry_count = compression_attempts = 0
+            return _verdict("break")
+
     _recovered, active_system_prompt = recover_before_classification(
         agent, api_error, messages=messages, api_messages=api_messages, api_kwargs=api_kwargs,
         active_system_prompt=active_system_prompt,

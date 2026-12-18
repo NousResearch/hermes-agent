@@ -931,9 +931,11 @@ def finalize_turn(
     stopped = _settle_leftover_steer(agent, result)
     agent._stream_callback = None  # don't leak into future calls
 
-    # A voice turn's model route ends with the turn: memory sync and the background review
-    # below (and the next turn) run on the session's main model.
+    # Temporary per-turn model routes (tool_routes, voice_chat) end with the turn: memory
+    # sync and the background review below (and the next turn) run on the session's main model.
+    from agent.tool_turn_route import restore_at_turn_end as restore_tool_turn_route
     from agent.voice_turn_route import end_voice_turn_route
+    restore_tool_turn_route(agent)
     end_voice_turn_route(agent)
 
     if _should_review_skills:

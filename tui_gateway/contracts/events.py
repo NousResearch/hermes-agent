@@ -344,6 +344,7 @@ class StatusUpdatePayload(Payload):
 
     kind: str
     text: str
+    payload: dict[str, JsonValue] | None = None
 
 
 event("status.update", StatusUpdatePayload, doc="Transient status line (kind: status, lifecycle, compacting, goal, loop, heartbeat, process, …).")

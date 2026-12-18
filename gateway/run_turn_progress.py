@@ -1216,7 +1216,7 @@ class GatewayTurnProgressMixin:
         except Exception:
             logger.debug("Failed to attach session title callback", exc_info=True)
 
-    def _status_callback_sync(self, event_type: str, message: str) -> None:
+    def _status_callback_sync(self, event_type: str, message: str, *, payload: dict | None = None) -> None:
         from gateway.run import _prepare_gateway_status_message, _redact_gateway_user_facing_secrets, _send_or_update_status_coro
         from gateway.run_status_filter import status_chat_type
         from gateway.warning_notifications import is_warning_status, render_notification
@@ -1245,8 +1245,10 @@ class GatewayTurnProgressMixin:
         def present():
             if local_viewer_turn(self):
                 from agent.conversation_compression import compaction_status_kind
-                self._publish_execution("status.update", {"kind": compaction_status_kind(event_type, message),
-                                                          "text": prepared})
+                frame: dict = {"kind": compaction_status_kind(event_type, message), "text": prepared}
+                if isinstance(payload, dict) and payload:
+                    frame["payload"] = payload
+                self._publish_execution("status.update", frame)
                 return
             fut = self._schedule(
                 _send_or_update_status_coro(ctx._status_adapter, ctx._status_chat_id, status_key, prepared, ctx._status_thread_metadata),

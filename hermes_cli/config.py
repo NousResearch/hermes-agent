@@ -926,6 +926,7 @@ _EXTRA_KNOWN_ROOT_KEYS = {
     "custom_providers",  # legacy list form; modern equivalent is providers: {}
     "fallback_model",    # optional single dict or chain list; omitted when disabled
     "mcp_servers",       # MCP server definitions written by setup/tools flows
+    "tool_routes",       # temporary mid-turn model routes for matching tool loops (agent/tool_turn_route.py)
     "image_gen",         # agent/image_gen_registry.py
     "video_gen",         # agent/video_gen_registry.py
     "plugins",           # plugin enable/disable lists (hermes_cli/plugins_cmd.py)
@@ -2602,6 +2603,7 @@ _SCHEMA_DEFINED_DICT_KEYS = frozenset({
 # Top-level keys that can be ANY user-supplied name.
 _DYNAMIC_TOP_LEVEL_KEYS = frozenset({
     "custom_providers",  # list-shaped, but indexed by position
+    "tool_routes",       # list-shaped temporary tool-loop route entries
 })
 
 # Containers whose immediate child IS a user-supplied platform name (``platforms.<name>.<field>``),

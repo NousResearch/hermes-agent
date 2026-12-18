@@ -730,11 +730,14 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
         settle("resolved")
 
 
-def _status_update(sid: str, kind: str, text: str | None = None):
+def _status_update(sid: str, kind: str, text: str | None = None, *, payload: dict | None = None):
     if not (body := (text if text is not None else kind).strip()):
         return
     out_kind = kind if text is not None else "status"
-    _emit("status.update", sid, {"kind": out_kind, "text": body})
+    frame: dict = {"kind": out_kind, "text": body}
+    if isinstance(payload, dict) and payload:
+        frame["payload"] = payload
+    _emit("status.update", sid, frame)
 
 
 def _image_meta(path: Path) -> dict:

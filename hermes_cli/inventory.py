@@ -1333,3 +1333,93 @@ def _moa_provider_row(current_provider: str = "") -> dict | None:
             warning="Aggregator is the acting model billed for the run; references only advise once per user turn by default.")
     except Exception:
         return None
+
+
+def list_tool_route_scopes(config: Optional[dict[str, Any]] = None) -> dict[str, list[dict[str, Any]]]:
+    """Read-only inventory of available toolsets and MCP servers for ``tool_routes``.
+
+    Returns ``{"toolsets": [{"name": str, "enabled": bool}, ...],
+    "mcp_servers": [{"name": str, "enabled": bool}, ...]}`` with names and enabled flags
+    only — never credentials, URLs, commands, environment variables, or headers.
+    """
+    if isinstance(config, dict):
+        cfg = config
+    else:
+        try:
+            from hermes_cli.config import load_config_readonly
+
+            loaded = load_config_readonly()
+            cfg = loaded if isinstance(loaded, dict) else {}
+        except Exception:
+            cfg = {}
+
+    disabled_toolsets: set[str] = set()
+    agent_cfg = cfg.get("agent")
+    if isinstance(agent_cfg, dict) and isinstance(agent_cfg.get("disabled_toolsets"), (list, tuple)):
+        disabled_toolsets.update(str(x).strip() for x in agent_cfg["disabled_toolsets"] if isinstance(x, str) and x.strip())
+    if isinstance(cfg.get("disabled_toolsets"), (list, tuple)):
+        disabled_toolsets.update(str(x).strip() for x in cfg["disabled_toolsets"] if isinstance(x, str) and x.strip())
+
+    toolset_names: set[str] = set()
+    default_off: set[str] = set()
+    try:
+        from tools.toolsets import TOOLSETS, _DEFAULT_OFF_TOOLSETS, get_all_toolsets
+
+        default_off = set(_DEFAULT_OFF_TOOLSETS)
+        for name in get_all_toolsets():
+            if not isinstance(name, str):
+                continue
+            cleaned = name.strip()
+            if not cleaned or cleaned.startswith("hermes-") or cleaned.startswith("mcp-"):
+                continue
+            toolset_names.add(cleaned)
+        if not toolset_names:
+            toolset_names.update(
+                name for name in TOOLSETS
+                if not name.startswith("hermes-") and not name.startswith("mcp-")
+            )
+    except Exception:
+        pass
+
+    explicitly_enabled: set[str] = set()
+    platform_toolsets = cfg.get("platform_toolsets")
+    if isinstance(platform_toolsets, dict):
+        for entries in platform_toolsets.values():
+            if isinstance(entries, (list, tuple)):
+                explicitly_enabled.update(
+                    str(x).strip() for x in entries if isinstance(x, str) and x.strip()
+                )
+
+    toolsets_out = [
+        {
+            "name": name,
+            "enabled": (name not in disabled_toolsets) and (name not in default_off or name in explicitly_enabled),
+        }
+        for name in sorted(toolset_names)
+    ]
+
+    raw_servers = cfg.get("mcp_servers")
+    servers_map: dict[str, Any] = dict(raw_servers) if isinstance(raw_servers, dict) else {}
+    if config is None:
+        try:
+            from hermes_cli.mcp_config import server_configs_with_sources
+
+            merged, _plugins = server_configs_with_sources(servers_map)
+            servers_map = merged
+        except Exception:
+            pass
+
+    mcp_out: list[dict[str, Any]] = []
+    for raw_name in sorted(servers_map, key=lambda item: str(item)):
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            continue
+        server_cfg = servers_map.get(raw_name)
+        enabled = True
+        if isinstance(server_cfg, dict):
+            if "enabled" in server_cfg and server_cfg["enabled"] is not None:
+                enabled = bool(server_cfg["enabled"])
+            elif "disabled" in server_cfg and server_cfg["disabled"] is not None:
+                enabled = not bool(server_cfg["disabled"])
+        mcp_out.append({"name": raw_name.strip(), "enabled": enabled})
+
+    return {"toolsets": toolsets_out, "mcp_servers": mcp_out}

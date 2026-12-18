@@ -1,6 +1,6 @@
 """Approvals that last only for the task the person just asked for.
 
-``Allow for this task`` sits between ``once`` (this one call) and ``session`` (the whole chat). The
+``Allow until my next message`` (answer ``task``) sits between ``once`` (this one call) and ``session`` (the whole chat). The
 answer approves the same approval keys a session answer would (so it never reaches a different kind
 of action), but only until the task ends: the start of the next top-level turn in that chat, which
 is the person's next message or any other turn the chat runs on its own, or the chat ending

@@ -36,6 +36,55 @@ def stale_tcc_grant_hint(*missing: str) -> str:
     return ("If System Settings already shows CuaDriver ON, the stored grant is stale (it no longer matches the installed "
             f"driver's signature): run `{resets}`, then `hermes computer-use permissions grant`.")
 
+# Per-app access (``computer_use.app_access: {<app>: read|interact}`` in the profile's config.yaml). ``read`` lets
+# the agent capture the app but refuses every input/focus action aimed at it, enforced in computer_use dispatch.
+# Any other value is not a mode Hermes can enforce and fails closed to ``read``; ``interact`` (or no entry) is the
+# default. Toolsets that can script apps outside computer_use (osascript, xdotool, UI automation from code) make a
+# read-only rule advisory, so the status payload names them and the Desktop editor only offers rules without them.
+APP_ACCESS_MODES = ("read", "interact")
+APP_ACCESS_BYPASS_TOOLSETS = ("terminal", "code_execution")
+
+
+def app_access_rules(cfg: Optional[dict[str, Any]] = None) -> tuple[frozenset[str], dict[str, str]]:
+    """``(read-only app names, lower-cased; {app: unsupported value})`` from ``computer_use.app_access``.
+    Unreadable config -> no rules (the setting is opt-in); a malformed block -> no rules."""
+    if cfg is None:
+        cfg = {}
+        with suppress(Exception):
+            from hermes_cli.config import load_config
+            cfg = load_config() or {}
+    raw = ((cfg.get("computer_use") or {}) if isinstance(cfg, dict) else {}).get("app_access") or {}
+    if not isinstance(raw, dict):
+        return frozenset(), {}
+    read_only, unsupported = set(), {}
+    for app, mode in raw.items():
+        name, value = str(app or "").strip(), str(mode or "").strip().lower()
+        if not name or value == "interact":
+            continue
+        if value != "read":
+            unsupported[name] = str(mode)
+        read_only.add(name.lower())
+    return frozenset(read_only), unsupported
+
+
+def read_only_rule_for(target: Optional[str], rules: frozenset[str]) -> Optional[str]:
+    """The rule covering *target* (same fuzzy match as the input-target guard: either name contains the other,
+    so ``Notes`` covers ``com.apple.Notes``; an over-match refuses, never allows)."""
+    wanted = str(target or "").strip().lower()
+    return next((r for r in sorted(rules) if wanted and (r in wanted or wanted in r)), None) if wanted else None
+
+
+def _app_access_status() -> dict[str, Any]:
+    read_only, unsupported = app_access_rules()
+    bypass: list[str] = []
+    with suppress(Exception):
+        from hermes_cli.config import load_config
+        from hermes_cli.tools_config import _get_platform_tools
+        enabled = _get_platform_tools(load_config(), "cli", include_default_mcp_servers=False)
+        bypass = [t for t in APP_ACCESS_BYPASS_TOOLSETS if t in enabled]
+    return {"read_only": sorted(read_only), "unsupported": sorted(unsupported), "bypass_toolsets": bypass}
+
+
 def _child_env() -> dict[str, str]:
     """cua-driver child env (telemetry policy + provider secrets stripped); ``os.environ`` on import error.
 
@@ -92,7 +141,8 @@ def computer_use_status(driver_cmd: Optional[str] = None) -> dict[str, Any]:
     binary = resolve_cua_driver_cmd(driver_cmd) if name == DEFAULT_BACKEND else None
     out: dict[str, Any] = {"platform": plat, "platform_supported": plat in _RUNTIME_PLATFORMS,
                            "installed": bool(binary), "version": None, "ready": None, "can_grant": plat == "darwin",
-                           "checks": [], "source": None, "error": None, **{k: None for k in _BOOLS}}
+                           "checks": [], "source": None, "error": None, **{k: None for k in _BOOLS},
+                           "app_access": _app_access_status()}
     if name != DEFAULT_BACKEND:  # another driver is selected: cua-driver probes and TCC grants do not apply
         out.update(platform_supported=True, can_grant=False)
         try:

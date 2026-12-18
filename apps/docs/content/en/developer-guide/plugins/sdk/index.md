@@ -11,7 +11,7 @@ Public imports from `hermes_sdk` and its submodules.
 
 ## [Plugin and profile services](./plugin.md)
 
-[`HookContext`](./plugin.md#hook-context), [`LlmService`](./plugin.md#llm-service), [`NavigationDecision`](./plugin.md#navigation-decision), [`Plugin`](./plugin.md#plugin), [`PolicyService`](./plugin.md#policy-service), [`RedactionService`](./plugin.md#redaction-service), [`SecretsService`](./plugin.md#secrets-service), [`Services`](./plugin.md#services), [`SessionService`](./plugin.md#session-service), [`SettingsService`](./plugin.md#settings-service), [`SetupContext`](./plugin.md#setup-context), [`ToolCall`](./plugin.md#tool-call), [`ToolError`](./plugin.md#tool-error), [`ToolParams`](./plugin.md#tool-params)
+[`HookContext`](./plugin.md#hook-context), [`LlmService`](./plugin.md#llm-service), [`NavigationDecision`](./plugin.md#navigation-decision), [`OAuthError`](./plugin.md#oauth-error), [`OAuthResponse`](./plugin.md#oauth-response), [`OAuthService`](./plugin.md#oauth-service), [`OAuthStatus`](./plugin.md#oauth-status), [`Plugin`](./plugin.md#plugin), [`PolicyService`](./plugin.md#policy-service), [`RedactionService`](./plugin.md#redaction-service), [`SecretsService`](./plugin.md#secrets-service), [`Services`](./plugin.md#services), [`SessionService`](./plugin.md#session-service), [`SettingsService`](./plugin.md#settings-service), [`SetupContext`](./plugin.md#setup-context), [`ToolCall`](./plugin.md#tool-call), [`ToolError`](./plugin.md#tool-error), [`ToolParams`](./plugin.md#tool-params)
 
 ## [Commands and RPC](./commands.md)
 

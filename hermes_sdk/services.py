@@ -1,5 +1,6 @@
 """Capabilities bound to one plugin activation. A service never selects a profile by name."""
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -83,6 +84,88 @@ class PolicyService(Protocol):
         ...
 
 
+OAuthState = Literal["signed_in", "signed_out", "sign_in_needed", "revoked"]
+"""`sign_in_needed`: the plugin changed its `oauth:` entry since the user signed in."""
+
+OAuthFailure = Literal["sign_in_required", "refused", "failed"]
+"""`refused`: an undeclared client or host, or a sign-in nobody can answer. `failed`: retry later."""
+
+
+class OAuthError(RuntimeError):
+    """A sign-in operation Hermes could not complete. The message is safe to show the user."""
+
+    def __init__(self, message: str, reason: OAuthFailure = "failed") -> None:
+        super().__init__(message)
+        self.reason: OAuthFailure = reason
+
+
+@dataclass(frozen=True, slots=True)
+class OAuthStatus:
+    """The stored sign-in for one declared client, without any token."""
+
+    client: str
+    state: OAuthState
+    expires_at: float | None = None
+    """When the current access token expires (epoch seconds). Hermes refreshes it before then."""
+
+    @property
+    def signed_in(self) -> bool:
+        return self.state == "signed_in"
+
+
+@dataclass(frozen=True, slots=True)
+class OAuthResponse:
+    """The API's answer. Hermes replaces the token it attached with `[REDACTED]`."""
+
+    status: int
+    headers: Mapping[str, str]
+    body: bytes
+
+    @property
+    def text(self) -> str:
+        return self.body.decode("utf-8", "replace")
+
+    def json(self) -> object:
+        return json.loads(self.body)
+
+
+class OAuthService(Protocol):
+    """Sign-ins for the OAuth clients this plugin declares under `oauth:` in `plugin.yaml`.
+
+    Hermes runs the browser sign-in, stores the grant in the active profile, refreshes it under a
+    lock and attaches the token to requests for the declared hosts. The plugin never receives a
+    token. Each call raises `OAuthError` when it cannot complete.
+    """
+
+    def status(self, client: str) -> OAuthStatus: ...
+
+    def request(
+        self,
+        client: str,
+        method: str,
+        url: str,
+        *,
+        json: object = None,
+        content: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout: float = 30.0,
+    ) -> OAuthResponse:
+        """Send to a declared host with the token attached; redirects are returned, not followed.
+
+        A `401` answer makes Hermes refresh the grant once and send the same request again, unless
+        another request already replaced the rejected token.
+        """
+        ...
+
+    def sign_in(self, client: str, *, open_browser: bool = True, timeout: float | None = None) -> OAuthStatus:
+        """Run the browser sign-in in the user's terminal. Refused where nobody can answer it."""
+        ...
+
+    def sign_out(self, client: str) -> bool:
+        """Remove the stored grant from this profile. `False` when there was none."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class SessionService:
     """Session identity and access to the current turn's working directory and client."""
@@ -111,6 +194,7 @@ class Services:
     llm: LlmService
     redaction: RedactionService
     policy: PolicyService
+    oauth: OAuthService
     _directory: Callable[[], Path] = field(repr=False)
     _media: Callable[[MediaKind], Path] = field(repr=False)
     _has_provider: Callable[[str, str], bool] = field(repr=False)

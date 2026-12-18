@@ -33,10 +33,9 @@ def _contend_prefix(monkeypatch, db, combined):
     # Exercise the one-read backend and the separate-read compatibility path.
     history = db.messages.read_resume_conversations("finalized")
     if combined:
-        return _contend_once(monkeypatch, db.messages, "read_resume_conversations",
+        return _contend_once(monkeypatch, db.messages, "read_resume_with_prefix",
                              then=replace(history, ancestor_prefix=(_ANCESTOR,)))
-    monkeypatch.setattr(type(db.messages), "read_resume_conversations",
-                        lambda self, session_id: replace(history, ancestor_prefix=None))
+    monkeypatch.delattr(type(db.messages), "read_resume_with_prefix")
     return _contend_once(monkeypatch, db.lineage, "ancestor_display_prefix", then=(_ANCESTOR,))
 
 

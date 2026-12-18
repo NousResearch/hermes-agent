@@ -631,7 +631,13 @@ class SQLiteMessageRepository:
                 include_row_ids=request.include_row_ids, include_compacted=request.view is TranscriptView.DISPLAY)
         return _conversation(messages)
 
-    def read_resume_conversations(self, session_id: SessionId, *, with_ancestor_prefix: bool = False) -> ResumeConversations:
+    def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
+        return self._read_resume(session_id, with_ancestor_prefix=False)
+
+    def read_resume_with_prefix(self, session_id: SessionId) -> ResumeConversations:
+        return self._read_resume(session_id, with_ancestor_prefix=True)
+
+    def _read_resume(self, session_id: SessionId, *, with_ancestor_prefix: bool) -> ResumeConversations:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             model, display, prefix = resume_projections(holder, session_id, with_ancestor_prefix=with_ancestor_prefix)

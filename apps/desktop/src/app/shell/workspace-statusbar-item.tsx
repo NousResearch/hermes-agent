@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useMemo } from 'react'
 
 import { useChangeWorkspaceItem } from '@/app/shell/hooks/use-change-workspace'
+import { useWorktreeHandoffItem } from '@/app/shell/hooks/use-worktree-handoff-item'
 import type { StatusbarItem, StatusbarMenuItem } from '@/app/shell/statusbar-controls'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
@@ -85,6 +86,15 @@ export function useWorkspaceStatusbarItem({
     primaryFocused
   })
 
+  const handoff = useWorktreeHandoffItem({
+    busy,
+    currentCwd,
+    targetId,
+    unavailable: focusedOnOtherGateway || focusedWorkspaceRemote
+  })
+
+  const refreshHandoff = handoff.refresh
+
   const pickableProjects = useMemo(
     () =>
       projectTree
@@ -94,11 +104,18 @@ export function useWorkspaceStatusbarItem({
     [projectTree]
   )
 
-  const handleMenuOpenChange = useCallback((open: boolean) => {
-    if (open && $gatewayState.get() === 'open' && $projectTree.get().length === 0) {
-      void refreshProjectTree().finally(() => void scanAndRecordRepos())
-    }
-  }, [])
+  const handleMenuOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) {
+        refreshHandoff()
+      }
+
+      if (open && $gatewayState.get() === 'open' && $projectTree.get().length === 0) {
+        void refreshProjectTree().finally(() => void scanAndRecordRepos())
+      }
+    },
+    [refreshHandoff]
+  )
 
   return useMemo<StatusbarItem>(() => {
     const homeItem: StatusbarMenuItem = {
@@ -163,6 +180,7 @@ export function useWorkspaceStatusbarItem({
       ? [changeWorkspaceItem]
       : [
           changeWorkspaceItem,
+          handoff.item,
           {
             id: 'copy-workspace-path',
             label: fileMenu.copyPath,
@@ -215,6 +233,7 @@ export function useWorkspaceStatusbarItem({
     fileMenu.revealInSidebar,
     focusedWorkspaceRemote,
     handleMenuOpenChange,
+    handoff.item,
     homeLabel,
     isHome,
     offerLocalReveal,

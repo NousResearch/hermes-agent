@@ -8,10 +8,12 @@ import { ipcMain } from 'electron'
 import type * as GitRepoScan from './git-repo-scan'
 import type * as GitReviewOps from './git-review-ops'
 import type * as GitWorktreeOps from './git-worktree-ops'
+import type * as GitWorktreeTransfer from './git-worktree-transfer'
 
 let gitReviewOpsPromise: Promise<typeof GitReviewOps> | undefined
 let gitWorktreeOpsPromise: Promise<typeof GitWorktreeOps> | undefined
 let gitRepoScanPromise: Promise<typeof GitRepoScan> | undefined
+let gitWorktreeTransferPromise: Promise<typeof GitWorktreeTransfer> | undefined
 
 const loadReviewOps = () =>
   (gitReviewOpsPromise ??= import('./git-review-ops').catch(err => {
@@ -21,6 +23,11 @@ const loadReviewOps = () =>
 const loadWorktreeOps = () =>
   (gitWorktreeOpsPromise ??= import('./git-worktree-ops').catch(err => {
     gitWorktreeOpsPromise = undefined
+    throw err
+  }))
+const loadWorktreeTransfer = () =>
+  (gitWorktreeTransferPromise ??= import('./git-worktree-transfer').catch(err => {
+    gitWorktreeTransferPromise = undefined
     throw err
   }))
 const loadRepoScan = () =>
@@ -62,6 +69,33 @@ export function registerGitIpc(deps: GitIpcDeps) {
 
   ipcMain.handle('hermes:git:worktreeRemove', async (_event, repoPath, worktreePath, options) =>
     (await loadWorktreeOps()).removeWorktree(repoPath, worktreePath, options || {}, resolveGitBinary())
+  )
+
+  // Hand work (branch + uncommitted changes) between a worktree and the main
+  // checkout, and list the edits a new worktree may be seeded from.
+  ipcMain.handle('hermes:git:handoffTargets', async (_event, cwd) =>
+    (await loadWorktreeTransfer()).handoffTargets(cwd, resolveGitBinary())
+  )
+  ipcMain.handle('hermes:git:handoffPreview', async (_event, fromPath, toPath) =>
+    (await loadWorktreeTransfer()).previewHandoff(fromPath, toPath, resolveGitBinary())
+  )
+  // A refused or unwound hand-off is an outcome, not a crash: only an error's
+  // message crosses IPC, and the renderer needs its code and recovery ref.
+  ipcMain.handle('hermes:git:handoff', async (_event, fromPath, toPath) => {
+    const { handoffWork, TransferError } = await loadWorktreeTransfer()
+
+    try {
+      return { ok: true, ...(await handoffWork(fromPath, toPath, resolveGitBinary())) }
+    } catch (err) {
+      if (err instanceof TransferError) {
+        return { code: err.code, message: err.message, ok: false, preview: err.preview, recoveryRef: err.recoveryRef }
+      }
+
+      throw err
+    }
+  })
+  ipcMain.handle('hermes:git:seedCandidates', async (_event, repoPath) =>
+    (await loadWorktreeTransfer()).seedCandidates(repoPath, resolveGitBinary())
   )
 
   ipcMain.handle('hermes:git:branchSwitch', async (_event, repoPath, branch) =>

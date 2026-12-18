@@ -1,3 +1,4 @@
+import { arWorktreeHandoff } from './ar_worktree_handoff'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChrome = {
@@ -313,7 +314,8 @@ export const arChrome = {
       reorder: label => `إعادة ترتيب ${label}`,
       toggle: (label, open) => `${open ? 'إظهار' : 'إخفاء'} جلسات ${label}`,
       showAllCount: count => `إظهار كل الجلسات (${count})`,
-      back: 'كل المشاريع'
+      back: 'كل المشاريع',
+      handoff: arWorktreeHandoff
     },
     newSessionIn: label => `جلسة جديدة في ${label}`,
     showMoreIn: (count, label) => `إظهار ${count} أخرى في ${label}`,

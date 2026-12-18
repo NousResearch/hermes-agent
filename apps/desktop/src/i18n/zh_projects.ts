@@ -1,5 +1,6 @@
 // 侧边栏项目分区的文案，由 zh.ts 组合。
 import type { TranslationOverrides } from './define-locale'
+import { zhWorktreeHandoff } from './zh_worktree_handoff'
 export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'] = {
   showAllSessions: '显示所有会话',
   sectionLabel: '项目',
@@ -86,5 +87,6 @@ export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   reorder: label => `重新排序 ${label}`,
   toggle: (label, open) => `${open ? '展开' : '收起'} ${label} 会话`,
   showAllCount: count => `显示全部 ${count} 个会话`,
-  back: '全部项目'
+  back: '全部项目',
+  handoff: zhWorktreeHandoff
 }

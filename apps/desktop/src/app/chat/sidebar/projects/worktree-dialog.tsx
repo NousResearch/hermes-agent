@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
+import { WorktreeHandoffDialog } from '@/app/shell/worktree-handoff-dialog'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -41,6 +42,7 @@ import {
 } from '@/store/projects'
 
 import { BaseBranchPicker } from './base-branch-picker'
+import { WorktreeSeedPicker } from './worktree-seed-picker'
 
 interface BranchActionCopy {
   branchCreateWorktree: string
@@ -75,6 +77,16 @@ const branchActionLabel = (branch: HermesGitBranch, copy: BranchActionCopy) => {
  * - Convert mode: check an existing branch out into a worktree
  */
 export function WorktreeDialog() {
+  // The hand-off dialog shares this single mount.
+  return (
+    <>
+      <NewWorktreeDialog />
+      <WorktreeHandoffDialog />
+    </>
+  )
+}
+
+function NewWorktreeDialog() {
   const { t } = useI18n()
   const p = t.sidebar.projects
   const state = useStore($worktreeDialog)
@@ -94,6 +106,8 @@ export function WorktreeDialog() {
   // Set while `repoPath` is another gateway's project: its git and its new session run there.
   const [owner, setOwner] = useState<GitOwnerRoute | undefined>()
   const [projectOpen, setProjectOpen] = useState(false)
+  // The local edits to copy into the new lane ("Bring uncommitted changes").
+  const [seedPaths, setSeedPaths] = useState<string[]>([])
 
   // Every project with a working root is a valid target. The list is deduped by
   // path, because an auto project and a user project can share one folder.
@@ -185,14 +199,19 @@ export function WorktreeDialog() {
     setPending(true)
 
     try {
-      const result = await startWorkInRepo(repoPath, { base: selectedBase || undefined, branch, name: branch }, owner)
+      const result = await startWorkInRepo(
+        repoPath,
+        { base: selectedBase || undefined, branch, name: branch, ...(seedPaths.length ? { seedPaths } : {}) },
+        owner
+      )
 
       if (result) {
         started(result.path)
         setName('')
       }
     } catch (err) {
-      notifyError(err, p.startWorkFailed)
+      // A seed that does not apply removed its lane; say so above git's detail.
+      notifyError(err, String(err).includes('worktree_seed_conflict') ? p.handoff.seedConflict : p.startWorkFailed)
     } finally {
       setPending(false)
     }
@@ -357,6 +376,10 @@ export function WorktreeDialog() {
               repoPath={repoPath}
               value={selectedBase}
             />
+            {/* A remote or other-gateway repo is not on this computer: no picker. */}
+            {!owner && (
+              <WorktreeSeedPicker disabled={pending} key={repoPath} onChange={setSeedPaths} repoPath={repoPath} />
+            )}
           </>
         )}
 

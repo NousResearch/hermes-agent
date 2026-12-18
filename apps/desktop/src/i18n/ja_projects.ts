@@ -1,5 +1,6 @@
 // サイドバーのプロジェクトセクションのコピー。ja.ts が参照します。
 import type { TranslationOverrides } from './define-locale'
+import { jaWorktreeHandoff } from './ja_worktree_handoff'
 export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'] = {
   showAllSessions: 'すべてのセッションを表示',
   sectionLabel: 'プロジェクト',
@@ -83,5 +84,6 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   removeWorktreeDirty:
     'このワークツリーにはコミットされていない変更があります。強制削除（変更を破棄）するか、レーンを隠してディスク上に残します。',
   forceRemove: '強制削除',
-  enter: label => `${label} を開く`
+  enter: label => `${label} を開く`,
+  handoff: jaWorktreeHandoff
 }

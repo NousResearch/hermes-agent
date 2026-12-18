@@ -1,5 +1,6 @@
 // La sección de proyectos de la barra lateral, compuesta por es.ts.
 import type { TranslationOverrides } from './define-locale'
+import { esWorktreeHandoff } from './es_worktree_handoff'
 export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'] = {
   showAllSessions: 'Mostrar todas las sesiones',
   sectionLabel: 'Proyectos',
@@ -92,5 +93,6 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   reorder: label => `Reordenar ${label}`,
   toggle: (label, open) => `${open ? 'Mostrar' : 'Ocultar'} sesiones de ${label}`,
   showAllCount: (count: number) => `Mostrar las ${count} sesiones`,
-  back: 'Todos los proyectos'
+  back: 'Todos los proyectos',
+  handoff: esWorktreeHandoff
 }

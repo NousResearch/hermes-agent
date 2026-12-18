@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -268,10 +269,22 @@ def _heal_display_index(authority, profile: Optional[str], home: Path, segment: 
 
 async def _run_display_index_heal(authority, profile: Optional[str], home: Path, segment: str) -> None:
     from gateway.runtime_ownership import OwnershipConflict
+    # ``submit`` queues the work before it starts a worker thread, so one whose thread failed to start
+    # stays queued and a later submission's worker would run it untracked: it runs only once its own
+    # submission returned. The request's profile scope travels with it (``_profile_store(None)``).
+    submitted, decided, run = [], threading.Event(), contextvars.copy_context().run
+
+    def heal() -> None:
+        decided.wait()
+        if submitted:
+            run(_heal_display_index, authority, profile, home, segment)
     try:
-        # The request's profile scope travels with it: ``_profile_store(None)`` resolves through it.
-        await asyncio.get_running_loop().run_in_executor(
-            _DISPLAY_INDEX_HEALER, contextvars.copy_context().run, _heal_display_index, authority, profile, home, segment)
+        try:
+            pending = asyncio.get_running_loop().run_in_executor(_DISPLAY_INDEX_HEALER, heal)
+            submitted.append(True)
+        finally:
+            decided.set()
+        await pending
     except OwnershipConflict:
         pass  # held elsewhere: pages read the unindexed path until that holder backfills it
     except (PersistenceError, OSError, sqlite3.Error, RuntimeError):  # contention, an unreadable lock, no thread

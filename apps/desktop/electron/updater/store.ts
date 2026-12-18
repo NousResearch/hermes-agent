@@ -1,4 +1,3 @@
-import { extractWindowsQuadFromPackageFullName } from './channel-release-tag'
 import { applyPackagedHandoff } from './packaged-handoff'
 import type { RelaunchRegistration } from './relaunch'
 
@@ -17,8 +16,6 @@ export interface StoreStrategyDeps {
   run: (mode: StoreMode) => Promise<StoreResult>
   appVersion: string
   channel?: string
-  identityName?: string
-  resolveReleaseTag?: (windowsVersion: string) => Promise<string | null>
   registerPendingRelaunch: (fromVersion: string) => Promise<RelaunchRegistration>
   teardown: () => Promise<void>
   restore: () => Promise<void>
@@ -33,24 +30,15 @@ export class StoreStrategy implements UpdaterStrategy {
 
   async check(): Promise<UpdaterStatusWire> {
     const result = await this.deps.run('check')
-    const updateAvailable = result.ok && result.available === true
-    let releaseTag: string | null = null
 
-    if (updateAvailable && this.deps.resolveReleaseTag) {
-      const quad = extractWindowsQuadFromPackageFullName(result.packages, this.deps.identityName)
-
-      if (quad) {
-        releaseTag = await this.deps.resolveReleaseTag(quad).catch(() => null)
-      }
-    }
-
+    // StorePackageUpdate.Package identifies the installed package with an update, not its
+    // incoming version, so omit releaseTag instead of matching the running build as the target.
     return {
       supported: true,
       mechanism: this.mechanism,
       ...(this.deps.channel ? { channel: this.deps.channel } : {}),
       currentVersion: this.deps.appVersion,
-      updateAvailable,
-      ...(releaseTag ? { releaseTag } : {}),
+      updateAvailable: result.ok && result.available === true,
       error: result.ok && result.available !== null ? undefined : result.error || 'Microsoft Store check unavailable',
       fetchedAt: Date.now()
     }

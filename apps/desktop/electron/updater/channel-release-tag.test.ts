@@ -3,12 +3,7 @@ import { createHash } from 'node:crypto'
 import { describe, expect, test } from 'vitest'
 
 import type { ActiveChannel, ChannelManifest, RetiredChannel } from './channel-protocol'
-import {
-  DEFAULT_CHANNEL_PUBLIC_BASE,
-  extractWindowsQuadFromPackageFullName,
-  resolveChannelReleaseTag,
-  windowsVersionMatches
-} from './channel-release-tag'
+import { DEFAULT_CHANNEL_PUBLIC_BASE, resolveChannelReleaseTag, windowsVersionMatches } from './channel-release-tag'
 
 interface MockResponseSpec {
   body: string
@@ -136,42 +131,11 @@ function createFixture(overrides?: {
   return { record, manifest, responses, requests, fetch: fakeFetch, publish }
 }
 
-describe('extractWindowsQuadFromPackageFullName', (): void => {
-  test('matches expected identity case-insensitively and skips earlier optional packages', (): void => {
-    const packages = [
-      'NousResearch.Hermes.Optional_9.9.9.0_x64__abc1234567890',
-      'nousresearch.hermes_1.0.7.0_x64__abc1234567890',
-      'NousResearch.Hermes_2.0.0.0_arm64__abc1234567890'
-    ]
-
-    expect(extractWindowsQuadFromPackageFullName(packages, 'NousResearch.Hermes')).toBe('1.0.7.0')
-    expect(extractWindowsQuadFromPackageFullName(packages)).toBe('9.9.9.0')
-  })
-
-  test('returns null when matching identity is missing or entries are malformed', (): void => {
-    const packages = [
-      'not-a-package',
-      'NousResearch.Hermes_1.0.7_x64__abc1234567890',
-      'NousResearch.Hermes_1.0.7.0_x64__short',
-      'NousResearch.Hermes_1.0.7.0_x64__UPPERCASE1234',
-      'Other.App_1.0.7.0_x64__abc1234567890'
-    ]
-
-    expect(extractWindowsQuadFromPackageFullName(packages, 'NousResearch.Hermes')).toBeNull()
-    expect(extractWindowsQuadFromPackageFullName(packages.slice(0, 4))).toBeNull()
-  })
-})
-
 describe('windowsVersionMatches', (): void => {
   test('compares exact 4-part quads and handles leading zeros', (): void => {
     expect(windowsVersionMatches('1.0.7.0', '1.0.7.0')).toBe(true)
     expect(windowsVersionMatches('01.00.07.00', '1.0.7.0')).toBe(true)
     expect(windowsVersionMatches('1.0.7.1', '1.0.7.0')).toBe(false)
-  })
-
-  test('ignores the 4th segment when ignoreRevision is true', (): void => {
-    expect(windowsVersionMatches('1.0.7.5', '1.0.7.0', true)).toBe(true)
-    expect(windowsVersionMatches('1.0.6.0', '1.0.7.0', true)).toBe(false)
   })
 
   test('returns false for invalid, null, or undefined inputs', (): void => {
@@ -205,19 +169,6 @@ describe('resolveChannelReleaseTag', (): void => {
     await expect(
       resolveChannelReleaseTag({ channel: 'canary', windowsVersion: '1.0.6.42', fetch: f.fetch })
     ).resolves.toBe('canary.20261218T064609Z-v1.0.6')
-  })
-
-  test('matches Store updates when only the 4th segment differs and ignoreWindowsRevision is true', async (): Promise<void> => {
-    const f = createFixture()
-
-    await expect(
-      resolveChannelReleaseTag({
-        channel: 'stable',
-        windowsVersion: '1.0.7.3',
-        ignoreWindowsRevision: true,
-        fetch: f.fetch
-      })
-    ).resolves.toBe('v1.0.7')
   })
 
   test('returns null when Windows quad lags or mismatches', async (): Promise<void> => {

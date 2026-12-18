@@ -10,6 +10,7 @@ import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { noteSkillManageComplete } from '@/store/ia-sticking'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
+import { laneLeaseKey } from '@/store/preview-lease'
 import { recordPreviewArtifact, reofferPreviewArtifact } from '@/store/preview-status'
 import { $sessionStates, storedSessionIdForRuntimeId } from '@/store/session-states'
 import { setupBeatResult } from '@/store/setup-beat'
@@ -284,6 +285,13 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
       // (or had its own background processes reaped at teardown).
       if (acceptWhileInterrupted) {
         void refreshBackgroundProcesses(sessionId)
+
+        // The finished worker's own Browser tab is no longer its to act in.
+        const lane = (payload as Record<string, unknown>).subagent_id
+
+        if (typeof lane === 'string' && lane) {
+          endAgentTurn(laneLeaseKey(sessionId, lane))
+        }
       }
     }
 

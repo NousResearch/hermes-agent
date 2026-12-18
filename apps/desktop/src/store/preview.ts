@@ -29,7 +29,7 @@ import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { $dirtyPreviewUrls } from './preview-edit'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
-import { forgetClosedPreviewTabs, isPreviewTabHeld } from './preview-lease'
+import { forgetClosedPreviewTabs, isPreviewTabHeld, isPreviewTabLeasedToOther } from './preview-lease'
 import {
   $pendingRuntimeByTab,
   $rotatedSessionIds,
@@ -1455,7 +1455,10 @@ export function openPreview(
    *  its URL opens land in the Browser that turn works in, and never in one
    *  the user took control of. A person's open (undefined) reuses Browsers as
    *  always, held ones included. */
-  agentBrowserTabId?: null | string
+  agentBrowserTabId?: null | string,
+  /** A delegated worker's open: it lands only in that worker's own Browser
+   *  (`agentBrowserTabId`), else in a new tab — never the user's page. */
+  agentOwnBrowserOnly = false
 ): RightRailTabId {
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
@@ -1474,12 +1477,17 @@ export function openPreview(
 
   // A tab the user took control of is theirs: no agent open navigates it.
   const agentOpen = agentBrowserTabId !== undefined
-  const reusableBrowsers = agentOpen ? visible.filter(tab => !isPreviewTabHeld(tab.id)) : visible
+  // Nor one another agent (a parallel worker) works in.
+  const reusableBrowsers = agentOpen
+    ? visible.filter(
+        tab => !isPreviewTabHeld(tab.id) && (tab.id === agentBrowserTabId || !isPreviewTabLeasedToOther(tab.id, null))
+      )
+    : visible
 
   const existing =
     target.kind === 'url'
       ? (reusableBrowsers.find(tab => tab.id === agentBrowserTabId && isBrowserTab(tab)) ??
-        browserTabFor(reusableBrowsers, $rightRailActiveTabId.get()))
+        (agentOwnBrowserOnly ? undefined : browserTabFor(reusableBrowsers, $rightRailActiveTabId.get())))
       : target.kind === 'file'
         ? fileTabFor(visible, target)
         : current.find(tab => tab.id === previewTabId(target))

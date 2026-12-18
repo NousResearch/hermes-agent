@@ -59,9 +59,11 @@ type VaultModule = Awaited<ReturnType<typeof loadPreviewVault>>
  *  yet has no stored id — the runtime's own pending tabs — never the focused
  *  session's tabs. Only an unscoped request (no id) falls through to the
  *  focused session (undefined). */
-export const previewOwnerFor = (sessionId: string): PreviewOwner | undefined =>
+export const previewOwnerFor = (sessionId: string, lane = ''): PreviewOwner | undefined =>
   sessionId
     ? {
+        // The delegated worker asking (stamped by the runtime): its own tab.
+        ...(lane ? { lane } : {}),
         profile: previewScopeForRuntime(sessionId),
         runtimeId: sessionId,
         sessionId: storedSessionIdForRuntimeId(sessionId)
@@ -91,7 +93,7 @@ const previewRead: Handler = ({ request, sessionId }) => {
   // first; a null (no pop-out answered) falls back to the legacy local read.
   // A local read sees only the tabs the requesting session can see.
   const opts = { count: num(request.params.count), start: num(request.params.start) }
-  const owner = previewOwnerFor(sessionId)
+  const owner = previewOwnerFor(sessionId, str(request.params.lane))
 
   // A browser host has no pop-out and no readable surface to forward to, so
   // asking would only wait out the pop-out timeout before the same answer.
@@ -138,7 +140,7 @@ function previewVault(ctx: ServerRequestContext): void {
   const signal = trackPreviewTyping(request.id)
   const stopWatch = watchInterrupt(ctx)
   const scope = { connectionId: request.connectionId ?? null, profile: request.profile, sessionId }
-  const owner = previewOwnerFor(sessionId)
+  const owner = previewOwnerFor(sessionId, str(request.params.lane))
 
   const isSessionActive = () =>
     requestNamesActiveSession({
@@ -250,8 +252,9 @@ const previewAct: Handler = ctx => {
   }
 
   // The agent drives ITS session's page: with a tile focused, the primary's
-  // agent must not reach into the tile's tabs (#73890).
-  const owner = previewOwnerFor(sessionId)
+  // agent must not reach into the tile's tabs (#73890). A delegated worker
+  // (a lane) drives only the tab it opened.
+  const owner = previewOwnerFor(sessionId, str(p.lane))
 
   // The keystroke loop has to be able to stop when this request is withdrawn
   // (tool timeout or turn interrupt).

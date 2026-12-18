@@ -14,7 +14,7 @@ import {
   renderedHtmlTarget,
   requestPreviewReload
 } from '@/store/preview'
-import { agentLeasedTabId, agentLeaseTurn, bindAgentLease } from '@/store/preview-lease'
+import { agentLeasedTabId, agentLeaseTurn, bindAgentLease, laneLeaseKey } from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import { $activeSessionId, $currentCwd } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -63,11 +63,17 @@ function previewCloserForEvent(sessionId: string | undefined): PreviewOwner {
 
 /** preview.open: an agent-driven open (see the caller for the on-screen gate). */
 function openAgentRequestedPreview(event: GatewayEvent, currentCwd: string | undefined): void {
-  const { url, label } = asRecord(event.payload)
+  const { label, lane, url } = asRecord(event.payload)
   const target = typeof url === 'string' ? url.trim() : ''
+  // A delegated worker's open (the runtime stamps its lane): its own tab.
+  const workerLane = typeof lane === 'string' ? lane : ''
 
   if (target && (!event.session_id || sessionIsOnScreen(event.session_id))) {
-    const leaseKey = event.session_id || null
+    const leaseKey = event.session_id
+      ? workerLane
+        ? laneLeaseKey(event.session_id, workerLane)
+        : event.session_id
+      : null
     // The turn that asked; a result landing after it ended binds no lease.
     const turn = leaseKey ? agentLeaseTurn(leaseKey) : 0
 
@@ -96,7 +102,8 @@ function openAgentRequestedPreview(event: GatewayEvent, currentCwd: string | und
         ownerConnectionId,
         // An agent's open: the Browser this turn already works in (null =
         // none yet), never one the user took control of.
-        agentLeasedTabId(leaseKey) ?? null
+        agentLeasedTabId(leaseKey) ?? null,
+        Boolean(workerLane)
       )
 
       // What the agent opened is what its next read and action act on.

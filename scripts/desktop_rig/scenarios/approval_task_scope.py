@@ -37,7 +37,9 @@ def run(leg):
             sessionId: s.$activeSessionId.get(), choices: {json.dumps(choices)}, allowPermanent: true }});
         return true }})()""")
     leg.wait_for("!!document.querySelector('[data-slot=\"tool-approval-card\"]')", 30, "the approval card")
-    leg.click(selector='[data-slot="tool-approval-card"] button[aria-label="More approval options"]')
+    # The menu opens on pointer-down; the rig has no mouse, so this is a synthetic pointer event.
+    leg.eval("""document.querySelector('[data-slot="tool-approval-card"] button[aria-label="More approval options"]')
+        .dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'}))""")
     leg.wait_for("!!document.querySelector('[role=\"menu\"]')", 15, "the options menu")
     items = leg.eval("[...document.querySelectorAll('[role=\"menu\"] [role=\"menuitem\"]')].map(e => e.innerText.trim())")
     leg.record("menu_items", " | ".join(items))

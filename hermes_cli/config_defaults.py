@@ -1,3 +1,5 @@
+# health: allow FILE_LINES -- the auxiliary.budget defaults (spend gate) are user-facing docs of the config keys;
+# removing the whole auxiliary block to a sibling module is a separate refactor, not part of this feature.
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -722,6 +724,21 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # falling back; clamped [0,6]. Matters for pinned calls (MoA advisors) where provider
         # fallback is not meaningful recovery.
         "transient_retries": 2,
+        # Auxiliary spend gate (agent/auxiliary_budget.py): a durable SQLite ledger
+        # (aux_ledger.db in the Hermes home) is checked BEFORE every physical aux attempt
+        # (retries and fallback candidates each reserve separately). Exhausting a bucket
+        # raises BudgetExceeded — non-retryable, and the fallback chain stops instead of
+        # migrating to another route. Defaults are for every slot; a slot overrides them
+        # with auxiliary.<task>.budget.{per_hour_usd,per_day_usd,per_subject_calls}.
+        # 0 or null disables that bucket; subject caps count all calls for one subject
+        # (e.g. kanban:<task_id>). enabled: false disables the whole gate.
+        "budget": {
+            "enabled": True,
+            "global_per_day_usd": 25.0,
+            "per_hour_usd": 2.0,
+            "per_day_usd": 10.0,
+            "per_subject_calls": 50,
+        },
         # When true, the auto-chain's OpenRouter step is skipped unless the fallback model ends in
         # ":free" — a PAID lane is never used for background aux traffic even with
         # OPENROUTER_API_KEY set.

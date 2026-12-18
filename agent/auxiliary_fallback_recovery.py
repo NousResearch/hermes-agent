@@ -40,9 +40,12 @@ def send_with_parameter_rungs(
     ``(response, None, repairs)`` or ``(None, failure, repairs)`` for the caller's own handling; ``repairs`` are the
     strips that ran, so a rebuilt request can carry them and a failure after them is judged as after a spent rung."""
     from agent.auxiliary_client import _drive_ladder, _outcome
+    from agent.auxiliary_budget import BudgetExceeded
     resp, first_err = _outcome(send, client, kwargs)
     if first_err is None:
         return resp, None, ()
+    if isinstance(first_err, BudgetExceeded):
+        raise first_err  # spend gate denial: a parameter strip cannot help and burns no retry
     ladder = _parameter_ladder(first_err, client, kwargs, task=task, tag="", provider=provider, base_url=base_url)
     return _drive_ladder(ladder, lambda step: send(*step.args))
 
@@ -53,9 +56,12 @@ async def send_with_parameter_rungs_async(
 ) -> Any:
     """Async twin of :func:`send_with_parameter_rungs`."""
     from agent.auxiliary_client import _aoutcome, _drive_ladder_async
+    from agent.auxiliary_budget import BudgetExceeded
     resp, first_err = await _aoutcome(send(client, kwargs))
     if first_err is None:
         return resp, None, ()
+    if isinstance(first_err, BudgetExceeded):
+        raise first_err
     ladder = _parameter_ladder(first_err, client, kwargs, task=task, tag=" (async)", provider=provider,
                                base_url=base_url)
     return await _drive_ladder_async(ladder, lambda step: send(*step.args))

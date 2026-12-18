@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple, Optional
 
+from agent.auxiliary_budget import BudgetExceeded
 from agent.auxiliary_call_outcome import is_cancellation
 from agent.error_classifier import (
     POLICY_REFUSAL_REASONS, TRANSIENT_REASONS, ClassifiedError, FailoverReason, classify_api_error,
@@ -52,6 +53,9 @@ def classify_attempt(error: Exception, provider: Optional[str], client: Any = No
     if is_cancellation(error):  # a cancelled task: no retry, no other provider
         return ClassifiedError(_R.unknown, provider=slug, retryable=False, message=str(error),
                                error_context={"interrupted": True})
+    if isinstance(error, BudgetExceeded):  # local spend gate: no retry, no other provider
+        return ClassifiedError(_R.unknown, provider=slug, retryable=False, message=str(error),
+                               error_context={"budget_exceeded": True})
     return classify_api_error(
         error, provider="" if slug == "auto" else slug, model=model if isinstance(model, str) else "",
         base_url=str(url) if isinstance(url, (str, httpx.URL)) and str(url) else str(base_url or ""),
@@ -87,6 +91,8 @@ def fallback_label(failure: Failure, *, rung_spent: bool = False) -> Optional[st
     reason, context = verdict.reason, verdict.error_context
     structured = "structured provider error" if context.get("statusless_structured") else None
     if context.get("hook_declines_fallback"):
+        return None
+    if isinstance(failure.error, BudgetExceeded):  # our own budget: another route shares it
         return None
     if benches_provider(verdict):
         return PAYMENT_ERROR

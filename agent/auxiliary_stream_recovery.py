@@ -57,6 +57,9 @@ def open_stream_with_pool_recovery(req: Any, retry_kwargs: dict[str, Any], *, ta
     try:
         return _open(aux, req.client, req.kwargs, req, task)
     except Exception as exc:  # health: allow BLE001 -- classified below, re-raised unless a credential rung re-opens it
+        from agent.auxiliary_budget import BudgetExceeded
+        if isinstance(exc, BudgetExceeded):
+            raise exc  # local spend gate: no credential rung, no rebuilt route
         failure = aux._primary_failure(req, exc)
     if req.resolved_api_key:
         raise failure.error

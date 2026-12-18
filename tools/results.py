@@ -787,8 +787,10 @@ class _Pageable(NamedTuple):
         if trail_tag:
             parts.append(f"a {trail_tag} block")
         blocks = "blocks" if len(parts) == 3 else "block"
+        # Each block body is a JSON object, and it can carry the data itself: an MCP result keeps
+        # ``structuredContent`` there under a one-line status text (#115430), so never say to drop it.
         return (f"The saved file holds {', then '.join(parts)}, so it is not one JSON document: "
-                f"parse only the text, without the metadata {blocks}.\n")
+                f"parse the text and the JSON inside the metadata {blocks} separately.\n")
 
 
 def _tool_metadata_block(fields: dict) -> str:

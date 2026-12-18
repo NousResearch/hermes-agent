@@ -805,9 +805,28 @@ class TestMcpEnvelopeSpillover:
             json.loads(spill)
         pointer = result.split("Preview (first", 1)[0]
         assert ("The saved file holds the result's text, then a <mcp-result-metadata> block, "
-                "so it is not one JSON document: parse only the text, without the metadata block.") in pointer
+                "so it is not one JSON document: parse the text and the JSON inside the metadata block "
+                "separately.") in pointer
         text, _, _ = spill.partition("\n\n<mcp-result-metadata>\n")
         assert json.loads(text) == json.loads(rows)
+
+    def test_pointer_keeps_data_that_lives_in_the_metadata_block(self):
+        """An MCP result whose text is a status line and whose data is ``structuredContent`` keeps that
+        layout on purpose (#115430): the pointer must not tell the agent to drop the block."""
+        records = [{"id": i, "subject": f"message {i}"} for i in range(2_000)]
+        envelope = json.dumps({"result": "Found 2,000 messages. The full list is in structuredContent.",
+                               "structuredContent": {"messages": records}})
+        result = maybe_persist_tool_result(
+            content=envelope, tool_name="mcp__mail__search", tool_use_id="tc_mcp_structured",
+            env=None, threshold=30_000)
+
+        spill = (get_spillover_dir() / "tc_mcp_structured.txt").read_text(encoding="utf-8")
+        pointer = result.split("Preview (first", 1)[0]
+        assert "parse the text and the JSON inside the metadata block separately" in pointer
+        assert "only the text" not in pointer
+        _, _, block = spill.partition("\n\n<mcp-result-metadata>\n")
+        body, _, _ = block.partition("\n</mcp-result-metadata>")
+        assert json.loads(body)["structuredContent"]["messages"] == records
 
     @pytest.mark.parametrize(
         ("payload", "layout"),

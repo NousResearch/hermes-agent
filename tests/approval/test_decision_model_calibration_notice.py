@@ -16,9 +16,9 @@ RECORD = {
 def test_the_notice_names_the_rule_by_its_text_and_carries_the_id():
     text = notice_calibration(RECORD, {"policy": POLICY})
     lines = text.splitlines()
-    assert lines[0] == 'Decision model scored a command that ran without a prompt (score 0.02, policy rule "Read-only checks are allowed." at 0.08):'
-    assert lines[1] == "`mkdir -p build`"
-    assert lines[2] == "Was this right? `gate ok ab12cd34` | wrong: `gate wrong ab12cd34`"
+    assert lines[0] == '**Decision model scored a command that ran without a prompt** — score 0.02, policy rule "Read-only checks are allowed." at 0.08'
+    assert lines[1:4] == ["```", "mkdir -p build", "```"]
+    assert lines[4] == "Was this right? Reply `gate ok ab12cd34` or `gate wrong ab12cd34`."
 
 
 def test_an_unscored_or_rule_less_record_still_renders():

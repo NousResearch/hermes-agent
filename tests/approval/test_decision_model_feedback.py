@@ -362,18 +362,18 @@ def test_the_pass_notice_names_the_command_the_score_the_rule_and_the_id():
     text = decision_model_notify.notice_model_pass(
         "rm -rf build", 0.05, "rule_0", POLICY, VERDICT)
 
-    assert "`rm -rf build`" in text
+    assert "```rm -rf build```" in text.replace("\n", "")
     assert "score 0.05" in text
-    assert "rule_0" in text and POLICY in text
+    assert POLICY in text and "rule_0" not in text
     assert f"gate wrong {VERDICT}" in text and f"gate ok {VERDICT}" in text
 
 
 def test_the_pass_notice_truncates_a_long_command():
     text = decision_model_notify.notice_model_pass("x" * 600, 0.05)
 
-    excerpt = next(line for line in text.splitlines() if line.startswith("`x"))
-    assert len(excerpt) <= decision_model_notify.COMMAND_LIMIT + 2
-    assert excerpt.endswith("…`")
+    excerpt = next(line for line in text.splitlines() if line.startswith("x"))
+    assert len(excerpt) <= decision_model_notify.COMMAND_LIMIT
+    assert excerpt.endswith("…")
 
 
 def test_the_pass_notice_says_so_when_no_rule_scored():
@@ -406,7 +406,7 @@ def test_a_model_pass_puts_the_notice_on_the_transport(monkeypatch, _gate_state)
     session, text = sent[0]
     record = decision_model.read_records()[-1]
     assert session == SESSION
-    assert f"`{record['command']}`" in text
+    assert f"```\n{record['command']}\n```" in text
     assert f"gate wrong {record['id']}" in text
 
 

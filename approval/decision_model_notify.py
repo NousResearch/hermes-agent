@@ -57,7 +57,7 @@ def notice_model_pass(command: str, score: float | None, rule_name: str = "",
         t("gateway.gate.notice_no_rule")
     head = t("gateway.gate.notice_pass_head", score=shown_score, rule=rule)
     hint = t("gateway.gate.notice_pass_hint", verdict_id=verdict_id or "?")
-    return "\n".join((head, f"`{_excerpt(command)}`", hint))
+    return "\n".join((head, f"```\n{_excerpt(command)}\n```", hint))
 
 
 def notice_calibration(record: dict, config: dict) -> str:
@@ -83,7 +83,7 @@ def notice_calibration(record: dict, config: dict) -> str:
         rule = t("gateway.gate.notice_no_rule")
     head = t("gateway.gate.notice_calibration_head", score=shown_score, rule=rule)
     hint = t("gateway.gate.notice_calibration_hint", verdict_id=str(record.get("id") or "?"))
-    return "\n".join((head, f"`{_excerpt(str(record.get('command') or ''))}`", hint))
+    return "\n".join((head, f"```\n{_excerpt(str(record.get('command') or ''))}\n```", hint))
 
 
 def deliver_calibration(session_key: str, record: dict, config: dict) -> bool:

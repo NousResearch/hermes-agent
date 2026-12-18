@@ -1121,14 +1121,25 @@ export interface GoalsBriefOpenParams {
   goal_id: string
   preferred?: string | null
 }
-/** Only ``ref`` was marked opened, after it was read. ``fell_through``: ``preferred`` was missing. */
+/** Nothing is marked yet: redeem ``receipt`` with goals.brief.confirm once the text is shown. ``fell_through``: ``preferred`` was missing, so the next readable report was read. */
 export interface GoalsBriefOpenResult {
   goal_id: string
   ref: string
   label: string
-  opened_at?: number | null
+  receipt: string
   fell_through: boolean
   text: string
+}
+export interface GoalsBriefConfirmParams {
+  profile?: string | null
+  session_id: string
+  goal_id: string
+  receipt: string
+}
+export interface GoalsBriefConfirmResult {
+  goal_id: string
+  ref: string
+  opened_at: number
 }
 /** ``action`` is validated by the handler (unknown / gate actions answer ``4004``), so it stays a string on the wire; ``SessionControlAction`` lists the accepted set. */
 export interface SessionControlParams {
@@ -7056,7 +7067,9 @@ export interface RpcMethods {
   'free_tier.status': { params: ProfileParams; result: FreeTierStatusResult }
   /** What THIS build enforces (a client withholds a feature unless advertised). */
   'gateway.capabilities': { params: PingParams; result: GatewayCapabilitiesResult }
-  /** Read one briefing of a goal linking this chat: the preferred report, else the next readable one. */
+  /** Mark the briefing a goals.brief.open receipt read, once the viewer has shown it (one use, same chat and goal). */
+  'goals.brief.confirm': { params: GoalsBriefConfirmParams; result: GoalsBriefConfirmResult }
+  /** Read one briefing of a goal linking this chat (preferred, else next readable) without marking it. */
   'goals.brief.open': { params: GoalsBriefOpenParams; result: GoalsBriefOpenResult }
   /** Linked reports (briefings) of each tracked goal linking one stored chat; empty without the goal dossier. */
   'goals.briefings': { params: GoalsRelatedParams; result: GoalsBriefingsResult }
@@ -7546,6 +7559,7 @@ export const RPC_METHODS = [
   'free_tier.provision',
   'free_tier.status',
   'gateway.capabilities',
+  'goals.brief.confirm',
   'goals.brief.open',
   'goals.briefings',
   'goals.related',

@@ -1,18 +1,26 @@
 """Briefings by goal: the reports linked to each tracked goal a chat belongs to, and resuming one.
 
-A briefing is a ``report:<path>`` link on a tracked goal (``hermes goals link``). The link store and
-the read-and-mark step live in the goal dossier (``hermes_cli.goals.dossier``); this module only
-lists them per goal for the chat on screen and opens one through ``dossier.open_briefing``, which
-reads the preferred report first, falls through to the next readable one when it is missing, and
-marks only the report it actually read, after the read. A permission failure marks nothing.
+A briefing is a ``report:<path>`` link on a tracked goal (``hermes goals link``). The link store, the
+read order and the mark live in the goal dossier (``hermes_cli.goals.dossier``); this module only
+lists them per goal for the chat on screen and opens one in two steps for a viewer:
 
-The dossier is optional: on an install without it there are no briefings, so ``available()`` is
-False and callers show nothing.
+1. ``open_for_chat`` reads through ``dossier.read_briefing`` (the preferred report first, the next
+   readable one when it is missing; any other read failure raises and nothing is read) and marks
+   nothing. It returns the text with a one-use receipt bound to this profile, chat, goal and report.
+2. ``confirm_for_chat`` redeems that receipt once the viewer has shown the text and marks exactly
+   that report through ``dossier.mark_opened``.
+
+A reply lost on the way, a viewer closed or a chat left before the text painted never confirms, so
+the report stays unread. The dossier is optional: without it (or with one that cannot read without
+marking) there are no briefings, so callers show nothing.
 """
 
 from __future__ import annotations
 
 import importlib
+import secrets
+import threading
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -20,11 +28,17 @@ from hermes_cli.goals import portfolio
 from hermes_cli.goals.related import ProfileSessions
 
 
+RECEIPT_TTL = 15 * 60
+_receipts: dict[str, tuple[float, str, str, str, object]] = {}
+_receipts_lock = threading.Lock()
+
+
 def _dossier():
     try:
-        return importlib.import_module("hermes_cli.goals.dossier")
+        dossier = importlib.import_module("hermes_cli.goals.dossier")
     except ImportError:
         return None
+    return dossier if hasattr(dossier, "read_briefing") and hasattr(dossier, "mark_opened") else None
 
 
 def available() -> bool:
@@ -85,20 +99,44 @@ class NotLinked(portfolio.PortfolioError):
     """The goal does not link this chat, so the chat cannot open its briefings."""
 
 
-def open_for_chat(session_id: str, goal_id: str, preferred: Optional[str],
-                  sessions: ProfileSessions) -> dict:
-    """Open one briefing of a goal linking this chat: ``preferred`` first, then the dossier's order.
-    Raises ``dossier.BriefingError`` (nothing marked) when none could be read."""
-    dossier = _dossier()
+def _goal_for_chat(dossier, session_id: str, goal_id: str, sessions: ProfileSessions):
     if dossier is None:
         raise NotLinked("Briefings are not available on this install.")
     goal = next((g for g in _linking(session_id, sessions) if g.id == goal_id), None)
     if goal is None:
         raise NotLinked("That goal does not link this chat.")
-    ref, text = dossier.open_briefing(goal.id, preferred or None)
-    return {"goal_id": goal.id, "ref": ref.text, "label": ref.label or ref.ref,
-            "opened_at": ref.opened_at, "fell_through": bool(preferred) and ref.text != _norm(dossier, preferred),
-            "text": text}
+    return goal
+
+
+def open_for_chat(session_id: str, goal_id: str, preferred: Optional[str],
+                  sessions: ProfileSessions) -> dict:
+    """Read one briefing of a goal linking this chat without marking it: ``preferred`` first, then
+    the dossier's order. Raises ``dossier.BriefingError`` when none could be read."""
+    dossier = _dossier()
+    goal = _goal_for_chat(dossier, session_id, goal_id, sessions)
+    ref, text = dossier.read_briefing(goal.id, preferred or None)
+    receipt = secrets.token_urlsafe(18)
+    now = time.time()
+    with _receipts_lock:
+        for key in [k for k, v in _receipts.items() if now - v[0] > RECEIPT_TTL]:
+            del _receipts[key]
+        _receipts[receipt] = (now, sessions.profile, session_id, goal.id, ref)
+    return {"goal_id": goal.id, "ref": ref.text, "label": ref.label or ref.ref, "receipt": receipt,
+            "fell_through": bool(preferred) and ref.text != _norm(dossier, preferred), "text": text}
+
+
+def confirm_for_chat(session_id: str, goal_id: str, receipt: str, sessions: ProfileSessions) -> dict:
+    """The viewer showed the text: mark exactly the report that receipt read. A receipt is used once
+    and only by the profile, chat and goal it was issued to."""
+    dossier = _dossier()
+    goal = _goal_for_chat(dossier, session_id, goal_id, sessions)
+    with _receipts_lock:
+        entry = _receipts.get(receipt)
+        if entry is None or time.time() - entry[0] > RECEIPT_TTL or entry[1:4] != (sessions.profile, session_id, goal.id):
+            raise NotLinked("That briefing was not opened from this chat, or its receipt expired.")
+        del _receipts[receipt]
+    ref = dossier.mark_opened(entry[4])
+    return {"goal_id": goal.id, "ref": ref.text, "opened_at": ref.opened_at}
 
 
 def _norm(dossier, text: str) -> str:

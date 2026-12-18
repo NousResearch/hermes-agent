@@ -900,18 +900,35 @@ class GoalsBriefOpenParams(ProfileParams):
 
 
 class GoalsBriefOpenResult(Result):
-    """Only ``ref`` was marked opened, after it was read. ``fell_through``: ``preferred`` was missing."""
+    """Nothing is marked yet: redeem ``receipt`` with goals.brief.confirm once the text is shown.
+    ``fell_through``: ``preferred`` was missing, so the next readable report was read."""
 
     goal_id: str
     ref: str
     label: str
-    opened_at: float | None = None
+    receipt: str
     fell_through: bool
     text: str
 
 
 method("goals.brief.open", params=GoalsBriefOpenParams, result=GoalsBriefOpenResult,
-       doc="Read one briefing of a goal linking this chat: the preferred report, else the next readable one.")
+       doc="Read one briefing of a goal linking this chat (preferred, else next readable) without marking it.")
+
+
+class GoalsBriefConfirmParams(ProfileParams):
+    session_id: str
+    goal_id: str
+    receipt: str
+
+
+class GoalsBriefConfirmResult(Result):
+    goal_id: str
+    ref: str
+    opened_at: float
+
+
+method("goals.brief.confirm", params=GoalsBriefConfirmParams, result=GoalsBriefConfirmResult,
+       doc="Mark the briefing a goals.brief.open receipt read, once the viewer has shown it (one use, same chat and goal).")
 
 
 class SessionControlAction(WireEnum):

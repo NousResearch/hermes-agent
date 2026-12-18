@@ -1105,8 +1105,26 @@
       }
     },
     {
+      "name": "goals.brief.confirm",
+      "summary": "Mark the briefing a goals.brief.open receipt read, once the viewer has shown it (one use, same chat and goal).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GoalsBriefConfirmParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GoalsBriefConfirmResult"
+        }
+      }
+    },
+    {
       "name": "goals.brief.open",
-      "summary": "Read one briefing of a goal linking this chat: the preferred report, else the next readable one.",
+      "summary": "Read one briefing of a goal linking this chat (preferred, else next readable) without marking it.",
       "params": [
         {
           "name": "params",
@@ -21115,6 +21133,66 @@
         "title": "GoalSnapshot",
         "type": "object"
       },
+      "GoalsBriefConfirmParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "goal_id": {
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "receipt": {
+            "title": "Receipt",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "goal_id",
+          "receipt"
+        ],
+        "title": "GoalsBriefConfirmParams",
+        "type": "object"
+      },
+      "GoalsBriefConfirmResult": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "opened_at": {
+            "title": "Opened At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "goal_id",
+          "ref",
+          "opened_at"
+        ],
+        "title": "GoalsBriefConfirmResult",
+        "type": "object"
+      },
       "GoalsBriefOpenParams": {
         "additionalProperties": false,
         "properties": {
@@ -21160,7 +21238,7 @@
       },
       "GoalsBriefOpenResult": {
         "additionalProperties": false,
-        "description": "Only ``ref`` was marked opened, after it was read. ``fell_through``: ``preferred`` was missing.",
+        "description": "Nothing is marked yet: redeem ``receipt`` with goals.brief.confirm once the text is shown.\n``fell_through``: ``preferred`` was missing, so the next readable report was read.",
         "properties": {
           "goal_id": {
             "title": "Goal Id",
@@ -21174,17 +21252,9 @@
             "title": "Label",
             "type": "string"
           },
-          "opened_at": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Opened At"
+          "receipt": {
+            "title": "Receipt",
+            "type": "string"
           },
           "fell_through": {
             "title": "Fell Through",
@@ -21199,6 +21269,7 @@
           "goal_id",
           "ref",
           "label",
+          "receipt",
           "fell_through",
           "text"
         ],

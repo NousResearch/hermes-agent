@@ -253,22 +253,30 @@ describe('disk plugins that are off', () => {
     expect(evaluated('cut')).toBe(0)
   })
 
-  it('does not infer standalone defaults from unreadable saved decisions', async () => {
-    const key = 'hermes.desktop.pluginDecisions.v2'
-    const previous = localStorage.getItem(key)
-    localStorage.setItem(key, '{')
+  it.each([
+    ['malformed', '{', null, 0],
+    ['empty', '', null, 0],
+    ['empty legacy', null, '', 0],
+    ['missing', null, null, 1]
+  ] as const)('uses standalone defaults only for absent choices: %s', async (name, raw, legacy, expected) => {
+    const keys = ['hermes.desktop.pluginDecisions.v2', 'hermes.desktop.disabledPlugins.v1']
+    const previous = keys.map(key => localStorage.getItem(key))
+    const write = (value: null | string, index: number) => {
+      if (value === null) {
+        localStorage.removeItem(keys[index])
+      } else {
+        localStorage.setItem(keys[index], value)
+      }
+    }
+    ;[raw, legacy].forEach(write)
     vi.resetModules()
     try {
-      stubDisk({ unknown: { 'plugin.js': countingPlugin('unknown') } })
+      stubDisk({ unknown: { 'plugin.js': countingPlugin(name) } })
       const fresh = await import('./runtime-loader')
       await fresh.discoverRuntimePlugins()
-      expect(evaluated('unknown')).toBe(0)
+      expect(evaluated(name)).toBe(expected)
     } finally {
-      if (previous === null) {
-        localStorage.removeItem(key)
-      } else {
-        localStorage.setItem(key, previous)
-      }
+      previous.forEach(write)
       vi.resetModules()
     }
   })

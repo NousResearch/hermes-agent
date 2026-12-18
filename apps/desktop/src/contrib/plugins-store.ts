@@ -57,7 +57,7 @@ function loadDecisions(): Record<string, boolean> {
   try {
     const raw = window.localStorage.getItem(DECISIONS_KEY)
 
-    if (raw) {
+    if (raw !== null) {
       const choices = JSON.parse(raw)
       if (!choices || typeof choices !== 'object' || Array.isArray(choices)) {
         throw new Error('invalid plugin choices')
@@ -69,7 +69,7 @@ function loadDecisions(): Record<string, boolean> {
     // Migrate the v1 disabled-set: each disabled id becomes an explicit `false`.
     const legacy = window.localStorage.getItem(LEGACY_DISABLED_KEY)
 
-    if (legacy) {
+    if (legacy !== null) {
       return Object.fromEntries((JSON.parse(legacy) as string[]).map(id => [id, false]))
     }
   } catch {

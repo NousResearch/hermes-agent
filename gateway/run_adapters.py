@@ -228,7 +228,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     async def _connect_initial_adapter_with_timeout(self, adapter, platform) -> bool:
         """Cold-start connect with replace intent visible ONLY during this await, so a later
         network recovery can never evict a healthy token holder."""
-        adapter._platform_lock_takeover_allowed = bool(self._platform_lock_takeover_on_start)
+        adapter._platform_lock_takeover_allowed = bool(self._platform_lock_takeover_on_start) or (
+            platform in (getattr(self, "_deferred_takeover_platforms", None) or ()))  # boot's, deferred
         try:
             return await self._connect_adapter_with_timeout(adapter, platform, initial=True)
         finally:

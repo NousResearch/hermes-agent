@@ -146,7 +146,7 @@ def test_stamp_version_info_accepts_version_without_commit(tmp_path, monkeypatch
         "updateMechanism": "external",
     }
     stamp_file = tmp_path / "install-stamp.json"
-    stamp_file.write_text(json.dumps(stamp))
+    stamp_file.write_text(json.dumps(stamp), encoding="utf-8")
     monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: stamp_file)
     monkeypatch.setattr("hermes_cli.version_info._resolve_repo_dir", lambda: None)
 

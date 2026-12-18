@@ -246,7 +246,6 @@ export function MemorySourceDialog({ onClose, onCorrected, view: opened }: Memor
     view?.content !== undefined ? (
       <MemoryPhraseCorrection
         content={view.content}
-        key={view.nodeId}
         nodeId={view.nodeId}
         onCorrected={next => void afterCorrection(next)}
         onOwnerMoved={onClose}

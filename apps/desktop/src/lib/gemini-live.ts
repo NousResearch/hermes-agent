@@ -14,6 +14,7 @@ import {
   wrapUpInstruction
 } from './voice-live'
 import { mintLiveGrant, takeLiveGrant } from './voice-live-grant'
+import { clearEchoReference, publishEchoReferenceBuffer } from './voice-reference-aec'
 import { openTalkOverTap, TalkOverHold, type TalkOverTap } from './voice-talk-over'
 
 /**
@@ -864,6 +865,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     node.connect(this.outGain)
     const startAt = Math.max(ctx.currentTime + 0.04, this.playHead)
     node.start(startAt)
+    publishEchoReferenceBuffer(buffer, Math.max(0, startAt - ctx.currentTime))
     this.playHead = startAt + buffer.duration
     this.playing.add(node)
     this.spans = this.spans.filter(([, end]) => end > ctx.currentTime)
@@ -895,6 +897,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   }
 
   private flushPlayback(): void {
+    clearEchoReference()
     for (const node of this.playing) {
       try {
         node.onended = null

@@ -6,6 +6,7 @@ import { getApiRequestConnection, getApiRequestProfile, speakText } from '@/herm
 import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
 import { directTtsConfig, type DirectTtsConfig } from '@/lib/voice-client-direct'
 import { openClientDirectSpeechSession } from '@/lib/voice-direct-speech'
+import { clearEchoReference, publishEchoReferenceBuffer } from '@/lib/voice-reference-aec'
 import { clearVoiceSpeechFailure, reportVoiceSpeechFailure } from '@/lib/voice-speech-failure'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import {
@@ -166,6 +167,7 @@ function playSpeechBuffer(buffer: AudioBuffer, speakableText: string, options: V
     liveStops.add(stop)
     source.onended = finish
     source.start()
+    publishEchoReferenceBuffer(buffer, 0)
     markSounding(context, context.currentTime + buffer.duration)
     endAudible = markSpeechAudible(speakableText)
     setVoicePlaybackState(currentState('speaking', options))
@@ -196,6 +198,10 @@ function speechOutput(context: AudioContext): AudioNode {
 /** Mute (or unmute) every live reply without stopping it: the user may be talking over it. */
 export function silenceVoicePlayback(next: boolean) {
   silenced = next
+
+  if (next) {
+    clearEchoReference()
+  }
 
   for (const output of outputs.values()) {
     output.gain.value = next ? 0 : 1
@@ -231,6 +237,7 @@ export function isVoiceReplyAudible(): boolean {
 export function stopVoicePlayback() {
   inFlight = null
   sequence += 1
+  clearEchoReference()
 
   // Drain EVERY live playback, not just the newest. Each stop is idempotent
   // and unregisters itself; the snapshot keeps the iteration safe.
@@ -505,6 +512,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
     const startAt = Math.max(context.currentTime + 0.05, nextStartAt)
     source.start(startAt)
+    publishEchoReferenceBuffer(buffer, Math.max(0, startAt - context.currentTime))
     nextStartAt = startAt + buffer.duration
     markSounding(context, nextStartAt)
 

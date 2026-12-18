@@ -134,6 +134,23 @@ def test_unattended_update_never_asks_even_when_a_terminal_is_attached(world, mo
     assert _version(world.target) == "1"
 
 
+@pytest.mark.parametrize("world", ["subdir"], indirect=True)
+def test_unattended_activation_with_python_deps_never_reads_terminal(world, monkeypatch):
+    from hermes_cli import plugins_cmd
+
+    _write_version(world.tree, "2", "model-provider", world.marker)
+    with (world.tree / "plugin.yaml").open("a", encoding="utf-8") as manifest:
+        manifest.write("python_dependencies: [kind-switch-dep==1]\n")
+    _commit(world.origin, "v2")
+    written = _terminal(monkeypatch, "n")
+
+    result = plugins_cmd.dashboard_update_user_plugin("quiet")
+
+    assert result["ok"] is False, result
+    assert not any("[y/N]" in text for text in written), written
+    assert _version(world.target) == "1"
+
+
 @pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
 def test_named_update_without_a_terminal_is_refused(world):
     """``hermes plugins update <name>`` with no terminal (piped, cron) refuses rather than reading an

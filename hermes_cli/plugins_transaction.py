@@ -60,7 +60,7 @@ def consent_turning_on(target: Path, staged: Path, manifest: dict, *, interactiv
     from pm.workspace import staged_plugin_active
 
     if (not staged_plugin_active(staged, target) or staged_plugin_active(target, target)
-            or needs_workspace_member(read_python_declaration(staged))):
+            or (interactive and needs_workspace_member(read_python_declaration(staged)))):
         return
     name = str(manifest.get("name") or target.name)
     if not (interactive and pc._is_tty()):
@@ -99,10 +99,10 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
                 "The installed plugin and active environment are unchanged.")
     if not staged_plugin_active(staged, target):
         return  # a disabled plugin's deps are admitted (and consented) by `hermes plugins enable`
-    consent_turning_on(target, staged, manifest, interactive=interactive)
     before, after = read_python_declaration(target), read_python_declaration(staged)
     after_needs = needs_workspace_member(after)
     if not after_needs:
+        consent_turning_on(target, staged, manifest, interactive=interactive)
         return
     # A plugin this update turns on (e.g. it becomes a default-on model provider) never had its requirements
     # admitted: every one of them is new to the shared environment, however unchanged the manifest is.

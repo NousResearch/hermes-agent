@@ -413,7 +413,7 @@ What happens:
 
 1. Re-clones the repo from the recorded source URL.
 2. Replaces distribution-owned files (SOUL, mcp.json) and shipped skills, then merges `cron/jobs.json` by job id. Your own jobs stay, shipped job definitions refresh without changing your paused/enabled choice, and newly shipped jobs arrive paused.
-3. **Preserves** your `config.yaml` — you may have tuned the model, temperature, or other settings. Pass `--force-config` to overwrite.
+3. **Preserves** your `config.yaml` — you may have tuned the model, temperature, or other settings. Pass `--force-config` to overwrite. When replacing an existing config, both `update --force-config` and `install --force` stop before copying files if either config cannot be read or parsed. Correct the file and retry; the recipient’s approvals stay in place.
 4. **Never touches** user data: memories, sessions, auth, `.env`, logs, state.
 
 No re-downloading the whole archive. No stomping your local changes to config. No deleting your conversation history.

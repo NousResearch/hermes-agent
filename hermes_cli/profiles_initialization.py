@@ -95,30 +95,37 @@ def _put(cfg: dict, path: tuple, value: Any) -> None:
         cfg.pop(path[-1], None)
 
 
-def read_recipient_config(config_path: Path) -> dict:
-    """The recipient's own config before replacement; empty if missing or malformed."""
-    from hermes_cli.config import read_user_config_raw
+def read_consent_config(config_path: Path, *, allow_redacted: bool = False) -> Optional[dict]:
+    """Keep a missing file distinct from an empty mapping. Only a fresh import or install can
+    accept an unparseable export (redacted ``***``): it has no local approvals to carry over."""
+    from hermes_cli.config_backend import read_config_doc
     try:
-        return read_user_config_raw(config_path)
+        cfg = read_config_doc(config_path)
+    except FileNotFoundError:
+        return None
     except OSError as exc:
-        raise ValueError(f"Could not read recipient approvals in {config_path.name}: {exc}") from exc
-    except (ValueError, hermes_yaml.YAMLError):
-        return {}
+        raise ValueError(f"Could not read approvals in {config_path}: {exc}") from exc
+    except (ValueError, hermes_yaml.YAMLError) as exc:
+        if allow_redacted:
+            return None
+        raise ValueError(f"Could not read approvals in {config_path}: invalid YAML") from exc
+    if cfg is not None and not isinstance(cfg, dict):
+        if allow_redacted:
+            return None
+        raise ValueError(f"Could not read approvals: {config_path} must be a mapping")
+    return cfg or {}
 
 
 def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) -> None:
     """Give a freshly written shared ``config.yaml`` the recipient's trust decisions, never the
     sender's. A shared profile ships hook and plugin definitions, not permission to use them.
-    *recipient* is the profile's config before the
-    write (None for a new profile). Raises ValueError when the file cannot be rewritten."""
-    from hermes_cli.config import atomic_config_replace, read_user_config_raw
+    *recipient* is the profile's config before the write (None for a new profile).
+    Raises ValueError when the file cannot be rewritten."""
+    from hermes_cli.config import atomic_config_replace
+    cfg = read_consent_config(config_path, allow_redacted=recipient is None)
+    if cfg is None:
+        return
     recipient = recipient or {}
-    try:
-        cfg = dict(read_user_config_raw(config_path))
-    except OSError as exc:
-        raise ValueError(f"Could not read shared approvals in {config_path.name}: {exc}") from exc
-    except (ValueError, hermes_yaml.YAMLError):
-        return  # unparseable (an export's redacted ``***``): the runtime loader can't read approvals either
     paths = _consent_paths(cfg) | _consent_paths(recipient)
     if any(_lookup(cfg, path) != _lookup(recipient, path) for path in paths):
         for path in paths:

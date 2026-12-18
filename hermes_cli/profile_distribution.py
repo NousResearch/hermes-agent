@@ -29,7 +29,7 @@ from hermes_cli.profiles import (
     DEFAULT_EXPORT_EXCLUDE_ROOT, profile_path_contains_private_store,
     profile_path_is_private,
 )
-from hermes_cli.profiles_initialization import is_consent_store, read_recipient_config, reset_shared_consent
+from hermes_cli.profiles_initialization import is_consent_store, read_consent_config, reset_shared_consent
 from hermes_constants import clear_named_profile_deleted
 from utils import rmtree_readonly
 
@@ -584,7 +584,7 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
         replace = shipped is not None and not (preserve_config and config.exists())  # config-reader: ok — file tooling
         if replace:
             shutil.copyfile(shipped, prepared)  # config-reader: ok — file tooling on the distribution source
-            reset_shared_consent(prepared, read_recipient_config(config))
+            reset_shared_consent(prepared, read_consent_config(config))
             shutil.copymode(shipped, prepared)
             drop_other_access(prepared)
         if installing:

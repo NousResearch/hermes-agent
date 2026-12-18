@@ -156,24 +156,64 @@ def test_update_keeps_the_recipients_decisions(profile_env, tmp_path, force_conf
     assert _consent(target) == recipient
 
 
+@pytest.mark.parametrize("broken", ["local", "release", "release_without_snapshot"])
+def test_forced_update_refuses_malformed_config_then_keeps_choices(profile_env, tmp_path, monkeypatch, broken):
+    from hermes_cli.config import load_config
+
+    src = _dist_source(tmp_path, [])
+    target = install_distribution(str(src)).target_dir
+    monkeypatch.setenv("HERMES_HOME", str(target))
+    local = target / "config.yaml"
+    mine = "command_allowlist: [mine]\n"
+    local.write_text(mine, encoding="utf-8")
+    if broken != "release_without_snapshot":
+        assert load_config()["command_allowlist"] == ["mine"]
+    bad = local if broken == "local" else src / "config.yaml"
+    bad.write_text("model: ***\n", encoding="utf-8")
+    if broken == "local":
+        assert load_config()["command_allowlist"] == ["mine"]
+    before = local.read_bytes()
+    (target / "SOUL.md").write_text("original", encoding="utf-8")
+    (src / "SOUL.md").write_text("replacement", encoding="utf-8")
+    with pytest.raises(ValueError, match="approvals"):
+        update_distribution("shared", force_config=True)
+    assert local.read_bytes() == before
+    assert (target / "SOUL.md").read_text(encoding="utf-8") == "original"
+    assert load_config()["command_allowlist"] == ["mine"]
+
+    if broken == "local":
+        local.write_text(mine, encoding="utf-8")
+    _write_source(src, CONSENT_KINDS)
+    update_distribution("shared", force_config=True)
+    assert (target / "SOUL.md").read_text(encoding="utf-8") == "replacement"
+    assert load_config()["command_allowlist"] == ["mine"]
+
+
+def test_fresh_install_keeps_redacted_config(profile_env, tmp_path):
+    src = _dist_source(tmp_path, [])
+    (src / "config.yaml").write_text("model: ***\n", encoding="utf-8")
+    target = install_distribution(str(src)).target_dir
+    assert (target / "config.yaml").read_bytes() == (src / "config.yaml").read_bytes()
+
+
 @pytest.mark.parametrize("updating", [False, True])
 def test_config_read_error_stops_publication(profile_env, tmp_path, monkeypatch, updating):
-    from hermes_cli import config
+    from hermes_cli.config_backend import FileBackend
 
     target = profiles.get_profile_dir("recipient")
     if updating:
         src = _dist_source(tmp_path, [])
         target = install_distribution(str(src)).target_dir
         (target / "config.yaml").write_text("command_allowlist: [mine]\n", encoding="utf-8")
-    read = config.read_config_doc
+    read = FileBackend.read_path
 
     def fail_once(path):
         if path.name == "config.yaml" and (not updating or path.parent == target):
-            monkeypatch.setattr(config, "read_config_doc", read)
+            monkeypatch.setattr(FileBackend, "read_path", staticmethod(read))
             raise OSError("temporary read failure")
         return read(path)
 
-    monkeypatch.setattr(config, "read_config_doc", fail_once)
+    monkeypatch.setattr(FileBackend, "read_path", staticmethod(fail_once))
     with pytest.raises(ValueError, match="temporary read failure"):
         if updating:
             update_distribution("shared", force_config=True)

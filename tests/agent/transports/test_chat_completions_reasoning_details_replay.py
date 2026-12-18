@@ -25,6 +25,23 @@ def test_auxiliary_wire_drops_reasoning_details_only_for_non_replaying_routes():
     assert any("reasoning_details" in m for m in kwargs["messages"])
 
 
+def test_auxiliary_retry_uses_the_attempt_provider_for_both_signatures():
+    from agent.auxiliary_client import _relay_sync_completion
+    from agent.reasoning_carriers import CARRIER_TYPE
+
+    signature = {"google": {"thought_signature": "SIG"}}
+    record = {"type": CARRIER_TYPE, "extra_content": signature}
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}, "extra_content": signature}
+    row = {"role": "assistant", "content": "ok", "reasoning_details": [record], "tool_calls": [call]}
+    request = {"model": "alias", "messages": [row]}
+    with OpenAI(api_key="k", base_url="https://proxy.example/v1") as client:
+        for provider, expected in (("custom", None), ("vertex", signature)):
+            wire = _relay_sync_completion(client, request, provider=provider, create=lambda body: body)["messages"][0]
+            assert wire.get("extra_content") == expected
+            assert wire["tool_calls"][0].get("extra_content") == expected
+            assert "reasoning_details" not in wire
+
+
 def test_openrouter_format_gateways_keep_and_strict_hosts_strip_reasoning_details():
     transport = get_transport("chat_completions")
     for url in ("https://openrouter.ai/api/v1", "https://inference-api.nousresearch.com/v1",

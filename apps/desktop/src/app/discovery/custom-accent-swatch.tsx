@@ -28,6 +28,8 @@ export function CustomAccentSwatch() {
     if (isCustomAccent(hex)) {
       setColor(hex)
       $accentPreview.set(hex)
+    } else {
+      $accentPreview.set(null)
     }
   }
 

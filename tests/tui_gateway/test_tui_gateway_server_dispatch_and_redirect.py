@@ -15,7 +15,6 @@ from tests.gateway.fixtures.storage_handles import storage_handle
 import sys
 import threading
 import types
-import pytest
 from tests.tui_gateway import test_tui_gateway_server as _base
 
 _neuter_agent_prewarm_timer = _base._neuter_agent_prewarm_timer

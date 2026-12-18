@@ -545,10 +545,8 @@ class GatewayInboundMixin(
         if _confirm_choice is not None:
             if _refusal := self._refused_slash_confirm(event, _quick_key, _pending_confirm.get("confirm_id") or ""):
                 return _refusal  # left pending for its requester
-            _resolved = await _slash_confirm_mod.resolve(
-                _quick_key, _pending_confirm.get("confirm_id"), _confirm_choice, actor_id=event.sender_id(),
-            )
-            return _resolved or ""
+            return await _slash_confirm_mod.resolve(
+                _quick_key, _pending_confirm.get("confirm_id"), _confirm_choice, actor_id=event.sender_id()) or ""
         # Stale pending + unrelated command: the user moved on, so drop the pending state rather
         # than let the confirm block normal usage indefinitely.
         _slash_confirm_mod.clear_if_stale(_quick_key)

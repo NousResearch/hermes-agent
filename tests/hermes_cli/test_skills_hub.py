@@ -600,6 +600,22 @@ def test_install_confirmation_keeps_literal_values(monkeypatch, value):
     assert f"Install '{expected}'?" in sink.getvalue()
 
 
+@given(st.sampled_from(["/data/notes:one", "C:/home", "/home"]), _fields)
+@example("/data/notes:one", "q::rocket:z")
+@example("/data/notes:one", "q:🚀z")
+def test_install_composed_path(home, category):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle
+
+    expected = "".join(c if c.isprintable() and c != "\\" else repr(c)[1:-1] for c in category)
+    bundle = SkillBundle("demo", {}, "official", "official/demo", "trusted")
+    sink = StringIO()
+    console = Console(file=sink, width=200 + 2 * len(expected), color_system=None)
+    with patch.object(hub, "display_hermes_home", return_value=home), patch.object(hub, "_confirm", return_value=False):
+        hub._confirm_install(console, bundle, category, True)
+    assert f"Files will be at: {home}/skills/{expected + '/' if category else ''}demo/" in sink.getvalue()
+
+
 def test_install_preserves_backslash_before_closing_tag(monkeypatch):
     from hermes_cli import skills_hub as hub
     from tools.skills_hub_models import SkillBundle

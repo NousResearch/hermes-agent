@@ -801,6 +801,7 @@ def _upstream_repo(bundle) -> Optional[str]:
 
 def _confirm_install(c: Console, bundle, category: str, official: bool) -> bool:
     """Source-appropriate disclaimer panel + `Install '<name>'?` prompt."""
+    c = _literal_console(c)
     files_at = f"Files will be at: [cyan]{display_hermes_home()}/skills/{_display_value(category) + '/' if category else ''}{_display_value(bundle.name)}/[/]"
     upstream_repo = _upstream_repo(bundle) if official else None
     kind = "upstream" if upstream_repo else "official" if official else "external"
@@ -910,7 +911,7 @@ def do_install(identifier: str, category: str = "", force: bool = False,
         try:
             stack.enter_context(hub_install_lock())
         except TimeoutError as exc:
-            (console or _console).print(f"[bold red]Not installed:[/] {exc}\n")
+            _literal_console(console).print(f"[bold red]Not installed:[/] {exc}\n")
             return False
         except OSError:
             logging.getLogger(__name__).warning("Installing %s without the hub install lock", identifier,
@@ -918,7 +919,7 @@ def do_install(identifier: str, category: str = "", force: bool = False,
         fresh = not HubLockFile().get_installed(identifier.rstrip("/").rsplit("/", 1)[-1])
         attempt: dict = {}
         try:
-            bundle, outcome, installed = _install_skill(identifier, category, force, console or _console,
+            bundle, outcome, installed = _install_skill(identifier, category, force, _literal_console(console),
                                                         skip_confirm, invalidate_cache, name_override, source_id,
                                                         attempt=attempt, reinstall_existing=reinstall_existing)
         except Exception as exc:
@@ -1225,7 +1226,7 @@ def do_audit(name: Optional[str] = None, console: Optional[Console] = None,
     """Re-scan installed hub skills; ``deep`` adds an AST diagnostic (review aid, not a gate)."""
     from tools.skills_hub import HubLockFile, SKILLS_DIR
     from tools.skills_guard import scan_skill, format_scan_report
-    c = console or _console
+    c = _literal_console(console)
     installed = HubLockFile().list_installed()
     if not installed:
         c.print("[dim]No hub-installed skills to audit.[/]\n")
@@ -1468,7 +1469,7 @@ def do_publish(skill_path: str, target: str = "github", repo: str = "",
     from tools.skills_hub import SKILLS_DIR
     from tools.skills_hub_github import GitHubAuth
     from tools.skills_guard import scan_skill, format_scan_report
-    c = console or _console
+    c = _literal_console(console)
     path = Path(skill_path)
     if not path.is_absolute():
         path = SKILLS_DIR / path

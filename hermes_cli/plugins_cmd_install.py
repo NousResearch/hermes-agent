@@ -420,8 +420,8 @@ def interactive_scan_decision(console, verb: str) -> Callable[[Any], bool]:
     """The terminal ``[y/N]`` that accepts a caution verdict, shared by install and update (*verb*)."""
     def decide(scan_result) -> bool:
         from hermes_cli.plugins_install_scan import format_scan_report
-        console.print()
-        console.print("[yellow]⚠ Security scan flagged this plugin:[/yellow]")
+        console.print(emoji=False)
+        console.print("[yellow]⚠ Security scan flagged this plugin:[/yellow]", emoji=False)
         console.print(format_scan_report(scan_result), markup=False, emoji=False)  # quotes the scanned tree
         return _pc()._is_tty() and _pc()._ask_yes(f"  {verb} anyway? Only continue if you trust the source. [y/N]: ")
     return decide

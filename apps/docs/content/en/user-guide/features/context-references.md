@@ -65,6 +65,14 @@ hermes project save-reply tracker <session-id> --label build-verdict
 hermes project detach-source tracker notes.txt
 ```
 
+You can also save a reply straight from the chat, into the project that owns the chat's folder:
+
+- **Desktop:** hover an assistant reply and click **Save to project** (on touch, it is in the reply's
+  **More actions** menu). A notice names the project and the `@source:` label it was saved as.
+- **TUI:** `/save-reply [label]` saves the latest reply.
+
+Only the reply's own text is saved, never the tool calls, tool output or reasoning around it.
+
 In any chat whose folder belongs to that project, `@source:<label>` attaches the source:
 
 - Only labels in the project's list resolve. `@source:` never reads its value as a path, so a file

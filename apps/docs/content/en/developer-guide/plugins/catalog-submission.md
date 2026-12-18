@@ -26,8 +26,10 @@ for word, and a test fails the build if the two drift apart.
   `dashboard/manifest.json` (web dashboard). If the plugin lives in a monorepo,
   point `subdir` at its directory. The
   [plugin developer guide](./index.md) covers the layout.
-- **Public surfaces only.** Extend Hermes through hooks, middleware, the
-  `ctx.register_*` APIs, provider plugins and the
+- **Use public APIs.** For a new Python entry, use the [Python SDK](./sdk-guide.md),
+  run `hermes plugins manifest PATH` locally and commit the result. Check with
+  `hermes plugins validate PATH --require-sdk`. Existing native entries retain
+  their compatibility path. Desktop components use the
   [Desktop plugin SDK](../desktop-plugin-sdk.md). Never patch Hermes
   code or Desktop markup at runtime. If the hook you need is missing, see
   [Asking for a hook](#asking-for-a-hook).

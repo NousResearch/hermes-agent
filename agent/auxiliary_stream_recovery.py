@@ -20,7 +20,17 @@ def _open(aux: Any, client: Any, kwargs: dict[str, Any], req: Any, task: str | N
     if task == "moa_aggregator" and isinstance(client, aux.CodexAuxiliaryClient):
         # Responses-shim clients consume the stream internally and return a completed
         # object Relay's managed stream would iterate; the MoA facade wraps it as one chunk.
-        return client.chat.completions.create(**kwargs)
+        # This branch bypasses ``_relay_sync_stream``, so the spend gate reserves here: one
+        # reservation per physical open (a credential retry calls ``_open`` again) before the
+        # provider sees the request, and the completed response commits its usage when known.
+        from agent import auxiliary_budget
+        relay_context = aux._RELAY_AUX_CALL_CONTEXT.get() or {}
+        reservation = auxiliary_budget.reserve_for_call(
+            task or relay_context.get("task"), relay_context.get("subject"),
+            kwargs=kwargs, provider=req.request_provider, client=client)
+        response = client.chat.completions.create(**kwargs)
+        auxiliary_budget.commit_for_response(reservation, response)
+        return response
     return aux._relay_sync_stream(client, kwargs, provider=req.request_provider, api_mode=req.resolved_api_mode)
 
 

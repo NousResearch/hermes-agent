@@ -390,3 +390,92 @@ async def test_async_call_llm_charges_each_attempt(monkeypatch, _isolated_ledger
         result = await async_call_llm(task="kanban_decomposer", messages=_messages(), subject="kanban:t_2")
     assert result.choices[0].message.content == "OK"
     assert len(_rows(_isolated_ledger)) == 2
+
+
+# ── streaming moa_aggregator path (direct Responses-shim branch) ─────────────
+
+def _codex_stream_client(create):
+    """A real ``CodexAuxiliaryClient`` whose Responses-shim ``create`` is replaced by mock."""
+    real_client = SimpleNamespace(
+        api_key="test-key",
+        base_url="https://chatgpt.com/backend-api/codex/",
+        close=lambda: None,
+    )
+    client = ac.CodexAuxiliaryClient(real_client, "gpt-5.6-sol")
+    client.chat.completions.create = create
+    return client
+
+
+def test_streaming_codex_attempt_is_denied_before_the_provider(monkeypatch, _isolated_ledger):
+    """The direct Responses-shim streaming branch must reserve: a denied open never reaches
+    the provider and never enters credential recovery."""
+    monkeypatch.setattr(budget, "estimate_call_usd", lambda **kw: 1.0)
+    _set_config(monkeypatch, {"budget": {"enabled": True, "per_hour_usd": 1.0,
+                                         "per_day_usd": 0, "global_per_day_usd": 0,
+                                         "per_subject_calls": 0}})
+    assert budget.reserve("moa_aggregator", "kanban:t_9", model="gpt-5.6-sol",
+                          messages=_messages()) is not None  # budget now full
+    direct_create = MagicMock()
+    client = _codex_stream_client(direct_create)
+    refresh = MagicMock(return_value=True)
+    monkeypatch.setattr(ac, "_get_cached_client", lambda *a, **k: (client, "gpt-5.6-sol"))
+    monkeypatch.setattr(ac, "_refresh_provider_credentials", refresh)
+
+    with pytest.raises(BudgetExceeded) as denied:
+        call_llm(task="moa_aggregator", provider="openai-codex", model="gpt-5.6-sol",
+                 messages=_messages(), stream=True, subject="kanban:t_9")
+
+    assert denied.value.slot == "moa_aggregator"
+    assert denied.value.bucket == "slot_hour"
+    direct_create.assert_not_called()
+    refresh.assert_not_called()
+    assert len(_rows(_isolated_ledger)) == 1  # only the pre-filled reservation
+
+
+def test_streaming_codex_success_leaves_a_ledger_row(monkeypatch, _isolated_ledger):
+    monkeypatch.setattr(budget, "estimate_call_usd", lambda **kw: 0.25)
+    _set_config(monkeypatch, {"budget": {"enabled": True, "per_hour_usd": 5.0,
+                                         "per_day_usd": 0, "global_per_day_usd": 0,
+                                         "per_subject_calls": 0}})
+    completed = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))],
+    )
+    direct_create = MagicMock(return_value=completed)
+    client = _codex_stream_client(direct_create)
+    monkeypatch.setattr(ac, "_get_cached_client", lambda *a, **k: (client, "gpt-5.6-sol"))
+
+    result = call_llm(task="moa_aggregator", provider="openai-codex", model="gpt-5.6-sol",
+                      messages=_messages(), stream=True, subject="kanban:t_1")
+
+    assert result is completed
+    direct_create.assert_called_once()
+    rows = _rows(_isolated_ledger)
+    assert [(r["slot"], r["subject"], r["state"], r["usd"]) for r in rows] == [
+        ("moa_aggregator", "kanban:t_1", "reserved", 0.25),  # no usage → reservation stands
+    ]
+
+
+def test_streaming_codex_credential_retry_reserves_again_and_denial_stops_the_ladder(
+    monkeypatch, _isolated_ledger
+):
+    """Each physical streaming open reserves separately: the credential-rung re-send is denied
+    by the budget the first attempt spent, and the ladder stops there."""
+    monkeypatch.setattr(budget, "estimate_call_usd", lambda **kw: 1.0)
+    _set_config(monkeypatch, {"budget": {"enabled": True, "per_hour_usd": 1.0,
+                                         "per_day_usd": 0, "global_per_day_usd": 0,
+                                         "per_subject_calls": 0}})
+    auth_error = _HttpError("Error code: 401 - invalid bearer token", 401)
+    direct_create = MagicMock(side_effect=auth_error)
+    client = _codex_stream_client(direct_create)
+    monkeypatch.setattr(ac, "_get_cached_client", lambda *a, **k: (client, "gpt-5.6-sol"))
+    monkeypatch.setattr(ac, "_refresh_provider_credentials", MagicMock(return_value=True))
+
+    with pytest.raises(BudgetExceeded):
+        call_llm(task="moa_aggregator", provider="openai-codex", model="gpt-5.6-sol",
+                 messages=_messages(), stream=True, subject="kanban:t_3")
+
+    assert direct_create.call_count == 1  # the rebuilt-client re-send never left the gate
+    rows = _rows(_isolated_ledger)
+    assert [(r["slot"], r["subject"], r["usd"]) for r in rows] == [
+        ("moa_aggregator", "kanban:t_3", 1.0),
+    ]

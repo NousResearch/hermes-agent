@@ -273,6 +273,8 @@ def _route_to_task_route(route: dict[str, Any], parent_agent: Any, cache: dict[s
                          config: Optional[Mapping[str, Any]] = None, backend: str = "default") -> TaskRoute:
     label = route.get("label") if isinstance(route.get("label"), str) else None
     route = _with_inherited_fallback(route, config or {})
+    if not route.get("profile"):
+        _route_persona(route)  # a malformed cap refuses its task before it can reach (or break) the cache key
     # The label is display-only: two labels on one route (or one profile) resolve once.
     key = json.dumps({k: v for k, v in route.items() if k != "label"}, sort_keys=True, default=str)
     if key not in cache:

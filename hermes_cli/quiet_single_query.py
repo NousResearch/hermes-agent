@@ -31,6 +31,11 @@ KANBAN_WORKER_EXIT_TRAILER = "[kanban-worker-exit] rc="
 
 
 def exit_single_query(code: int) -> None:
+    publish_settlement(
+        PENDING_SETTLEMENT_PATH,
+        exit_code=code,
+        failure_reason=PENDING_SETTLEMENT_FAILURE_REASON,
+    )
     """``sys.exit(code)`` for a one-shot turn; a Kanban worker first writes the exit trailer to its log."""
     if os.environ.get("HERMES_KANBAN_TASK"):
         with contextlib.suppress(Exception):
@@ -51,6 +56,40 @@ def exit_single_query(code: int) -> None:
 # contract as HERMES_TURN_AUTHOR): nothing the turn spawns inherits it, and a nested one-shot
 # never writes over its host's report — the record also carries the writer's pid.
 TURN_REPORT_FILE_ENV = "HERMES_QUIET_TURN_REPORT_FILE"
+
+# Missions need settlement evidence that can never be masked by an earlier
+# turn: this separate, invocation-specific file is published ONCE, after all
+# follow-up turns finish, at the single exit funnel — carrying the final
+# exit code and the last turn's failure class (tracked independently of the
+# reply selected for presentation). Cron's early-delivery report above is
+# unchanged.
+SETTLEMENT_FILE_ENV = "HERMES_MISSION_SETTLEMENT_FILE"
+# set by the driver before exit; published by exit_single_query
+PENDING_SETTLEMENT_PATH: str | None = None
+PENDING_SETTLEMENT_FAILURE_REASON: str | None = None
+
+
+def take_settlement_path(environ: MutableMapping[str, str] = os.environ) -> str | None:
+    """Read and remove the spawner's settlement path (same pop-as-taken
+    contract as the turn report: nothing the turn spawns inherits it)."""
+    return environ.pop(SETTLEMENT_FILE_ENV, None) or None
+
+
+def publish_settlement(
+    path: str | None, *, exit_code: int, failure_reason: str | None
+) -> None:
+    """Best-effort one-shot settlement record ``{pid, exit_code, failure_reason?}``.
+    A mission spawner treats a MISSING record as unsettled — so a failed
+    write here fails closed at the supervisor, never open."""
+    if not path:
+        return
+    from utils import atomic_json_write
+
+    record = {"pid": os.getpid(), "exit_code": int(exit_code)}
+    if failure_reason:
+        record["failure_reason"] = str(failure_reason)
+    with contextlib.suppress(Exception):
+        atomic_json_write(path, record, indent=None, mode=0o600)
 
 
 def take_turn_report_path(environ: MutableMapping[str, str] = os.environ) -> str | None:
@@ -106,6 +145,8 @@ def read_turn_report(path: str, pid: int) -> dict | None:
         return None
     if not isinstance(record, dict) or record.get("pid") != pid:
         return None
+    if record.get("invalidated"):
+        return None  # a tombstone: no turn outcome to book yet
     return record
 
 
@@ -295,6 +336,11 @@ def continue_quiet_notify_completions(
         texts = [text for _event, text in drained if text]
         if texts:
             follow = run_turn("\n\n".join(texts))
+            if isinstance(follow, dict) and follow.get("failure_reason"):
+                # an unknown gateway outcome ends follow-ups: the
+                # uncertainty must survive to process exit, never be
+                # overwritten by a later turn
+                break
             # Same admission rule as the interactive CLI turn: a wake made ONLY of automatic
             # diagnostics (early failure / watch notices) still runs, but under suppression its
             # reply never displaces the requested one-shot answer on stdout.

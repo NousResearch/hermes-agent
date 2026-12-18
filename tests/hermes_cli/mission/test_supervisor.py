@@ -143,21 +143,19 @@ class FakeRunner:
             )
         # a real quiet child records its turn outcome to the report file the
         # spawner provides (the settlement signal the supervisor reads back)
-        report_path = (env or {}).get("HERMES_QUIET_TURN_REPORT_FILE")
-        if report_path and not step.get("no_report"):
-            # a real quiet child reports EVERY turn (settled success too)
+        settlement_path = (env or {}).get("HERMES_MISSION_SETTLEMENT_FILE")
+        if settlement_path and not step.get("no_report"):
+            # a real quiet child publishes its settlement ONCE at the exit
+            # funnel (settled success carries it too)
             import json as json_mod
 
-            if step.get("report_invalidated"):
-                record = {"pid": proc.pid, "invalidated": True}
-            else:
-                record = {
-                    "pid": proc.pid,
-                    "exit_code": step.get("report_exit_code", step.get("rc", 0)),
-                }
-                if step.get("failure_reason"):
-                    record["failure_reason"] = step["failure_reason"]
-            Path(report_path).write_text(json_mod.dumps(record), encoding="utf-8")
+            record = {
+                "pid": proc.pid,
+                "exit_code": step.get("report_exit_code", step.get("rc", 0)),
+            }
+            if step.get("failure_reason"):
+                record["failure_reason"] = step["failure_reason"]
+            Path(settlement_path).write_text(json_mod.dumps(record), encoding="utf-8")
         if stdout is not None and out:
             stdout.write(out)
             stdout.flush()  # a real child's writes are visible immediately
@@ -745,6 +743,7 @@ def test_crash_between_cycle_and_eval_recoverable(tmp_path):
     def die_on_cycle_end_eval(trigger):
         if trigger == "CYCLE_END":
             raise KeyboardInterrupt("simulated supervisor crash")
+
         return real_evaluate(trigger)  # bootstrap runs normally
 
     with pytest.MonkeyPatch.context() as mp:
@@ -1814,12 +1813,12 @@ def test_tombstone_and_muted_diagnostic_are_not_settlement(tmp_path):
     """Round-9 review P0-2, both follow-up cases: a tombstone left by a
     turn whose report write failed, and an rc=0 exit whose report carries a
     muted diagnostic turn's gateway_connection — both unsettled."""
-    # (a) same-code follow-up: the final report write failed; the surviving
-    # evidence is the pre-turn tombstone
+    # (a) the final settlement write itself failed (best-effort writes):
+    # NO settlement evidence exists -> unsettled, fail closed
     store = _mission(tmp_path, "s48")
     runner = FakeRunner(
         store,
-        executor_steps=[{"rc": 1, "session": "local-t1", "report_invalidated": True}],
+        executor_steps=[{"rc": 1, "session": "local-t1", "no_report": True}],
         evaluator_steps=[{"directive": "CONTINUE"}],
     )
     sup = make_supervisor(store, runner)

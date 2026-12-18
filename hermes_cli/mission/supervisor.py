@@ -326,13 +326,14 @@ class Supervisor:
         # per-launch by the state tunable (the --yolo flag), never by the
         # environment this supervisor happened to start under.
         env = {k: v for k, v in os.environ.items() if k != "HERMES_YOLO_MODE"}
-        # The quiet child records its turn's outcome (exit code, error,
-        # failure_reason) to this PID-bound report the moment the turn ends
-        # — the machine-readable settlement signal, read back after exit.
-        report_path = log_dir / f"{role}-{tag}.report.json"
-        env["HERMES_QUIET_TURN_REPORT_FILE"] = str(report_path)
+        # Settlement evidence: a DISTINCT file the quiet child publishes
+        # ONCE at its exit funnel (after every follow-up turn — cron's
+        # early-delivery turn report is a different file and never evidence
+        # here). Missing = unsettled: a failed write fails closed.
+        settlement_path = log_dir / f"{role}-{tag}.settlement.json"
+        env["HERMES_MISSION_SETTLEMENT_FILE"] = str(settlement_path)
         with contextlib.suppress(OSError):
-            report_path.unlink()
+            settlement_path.unlink()
         self._last_turn_report: dict | None = None
         with log_path.open("w", encoding="utf-8") as fh:
             self.child = self.runner.spawn(argv, env=env, stdout=fh)
@@ -351,28 +352,24 @@ class Supervisor:
                     from hermes_cli.quiet_single_query import read_turn_report
 
                     self._last_turn_report = read_turn_report(
-                        str(report_path), child.pid
+                        str(settlement_path), child.pid
                     )
 
     def _unsettled_turn(self, rc: int) -> bool:
-        """True when settlement is NOT positively established for a failed
-        turn. The child's PID-bound turn report is the only evidence that
-        counts, and it must describe THIS exit: a report whose exit_code
-        disagrees with the observed rc is an EARLIER turn's survivor (one
-        child can write several reports; a failed later write leaves the
-        previous one) and proves nothing about the final turn. A report
-        carrying failure_reason=gateway_connection says the gateway itself
-        calls the outcome unknown; a MISSING or unreadable report (its
-        writes are best-effort) proves nothing either way. Only a valid
-        matching report without an unsettled failure_reason is the
-        settled-failure evidence that keeps the ordinary CRASH path."""
+        """True when settlement is NOT positively established. The child's
+        PID-bound settlement report — published ONCE at its exit funnel,
+        after all follow-up turns — is the only evidence that counts: it
+        must exist, describe THIS exit, and carry no unsettled failure
+        class. Anything else (missing, pid-mismatch, exit disagreement,
+        failure_reason=gateway_connection) is unsettled, including
+        successful exits."""
         report = getattr(self, "_last_turn_report", None) or {}
         if not report or report.get("invalidated"):
-            return True  # missing or tombstoned: a new turn began, unknown
+            return True  # never published: unknown, never assume settled
         if report.get("failure_reason") == "gateway_connection":
             return True  # the gateway itself calls the outcome unknown
         if report.get("exit_code") != rc:
-            return True  # an earlier turn's report: not evidence for this exit
+            return True  # not evidence for this exit
         return False
 
     # --- executor cycle --------------------------------------------------------

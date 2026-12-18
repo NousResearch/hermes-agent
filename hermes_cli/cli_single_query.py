@@ -244,6 +244,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
         continue_quiet_notify_completions,
         exit_single_query,
         quiet_notify_linger_seconds,
+        take_settlement_path,
         take_turn_report_path,
         write_turn_report,
     )
@@ -252,6 +253,12 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
     # A spawner that bounds only the turn (cron Bot Chat lane) learns the outcome from this
     # report, written before the linger below; popped so tool subprocesses do not inherit it.
     turn_report_path = take_turn_report_path()
+    import hermes_cli.quiet_single_query as _qsq
+
+    # mission settlement evidence: a distinct file, published ONCE at the
+    # exit funnel after all follow-ups — never the turn report
+    _qsq.PENDING_SETTLEMENT_PATH = take_settlement_path()
+    last_failure_reason = None
     author_kwargs = (
         {"turn_author": author}
         if author is not None
@@ -333,29 +340,23 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
             )
 
         _report_turn(result)
+        if isinstance(result, dict):
+            last_failure_reason = result.get("failure_reason")
         if isinstance(result, dict) and not result.get("failed"):
             history = result.get("messages") or cli.conversation_history
 
             def _follow_up(text):
-                nonlocal history
-                # a new turn begins: the previous report is stale evidence
-                write_turn_report(turn_report_path, exit_code=0, invalidated=True)
+                nonlocal history, last_failure_reason
                 follow = cli.agent.run_conversation(
                     user_message=text,
                     conversation_history=history,
                     **author_kwargs,
                 )
                 _steer.pop_pending_steer(follow, steers)
-                if isinstance(follow, dict) and follow.get("failure_reason"):
-                    # even when the follow-up's presentation is muted (a
-                    # diagnostic-only wake), its settlement survives: an
-                    # unsettled later turn must never hide behind the main
-                    # turn's settled report
-                    write_turn_report(
-                        turn_report_path,
-                        exit_code=_single_query_exit_code(follow),
-                        failure_reason=follow.get("failure_reason"),
-                    )
+                # settlement is tracked independently of presentation: a
+                # muted diagnostic's failure class survives to process exit
+                if isinstance(follow, dict):
+                    last_failure_reason = follow.get("failure_reason")
                 if isinstance(follow, dict) and follow.get("messages"):
                     history = follow["messages"]
                 # Same sync contract as the main turn: a compression rotation during a
@@ -390,9 +391,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
             return taken
 
         def _steer_turn(text) -> bool:
-            nonlocal result
-            # a new turn begins: the previous report is stale evidence
-            write_turn_report(turn_report_path, exit_code=0, invalidated=True)
+            nonlocal result, last_failure_reason
             _history = result.get("messages") if isinstance(result, dict) else None
             result = cli.agent.run_conversation(
                 user_message=text,
@@ -401,6 +400,8 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
             )
             _steer.pop_pending_steer(result, steers)
             _sync_cli_session_id_from_agent(cli)
+            if isinstance(result, dict):
+                last_failure_reason = result.get("failure_reason")
             return _steer.may_run_steer_turns(result)
 
         if _steer.deliver_leftover_steers(
@@ -456,6 +457,9 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
         _exit_code = emitter.emit_result(
             result, session_id=cli.session_id or "", exit_code=_exit_code
         )
+    # publish the final settlement at the single exit funnel: the process
+    # exit code plus the last turn's failure class (presentation-independent)
+    _qsq.PENDING_SETTLEMENT_FAILURE_REASON = last_failure_reason
     exit_single_query(_exit_code)
 
 

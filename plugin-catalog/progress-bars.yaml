@@ -1,0 +1,22 @@
+name: progress-bars
+repo: https://github.com/JimmiFriborg/hermes-progress-bars
+sha: "e06c6a0cba34f875074ca87e5096984d97a1c372"
+subdir: ""
+title: Progress Bars
+description: 'Live progress bars for the Hermes Desktop app: a status-bar chip (percent when a tool reports
+  progress, indeterminate shimmer otherwise) and a Progress pane listing active tasks with bars and elapsed
+  time, a Plan bar fed by the agent todo list (done/total), and a Recent list of completions. Fed by gateway
+  events tool.started, tool.progress, tool.completed/tool.complete, todo.updated and background.complete.
+  Fluid widths and theme variables only — works on phone viewports. Desktop-SDK only; no tools, hooks,
+  middleware or env vars; state in-memory, nothing persisted or sent anywhere.'
+maintainer: JimmiFriborg
+tier: community
+category: desktop
+version: "1.0.0"
+docs_url: https://github.com/JimmiFriborg/hermes-progress-bars#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

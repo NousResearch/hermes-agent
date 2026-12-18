@@ -407,6 +407,8 @@ Not every good suggestion is a schedule. A **step** suggestion (`cron.suggestion
 
 On Desktop, the empty chat shows the focused agent's pending suggestions under the greeting, three at a time (**Show all** reveals the rest). **Open draft** puts a step's draft in the message box, **Schedule** creates an automation, and **Dismiss** hides it in that agent only. The cards read and decide through `GET /api/cron/suggestions` and `POST /api/cron/suggestions/{id}/accept|dismiss`, each scoped by `?profile=`.
 
+The cards follow that agent's own `cron.proactive` setting. Unset or `on` shows them. `off`, or a value that is neither on nor off, shows none, and the list request then returns no offers. A list that arrives for the previous agent after you switch is dropped, so an agent with suggestions off never flashes another agent's offers. Chat, `/suggestions` and `/suggestions catalog` keep working whatever the setting.
+
 The **important-mail monitor** catalog entry is the poll→classify→surface pattern: it scores inbox items with a cheap classifier model (`auxiliary.monitor` in `config.yaml`) and delivers only the ones above an urgency threshold, staying silent otherwise.
 
 ## Publishing Skills

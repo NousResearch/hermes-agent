@@ -119,7 +119,7 @@ async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
     if status == "ok":
         spoken = getattr(reply_msg, "voice", None) is not None and not getattr(
             getattr(reply_msg, "from_user", None), "is_bot", False)
-        note = f"[Replied-to {cached.kind} '{cached.display_name}' saved at: {cached.path}]"
+        note = cached.context_note(prefix="Replied-to ")
         if spoken:
             # The typed reply, not the replied-to speech or this note, answers a pending clarify.
             setattr(event, VOICE_TYPED_ATTR, getattr(event, TYPED_ATTR))

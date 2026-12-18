@@ -1403,12 +1403,12 @@ class CachedMedia:
     kind: str                 # "image" | "video" | "audio" | "document"
     display_name: str         # human-readable name for transcript notes
 
-    def context_note(self) -> str:
-        """Translate only at render time: routed turns still need the host path for re-homing."""
+    def context_note(self, *, prefix: str = "", guidance: str = "") -> str:
+        """Keep the host path for re-homing, but offer tools only with a readable path."""
         from terminal_backends.credential_files import to_agent_visible_cache_path
         path = to_agent_visible_cache_path(self.path)
         location = f"saved at: {path}" if path else "unavailable in this sandbox"
-        return f"[{self.kind} '{self.display_name}' {location}]"
+        return f"[{prefix}{self.kind} '{self.display_name}' {location}]" + (guidance if path else "")
 
 
 # MIME -> extension reverse lookup; FIRST match across image, video, document tables wins

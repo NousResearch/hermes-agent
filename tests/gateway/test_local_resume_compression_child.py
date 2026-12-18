@@ -137,6 +137,21 @@ async def test_resume_by_the_segment_of_a_room_or_cron_chat_opens_the_logical_ow
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('cold', [False, True])
+@pytest.mark.parametrize('label', ['local', 'bot_room', 'cron'])
+async def test_read_paths_by_the_segment_of_a_room_or_cron_chat_read_the_owner(tmp_path, monkeypatch, cold, label):
+    from gateway.session_controls import AuthorityConnection
+    reset = await _reset(tmp_path, monkeypatch, label)
+    authority = await _cold(reset) if cold else reset.warm
+    connection = AuthorityConnection(authority, object(), {
+        'provider': 'local', 'user_id': 'owner', 'profile_id': 'fixture', 'instance_id': authority.instance_id,
+        'capabilities': ['session:create', 'session:read', 'session:control']})
+    for method in ('session.transcript', 'session.history', 'session.info'):
+        reply = await connection.dispatch({'id': 1, 'method': method, 'params': {'session_id': reset.segment}})
+        assert 'result' in reply, (method, reply)
+
+
+@pytest.mark.asyncio
 async def test_a_segment_of_another_owner_stays_refused(tmp_path, monkeypatch):
     compressed = await _compressed(tmp_path, monkeypatch)
     authority = await _cold(compressed)

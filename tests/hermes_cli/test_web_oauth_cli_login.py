@@ -8,14 +8,17 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from fastapi.testclient import TestClient
 
 import pytest
 
 import hermes_cli.auth
 import hermes_cli.auth_plugin_providers
 import providers
-from providers import register_provider
+from providers import ExternalProcess, ModelProvider, register_provider
 from providers.base import ProviderProfile
 from tests.waiting import wait_until
 
@@ -63,11 +66,9 @@ def cli_app(monkeypatch, tmp_path, request):
             source="manual:test", access_token=f"dir:{args.api_key}", base_url=f"process://{name}"))
         return True
 
-    profile = ProviderProfile(
-        name=name, display_name="Test CLI", auth_type="external_process", base_url=f"process://{name}",
-        process_command=str(cli), login_args=("auth", "login"), login_dir_env_var="CLI_CONFIG_DIR")
-    profile.auth_handler = auth_handler
-    register_provider(profile)
+    ModelProvider(name=name, display_name="Test CLI", transport=ExternalProcess(
+        command=str(cli), login_args=("auth", "login"), login_dir_env_var="CLI_CONFIG_DIR", auth_handler=auth_handler,
+    )).register()
     request.addfinalizer(lambda: (
         providers._REGISTRY.pop(name, None),
         hermes_cli.auth.PROVIDER_REGISTRY.pop(name, None),
@@ -171,6 +172,31 @@ def test_a_failed_sign_in_reports_the_cli_and_leaves_no_folder(cli_app):
 
 
 @pytest.mark.platforms("posix")
+def test_signing_a_signed_out_account_in_again_puts_it_back_in_rotation(
+    cli_app: tuple[TestClient, str, list[object]], tmp_path: Path,
+) -> None:
+    from agent.credential_pool.logins import ExternalLogins
+
+    client, name, _ = cli_app
+    folder = tmp_path / "work-login"
+    folder.mkdir()
+    logins = ExternalLogins(name)
+    work = logins.add(f"dir:{folder}", label="work", kind="test", login_dir=str(folder))
+    logins.sign_out(work.id, "synthetic sign-out")
+    accounts = client.get(f"/api/providers/oauth/{name}/accounts").json()["accounts"]
+    assert [(a["label"], a["state"], a["can_sign_in"]) for a in accounts] == [("work", "signed_out", True)]
+
+    sid = client.post(f"/api/providers/oauth/{name}/start", json={"account": work.id}).json()["session_id"]
+    _wait(client, name, sid, lambda s: s.get("auth_url"))
+    client.post(f"/api/providers/oauth/{name}/submit", json={"session_id": sid, "code": "good#code"})
+    assert _wait(client, name, sid, lambda s: s["status"] != "pending")["status"] == "approved"
+
+    accounts = client.get(f"/api/providers/oauth/{name}/accounts").json()["accounts"]
+    assert [(a["label"], a["state"]) for a in accounts] == [("work", "active")]
+    assert (folder / "signed-in").read_text() == "good#code"
+
+
+@pytest.mark.platforms("posix")
 def test_a_stale_pinned_command_signs_in_with_the_cli_core_launches(cli_app, monkeypatch, tmp_path):
     # A pin that points at a file that is gone falls back to the profile's own command, as core's launch does.
     client, name, _ = cli_app
@@ -226,7 +252,9 @@ def test_an_added_account_is_the_row_for_its_folder_when_the_profile_login_joins
                 access_token=f"dir:{path}", base_url=f"process://{name}", extra={"login_dir": path}))
         return True
 
-    providers.get_provider_profile(name).auth_handler = handler
+    profile = providers.get_provider_profile(name)
+    assert profile is not None
+    profile.auth_handler = handler
     assert oauth_cli_login._add_account(name, fresh) == {"status": "approved", "entry_id": "new001"}
     dirs = {e.id: (e.extra or {}).get("login_dir") for e in load_pool(name).entries()}
     assert dirs == {"own001": own, "new001": fresh}
@@ -245,7 +273,7 @@ def test_a_sign_in_url_split_across_reads_is_published_whole(cli_app):
     reader.start()
     try:
         os.write(write_fd, b"visit:\nhttps://login.example.invalid/author")
-        wait_until(lambda: sess["_output"].endswith("author"), timeout=10.0)
+        wait_until(lambda: isinstance(sess["_output"], str) and sess["_output"].endswith("author"), timeout=10.0)
         published_early = sess["auth_url"]
         os.write(write_fd, b"ize?state=s3cret\nPaste code here > ")
     finally:
@@ -268,7 +296,9 @@ def test_simultaneous_account_starts_each_get_their_own_folder(cli_app):
     def start():
         barrier.wait()
         try:
-            made.append(oauth_cli_login._target(prof, name, oauth_cli_login.NEW)[0])
+            folder, created = oauth_cli_login._target(prof, name, oauth_cli_login.NEW)
+            assert created and folder is not None
+            made.append(folder)
         except OSError as exc:
             errors.append(exc)
 

@@ -1,5 +1,6 @@
 """Early HTTP observations use normal plugin discovery, profile and unload ownership."""
 
+from contextlib import ExitStack
 from types import SimpleNamespace
 
 import hermes_yaml as yaml
@@ -86,6 +87,22 @@ def test_cached_client_uses_current_profile_and_registration(plugin_home, tmp_pa
         manager.discover_and_load(force=True)
         client.get("https://example.test")
         assert manager._plugins["observer"].module.SEEN == [(200, ["receipt", None, None, None, None, None])]
+
+
+def test_bedrock_clone_retains_response_observation(plugin_home):
+    from agent.anthropic_adapter import _pin_bedrock_auth
+
+    _, manager = plugin_home
+    with ExitStack() as cleanup:
+        def sdk_copy(_source, **_overrides):
+            return SimpleNamespace(_client=cleanup.enter_context(_client()), api_key="")
+
+        original = install_llm_response_hook(_pin_bedrock_auth(
+            sdk_copy(None), {"api_key": "test-key"}, sdk_copy,
+        ))
+        for sender in (original, original.with_options()):
+            sender._client.get("https://example.test")
+        assert [status for status, _ in manager._plugins["observer"].module.SEEN] == [200, 200]
 
 
 @pytest.mark.platforms("any")

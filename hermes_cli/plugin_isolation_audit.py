@@ -160,7 +160,7 @@ class _SourceVisitor(ast.NodeVisitor):
             if name == "register_hook":
                 hook_arg = node.args[0] if node.args else next(
                     (item.value for item in node.keywords if item.arg == "hook_name"), None)
-                hook = hook_arg.value if isinstance(hook_arg, ast.Constant) else None
+                hook = hook_arg.value if isinstance(hook_arg, ast.Constant) and isinstance(hook_arg.value, str) else None
                 if hook in self._degraded:
                     self.notes.append(f"hook {hook} {self._degraded[hook]}; those fields are placeholders in the host")
                 if hook in self._unsupported_hooks:

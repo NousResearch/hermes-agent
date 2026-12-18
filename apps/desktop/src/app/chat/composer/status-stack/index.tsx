@@ -40,6 +40,7 @@ import { openSessionInNewWindow } from '@/store/windows'
 import { useAnimationsDisabled } from '../portal/portal-placeholder'
 
 import { buildVisibleGroups, durableStatusTarget, useDurableStatusItems } from './durable-status'
+import { GoalPrioritySection } from './goal-priority-section'
 import { PreviewStatusRow } from './preview-row'
 import { goalsWithOtherChats } from './related-chats'
 import { RelatedChatsLoadFailed, RelatedChatsSection, useRelatedGoals } from './related-chats-section'
@@ -420,6 +421,16 @@ function relatedChatSections(storedSessionId: null | string, related: ReturnType
       sections.push({
         key: `related-chats:${goal.id}`,
         node: <RelatedChatsSection goal={goal} storedSessionId={storedSessionId} />
+      })
+    }
+
+    const linked = related.goals.map(goal => goal.id)
+
+    if (linked.length > 0) {
+      // One ranked sibling group: the highest-priority goal this chat is linked to.
+      sections.push({
+        key: `goal-priority:${linked[0]}`,
+        node: <GoalPrioritySection linkedGoalIds={linked} storedSessionId={storedSessionId} />
       })
     }
 

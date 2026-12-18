@@ -866,6 +866,40 @@ method("goals.related", params=GoalsRelatedParams, result=GoalsRelatedResult,
        doc="Tracked goals (`hermes goals`) linking one stored chat, with every chat linked to each.")
 
 
+class GoalsRankParams(ProfileParams):
+    goal_id: str
+
+
+class RankedGoalRow(Result):
+    """One sibling of ``hermes_cli/goals/portfolio.py::siblings``, retired ones included."""
+
+    id: str
+    title: str
+    status: str
+    revision: int
+
+
+class GoalsRankResult(Result):
+    """``goals`` is the whole sibling group in rank order: their ids are the ``expect_order`` the
+    next ``goals.rank.move`` from this view carries. A stale move answers error 4090 whose
+    ``data`` is a fresh result of this shape (titles included)."""
+
+    parent_id: str | None
+    parent_title: str
+    goals: list[RankedGoalRow]
+
+
+class GoalsRankMoveParams(GoalsRankParams):
+    position: int
+    expect_order: list[str]
+
+
+method("goals.rank.read", params=GoalsRankParams, result=GoalsRankResult,
+       doc="A tracked goal's sibling group (`hermes goals rank`), in priority order.")
+method("goals.rank.move", params=GoalsRankMoveParams, result=GoalsRankResult,
+       doc="Move a tracked goal among its siblings; a stale `expect_order` is refused (4090) and writes nothing.")
+
+
 class SessionControlAction(WireEnum):
     goal_pause = "goal.pause"
     goal_resume = "goal.resume"

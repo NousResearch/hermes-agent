@@ -253,6 +253,7 @@ class SessionAuthority:
         self.executing = {}  # session id -> generation whose execution is in progress (publish fence)
         self._loop = None
         self._stopping = False
+        self._stop_hands_off = False  # the stop has a successor owner (``stop_authority_turns``)
         self._pending_retry_tasks = set()
         # session id -> end_reason of a last-viewer close still waiting for an idle FIFO
         # (gateway/session_viewer_close); a viewer attaching again cancels it.

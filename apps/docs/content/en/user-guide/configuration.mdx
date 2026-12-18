@@ -1409,7 +1409,9 @@ gateway:
   editing `config.yaml` does not change sessions that already exist, and a running worker keeps
   the mode it started with.
 - **On restart.** A stopping or restarting gateway hands these turns over instead of interrupting
-  them (`agent.restart_drain_timeout` does not apply to them); a user Stop still stops them. The
+  them (`agent.restart_drain_timeout` does not apply to them); a user Stop still stops them, and so
+  does removing, deleting or parking the profile on a running gateway, since no gateway follows to
+  reattach them. The
   worker buffers its output and waits on a private unix socket that only your user can connect
   to: in the profile's `worker-outboxes/` directory, or, when that path is too long for a unix
   socket, in a directory of its own under `XDG_RUNTIME_DIR` (or the temp directory) that exists

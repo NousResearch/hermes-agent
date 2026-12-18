@@ -25,6 +25,7 @@ PRs #9850, #9934, #7536):
 """
 
 import asyncio
+import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone, UTC
@@ -386,7 +387,7 @@ class TestResumePendingSystemNote:
         pytest.param('chatter_between', 2, '', {'call_write'}, ['read data'], id='observed-chatter-between-results'),
         pytest.param('reused_id', 0, '', {'call_write'}, ['read data'], id='reused-id-second-round-unanswered'),
     ])
-    def test_reopened_transcript_names_only_missing_results(self, tmp_path, case, answers, text, named, shown):
+    def test_reopened_transcript_names_only_missing_results(self, tmp_path, caplog, case, answers, text, named, shown):
         from gateway.run_turn_runner import TurnRunner
         from gateway.turn_context import TurnContext
 
@@ -446,9 +447,11 @@ class TestResumePendingSystemNote:
             history, _, _ = turn._load_turn_history(agent, cached)
             if case == 'read_failure':
                 from gateway.session_transcript import TranscriptReadError
-                with patch.object(reopened, 'load_transcript', side_effect=TranscriptReadError(sid)) as read:
+                with caplog.at_level(logging.WARNING, logger='gateway.run_resume_evidence'), \
+                        patch.object(reopened, 'load_transcript', side_effect=TranscriptReadError(sid)) as read:
                     persist, _ = turn._prepare_turn_message(history)
                 read.assert_called_once_with(sid, repair_alternation=False)
+                assert any(r.levelno == logging.WARNING and sid in r.getMessage() for r in caplog.records)
             else:
                 persist, _ = turn._prepare_turn_message(history)
             assert ctx.message is not None and 'UNKNOWN effect' in ctx.message
@@ -457,6 +460,7 @@ class TestResumePendingSystemNote:
             assert ('write_file' in ctx.message and 'target.txt' in ctx.message) == ('call_write' in named)
             assert ctx.message.count('(call id ') == len(named)
             assert ('outcome UNKNOWN' in ctx.message) == bool(named)
+            assert ('could not be read back' in ctx.message) == (case == 'read_failure')
             assert [m['content'] for m in history if m['role'] == 'tool'] == shown
             assert persist == (text or ctx.message)
         finally:

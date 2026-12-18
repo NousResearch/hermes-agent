@@ -507,6 +507,11 @@ class GatewayPluginInjectionMixin:
             allow_gateway_control=False, message_id=identity,
             metadata={"gateway_session_key": session_key, "gateway_session_id": session_id},
         )
+        # The drain runs this turn, so only a producer delivery gets the executor's processing
+        # bracket (``mark_producer_admission`` -> ``producer_turn``): the typing indicator and
+        # the processing hooks. Without the stamp the injected turn runs unbracketed — no
+        # "typing…" reaches the chat for its whole duration.
+        event._producer_delivery = True
         try:
             await authority.admit_automation(adapter, event, identity)
         except AuthorityRefusal as exc:

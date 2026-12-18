@@ -3944,7 +3944,13 @@ class _StreamingCall(StreamingWaitMonitor):
             self._ledger_closed = True
         self._book_owned_receipts()
         if self._monitor_error is not None:
-            raise self._monitor_error
+            # A watchdog that failed after the answer completed must not make the caller resend
+            # it; an interrupt (KeyboardInterrupt and other non-Exception errors) always wins.
+            if not (isinstance(self._monitor_error, Exception) and self.result["error"] is None
+                    and self.result["response"] is not None):
+                raise self._monitor_error
+            logger.warning("Stream monitor failed after the response completed; keeping the response: %r",
+                self._monitor_error)
         if self._monitor_interrupted["yes"]:
             raise InterruptedError("Agent interrupted during streaming API call")
         if self.agent._interrupt_requested:  # worker returned early before the monitor saw the flag

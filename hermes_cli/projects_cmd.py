@@ -57,6 +57,11 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
     p_src = project_sub("add-source", "Approve files as project sources (chats attach them with @source:<label>)")
     p_src.add_argument("paths", nargs="+", help="File paths")
     p_src.add_argument("--label", default=None, help="Label for a single file (default: its file name)")
+    p_drive = project_sub("add-drive", "Attach one Google Drive file or folder by reference (read as you, at use time)")
+    p_drive.add_argument("object_id", help="Drive file or folder id")
+    p_drive.add_argument("--folder", action="store_true", help="The id names a folder (lists only its own files)")
+    p_drive.add_argument("--account", default=None, help="Connected Drive account (name, label or id) when you have several")
+    p_drive.add_argument("--label", required=True, help="Source label used as @source:<label>")
     project_sub("sources", "List a project's sources with origin, last change and availability")
     project_sub("detach-source", "Remove a source from a project (the file itself is kept)").add_argument(
         "source", help="Source label or id"
@@ -251,6 +256,23 @@ def _cmd_add_source(args, conn, proj):
 
 
 @_with_project
+def _cmd_add_drive(args, conn, proj):
+    from tools.connectors.project_source import DRIVE, SourceUnavailable, read_source, resolve_account
+
+    kind = "folder" if args.folder else "file"
+    account = resolve_account(DRIVE, args.account)
+    try:
+        # Attach only what this account can read now; the text is discarded, never stored.
+        read_source(DRIVE, account["connectionId"], kind, args.object_id)
+    except SourceUnavailable as exc:
+        return _err(f"cannot attach Drive {kind} {args.object_id}: {exc}")
+    src = pdb.add_connector_source(conn, proj.id, connector=DRIVE, connection_id=account["connectionId"],
+                                   object_id=args.object_id, object_kind=kind, label=args.label)
+    who = account.get("alias") or account.get("label")
+    return f"Added source @source:{src.label} -> Google Drive {kind} {args.object_id} (account {who}; read as you each time)"
+
+
+@_with_project
 def _cmd_sources(args, conn, proj):
     sources = pdb.list_sources(conn, proj.id)
     if not sources:
@@ -261,6 +283,9 @@ def _cmd_sources(args, conn, proj):
         if src.kind == pdb.SOURCE_KIND_REPLY:
             origin = f"reply from session {src.origin_session_id or '?'}"
             state = f"edited {_when(src.updated_at)}"
+        elif src.kind == pdb.SOURCE_KIND_CONNECTOR:
+            origin = f"{src.connector} {src.object_kind} {src.object_id}"
+            state = "checked at use time"
         else:
             origin = src.path if not src.origin_folder else f"{src.origin_folder} (project folder)"
             state = f"changed {_when(info['modified_at'])}" if info["available"] else "MISSING (moved or deleted)"
@@ -319,6 +344,7 @@ _HANDLERS = {
     "restore": _flag_command("restore_project", "Restored"),
     "bind-board": _cmd_bind_board,
     "add-source": _cmd_add_source,
+    "add-drive": _cmd_add_drive,
     "sources": _cmd_sources,
     "detach-source": _cmd_detach_source,
     "save-reply": _cmd_save_reply,

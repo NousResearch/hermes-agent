@@ -78,6 +78,10 @@ CREATE TABLE IF NOT EXISTS project_sources (
     body               TEXT,
     origin_session_id  TEXT,
     origin_message_id  TEXT,
+    connector          TEXT,
+    connection_id      TEXT,
+    object_id          TEXT,
+    object_kind        TEXT,
     added_at           INTEGER NOT NULL,
     updated_at         INTEGER NOT NULL,
     UNIQUE (project_id, label)
@@ -93,6 +97,8 @@ _INITIALIZED_PATHS: set[str] = set()
 # TEXT columns added to `projects` after v1; re-applied idempotently on every open so a legacy DB
 # upgrades in place.
 _OPTIONAL_PROJECT_COLUMNS = ("board_slug", "primary_path", "icon", "color")
+# Connector-reference columns of `project_sources`, added in place to a table created without them.
+_OPTIONAL_SOURCE_COLUMNS = ("connector", "connection_id", "object_id", "object_kind")
 # Nullable TEXT columns that may be absent from a legacy row.
 _OPTIONAL_ROW_FIELDS = ("description", "icon", "color", "board_slug", "primary_path")
 _ACTIVE_META_KEY = "active_id"
@@ -146,6 +152,10 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
         for col in _OPTIONAL_PROJECT_COLUMNS:
             if col not in cols:
                 _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
+        src_cols = {row["name"] for row in conn.execute("PRAGMA table_info(project_sources)")}
+        for col in _OPTIONAL_SOURCE_COLUMNS:
+            if col not in src_cols:
+                _add_column_if_missing(conn, "project_sources", col, f"{col} TEXT")
         _INITIALIZED_PATHS.add(resolved)
 
     return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)
@@ -599,6 +609,7 @@ def branch_name_for(project: Project, task_id: str, *, title: str = "") -> str:
 
 SOURCE_KIND_FILE = "file"
 SOURCE_KIND_REPLY = "reply"
+SOURCE_KIND_CONNECTOR = "connector"
 _MAX_SOURCE_LABEL = 120
 _LABEL_UNSAFE_RE = re.compile(r"""[\s()\[\]{}<>"'`]+""")
 
@@ -619,6 +630,10 @@ class ProjectSource:
     origin_session_id: Optional[str] = None
     origin_message_id: Optional[str] = None
     origin_folder: Optional[str] = None
+    connector: Optional[str] = None
+    connection_id: Optional[str] = None
+    object_id: Optional[str] = None
+    object_kind: Optional[str] = None
 
     def file_status(self) -> dict:
         """``available`` / ``modified_at`` / ``size`` of a file source, read now (a moved or deleted
@@ -633,9 +648,12 @@ class ProjectSource:
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in (
             "id", "project_id", "kind", "label", "added_at", "updated_at", "path", "origin_session_id",
-            "origin_message_id", "origin_folder")}
+            "origin_message_id", "origin_folder", "connector", "object_id", "object_kind")}
         if self.kind == SOURCE_KIND_FILE:
             d.update(self.file_status())
+        elif self.kind == SOURCE_KIND_CONNECTOR:
+            # Readable only by asking the connector as the viewer at use time; never assumed here.
+            d.update({"available": None, "modified_at": None, "size": None})
         else:
             d.update({"available": True, "modified_at": self.updated_at, "size": len(self.body or ""), "body": self.body})
         return d
@@ -672,6 +690,7 @@ def _source_from_row(row: sqlite3.Row, folders: list[str]) -> ProjectSource:
         id=row["id"], project_id=row["project_id"], kind=row["kind"], label=row["label"], added_at=row["added_at"],
         updated_at=row["updated_at"], path=path, body=row["body"], origin_session_id=row["origin_session_id"],
         origin_message_id=row["origin_message_id"], origin_folder=origin,
+        **{col: row[col] for col in _OPTIONAL_SOURCE_COLUMNS if col in row.keys()},
     )
 
 
@@ -686,9 +705,11 @@ def _insert_source(conn: sqlite3.Connection, project_id: str, kind: str, label: 
     with write_txn(conn):
         conn.execute(
             "INSERT INTO project_sources (id, project_id, kind, label, path, body, origin_session_id, origin_message_id, "
-            "added_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "connector, connection_id, object_id, object_kind, added_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (sid, project_id, kind, _unique_label(conn, project_id, label), cols.get("path"), cols.get("body"),
-             cols.get("origin_session_id"), cols.get("origin_message_id"), now, now),
+             cols.get("origin_session_id"), cols.get("origin_message_id"),
+             *(cols.get(c) for c in _OPTIONAL_SOURCE_COLUMNS), now, now),
         )
     return _load_source(conn, project_id, sid)
 
@@ -724,6 +745,26 @@ def add_reply_source(
         raise ValueError("reply text must not be empty")
     return _insert_source(conn, project_id, SOURCE_KIND_REPLY, _clean_label(label), body=str(body),
                           origin_session_id=session_id, origin_message_id=None if message_id is None else str(message_id))
+
+
+def add_connector_source(
+    conn: sqlite3.Connection, project_id: str, *, connector: str, connection_id: str, object_id: str, object_kind: str,
+    label: str,
+) -> ProjectSource:
+    """Attach one named connector object (a Drive file or folder) by reference: no content, link or token is
+    stored, only which object and which of the attaching viewer's accounts it was attached with. Re-adding
+    the same object through the same account returns its row."""
+    from tools.connectors.project_source import check_object_ref
+
+    check_object_ref(connector, object_kind, object_id)
+    row = conn.execute(
+        "SELECT id FROM project_sources WHERE project_id = ? AND kind = ? AND connector = ? AND connection_id = ? "
+        "AND object_id = ?", (project_id, SOURCE_KIND_CONNECTOR, connector, connection_id, object_id),
+    ).fetchone()
+    if row is not None:
+        return _load_source(conn, project_id, row["id"])
+    return _insert_source(conn, project_id, SOURCE_KIND_CONNECTOR, _clean_label(label), connector=connector,
+                          connection_id=connection_id, object_id=object_id, object_kind=object_kind)
 
 
 def list_sources(conn: sqlite3.Connection, project_id: str) -> list[ProjectSource]:
@@ -784,7 +825,8 @@ def source_completions(cwd: str, query: str = "") -> list[tuple[str, str]]:
         if not src.label.lower().startswith(want):
             continue
         status = src.file_status() if src.kind == SOURCE_KIND_FILE else {"available": True}
-        meta = f"{project.name} · {src.kind}" + ("" if status["available"] else " · missing")
+        kind = f"{src.connector} {src.object_kind}" if src.kind == SOURCE_KIND_CONNECTOR else src.kind
+        meta = f"{project.name} · {kind}" + ("" if status["available"] else " · missing")
         out.append((src.label, meta))
     return out
 

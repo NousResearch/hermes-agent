@@ -76,6 +76,26 @@ In any chat whose folder belongs to that project, `@source:<label>` attaches the
 - Detaching removes the entry only; the file on disk is never deleted.
 - The list is stored per agent profile, next to that profile's projects.
 
+### Google Drive sources
+
+With Google Drive connected, a project can also name one Drive file or folder:
+
+```bash
+hermes project add-drive tracker 1AbCdEfGhIjK --label brief                 # a file
+hermes project add-drive tracker 1ZyXwVuTsRqP --folder --label q3-folder   # a folder
+```
+
+Only the reference is stored: which object, and which of your connected Drive accounts attached it
+(`--account` picks one when you have several). No text, link or token is kept.
+
+- Each `@source:` use checks that account under whoever is signed in now, then reads exactly that
+  object through that account. A folder lists only its own files, never its neighbours.
+- If the account was disconnected or replaced by a reconnect, an unnamed account is no longer the
+  active one, someone else is signed in, or Drive no longer lets the account read the object, the source
+  shows as unavailable with the reason. No earlier copy is served and no other account is tried.
+- A source whose content the connector marks as needing a no-training model route is not attached
+  this way; ask the agent to open it with the Drive tool instead.
+
 ## Line Ranges
 
 The `@file:` reference supports line ranges for precise content injection:

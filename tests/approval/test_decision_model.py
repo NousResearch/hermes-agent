@@ -190,6 +190,76 @@ def test_bearer_header_is_omitted_for_a_private_host(monkeypatch):
     assert "authorization" not in server.calls[0]["headers"]
 
 
+@pytest.mark.parametrize("auth", [None, "auto", "", "permissive", 7])
+def test_the_default_auth_rule_is_auto(monkeypatch, auth):
+    """``auto`` is the rule that existed before ``auth`` was configurable; a typo cannot widen it."""
+    monkeypatch.setenv("OLLAMA_API_KEY", "test-key-not-real")
+    with _server(lambda body: (200, _answer(body))) as server:
+        assert score_command("make", _config(server, auth=auth)) is not None
+
+    assert "authorization" not in server.calls[0]["headers"]
+
+
+def test_auth_always_offers_the_token_to_a_private_host(monkeypatch):
+    monkeypatch.setenv("OLLAMA_API_KEY", "test-key-not-real")
+    with _server(lambda body: (200, _answer(body))) as server:
+        assert score_command("make", _config(server, auth="always")) is not None
+
+    assert server.calls[0]["headers"]["authorization"] == "Bearer test-key-not-real"
+
+
+def test_auth_never_sends_no_header_even_to_a_public_host(monkeypatch):
+    seen: list[dict] = []
+
+    def fake_post(url, body, headers, timeout_s):
+        seen.append(dict(headers))
+        return _answer(body)
+
+    monkeypatch.setattr(decision_model, "_post_json", fake_post)
+    monkeypatch.setenv("OLLAMA_API_KEY", "test-key-not-real")
+    result = score_command("make", {"base_url": PUBLIC_BASE, "model": MODEL,
+                                    "policy": list(POLICY), "auth": "never"})
+
+    assert result is not None
+    assert "Authorization" not in seen[0]
+
+
+def test_auth_always_with_a_missing_variable_sends_no_header(monkeypatch):
+    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+    monkeypatch.delenv("GATE_TOKEN", raising=False)
+    seen: list[dict] = []
+
+    def fake_post(url, body, headers, timeout_s):
+        seen.append(dict(headers))
+        return _answer(body)
+
+    monkeypatch.setattr(decision_model, "_post_json", fake_post)
+    result = score_command("make", {"base_url": PUBLIC_BASE, "model": MODEL,
+                                    "policy": list(POLICY), "auth": "always"})
+
+    assert result is not None
+    assert "Authorization" not in seen[0]
+
+
+def test_api_key_env_names_the_variable_the_token_is_read_from(monkeypatch):
+    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+    monkeypatch.setenv("GATE_TOKEN", "gate-token-not-real")
+    seen: list[dict] = []
+
+    def fake_post(url, body, headers, timeout_s):
+        seen.append(dict(headers))
+        return _answer(body)
+
+    monkeypatch.setattr(decision_model, "_post_json", fake_post)
+    result = score_command("make", {"base_url": PUBLIC_BASE, "model": MODEL, "policy": list(POLICY),
+                                    "api_key_env": "GATE_TOKEN"})
+
+    assert result is not None
+    assert seen[0]["Authorization"] == "Bearer gate-token-not-real"
+    # The key stays out of everything the scorer returns.
+    assert "gate-token-not-real" not in json.dumps(result)
+
+
 def test_a_timed_out_call_scores_none():
     release = threading.Event()
 

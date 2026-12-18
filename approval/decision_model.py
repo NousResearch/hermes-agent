@@ -36,6 +36,10 @@ GATE_ANSWER_NAME = "gate"
 
 DEFAULT_PASS_THRESHOLD = 0.2
 DEFAULT_PROMPT_THRESHOLD = 0.5
+# The environment variable the bearer token is read from at call time; ``auth`` says which hosts
+# may receive it: ``auto`` (default) only a public host, ``always`` any host, ``never`` none.
+DEFAULT_API_KEY_ENV = "OLLAMA_API_KEY"
+AUTH_MODES = frozenset({"auto", "always", "never"})
 # The command is sent truncated: a giant inline script is not what the model is asked about, and the
 # request must stay bounded.
 COMMAND_LIMIT = 4000
@@ -142,6 +146,45 @@ def _timeout_seconds(config: dict) -> float:
     return milliseconds / 1000.0
 
 
+def _api_key_env(config: dict) -> str:
+    """The environment variable holding the bearer token, or the documented default.
+
+    A key that is absent, null or not a non-empty string is the default name, so an unusable
+    ``api_key_env`` cannot turn the token off or point at an arbitrary variable.
+    """
+    value = config.get("api_key_env") if isinstance(config, dict) else None
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return DEFAULT_API_KEY_ENV
+
+
+def _auth_mode(config: dict) -> str:
+    """``auto`` (header only to a public host), ``always`` (any host), ``never`` (no header).
+
+    A key that is absent or holds an unknown value is ``auto``: the rule that existed before
+    the key was configurable, so a typo in ``auth`` cannot widen who receives the token.
+    """
+    value = config.get("auth") if isinstance(config, dict) else None
+    return value if value in AUTH_MODES else "auto"
+
+
+def _bearer_token(config: dict, base_url: str) -> str:
+    """The bearer token to offer *base_url* under the configured ``auth`` rule, or "".
+
+    The value is read from the environment here, at call time, and only ever returned to the
+    caller's header dictionary: it is never logged, put in a record or written to the log.
+    """
+    mode = _auth_mode(config)
+    if mode == "never":
+        return ""
+    key = os.environ.get(_api_key_env(config), "").strip()
+    if not key:
+        return ""  # a missing variable means no header, under either remaining rule
+    if mode == "always" or not is_private_host(base_url):
+        return key
+    return ""
+
+
 RESPONSE_LIMIT = 64 * 1024
 
 
@@ -190,7 +233,9 @@ def score_command(command: str, config: dict, *, on_error=None) -> dict | None:
     Never raises and never retries: a timeout, a non-200, a malformed body or a missing answer is
     reported as None, which leaves the existing gate in charge. ``on_error``, when given, is called
     with ``(error_type, message)`` once for the failure so the caller's log record can carry it.
-    The bearer header is sent only to a public host, and only when ``OLLAMA_API_KEY`` is set.
+    The bearer header is offered per the ``auth`` rule (``auto``: only to a public host, ``always``:
+    any host, ``never``: no header), with the token read from ``api_key_env`` (default
+    ``OLLAMA_API_KEY``) at call time; a missing variable means no header.
     """
     try:
         base_url = str(config.get("base_url") or "").strip().rstrip("/")
@@ -214,10 +259,11 @@ def score_command(command: str, config: dict, *, on_error=None) -> dict | None:
         if isinstance(mode, str) and mode.strip():
             body["mode"] = mode.strip()
         headers = {"Content-Type": "application/json"}
-        if not is_private_host(base_url):
-            key = os.environ.get("OLLAMA_API_KEY", "").strip()
-            if key:
-                headers["Authorization"] = f"Bearer {key}"
+        # The token is read at call time from the named variable and offered per the ``auth``
+        # rule; a missing variable means no header. Nothing here logs or records the value.
+        token = _bearer_token(config, base_url)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         started = time.monotonic()
         payload = _post_json(base_url + "/v1/systemone", body, headers, _timeout_seconds(config))
         latency_ms = round((time.monotonic() - started) * 1000)

@@ -199,7 +199,7 @@ def install_from_quarantine(
     if not quarantine_resolved.is_relative_to(_quarantine_dir().resolve()):
         raise ValueError(f"Unsafe quarantine path: {quarantine_path}")
 
-    install_dir = resolve_install_dir(safe_skill_name, category)
+    install_dir = resolve_install_dir(skill_name, category)
     _check_install_target(install_dir)
     if install_dir.exists():
         shutil.rmtree(install_dir)

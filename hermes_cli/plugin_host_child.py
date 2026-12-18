@@ -641,12 +641,19 @@ class _CapturingContext(RemotePluginContext):
         super().__init__(runtime, plugin_key, info)
         self._capture, self._base, self._captured, self._forward = capture, base, captured, forward
 
+    def _receive(self, obj: object, *_args: object, **_kwargs: object) -> None:
+        if isinstance(obj, self._base) and not self._captured:
+            self._captured.append(obj)
+
+    def register_memory_provider(self, provider: object) -> None:
+        if self._capture == "register_memory_provider":
+            self._receive(provider)
+        elif self._forward:
+            super().__getattr__("register_memory_provider")(provider)
+
     def __getattr__(self, name: str) -> Any:
         if name == self._capture:
-            def capture(obj: Any, *_args: Any, **_kwargs: Any) -> None:
-                if isinstance(obj, self._base) and not self._captured:
-                    self._captured.append(obj)
-            return capture
+            return self._receive
         if not self._forward and (name.startswith("register_") or name in {"subscribe"}):
             return lambda *_args, **_kwargs: None
         return super().__getattr__(name)

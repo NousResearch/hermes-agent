@@ -109,7 +109,7 @@ def _sdk_surface() -> dict[str, set[str]]:
     for module in modules:
         path = root.joinpath(*module.split("."))
         source = path / "__init__.py" if path.is_dir() else path.with_suffix(".py")
-        surface[module] = sdk_exports(source.read_text(encoding="utf-8"), str(source))
+        surface[module] = sdk_exports(source.read_text(encoding="utf-8-sig"), str(source))
     for module in modules - {"hermes_sdk"}:
         parent, _, name = module.rpartition(".")
         surface[parent].add(name)

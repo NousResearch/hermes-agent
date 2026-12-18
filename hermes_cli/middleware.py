@@ -324,7 +324,7 @@ class SdkMiddleware:
 
     def __call__(self, **payload: Any) -> Any:
         from hermes_sdk.projection import project
-        from hermes_sdk.middleware import _TARGETS
+        from hermes_sdk.middleware import ModelRequest, _TARGETS
 
         target = _TARGETS[self.kind]
         key = "request" if self.kind in (LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE) else "args"
@@ -337,7 +337,7 @@ class SdkMiddleware:
             return self._execute(event, key, current, payload["next_call"])
         rewrite = self.apply(event)
         if rewrite is not None:
-            rewrite[key] = _replace_input(key, current, rewrite[key], route=event if key == "request" else None)
+            rewrite[key] = _replace_input(key, current, rewrite[key], route=event if isinstance(event, ModelRequest) else None)
         return rewrite
 
     def _execute(self, event: Any, key: str, current: dict, downstream: Callable) -> Any:

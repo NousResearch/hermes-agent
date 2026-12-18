@@ -333,8 +333,8 @@ def _(rid, params: dict) -> dict:
     except NotLinked as exc:
         return _err(rid, 4041, str(exc))
     except PortfolioError as exc:
-        # BriefingError included: nothing was marked as read.
-        return _err(rid, 4091, str(exc))
+        # BriefingError included. Nothing is marked on open; clients say so in their own language.
+        return _err(rid, 4091, str(exc).replace(" Nothing was marked as read.", ""))
     except Exception as exc:
         logger.debug("goals.brief.open failed: %s", exc, exc_info=True)
         return _err(rid, 5031, f"goals.brief.open failed: {exc}")

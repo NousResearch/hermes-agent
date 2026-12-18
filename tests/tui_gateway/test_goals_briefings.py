@@ -109,7 +109,7 @@ def test_only_a_confirmed_open_marks_and_a_lost_reply_or_refused_read_marks_noth
         pytest.skip("running with permissions that ignore file modes")
     first.write_text("back")
     denied = _call(server, "goals.brief.open", session_id="chat-a", goal_id=goal.id, preferred=f"report:{second}")
-    assert denied["error"]["code"] == 4091
+    assert denied["error"]["code"] == 4091 and "marked" not in denied["error"]["message"]
     assert _marks(dossier, goal.id) == after
 
     # Another goal's briefings cannot be opened from a chat it does not link.

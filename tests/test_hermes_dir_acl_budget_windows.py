@@ -17,7 +17,8 @@ from tests import test_hermes_dir_acl_windows as live
 
 pytestmark = pytest.mark.platforms("windows")
 
-#: The home, its four dirs, and the entries directly in the essential ones (2 + 1 + 1).
+#: The named startup paths this home has: the home, config.yaml, state.db, sessions + its index,
+#: gateway-locks + the old lock in it, logs + gateway.log.
 _ESSENTIAL_GRANTS = 9
 
 
@@ -43,6 +44,10 @@ def test_budget_runs_out_after_the_essentials_are_usable(stranded_home, monkeypa
         sub.mkdir(parents=True)
         for f in range(50):
             (sub / f"f{f}.bin").write_bytes(b"x")
+    for n in range(20):  # sorts first: a walk in directory order spends the budget on these
+        (home / f"a-note-{n}.txt").write_text("")
+    (home / "config.yaml").write_text("{}")
+    (home / "state.db").write_bytes(b"")
     (home / "sessions" / "2026").mkdir(parents=True)
     (home / "sessions" / "sessions.json").write_text("{}")
     (home / "gateway-locks").mkdir()
@@ -73,7 +78,7 @@ def test_budget_runs_out_after_the_essentials_are_usable(stranded_home, monkeypa
         home, = sys.argv[1:]
         print(json.dumps({
             "home": usable(home), "sessions": usable(home + "/sessions"),
-            "sessions/2026": usable(home + "/sessions/2026"),
+            "config": writable(home + "/config.yaml"), "state.db": writable(home + "/state.db"),
             "index": writable(home + "/sessions/sessions.json"),
             "old lock": writable(home + "/gateway-locks/telegram-bot-token-x.lock"),
             "log": writable(home + "/logs/gateway.log"),

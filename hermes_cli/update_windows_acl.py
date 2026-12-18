@@ -8,11 +8,11 @@ the tail is owed — so a repair that never finishes used to hold the gateway ho
 runs under a wall-clock budget: what it grants stands (the ACE is idempotent), and a repair that
 cannot finish stops and says so instead of keeping the machine unable to start.
 
-The budget is spent on what Hermes needs to start first (:data:`ESSENTIAL_DIRS`, the home and its
-top-level entries), then on the rest. A deferral whose essentials the filtered token still cannot use
-is a loud failure, not a success. A deferral is recorded against the update it belongs to, so a
-sibling step's failure re-running the tail at the next launch does not pay the budget again for the
-same update; the next ``hermes update`` resumes it.
+The budget is spent first on the named paths a non-elevated Hermes opens to start
+(:data:`STARTUP_PATHS`), then on the rest. The step succeeds only when every named path got its
+grant; otherwise it stays owed and names them. A deferral after the named paths is recorded against
+the update it belongs to (its receipt's ``update_id``), so a sibling step's failure re-running the
+tail does not pay the budget again for the same update; the next ``hermes update`` resumes it.
 """
 import contextlib
 import logging
@@ -30,9 +30,16 @@ REPAIR_BUDGET_SECONDS = 10 * 60
 #: Mirrors ``hermes_dir_acl._TREE_GRANT_PROGRESS_EVERY`` for the start line only.
 _PROGRESS_EVERY = 10_000
 
-#: Home dirs whose direct entries a non-elevated Hermes opens to start (logs, session index, the
-#: token locks, the service launchers, cron jobs, memory), granted before the bulk walk.
-ESSENTIAL_DIRS = ("logs", "sessions", "gateway-locks", "gateway-service", "cron", "memories")
+#: What a non-elevated Hermes opens to start, under the home, granted before the bulk walk: the home,
+#: config and credentials, the state DB with its WAL, the gateway's pid/state files, the session
+#: index, the token locks (each lock file in it), the logs it appends to, cron's jobs, memory, and the
+#: service launchers. ``"dir/*"`` is every entry directly in ``dir``.
+STARTUP_PATHS = (
+    "", "config.yaml", ".env", "auth.json", "state.db", "state.db-wal", "state.db-shm",
+    "gateway.pid", "gateway_state.json", "sessions", "sessions/sessions.json",
+    "gateway-locks", "gateway-locks/*", "logs", "logs/agent.log", "logs/errors.log", "logs/gateway.log",
+    "cron", "cron/jobs.json", "memories", "gateway-service", "gateway-service/*",
+)
 
 
 def _say(message: str) -> None:
@@ -42,16 +49,20 @@ def _say(message: str) -> None:
 
 
 def _deferral_record() -> tuple[Path, str] | None:
-    """``(record path, update generation)``: the generation is the armed completion marker's write
-    time (a new update re-arms it; a tail retry does not). None without a pending update."""
+    """``(record path, update id)``: the id of the update this tail belongs to, written when that
+    update began (its receipt) and kept by tail retries and child recovery. None without one."""
     try:
+        from hermes_cli import update_receipt
         from hermes_cli._startup_fast import project_root_str
         from hermes_cli.venv_sync import completion_pending_path
+        from pm import receipt as pm_receipt
 
-        pending = completion_pending_path(Path(project_root_str()))
-        return pending.with_name("windows-acl-repair-deferred"), str(pending.stat().st_mtime_ns)
+        update_id = update_receipt.current_correlation_id() or (pm_receipt.read_receipt_file(
+            update_receipt._receipt_dir() / pm_receipt.LATEST_UPDATE_FILENAME) or {}).get("update_id")
+        record = completion_pending_path(Path(project_root_str())).with_name("windows-acl-repair-deferred")
     except (ImportError, OSError):
         return None
+    return (record, str(update_id)) if update_id else None
 
 
 def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | None = None,
@@ -73,9 +84,10 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
     out of this user's reach and the repair is skipped (maintainer ruling on #143124); a Full token,
     a UAC-elevated session with a filtered twin, keeps it.
     *budget_s* bounds the whole repair (default :data:`REPAIR_BUDGET_SECONDS`; ``0`` or less runs it
-    unbounded). A budget that runs out after the essentials are usable is not a failure: the grants
-    already written stay, the step says it stopped, and the tail completes so the next launch is
-    not made to repeat the same half-hour. One that leaves an essential unusable fails the step.
+    unbounded). A budget that runs out after every named startup path got its grant is not a
+    failure: the grants already written stay, the step says it stopped, and the tail completes so
+    the next launch is not made to repeat the same half-hour. A named path left ungranted keeps the
+    step owed.
     """
     from hermes_dir_acl import (TOKEN_ELEVATION_TYPE_DEFAULT, AclGrantDeferred, grant_tree_user_access,
                                 process_elevation_type, process_is_elevated)
@@ -114,7 +126,7 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
         # The home itself is the operator's choice and may be a link: pin its real directory and walk
         # below it (links beneath are still never followed).
         granted, skipped, failed = grant_tree_user_access(
-            home, pin_root=True, elevated=True, deadline=deadline, progress=progress, first=ESSENTIAL_DIRS)
+            home, pin_root=True, elevated=True, deadline=deadline, progress=progress, first=STARTUP_PATHS)
     except AclGrantDeferred as deferred:
         _deferred(Path(os.path.realpath(home)), deferred, window, record)
         return
@@ -126,6 +138,8 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
         # silent success that leaves stranded state stranded.
         why = f"{skipped[0]} is a junction, symlink or hard link" if skipped else "nothing was walkable"
         raise RuntimeError(f"could not restore user access to {home}: nothing was repaired ({why})")
+    named, listed = _named_paths(Path(os.path.realpath(home)))
+    _require_named([p for p, _ in failed if p in named or p.parent in listed], window=None)
     if record is not None:
         with contextlib.suppress(OSError):
             record[0].unlink()
@@ -136,30 +150,33 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
                        "y" if len(failed) == 1 else "ies", failed[0][0], failed[0][1])
 
 
-def _deferred(home: Path, deferred, window: str, record: tuple[Path, str] | None) -> None:
-    """The budget ran out. With the essentials usable by the filtered token, the rest waits for the
-    next update (recorded for this one); otherwise the step fails loudly and stays owed."""
-    from hermes_dir_acl import filtered_token_unusable, unusable_dir_remedy, working_set
+def _named_paths(home: Path) -> tuple[set[Path], set[Path]]:
+    """``(named paths, dirs whose every entry is named)`` of :data:`STARTUP_PATHS` under *home*."""
+    return ({home / name if name else home for name in STARTUP_PATHS if not name.endswith("/*")},
+            {home / name[:-2] for name in STARTUP_PATHS if name.endswith("/*")})
 
-    truncated: list[Path] = []
-    essentials = [p for p, _ in working_set(home, ESSENTIAL_DIRS, truncated)]
-    unusable = filtered_token_unusable(essentials)
-    # The kernel's access check decides when it can answer (an entry the first pass missed may be
-    # usable anyway); without it, every working-set entry left ungranted counts.
-    left = deferred.essentials if unusable is None else unusable
-    if left:
-        shown = ", ".join(str(p) for p in left[:5]) + (" ..." if len(left) > 5 else "")
-        _say(f"  ✗ Windows ACL repair stopped at its {window} budget before {len(left):,} entr"
-             f"{'y' if len(left) == 1 else 'ies'} Hermes needs to start: {shown}")
-        raise RuntimeError(f"a non-elevated Hermes still cannot use {left[0]}; {unusable_dir_remedy(left[0])}")
-    if truncated:
-        # Past their share these dirs' entries were neither granted first nor checked: say so.
-        _say(f"  ⚠ Windows ACL repair granted first and checked only a bounded share of the entries in "
-             f"{', '.join(str(p) for p in truncated)}; the rest wait for the bulk walk.")
+
+def _require_named(left: list[Path], *, window: str | None) -> None:
+    """Fail the step (it stays owed) when a named startup path did not get its grant."""
+    from hermes_dir_acl import unusable_dir_remedy
+
+    if not left:
+        return
+    shown = ", ".join(str(p) for p in left[:5]) + (" ..." if len(left) > 5 else "")
+    when = f"stopped at its {window} budget" if window else "finished"
+    _say(f"  ✗ Windows ACL repair {when} without granting {len(left):,} path"
+         f"{'' if len(left) == 1 else 's'} Hermes needs to start: {shown}")
+    raise RuntimeError(f"a non-elevated Hermes may not be able to use {left[0]}; {unusable_dir_remedy(left[0])}")
+
+
+def _deferred(home: Path, deferred, window: str, record: tuple[Path, str] | None) -> None:
+    """The budget ran out. Every named startup path granted: the rest waits for the next update
+    (recorded for this one). Otherwise the step fails and stays owed, naming them."""
+    _require_named(deferred.essentials, window=window)
     # No `icacls /T` advice here: /T follows junctions, the reason this walk exists. A path the
     # repair did not reach and an unelevated Hermes cannot use is named, with its fix, when hit.
     _say(f"  ⚠ Windows ACL repair stopped at its {window} budget after {deferred.granted:,} entries; "
-         f"what Hermes needs to start is usable, the rest keeps its current ACLs until the next update.")
+         f"what Hermes needs to start has its grant, the rest keeps its current ACLs until the next update.")
     if record is not None:
         with contextlib.suppress(OSError):
             record[0].write_text(record[1], encoding="ascii")

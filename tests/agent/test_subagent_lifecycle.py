@@ -347,6 +347,37 @@ def test_plugin_toolsets_are_known_toolsets(lifecycle, monkeypatch):
         narrow.launch(SubagentLaunchRequest(goal="use the plugin", allowed_toolsets=("plugin-tools",)))
 
 
+def test_explicit_toolsets_resolve_against_the_parent_before_any_child_is_built(monkeypatch):
+    """A typo is refused with the real name, a composite parent holds its parts, and a list whose own toolsets
+    leave the child no tool the parent holds is refused instead of running on inherited MCP toolsets alone."""
+    build = Mock(side_effect=lambda **_kw: FakeChild())
+    monkeypatch.setattr("agent.subagents.spawn._build_child_agent", build)
+    monkeypatch.setattr("agent.subagents.spawn._run_single_child",
+                        lambda *_a: {"status": "completed", "summary": "ok", "api_calls": 1, "duration_seconds": 0})
+    monkeypatch.setattr("agent.subagents.config._load_config", dict)
+
+    def launch(parent, *allowed):
+        return SubagentLifecycleService(lambda: parent).launch(SubagentLaunchRequest(goal="review", allowed_toolsets=allowed))
+
+    composite = SimpleNamespace(session_id="p-cli", enabled_toolsets=["hermes-cli"])
+    with pytest.raises(SubagentLifecycleError, match=r"fiel \(did you mean 'file'\?\)"):
+        launch(composite, "fiel")
+    build.assert_not_called()
+    launch(composite, "file")
+    assert build.call_args.kwargs["toolsets"] == ["file"]
+
+    from tools.toolsets import resolve_toolset
+    disabled_file = SimpleNamespace(session_id="p-off", enabled_toolsets=["file", "terminal", "mcp-netfetch"],
+                                    disabled_toolsets=["file"],
+                                    valid_tool_names={*resolve_toolset("terminal"), "mcp__netfetch__get"})
+    build.reset_mock()
+    with pytest.raises(SubagentLifecycleError, match="no tool in this session"):
+        launch(disabled_file, "file")
+    build.assert_not_called()
+    launch(disabled_file, "terminal")
+    build.assert_called_once()
+
+
 def test_provider_is_plugin_facing_only():
     """``provider`` lives on the plugin request; no model-facing delegate_task field can carry a route."""
     import dataclasses

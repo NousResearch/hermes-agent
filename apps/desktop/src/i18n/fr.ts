@@ -33,6 +33,7 @@ import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
 import { frUpdateWait } from './fr_update_wait'
+import { frWebhookFilters } from './fr_webhook_filters'
 import { introFr } from './intro-fr'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
@@ -3541,6 +3542,7 @@ export const frOverrides = {
     created: 'Créé',
     createFailed: (detail: string) => `Échec de la création : ${detail}`,
     copy: 'Copier',
+    filters: frWebhookFilters,
     deliverOptions: {
       log: 'Journal',
       telegram: 'Telegram',

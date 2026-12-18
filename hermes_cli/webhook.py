@@ -190,6 +190,11 @@ def _route_signature(args, existing: dict, is_update: bool) -> dict:
     return {"signature": existing["signature"]} if "signature" in existing else {}
 
 
+def _kept_route_filters(existing: dict) -> dict:
+    """Route filters have no CLI flag, so an update keeps the ones Desktop or config set."""
+    return {"filters": existing["filters"]} if existing.get("filters") else {}
+
+
 def _is_known_delivery_target(target: object) -> bool:
     """Whether the gateway can dispatch ``target``; plugin platforms register only after discovery."""
     from gateway.webhook_targets import is_dispatchable_target
@@ -208,7 +213,7 @@ _REPAIR_FLAGS = (("prompt", "--prompt"), ("description", "--description"), ("scr
 
 def _repair_command(name: str, route: dict) -> str:
     """A ``subscribe`` line that fixes the target AND resupplies the route's other saved options: subscribe
-    replaces the whole route (secret, signature and profile are kept on update by themselves)."""
+    replaces the whole route (secret, signature, profile and filters are kept on update by themselves)."""
     parts = ["hermes", "webhook", "subscribe", name, "--deliver", "telegram", "--deliver-chat-id", "<CHAT_ID>"]
     for key, flag in _REPAIR_FLAGS:
         if isinstance(route.get(key), str) and route[key]:
@@ -273,6 +278,7 @@ def _cmd_subscribe(args):
         "deliver": args.deliver or "log",
         "profile": profile,
         **_route_signature(args, existing, is_update),
+        **_kept_route_filters(existing),
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
     if getattr(args, "deliver_only", False):

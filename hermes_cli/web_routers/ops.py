@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
+from pydantic import ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from hermes_cli.config import redact_key
@@ -29,7 +30,7 @@ from hermes_cli.web_server_gateway import _restart_gateway_after
 from hermes_cli.web_server_memory import _normalize_memory_provider_name, _require_memory_provider_ready
 from hermes_cli.web_models import (
     BackupRequest, CredentialPoolAdd, HookCreate, HookDelete, ImportRequest, MemoryProviderSelect,
-    MemoryReset, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle,
+    MemoryReset, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle, WebhookFilterPreview,
 )
 from hermes_cli.web_routers._common import (
     config_scoped_to_thread, config_write_allowed_or_409, config_write_scope, destructive_profile,
@@ -140,6 +141,24 @@ async def clear_pending_pairing(profile: Optional[str] = None):
 # hot-reloads it. Per-route HMAC secrets are redacted on read, surfaced once on create.
 
 
+def _webhook_filter_count(filters: object) -> int:
+    return len(filters) if isinstance(filters, list) else int(isinstance(filters, dict) and bool(filters))
+
+
+def _dashboard_route_filters(requested: Optional[list[dict[str, Any]]], expected: object) -> dict[str, Any]:
+    """The saved route's ``filters`` key. A re-POST replaces the record, so omitted keeps the stored
+    filters verbatim (hand-written ones included); [] clears them; a list is validated first."""
+    if requested is None:
+        stored = expected.get("filters") if isinstance(expected, dict) else None
+        return {"filters": stored} if stored else {}
+    from gateway.platforms.webhook_filters import filter_spec_error
+
+    for index, spec in enumerate(requested):
+        if error := filter_spec_error(spec, f"filters[{index}]"):
+            raise HTTPException(status_code=400, detail=f"Invalid filter: {error}")
+    return {"filters": requested} if requested else {}
+
+
 def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> dict[str, Any]:
     return {
         "name": name,
@@ -154,6 +173,8 @@ def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> d
         "url": f"{base_url}/webhooks/{name}",
         "signature": route.get("signature"),
         "secret_set": bool(route.get("secret")),
+        # Count only: filter operands (author IDs, header values, in_file paths) stay on disk.
+        "filter_count": _webhook_filter_count(route.get("filters")),
         # Default-enabled; only an explicit enabled:false turns a route off.
         "enabled": route.get("enabled", True) is not False,
     }
@@ -208,6 +229,15 @@ def _dashboard_route_signature(requested: Optional[str], expected: object) -> di
     return {"signature": expected["signature"]} if "signature" in expected else {}
 
 
+# Older gateways silently discard unknown fields. A filtered save must never reach
+# their unfiltered create handler, even when the Desktop app is newer.
+@router.post("/api/webhooks/filtered")
+async def create_filtered_webhook(body: WebhookCreate, profile: Optional[str] = None):
+    if not body.filters:
+        raise HTTPException(status_code=400, detail="At least one filter is required")
+    return await create_webhook(body, profile)
+
+
 @router.post("/api/webhooks")
 async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
     import hermes_cli.webhook as wh
@@ -234,6 +264,7 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         return subscriptions.get(name, wh._MISSING_SUBSCRIPTION)
 
     expected = await config_scoped_to_thread(profile, _snapshot)
+    filters = _dashboard_route_filters(body.filters, expected)
 
     secret = body.secret or secrets.token_urlsafe(32)
     route: dict[str, Any] = {
@@ -250,6 +281,7 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         route["script"] = body.script.strip()
     if body.deliver_only:
         route["deliver_only"] = True
+    route.update(filters)
     if body.deliver_chat_id:
         route["deliver_extra"] = {"chat_id": body.deliver_chat_id}
 
@@ -263,6 +295,38 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
     summary = await config_scoped_to_thread(profile, _save)
     summary["secret"] = secret  # surfaced exactly once, on create
     return summary
+
+
+@router.post("/api/webhooks/preview-filters", openapi_extra={
+    "requestBody": {"required": True, "content": {"application/json": {"schema": WebhookFilterPreview.model_json_schema()}}},
+})
+async def preview_webhook_filters(request: Request):
+    """Dry-run route filters against a sample with the gateway's own matcher.
+
+    No subscription is read or written, no script or agent runs. ``in_file``
+    and ``headers.*`` leaves are reported ``not_previewable``, the event type is inferred from the
+    sample the way the gateway does, and the response carries field paths and reason codes only,
+    never sample values, so a pasted payload is not echoed back into logs or the UI.
+    """
+    from gateway.platforms.webhook_filter_preview import PreviewBusy, PreviewTimedOut, explain_preview
+    from gateway.platforms.webhook_filters import infer_event_type
+
+    # Default 422 responses include the rejected input, sometimes the entire sample.
+    try:
+        body = WebhookFilterPreview.model_validate_json(await request.body())
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="Invalid webhook filters or sample") from None
+    event_type = body.event_type.strip() or infer_event_type({}, body.sample)
+    # Off the event loop; a regex check runs in a worker killed at its deadline (the loop is shared
+    # with the gateway when it hosts this API, and a backtracking search cannot be interrupted).
+    try:
+        return await asyncio.to_thread(explain_preview, body.filters, body.sample, event_type)
+    except PreviewTimedOut:
+        raise HTTPException(
+            status_code=422, detail="Preview stopped: a regex check took too long on this sample. Simplify the pattern.",
+        ) from None
+    except PreviewBusy:
+        raise HTTPException(status_code=429, detail="Other previews are still running. Try again shortly.") from None
 
 
 def _webhook_key_in(subscriptions: dict[str, dict], name: str) -> str:

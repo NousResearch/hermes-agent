@@ -26,6 +26,7 @@ import {
   enableWebhooks,
   getWebhooks,
   setWebhookEnabled,
+  WebhookFiltersUnsupportedError,
   type WebhookRoute,
   type WebhookSignature,
   type WebhooksResponse
@@ -54,6 +55,9 @@ import {
   PanelSectionLabel
 } from '../overlays/panel'
 import { ListRow } from '../settings/primitives'
+
+import { WebhookFilterEditor } from './filter-editor'
+import { type FilterRow, rowsToSpecs } from './filter-presets'
 
 const DELIVER_OPTIONS: readonly string[] = ['log', 'telegram', 'discord', 'slack', 'email', 'github_comment']
 const SIGNATURE_OPTIONS: readonly WebhookSignature[] = ['generic', 'github', 'gitlab', 'linear']
@@ -133,6 +137,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   const [signature, setSignature] = useState<WebhookSignature>('generic')
   const [prompt, setPrompt] = useState('')
   const [skills, setSkills] = useState('')
+  const [filterRows, setFilterRows] = useState<FilterRow[]>([])
   const [creating, setCreating] = useState(false)
   const [created, setCreated] = useState<CreatedWebhook | null>(null)
 
@@ -250,6 +255,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
     setSignature('generic')
     setPrompt('')
     setSkills('')
+    setFilterRows([])
   }, [])
 
   const closeCreate = useCallback(() => {
@@ -281,12 +287,15 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         .map(s => s.trim())
         .filter(Boolean)
 
+      const filters = rowsToSpecs(filterRows)
+
       const res = await createWebhook(
         {
           deliver,
           deliver_only: deliverOnly,
           description: description.trim() || undefined,
           events: eventsList.length ? eventsList : undefined,
+          filters: filters.length ? filters : undefined,
           name: name.trim(),
           prompt: prompt.trim() || undefined,
           signature,
@@ -304,7 +313,13 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
       resetForm()
       void reload(true)
     } catch (err) {
-      if (ownerActive.current) {
+      if (!ownerActive.current) {
+        return
+      }
+
+      if (err instanceof WebhookFiltersUnsupportedError) {
+        notify({ kind: 'error', message: w.filters.updateRequired })
+      } else {
         notifyError(err, w.createFailed(''))
       }
     } finally {
@@ -312,7 +327,21 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         setCreating(false)
       }
     }
-  }, [backendProfile, deliver, deliverOnly, description, events, name, prompt, reload, resetForm, signature, skills, w])
+  }, [
+    backendProfile,
+    deliver,
+    deliverOnly,
+    description,
+    events,
+    filterRows,
+    name,
+    prompt,
+    reload,
+    resetForm,
+    signature,
+    skills,
+    w
+  ])
 
   const handleToggle = useCallback(
     async (subName: string, nextEnabled: boolean) => {
@@ -504,9 +533,9 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         </>
       )}
 
-      {/* Create subscription dialog */}
+      {/* Create subscription dialog: wide enough for a filter row (field, check, a full user ID) on one line */}
       <Dialog onOpenChange={open => !open && closeCreate()} open={createOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>{created ? w.createdTitle : w.newSubscription}</DialogTitle>
             {created && <DialogDescription>{w.createdSecretHint}</DialogDescription>}
@@ -578,6 +607,8 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
                   />
                 </Field>
               </div>
+
+              <WebhookFilterEditor onChange={setFilterRows} profile={backendProfile} rows={filterRows} />
 
               <div className="grid items-start gap-4 sm:grid-cols-2">
                 <Field htmlFor="webhook-deliver" label={w.fieldDeliver}>
@@ -678,6 +709,7 @@ function WebhookDetail({ sub }: { sub: WebhookRoute }) {
                   </span>
                 )
             },
+            ...(sub.filter_count ? [{ label: w.filters.title, value: w.filters.count(sub.filter_count) }] : []),
             ...(sub.skills.length > 0
               ? [
                   {

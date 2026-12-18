@@ -32,6 +32,7 @@ import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
 import { ruUpdateWait } from './ru_update_wait'
+import { ruWebhookFilters } from './ru_webhook_filters'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
@@ -2402,6 +2403,7 @@ export const ruOverrides = {
     created: 'Создано',
     createFailed: detail => `Не удалось создать: ${detail}`,
     copy: 'Копировать',
+    filters: ruWebhookFilters,
     deliverOptions: {
       log: 'Журнал',
       telegram: 'Telegram',

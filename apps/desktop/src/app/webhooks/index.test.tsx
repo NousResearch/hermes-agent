@@ -9,12 +9,19 @@ const mocks = vi.hoisted(() => ({
   createWebhook: vi.fn(),
   deleteWebhook: vi.fn(),
   setWebhookEnabled: vi.fn(),
+  previewWebhookFilters: vi.fn(),
   runGatewayRestart: vi.fn(),
   notify: vi.fn(),
   notifyError: vi.fn()
 }))
 
+const { WebhookFiltersUnsupportedError } = vi.hoisted(() => ({
+  WebhookFiltersUnsupportedError: class WebhookFiltersUnsupportedError extends Error {}
+}))
+
 vi.mock('@/hermes', () => ({
+  WebhookFiltersUnsupportedError,
+  previewWebhookFilters: (body: unknown, profile?: string) => mocks.previewWebhookFilters(body, profile),
   getWebhooks: (profile?: string) => mocks.getWebhooks(profile),
   enableWebhooks: (profile?: string) => mocks.enableWebhooks(profile),
   createWebhook: (body: unknown, profile?: string) => mocks.createWebhook(body, profile),
@@ -47,12 +54,14 @@ import { WebhooksView } from './index'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
 
-  const promise = new Promise<T>(res => {
+  const promise = new Promise<T>((res, rej) => {
     resolve = res
+    reject = rej
   })
 
-  return { promise, resolve }
+  return { promise, reject, resolve }
 }
 
 function renderView({ strictMode = false }: { strictMode?: boolean } = {}) {
@@ -175,5 +184,63 @@ describe('WebhooksView signature pin', () => {
         'alpha'
       )
     )
+  })
+})
+
+describe('WebhooksView filters', () => {
+  async function openWithStarterFilters() {
+    renderView()
+    fireEvent.click(await screen.findByRole('button', { name: /new subscription/i }))
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'slack-hook' } })
+    fireEvent.click(screen.getByRole('button', { name: /root slack messages/i }))
+  }
+
+  it.each([
+    ['422: Preview stopped: a regex check took too long on this sample. Simplify the pattern.', /simpler pattern/i],
+    ['429: Other previews are still running. Try again shortly.', /try again in a moment/i]
+  ] as const)('explains how to retry a stopped preview: %s', async (message, expected) => {
+    mocks.previewWebhookFilters.mockRejectedValueOnce(new Error(message))
+    await openWithStarterFilters()
+    fireEvent.click(screen.getByRole('button', { name: /test against sample/i }))
+    await waitFor(() =>
+      expect(mocks.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'error', message: expect.stringMatching(expected) })
+      )
+    )
+    expect(mocks.notifyError).not.toHaveBeenCalled()
+  })
+
+  it('previews on the view profile and drops a late failure once the profile switched', async () => {
+    const preview = deferred<never>()
+    mocks.previewWebhookFilters.mockReturnValue(preview.promise)
+    await openWithStarterFilters()
+
+    fireEvent.click(screen.getByRole('button', { name: /test against sample/i }))
+    expect(mocks.previewWebhookFilters).toHaveBeenCalledWith(expect.anything(), 'alpha')
+
+    act(() => $activeGatewayProfile.set('beta'))
+    await act(async () => preview.reject(new Error('502: bad gateway')))
+
+    expect(screen.queryByTestId('webhook-filter-editor')).toBeNull()
+    expect(mocks.notifyError).not.toHaveBeenCalled()
+  })
+
+  it('reports an update instead of success when the backend cannot enforce filters', async () => {
+    mocks.createWebhook.mockRejectedValue(new WebhookFiltersUnsupportedError())
+    await openWithStarterFilters()
+
+    fireEvent.click(screen.getByRole('button', { name: /^create$/i }))
+
+    await waitFor(() =>
+      expect(mocks.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'error', message: expect.stringMatching(/update hermes/i) })
+      )
+    )
+    expect(mocks.createWebhook).toHaveBeenCalledWith(
+      expect.objectContaining({ filters: expect.arrayContaining([expect.anything()]) }),
+      'alpha'
+    )
+    expect(mocks.notify).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'success' }))
+    expect(mocks.notifyError).not.toHaveBeenCalled()
   })
 })

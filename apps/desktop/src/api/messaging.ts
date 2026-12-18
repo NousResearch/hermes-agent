@@ -1,3 +1,4 @@
+import { isMissingRestEndpoint } from '@/lib/gateway-rpc'
 import type {
   MessagingCatalogInstallResponse,
   MessagingPlatformsResponse,
@@ -16,6 +17,8 @@ import type {
   WebhookCreatePayload,
   WebhookCreateResponse,
   WebhookEnableResponse,
+  WebhookFilterPreviewPayload,
+  WebhookFilterPreviewResponse,
   WebhooksResponse
 } from '@/types/webhooks'
 
@@ -239,10 +242,55 @@ export function enableWebhooks(profile?: ProfileScope): Promise<WebhookEnableRes
   })
 }
 
-export function createWebhook(body: WebhookCreatePayload, profile?: ProfileScope): Promise<WebhookCreateResponse> {
-  return hermesApi<WebhookCreateResponse>({
+/** The destination runtime predates filtered routes. Raised instead of creating the route
+ *  unfiltered: an older `/api/webhooks` ignores `filters`, so events meant to be excluded
+ *  would start runs. */
+export class WebhookFiltersUnsupportedError extends Error {
+  constructor() {
+    super('Backend does not support webhook filters')
+    this.name = 'WebhookFiltersUnsupportedError'
+  }
+}
+
+// Older runtimes answer the filtered route with 405 (it partially matches DELETE
+// /api/webhooks/{name}) or the catch-all 404.
+function isMissingFilteredRoute(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+
+  return isMissingRestEndpoint(error) || /(?:^\s*|error:\s*)405\b/i.test(message)
+}
+
+export async function createWebhook(
+  body: WebhookCreatePayload,
+  profile?: ProfileScope
+): Promise<WebhookCreateResponse> {
+  // A filtered route only goes to the route that enforces filters, never the plain create.
+  const filtered = Boolean(body.filters?.length)
+
+  try {
+    return await hermesApi<WebhookCreateResponse>({
+      ...capabilityScoped(profile),
+      path: filtered ? '/api/webhooks/filtered' : '/api/webhooks',
+      method: 'POST',
+      body
+    })
+  } catch (error) {
+    if (filtered && isMissingFilteredRoute(error)) {
+      throw new WebhookFiltersUnsupportedError()
+    }
+
+    throw error
+  }
+}
+
+// Dry run through the gateway matcher, on the same backend the route will be created on.
+export function previewWebhookFilters(
+  body: WebhookFilterPreviewPayload,
+  profile?: ProfileScope
+): Promise<WebhookFilterPreviewResponse> {
+  return hermesApi<WebhookFilterPreviewResponse>({
     ...capabilityScoped(profile),
-    path: '/api/webhooks',
+    path: '/api/webhooks/preview-filters',
     method: 'POST',
     body
   })

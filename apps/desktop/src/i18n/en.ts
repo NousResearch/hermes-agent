@@ -44,6 +44,7 @@ import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
 import { enUpdateWait } from './en_update_wait'
+import { enWebhookFilters } from './en_webhook_filters'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import type { Translations } from './types'
 
@@ -3017,6 +3018,7 @@ export const en: Translations = {
     created: 'Created',
     createFailed: (detail: string) => `Failed to create: ${detail}`,
     copy: 'Copy',
+    filters: enWebhookFilters,
     deliverOptions: {
       log: 'Log',
       telegram: 'Telegram',

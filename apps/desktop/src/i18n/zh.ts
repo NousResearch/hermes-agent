@@ -34,6 +34,7 @@ import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
+import { zhWebhookFilters } from './zh_webhook_filters'
 
 export const zhOverrides = {
   githubPrLink: {
@@ -3005,6 +3006,7 @@ export const zhOverrides = {
     created: '已创建',
     createFailed: (detail: string) => `创建失败：${detail}`,
     copy: '复制',
+    filters: zhWebhookFilters,
     deliverOptions: {
       log: '日志',
       telegram: 'Telegram',

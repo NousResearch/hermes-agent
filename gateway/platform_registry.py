@@ -17,7 +17,7 @@ from typing import Any, Awaitable, Callable, Optional, Sequence
 
 from gateway.platform_adapter import (
     AdapterFactory, ApprovalCard, Attachment, ChatInfo, ClarifyCard, Dispatch, Inbound, Media, Outbound,
-    PlatformAdapter, Receipt,
+    PlatformAdapter, Receipt, ReportFailure,
 )
 from hermes_constants import hermes_home_key
 

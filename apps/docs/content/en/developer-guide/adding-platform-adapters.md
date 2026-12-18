@@ -60,7 +60,10 @@ def register(ctx):
 
 `MyTransport(config)` owns one account connection. Implement four async methods:
 
-- `connect(dispatch, *, is_reconnect)` starts the listener and returns whether it connected.
+- `connect(dispatch, *, report_failure, is_reconnect)` starts the listener and returns whether it connected.
+  If the listener stops unexpectedly, await `report_failure(reason, retryable=True)` to request
+  a reconnect. Use `retryable=False` when the operator needs to intervene. Both callbacks expire
+  when the connection ends. Use a short reason without credentials.
   Await `dispatch(Inbound(...))` for each message. Use the platform's sender, chat,
   message and thread IDs. Pair each local media path with its MIME type in `Attachment`.
   The gateway builds the source and applies its existing routing and access rules.

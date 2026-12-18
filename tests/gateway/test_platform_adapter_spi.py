@@ -10,7 +10,7 @@ from approval import clarify_gateway
 from gateway.config import PlatformConfig
 from gateway.platform_registry import (
     AdapterFactory, ApprovalCard, Attachment, ChatInfo, ClarifyCard, Dispatch, Inbound, Media,
-    Outbound, PlatformEntry, Receipt, platform_registry,
+    Outbound, PlatformEntry, Receipt, ReportFailure, platform_registry,
 )
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
@@ -20,8 +20,10 @@ class Channel:
     def __init__(self) -> None:
         self.messages: list[Outbound] = []
         self.dispatch: Dispatch | None = None
+        self.failed: ReportFailure | None = None
 
-    async def connect(self, dispatch: Dispatch, *, is_reconnect: bool) -> bool:
+    async def connect(self, dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool:
+        self.failed = report_failure
         self.dispatch = dispatch
         return True
 
@@ -89,6 +91,31 @@ async def test_threaded_document_reaches_the_gateway_and_reply_keeps_its_target(
     assert not adapter.is_connected and transport.dispatch is None
     with pytest.raises(RuntimeError, match="closed"):
         await dispatch(Inbound("room", "sender", "late delivery"))
+
+
+@pytest.mark.asyncio
+async def test_listener_failure_only_retires_its_own_connection(channel: tuple[Channel, BasePlatformAdapter]) -> None:
+    transport, adapter = channel
+    failures: list[tuple[str, bool]] = []
+
+    async def recover(failed: BasePlatformAdapter) -> None:
+        failures.append((failed.fatal_error_message, failed.fatal_error_retryable))
+
+    adapter.set_fatal_error_handler(recover)
+    assert await adapter.connect()
+    report, dispatch = transport.failed, transport.dispatch
+    assert report and dispatch
+    await report("socket lost", retryable=True)
+    assert not adapter.is_connected and failures == [("socket lost", True)]
+    with pytest.raises(RuntimeError, match="closed"):
+        await dispatch(Inbound("room", "user", "late"))
+    assert await adapter.connect(is_reconnect=True)
+    await report("stale", retryable=False)
+    assert adapter.is_connected and not adapter.has_fatal_error
+    assert transport.failed
+    await transport.failed("account disabled", retryable=False)
+    assert failures == [("socket lost", True), ("account disabled", False)]
+    await adapter.disconnect()
 
 
 @pytest.mark.asyncio

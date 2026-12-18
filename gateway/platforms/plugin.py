@@ -23,9 +23,16 @@ class PluginAdapter(BasePlatformAdapter):
                 raise RuntimeError("This platform connection has closed")
             await self.receive(message)
 
+        async def report_failure(reason: str, *, retryable: bool) -> None:
+            if self._connection is not connection:
+                return
+            self._connection = None
+            self._set_fatal_error("listener_failed", reason, retryable=retryable)
+            await self._notify_fatal_error()
+
         connected = False
         try:
-            connected = await self.transport.connect(dispatch, is_reconnect=is_reconnect)
+            connected = await self.transport.connect(dispatch, report_failure=report_failure, is_reconnect=is_reconnect)
             if not connected or self._connection is not connection:
                 return False
             self._mark_connected()

@@ -909,7 +909,8 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
 
     entry.id = id
     if (id && id !== entry.grantId) {
-      entry.grantId = diskGrantId(entry.file, id)
+      diskGrantId(entry.file, id === entry.origin ? null : id)
+      entry.grantId = id
     }
 
     return true
@@ -1140,7 +1141,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
           directory: dir.path,
           file,
           id: null,
-          grantId: diskGrantId(file),
+          grantId: diskGrantId(file) ?? dir.name,
           origin: dir.name,
           sourceWatchId: null,
           watchId: null

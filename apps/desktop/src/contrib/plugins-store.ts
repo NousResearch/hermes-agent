@@ -22,7 +22,7 @@ export interface PluginRecord {
   description?: string
   /** Disk decision key, known before the module exports its runtime id. */
   folder?: string
-  /** A provisional disk row is not a runtime id. Null means no confirmed grant owner yet. */
+  /** Grant lookup for a provisional row (last known export or legacy folder name), not an id claim. */
   grantId?: null | string
   /** Sensitive doors the plugin declared (`HermesPlugin.capabilities`). */
   capabilities?: string[]

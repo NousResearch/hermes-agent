@@ -2739,10 +2739,13 @@ A disk plugin that is off — a package's desktop half nobody turned on, or a
 plugin the user switched off — is not imported at all, so none of its code runs
 (module top level included). Until it is turned on, its row shows the folder
 name but not the name, description or capabilities the module exports; turning
-it on loads the file as it is then. This placeholder does not reserve a runtime
-id. After loading a plugin, Desktop remembers its exported id for revoking
-page and folder access even if the plugin is off at the next start. The
-plugin's own `defaultEnabled: false` is
+it on loads the file as it is then. Desktop checks the folder metadata again
+on each load, including file changes. If a listed marker cannot be read, the
+plugin stays off until a successful retry, even with a saved enable choice.
+A never-imported folder does not reserve a runtime id. For page and folder
+access, Desktop uses the folder name unless it recorded a different exported
+id on a previous load. Older grants under a different id cannot be matched
+or removed until Desktop has learned that id. The plugin's own `defaultEnabled: false` is
 only known once the module is imported, so it keeps a plugin from registering,
 not from being imported.
 

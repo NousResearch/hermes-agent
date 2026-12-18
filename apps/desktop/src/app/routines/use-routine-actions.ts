@@ -7,6 +7,7 @@ import {
   getCronRunPreview,
   pauseCronJob,
   resumeCronJob,
+  runCronJobTestCopy,
   triggerCronJob
 } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -40,6 +41,9 @@ export interface RoutineActions {
   confirmReview: () => void
   /** Close the review; nothing runs. */
   cancelReview: () => void
+  /** Instead of the reviewed run: a paused copy whose results stay in Runs runs once. The routine
+   *  itself is untouched. Not a sandbox: the copy's tools act as the routine's would. */
+  runTestCopy: () => void
   pauseResume: (job: CronJob) => Promise<void>
   stop: (job: CronJob) => Promise<void>
   /** A run is in flight (ledger) or this window's Run now is still waiting on it. */
@@ -119,7 +123,24 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
     void fire(review.job, review.preview.paused)
   }
 
-  async function fire(job: CronJob, keepPaused: boolean) {
+  function runTestCopy() {
+    if (!review) {
+      return
+    }
+
+    const { job } = review
+
+    setReview(null)
+    void fireWith(job, () => runCronJobTestCopy(job.id, scopeFor(job)))
+  }
+
+  function fire(job: CronJob, keepPaused: boolean) {
+    return fireWith(job, () =>
+      keepPaused ? triggerCronJob(job.id, scopeFor(job), { keepPaused }) : triggerCronJob(job.id, scopeFor(job))
+    )
+  }
+
+  async function fireWith(job: CronJob, start: () => Promise<CronJob>) {
     const controller = triggerControllerRef.current
 
     if (!controller) {
@@ -129,10 +150,7 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
     try {
       const run = await controller.run(
         routineKey(job),
-        () =>
-          mutate(() =>
-            keepPaused ? triggerCronJob(job.id, scopeFor(job), { keepPaused }) : triggerCronJob(job.id, scopeFor(job))
-          ),
+        () => mutate(start),
         () => notify({ kind: 'info', title: c.triggerNow, message: title(job) })
       )
 
@@ -216,6 +234,7 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
     pauseResume,
     review,
     runNow,
+    runTestCopy,
     stop
   }
 }

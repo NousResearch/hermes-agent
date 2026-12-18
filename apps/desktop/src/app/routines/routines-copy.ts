@@ -164,6 +164,8 @@ export interface RoutinesCopy {
     sameAsScheduled: string
     changedSinceScheduled: string
     staysPaused: string
+    testCopy: string
+    testCopyNote: string
     wouldFail: string
     confirm: string
   }
@@ -326,6 +328,8 @@ const en: RoutinesCopy = {
     sameAsScheduled: 'Same setup as its last scheduled run.',
     changedSinceScheduled: 'The setup changed since its last scheduled run.',
     staysPaused: 'Runs once. The routine stays paused.',
+    testCopy: 'Run a test copy',
+    testCopyNote: 'Run a test copy makes a paused copy of this routine that keeps its results in Runs instead of sending them. Its tools can still change the things listed here.',
     wouldFail: 'This run would not start:',
     confirm: 'Run once'
   }
@@ -486,6 +490,8 @@ const fr: RoutinesCopy = {
     sameAsScheduled: 'Même configuration que sa dernière exécution planifiée.',
     changedSinceScheduled: 'La configuration a changé depuis sa dernière exécution planifiée.',
     staysPaused: 'Une seule exécution. La routine reste en pause.',
+    testCopy: 'Exécuter une copie de test',
+    testCopyNote: 'Une copie de test est une copie en pause de cette routine qui garde ses résultats dans Exécutions au lieu de les envoyer. Ses outils peuvent toujours modifier ce qui est listé ici.',
     wouldFail: 'Cette exécution ne démarrerait pas :',
     confirm: 'Exécuter une fois'
   }
@@ -646,6 +652,8 @@ const de: RoutinesCopy = {
     sameAsScheduled: 'Gleiche Einrichtung wie bei der letzten geplanten Ausführung.',
     changedSinceScheduled: 'Die Einrichtung hat sich seit der letzten geplanten Ausführung geändert.',
     staysPaused: 'Läuft einmal. Die Routine bleibt pausiert.',
+    testCopy: 'Testkopie ausführen',
+    testCopyNote: 'Eine Testkopie ist eine pausierte Kopie dieser Routine, die ihre Ergebnisse in Ausführungen behält, statt sie zu senden. Ihre Werkzeuge können weiterhin das hier Aufgeführte ändern.',
     wouldFail: 'Diese Ausführung würde nicht starten:',
     confirm: 'Einmal ausführen'
   }
@@ -806,6 +814,8 @@ const es: RoutinesCopy = {
     sameAsScheduled: 'La misma configuración que su última ejecución programada.',
     changedSinceScheduled: 'La configuración cambió desde su última ejecución programada.',
     staysPaused: 'Se ejecuta una vez. La rutina sigue en pausa.',
+    testCopy: 'Ejecutar una copia de prueba',
+    testCopyNote: 'Una copia de prueba es una copia en pausa de esta rutina que guarda sus resultados en Ejecuciones en lugar de enviarlos. Sus herramientas aún pueden cambiar lo que aparece aquí.',
     wouldFail: 'Esta ejecución no empezaría:',
     confirm: 'Ejecutar una vez'
   }
@@ -966,6 +976,8 @@ const ja: RoutinesCopy = {
     sameAsScheduled: '前回の予定実行と同じ設定です。',
     changedSinceScheduled: '前回の予定実行から設定が変わっています。',
     staysPaused: '1回だけ実行します。ルーティンは一時停止のままです。',
+    testCopy: 'テスト用コピーを実行',
+    testCopyNote: 'テスト用コピーは、このルーティンの一時停止中のコピーで、結果を送信せずに実行履歴に残します。ツールはここに表示されたものを引き続き変更できます。',
     wouldFail: 'この実行は開始されません:',
     confirm: '1回実行'
   }
@@ -1126,6 +1138,8 @@ const zh: RoutinesCopy = {
     sameAsScheduled: '与上次定时运行的设置相同。',
     changedSinceScheduled: '自上次定时运行以来设置已更改。',
     staysPaused: '只运行一次。例行任务保持暂停。',
+    testCopy: '运行测试副本',
+    testCopyNote: '测试副本是此例行任务的暂停副本,会把结果保留在运行记录中而不发送。它的工具仍可更改这里列出的内容。',
     wouldFail: '此次运行无法开始:',
     confirm: '运行一次'
   }
@@ -1286,6 +1300,8 @@ const zhHant: RoutinesCopy = {
     sameAsScheduled: '與上次排程執行的設定相同。',
     changedSinceScheduled: '自上次排程執行以來設定已變更。',
     staysPaused: '只執行一次。例行任務保持暫停。',
+    testCopy: '執行測試副本',
+    testCopyNote: '測試副本是此例行任務的暫停副本,會把結果保留在執行記錄中而不傳送。它的工具仍可變更這裡列出的內容。',
     wouldFail: '此次執行無法開始:',
     confirm: '執行一次'
   }
@@ -1463,6 +1479,8 @@ const ru: RoutinesCopy = {
     sameAsScheduled: 'Та же настройка, что и при последнем запуске по расписанию.',
     changedSinceScheduled: 'Настройка изменилась после последнего запуска по расписанию.',
     staysPaused: 'Запустится один раз. Задача останется на паузе.',
+    testCopy: 'Запустить тестовую копию',
+    testCopyNote: 'Тестовая копия — это приостановленная копия задачи, которая сохраняет результаты в разделе «Запуски» и никуда их не отправляет. Её инструменты по-прежнему могут менять то, что указано здесь.',
     wouldFail: 'Этот запуск не начнётся:',
     confirm: 'Запустить один раз'
   }
@@ -1623,6 +1641,8 @@ const ar: RoutinesCopy = {
     sameAsScheduled: 'الإعداد نفسه كما في آخر تشغيل مجدول.',
     changedSinceScheduled: 'تغيّر الإعداد منذ آخر تشغيل مجدول.',
     staysPaused: 'يعمل مرة واحدة. تبقى المهمة الروتينية متوقفة مؤقتًا.',
+    testCopy: 'تشغيل نسخة تجريبية',
+    testCopyNote: 'النسخة التجريبية هي نسخة متوقفة مؤقتًا من هذه المهمة الروتينية تحتفظ بنتائجها في سجل التشغيل بدلًا من إرسالها. لا تزال أدواتها قادرة على تغيير ما هو مذكور هنا.',
     wouldFail: 'لن يبدأ هذا التشغيل:',
     confirm: 'تشغيل مرة واحدة'
   }

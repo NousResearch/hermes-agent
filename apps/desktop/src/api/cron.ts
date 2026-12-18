@@ -192,6 +192,17 @@ export interface CronRunPreview {
   matches_last_scheduled: boolean | null
 }
 
+/** Makes a paused copy of the routine whose results stay in Runs (nothing is sent), runs it once
+ *  and returns the copy. The routine itself is not changed. The copy's tools are not isolated. */
+export function runCronJobTestCopy(jobId: string, scope?: CronOwnerScope): Promise<CronJob> {
+  return hermesApi<CronJob>({
+    ...cronScoped(scope),
+    path: `/api/cron/jobs/${encodeURIComponent(jobId)}/test-copy${ownerQuery(scope)}`,
+    method: 'POST',
+    timeoutMs: CRON_TRIGGER_REQUEST_TIMEOUT_MS
+  })
+}
+
 /** What Run now would start with, read without running anything. */
 export function getCronRunPreview(jobId: string, scope?: CronOwnerScope): Promise<CronRunPreview> {
   return hermesApi<CronRunPreview>({

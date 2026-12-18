@@ -4156,6 +4156,8 @@
     "redesign.routines.runReview.script",
     "redesign.routines.runReview.sendsTo",
     "redesign.routines.runReview.staysPaused",
+    "redesign.routines.runReview.testCopy",
+    "redesign.routines.runReview.testCopyNote",
     "redesign.routines.runReview.title",
     "redesign.routines.runReview.wouldFail",
     "redesign.routines.runningNow",

@@ -702,12 +702,12 @@ def _print_fetch_failure(c: Console, sources, identifier: str, meta=None, source
     # from a skill that exists.
     if meta is not None and not rate_limited and not rejected:
         src_id = getattr(source, "source_id", lambda: "the registry")()
-        c.print(f"[bold red]Error:[/] '{identifier}' is listed in the {src_id} index, "
-                f"but its files no longer exist upstream.")
+        c.print(f"[bold red]Error:[/] '{_display_value(identifier)}' is listed in the {src_id} index, "
+                "but its files no longer exist upstream.", emoji=False)
         c.print("[dim]Stale index entry: the skill was likely renamed or removed by "
                 "its author. Try `hermes skills search` for an alternative.[/]\n")
         return "stale_index"
-    c.print(f"[bold red]Error:[/] Could not download '{identifier}'.")
+    c.print(f"[bold red]Error:[/] Could not download '{_display_value(identifier)}'.", emoji=False)
     if rejected:
         c.print(f"[yellow]Hint:[/] GitHub rejected {' and '.join(rejected)} (401 Bad credentials). "
                 f"Replace or remove the token in {display_hermes_home()}/.env, or re-run [bold]gh auth login[/].")
@@ -717,8 +717,9 @@ def _print_fetch_failure(c: Console, sources, identifier: str, meta=None, source
                 "Set [bold]GITHUB_TOKEN[/] in your .env or install the [bold]gh[/] CLI and run "
                 "[bold]gh auth login[/] to raise the limit to 5,000/hr.\n")
     else:
-        c.print(f"Check the name with [bold]hermes skills search {identifier.rsplit('/', 1)[-1]}[/] "
-                "and check your internet connection. If it keeps failing, run [bold]hermes doctor[/].\n")
+        name = _display_value(identifier.rsplit('/', 1)[-1], before_tag=True)
+        c.print(f"Check the name with [bold]hermes skills search {name}[/] "
+                "and check your internet connection. If it keeps failing, run [bold]hermes doctor[/].\n", emoji=False)
     return "rate_limited" if rate_limited else "auth_rejected" if rejected else "fetch_failed"
 
 

@@ -886,6 +886,20 @@ def _stale_env(monkeypatch):
     return console, sink
 
 
+@pytest.mark.parametrize("failure", ["stale_index", "fetch_failed"])
+@pytest.mark.parametrize("name, shown", [("[one]:rocket:\\", r"[one]:rocket:\\"), ("demo", "demo")])
+def test_fetch_failure_keeps_the_resolved_identifier(failure, name, shown):
+    from hermes_cli.skills_hub import _print_fetch_failure
+
+    sink = StringIO()
+    console = Console(file=sink, width=200, color_system=None)
+    meta = object() if failure == "stale_index" else None
+    assert _print_fetch_failure(console, [], f"owner/repo/[one]/{name}", meta=meta) == failure
+    assert f"'owner/repo/[one]/{shown}'" in sink.getvalue()
+    if failure == "fetch_failed":
+        assert f"hermes skills search {shown} and check" in sink.getvalue()
+
+
 def test_do_install_stale_index_names_the_problem(monkeypatch):
     """Index hit + missing files reads as a stale entry, not a typo (#3259)."""
     from hermes_cli.skills_hub import do_install

@@ -851,7 +851,7 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
                 return f"bot-chat delivery to profile '{profile_label}' unverified: no canonical Bot Chat"
             try:  # A failure notice rides as ``diagnostic`` so the target's reply stays muted.
                 receipt = deliver_to_live_owner(home, owner, message, delivery_id=key,
-                    **({"notification_category": "diagnostic"} if for_failure else {}))
+                    notification_category="diagnostic" if for_failure else "result")
             except Exception as exc:
                 if (why := deferrable_failure(exc)) is None:
                     raise  # possibly admitted: keeps the unverified outcome

@@ -919,6 +919,59 @@ def test_live_dm_wait_honors_configured_cap_beyond_module_default(tmp_path, monk
     assert (notice["status"], notice["reply"]) == ("settled", "LATE")
 
 
+def test_live_dm_admission_pins_the_sender_wait_deadline(tmp_path, monkeypatch):
+    """The admission pins when the sender's waiter gives up (``bot_mode.live_wait_max_seconds``),
+    so the owner gateway can deliver a reply that settles after it (#125337). No cap pins none."""
+    authority = _canonical_target(monkeypatch, tmp_path)
+    monkeypatch.setattr(bot_mode_dm, "_live_wait_max_seconds", lambda: 120.0)
+    dm_file = tmp_path / "message.txt"
+    dm_file.write_text("ping", encoding="utf-8")
+    before = time.time()
+    bot_mode_dm._admit_live_dm(tmp_path, str(dm_file))
+    assert authority.calls[0][1]["reply_deadline"] == pytest.approx(before + 120, abs=10)
+
+    monkeypatch.setattr(bot_mode_dm, "_live_wait_max_seconds", lambda: 0.0)
+    dm_file = tmp_path / "uncapped.txt"
+    dm_file.write_text("ping", encoding="utf-8")
+    bot_mode_dm._admit_live_dm(tmp_path, str(dm_file))
+    assert "reply_deadline" not in authority.calls[1][1]
+
+
+def test_live_dm_waiter_exit_stamps_the_pending_receipt(tmp_path, monkeypatch):
+    """A runner that exits while the admission is pending stamps the receipt, so a reply settling
+    after it is delivered late instead of stranded (#125337). Stamping is idempotent and never
+    touches a settled receipt."""
+    from bots import live_delivery as live
+
+    _live, authority, _record = _admitted_live_dm(tmp_path, monkeypatch, "5" * 32)
+    monkeypatch.setattr(bot_mode_dm, "_live_wait_max_seconds", lambda: 0.05)
+    assert bot_mode_dm._wait_live_dm(str(tmp_path), "5" * 32) == 0
+    stamped = live.read_delivery_result(tmp_path, "5" * 32)
+    assert stamped is not None and stamped["status"] == "queued" and stamped["waiter_gone_at"]
+    assert live.note_waiter_gone(tmp_path, "5" * 32) is False  # already stamped
+    authority.settle("5" * 32, status="settled", reply="LATE")
+    settled = live.read_delivery_result(tmp_path, "5" * 32)
+    assert settled is not None and settled["status"] == "settled" and settled["reply"] == "LATE"
+    assert live.note_waiter_gone(tmp_path, "5" * 32) is False  # terminal: never stamped
+
+
+def test_live_dm_wait_that_gets_its_reply_never_stamps_the_receipt(tmp_path, monkeypatch):
+    """The waiter is alive when the reply settles: it gets the reply, and nothing stamps a receipt
+    the late path must not touch."""
+    from bots import live_delivery as live
+
+    _live, authority, record = _admitted_live_dm(tmp_path, monkeypatch, "6" * 32)
+    settling = threading.Timer(0.03, lambda: authority.settle(record["delivery_id"], status="settled", reply="PONG"))
+    settling.start()
+    try:
+        assert bot_mode_dm._wait_live_dm(str(tmp_path), record["delivery_id"]) == 0
+    finally:
+        settling.join(timeout=2)
+    receipt = live.read_delivery_result(tmp_path, "6" * 32)
+    assert receipt is not None and receipt["status"] == "settled" and receipt["reply"] == "PONG"
+    assert "waiter_gone_at" not in receipt
+
+
 @pytest.mark.parametrize("lookup", ["raises", "holds"])
 def test_live_dm_wait_is_bounded_and_never_cancels_an_admission(tmp_path, monkeypatch, capsys, lookup):
     """An authority that cannot be confirmed, or one that never settles, releases the runner with a

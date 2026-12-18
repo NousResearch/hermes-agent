@@ -644,6 +644,17 @@ async def _maybe_retry(authority, home, path, record):
     remember_receipt(authority, home, record)
 
 
+async def _deliver_late_reply(authority, home, record):
+    """The late-reply hook (#125337): a settled receipt whose sender's waiter is gone delivers
+    its answer into the sender's own Bot Chat, once. Never raises: a stranded receipt must not
+    take the settle path down with it."""
+    from gateway.session_bot_late_reply import deliver_late_reply_if_due
+    try:
+        await deliver_late_reply_if_due(authority, home, record)
+    except Exception:
+        logger.debug('Late reply hook failed for %s', record.get('delivery_id'), exc_info=True)
+
+
 async def _record_reply(authority, home, key, future):
     paused = False
     try:
@@ -663,6 +674,7 @@ async def _record_reply(authority, home, key, future):
         record.update(_delivery_result(authority, record))
         await write_receipt(home, record)
         remember_receipt(authority, home, record)
+        await _deliver_late_reply(authority, home, record)
 
 
 async def refresh_receipt(authority, home, key):
@@ -676,6 +688,7 @@ async def refresh_receipt(authority, home, key):
         await _maybe_retry(authority, home, root / f'{key}.json', record)
         await write_receipt(home, record)
         remember_receipt(authority, home, record)
+        await _deliver_late_reply(authority, home, record)
 
 
 def relay_operation(connection, operation, params):
@@ -763,6 +776,7 @@ async def recover_bot_deliveries(authority):
                 continue
             await write_receipt(home, record)
             remember_receipt(authority, home, record)
+            await _deliver_late_reply(authority, home, record)
         row = store.sessions.get_by_title('Bot Chat')
         if row is None:
             return
@@ -813,10 +827,13 @@ def _require_same_delivery(record, actor, message, author, category):
 
 
 def _delivery_params(authority, actor, params):
-    """``(home, key, message, author, category)`` of one ``deliver``/``settle`` request: the
-    delivery's full identity, validated the same way for both verbs."""
+    """``(home, key, message, author, category, reply_deadline)`` of one ``deliver``/``settle``
+    request: the delivery's full identity, validated the same way for both verbs. The sender's
+    waiter budget end (epoch seconds), when it pins one, so a reply that settles after it can be
+    delivered late (#125337); ``settle`` ignores it."""
     home = _home(authority, actor, params.get('profile'))
-    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category'}:
+    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category',
+                      'reply_deadline'}:
         raise AuthorityRefusal('invalid_params')
     from gateway.session_automation import automation_notification_metadata
     notification = automation_notification_metadata(params)
@@ -835,7 +852,12 @@ def _delivery_params(authority, actor, params):
     author = parse_turn_author(params.get('author'))
     if params.get('author') is not None and (not isinstance(params['author'], dict) or author is None):
         raise AuthorityRefusal('invalid_params')
-    return home, key, message, author, category
+    deadline = params.get('reply_deadline')
+    if deadline is not None:
+        if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or deadline <= 0:
+            raise AuthorityRefusal('invalid_params')
+        deadline = float(deadline)
+    return home, key, message, author, category, deadline
 
 
 def _refused_answer(record):
@@ -860,7 +882,7 @@ async def _receipt_answer(authority, actor, home, record, identity, retry_path=N
 
 async def _deliver(connection, params):
     authority, actor = connection.authority, connection.actor
-    home, key, message, author, category = _delivery_params(authority, actor, params)
+    home, key, message, author, category, reply_deadline = _delivery_params(authority, actor, params)
     identity = (message, author, category)
     authority._require_admission_open()
     async with mailbox_lock(authority):
@@ -883,7 +905,7 @@ async def _deliver(connection, params):
             if pinned != entry.session_id and not _moved_aside_by_this_door(authority, holder, pinned):
                 raise AuthorityRefusal('admission_conflict')
             return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
-                                notification_category=category)
+                                notification_category=category, reply_deadline=reply_deadline)
         except AuthorityRefusal as exc:
             raise await _held_by_another_writer(home, key, exc) or exc
 
@@ -914,7 +936,7 @@ async def _settle(connection, params):
     ``session:submit`` principal of the profile can settle an id it never delivered: the trust
     ``deliver`` already grants it over that id."""
     authority, actor = connection.authority, connection.actor
-    home, key, message, author, category = _delivery_params(authority, actor, params)
+    home, key, message, author, category, _ = _delivery_params(authority, actor, params)
     async with mailbox_lock(authority):
         _, record = await read_receipt(home, key)
         if record is None:
@@ -971,7 +993,7 @@ async def _held_by_another_writer(home, key, exc):
 
 
 async def _admit(authority, actor, home, root, key, message, ref, live, entry, author=None, legacy=None,
-                 notification_category='result'):
+                 notification_category='result', reply_deadline=None):
     from gateway.session_automation import automation_notification_metadata
     notification = automation_notification_metadata({'notification_category': notification_category})
     path = root / f'{key}.json'
@@ -986,6 +1008,9 @@ async def _admit(authority, actor, home, root, key, message, ref, live, entry, a
     record = dict(legacy or {}, delivery_id=key, profile_home=str(home), session_id=ref.session_id,
         principal_id=actor.subject, message=message, status='ambiguous')
     record.update(notification)
+    if reply_deadline is not None:
+        # The sender's waiter budget end: a reply settling after it is delivered late (#125337).
+        record['reply_deadline'] = reply_deadline
     if 'session:operator' in actor.capabilities:
         record['operator'] = True  # admitted on operator access: its one retry keeps it (``_maybe_retry``)
     if author is not None:

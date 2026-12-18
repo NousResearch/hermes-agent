@@ -94,6 +94,10 @@ def test_every_dead_request_reads_as_never_answered_with_its_reason():
     assert line("@beta", {"status": "settled", "reply": "x"}) == "@beta answered."
     assert line("@beta", {"status": "claimed", "target_state": "unreachable"}).startswith(
         "@beta never answered within the wait: its gateway is not reachable.")
+    # The wait lapsed, not the request: the answer is still owed and will be delivered late
+    # (#125337) — never "will NOT wake you".
+    pending = line("@beta", {"status": "claimed"})
+    assert "answer will be delivered when it lands" in pending and "will NOT wake you" not in pending
     assert "do not resend" in line("@gamma", {"status": "ambiguous", "error": "outcome unknown"})
     assert line("@gamma", {"status": "failed", "error": "x — the message was NOT sent"}).endswith("you may resend.")
     summary = bot_mode_dm_outcome.combined_summary(

@@ -625,6 +625,11 @@ class TerminalBackendSelect(BaseModel):
     backend: str
     profile: Optional[str] = None
 
+class ComputerUseAppAccess(BaseModel):
+    app: str
+    access: str  # "read" | "interact"; anything else is refused
+    profile: Optional[str] = None
+
 class DelegationBackendSelect(BaseModel):
     backend: str
     profile: Optional[str] = None

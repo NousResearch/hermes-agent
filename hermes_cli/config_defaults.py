@@ -2517,6 +2517,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Path (~ ok) to the reviewed manifest for permission_mode bounded; passed as
         # --capability-manifest. See cua.ai/docs/reference/cua-driver/permission-modes
         "capability_manifest": "",
+        # Per-app access, e.g. {Notes: read}. read = capture only: every input/focus action aimed at
+        # that app is refused in computer_use itself. interact (or no entry) = unchanged. Other values
+        # fail closed to read. Tightening applies at once; relaxing applies to new sessions.
+        "app_access": {},
         # macOS only: allow an UNSIGNED CuaDriver.app for the private-session daemon. False fails
         # closed unless signed with the official com.trycua.driver identity. Only for local driver
         # development from source.

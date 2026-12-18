@@ -74,7 +74,7 @@ def read_only_rule_for(target: Optional[str], rules: frozenset[str]) -> Optional
     return next((r for r in sorted(rules) if wanted and (r in wanted or wanted in r)), None) if wanted else None
 
 
-def _app_access_status() -> dict[str, Any]:
+def app_access_status() -> dict[str, Any]:
     read_only, unsupported = app_access_rules()
     bypass: list[str] = []
     with suppress(Exception):
@@ -142,7 +142,7 @@ def computer_use_status(driver_cmd: Optional[str] = None) -> dict[str, Any]:
     out: dict[str, Any] = {"platform": plat, "platform_supported": plat in _RUNTIME_PLATFORMS,
                            "installed": bool(binary), "version": None, "ready": None, "can_grant": plat == "darwin",
                            "checks": [], "source": None, "error": None, **{k: None for k in _BOOLS},
-                           "app_access": _app_access_status()}
+                           "app_access": app_access_status()}
     if name != DEFAULT_BACKEND:  # another driver is selected: cua-driver probes and TCC grants do not apply
         out.update(platform_supported=True, can_grant=False)
         try:

@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 381
+   "undecided": 382
   },
   "rpc": {
    "authority": 125,
@@ -398,6 +398,7 @@
   {"current_path": "hermes_cli.web_routers.skills:update_skill_content", "decision": "undecided", "handler": "PUT /api/skills/content", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:lock_skill", "decision": "undecided", "handler": "PUT /api/skills/lock", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:toggle_skill", "decision": "undecided", "handler": "PUT /api/skills/toggle", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.tools:set_computer_use_app_access", "decision": "undecided", "handler": "PUT /api/tools/computer-use/app-access", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.tools:select_terminal_backend", "decision": "undecided", "handler": "PUT /api/tools/terminal/backend", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.tools:toggle_toolset", "decision": "undecided", "handler": "PUT /api/tools/toolsets/{name}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.tools:save_toolset_env", "decision": "undecided", "handler": "PUT /api/tools/toolsets/{name}/env", "kind": "http", "ref": ""},

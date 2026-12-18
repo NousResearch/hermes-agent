@@ -24,6 +24,7 @@ from agent.notice_clear import deliver_notice_clear
 from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
+from session_rules.results import carries_clean_history
 
 logger = logging.getLogger(__name__)
 
@@ -820,6 +821,17 @@ class GatewayAgent:
             params["finite"] = True
             if launched_by_hermes_turn():  # a Hermes turn ran this `chat -q`: not a person's own request
                 params["hermes_launched"] = True
+        ceiling = getattr(self, "spend_ceiling_usd", None)
+        if ceiling is not None:
+            # This invocation's `--max-budget-usd` (agent/spend_ceiling.bind): bound to the admission it
+            # submits, never to the session, so a later resume runs under its own flags only. Its earlier
+            # turns' spend rides along (``_tally_spend``): a follow-up continues the balance.
+            params["spend_ceiling"] = {"usd": ceiling,
+                                       "require_pricing": bool(getattr(self, "spend_ceiling_strict", False)),
+                                       "spent_usd": float(getattr(self, "spend_ceiling_prior_usd", 0.0) or 0.0),
+                                       "unmetered": bool(getattr(self, "spend_ceiling_prior_unmetered", False))}
+            if getattr(self, "subagent_spend_unresolved", False):  # an abandoned in-flight subagent: refused
+                params["spend_ceiling"]["spend_unresolved"] = True
         if self.clarify_callback is not None:
             # Main's batch panel answers the clarify tool's whole question set (one ``clarify`` request).
             params["clarify_batch"] = True
@@ -1487,9 +1499,12 @@ class GatewayAgent:
         suffix = stored.get("messages") if isinstance(stored.get("messages"), list) else None
         if suffix is not None and stored.get("_compressed"):
             out["messages"] = list(suffix)
+        elif carries_clean_history(stored):
+            # A refused turn leaves the clean prefix: never rebuild the refused prompt into history.
+            out["messages"] = list(history)
         else:
             out["messages"] = history + [self._user_row(user_message)] + list(suffix or [])
-        if not suffix and out.get("final_response") and not out.get("failed"):
+        if not suffix and out.get("final_response") and not out.get("failed") and not carries_clean_history(stored):
             out["messages"].append({"role": "assistant", "content": out["final_response"]})
         out["session_id"] = self.session_id
         if (complete or {}).get("failure_reason") == "disk_full" and (complete or {}).get("warning"):
@@ -1505,8 +1520,79 @@ class GatewayAgent:
         # cumulative count, which moves per response, so an unanswered ask stays main's ``~`` estimate.
         counted = isinstance(calls, int) and not isinstance(calls, bool) and not out.get("interrupted")
         self._turn_api_calls = calls if counted else None
+        self._tally_spend(out, admitted=bool(turn.admission or receipt), stored=bool(stored))
         self._apply_usage(stored, usage, turn)
         return out
+
+    def _tally_spend(self, out, *, admitted=False, stored=True):
+        """Carry this invocation's spend into its next turn. A ceilinged turn's result reports the
+        invocation's running total (``agent/spend_ceiling.tally``); a turn that answered without one
+        (an adopted turn the gateway admitted, a worker that died) spent an unknown amount, which a
+        ``--require-pricing`` run refuses to continue past. An admitted turn with no stored result at
+        all (a lost worker settles ``unknown`` with none) counts as unmetered too: the default
+        ``api_calls`` of 0 is not a report that it made no call."""
+        if getattr(self, "spend_ceiling_usd", None) is None:
+            return
+        report = out.get("spend_ceiling")
+        spent = report.get("estimated_usd") if isinstance(report, dict) else None
+        if isinstance(spent, (int, float)) and not isinstance(spent, bool):
+            self.spend_ceiling_prior_usd = max(float(spent), float(getattr(self, "spend_ceiling_prior_usd", 0.0) or 0.0))
+            if report.get("cost_status") == "unknown" and (report.get("model_calls") or 0) > 0:
+                self.spend_ceiling_prior_unmetered = True
+        elif (out.get("api_calls") or 0) > 0 or (admitted and not stored):
+            self.spend_ceiling_prior_unmetered = True
+        if isinstance(report, dict) and report.get("spend_unresolved") is True:
+            self.subagent_spend_unresolved = True
+
+        balance = vars(self).get("_invocation_spend")
+        if balance is not None:
+            balance.spent_usd = max(balance.spent_usd, self.spend_ceiling_prior_usd)
+            balance.unmetered |= self.spend_ceiling_prior_unmetered
+            balance.unresolved |= bool(getattr(self, "subagent_spend_unresolved", False))
+
+    def _fold_settled_spend(self, settled):
+        """The gateway's balance for this connection's budgeted run (``session.stats``
+        ``invocation_spend``): it also settled the completions of work this run started, which this
+        client never ran. Only ever raises the total (a repeat read changes nothing)."""
+        if getattr(self, "spend_ceiling_usd", None) is None or not isinstance(settled, dict):
+            return
+        spent = settled.get("spent_usd")
+        if isinstance(spent, (int, float)) and not isinstance(spent, bool):
+            self.spend_ceiling_prior_usd = max(float(spent), float(getattr(self, "spend_ceiling_prior_usd", 0.0) or 0.0))
+        if settled.get("unmetered") is True:
+            self.spend_ceiling_prior_unmetered = True
+        if settled.get("spend_unresolved") is True:
+            self.subagent_spend_unresolved = True
+        balance = vars(self).get("_invocation_spend")
+        if balance is not None:
+            balance.spent_usd = max(balance.spent_usd, self.spend_ceiling_prior_usd)
+            balance.unmetered |= bool(getattr(self, "spend_ceiling_prior_unmetered", False))
+            balance.unresolved |= bool(getattr(self, "subagent_spend_unresolved", False))
+
+    def settled_spend_receipt(self, result):
+        """*result* with its spend report raised to what the gateway settled for this run by now (the
+        one-shot's final receipt). A total at or past the limit is a ceiling stop: the gateway stopped a
+        completion there. Unmetered spend under ``--require-pricing`` is a pricing stop (as
+        ``spend_ceiling.stop_before_call`` rules it, checked first), whatever the known total."""
+        report = (result or {}).get("spend_ceiling") if isinstance(result, dict) else None
+        if not isinstance(report, dict) or getattr(self, "spend_ceiling_usd", None) is None:
+            return result
+        self._refresh_stats()
+        spent = max(float(report.get("estimated_usd") or 0.0), float(getattr(self, "spend_ceiling_prior_usd", 0.0) or 0.0))
+        report = {**report, "estimated_usd": round(spent, 6)}
+        if getattr(self, "subagent_spend_unresolved", False) or report.get("spend_unresolved") is True:
+            # A subagent abandoned in flight: its spend has no known amount, on any budget (strict or not).
+            report.update(cost_status="unknown", spend_unresolved=True)
+            if not report.get("stop"):
+                report.update(stop="unpriced", cause="child_unresolved")
+        if getattr(self, "spend_ceiling_prior_unmetered", False):
+            report["cost_status"] = "unknown"
+            if not report.get("stop") and getattr(self, "spend_ceiling_strict", False):
+                report.update(stop="unpriced", cause="response_unmetered")
+        ceiling = report.get("ceiling_usd")
+        if not report.get("stop") and isinstance(ceiling, (int, float)) and spent >= ceiling:
+            report.update(stop="ceiling", overshoot_usd=round(spent - ceiling, 6))
+        return {**result, "spend_ceiling": report}
 
     def _paint_owed(self, turn, out, complete, stream_callback):
         """After a replay gap, the reply once (``owed_reply``): a reuse this terminal showed whole stays
@@ -1574,6 +1660,7 @@ class GatewayAgent:
         stats = stats.get("usage") if isinstance(stats, dict) and isinstance(stats.get("usage"), dict) else stats
         if not (isinstance(stats, dict) and isinstance(stats.get("api_calls"), int)):
             return False
+        self._fold_settled_spend(stats.get("invocation_spend"))
         if turn is None or self._owns(turn):
             self._state().apply_usage(stats)
         return True

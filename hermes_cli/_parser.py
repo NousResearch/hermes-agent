@@ -309,6 +309,15 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
         "budget so one hung call can't consume the run. Unset = off. "
         "Also configurable as agent.run_budget_seconds in config.yaml. "
         "Intended for one-shot/eval invocations with a hard ceiling."))
+    from agent.spend_ceiling import parse_ceiling
+    add("--max-budget-usd", type=parse_ceiling, default=None, metavar="USD", dest="max_budget_usd", help=(
+        "Estimated spend ceiling for this one invocation (one-shot -q/-Q runs). Checked before every "
+        "model call from the run's own usage metering; once the estimate reaches it no further call "
+        "is made and the process exits 6. The model is never changed to stay under it. Not stored in "
+        "the profile: concurrent jobs under one profile each keep their own ceiling."))
+    add("--require-pricing", action="store_true", default=False, dest="require_pricing", help=(
+        "With --max-budget-usd: refuse to start (exit 5, no model call) when the route has no known "
+        "price, and stop the run if its metering becomes unknown, instead of spending unmeasured."))
     inherited(chat_parser, "--yolo", action="store_true", default=SUPPRESS,
               help="Bypass all dangerous command approval prompts (use at your own risk)")
     inherited(chat_parser, "--pass-session-id", action="store_true", default=SUPPRESS,

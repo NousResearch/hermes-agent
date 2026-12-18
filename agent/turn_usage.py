@@ -16,9 +16,10 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.image_token_cost import calibrate_from_usage
+from agent.spend_ceiling import note_unmetered
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
-from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
+from agent.usage_pricing import estimate_usage_cost, normalize_usage, resolve_billing_route, with_served_service_tier
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -141,6 +142,22 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
+def set_response_cost_status(agent: Any, status: str, source: str) -> None:
+    """Record one response's cost status. ``session_cost_status`` is the LATEST response's; an
+    unpriced response also latches ``session_cost_unmetered`` so a later priced one never makes the
+    session total read as measured (a subagent's result entry reports it to the parent)."""
+    agent.session_cost_status, agent.session_cost_source = status, source
+    if status == "unknown":
+        agent.session_cost_unmetered = True
+        note_unmetered(agent)
+
+
+def _usage_less_cost_status(agent: Any) -> tuple[str, str]:
+    """``(status, source)`` of a response that reported no usage."""
+    route = resolve_billing_route(agent.model or "", provider=agent.provider, base_url=agent.base_url)
+    return ("included", "none") if route.billing_mode == "subscription_included" else ("unknown", "none")
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
@@ -163,6 +180,9 @@ def record_response_usage(
         _note_usage_less = getattr(compressor, "note_usage_less_response", None)
         if callable(_note_usage_less):
             _note_usage_less()
+        # This response's cost is unknown (a subscription route's is included): an earlier priced
+        # response must not stand in for it.
+        set_response_cost_status(agent, *_usage_less_cost_status(agent))
         logger.info(
             "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable%s",
             agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
@@ -322,8 +342,7 @@ def record_response_usage(
     if _cost_delta is not None:
         with session_totals_lock(agent):
             agent.session_estimated_cost_usd += _cost_delta
-    agent.session_cost_status = cost_result.status
-    agent.session_cost_source = cost_result.source
+    set_response_cost_status(agent, cost_result.status, cost_result.source)
 
     # Persist per-call token deltas for any session_id so non-CLI runs can't lose
     # accounting; gateway/session-store writes use absolute totals and safely overwrite

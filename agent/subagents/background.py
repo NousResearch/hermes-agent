@@ -26,6 +26,7 @@ from persistence.authority.coordination import (
     DELEGATION_REPLAY_MAX_AGE_SECONDS, OwnerStamp,
 )
 from agent.daemon_pool import DaemonThreadPoolExecutor
+from agent.spend_ceiling import record_producer
 from tools.context import propagate_context_to_thread
 from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
@@ -868,6 +869,7 @@ def _dispatch_admitted(
     (default: its own id); the units of one delegate_task call share the first unit's id so
     splitting a call into per-group completions never consumes more capacity than the call did."""
     worker_ledger()  # refuse unbound workers before publishing a live record
+    record_producer("delegation", delegation_id)  # whose budget its result runs under
     is_batch = goals is not None
     label = " batch" if is_batch else ""
     classify = _batch_status if is_batch else (lambda r: r.get("status") or "completed")

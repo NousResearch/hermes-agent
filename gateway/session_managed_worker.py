@@ -80,7 +80,7 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND, MACHINERY_DISPLAY_KINDS
     kind = (automation.get('display_kind') if automation else None)
     automation_kind = kind if kind in MACHINERY_DISPLAY_KINDS else INTERNAL_NOTIFICATION_DISPLAY_KIND
-    request = dict(json.loads(policy.request_json), turn_v1={
+    request: dict = dict(json.loads(policy.request_json), turn_v1={
         **({'automation_kind': automation_kind} if automation else {}),
         'finite': row['payload'].get('finite', False) or card, 'unattended': row['payload'].get('unattended') is True,
         'yolo': _session_yolo(authority, live.route, policy),
@@ -89,6 +89,15 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
         **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
     from gateway.session_worker_construct import construct_inputs
     request['construct_v1'] = construct_inputs(authority, policy, live.source.chat_id, live.source)
+    from gateway.session_cli_turn import cli_turn, turn_message_id
+    # The executing admission's bound ceiling: its own, or an attached budgeted viewer's for a gateway-admitted turn.
+    request['spend_ceiling_v1'] = cli_turn(turn_message_id(row)).get(
+        'spend_ceiling', row['payload'].get('cli_turn_v1', {}).get('spend_ceiling'))
+    # Whose budget the background work this turn starts runs under (gateway-bound, never a client field):
+    # the worker records budgeted producers durably, since its memory ends with the turn.
+    from agent.spend_ceiling import current_producer
+    if (producer := current_producer()) is not None:
+        request['producer_v1'] = list(producer)
     # This owner consumes the worker's ACTIVITY_FRAME, often enough for its wedge timeout.
     from gateway.run import _float_env
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
@@ -139,11 +148,52 @@ def worker_turn_scope(frame):
     """Child side of ``turn_v1``: bind what the in-process turn binds on the owner
     (execute_finite_admission, the route's YOLO, the committed surface), so ``chat -q``/``-z``
     never park a prompt, the session's current YOLO governs this child and a HUD / live-voice /
-    voice turn reaches the model as it does in process. Frames without it bind nothing."""
+    voice turn reaches the model as it does in process, and the producer the owner bound
+    (``producer_v1``) is the one this turn's background work records. Frames without them bind nothing."""
+    request = json.loads(frame['policy'].get('request_json') or '{}')
+    with _worker_producer_scope(request.get('producer_v1')), _turn_flags_scope(frame, request.get('turn_v1')):
+        yield
+
+
+@contextmanager
+def _worker_producer_scope(producer):
+    from agent.spend_ceiling import producer_scope, valid_producer
+    if producer is None:
+        yield
+        return
+    if not valid_producer(producer):
+        raise ValueError('invalid_managed_worker_bootstrap')
+    with producer_scope(tuple(producer)):
+        yield
+
+
+def _worker_event(authority, session_id, generation, frame):
+    """Handle non-terminal tool events and background work started by this turn."""
+    from gateway.run_turn_progress import publish_worker_tool_event
+    return worker_producer_frame(frame) or publish_worker_tool_event(authority, session_id, generation, frame)
+
+
+def worker_producer_frame(frame):
+    """Owner side of the worker's ``producer`` frame (``agent.spend_ceiling.relay_unbudgeted``): background
+    work its turn started, kept in the owner's memory, since the worker's ends with the turn. Taken only
+    while the turn this owner bound is itself unbudgeted, so a frame can never unbind budgeted work."""
+    from agent.spend_ceiling import current_producer, note_unbudgeted
+    if frame.get('type') != 'producer':
+        return False
+    key = frame.get('key')
+    if set(frame) != {'type', 'kind', 'key'} or frame['kind'] not in ('process', 'delegation') \
+            or not isinstance(key, str) or not 0 < len(key) <= 256:
+        return False
+    if current_producer() == (None, None):
+        note_unbudgeted(frame['kind'], key)
+    return True
+
+
+@contextmanager
+def _turn_flags_scope(frame, turn):
     from gateway.session_finite import finite_turn_scope
     from gateway.session_display import display_turn_scope, restore_display
     from gateway.session_surface import restore_surface, surface_turn_scope
-    turn = json.loads(frame['policy'].get('request_json') or '{}').get('turn_v1')
     if turn is None:
         yield
         return
@@ -709,7 +759,6 @@ async def _finalize_managed_refusal(authority, session_id, accepted):
 
 
 async def execute_managed(authority, ref, row, policy):
-    from gateway.run_turn_progress import publish_worker_tool_event
     # This route never passes the inbound prepare step, so the worker would read ``@`` tokens as typed.
     from gateway.session_context_refs import managed_turn_text, refused_turn_result
     _mark_spawning(authority, ref, row)
@@ -769,7 +818,7 @@ async def execute_managed(authority, ref, row, policy):
             if kind == 'delta' and set(frame) == {'type', 'text'} and isinstance(frame['text'], str):
                 authority.publish_execution(ref.session_id, row['generation'], 'message.delta', {'text': frame['text']})
                 continue
-            if publish_worker_tool_event(authority, ref.session_id, row['generation'], frame):
+            if _worker_event(authority, ref.session_id, row['generation'], frame):
                 continue
             if kind == 'result' and set(frame) == {'type', 'result'} and accepted is None:
                 try:

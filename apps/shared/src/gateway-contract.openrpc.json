@@ -12311,6 +12311,40 @@
         "title": "CanonicalSnapshotInfo",
         "type": "object"
       },
+      "CanonicalSpendCeiling": {
+        "additionalProperties": false,
+        "properties": {
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          },
+          "require_pricing": {
+            "default": false,
+            "title": "Require Pricing",
+            "type": "boolean"
+          },
+          "spent_usd": {
+            "default": 0.0,
+            "title": "Spent Usd",
+            "type": "number"
+          },
+          "unmetered": {
+            "default": false,
+            "title": "Unmetered",
+            "type": "boolean"
+          },
+          "spend_unresolved": {
+            "default": false,
+            "title": "Spend Unresolved",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "usd"
+        ],
+        "title": "CanonicalSpendCeiling",
+        "type": "object"
+      },
       "CanonicalSteerQueuedParams": {
         "additionalProperties": false,
         "properties": {
@@ -12544,6 +12578,17 @@
             "default": false,
             "title": "Clarify Batch",
             "type": "boolean"
+          },
+          "spend_ceiling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CanonicalSpendCeiling"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -24000,6 +24045,30 @@
         ],
         "title": "InterruptStatus",
         "type": "string"
+      },
+      "InvocationSpendBalance": {
+        "additionalProperties": false,
+        "properties": {
+          "spent_usd": {
+            "title": "Spent Usd",
+            "type": "number"
+          },
+          "unmetered": {
+            "title": "Unmetered",
+            "type": "boolean"
+          },
+          "spend_unresolved": {
+            "default": false,
+            "title": "Spend Unresolved",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "spent_usd",
+          "unmetered"
+        ],
+        "title": "InvocationSpendBalance",
+        "type": "object"
       },
       "KanbanRunParams": {
         "additionalProperties": false,
@@ -44194,6 +44263,17 @@
             ],
             "default": null,
             "title": "Prompt Cache Warm Until"
+          },
+          "invocation_spend": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InvocationSpendBalance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

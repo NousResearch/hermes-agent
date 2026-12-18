@@ -409,9 +409,28 @@ def _fire_subagent_stop_hooks(results, child_by_index, parent_agent) -> float:
             logger.debug("subagent_stop hook invocation failed", exc_info=True)
     return children_cost_total
 
-def _rollup_children_cost(parent_agent, children_cost_total: float) -> None:
+def _children_unmetered(results) -> bool:
+    """A child that made model calls whose cost is unknown (its own or a descendant's), or whose
+    spend is still unresolved (an abandoned worker, at zero counted calls too): its ``cost_usd`` is
+    a lower bound, never a measured amount."""
+    return any(entry.get("spend_unresolved") is True
+               or ((entry.get("api_calls") or 0) > 0 and entry.get("cost_status") == "unknown") for entry in results)
+
+
+def _rollup_children_cost(parent_agent, children_cost_total: float, unmetered: bool = False,
+                          unresolved: bool = False) -> None:
     """Fold the children's spend into the parent's session cost (source/status
-    only set when the parent had none of its own)."""
+    only set when the parent had none of its own). An unmetered child marks the
+    parent (``subagent_spend_unmetered``, reported up by its own parent's rollup)
+    and the parent's spend ceiling: unpriced child calls never read as \"estimated\".
+    An unresolved one also sets ``subagent_spend_unresolved``, which the parent's own
+    result entry carries up to every ancestor (``child_run._child_spend``)."""
+    if unresolved:
+        parent_agent.subagent_spend_unresolved = True
+    if unmetered or unresolved:
+        parent_agent.subagent_spend_unmetered = True
+        from agent.spend_ceiling import note_unmetered
+        note_unmetered(parent_agent)
     if children_cost_total <= 0.0:
         return
     try:
@@ -446,7 +465,8 @@ def _finalize_child_results(
                 entry["summary"] = parent_copy(entry["summary"], forced)
         _apply_summary_budget(results, parent_agent)
         _notify_memory_manager(results, task_list, child_by_index, parent_agent)
-        _rollup_children_cost(parent_agent, _fire_subagent_stop_hooks(results, child_by_index, parent_agent))
+        _rollup_children_cost(parent_agent, _fire_subagent_stop_hooks(results, child_by_index, parent_agent),
+                              _children_unmetered(results), any(e.get("spend_unresolved") is True for e in results))
 
 def _run_child_lifecycle(task_index: int, goal: str, child=None, parent_agent=None) -> dict[str, Any]:
     """Run one child and apply the same host lifecycle used by delegate_task."""

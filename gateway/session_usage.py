@@ -453,6 +453,9 @@ async def stats(connection, ref, params):
     live = connection.authority.sessions.get(ref.session_id)
     result = usage_stats(agent) | await asyncio.to_thread(compacted_context, connection.authority, ref, live, agent)
     result["compression_count"] = carried_compression_count(live, agent)
+    from gateway.session_cli_turn import invocation_balance
+    if (balance := invocation_balance(live, getattr(connection, "subscriptions", {}).get(ref.session_id))) is not None:
+        result["invocation_spend"] = balance  # this connection's own budgeted run only
     if agent is None:
         warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)
         if warm_until is not None:

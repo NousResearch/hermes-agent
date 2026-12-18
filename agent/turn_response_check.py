@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
+from agent.spend_ceiling import bound_ceiling, stop_before_call
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
 from agent.turn_retry_state import RouteAttemptTally
@@ -132,6 +133,25 @@ def check_api_response(
         resp_model = getattr(response, 'model', 'N/A') if response else 'N/A'
         logging.debug(f"API Response received - Model: {resp_model}, Usage: {response.usage if hasattr(response, 'usage') else 'N/A'}")
 
+    # A truncated or malformed reply may still be billable. Account before any retry or
+    # fallback can replace the response or the route that produced it.
+    def account_response():
+        nonlocal compression_attempts, _preflight_compression_blocked, _last_preflight_pressure
+        # Fold provider usage into compressor / anchors / session counters / state.db
+        # (agent/turn_usage.py). A rearmed budget also clears the preflight-block latch.
+        _usage_outcome = record_response_usage(
+            agent, response, messages=messages, api_call_count=api_call_count,
+            api_duration=api_duration, compression_attempts=compression_attempts,
+            max_compression_attempts=max_compression_attempts,
+        )
+        compression_attempts = _usage_outcome.compression_attempts
+        if _usage_outcome.rearmed:
+            _preflight_compression_blocked = False
+            _last_preflight_pressure = None
+
+    capped = bound_ceiling(agent) is not None
+    if capped:
+        account_response()
     response_invalid, error_details = validate_response_shape(agent, response)
     if response_invalid:
         _iv = retry_invalid_response(
@@ -156,9 +176,7 @@ def check_api_response(
     # voice turn's same-runtime review fork resends it (voice_turn_route.end_voice_turn_route).
     agent._accepted_wire_reasoning = getattr(agent, "_wire_reasoning_config", None)
     end_auth_episodes(agent)
-    # Every row this response becomes (truncation fragments and Codex incomplete interims are built
-    # before record_response_usage runs) is stamped with THIS response's reasoning count, never a
-    # previous response's.
+    # Stamp truncation fragments and Codex interims with this response's reasoning count.
     from agent.turn_usage import note_response_reasoning_tokens
     note_response_reasoning_tokens(agent, response)
     finish_reason = _derive_finish_reason(agent, response, messages)
@@ -175,6 +193,9 @@ def check_api_response(
             api_request_id=api_request_id, api_start_time=api_start_time, retry_count=retry_count,
             max_retries=max_retries, current_turn_user_idx=current_turn_user_idx,
             route_attempts=route_attempts,
+            # Already metered above: a ceiling this refusal reached ends the run on it. Switching first
+            # would drop the refusal and judge a strict stop on a fallback route that was never called.
+            spend_stopped=capped and stop_before_call(agent, api_call_count) is not None,
         )
         thinking_spinner = None
         active_system_prompt = _rv.active_system_prompt
@@ -204,17 +225,8 @@ def check_api_response(
         if _tv.action in ("return", "break", "continue"):
             return _verdict(_tv.action, _tv.result)
 
-    # Fold provider usage into compressor / anchors / session counters / state.db
-    # (agent/turn_usage.py). A rearmed budget also clears the preflight-block latch.
-    _usage_outcome = record_response_usage(
-        agent, response, messages=messages, api_call_count=api_call_count,
-        api_duration=api_duration, compression_attempts=compression_attempts,
-        max_compression_attempts=max_compression_attempts,
-    )
-    compression_attempts = _usage_outcome.compression_attempts
-    if _usage_outcome.rearmed:
-        _preflight_compression_blocked = False
-        _last_preflight_pressure = None
+    if not capped:
+        account_response()
     # Arm a bounded replay (smallest output cap) of THIS request before the clock's guaranteed window
     # ends, so a tool round longer than the TTL does not turn the next request into a full-price cache write.
     start_prompt_cache_warming(agent, api_kwargs, response)

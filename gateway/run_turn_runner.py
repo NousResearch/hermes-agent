@@ -1609,6 +1609,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Set every turn (None clears it): a cached agent must not keep a login failure that resolved.
         from agent.primary_auth_fallback import attach_primary_auth_failure
         attach_primary_auth_failure(agent, pending_primary_auth)
+        from gateway.session_cli_turn import bind_turn_spend_ceiling
+        # Every turn: a cached agent never keeps an earlier run's ceiling. A runtime that cannot enforce
+        # it (codex app-server) refuses the turn here, before anything is sent.
+        ceiling_refusal = bind_turn_spend_ceiling(self, agent)
         self._wire_turn_agent_callbacks(agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim)
         from gateway.run_turn_progress import local_viewer_turn
         local_sinks = None
@@ -1631,8 +1635,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from gateway.session_sudo_prompt import sudo_prompt_scope
             from gateway.session_vault_prompt import vault_prompt_scope
             with sudo_prompt_scope(self, agent), secret_prompt_scope(self, agent), vault_prompt_scope(self, agent):
-                result = run_classic_cli_turn(self, lambda: self._run_conversation_with_approval(
-                    agent, agent_history, observed_group_context, persist_msg, persist_ts))
+                result = run_classic_cli_turn(self, lambda: {**ceiling_refusal, "messages": list(agent_history or ())}
+                    if ceiling_refusal else self._run_conversation_with_approval(
+                        agent, agent_history, observed_group_context, persist_msg, persist_ts))
         finally:
             user_device_bridge.release_turn(device_token)
             if local_sinks is not None:
@@ -1687,6 +1692,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             "error": result.get("error"),
             **{key: result[key] for key in ("silence_turn_id",) if key in result},
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
+            # The ceiling report (agent/spend_ceiling): every viewer's one-shot exit code and receipt read it,
+            # not only the classic CLI's raw-result passthrough (TUI / Desktop `--max-budget-usd` runs).
+            **({"spend_ceiling": result["spend_ceiling"]} if result.get("spend_ceiling") else {}),
             "compression_exhausted": result.get("compression_exhausted", False),
             "compression_deferred": result.get("compression_deferred", False),
             "tools": ctx.tools_holder[0] or [],
@@ -1697,6 +1705,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # The loop's proven current-turn row (``export_current_turn_boundary``) for the same `messages`: the
             # stored receipt cuts there instead of re-guessing from text (multimodal or rewritten input + a nudge).
             **({"current_turn_user_idx": result["current_turn_user_idx"]} if "current_turn_user_idx" in result else {}),
+            # The refused run's starting row: owner cleanup rewinds exactly that turn, never the newest
+            # user row (a mid-turn /steer appends one after the real turn start).
+            **({"refused_turn_boundary_row_id": result["refused_turn_boundary_row_id"]}
+               if result.get("refused_turn_boundary_row_id") is not None else {}),
             **usage,
             **({"persisted_turn": persisted_turn} if persisted_turn else {}),
         }

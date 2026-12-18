@@ -35,7 +35,7 @@ RESULT_FIELDS = ('final_response', 'failed', 'interrupted', 'completed', 'partia
                  'estimated_cost_usd', 'cost_status', 'cost_source', 'service_tier', 'failure_reason',
                  'session_id', 'requested_model', 'served_model', '_turn_input_tokens', '_turn_output_tokens',
                  'failure_retryable', 'failure_resets_at', 'auth_kind', 'billing_block', 'free_tier', 'free_plan_limit', 'usage_window_message',
-                 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id')
+                 'refused_turn_boundary_row_id', 'pending_steer', 'spend_ceiling', 'silence_turn_id')
 # Person-authored text kept whole (``MAX_FRAME`` bounds the frame): a cut leftover /steer is a lost one.
 _WHOLE_TEXT = ('final_response', 'pending_steer')
 # The structured fields and their allowed keys: ``billing_block`` (``agent/billing_links.BillingBlock``
@@ -44,7 +44,9 @@ _WHOLE_TEXT = ('final_response', 'pending_steer')
 # ``agent.error_surface.build_error_surface_from_result`` reads for the owner's error card.
 BILLING_FIELDS = ('provider', 'provider_label', 'model', 'billing_url', 'is_nous', 'message', 'unverified')
 STRUCTURED_FIELDS = {'billing_block': BILLING_FIELDS, 'free_tier': ('kind', 'message'),
-                     'free_plan_limit': ('org_id', 'billing_url')}
+                     'free_plan_limit': ('org_id', 'billing_url'),
+                     'spend_ceiling': ('stop', 'cause', 'ceiling_usd', 'estimated_usd', 'model_calls',
+                                       'overshoot_usd', 'cost_status', 'model', 'api_mode', 'spend_unresolved')}
 
 
 def _scalar(value):
@@ -158,8 +160,8 @@ class WorkerChannel:
         self.stream = stream
         self.lock = threading.Lock()
 
-    def send(self, kind, **payload):
-        data = encode_frame({'type': kind, **payload})
+    def send(self, frame_type, **payload):
+        data = encode_frame({'type': frame_type, **payload})
         with self.lock:
             self.stream.write(data)
             self.stream.flush()
@@ -445,8 +447,11 @@ def execute(frame, channel, controls_in=None):
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity
+    from agent.spend_ceiling import relay_unbudgeted
     try:
-        with policy_scope(policy, home=frame['home']):
+        # Unbudgeted background work this turn starts is remembered by the owner (this memory ends with the turn).
+        with policy_scope(policy, home=frame['home']), \
+                relay_unbudgeted(lambda kind, key: channel.send('producer', kind=kind, key=key)):
             agent = _construct_agent(frame, AIAgent, policy, model=policy.model, provider=policy.provider, base_url=policy.base_url,
                 api_key=frame['api_key'], session_db=store, session_id=scope['session_id'],
                 # delegate_task stays offered: each child is reserved by the owner under this
@@ -525,7 +530,14 @@ def _construct_agent(frame, factory, policy, **kwargs):
     still books the one-shot exit mapping (quota wall 75, re-login 78) before the crash."""
     try:
         from gateway.session_worker_construct import worker_route
-        return factory(**{**kwargs, **worker_route(policy, kwargs)})
+        agent = factory(**{**kwargs, **worker_route(policy, kwargs)})
+        ceiling = json.loads(frame['policy'].get('request_json') or '{}').get('spend_ceiling_v1')
+        if ceiling:
+            from agent.spend_ceiling import bind
+            bind(agent, ceiling['usd'], ceiling['require_pricing'], ceiling.get('spent_usd', 0.0),
+                 bool(ceiling.get('unmetered')), unattributed=bool(ceiling.get('unattributed')),
+                 unresolved=bool(ceiling.get('spend_unresolved')))
+        return agent
     except Exception as exc:
         from gateway.session_kanban import record_start_failure
         record_start_failure(frame, exc)

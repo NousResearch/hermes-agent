@@ -37,6 +37,7 @@ from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
+from agent.iteration_budget import summary_attempts
 from agent.reasoning_effort import clamp_config_to_levels
 from agent.turn_context import substitute_api_content
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
@@ -2121,7 +2122,9 @@ def _managed_summary_call(agent, api_request_id: str, request, callback, *, retr
     )
 
 
-def _summary_text(agent, response, **normalize_kwargs) -> str:
+def _summary_text(agent, response, account=None, **normalize_kwargs) -> str:
+    if account is not None:
+        account(response)  # every reply that came back is a paid call, an unusable one included
     if is_router_timeout_shim(response):
         # Router failure in a 200 envelope (#68396): an empty summary takes the retry slot.
         logger.warning("Iteration summary returned a router timeout shim; retrying")
@@ -2134,7 +2137,7 @@ def _summary_text(agent, response, **normalize_kwargs) -> str:
     return (normalized.content or "").strip()
 
 
-def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
+def _codex_summary_attempt(agent, api_messages: list, api_request_id: str, account=None):
     def _attempt(retry_count: int) -> str:
         from agent.transports.video_read import frames_only
         with frames_only():  # no tools below, so no video_read: videos go as their frames groups
@@ -2146,11 +2149,11 @@ def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
         # Route through the same seam as normal Codex turns: a direct _run_codex_stream
         # bypasses the stale/TTFB watchdogs, interrupt handling and client cleanup, so an
         # unattended cron summary could wedge forever (#70943).
-        return _summary_text(agent, agent._interruptible_api_call(codex_kwargs))
+        return _summary_text(agent, agent._interruptible_api_call(codex_kwargs), account=account)
     return _attempt
 
 
-def _anthropic_summary_attempt(agent, api_messages: list, api_request_id: str):
+def _anthropic_summary_attempt(agent, api_messages: list, api_request_id: str, account=None):
     def _attempt(retry_count: int) -> str:
         ant_kw = agent._get_transport().build_kwargs(
             model=agent.model, messages=prepare_audio_for_route(agent, api_messages), tools=None, max_tokens=agent.max_tokens,
@@ -2159,11 +2162,11 @@ def _anthropic_summary_attempt(agent, api_messages: list, api_request_id: str):
         ant_kw = _merge_nous_portal_messages_extra_body(agent, ant_kw, api_messages)
         response = _managed_summary_call(
             agent, api_request_id, ant_kw, agent._interruptible_api_call, retry_count=retry_count)
-        return _summary_text(agent, response, strip_tool_prefix=agent._is_anthropic_oauth)
+        return _summary_text(agent, response, account, strip_tool_prefix=agent._is_anthropic_oauth)
     return _attempt
 
 
-def _chat_summary_attempt(agent, api_messages: list, api_request_id: str):
+def _chat_summary_attempt(agent, api_messages: list, api_request_id: str, account=None):
     # Same kwargs builder as the main loop so the summary keeps the cached prefix (tools,
     # prompt_cache_key, xAI alias, Moonshot sanitization). Do not omit tools or force
     # tool_choice="none" here: SGLang renders the prompt with tools=None in that mode and the KV
@@ -2182,7 +2185,7 @@ def _chat_summary_attempt(agent, api_messages: list, api_request_id: str):
         response = _managed_summary_call(
             agent, api_request_id, summary_kwargs, agent._interruptible_api_call,
             retry_count=retry_count)
-        return _summary_text(agent, response)
+        return _summary_text(agent, response, account)
     return _attempt
 
 
@@ -2193,8 +2196,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
     """Request a summary when max iterations are reached. Returns the final response text."""
     warning = f"⚠️  Reached maximum iterations ({agent.max_iterations}). Requesting summary..."
     if getattr(agent, "suppress_status_output", False):
-        # Strict machine-readable mode (-Q, oneshot): keep diagnostics off stdout. quiet_mode is
-        # NOT the gate — the interactive CLI runs quiet_mode=True by default and must see this (#93220 class).
+        # Only machine-readable mode needs clean stdout; interactive CLI also sets quiet_mode.
         logger.warning(warning)
     else:
         agent._safe_print(warning, diagnostic=True)
@@ -2202,20 +2204,19 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
     summary_api_request_id = f"iteration-summary:{uuid.uuid4()}"
     summary_call_outcome = "failed"
 
-    # Shared constant so compaction recognizers can identify this runtime nudge by its stable
-    # content after SessionDB projection strips metadata flags.
+    # Compaction recognizes the nudge by content after storage strips metadata.
     from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
     nudge = append_message(messages, {"role": "user", "content": MAX_ITERATIONS_SUMMARY_REQUEST})
 
     try:
         api_messages = _iteration_summary_api_messages(agent, messages)
         build_attempt = _SUMMARY_ATTEMPT_BUILDERS.get(agent.api_mode, _chat_summary_attempt)
-        attempt = build_attempt(agent, api_messages, summary_api_request_id)
-
-        # One retry on an empty summary; a summary empty once its <think> block is stripped is NOT retried.
         final_response = _EMPTY_SUMMARY_RESPONSE
-        for retry_count in (0, 1):
-            text = attempt(retry_count)
+        for text, refusal in summary_attempts(agent, messages, api_call_count, build_attempt, api_messages,
+                                               summary_api_request_id):
+            if refusal is not None:
+                final_response = refusal
+                break
             if not text:
                 continue
             if "<think>" in text:
@@ -2227,8 +2228,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
             break
 
     except InterruptedError:
-        # Cancellation is not a summary failure: drop the unanswered nudge and let the
-        # finalizer end the turn as interrupted so the pending message is requeued.
+        # Drop the unanswered nudge so the finalizer can requeue the interrupted message.
         summary_call_outcome = "cancelled"
         if messages and messages[-1] is nudge:
             messages.pop()

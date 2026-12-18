@@ -1,5 +1,6 @@
 """``latest_admission`` on SQLite: one newest-first cursor per status, merged by ``seq``, read only as far as the first
-row carrying the marker, every cursor closed inside its one read context."""
+row carrying the marker, every cursor closed inside its one read context. ``has_budgeted_run``: one indexed existence
+probe, the payload JSON read inside SQLite."""
 
 from __future__ import annotations
 
@@ -100,3 +101,24 @@ def test_latest_admission_without_a_match_reads_the_whole_session_and_closes_eve
         assert store.admissions.latest_admission(session_id="s1", payload_marker="absent") is None
     assert (probe["reads"], len(probe["cursors"]), probe["rows"]) == (1, 4, _OLDER + 2)
     assert probe["open_at_exit"] == 0
+
+def _budget_history(db, epoch):
+    """s1: ``_OLDER`` cancelled plain rows, then one cancelled budgeted row; s2: plain rows only."""
+    _history(db, epoch)
+    budgeted = admit(db, "s1", "budgeted", payload={"cli_turn_v1": {"spend_ceiling": {"usd": 1.0}}})
+    db.store.admissions.cancel(epoch=epoch, admission_id=budgeted["admission_id"])
+    return budgeted
+
+
+def test_has_budgeted_run_is_one_indexed_existence_probe(seeded):
+    _path, store, _budgeted = seeded(_budget_history)
+    holder = store.holder()
+    with _counted_reads(holder) as probe:
+        assert store.admissions.has_budgeted_run(session_id="s1") is True
+        assert store.admissions.has_budgeted_run(session_id="s2") is False
+    # One read each; the session's history never leaves SQLite (the probe walks only the session's index range).
+    assert probe["reads"] == 2
+    from persistence.sqlite.authority._admission_store import _BUDGETED_SQL
+    with holder._read_ctx() as conn:
+        plan = " ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + _BUDGETED_SQL, ("s1",)))
+    assert "session_admissions_pending (target_session_id=?)" in plan, plan

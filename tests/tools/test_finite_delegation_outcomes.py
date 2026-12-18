@@ -264,6 +264,18 @@ def test_owner_finite_scope_overrides_history_without_leaking(harness, monkeypat
     assert _resolve_async_wake_sid("history", True) is None
 
 
+def test_budgeted_completion_joins_children_even_on_an_interactive_session(harness, monkeypatch):
+    from agent.spend_ceiling import producer_scope
+    from gateway.session_finite import finite_turn_scope
+
+    _, _, dispatch = harness
+    monkeypatch.delenv("HERMES_SINGLE_QUERY_SESSION", raising=False)
+    sc.set_session_vars(async_delivery=True)
+    with finite_turn_scope(False), producer_scope(("budgeted-run", 1.0)):
+        result = dispatch("completed", "error")
+    _joined(result, ["completed", "error"])
+
+
 def test_oneshot_started_session_joins_children_on_an_interactive_turn(harness, monkeypatch):
     """A ``chat -q`` session resumed interactively keeps its pinned one-shot ``delegate_task`` schema ("joined in
     this call", no list/steer/stop), so an interactive (finite=False) turn must still join, never detach."""

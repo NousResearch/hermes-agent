@@ -34,6 +34,12 @@ def _compaction_candidate(row: Mapping[str, Any]) -> bool:
     return inline or history or audio
 
 
+def _budgeted(payload: Any) -> bool:
+    """A truthy ``cli_turn_v1.spend_ceiling``, or a truthy ``cli_turn_v1`` that is not an object (fail closed)."""
+    turn = payload.get("cli_turn_v1") if isinstance(payload, dict) else None
+    return bool(turn.get("spend_ceiling")) if isinstance(turn, dict) else bool(turn)
+
+
 def _webhook_source(payload: Any) -> Mapping[str, Any] | None:
     native = payload.get("native_text_v1") if isinstance(payload, dict) else None
     source = native.get("source") if isinstance(native, dict) else None
@@ -111,6 +117,9 @@ class AdmissionReadsMixin:
         targets = set(session_ids)
         return any((not targets or r["target_session_id"] in targets) and (statuses is None or r["status"] in statuses)
                    for r in self._committed()["admissions"].values())
+
+    def has_budgeted_run(self, *, session_id: str) -> bool:
+        return any(_budgeted(r["payload"]) for r in rows.session_rows(self._committed(), session_id))
 
     def ledger_busy(self, session_id: str, target: str) -> bool:
         authority = self._committed()

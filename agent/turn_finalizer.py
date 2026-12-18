@@ -22,6 +22,7 @@ from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
 from agent.review_signals import build_review_signals, skill_review_due
 from agent.served_model import result_model_fields
+from agent.spend_ceiling import session_call_count, stop_before_call, summary_spend, tally as spend_tally
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
 # returned/live history to avoid role-alternation breaks; the assistant response is
@@ -135,12 +136,32 @@ def _stamp_unsaved(agent, result: dict, saved) -> None:
     result.setdefault("warning", unsaved_reply_notice(cause))
 
 
+def _turn_completed(
+    agent, final_response, failed, interrupted, api_call_count, _turn_exit_reason, spend_ceiling_report,
+) -> bool:
+    """A turn completed: it has a reply, did not fail or get interrupted, was not stopped by the
+    invocation's spend ceiling, and stayed under the turn limit (or ended on a text response)."""
+    return (
+        final_response is not None
+        and not failed
+        and not interrupted
+        and spend_ceiling_report is None
+        and (api_call_count < agent.max_iterations or str(_turn_exit_reason).startswith("text_response("))
+    )
+
+
+def _spend_fields(agent, calls, stop_report):
+    report = stop_report or spend_tally(agent, calls)
+    return {"spend_ceiling": report} if report is not None else {}
+
+
 def _resolve_budget_fallback(
     agent, *, final_response, api_call_count, interrupted, failed, messages, _turn_exit_reason,
     _pending_verification_response, _pending_verification_response_previewed, logger,
-) -> tuple[Any, Any, bool, Any]:
+    spend_ceiling_report=None,
+) -> tuple[Any, Any, bool, Any, Any]:
     """Iteration-budget exhaustion. Returns ``(final_response, _turn_exit_reason,
-    preserved_verification_fallback, interrupted)``."""
+    preserved_verification_fallback, interrupted, spend_ceiling_report)``."""
     budget_exhausted = (
         api_call_count >= agent.max_iterations or agent.iteration_budget.remaining <= 0
     )
@@ -161,6 +182,9 @@ def _resolve_budget_fallback(
                 # Reuses the candidate the user already saw sealed as an interim (#130396).
                 agent._reused_response_text = final_response
             preserved_verification_fallback = True
+        elif (stop := stop_before_call(agent, api_call_count)) is not None:
+            # The summary is a paid model call too: the invocation's spend ceiling stops it.
+            _turn_exit_reason, final_response, spend_ceiling_report = stop
         else:
             # _handle_max_iterations makes one extra toolless request for a summary.
             agent._emit_diagnostic_status(
@@ -206,7 +230,7 @@ def _resolve_budget_fallback(
     # closed it — the CAS invariant in ``_end_run`` (``WHERE ended_at IS NULL``) guarantees idempotence.
     if _kanban_task:
         _record_kanban_budget_exhausted(_kanban_task, api_call_count, agent.max_iterations, logger)
-    return final_response, _turn_exit_reason, preserved_verification_fallback, interrupted
+    return final_response, _turn_exit_reason, preserved_verification_fallback, interrupted, spend_ceiling_report
 
 
 def _rollback_interrupted_preflight_display(agent, interrupted) -> None:
@@ -642,10 +666,12 @@ def public_pre_transform(agent, pre_transform: Optional[Any]) -> Optional[Any]:
 
 def _mirror_turn_to_memory(
     agent, *, original_user_message, final_response, interrupted, messages, review_memory, review_skills, vetoed,
+    spend_stopped=False,
 ) -> None:
     """External-memory sync (+ next prefetch), then the background memory/skill review. A prompt a
-    ``pre_llm_call`` hook vetoed never leaves the host, so neither runs for that turn."""
-    if vetoed:
+    ``pre_llm_call`` hook vetoed never leaves the host, so neither runs for that turn. Nor after a
+    spend-ceiling stop: a provider's sync and the review are calls the ceiling cannot meter."""
+    if vetoed or spend_stopped:
         return
     agent._sync_external_memory_for_turn(
         original_user_message=original_user_message, final_response=final_response,
@@ -692,23 +718,30 @@ def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
     _turn_exit_reason, _pending_verification_response=None,
-    _pending_verification_response_previewed=False,
+    _pending_verification_response_previewed=False, spend_ceiling_report=None,
 ):
-    """Run the post-loop finalization and return the turn ``result`` dict."""
+    """Run the post-loop finalization and return the turn ``result`` dict. ``spend_ceiling_report``
+    (agent/spend_ceiling.py) marks a turn the invocation's spend ceiling stopped: never completed."""
     from agent.conversation_loop import logger
     from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON
 
     vetoed = _turn_exit_reason == PRE_LLM_BLOCK_EXIT_REASON  # a pre_llm_call block: no model call at all
 
     agent._empty_response_retry_hint = None
-    final_response, _turn_exit_reason, preserved_verification_fallback, interrupted = _resolve_budget_fallback(
+    before_summary = session_call_count(agent)
+    (final_response, _turn_exit_reason, preserved_verification_fallback, interrupted,
+     spend_ceiling_report) = _resolve_budget_fallback(
         agent, final_response=final_response, api_call_count=api_call_count,
         interrupted=interrupted, failed=failed, messages=messages,
         _turn_exit_reason=_turn_exit_reason,
         _pending_verification_response=_pending_verification_response,
         _pending_verification_response_previewed=_pending_verification_response_previewed,
-        logger=logger,
+        logger=logger, spend_ceiling_report=spend_ceiling_report,
     )
+
+    spend_calls, stop = summary_spend(agent, before_summary, api_call_count, interrupted)
+    outcome = _turn_exit_reason, final_response, spend_ceiling_report
+    _turn_exit_reason, final_response, spend_ceiling_report = stop or outcome
 
     # A non-interrupted turn that fell out of the loop after a tool result, with no
     # follow-up assistant text, is the Desktop/TUI "silent stop" (#55316, #54756): the
@@ -755,11 +788,8 @@ def finalize_turn(
 
     # Sibling producers (``turn_recovery``, ``codex_runtime``) return ``completed=False`` for an
     # interrupted turn; the gateway stream gate and the API run status rely on that contract.
-    completed = (
-        final_response is not None
-        and not failed
-        and not interrupted
-        and (api_call_count < agent.max_iterations or str(_turn_exit_reason).startswith("text_response("))
+    completed = _turn_completed(
+        agent, final_response, failed, interrupted, api_call_count, _turn_exit_reason, spend_ceiling_report,
     )
 
     _rollback_interrupted_preflight_display(agent, interrupted)
@@ -899,6 +929,9 @@ def finalize_turn(
             (getattr(agent, "request_overrides", {}) or {}).get("extra_body") or {}
         ).get("service_tier"),
         "session_id": agent.session_id,
+        # The invocation's spend-ceiling stop (agent/spend_ceiling.py), read for the one-shot exit code;
+        # without a stop, its running total, which the client carries into the invocation's next turn.
+        **_spend_fields(agent, spend_calls, spend_ceiling_report),
     }
     if agent._tool_guardrail_halt_decision is not None:
         result["guardrail"] = agent._tool_guardrail_halt_decision.to_metadata()
@@ -942,7 +975,7 @@ def finalize_turn(
     _mirror_turn_to_memory(
         agent, original_user_message=original_user_message, final_response=final_response,
         interrupted=interrupted, messages=messages, review_memory=_should_review_memory,
-        review_skills=_should_review_skills, vetoed=vetoed,
+        review_skills=_should_review_skills, vetoed=vetoed, spend_stopped=spend_ceiling_report is not None,
     )
 
     # compression.prepare_ahead (default on): near the trigger, write the next compaction summary

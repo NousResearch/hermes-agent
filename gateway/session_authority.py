@@ -25,7 +25,9 @@ from gateway.session_events import READ_THEN_LOCK_READS, SessionEvents
 from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
-from gateway.session_persistence import authority_persistence
+from gateway.session_persistence import (
+    authority_persistence, backfill_compression_created_sources, backfill_legacy_session_owners,
+)
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
 from gateway.user_device_bridge import note_connection as note_device_connection
 from agent.stream_diag import TurnTrace, park_turn_trace
@@ -78,6 +80,14 @@ class LiveSession:
     pause_notified: bool = False
     # Failed-delegation wakes run in a row with no viewer (session_completion_notes.UNATTENDED_WAKE_LIMIT).
     unattended_wakes: int = 0
+    # Only the subscription that submitted an admitted, budgeted turn owns this marker.
+    # Value: that run's limit and the gateway-held balance of the turns it owns (its own and the
+    # completions of work it started, ``session_cli_turn.attached_spend_row``).
+    spend_limits: dict[str, dict] = field(default_factory=dict)
+    # Budgeted admission id -> the subscription that submitted it (the producer of what it starts).
+    spend_owners: dict[str, str] = field(default_factory=dict)
+    # This session ever admitted a budgeted run (``session_cli_turn.had_budgeted_run``); None until read.
+    budgeted_run: bool | None = None
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Held by the FIFO claim and by compress across its summarization (LOCAL compress runs outside
     # ``mutation_lock`` so admissions are not parked behind an LLM call; messaging /compress holds
@@ -508,6 +518,8 @@ class SessionAuthority:
         for subscription, member in list(live.subscribers.items()):
             if self.events.get(member.transport_id) is transport:
                 del live.subscribers[subscription]
+                from gateway.session_cli_turn import drop_spend_subscription
+                drop_spend_subscription(live, subscription)
         from gateway.session_presence import detached
         detached(self, transport, session_id)
 
@@ -517,6 +529,8 @@ class SessionAuthority:
                 if live.subscribers[subscription_id] != actor:
                     raise AuthorityRefusal('permission_denied')
                 del live.subscribers[subscription_id]
+                from gateway.session_cli_turn import drop_spend_subscription
+                drop_spend_subscription(live, subscription_id)
                 transport = self.events.get(actor.transport_id)
                 if transport is not None:
                     live.event_stream.fanout.detach(transport)
@@ -1043,7 +1057,7 @@ class SessionAuthority:
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
                 'voice_turn', 'voice_aside', 'display_kind', 'title_preview', 'turn_author', 'api_text', 'model_override',
-                'clarify_batch', 'client'}
+                'clarify_batch', 'spend_ceiling', 'client'}
                 or not isinstance(request.payload['text'], str)):
             raise AuthorityRefusal('invalid_params')
         from gateway.session_ingress_media import admit_attachments
@@ -1063,7 +1077,10 @@ class SessionAuthority:
                    **admit_attachments(request.payload.get('attachments'), admitted=admitted)}
         if _kanban_card is not None:
             payload['kanban_card_v1'] = _kanban_card
-        source = self.sessions[request.ref.session_id].source
+        live = self.sessions[request.ref.session_id]
+        ceiling = (payload.get('cli_turn_v1') or {}).get('spend_ceiling')
+        subscription = next((sid for sid, member in live.subscribers.items() if member == actor), None) if ceiling else None
+        source = live.source
         from gateway.owner_identity import same_owner
         if source is not None and not same_owner(source.user_id, actor.subject):
             # Durable server authorization, not a client payload field. The original
@@ -1088,6 +1105,11 @@ class SessionAuthority:
 
         async def admitted(result):
             row, created = result
+            # The write can outlive a detach. Never attach a refused retry or a previous
+            # connection's budget to a new subscription for the same actor.
+            if created and row and ceiling:
+                from gateway.session_cli_turn import note_budgeted_admission
+                note_budgeted_admission(self, request.ref, live, subscription, row['admission_id'], ceiling)
             if created and _trace is not None and row is not None:
                 park_turn_trace(row['admission_id'], _trace.mark('admitted'))
             if resumes_hold and created:
@@ -1903,47 +1925,6 @@ class SessionAuthority:
         if released is not None and not (self.runner._draining or self.retiring):
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(released.wait(), _MARKER_RELEASE_WAIT_S)
-
-
-def backfill_legacy_session_owners(store):
-    """Stamp this store's own profile onto pre-ownership NULL rows (#94724).
-
-    The owner is the only writer while it holds the profile, so the offline REST backfill is
-    refused for as long as it runs; doing it here is what migrates an upgraded install. Idempotent
-    and never overwrites an owner, so every start runs it. A store outside the profile tree has
-    no derivable owner and keeps NULL. *store* is the profile's storage interface handle.
-    """
-    import logging
-    from persistence_assembly import store_location
-    stamp = store.sessions.store_owner()
-    if not stamp:
-        return 0
-    try:
-        stamped = store.sessions.backfill_session_owners(stamp=stamp)
-    except Exception:
-        logging.getLogger(__name__).warning('Legacy session owner backfill failed for %s', store_location(store.scope),
-                                            exc_info=True)
-        return 0
-    if stamped:
-        logging.getLogger(__name__).info('Stamped %d legacy session row(s) with owner profile %r', stamped, stamp)
-    return stamped
-
-
-def backfill_compression_created_sources(store):
-    """List conversations compressed before write-time stamping under their surface again: a chain
-    root without a created_source takes its nearest stamped continuation's. Idempotent and never
-    overwrites a known value, so every start runs it, like the owner backfill above."""
-    import logging
-    from persistence_assembly import store_location
-    try:
-        stamped = store.lineage.stamp_legacy_compression_chains()
-    except Exception:
-        logging.getLogger(__name__).warning('Compression created_source repair failed for %s',
-                                            store_location(store.scope), exc_info=True)
-        return 0
-    if stamped:
-        logging.getLogger(__name__).info('Stamped created_source on %d compressed session row(s)', stamped)
-    return stamped
 
 
 async def initialize_session_authority(runner, *, profile_id, instance_id, persistence=None, register=True):

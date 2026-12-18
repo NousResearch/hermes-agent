@@ -32,7 +32,9 @@ def test_worker_spawned_process_output_and_exit_survive_the_spawner(tmp_path):
     home = tmp_path / 'home'
     home.mkdir()
     env = {k: v for k, v in os.environ.items() if k not in ('HERMES_HOME', 'PYTHONPATH')}
-    env.update(HERMES_HOME=str(home), PYTHONPATH=str(ROOT))
+    # A login shell may print the sudo-group hint before the command's output.
+    (tmp_path / '.hushlogin').touch()
+    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(ROOT))
     # The spawner marks itself a registered worker, starts the process and dies at once.
     spawner = textwrap.dedent(f'''
         import json, os

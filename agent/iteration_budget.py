@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import math
 import threading
+import time
+
+from agent.spend_ceiling import stop_before_call
 
 
 def normalize_budget_warning_ratio(value) -> float | None:
@@ -64,4 +67,36 @@ def allows_another_model_call(agent, api_call_count: int) -> bool:
         agent._budget_grace_call)
 
 
-__all__ = ["IterationBudget", "allows_another_model_call"]
+def may_call_model(agent, s) -> bool:
+    """The loop's gate for one more model call: ``allows_another_model_call``, unless this
+    invocation's spend ceiling (agent/spend_ceiling.py) stops the turn first. The stop becomes the
+    turn's final response and exit reason, and its report reaches ``finalize_turn`` so the saved
+    trajectory, ``on_session_end`` and the result all see a stopped, not completed, turn. At the turn
+    limit the finalizer applies the same ceiling before its summary call."""
+    if not allows_another_model_call(agent, s.api_call_count):
+        return False
+    stop = stop_before_call(agent, s.api_call_count)
+    if stop is not None:
+        s._turn_exit_reason, s.final_response, s.spend_ceiling_report = stop
+    return stop is None
+
+
+def summary_attempts(agent, messages, api_call_count, build_attempt, api_messages, request_id):
+    """Allow one empty-response retry. Charge both replies, even if normalization rejects them."""
+    from agent.turn_usage import record_response_usage
+
+    def account(response):
+        record_response_usage(agent, response, messages=messages, api_call_count=api_call_count,
+                              api_duration=time.time() - started, compression_attempts=0,
+                              max_compression_attempts=0)
+
+    attempt = build_attempt(agent, api_messages, request_id, account)
+    for retry_count in (0, 1):
+        if (stop := stop_before_call(agent, api_call_count)) is not None:
+            yield None, stop[1]
+            return
+        started = time.time()
+        yield attempt(retry_count), None
+
+
+__all__ = ["IterationBudget", "allows_another_model_call", "may_call_model", "summary_attempts"]

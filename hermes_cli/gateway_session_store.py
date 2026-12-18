@@ -671,7 +671,8 @@ def _launch_cwd():
 
 
 def _classic_only_policy(launch):
-    """Main's `--run-budget` and `-v`, which the thin client refuses."""
+    """Main's `--run-budget` and `-v`, which the thin client refuses. The one-shot spend ceiling is
+    not session policy: it rides each turn's ``prompt.submit`` (``GatewayAgent._submit_params``)."""
     policy = {}
     if launch.get("run_budget") is not None:
         policy["run_budget"] = float(launch["run_budget"])

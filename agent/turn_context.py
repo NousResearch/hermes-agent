@@ -231,6 +231,7 @@ def _maybe_title_session_at_turn_start(
     try:
         from agent.agent_init_session import agent_interface
         from session_rules.turns import flatten_message_text
+        from agent.spend_ceiling import bound_ceiling
         from agent.title_generator import apply_subagent_title, maybe_auto_title
 
         # Turn's user message as text; image-only turns yield "" and are skipped.
@@ -285,6 +286,9 @@ def _maybe_title_session_at_turn_start(
             ),
             title_preview=title_preview,
             persistence=persistence,
+            # A budgeted turn (``--max-budget-usd``) keeps the free derived title only: the model title
+            # is a paid request its ceiling never tallies, and a strict refusal sends nothing at all.
+            model_upgrade=bound_ceiling(agent) is None,
         )
         # Unstarted = the title call would share a self-hosted endpoint with this turn's request
         # (#117296); ``finalize_turn`` starts it once the model has answered.
@@ -1124,13 +1128,45 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
     return ""
 
 
+def spend_refusal_before_send(agent: Any) -> Optional[dict[str, Any]]:
+    """The turn's result when its spend ceiling refuses it before anything is sent, else None: a
+    runtime that cannot enforce the ceiling, or a first call ``stop_before_call`` already stops (a
+    ``--require-pricing`` route with no known price, a balance already spent). The prompt never left
+    the host, so the turn leaves nothing behind: no stored row, memory mirror or compaction. The
+    caller adds ``messages`` (the clean pre-turn history)."""
+    from agent.spend_ceiling import bound_ceiling, stop_before_call, unenforceable_refusal
+    if bound_ceiling(agent) is None:
+        return None
+    if (refusal := unenforceable_refusal(agent)) is not None:
+        return refusal
+    if (stop := stop_before_call(agent, 0)) is None:
+        return None
+    reason, message, report = stop
+    return {"final_response": message, "api_calls": 0, "completed": False, "failed": False,
+            "turn_exit_reason": reason, "spend_ceiling": report}
+
+
+def spend_refused_turn_result(agent: Any, s: Any) -> Optional[dict[str, Any]]:
+    """The finished turn result when the spend ceiling refuses it before sending, else None.
+
+    Nothing was sent: no finalize (no memory mirror, review or stored turn), only the clean
+    pre-turn history, so a resume or replay never carries the unsent prompt."""
+    if (refusal := spend_refusal_before_send(agent)) is None:
+        return None
+    from agent.agent_runtime_helpers import note_turn_persisted
+    note_turn_persisted(agent)
+    return {**refusal, "messages": history_before_current_turn(
+        s.messages, s.current_turn_user_idx, s.conversation_history)}
+
+
 def _memory_turn_start_and_prefetch(
     agent: Any, original_user_message: Any, turn_author: Optional[dict[str, Any]], previous_message: str,
 ) -> str:
     """Notify memory providers of the new turn, then prefetch external memory once
     before the tool loop (skipped on trivial prompts with no semantic signal).
     Returns the prefetch text (``""`` when nothing was injected)."""
-    if not agent._memory_manager:
+    # Memory providers can forward the prompt before the model loop checks its budget.
+    if not agent._memory_manager or spend_refusal_before_send(agent):
         return ""
     _query = _memory_query_text(original_user_message)
     # The author rides along so a provider can attribute THIS turn, not whoever opened the session.
@@ -1437,10 +1473,13 @@ def build_turn_context(
         conversation_history=conversation_history, blocks=_blocks,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
+    # A turn its spend ceiling refuses before the first call sends nothing: no summary request quoting
+    # it, no stored row (the loop returns the clean pre-turn history, agent/conversation_loop.py).
+    spend_refused = spend_refusal_before_send(agent) is not None
     compaction = CompactionOutcome(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
-    ) if plugin_block_message else run_turn_start_compaction(
+    ) if plugin_block_message or spend_refused else run_turn_start_compaction(
         agent, messages=messages, system_message=system_message,
         active_system_prompt=active_system_prompt, conversation_history=conversation_history,
         current_turn_user_idx=current_turn_user_idx, user_message=user_message,
@@ -1486,7 +1525,8 @@ def build_turn_context(
                 plugin_user_context, preflight_compressed=compaction.compressed,
             )
 
-    _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
+    if not spend_refused:
+        _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
 
     turn_trace_mark("prompt_built")
     return TurnContext(

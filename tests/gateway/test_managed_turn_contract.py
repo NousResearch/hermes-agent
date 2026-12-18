@@ -27,6 +27,28 @@ def assignment(tmp_path, monkeypatch, *, finite=True, unattended=False, yolo=Fal
     return _bootstrap(authority, ref, row, policy, scope), (authority, ref, row, policy, scope)
 
 
+def test_managed_budget_is_per_admission_and_receipt_survives_worker_boundary(tmp_path, monkeypatch):
+    from agent import managed_worker as worker, spend_ceiling
+    from gateway.session_cli_turn import admit_cli_turn
+    from gateway.session_managed_worker import _bootstrap
+    from gateway.session_policy import restore_policy
+
+    plain, args = assignment(tmp_path, monkeypatch)
+    args[2]['payload'].update(admit_cli_turn({'text': 'hello', 'spend_ceiling': {'usd': 0.05, 'require_pricing': True}}))
+    capped = _bootstrap(*args)
+    monkeypatch.setattr('gateway.session_worker_construct.worker_route', lambda *_: {})
+    for frame in (plain, capped, plain):
+        agent = worker._construct_agent(frame, SimpleNamespace, restore_policy(frame['policy']), api_mode='codex_app_server')
+        refusal = spend_ceiling.unenforceable_refusal(agent)
+        if frame is plain:
+            assert refusal is None
+            continue
+        assert refusal is not None
+        assert agent.spend_ceiling_strict and agent.spend_ceiling_usd == 0.05
+        receipt, _ = worker.accept_result(worker.result_frame(refusal))
+        assert receipt['spend_ceiling'] == refusal['spend_ceiling'] and spend_ceiling.exit_code_for(receipt) == 5
+
+
 @pytest.mark.parametrize('finite, unattended', [(False, False), (True, False), (True, True)])
 def test_child_executes_under_finite_policy_and_preserves_receipt(tmp_path, monkeypatch, finite, unattended):
     from agent import managed_worker as worker

@@ -18,7 +18,8 @@ from typing import Any, Dict, List, Optional
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
-from agent.iteration_budget import allows_another_model_call
+from agent.iteration_budget import may_call_model
+from agent.spend_ceiling import stop_after_request
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
@@ -36,7 +37,9 @@ from agent.runtime_cwd import resolve_agent_cwd
 from agent.surface_switch import (
     identity_line_value, note_inert_pinned_tools, runtime_host_value, stage_surface_switch_note,
 )
-from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
+from agent.turn_context import (
+    PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context, spend_refused_turn_result,
+)
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
@@ -1507,6 +1510,7 @@ class _LoopState:
     # contract (error/partial/compression_exhausted) (#98722).
     _compression_timeout_exhausted: bool = False
     _turn_exit_reason: str = "unknown"  # diagnostic: why the loop ended
+    spend_ceiling_report: Optional[dict[str, Any]] = None  # set when the invocation's spend ceiling ended it
     # Answer held back by a verification gate (best user-facing result if the continuation
     # exhausts the budget) and whether it was streamed as interim; ``_response_was_previewed``
     # is set ONLY if it becomes the final response (#65919).
@@ -1605,6 +1609,25 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
     return None
 
 
+def _request_iteration(agent: Any, s: _LoopState):
+    """Resolve one request, including retries and the stop decision before consuming its reply."""
+    _run_phase(announce_api_call, agent, s)
+
+    s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
+    s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
+    s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
+
+    early_result = _run_api_retry_loop(agent, s)
+    stop = stop_after_request(agent, s.api_call_count, early_result)
+    if stop is not None:
+        s._turn_exit_reason, s.final_response, s.spend_ceiling_report = stop
+        return "break", None
+    if early_result is not None:
+        return "return", early_result
+
+    return _run_phase(apply_retry_restarts, agent, s).action, None
+
+
 def _finalize_from_state(agent: Any, s: _LoopState) -> dict[str, Any]:
     """Post-loop finalization (agent/turn_finalizer.finalize_turn) fed from the loop state."""
     return finalize_turn(agent, **{
@@ -1621,6 +1644,8 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
+    if (refused := spend_refused_turn_result(agent, s)) is not None:
+        return refused
     return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
 
 
@@ -1743,7 +1768,7 @@ def _run_conversation_turn(
     _prelude_action, _prelude_result = play_prelude(agent, s, prelude)
     if _prelude_action == "return":
         return _prelude_result
-    while _prelude_action != "break" and allows_another_model_call(agent, s.api_call_count):
+    while _prelude_action != "break" and may_call_model(agent, s):
         if _run_phase(begin_iteration, agent, s).action == "break":
             break
         _run_phase(prepare_iteration, agent, s)
@@ -1756,20 +1781,12 @@ def _run_conversation_turn(
             break
         if _pg.action == "continue":
             continue
-        _run_phase(announce_api_call, agent, s)
-
-        s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
-        s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
-        s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
-
-        early_result = _run_api_retry_loop(agent, s)
-        if early_result is not None:
+        request_action, early_result = _request_iteration(agent, s)
+        if request_action == "return":
             return early_result
-
-        _rs = _run_phase(apply_retry_restarts, agent, s)
-        if _rs.action == "break":
+        if request_action == "break":
             break
-        if _rs.action == "continue":
+        if request_action == "continue":
             continue
 
         try:

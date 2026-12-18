@@ -254,6 +254,17 @@ class CanonicalModelOverride(Params):
     reasoning: str | None = None
 
 
+class CanonicalSpendCeiling(Params):
+    # The classic one-shot CLI's `--max-budget-usd` / `--require-pricing`, for this admission only.
+    usd: float
+    require_pricing: bool = False
+    # What the same invocation's earlier turns spent (and whether one went unmetered): one balance.
+    spent_usd: float = 0.0
+    unmetered: bool = False
+    # An earlier turn abandoned a subagent still in flight: the gateway refuses this turn's model calls.
+    spend_unresolved: bool = False
+
+
 class CanonicalSubmitParams(CanonicalSessionParams):
     text: str
     submission_id: str | None = None
@@ -286,6 +297,9 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # The submitter answers the clarify tool's whole batch in one ``clarify`` server request (main's
     # batch panel); without it the turn's viewers get one ``clarify.request`` card per question.
     clarify_batch: bool = False
+    # This invocation's estimated spend ceiling (`hermes chat -q --max-budget-usd`): binds this
+    # admission's execution only, measured from its start; never frozen into the session.
+    spend_ceiling: CanonicalSpendCeiling | None = None
 
 
 class CanonicalVoiceStopped(Result):

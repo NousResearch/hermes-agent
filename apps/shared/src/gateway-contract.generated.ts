@@ -5302,6 +5302,12 @@ export interface SessionStats {
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
   prompt_cache_warm_until?: number | null
+  invocation_spend?: InvocationSpendBalance | null
+}
+export interface InvocationSpendBalance {
+  spent_usd: number
+  unmetered: boolean
+  spend_unresolved?: boolean
 }
 export interface SessionAccountUsageParams {
   session_id: string
@@ -5838,6 +5844,7 @@ export interface CanonicalSubmitParams {
   api_text?: string | null
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
+  spend_ceiling?: CanonicalSpendCeiling | null
 }
 export interface CanonicalTurnAuthor {
   id?: string | null
@@ -5849,6 +5856,13 @@ export interface CanonicalModelOverride {
   model: string
   provider?: string | null
   reasoning?: string | null
+}
+export interface CanonicalSpendCeiling {
+  usd: number
+  require_pricing?: boolean
+  spent_usd?: number
+  unmetered?: boolean
+  spend_unresolved?: boolean
 }
 /** ``prompt.submit``: the admission receipt, or ``{voice_stopped: true}``. */
 export type CanonicalSubmitResult = AdmissionStatus | CanonicalVoiceStopped

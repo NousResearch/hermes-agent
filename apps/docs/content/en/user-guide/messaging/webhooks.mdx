@@ -530,6 +530,16 @@ hermes webhook list
 hermes webhook remove github-issues
 ```
 
+### Rotate a subscription's secret
+
+```bash
+hermes webhook rotate-secret github-issues
+```
+
+Replaces only that route's HMAC secret and keeps everything else (prompt, events, profile binding, signature pin, enabled state); other routes are untouched. The gateway hot-reloads the change, so the previous secret stops verifying on the very next request, with no grace period and no restart. The output shows a masked form of the new secret; the full value is in `~/.hermes/webhook_subscriptions.json`. Update the sending service right after rotating. Static routes from `config.yaml` keep their secret there.
+
+From the dashboard API, `POST /api/webhooks/{name}/rotate-secret` does the same and returns the route with the new `secret` once; `GET /api/webhooks` never includes it. When one backend serves several profiles, pass `?profile=<name>`; an unnamed request is refused with `400`.
+
 ### Test a subscription
 
 ```bash

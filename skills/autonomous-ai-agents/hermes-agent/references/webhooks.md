@@ -98,6 +98,12 @@ hermes webhook list
 hermes webhook remove <name>
 ```
 
+### Rotate a subscription's secret
+```bash
+hermes webhook rotate-secret <name>
+```
+New HMAC secret for that route only (all other fields kept); the old secret is rejected on the next request. Full value lives in `~/.hermes/webhook_subscriptions.json`.
+
 ### Test a subscription
 ```bash
 hermes webhook test <name>

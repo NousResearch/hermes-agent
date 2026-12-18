@@ -62,3 +62,24 @@ def test_edit_of_unpinned_route_without_signature_stays_unpinned(client):
     _mutate_subscriptions(lambda subs: subs.update({"legacy": {"secret": "s", "deliver": "log"}}))
     assert client.post("/api/webhooks", json={"name": "legacy", "deliver": "log"}).status_code == 200
     assert "signature" not in _stored("legacy")
+
+
+def test_rotate_secret_returns_new_value_once_and_keeps_route_and_siblings(client):
+    """POST /api/webhooks/{name}/rotate-secret swaps one route's verifier in place."""
+    client.post("/api/webhooks", json={"name": "ci", "prompt": "p", "signature": "github"})
+    client.post("/api/webhooks", json={"name": "sibling"})
+    client.put("/api/webhooks/ci/enabled", json={"enabled": False})
+    from hermes_cli.webhook import _load_subscriptions
+    before = _load_subscriptions()
+
+    resp = client.post("/api/webhooks/CI/rotate-secret")
+    assert resp.status_code == 200, resp.text
+    after = _load_subscriptions()
+    assert resp.json()["secret"] == after["ci"]["secret"] != before["ci"]["secret"]
+    assert resp.json()["name"] == "ci" and resp.json()["enabled"] is False
+    assert {k: v for k, v in after["ci"].items() if k != "secret"} == {
+        k: v for k, v in before["ci"].items() if k != "secret"}
+    assert after["sibling"] == before["sibling"]
+    listed = client.get("/api/webhooks").json()["subscriptions"]
+    assert all("secret" not in row for row in listed)  # never redisplayed after the rotate response
+    assert client.post("/api/webhooks/missing/rotate-secret").status_code == 404

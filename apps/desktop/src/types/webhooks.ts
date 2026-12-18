@@ -43,6 +43,9 @@ export interface WebhookCreateResponse extends WebhookRoute {
   secret: string
 }
 
+// Rotate echoes the same route summary with the NEW secret, once; list never carries it.
+export type WebhookRotateSecretResponse = WebhookCreateResponse
+
 export interface WebhookEnableResponse {
   enabled: true
   needs_restart: boolean

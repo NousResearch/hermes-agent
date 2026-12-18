@@ -146,6 +146,7 @@ export type {
   WebhookCreatePayload,
   WebhookCreateResponse,
   WebhookEnableResponse,
+  WebhookRotateSecretResponse,
   WebhookRoute,
   WebhookSignature,
   WebhooksResponse

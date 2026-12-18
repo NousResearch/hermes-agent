@@ -66,6 +66,10 @@ def build_webhook_parser(subparsers, *, cmd_webhook: Callable) -> None:
     wh_rm = webhook_subparsers.add_parser("remove", aliases=["rm"], help="Remove a subscription")
     wh_rm.add_argument("name", help="Subscription name to remove")
 
+    wh_rot = webhook_subparsers.add_parser(
+        "rotate-secret", help="Replace one subscription's HMAC secret in place (old one stops working)")
+    wh_rot.add_argument("name", help="Subscription name whose secret to rotate")
+
     wh_test = webhook_subparsers.add_parser("test", help="Send a test POST to a webhook route")
     wh_test.add_argument("name", help="Subscription name to test")
     wh_test.add_argument(

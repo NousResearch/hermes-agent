@@ -6,7 +6,6 @@ import { PageLoader } from '@/components/page-loader'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { CopyButton } from '@/components/ui/copy-button'
 import {
   Dialog,
   DialogContent,
@@ -31,8 +30,7 @@ import {
   type WebhooksResponse
 } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { AlertTriangle, Globe, Plus, RefreshCw } from '@/lib/icons'
-import { cn } from '@/lib/utils'
+import { AlertTriangle, Globe, KeyRound, Plus, RefreshCw } from '@/lib/icons'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { runGatewayRestart } from '@/store/system-actions'
@@ -55,25 +53,15 @@ import {
 } from '../overlays/panel'
 import { ListRow } from '../settings/primitives'
 
+import { CopyValueRow } from './copy-value-row'
+import { WebhookRotateSecret } from './rotate-secret'
+
 const DELIVER_OPTIONS: readonly string[] = ['log', 'telegram', 'discord', 'slack', 'email', 'github_comment']
 const SIGNATURE_OPTIONS: readonly WebhookSignature[] = ['generic', 'github', 'gitlab', 'linear']
 
 interface CreatedWebhook {
   secret: string
   url: string
-}
-
-// One affordance for "value + CopyButton": flat, token-backed (no border, no
-// raw literals). DESIGN.md Principle 1 (flat, not boxed) + 4 (tokens, not
-// literals). Reused by the detail URL row and the create-result URL/secret so
-// there is a single copyable-value chrome in this file.
-function CopyValueRow({ copyLabel, mono = true, value }: { copyLabel: string; mono?: boolean; value: string }) {
-  return (
-    <div className="flex items-center gap-1 rounded bg-foreground/5 px-2.5 py-1.5 text-[0.7rem]">
-      <span className={cn('min-w-0 flex-1 truncate text-foreground/80', mono && 'font-mono')}>{value}</span>
-      <CopyButton appearance="icon" buttonSize="icon-sm" label={copyLabel} text={value} />
-    </div>
-  )
 }
 
 interface WebhooksViewProps {
@@ -137,6 +125,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   const [created, setCreated] = useState<CreatedWebhook | null>(null)
 
   const [pendingDelete, setPendingDelete] = useState<null | string>(null)
+  const [pendingRotate, setPendingRotate] = useState<null | string>(null)
 
   const {
     data,
@@ -483,6 +472,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
                       label: sub.enabled ? w.disableRow : w.enableRow,
                       onSelect: () => void handleToggle(sub.name, !sub.enabled)
                     },
+                    { icon: 'key', label: w.rotateSecret, onSelect: () => setPendingRotate(sub.name) },
                     { icon: 'trash', label: w.delete, onSelect: () => setPendingDelete(sub.name), tone: 'danger' }
                   ]}
                   onSelect={() => setSelectedName(sub.name)}
@@ -499,7 +489,11 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
               />
             </PanelList>
 
-            {selectedSub ? <WebhookDetail sub={selectedSub} /> : <PanelEmpty description={w.empty} icon="search" />}
+            {selectedSub ? (
+              <WebhookDetail onRotate={() => setPendingRotate(selectedSub.name)} sub={selectedSub} />
+            ) : (
+              <PanelEmpty description={w.empty} icon="search" />
+            )}
           </PanelBody>
         </>
       )}
@@ -646,11 +640,17 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         open={pendingDelete !== null}
         title={w.deleteTitle}
       />
+
+      <WebhookRotateSecret
+        backendProfile={backendProfile}
+        onClose={() => setPendingRotate(null)}
+        routeName={pendingRotate}
+      />
     </Panel>
   )
 }
 
-function WebhookDetail({ sub }: { sub: WebhookRoute }) {
+function WebhookDetail({ onRotate, sub }: { onRotate: () => void; sub: WebhookRoute }) {
   const { t } = useI18n()
   const w = t.webhooks
 
@@ -696,6 +696,13 @@ function WebhookDetail({ sub }: { sub: WebhookRoute }) {
         />
 
         <CopyValueRow copyLabel={w.copy} value={sub.url} />
+
+        <div>
+          <Button onClick={onRotate} size="sm" variant="secondary">
+            <KeyRound />
+            {w.rotateSecret}
+          </Button>
+        </div>
       </header>
 
       {sub.description ? (

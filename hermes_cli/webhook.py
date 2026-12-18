@@ -107,6 +107,27 @@ def _replace_subscription(name: str, route: dict, expected: object) -> dict:
     return _mutate_subscriptions(replace)
 
 
+def rotate_subscription_secret(name: str) -> tuple[str, dict]:
+    """Give one dynamic route a fresh HMAC secret in place; returns ``(key, published route)``.
+
+    Every other field (prompt, events, profile, signature pin, ``enabled``) is kept and no other
+    route is touched. The gateway's stat-gated hot reload picks the new file up on the next
+    request, so the old secret stops verifying immediately. Raises ``KeyError`` for an unknown
+    name without writing anything.
+    """
+    key = (name or "").strip().lower()
+    new_secret = secrets.token_urlsafe(32)
+
+    def rotate(subscriptions: dict[str, dict]) -> dict:
+        route = subscriptions.get(key)
+        if not isinstance(route, dict):
+            raise KeyError(key)
+        route["secret"] = new_secret
+        return dict(route)
+
+    return key, _mutate_subscriptions(rotate)
+
+
 def _get_webhook_config() -> dict:
     """Load webhook platform config. Returns {} if not configured."""
     try:
@@ -165,7 +186,7 @@ def webhook_command(args):
     """Entry point for 'hermes webhook' subcommand."""
     sub = getattr(args, "webhook_action", None)
     if not sub:
-        print("Usage: hermes webhook {subscribe|list|remove|test}")
+        print("Usage: hermes webhook {subscribe|list|remove|rotate-secret|test}")
         print("Run 'hermes webhook --help' for details.")
         return
     if not _is_webhook_enabled():
@@ -406,6 +427,22 @@ def _cmd_remove(args):
     print(f"  Removed webhook subscription: {name}")
 
 
+def _cmd_rotate_secret(args):
+    try:
+        name, route = rotate_subscription_secret(args.name)
+    except KeyError as exc:
+        print(f"  No subscription named '{exc.args[0]}'.")
+        print("  Note: Static routes from config.yaml keep their secret in config.yaml.")
+        return 1
+    from agent.redact import mask_secret
+    print(f"  Rotated webhook secret: {name}")
+    print(f"  URL:    {_route_url(name, route)}")
+    # Masked like subscribe: the full value would otherwise land in scrollback, transcripts and CI logs.
+    print(f"  Secret: {mask_secret(route['secret'])} "
+          f"(full value in {display_hermes_home()}/{_SUBSCRIPTIONS_FILENAME})")
+    print("  The previous secret stops verifying on the next request; update the sender now.")
+
+
 def _cmd_test(args):
     """Send a test POST to a webhook route."""
     name = args.name.strip().lower()
@@ -450,4 +487,5 @@ _ACTIONS = {
     "subscribe": _cmd_subscribe, "add": _cmd_subscribe,
     "list": _cmd_list, "ls": _cmd_list,
     "remove": _cmd_remove, "rm": _cmd_remove,
+    "rotate-secret": _cmd_rotate_secret,
     "test": _cmd_test}

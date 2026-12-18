@@ -238,6 +238,33 @@ class TestCronJobSubscribe:
         ))
         assert "ev" not in _load_subscriptions()
 
+class TestRotateSecret:
+    def test_rotates_only_that_routes_secret_and_keeps_everything_else(self, capsys):
+        webhook_command(_make_args(webhook_action="subscribe", name="ci", prompt="Build {x}", events="push"))
+        webhook_command(_make_args(webhook_action="subscribe", name="sibling"))
+        _mutate_subscriptions(lambda subs: subs["ci"].update(enabled=False))
+        before = _load_subscriptions()
+        capsys.readouterr()
+
+        assert webhook_command(_make_args(webhook_action="rotate-secret", name="CI")) is None
+
+        after = _load_subscriptions()
+        assert after["ci"]["secret"] != before["ci"]["secret"]
+        assert {k: v for k, v in after["ci"].items() if k != "secret"} == {
+            k: v for k, v in before["ci"].items() if k != "secret"}
+        assert after["sibling"] == before["sibling"]
+        out = capsys.readouterr().out
+        assert "Rotated webhook secret: ci" in out
+        assert after["ci"]["secret"] not in out  # masked like subscribe; full value only in the 0600 store
+
+    def test_unknown_route_refuses_without_writing(self, capsys):
+        webhook_command(_make_args(webhook_action="subscribe", name="keep"))
+        before = _load_subscriptions()
+        assert webhook_command(_make_args(webhook_action="rotate-secret", name="nope")) == 1
+        assert _load_subscriptions() == before
+        assert "No subscription named 'nope'" in capsys.readouterr().out
+
+
 class TestRemove:
 
     def test_selective_remove(self):

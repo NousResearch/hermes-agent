@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { deleteWebhook } from './hermes'
+import { deleteWebhook, rotateWebhookSecret } from './hermes'
 
 describe('Webhook REST parity helpers', () => {
   let api: ReturnType<typeof vi.fn>
@@ -30,6 +30,14 @@ describe('Webhook REST parity helpers', () => {
 
     expect(api).toHaveBeenCalledWith(
       expect.objectContaining({ method: 'DELETE', path: '/api/webhooks/my%20hook', profile: 'coder' })
+    )
+  })
+
+  it('rotates one route secret on the profile that owns the view', async () => {
+    await rotateWebhookSecret('my hook', 'coder')
+
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ method: 'POST', path: '/api/webhooks/my%20hook/rotate-secret', profile: 'coder' })
     )
   })
 })

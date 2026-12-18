@@ -4027,6 +4027,9 @@ shared:
     leg_model: "модель"
     leg_fallback: "резервна модель"
     leg_compression: "модель стиснення"
+    route_line: "{route} ({model} через {provider} на {host})"
+    preflight: "Увімкнено режим лише локального виведення. Ці налаштовані маршрути виходять за межі цього комп'ютера й вимкнені в цьому сеансі; їх буде відхилено, а не викликано: {routes}."
+    image_local_option: "Увімкнено режим лише локального виведення, тому вкладені зображення не надсилаються до auxiliary.vision ({model} через {provider} на {host}). Спрямуйте auxiliary.vision на локальну модель зору (наприклад, сервер Ollama або llama.cpp), встановіть auto, щоб використовувати основну модель, або виберіть через /model локальну модель, що читає зображення."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Файли, змінені у скасованих ходах: {files}. Виконайте /rollback, щоб переглянути контрольні точки й відновити одну."

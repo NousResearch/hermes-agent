@@ -117,14 +117,80 @@ def _entry_endpoint(entry: dict[str, Any]) -> Optional[str]:
         return None
 
 
-def _pinned_compression_route() -> Optional[dict[str, Any]]:
-    """``auxiliary.compression`` when it names its own route (an unset or ``auto`` provider follows
-    the model being compressed, which is checked as that model)."""
-    cfg = _get_auxiliary_task_config("compression")
+def _pinned_route(task: str) -> Optional[dict[str, Any]]:
+    """``auxiliary.<task>`` when it names its own route (an unset or ``auto`` provider follows
+    the main model, which is checked as that model)."""
+    cfg = _get_auxiliary_task_config(task)
     provider = str(cfg.get("provider") or "").strip().lower()
     if cfg.get("base_url") or provider not in ("", "auto", "main"):
         return {**cfg, "provider": provider or "custom"}
     return None
+
+
+def _pinned_compression_route() -> Optional[dict[str, Any]]:
+    return _pinned_route("compression")
+
+
+def _auxiliary_tasks() -> list[str]:
+    """Every ``auxiliary.<task>`` block the profile can route: built-in slots and any the user added."""
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    names = set()
+    for aux in (DEFAULT_CONFIG.get("auxiliary"), (load_config_readonly() or {}).get("auxiliary")):
+        if isinstance(aux, dict):
+            names.update(name for name, block in aux.items() if isinstance(block, dict))
+    return sorted(names)
+
+
+def _off_machine(task: str) -> Optional[tuple[Any, Any, str]]:
+    """``(provider, model, host)`` when ``auxiliary.<task>`` is pinned to a route off this machine."""
+    cfg = _pinned_route(task)
+    endpoint = _entry_endpoint(cfg) if cfg is not None else None
+    if endpoint is None or route_is_local(cfg.get("provider"), endpoint):
+        return None
+    return cfg.get("provider"), cfg.get("model") or "?", _host(endpoint)
+
+
+def disabled_routes(agent: Any = None) -> list[str]:
+    """One plain line per configured route the lock turns off for ``agent``'s session: pinned
+    auxiliary tasks and fallback entries that resolve off this machine. Empty when the lock is off."""
+    if not lock_active(agent):
+        return []
+    lines = [t("shared.local_inference.route_line", route=f"auxiliary.{task}", model=str(model),
+               provider=str(provider), host=host)
+             for task in _auxiliary_tasks() if (off := _off_machine(task)) is not None
+             for provider, model, host in [off]]
+    for entry in getattr(agent, "_fallback_chain", None) or []:
+        endpoint = _entry_endpoint(entry) if isinstance(entry, dict) else None
+        if endpoint is not None and not route_is_local(entry.get("provider"), endpoint):
+            lines.append(t("shared.local_inference.route_line", route="fallback_model",
+                           model=str(entry.get("model") or "?"), provider=str(entry.get("provider") or "?"),
+                           host=_host(endpoint)))
+    return lines
+
+
+_announced_sessions: set[str] = set()
+
+
+def announce_disabled_routes(agent: Any) -> None:
+    """Once per session, before its first request under the lock: warn which configured routes are
+    off, so a pinned vision or compression model failing later is not a surprise."""
+    session_id = str(getattr(agent, "session_id", "") or "")
+    with _locked_sessions_guard:
+        if not session_id or session_id in _announced_sessions:
+            return
+        _announced_sessions.add(session_id)
+    if lines := disabled_routes(agent):
+        agent._emit_warning(t("shared.local_inference.preflight", routes="; ".join(lines)))
+
+
+def image_local_option() -> Optional[str]:
+    """Under the lock with ``auxiliary.vision`` pinned off this machine: what to do instead (the
+    pinned model is refused), else None."""
+    if not lock_active() or (off := _off_machine("vision")) is None:
+        return None
+    provider, model, host = off
+    return t("shared.local_inference.image_local_option", model=str(model), provider=str(provider), host=host)
 
 
 def child_route_refusal(runtime: dict[str, Any], parent: Any) -> Optional[str]:

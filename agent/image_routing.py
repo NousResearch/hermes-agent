@@ -286,6 +286,14 @@ def _explicit_aux_vision_override(cfg: Optional[dict[str, Any]]) -> bool:
     )
 
 
+def _vision_override_refused() -> bool:
+    """Local inference only refuses a pinned ``auxiliary.vision`` off this machine: a main model that
+    reads images locally is then the route, not the override."""
+    from agent.local_inference import image_local_option
+
+    return image_local_option() is not None
+
+
 def _probe_managed_runtime(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> Optional[bool]:
     """Managed local runtime verdict: the server receiving the image is the authority
     on whether it can see (its /props reports modalities). Cloud catalogs have never
@@ -464,8 +472,8 @@ def decide_image_input_mode(
     mode_cfg = _coerce_mode(_dict_or_empty(_dict_or_empty(cfg).get("agent")).get("image_input_mode"))
     if mode_cfg != "auto":
         return mode_cfg
-    if _explicit_aux_vision_override(cfg):  # auto: an explicit auxiliary.vision backend wins
-        return "text"
+    if _explicit_aux_vision_override(cfg) and not _vision_override_refused():
+        return "text"  # auto: an explicit auxiliary.vision backend wins
     # Keep the three-argument call contract for callers/tests that replace the lookup hook.
     extra = {"requested_provider": requested_provider} if requested_provider else {}
     return "native" if _lookup_supports_vision(provider, model, cfg, **extra) is True else "text"

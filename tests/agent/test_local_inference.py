@@ -156,3 +156,34 @@ def test_a_retry_after_backoff_reads_the_lock_again():
         result = agent.run_conversation("secret")
     assert len(calls) == 1
     assert result["failed"] is True and "api.example.com" in result["error"]
+
+
+_REMOTE_VISION = "privacy:\n  local_inference_only: true\nauxiliary:\n  vision:\n    provider: openrouter\n    model: remote-vision\n"
+
+
+def test_a_locked_session_is_told_up_front_which_configured_routes_are_off():
+    """Before the first request, one warning names each pinned route that leaves this machine; a local
+    pin is not listed and the warning is not repeated."""
+    (get_hermes_home() / "config.yaml").write_text(
+        _REMOTE_VISION + "  compression:\n    provider: custom\n    base_url: http://127.0.0.1:18431/v1\n    model: local\n")
+    agent = _agent()
+    agent._emit_warning = MagicMock()
+    local_inference.announce_disabled_routes(agent)
+    local_inference.announce_disabled_routes(agent)
+    agent._emit_warning.assert_called_once()
+    text = agent._emit_warning.call_args.args[0]
+    assert "auxiliary.vision (remote-vision via openrouter at openrouter.ai)" in text
+    assert "compression" not in text
+
+
+def test_an_attached_image_skips_a_refused_remote_vision_override_for_a_local_option():
+    """With the lock on, a remote auxiliary.vision pin no longer claims attached images: a local main
+    model that reads images gets them natively, and the user is told how to route vision locally."""
+    from agent.image_routing import decide_image_input_mode
+
+    cfg = {"auxiliary": {"vision": {"provider": "openrouter", "model": "remote-vision"}}}
+    with patch("agent.image_routing._lookup_supports_vision", return_value=True):
+        assert decide_image_input_mode("custom", "local-vlm", cfg) == "text"
+        (get_hermes_home() / "config.yaml").write_text(_REMOTE_VISION)
+        assert decide_image_input_mode("custom", "local-vlm", cfg) == "native"
+    assert "auxiliary.vision" in local_inference.image_local_option()

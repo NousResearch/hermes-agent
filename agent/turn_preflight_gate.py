@@ -10,6 +10,7 @@ import logging
 from contextlib import suppress
 from typing import Any
 
+from agent.local_inference import announce_disabled_routes
 from agent.message_metadata import append_message
 from agent.turn_api_call import local_inference_guard
 from agent.turn_context import _compression_warrants_another_preflight_pass
@@ -50,6 +51,7 @@ def run_preflight_gate(
     if refused.action == "return":
         v.action, v.result = "return", refused.result
         return v
+    announce_disabled_routes(agent)
 
     _runtime_context_error = _ollama_context_limit_error(agent, request_pressure_tokens)
     if _runtime_context_error:

@@ -4027,6 +4027,9 @@ shared:
     leg_model: "modelo"
     leg_fallback: "modelo de respaldo"
     leg_compression: "modelo de compresión"
+    route_line: "{route} ({model} vía {provider} en {host})"
+    preflight: "Solo inferencia local está activada. Estas rutas configuradas salen de esta máquina y están desactivadas en esta sesión; se rechazarán, no se llamarán: {routes}."
+    image_local_option: "Solo inferencia local está activada, así que las imágenes adjuntas no se envían a auxiliary.vision ({model} vía {provider} en {host}). Apunta auxiliary.vision a un modelo de visión local (por ejemplo un servidor Ollama o llama.cpp), ponlo en auto para usar tu modelo principal, o elige con /model un modelo local que lea imágenes."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Archivos cambiados en los turnos deshechos: {files}. Ejecuta /rollback para listar los checkpoints y restaurar uno."

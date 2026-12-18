@@ -4027,6 +4027,9 @@ shared:
     leg_model: "النموذج"
     leg_fallback: "النموذج الاحتياطي"
     leg_compression: "نموذج الضغط"
+    route_line: "{route} ({model} عبر {provider} على {host})"
+    preflight: "وضع الاستدلال المحلي فقط مفعّل. هذه المسارات المكوّنة تغادر هذا الجهاز وهي معطّلة لهذه الجلسة؛ سيتم رفضها ولن يتم استدعاؤها: {routes}."
+    image_local_option: "وضع الاستدلال المحلي فقط مفعّل، لذلك لا تُرسل الصور المرفقة إلى auxiliary.vision ({model} عبر {provider} على {host}). وجّه auxiliary.vision إلى نموذج رؤية محلي (مثل خادم Ollama أو llama.cpp)، أو اضبطه على auto لاستخدام نموذجك الرئيسي، أو اختر نموذجًا محليًا يقرأ الصور عبر /model."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ الملفات التي تغيّرت في الأدوار التي تم التراجع عنها: {files}. شغّل /rollback لعرض نقاط الحفظ واستعادة إحداها."

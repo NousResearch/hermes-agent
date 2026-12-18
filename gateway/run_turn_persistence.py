@@ -475,7 +475,9 @@ class GatewayTurnPersistenceMixin:
         repeat it. A voice note would re-run STT and its transcript echo, so it keeps the resend notice.
         Nor when follow-ups already wait on the fresh session (re-homed by the reset): the re-run would
         be admitted behind them and answer out of order, so the user, who has moved on, resends."""
-        if (event is None or event.internal
+        # A queued follow-up owns this result, but event still holds the opening request.
+        # The terminal key is present even for a follow-up without a platform message id.
+        if (event is None or event.internal or "queued_terminal_inbound_id" in agent_result
                 or agent_result.get("already_sent") or agent_result.get("response_previewed")
                 or self._pending_event_audio_paths(event)):
             return

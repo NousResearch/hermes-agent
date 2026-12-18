@@ -16,10 +16,10 @@ def _refuse(monkeypatch, reason):
     """Refuse at the snapshot check, before any FIFO write, until the returned switch is cleared."""
     from gateway import session_automation
     real, refusing = session_automation.snapshot_automation, [True]
-    def snapshot(*args, **kwargs):
+    async def snapshot(*args, **kwargs):
         if refusing:
             raise AuthorityRefusal(reason)
-        return real(*args, **kwargs)
+        return await real(*args, **kwargs)
     monkeypatch.setattr(session_automation, 'snapshot_automation', snapshot)
     return refusing
 

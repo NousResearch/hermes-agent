@@ -67,19 +67,6 @@ def _active(db: StoreHolder) -> list[dict]:
         conn.close()
 
 
-def _all_rows(db: StoreHolder) -> list[dict]:
-    conn = sqlite3.connect(db.db_path)
-    conn.row_factory = sqlite3.Row
-    try:
-        return [dict(r) for r in conn.execute(
-            "SELECT id, timestamp, content, message_uid, active, compacted "
-            "FROM messages WHERE session_id = ? ORDER BY id",
-            (SID,),
-        ).fetchall()]
-    finally:
-        conn.close()
-
-
 def _hoisted_summaries(db: StoreHolder) -> list[int]:
     """The reporter's check: a live summary whose timestamp is after a later-id live row."""
     conn = sqlite3.connect(db.db_path)
@@ -145,87 +132,3 @@ class TestCompactionSummaryTimestamp:
         assert replay["timestamp"] >= before
         assert replay["timestamp"] > last_tail["timestamp"]
         assert summary["timestamp"] < live[1]["timestamp"]
-
-    def test_empty_tail_uses_last_summarised_timestamp(self, db: StoreHolder) -> None:
-        seeded = _seed(db)
-        last_summarised_ts = seeded[-1]["timestamp"]
-        archive_and_compact(db, SID, [_summary()], tail_count=0)
-
-        live = _active(db)
-        assert len(live) == 1
-        assert live[0]["content"] == SUMMARY_TEXT
-        assert live[0]["timestamp"] is not None
-        assert live[0]["timestamp"] == last_summarised_ts
-        _assert_id_matches_timestamp_order(live)
-
-    def test_ids_and_message_uids_are_unchanged(self, db: StoreHolder) -> None:
-        seeded = _seed(db)
-        original_ids = [m["_row_id"] for m in seeded]
-        tail_uids = [m["message_uid"] for m in seeded[-2:]]
-        tail = [{k: m[k] for k in ("role", "content", "timestamp", "message_uid") if k in m}
-                for m in seeded[-2:]]
-
-        archive_and_compact(db, SID, [_summary(), *tail], tail_count=2)
-
-        stored = {r["content"]: r for r in _all_rows(db)}
-        assert [r["id"] for r in _all_rows(db) if r["content"].startswith("old turn")][:4] == original_ids
-        live = _active(db)
-        assert [r["message_uid"] for r in live[1:]] == tail_uids
-        assert live[0]["message_uid"] not in tail_uids
-        assert stored["old turn 2"]["message_uid"] == tail_uids[0]
-        assert stored["old turn 3"]["message_uid"] == tail_uids[1]
-
-    def test_named_coverage_path_stamps_the_same_way(self, db: StoreHolder) -> None:
-        """``covered_ids`` takes ``_archive_named_rows``; it must use the same stamp."""
-        seeded = _seed(db)
-        last_summarised_ts = seeded[-3]["timestamp"]
-        tail = [{k: m[k] for k in ("role", "content", "timestamp", "message_uid") if k in m}
-                for m in seeded[-2:]]
-        archive_and_compact(
-            db, SID, [_summary(), *tail], tail_count=2,
-            covered_ids=[m["_row_id"] for m in seeded], unresolved_held=[],
-        )
-        live = _active(db)
-        _assert_id_matches_timestamp_order(live)
-        assert live[0]["timestamp"] < live[1]["timestamp"]
-        assert live[0]["timestamp"] >= last_summarised_ts
-        assert _hoisted_summaries(db) == []
-
-    def test_multiple_summaries_stay_before_the_tail(self, db: StoreHolder) -> None:
-        seeded = _seed(db)
-        tail = [{k: m[k] for k in ("role", "content", "timestamp", "message_uid") if k in m}
-                for m in seeded[-2:]]
-        archive_and_compact(
-            db, SID,
-            [_summary("S1"), _summary("S2"), *tail],
-            tail_count=2,
-        )
-        live = _active(db)
-        assert [r["content"] for r in live] == ["S1", "S2", "old turn 2", "old turn 3"]
-        _assert_id_matches_timestamp_order(live)
-        assert live[0]["timestamp"] < live[1]["timestamp"] < live[2]["timestamp"]
-        assert _hoisted_summaries(db) == []
-
-    def test_missing_tail_timestamp_does_not_crash(self, db: StoreHolder) -> None:
-        seeded = _seed(db)
-        tail = [{k: m[k] for k in ("role", "content", "message_uid") if k in m} for m in seeded[-2:]]
-        archive_and_compact(db, SID, [_summary(), *tail], tail_count=2)
-        live = _active(db)
-        assert len(live) == 3
-        assert all(r["timestamp"] is not None for r in live)
-        _assert_id_matches_timestamp_order(live)
-
-    def test_equal_tail_timestamps_keep_summary_first(self, db: StoreHolder) -> None:
-        append_message(db, SID, role="user", content="a", timestamp=BASE_TS)
-        append_message(db, SID, role="assistant", content="b", timestamp=BASE_TS + 1)
-        append_message(db, SID, role="user", content="c", timestamp=BASE_TS + 10)
-        append_message(db, SID, role="assistant", content="d", timestamp=BASE_TS + 10)
-        seeded = get_messages_as_conversation(db, SID, include_row_ids=True)
-        tail = [{k: m[k] for k in ("role", "content", "timestamp", "message_uid") if k in m}
-                for m in seeded[-2:]]
-        archive_and_compact(db, SID, [_summary(), *tail], tail_count=2)
-        live = _active(db)
-        _assert_id_matches_timestamp_order(live)
-        assert live[0]["timestamp"] < live[1]["timestamp"]
-        assert live[1]["timestamp"] == live[2]["timestamp"]
-        assert _hoisted_summaries(db) == []

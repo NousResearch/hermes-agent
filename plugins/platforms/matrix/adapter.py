@@ -78,6 +78,7 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import ThreadParticipationTracker, hash_for_log
+from plugins.platforms.matrix import addressing
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
@@ -170,67 +171,6 @@ def _normalize_matrix_bang_command(text: str) -> str:
     if resolved is None:
         return text
     return f"/{resolved}{match.group(2) or ''}"
-
-
-# Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply".
-_MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*<(@[^>]+)>\s*(.*)$")
-
-
-def _extract_reply_fallback(body: str) -> tuple[Optional[str], Optional[str]]:
-    """Return (quoted_text, author_mxid) from the inline reply fallback; author from the first-line pill."""
-    if not body or not body.startswith("> "):
-        return None, None
-    quoted_lines: list[str] = []
-    author_id: Optional[str] = None
-    for line in body.split("\n"):
-        if not line.startswith("> "):
-            break
-        content = line[2:]
-        if author_id is None:
-            pill_match = _MATRIX_REPLY_FALLBACK_PILL_RE.match(line)
-            if pill_match:
-                author_id = pill_match.group(1)
-                content = pill_match.group(2)  # drop the pill from the visible quote
-        quoted_lines.append(content)
-    quoted_text = "\n".join(quoted_lines).strip() or None
-    return quoted_text, author_id
-
-
-def _strip_reply_fallback(body: str) -> str:
-    """Strip the inline ``> quote\\n\\nreply`` fallback prefix; unchanged if absent."""
-    if not body or not body.startswith("> "):
-        return body
-    stripped = []
-    past_fallback = False
-    for line in body.split("\n"):
-        if not past_fallback:
-            if line.startswith("> ") or line == ">":
-                continue
-            past_fallback = True
-            if line == "":
-                continue
-        stripped.append(line)
-    return "\n".join(stripped) if stripped else body
-
-
-def _split_reply_fallback(body: str) -> tuple[str, str]:
-    """Split ``> quote\\n\\nreply`` into ``(quote_block, reply_text)``; ``("", body)`` when absent.
-
-    The two halves always concatenate back to *body* verbatim (``quote + reply == body``), so
-    callers can transform one half and rebuild the body without disturbing the other. The blank
-    separator line belongs to the quote block. Used to keep the ``> <@user:srv>`` reply pill —
-    the only mention text in a reply-to-the-bot — out of whole-body rewrites.
-    """
-    if not body or not body.startswith("> "):
-        return "", body
-    lines = body.split("\n")
-    idx = 0
-    while idx < len(lines) and (lines[idx].startswith("> ") or lines[idx] == ">"):
-        idx += 1
-    if idx < len(lines) and lines[idx] == "":
-        idx += 1  # the blank line separating the quote from the reply belongs to the quote
-    head = "\n".join(lines[:idx])
-    return (head, "") if idx >= len(lines) else (head + "\n", "\n".join(lines[idx:]))
 
 
 @dataclass(frozen=True)
@@ -689,6 +629,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self._threads = ThreadParticipationTracker("matrix")  # require_mention bypass
         self._parked_voices = ParkedVoices()  # unmentioned voice awaiting a bare @mention
         self._require_mention: bool = self._parse_require_mention(config)
+        self._exclusive_bot_mentions = self._configured_bool(config, "exclusive_bot_mentions") is not False
         self._thread_require_mention: bool = self._parse_thread_require_mention(config)
         self._free_rooms: set[str] = _extra_csv_set(config, "free_response_rooms", "MATRIX_FREE_RESPONSE_ROOMS")
         # If non-empty, bot ONLY responds in these rooms (whitelist); DMs exempt.
@@ -1924,6 +1865,14 @@ class MatrixAdapter(BasePlatformAdapter):
                 logger.debug(
                     "Matrix: ignoring message %s in %s — room not in MATRIX_ALLOWED_ROOMS whitelist", event_id, room_id)
                 return None
+            if self._exclusive_bot_mentions and not mention_claimed:
+                address = addressing.classify(body, source_content, self._user_id, relates_to)
+                if address is addressing.Address.SELF:
+                    is_mentioned = True
+                elif address is addressing.Address.OTHER or addressing.is_configured_peer(self.config.extra, sender):
+                    logger.debug("Matrix: ignoring message %s in %s — addressed elsewhere or unmentioned peer bot",
+                                 event_id, room_id)
+                    return None
             is_free_room = room_id in self._free_rooms
             in_bot_thread = bool(thread_id and thread_id in self._threads)
             if self._require_mention and not is_free_room and not in_bot_thread:
@@ -1948,7 +1897,7 @@ class MatrixAdapter(BasePlatformAdapter):
             # and silently dropped the replied-to author (#111233). Only a real reply carries a
             # pill; a hand-typed blockquote in a plain message is stripped whole as before.
             if relates_to.get("m.in_reply_to"):
-                quote_block, reply_text = _split_reply_fallback(body)
+                quote_block, reply_text = addressing._split_reply_fallback(body)
                 body = quote_block + self._strip_mention(reply_text)
             else:
                 body = self._strip_mention(body)
@@ -1993,8 +1942,8 @@ class MatrixAdapter(BasePlatformAdapter):
         reply_to = (relates_to.get("m.in_reply_to") or {}).get("event_id")
         reply_to_text = reply_to_author_id = reply_to_author_name = None
         if reply_to and body.startswith("> "):
-            reply_to_text, reply_to_author_id = _extract_reply_fallback(body)
-            body = _strip_reply_fallback(body)
+            reply_to_text, reply_to_author_id = addressing._extract_reply_fallback(body)
+            body = addressing._strip_reply_fallback(body)
             # Resolve the replied-to author's display name (falls back to localpart).
             if reply_to_author_id:
                 reply_to_author_name = await self._get_display_name(room_id, reply_to_author_id)

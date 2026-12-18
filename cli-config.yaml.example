@@ -1537,6 +1537,10 @@ platform_toolsets:
 #           - my_plugin_command
 #           - my-important-skill
 #   matrix:
+#     extra:
+#       # Ignore foreign-only addresses and require explicit mentions from known peer bots in rooms.
+#       exclusive_bot_mentions: true
+#       bot_users: ["@other:example.org"]
 #     # Platform-wide: successful explicit NO_REPLY/[SILENT] finals stay silent in every
 #     # chat on this platform (DMs included), even when addressed. A room's own
 #     # allow_silence (true or false) overrides it; omitted/null inherits.

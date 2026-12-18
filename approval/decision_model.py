@@ -208,6 +208,11 @@ def score_command(command: str, config: dict, *, on_error=None) -> dict | None:
             "state": {"policy": policy, "command": str(command or "")[:COMMAND_LIMIT]},
             "questions": questions,
         }
+        # ``mode`` names the endpoint's mode only when the operator set it: an absent, null,
+        # empty or non-string key keeps the request exactly the shape it had before.
+        mode = config.get("mode")
+        if isinstance(mode, str) and mode.strip():
+            body["mode"] = mode.strip()
         headers = {"Content-Type": "application/json"}
         if not is_private_host(base_url):
             key = os.environ.get("OLLAMA_API_KEY", "").strip()

@@ -133,6 +133,21 @@ def test_score_command_sends_at_most_the_contract_command_length():
     assert len(server.calls[0]["body"]["state"]["command"]) == 4000
 
 
+def test_a_configured_mode_is_sent():
+    with _server(lambda body: (200, _answer(body))) as server:
+        assert score_command("make", _config(server, mode="strict")) is not None
+
+    assert server.calls[0]["body"]["mode"] == "strict"
+
+
+@pytest.mark.parametrize("mode", [None, "", "   ", 7, ["strict"]])
+def test_a_mode_that_is_missing_null_or_not_a_string_is_not_sent(mode):
+    with _server(lambda body: (200, _answer(body))) as server:
+        assert score_command("make", _config(server, mode=mode)) is not None
+
+    assert "mode" not in server.calls[0]["body"]
+
+
 def test_bearer_header_is_sent_to_a_public_host_when_the_key_is_set(monkeypatch):
     seen: list[dict] = []
 

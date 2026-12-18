@@ -109,6 +109,22 @@ def test_each_cli_profile_drives_its_own_harness_daemon(tmp_path, monkeypatch):
     assert work_tmp and personal_tmp and work_tmp != personal_tmp  # screenshots and daemon logs too
 
 
+def test_bot_desktop_screen_keeps_the_profiles_daemon_identity(tmp_path, monkeypatch):
+    """The Bot Desktop publishes its own XDG_CONFIG_HOME into the browser env; the profile's harness daemon
+    dirs (and so the daemon a session name drives) stay the same whether its screen is up or not."""
+    from bots.desktop import runtime as bd_runtime
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    published = {"DISPLAY": ":20", "XDG_CONFIG_HOME": str(tmp_path / "sbx" / "xdg" / "config")}
+    seen = []
+    for screen in ({}, published):
+        monkeypatch.setattr(bd_runtime, "host_published_env", lambda screen=screen: dict(screen))
+        monkeypatch.setattr(bs, "build_browser_env", lambda screen=screen: {"HOME": str(tmp_path / "u"), **screen})
+        env = bu_cli._base_subprocess_env()
+        seen.append(harness_dirs.daemon_identity(env))
+    assert seen[0] == seen[1]
+
+
 @pytest.mark.platforms("posix")
 def test_runtime_root_is_the_users_private_xdg_dir_else_none(tmp_path, monkeypatch):
     monkeypatch.setattr(harness_dirs, "claim_private_dir", _REAL_CLAIM)

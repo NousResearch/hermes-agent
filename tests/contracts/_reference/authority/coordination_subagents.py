@@ -40,7 +40,7 @@ _TABLE = "resumable_subagents"
 _RUN_ONLY = ("state", "stop_cause", "auto_claim", "auto_cancel")
 _EXPIRABLE = (S.RESUMABLE, S.COMPLETED, S.STOPPED, S.SUPERSEDED)
 _PINNED_LIVE = (S.RESUMABLE, S.SUPERSEDED, S.RUNNING, S.CLAIMED)
-_CANCEL_STATES = (S.SUPERSEDED, S.STOPPED)
+_CANCEL_STATES = (S.SUPERSEDED, S.STOPPED, S.CLOSED)
 
 
 def _stored(document: Mapping[str, Any]) -> dict[str, Any]:
@@ -131,6 +131,9 @@ class SubagentRecords:
         at = time.time() if now is None else now
         return tuple(_record(row) for row in self._listed(
             lambda row: row["state"] == S.RESUMABLE and _owed(row) and (row["expires_at"] is None or row["expires_at"] > at)))
+
+    def list_closed_subagents(self) -> tuple[SubagentRecord, ...]:
+        return tuple(_record(row) for row in self._listed(lambda row: row["state"] == S.CLOSED))
 
     def subagent_parent_superseded(self, *, parent_session_id: SessionId) -> Optional[str]:
         sessions: dict[str, dict[str, Any]] = self._table("sessions")

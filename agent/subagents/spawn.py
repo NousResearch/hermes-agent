@@ -36,6 +36,7 @@ from agent.subagents.config import (
     _resolve_child_runtime,
     _subagent_auto_approve, _subagent_auto_deny,
 )
+from agent.subagents.closure import close_subagent
 from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
@@ -640,10 +641,12 @@ def delegate_task(
     if normalized_action == "continue":
         from agent.subagents.continuation import continue_subagent
         return continue_subagent(subagent_id, message, parent_agent, background=is_truthy_value(background, default=False))
+    if normalized_action == "close":
+        return close_subagent(subagent_id, parent_agent)
     if normalized_action in _CONTROL_ACTIONS:
         return _handle_control_action(normalized_action, subagent_id, message, parent_agent)
     if normalized_action and normalized_action != "spawn":
-        return tool_error(f"Unknown action '{action}'. Use spawn (default), list, steer, stop, or continue.")
+        return tool_error(f"Unknown action '{action}'. Use spawn (default), list, steer, stop, continue, or close.")
 
     # Operator kill switch (TUI / delegation.pause RPC): blocks NEW spawns only.
     if is_spawn_paused():

@@ -620,6 +620,9 @@ def claim(parent_agent: Any, sid: str) -> tuple[Optional[dict[str, Any]], Option
     owned = {"owner_agent_session_id": None, "ancestor_owner_session_ids": record.get("owners") or ()}
     if not _owns_subagent_record(owned, parent_agent):
         return None, None
+    if record.get("state") == "closed":
+        from agent.subagents.closure import closed_error
+        return None, closed_error(sid)
     if record.get("state") in ("running", "claimed"):
         record = _reclaim_dead_owner(path, sid, record) or record
     if record.get("state") not in _FINISHED:

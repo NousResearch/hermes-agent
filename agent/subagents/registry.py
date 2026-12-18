@@ -302,6 +302,8 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
     from agent.subagents.auto_resume import waiting_entries
     live = {e["subagent_id"] for e in entries}
     entries += [w for w in waiting_entries(parent_agent) if w["subagent_id"] not in live]
+    from agent.subagents.closure import closed_entries  # health: allow PLC0415 -- closure imports this module at its top: registry<->closure cycle
+    entries += [c for c in closed_entries(parent_agent) if c["subagent_id"] not in live]
     payload: dict[str, Any] = {"action": "list", "count": len(entries), "subagents": entries}
     if not entries:
         payload["note"] = (
@@ -334,6 +336,9 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
                                "note": "Your continue of it is starting: if that continue is refused it ends "
                                        "stopped and never resumes automatically; if it starts, stop it again."})
     if record is None or not _owns_subagent_record(record, parent_agent):
+        from agent.subagents.closure import closed_refusal  # health: allow PLC0415 -- closure imports this module at its top: registry<->closure cycle
+        if closed := closed_refusal(sid, parent_agent):
+            return tool_error(closed)
         return tool_error(
             f"No live subagent '{sid}' in this conversation's spawn tree. It "
             "may have already finished (its result arrives as a normal "
@@ -343,7 +348,7 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
         return tool_error("action='steer' requires a non-empty 'message' describing the course correction.")
     outcome = _CONTROL_OUTCOMES.get(action)
     if outcome is None:
-        return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, stop, or continue.")
+        return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, stop, continue, or close.")
     status, note, failure = outcome
     ok = interrupt_subagent(sid) if action == "stop" else steer_subagent(sid, message.strip())
     if ok:

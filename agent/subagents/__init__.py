@@ -21,5 +21,6 @@
 - ``recovery_hints``: what an abandoned unit's recovery notice says about where its child got to.
 - ``resumable``: the durable records a stopped child is continued from.
 - ``continuation``: ``action='continue'``; a finished child runs again on its own conversation.
+- ``closure``: ``action='close'``; a finished child is retired for good, its transcript kept.
 - ``auto_resume``: continues stopped children without a person.
 """

@@ -49,7 +49,7 @@ AUTO_RESUME_CANCELLED = "Not continued: its parent cancelled the automatic resum
 
 
 class SubagentState(StrEnum):
-    """A record's ``state``: ``running`` live, ``claimed`` while a continue starts, ``resumable`` (pinned), ``completed``, ``stopped`` (a person or the parent stopped it), ``superseded`` (its parent moved on), ``expired`` (TTL passed)."""
+    """A record's ``state``: ``running`` live, ``claimed`` while a continue starts, ``resumable`` (pinned), ``completed``, ``stopped`` (a person or the parent stopped it), ``superseded`` (its parent moved on), ``expired`` (TTL passed), ``closed`` (its parent retired it: never continued again, never expires)."""
 
     RUNNING = "running"
     CLAIMED = "claimed"
@@ -58,6 +58,7 @@ class SubagentState(StrEnum):
     STOPPED = "stopped"
     SUPERSEDED = "superseded"
     EXPIRED = "expired"
+    CLOSED = "closed"
 
 
 
@@ -215,6 +216,10 @@ class SubagentLedger(Protocol):
 
     def list_waiting_subagents(self, *, now: Optional[float] = None) -> tuple[SubagentRecord, ...]:
         """``resumable`` owed rows not expired (``expires_at`` unset or after now): the children waiting on a promised automatic resume."""
+        ...
+
+    def list_closed_subagents(self) -> tuple[SubagentRecord, ...]:
+        """Every ``closed`` row, oldest ``updated_at`` first."""
         ...
 
     def subagent_parent_superseded(self, *, parent_session_id: SessionId) -> Optional[str]:

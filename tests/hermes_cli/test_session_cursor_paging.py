@@ -427,28 +427,72 @@ def test_legacy_readonly_store_without_display_order_supports_before_cursor(tmp_
             assert p3["pagination"]["next_cursor"] is None
 
 
+def _damage_display_index(db, session_id: str) -> None:
+    """What an older build left: two rows whose display slots a settled held reply wiped."""
+    raw_holder(db)._execute_write(lambda conn: conn.execute(
+        "UPDATE messages SET display_order = NULL, display_identity = NULL "
+        "WHERE session_id = ? AND content IN ('row-3', 'row-17')", (session_id,)))
 
 
-def test_damaged_display_index_heals_on_first_read_then_pages_indexed(cursor_client, monkeypatch):
-    """Rows an older build left without display slots are backfilled by the first Desktop read, so neither
-    that read nor any later one falls to the whole-session legacy scan."""
+def _missing_slots(db, session_id: str) -> int:
+    with raw_holder(db)._read_ctx() as conn:
+        return conn.execute("SELECT COUNT(*) FROM messages WHERE session_id = ? AND "
+                            "(display_order IS NULL OR display_identity IS NULL)", (session_id,)).fetchone()[0]
+
+
+def _drain_display_index_heals() -> None:
+    from hermes_cli.web_routers import sessions
+    sessions._DISPLAY_INDEX_HEALER.submit(lambda: None).result(timeout=30)
+
+
+def test_damaged_display_index_heals_after_first_read_then_pages_indexed(cursor_client, monkeypatch):
+    """Rows an older build left without display slots are read as before once, and backfilled behind that
+    read, so every later read pages the index instead of the whole-session legacy scan."""
+    from hermes_cli.web_routers import sessions
     from persistence.sqlite.conversation._store import transcript_paging
 
     db, client, _ = cursor_client
     _append_messages(db, "cursor-sess", 30, prefix="row")
-    raw_holder(db)._execute_write(lambda conn: conn.execute(
-        "UPDATE messages SET display_order = NULL, display_identity = NULL "
-        "WHERE session_id = ? AND content IN ('row-3', 'row-17')", ("cursor-sess",)))
-
-    def _legacy_scan(*args, **kwargs):
-        raise AssertionError("whole-session legacy display scan")
-    monkeypatch.setattr(transcript_paging, "legacy_display_page_with_cursor", _legacy_scan)
+    _damage_display_index(db, "cursor-sess")
 
     url = "/api/sessions/cursor-sess/messages?limit=10&order=latest&include_compacted=true"
     first = client.get(url).json()
     assert [m["content"] for m in first["messages"]] == [f"row-{i}" for i in range(20, 30)]
-    with raw_holder(db)._read_ctx() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM messages WHERE session_id = ? AND "
-                            "(display_order IS NULL OR display_identity IS NULL)", ("cursor-sess",)).fetchone()[0] == 0
+    _drain_display_index_heals()
+    assert _missing_slots(db, "cursor-sess") == 0
+    assert not sessions._DISPLAY_INDEX_HEALS  # nothing retained once the backfill ran
+
+    def _legacy_scan(*args, **kwargs):
+        raise AssertionError("whole-session legacy display scan")
+    monkeypatch.setattr(transcript_paging, "legacy_display_page_with_cursor", _legacy_scan)
     older = client.get(f"{url}&before_cursor={first['pagination']['next_cursor']}").json()
     assert [m["content"] for m in older["messages"]] == [f"row-{i}" for i in range(10, 20)]
+
+
+def test_damaged_display_index_read_never_borrows_or_fails_on_its_backfill(cursor_client):
+    """The backfill writes only under a reservation it holds itself: another thread's maintenance
+    reservation in this process is not its ownership. A backfill that cannot run (the home held, the
+    lock file unreadable) leaves the read answering as before, never a failure."""
+    from gateway.runtime_ownership import exclusive_maintenance
+    from hermes_cli.web_routers import sessions
+
+    db, client, home = cursor_client
+    _append_messages(db, "cursor-sess", 30, prefix="row")
+    _damage_display_index(db, "cursor-sess")
+    url = "/api/sessions/cursor-sess/messages?limit=10&order=latest&include_compacted=true"
+
+    with exclusive_maintenance([home]):
+        held = client.get(url)
+        _drain_display_index_heals()
+        assert held.status_code == 200 and _missing_slots(db, "cursor-sess") == 2
+
+    lock = home / "gateway.lock"
+    lock.chmod(0)
+    try:
+        unreadable = client.get(url)
+        _drain_display_index_heals()
+    finally:
+        lock.chmod(0o600)
+    assert unreadable.status_code == 200
+    assert [m["content"] for m in unreadable.json()["messages"]] == [f"row-{i}" for i in range(20, 30)]
+    assert _missing_slots(db, "cursor-sess") == 2 and not sessions._DISPLAY_INDEX_HEALS

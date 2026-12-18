@@ -18,7 +18,9 @@ from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.provider_error_resets import body_reset
-from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message, reset_envelope
+from agent.retry_utils import (
+    _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -874,12 +876,16 @@ class _Ctx:
     num_messages: int
     base_url: str = ""  # the route the call went to; "" when the caller did not say
     anonymous: bool = False
+    rate_limit_error: Optional[Exception] = None
 
     def __post_init__(self) -> None:
         self.error_type = type(self.error).__name__
         self.error_code = _extract_error_code(self.body)
         self.code = self.error_code.lower()
-        self.headers = _from_cause_chain(self.error, _headers_of, {})
+        if self.rate_limit_error is not None:
+            self.headers = _headers_of(self.rate_limit_error) or {}
+        else:
+            self.headers = _from_cause_chain(self.error, _headers_of, {})
         self.provider_slug = (self.provider or "").strip().lower()
         self.model_slug = (self.model or "").strip().lower()
 
@@ -1007,7 +1013,7 @@ def _nous_welcome_tier(c: _Ctx) -> Optional[Verdict]:
         # quota words) is a refusal; otherwise it would fall to billing or the generic rate-limit copy.
         from agent.nous_rate_guard import welcome_refusal_from_headers
         refusal = parse_welcome_refusal(c.body) or welcome_refusal_from_headers(
-            c.headers, body_wait=_rate_limit_reset_seconds(c.msg, reset_envelope(c.error, c.body), c.headers))
+            c.headers, body_wait=_rate_limit_reset_seconds(c.msg, reset_envelope(c.rate_limit_error, c.body), c.headers))
         ctx = {"welcome_refusal": refusal}
         if refusal["reason"] in WELCOME_TIER_GATE_REASONS:
             return _v(_R.model_not_found, retryable=False, should_fallback=True, error_context=ctx)
@@ -1218,11 +1224,13 @@ def classify_api_error(
     if status_code is None:
         name = type(error).__name__
         status_code = 429 if name == "RateLimitError" else 401 if "authenticationerror" in name.lower() else None
-    body = _extract_error_body(error)
+    # Read the 429 body, headers and buffered envelope from the same response. Hooks still see the wrapper.
+    rate_limit_error = provider_error_source(error) if status_code == 429 else None
+    body = (_body_of(rate_limit_error) or {}) if rate_limit_error is not None else _extract_error_body(error)
     c = _Ctx(
         error, status_code, body, _build_error_msg(error, body), provider, model,
         approx_tokens, context_length, num_messages, str(base_url or ""),
-        anonymous=is_anonymous_request(provider, api_key),
+        anonymous=is_anonymous_request(provider, api_key), rate_limit_error=rate_limit_error,
     )
     stage, verdict = next(((s, v) for s in _STAGES if (v := s(c)) is not None), (None, _V_UNKNOWN))
     extra = _shape_context(c, verdict, hooked=stage in (_plugin_verdict, _profile_verdict))
@@ -1422,7 +1430,7 @@ def _status_429(c: _Ctx) -> Verdict:
         upstream = _extract_upstream_provider_name(c.body)
         ctx = {"upstream_provider": upstream} if upstream else {}
         return _v(_R.upstream_rate_limit, should_fallback=True, error_context=ctx)
-    body = reset_envelope(c.error, c.body)
+    body = reset_envelope(c.rate_limit_error, c.body)
     transient = _has_usage_limit_transient_signal(c.msg, body, c.headers)
     if not transient and any(p in c.msg for p in _LONG_QUOTA_WINDOW_PATTERNS):
         return _V_BILLING
@@ -1850,34 +1858,6 @@ def _body_message_candidates(body: dict) -> Iterator[Any]:
     # validation shape, read by _oversized_message_content_rejection.
     detail = body.get("detail")
     yield detail.get("message") if isinstance(detail, dict) else detail if isinstance(detail, str) else None
-
-
-def _from_cause_chain(error: Exception, pick: Callable[[Any], Any], default: Any) -> Any:
-    """First non-None ``pick(exc)`` over the error and its __cause__/__context__ chain (max 5 deep)."""
-    current = error
-    for _ in range(5):
-        found = pick(current)
-        if found is not None:
-            return found
-        cause = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
-        if cause is None or cause is current:
-            break
-        current = cause
-    return default
-
-
-def _status_of(exc: Any) -> Optional[int]:
-    code = getattr(exc, "status_code", None)
-    if isinstance(code, int):
-        return code
-    code = getattr(exc, "status", None)  # some SDKs use .status
-    if isinstance(code, int) and 100 <= code < 600:
-        return code
-    # botocore ClientError / httpx HTTPStatusError keep the status on their response.
-    response = getattr(exc, "response", None)
-    meta = response.get("ResponseMetadata") if isinstance(response, dict) else None
-    code = meta.get("HTTPStatusCode") if isinstance(meta, dict) else getattr(response, "status_code", None)
-    return code if isinstance(code, int) and not isinstance(code, bool) and 100 <= code < 600 else None
 
 
 def _body_of(exc: Any) -> Optional[dict]:

@@ -110,10 +110,40 @@ def test_429_sdk_unwrap_keeps_sibling_wait_and_header_precedence(header, expecte
                               json={"error": inner, "retry_after": 19})
     with openai.OpenAI(api_key="test", base_url="https://provider.test/v1") as client:
         error = client._make_status_error_from_response(response)
-    assert provider_retry_after_seconds(error) == expected
-    deadline = time.time() + expected
-    assert extract_api_error_context(error)["reset_at"] == pytest.approx(deadline, abs=2)
-    assert classify_api_error(error).error_context["reset_at"] == pytest.approx(deadline, abs=2)
+    wrapped = RuntimeError("wrapped")
+    wrapped.__cause__ = error
+    for exc in (error, wrapped):
+        deadline = time.time() + expected
+        assert provider_retry_after_seconds(exc) == expected
+        assert extract_api_error_context(exc)["reset_at"] == pytest.approx(deadline, abs=2)
+        assert classify_api_error(exc).error_context["reset_at"] == pytest.approx(deadline, abs=2)
+
+
+def test_429_does_not_borrow_wait_from_an_earlier_response():
+    import httpx
+    from agent.error_classifier import classify_api_error
+    from agent.retry_utils import provider_retry_after_seconds
+
+    request = httpx.Request("POST", "https://provider.test/v1")
+    earlier = httpx.HTTPStatusError("previous failure", request=request,
+                                    response=httpx.Response(429, headers={"Retry-After": "19"}))
+    error = httpx.HTTPStatusError("rate limited", request=request, response=httpx.Response(429))
+    error.__cause__ = earlier
+    wrapped = RuntimeError("wrapped")
+    wrapped.__cause__ = error
+    cycle = RuntimeError("cycle")
+    cycle.__cause__ = cycle
+    timeout = TimeoutError("unrelated failure during error handling")
+    timeout.__context__ = earlier
+    assert provider_retry_after_seconds(timeout) is None
+    assert "reset_at" not in extract_api_error_context(timeout)
+    suppressed = RuntimeError("another failure")
+    suppressed.__context__ = earlier
+    suppressed.__suppress_context__ = True
+    for exc in (error, wrapped, cycle, suppressed):
+        assert provider_retry_after_seconds(exc) is None
+        assert "reset_at" not in extract_api_error_context(exc)
+        assert "reset_at" not in classify_api_error(exc).error_context
 
 
 def test_rate_limit_retry_status_names_the_reset_window():

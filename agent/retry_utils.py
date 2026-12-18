@@ -12,7 +12,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone, UTC
 from email.utils import parsedate_to_datetime
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # Monotonic counter for jitter-seed uniqueness within a process; locked
 # because concurrent gateway sessions retry simultaneously.
@@ -235,6 +235,53 @@ LIVE_RETRY_WAIT_CAP_S = 60.0
 RETRY_AFTER_CAP_S = 600.0
 
 
+def _from_cause_chain(error: Exception, pick: Callable[[Any], Any], default: Any) -> Any:
+    """First non-None ``pick(exc)`` over the error and its __cause__/__context__ chain (max 5 deep)."""
+    current = error
+    for _ in range(5):
+        found = pick(current)
+        if found is not None:
+            return found
+        cause = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
+        if cause is None or cause is current:
+            break
+        current = cause
+    return default
+
+
+def _status_of(exc: Any) -> Optional[int]:
+    code = getattr(exc, "status_code", None)
+    if isinstance(code, int):
+        return code
+    code = getattr(exc, "status", None)  # some SDKs use .status
+    if isinstance(code, int) and 100 <= code < 600:
+        return code
+    # botocore ClientError / httpx HTTPStatusError keep the status on their response.
+    response = getattr(exc, "response", None)
+    meta = response.get("ResponseMetadata") if isinstance(response, dict) else None
+    code = meta.get("HTTPStatusCode") if isinstance(meta, dict) else getattr(response, "status_code", None)
+    return code if isinstance(code, int) and not isinstance(code, bool) and 100 <= code < 600 else None
+
+
+def provider_error_source(error: Any, *, explicit_only: bool = False) -> Any:
+    """Stop at the first provider failure; never mix its body with a previous response's headers."""
+    def pick(exc: Any) -> Any:
+        if (_status_of(exc) is not None or getattr(exc, "response", None) is not None
+                or getattr(exc, "body", None) is not None):
+            return exc
+        if (explicit_only or getattr(exc, "__suppress_context__", False)) and getattr(exc, "__cause__", None) is None:
+            return error
+        return None
+
+    return _from_cause_chain(error, pick, error)
+
+
+def retry_error_source(error: Any) -> Any:
+    """Only inherit retry hints from a wrapped HTTP 429."""
+    source = provider_error_source(error, explicit_only=True)
+    return source if _status_of(source) == 429 else error
+
+
 def reset_envelope(error: Any, body: Any) -> Any:
     """Recover sibling reset fields when the SDK exposed just the inner error of a 429."""
     if not isinstance(body, (dict, str)) or getattr(error, "status_code", None) != 429:
@@ -261,6 +308,7 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
     """Provider-declared cooldown: the ``Retry-After`` header, else a ``retry_after`` body field
     (top level or nested under ``error``). None when absent, unparseable or zero: a zero or expired
     cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
+    error = retry_error_source(error)
     value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
     if not value:
         body = reset_envelope(error, getattr(error, "body", None))

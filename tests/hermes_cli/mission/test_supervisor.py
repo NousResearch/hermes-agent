@@ -197,6 +197,10 @@ def run_in_thread(sup: Supervisor):
     def _run():
         try:
             result["rc"] = sup.run()
+        except KeyboardInterrupt as exc:
+            # the crash-window simulations raise this deliberately; record
+            # it for assertion instead of leaking an unhandled thread error
+            result["crash"] = exc
         except BaseException as exc:  # recorded, never hidden
             result["crash"] = exc
             raise
@@ -1904,12 +1908,24 @@ def test_real_driver_settlement_sequences(tmp_path):
     assert last == "main answer" and stop is True
 
     # (2) VISIBLE disconnect: presentation displaced (drives exit 1), stop
+    # (the failure fixtures carry the real failed-turn shape so the exit
+    # mapper yields 1, not 0)
+    follow.update(failed=True, completed=False)
+    from hermes_cli.cli_single_query import _single_query_exit_code
+
+    assert _single_query_exit_code(follow) == 1
     last, stop = decide(follow, muted=False)
     assert last is follow and stop is True
 
     # (3) visible timeout failure: displaced, but the loop CONTINUES
     # (round-11 regression: this must not exit 0)
-    timeout_follow = {"final_response": "", "failure_reason": "timeout"}
+    timeout_follow = {
+        "final_response": "",
+        "failed": True,
+        "completed": False,
+        "failure_reason": "timeout",
+    }
+    assert _single_query_exit_code(timeout_follow) == 1
     last, stop = decide(timeout_follow, muted=False)
     assert last is timeout_follow and stop is False
 
@@ -1918,35 +1934,8 @@ def test_real_driver_settlement_sequences(tmp_path):
     last, stop = decide(success, muted=True)
     assert last == "main answer" and stop is False
 
-    # (5) the pending-steer sequence with the corrected gate: a steer may
-    # NOT run after an unknown outcome, even when the presentation result
-    # is still the successful main turn
-    steered = []
-    steers = ["/steer do more"]
-
-    def take():
-        pending = steers[:]
-        steers.clear()
-        return pending
-
-    def run_steer(text):
-        steered.append(text)
-        return False
-
-    presentation_result = {"final_response": "main ok"}  # success
-    last_failure_reason = "gateway_connection"  # but the tracked class says unknown
-    may_run = (
-        last_failure_reason != "gateway_connection"
-        and steer_mod.may_run_steer_turns(presentation_result)
-    )
-    assert may_run is False
-    steer_mod.deliver_leftover_steers(take, run_steer, may_run=may_run)
-    assert steered == []  # the steer never ran
-    # and the gate admits when the tracked class is clean
-    steers.append("/steer do more")  # a fresh pending steer
-    clean_failure_reason = None  # the tracked class: no unknown outcome
-    may_run = clean_failure_reason != "gateway_connection" and (
-        steer_mod.may_run_steer_turns(presentation_result)
-    )
-    steer_mod.deliver_leftover_steers(take, run_steer, may_run=may_run)
-    assert steered == ["/steer do more"]
+    # (5) the pending-steer sequence is covered END-TO-END against the
+    # real driver in test_quiet_single_query_leftover_steer.py
+    # (test_mission_settlement_pending_steer_after_muted_disconnect): the
+    # old duplicated-gate assertion here would stay green if the production
+    # gate were reverted, so it is gone.

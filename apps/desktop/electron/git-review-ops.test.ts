@@ -16,6 +16,7 @@ import {
   REVIEW_FILE_CAP,
   reviewCommit,
   reviewCommitContext,
+  reviewContext,
   reviewCreatePr,
   reviewDiff,
   reviewList,
@@ -101,6 +102,56 @@ function makeRepo() {
 
   return dir
 }
+
+test('review context refuses sensitive paths on every side and marks missing expected blobs stale', async () => {
+  const dir = makeRepo()
+  fs.writeFileSync(path.join(dir, '.env'), 'synthetic fixture')
+  fs.writeFileSync(path.join(dir, '.env.example'), 'template')
+  execFileSync('git', ['add', '-f', '.env', '.env.example'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'fixture'], { cwd: dir })
+
+  if (process.platform !== 'win32') {
+    fs.mkdirSync(path.join(dir, '.ssh'))
+    fs.writeFileSync(path.join(dir, '.ssh', 'config'), 'private fixture')
+    fs.symlinkSync('.ssh', path.join(dir, 'alias'))
+    const linked = await reviewContext(dir, 'alias/config', 'uncommitted', null, false, 1, 10, '', 'git')
+    assert.deepEqual(linked.lines, [])
+  }
+
+  for (const scope of ['branch', 'uncommitted', 'lastTurn']) {
+    for (const staged of [false, true]) {
+      const read = (file: string, hash = '') => reviewContext(dir, file, scope, null, staged, 1, 10, hash, 'git')
+
+      assert.deepEqual((await read('.env')).lines, [])
+      assert.deepEqual((await read('.env.example')).lines, ['template'])
+      assert.equal((await read('missing.txt', 'abcdef1')).stale, true)
+    }
+  }
+})
+
+test('review context follows the displayed Git side and refuses stale or oversized content', async () => {
+  const dir = makeRepo()
+  const file = path.join(dir, 'tracked.txt')
+  const read = (scope: string, staged: boolean, hash = '') =>
+    reviewContext(dir, 'tracked.txt', scope, null, staged, 1, 10, hash, 'git')
+
+  fs.writeFileSync(file, 'staged\n')
+  execFileSync('git', ['add', 'tracked.txt'], { cwd: dir })
+  fs.writeFileSync(file, 'working\n')
+  const hidden = await reviewContext(dir, '.git/config', 'uncommitted', null, false, 1, 10, '', 'git')
+  assert.deepEqual(hidden.lines, [])
+  const shown = await read('uncommitted', false)
+  assert.deepEqual(shown.lines, ['working'])
+  assert.deepEqual((await read('uncommitted', true)).lines, ['staged'])
+  assert.deepEqual((await read('branch', false)).lines, ['tracked'])
+  fs.writeFileSync(file, 'working\r\n')
+  assert.deepEqual((await read('uncommitted', false, shown.hash)).lines, ['working'])
+  fs.writeFileSync(file, 'newer\n')
+  assert.equal((await read('uncommitted', false, shown.hash)).stale, true)
+  fs.writeFileSync(file, Buffer.alloc(2 * 1024 * 1024 + 1))
+  assert.equal((await read('uncommitted', false, shown.hash)).tooLarge, true)
+  assert.deepEqual((await read('uncommitted', false)).lines, [])
+})
 
 test('resolveRenamePath: plain path is unchanged', () => {
   assert.equal(resolveRenamePath('src/a.ts'), 'src/a.ts')

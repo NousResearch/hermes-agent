@@ -4,6 +4,7 @@ import { togglePaneReveal } from '@/components/pane-shell'
 import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo } from '@/global'
 import { desktopGit } from '@/lib/desktop-git'
+import { diffNewBlob } from '@/lib/diff-context'
 import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
 import { Codecs, persistentAtom } from '@/lib/persisted'
@@ -328,7 +329,15 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
     const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged)
 
     if (ownsSelection()) {
+      const previous = $reviewContext.get()
+      const hash = diffNewBlob(diff || '')
       $reviewDiff.set(diff || '')
+
+      if (!previous || previous.path !== file.path || previous.hash !== hash || previous.stale || previous.total === null) {
+        $reviewContext.set(freshContext(file.path, hash))
+        // A zero-line read learns the file length (trailing gap) and binary/size state.
+        void revealReviewContext(1, 0).catch(() => undefined)
+      }
     }
   } catch {
     if (ownsSelection()) {
@@ -341,8 +350,79 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   }
 }
 
+// Unchanged lines revealed in the selected file's diff, keyed by the displayed
+// blob: a diff whose new-side blob differs (the file changed) starts empty, and a
+// read the backend answers `stale` drops every revealed line instead of splicing
+// a newer file into the older diff.
+export interface ReviewContextState {
+  binary: boolean
+  hash: null | string
+  path: string
+  revealed: ReadonlyMap<number, string>
+  stale: boolean
+  tooLarge: boolean
+  total: null | number
+}
+
+export const $reviewContext = atom<null | ReviewContextState>(null)
+
+export const REVIEW_CONTEXT_STEP = 10
+
+function freshContext(path: string, hash: null | string): ReviewContextState {
+  return { binary: false, hash, path, revealed: new Map(), stale: false, tooLarge: false, total: null }
+}
+
+/** Reveal up to `count` unchanged new-file lines from `start` in the selected diff. */
+export async function revealReviewContext(start: number, count: number): Promise<void> {
+  const ctx = reviewCtx()
+  const path = $reviewSelectedPath.get()
+  const diff = $reviewDiff.get()
+  const file = $reviewFiles.get().find(row => row.path === path)
+
+  if (!ctx || !path || !diff || !file || !ctx.review.context) {
+    return
+  }
+
+  const hash = diffNewBlob(diff)
+  if (!hash) {
+    return
+  }
+  const seq = reviewSelectionSeq
+
+  const { scope, baseRef } = reviewReadParams()
+  const read = await ctx.review.context(ctx.cwd, path, scope, baseRef, file.staged, Math.max(1, start), count, hash)
+
+  if (seq !== reviewSelectionSeq || $reviewSelectedPath.get() !== path || $reviewDiff.get() !== diff) {
+    return
+  }
+
+  // A second expansion can finish first. Merge with the latest rows, never a pre-await snapshot.
+  const current = $reviewContext.get()
+
+  if (!current || current.path !== path || current.hash !== hash || current.stale) {
+    return
+  }
+
+  if (read.stale || (read.hash && !read.hash.startsWith(hash))) {
+    $reviewContext.set({ ...freshContext(path, hash), stale: true })
+
+    return
+  }
+
+  const revealed = new Map(current.revealed)
+  read.lines.forEach((text, offset) => revealed.set(read.start + offset, text))
+  $reviewContext.set({
+    ...current,
+    binary: read.binary,
+    revealed,
+    tooLarge: read.tooLarge,
+    total: read.binary || read.tooLarge || !read.hash ? null : read.total
+  })
+}
+
 export function clearReviewSelection(): void {
   reviewSelectionSeq += 1
+  $reviewContext.set(null)
   $reviewSelectedPath.set(null)
   $reviewDiff.set(null)
   $reviewDiffLoading.set(false)

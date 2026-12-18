@@ -5,6 +5,7 @@ import type {
   HermesGitWorktree,
   HermesRepoPullRequests,
   HermesRepoStatus,
+  HermesReviewContext,
   HermesReviewList,
   HermesReviewShipInfo
 } from '@/global'
@@ -206,6 +207,18 @@ function remoteGitVia(api: GitApi): GitBridge {
             staged
           })
         ).diff,
+
+      context: (repoPath, filePath, scope, baseRef, staged, start, count, expectHash) =>
+        gitGet<HermesReviewContext>('review/context', {
+          base: baseRef,
+          count: String(count),
+          expect: expectHash,
+          file: filePath,
+          path: repoPath,
+          scope,
+          staged,
+          start: String(start)
+        }),
 
       stage: (repoPath, filePath) => gitPost('review/stage', { file: filePath || null, path: repoPath }),
 

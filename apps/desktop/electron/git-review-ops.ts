@@ -5,6 +5,7 @@
 // non-repo / remote backend; mutations reject so the renderer can toast.
 
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -19,7 +20,7 @@ import {
   REPO_PROGRAM_GIT_CONFIG_UNSAFE,
   repoProgramEnv
 } from './git-repo-programs'
-import { resolveRequestedPathForIpc } from './hardening'
+import { resolveRequestedPathForIpc, sensitiveFileBlockReason } from './hardening'
 import { execGit, noConsoleGitEnv, simpleGitBinary, windowsGitHost } from './no-console-git'
 
 const COMMIT_CONTEXT_DIFF_MAX_CHARS = 120_000
@@ -511,6 +512,194 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
     result => result.stdout,
     () => ''
   )
+}
+
+const CONTEXT_MAX_BYTES = 2 * 1024 * 1024
+const CONTEXT_MAX_LINES = 200
+const BINARY_SNIFF_BYTES = 8000
+
+export interface ReviewContext {
+  binary: boolean
+  hash: string
+  lines: string[]
+  stale: boolean
+  start: number
+  tooLarge: boolean
+  total: number
+}
+
+const EMPTY_CONTEXT: ReviewContext = {
+  binary: false,
+  hash: '',
+  lines: [],
+  stale: false,
+  start: 1,
+  tooLarge: false,
+  total: 0
+}
+
+function validContextPath(file: unknown): file is string {
+  return typeof file === 'string' && file.length > 0 && !path.isAbsolute(file) && !file.includes('\0') &&
+    !file.split(/[\\/]/).some(part => part === '..' || part.toLowerCase() === '.git')
+}
+
+// Unchanged lines `start..start+count-1` (1-based) of the blob the review diff
+// shows on its NEW side (HEAD for branch, the index for a staged row, else the
+// working tree), so Review can expand an omitted gap in place. `expectHash` is
+// the abbreviated new-side id from the diff's `index` header: a mismatch returns
+// `stale` instead of lines from a newer file. Binary and oversize blobs return no
+// lines; `count` is clamped. Mirrors hermes_cli/web_git.py::review_context.
+async function reviewContext(
+  repoPath,
+  filePath,
+  scope,
+  _baseRef,
+  staged,
+  start,
+  count,
+  expectHash,
+  gitBin
+): Promise<ReviewContext> {
+  if (gitBin === null || !validContextPath(filePath)) {
+    return EMPTY_CONTEXT
+  }
+
+  let cwd
+
+  try {
+    cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review context' })
+    if (sensitiveFileBlockReason(path.resolve(cwd, filePath))) {
+      return EMPTY_CONTEXT
+    }
+  } catch {
+    return EMPTY_CONTEXT
+  }
+
+  const read = await readGitFor(cwd, gitBin)
+
+  if (!read) {
+    return EMPTY_CONTEXT
+  }
+
+  const { git } = read
+  const rev = scope === 'branch' ? 'HEAD' : scope !== 'lastTurn' && staged ? '' : null
+  try {
+    const source = rev === null
+      ? await workingContext(git, cwd, filePath, expectHash)
+      : await committedContext(git, rev, filePath)
+
+    if (!source) {
+      return { ...EMPTY_CONTEXT, stale: Boolean(expectHash) }
+    }
+    if (!source.bytes) {
+      return { ...EMPTY_CONTEXT, tooLarge: true }
+    }
+    if (expectHash && !source.blob.startsWith(String(expectHash).toLowerCase())) {
+      return { ...EMPTY_CONTEXT, hash: source.blob, stale: true }
+    }
+
+    return contextLines(source.bytes, source.blob, start, count)
+  } catch {
+    return { ...EMPTY_CONTEXT, stale: Boolean(expectHash) }
+  }
+}
+
+function contextHash(bytes: Buffer, algorithm: string) {
+  return createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
+}
+
+async function workingContext(git: ReturnType<typeof gitFor>, cwd: string, filePath: string, expectHash: null | string) {
+  const root = await fs.realpath((await git.revparse(['--show-toplevel'])).trim())
+  const candidate = path.resolve(cwd, filePath)
+
+  if (!(await fs.lstat(candidate)).isFile()) {
+    return null
+  }
+  const target = await fs.realpath(candidate)
+  const relative = path.relative(root, target)
+
+  if (!validContextPath(relative) || sensitiveFileBlockReason(target)) {
+    return null
+  }
+  const stat = await fs.stat(target)
+
+  if (!stat.isFile()) {
+    return null
+  }
+  if (stat.size > CONTEXT_MAX_BYTES) {
+    return { bytes: null, blob: '' }
+  }
+
+  const handle = await fs.open(target, 'r')
+
+  try {
+    const opened = await handle.stat()
+    if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
+      return null
+    }
+    const bytes = Buffer.alloc(stat.size + 1)
+    const read = await handle.read(bytes, 0, bytes.length, 0)
+
+    if (read.bytesRead !== stat.size) {
+      return { bytes: Buffer.alloc(0), blob: '' }
+    }
+    const data = bytes.subarray(0, read.bytesRead)
+    const algorithm = (await git.raw(['rev-parse', '--show-object-format'])).trim()
+    const blob = contextHash(data, algorithm)
+
+    // Git can normalize a CRLF checkout to LF before computing the diff's index line.
+    // Only use the normalized bytes when their hash agrees with the displayed diff.
+    if (expectHash && !blob.startsWith(expectHash) && data.includes('\r\n')) {
+      const normalized = Buffer.from(data.toString('latin1').replaceAll('\r\n', '\n'), 'latin1')
+      const normalizedHash = contextHash(normalized, algorithm)
+
+      if (normalizedHash.startsWith(expectHash)) {
+        return { bytes: normalized, blob: normalizedHash }
+      }
+    }
+
+    return { bytes: data, blob }
+  } finally {
+    await handle.close()
+  }
+}
+
+async function committedContext(git: ReturnType<typeof gitFor>, rev: string, filePath: string) {
+  const spec = `${rev}:./${filePath.split(path.sep).join('/')}`
+  const blob = (await git.raw(['rev-parse', '--verify', '--quiet', '--end-of-options', spec])).trim()
+
+  if (!/^[0-9a-f]{40,64}$/.test(blob)) {
+    return null
+  }
+  const size = Number((await git.raw(['cat-file', '-s', blob])).trim())
+
+  if (!Number.isSafeInteger(size) || size < 0) {
+    return null
+  }
+  if (size > CONTEXT_MAX_BYTES) {
+    return { blob, bytes: null }
+  }
+
+  return { blob, bytes: Buffer.from(await git.binaryCatFile(['blob', blob])) }
+}
+
+function contextLines(bytes: Buffer, blob: string, start: number, count: number): ReviewContext {
+  const result = { ...EMPTY_CONTEXT, hash: blob }
+
+  if (bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
+    return { ...result, binary: true }
+  }
+
+  const lines = bytes.toString('utf8').split('\n')
+
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop()
+  }
+
+  const first = Math.max(1, Math.floor(Number(start) || 1))
+  const take = Math.max(0, Math.min(Math.floor(Number(count) || 0), CONTEXT_MAX_LINES))
+
+  return { ...result, lines: lines.slice(first - 1, first - 1 + take), start: first, total: lines.length }
 }
 
 // Working-tree-vs-HEAD diff for ONE file — the "what changed since the last
@@ -1008,6 +1197,7 @@ export {
   REVIEW_FILE_CAP,
   reviewCommit,
   reviewCommitContext,
+  reviewContext,
   reviewCreatePr,
   reviewDiff,
   reviewList,

@@ -8,11 +8,13 @@ non-repo; mutations raise so the renderer can toast. ``cwd`` is already hardened
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -359,6 +361,170 @@ def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, stag
         return _single_file_diff(cwd, ["--cached"], file_path)
     worktree = _single_file_diff(cwd, [], file_path)
     return worktree if worktree.strip() else _all_add_diff(cwd, file_path)
+
+
+_CONTEXT_MAX_BYTES = 2 * 1024 * 1024
+_CONTEXT_MAX_LINES = 200
+_BINARY_SNIFF_CHARS = 8000
+
+
+def _context_source(scope: str, staged: bool) -> str | None:
+    """The revision whose content the review diff shows on its NEW side: ``HEAD`` for the
+    branch scope, the index for a staged row, ``None`` (the working tree) otherwise."""
+    if scope == "branch":
+        return "HEAD"
+    if scope != "lastTurn" and staged:
+        return ""
+    return None
+
+
+_CONTEXT_EMPTY = {"hash": "", "total": 0, "lines": [], "start": 1, "binary": False, "tooLarge": False, "stale": False}
+_HEX = re.compile(r"[0-9a-f]+")
+
+
+def _git_bytes(cwd: str, args: list[str]) -> tuple[int, bytes]:
+    """``_git`` with stdout kept as bytes: text mode folds ``\\r\\n`` into ``\\n``, and a review
+    diff shows a blob's carriage returns, so its context lines must keep them too."""
+    guarded = workspace_git(cwd)
+    if guarded is None:
+        return 1, b""
+    git, env = guarded
+    argv = [git, *harden_git_argv(args)]
+    if _git_argv0_unusable(argv, env, cwd=cwd):
+        return 1, b""
+    try:
+        proc = subprocess.run(argv, cwd=cwd, capture_output=True, timeout=_GIT_TIMEOUT,
+                              stdin=subprocess.DEVNULL, env=env, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return 1, b""
+    return proc.returncode, proc.stdout
+
+
+def _context_rel(cwd: str, file_path: str) -> str | None:
+    """``file_path`` as a normalized path relative to ``cwd`` naming a file, or None when it is
+    empty, escapes ``cwd`` lexically, or reaches into a ``.git`` directory."""
+    if not file_path or "\0" in file_path:
+        return None
+    rel = os.path.relpath(file_path, cwd) if os.path.isabs(file_path) else file_path
+    parts = [p for p in Path(rel).as_posix().split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." or p.lower() == ".git" for p in parts):
+        return None
+    return "/".join(parts)
+
+
+def _read_worktree_file(cwd: str, rel: str) -> bytes | None:
+    """Up to ``_CONTEXT_MAX_BYTES + 1`` bytes of a REGULAR file inside the repository, from one
+    descriptor so the bytes hashed are the bytes returned. Symlinks (final or via a parent that
+    leaves the repo), FIFOs, devices and directories give None; a FIFO never blocks the open."""
+    root = _git_line(cwd, ["rev-parse", "--show-toplevel"])
+    if not root:
+        return None
+    target = Path(cwd) / rel
+    try:
+        real_root = Path(root).resolve(strict=True)
+        if not target.parent.resolve(strict=True).is_relative_to(real_root):
+            return None
+        flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                 | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_BINARY", 0))
+        if not stat.S_ISREG(os.lstat(target).st_mode):
+            return None
+        fd = os.open(target, flags)
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            return fh.read(_CONTEXT_MAX_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _blob_id(data: bytes, algo: str) -> str:
+    """Git's object id for ``data`` as a blob (identity, not security: FIPS hosts allow it)."""
+    h = hashlib.new(algo, usedforsecurity=False)
+    h.update(b"blob %d\0" % len(data))
+    h.update(data)
+    return h.hexdigest()
+
+
+def _worktree_context(cwd: str, rel: str, expect: str) -> tuple[str, bytes | None, dict]:
+    """(hash, content, flags) for the working-tree file. The hash is always the blob id of exactly
+    the returned bytes. Git may show the file CRLF-normalized (autocrlf / ``text``) or raw (index
+    already holds CRLF, ``--no-index``), so with ``expect`` the candidate matching the diff header
+    is chosen; when neither does the read is stale."""
+    data = _read_worktree_file(cwd, rel)
+    if data is None:
+        return "", None, {}
+    if len(data) > _CONTEXT_MAX_BYTES:
+        return "", None, {"tooLarge": True}
+    algo = _git_line(cwd, ["rev-parse", "--show-object-format"]) or "sha1"
+    if algo not in ("sha1", "sha256"):
+        return "", None, {}
+    candidates = [data] + ([data.replace(b"\r\n", b"\n")] if b"\r\n" in data else [])
+    for content in candidates:
+        blob = _blob_id(content, algo)
+        if not expect or blob.startswith(expect):
+            return blob, content, {}
+    return _blob_id(data, algo), None, {"stale": True}
+
+
+def _revision_context(cwd: str, rev: str, rel: str, expect: str) -> tuple[str, bytes | None, dict]:
+    """(hash, content, flags) for ``rev:./rel`` (``rev`` empty = the index); only a blob counts,
+    never a tree or submodule commit, and its size is checked before the content is read."""
+    blob = _git_line(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}:./{rel}"])
+    if not _HEX.fullmatch(blob):
+        return "", None, {}
+    if _git_line(cwd, ["cat-file", "-t", blob]) != "blob":
+        return "", None, {}
+    size = _git_line(cwd, ["cat-file", "-s", blob])
+    if not size.isdigit():
+        return "", None, {}
+    if expect and not blob.startswith(expect):
+        return blob, None, {"stale": True}
+    if int(size) > _CONTEXT_MAX_BYTES:
+        return blob, None, {"tooLarge": True}
+    rc, data = _git_bytes(cwd, ["cat-file", "blob", blob])
+    return (blob, data, {}) if rc == 0 else ("", None, {})
+
+
+def review_context(
+    cwd: str, file_path: str, scope: str, base_ref: str | None, staged: bool,
+    start: int, count: int, expect_hash: str | None,
+) -> dict:
+    """Unchanged lines ``start..start+count-1`` (1-based) of the blob a review diff displays.
+
+    Returns ``{hash, total, lines, start, binary, tooLarge, stale}``. ``stale`` is set when
+    ``expect_hash`` (the abbreviated new-side id from the diff's ``index`` header) no longer
+    matches, so a caller never splices lines from a newer file into an older diff. ``hash`` is
+    the id of exactly the bytes the lines come from (carriage returns kept, as the diff shows
+    them). Binary and oversize blobs return no lines; ``count`` is clamped to
+    ``_CONTEXT_MAX_LINES``. Working-tree reads are bounded and limited to regular files inside
+    the repository; an oversize working-tree file is never hashed."""
+    rel = _context_rel(cwd, file_path) if _is_dir(cwd) else None
+    if rel is None:
+        return _CONTEXT_EMPTY
+    expect = (expect_hash or "").strip().lower()
+    if expect and not _HEX.fullmatch(expect):
+        return {**_CONTEXT_EMPTY, "stale": True}
+    rev = _context_source(scope, staged)
+    if rev is None:
+        blob, data, flags = _worktree_context(cwd, rel, expect)
+    else:
+        blob, data, flags = _revision_context(cwd, rev, rel, expect)
+    result = {**_CONTEXT_EMPTY, "hash": blob, **flags}
+    if data is None:
+        return {**result, "stale": True} if expect and not flags else result
+    if b"\0" in data[:_BINARY_SNIFF_CHARS]:
+        return {**result, "binary": True}
+    lines = data.decode("utf-8", errors="replace").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    first = max(1, int(start))
+    take = max(0, min(int(count), _CONTEXT_MAX_LINES))
+    return {**result, "total": len(lines), "start": first, "lines": lines[first - 1:first - 1 + take]}
 
 
 def file_diff_vs_head(cwd: str, file_path: str) -> str:

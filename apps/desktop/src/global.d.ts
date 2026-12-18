@@ -695,6 +695,18 @@ declare global {
             baseRef?: null | string,
             staged?: boolean
           ) => Promise<string>
+          // Unchanged lines of the blob the diff displays (new side), to expand an
+          // omitted gap in place. `expectHash` = the diff's abbreviated new blob id.
+          context: (
+            repoPath: string,
+            filePath: string,
+            scope: HermesReviewScope,
+            baseRef: null | string | undefined,
+            staged: boolean | undefined,
+            start: number,
+            count: number,
+            expectHash?: null | string
+          ) => Promise<HermesReviewContext>
           stage: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>
           unstage: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>
           revert: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>
@@ -2023,6 +2035,16 @@ export interface HermesReviewFile {
   // M(odified) A(dded) D(eleted) R(enamed) C(opied) U(nmerged) ?(untracked)
   status: string
   staged: boolean
+}
+
+export interface HermesReviewContext {
+  binary: boolean
+  hash: string
+  lines: string[]
+  stale: boolean
+  start: number
+  tooLarge: boolean
+  total: number
 }
 
 export interface HermesReviewList {

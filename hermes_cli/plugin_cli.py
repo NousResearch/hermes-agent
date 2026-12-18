@@ -70,17 +70,18 @@ def _add_field(parser: argparse.ArgumentParser, field: Mapping[str, Any]) -> str
     return parser.add_argument(field["name"], **options).dest
 
 
-def run_action(namespace: argparse.Namespace) -> None:
+def run_action(namespace: argparse.Namespace) -> int:
     """``func`` of ``hermes <name>``: run the selected handler, print its text, exit with its status."""
     values = {key: vars(namespace)[key] for key in namespace._plugin_arguments}
     outcome = _run_interruptible(namespace._plugin_action, values)
     if outcome is None:
-        return
+        return 0
     text, status = outcome
     if text:
         print(text)
     if status:
         raise SystemExit(status)
+    return 0
 
 
 def _echo(text: str) -> None:

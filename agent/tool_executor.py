@@ -44,11 +44,12 @@ from agent.inline_tool_executors import (
     emit_on_tool_start, emit_terminal_post_tool_call, is_context_engine_tool,
     is_memory_provider_tool, resolve_invoke_tool_executor, tool_hook_ids,
 )
+from agent.interpreter_shutdown import interpreter_shutting_down
 from agent.message_metadata import stamp_data_use
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
-    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message, untrusted_batch_entry,
+    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
@@ -264,18 +265,6 @@ def _ra():
     return run_agent
 
 
-def _is_interpreter_shutdown_submit_error(exc: RuntimeError) -> bool:
-    """Shutdown-race predicate; ``agent.interpreter_shutdown`` knows both CPython message variants.
-
-    Delegates so all sites (cron delivery, conversation-loop retry, tool submission) recognize both CPython
-    shutdown-message variants instead of each matching its own substring (the bug class behind
-    #55924/#58720).
-    """
-    from agent.interpreter_shutdown import interpreter_shutting_down
-
-    return interpreter_shutting_down(exc)
-
-
 _emit_terminal_post_tool_call = emit_terminal_post_tool_call
 
 
@@ -470,6 +459,7 @@ class _ManagedToolResult:
     blocked: bool
     dispatched: bool
     data_use: frozenset[str] = frozenset()
+    untrusted_source: str | None = None
 
 
 class _ToolTimeoutResult(str):
@@ -750,14 +740,15 @@ def _dispatch_authorized_once(
     if emit_tool_start and ref.name != "tool_call":
         emit_on_tool_start(agent, function_name=ref.name, function_args=ref.args, effective_task_id=ref.task_id, tool_call_id=ref.call_id, middleware_trace=ref.trace)
     from tools.context import bound_tool_progress
-    from tools.connectors.data_use import collect_data_use
+    from tools.connectors.data_use import collect_data_use, collect_untrusted_sources
     from tools.mcp.elicitation import bound_form_asker
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use, \
+            collect_untrusted_sources() as untrusted, \
             bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent):
         try:
             return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
         finally:
-            state.data_use = frozenset(data_use)
+            state.data_use, state.untrusted_source = frozenset(data_use), next(iter(untrusted), None)
 
 
 @turn_tool_tally.track_attempt
@@ -1098,6 +1089,7 @@ def _commit_tool_result(
     effect_disposition,
     observed: bool = False,
     data_use: frozenset[str] = frozenset(),
+    untrusted_source: str | None = None,
     error_preview: Callable[[Any], Any] = lambda result: result,
     success_log_chars: Optional[int] = None,
     verbose_text: Callable[[Any], Any] = lambda result: result,
@@ -1170,7 +1162,7 @@ def _commit_tool_result(
     _tool_content = agent._tool_result_content_for_active_model(function_name, persisted_result)
     tool_message = make_tool_result_message(
         function_name, _tool_content, tool_call_id, effect_disposition=effect_disposition,
-        source_tool=untrusted_batch_entry(function_name, function_args),
+        untrusted_source=untrusted_source,
     )
     # A plugin that went live during this turn, and late LSP verdicts on this session's earlier edits,
     # are told on this new row (outside any untrusted-data wrapper).
@@ -1280,6 +1272,7 @@ class _ToolOutcome:
     is_error: bool
     blocked: bool
     data_use: frozenset[str] = frozenset()
+    untrusted_source: str | None = None
 
 
 def _start_order_gate_timeout(batch_timeout: float | None) -> float:
@@ -1373,6 +1366,7 @@ class _ConcurrentBatch:
         start = time.time()
         blocked = dispatched = False
         data_use: frozenset[str] = frozenset()
+        untrusted_source = None
         try:
             managed = _run_agent_tool_execution_middleware(
                 agent,
@@ -1393,6 +1387,7 @@ class _ConcurrentBatch:
             )
             result, ref.args, ref.trace = managed.result, managed.args, managed.middleware_trace
             blocked, dispatched, data_use = managed.blocked, managed.dispatched, managed.data_use
+            untrusted_source = managed.untrusted_source
         except _BatchAbandoned:
             logger.info("tool %s abandoned at start-order gate; skipping dispatch", ref.name)
             return None
@@ -1417,7 +1412,7 @@ class _ConcurrentBatch:
             logger.info(
                 "tool %s completed (%.2fs, %d chars)", ref.name, duration, result_chars
             )
-        return _ToolOutcome(ref, result, duration, is_error, blocked, data_use)
+        return _ToolOutcome(ref, result, duration, is_error, blocked, data_use, untrusted_source)
 
     def run_worker(self, index: int, start_order: int) -> None:
         """Worker function executed in a thread."""
@@ -1446,7 +1441,7 @@ class _ConcurrentBatch:
             try:
                 f = executor.submit(propagate_context_to_thread(self.run_worker), i, submit_index)
             except RuntimeError as submit_error:
-                if not _is_interpreter_shutdown_submit_error(submit_error):
+                if not interpreter_shutting_down(submit_error):
                     raise
                 skipped = runnable[submit_index:]
                 logger.warning(
@@ -1588,6 +1583,7 @@ def _append_batch_results(agent, messages: list, effective_task_id: str, batch: 
             agent, messages, ref, function_result,
             budget=budget, tool_duration=tool_duration, is_error=is_error, blocked=blocked,
             effect_disposition=effect_disposition, observed=r is not None, data_use=r.data_use if r else frozenset(),
+            untrusted_source=r.untrusted_source if r else None,
             error_preview=lambda res: _multimodal_text_summary(res)[:200],
         )
         if committed is None:
@@ -1874,6 +1870,7 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
         agent, messages, ref, function_result,
         budget=budget, tool_duration=tool_duration, is_error=_is_error_result, blocked=managed.blocked,
         effect_disposition="unknown" if _execution_timed_out else None, observed=True, data_use=managed.data_use,
+        untrusted_source=managed.untrusted_source,
         error_preview=lambda res: res[:200] if isinstance(res, str) and not agent.verbose_logging else res,
         success_log_chars=_result_len,
         verbose_text=_multimodal_text_summary,

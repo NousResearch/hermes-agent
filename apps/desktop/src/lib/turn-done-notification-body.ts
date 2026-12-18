@@ -14,6 +14,7 @@ import { unified } from 'unified'
 
 export const TURN_DONE_BODY_MAX = 140
 export const TURN_DONE_BODY_FALLBACK = 'Message complete.'
+const PREVIEW_PARSE_MAX = 4096
 
 const notificationMarkdown = unified().use(remarkParse).use(remarkGfm)
 
@@ -25,8 +26,13 @@ interface PreviewNode {
 }
 
 function previewText(node: PreviewNode): string {
-  if (node.type === 'definition' || node.type === 'html') {
+  if (node.type === 'definition' || node.type === 'footnoteDefinition') {
     return ''
+  }
+
+  // Raw HTML (`<br>`, comments) shows nothing readable but may separate words.
+  if (node.type === 'html') {
+    return ' '
   }
 
   if (node.type === 'image' || node.type === 'imageReference') {
@@ -51,7 +57,9 @@ function previewText(node: PreviewNode): string {
  *  damages literal stars and code, and slicing first can leave a link or
  *  emphasis marker unclosed. */
 export function markdownPreviewText(content: string | null | undefined): string {
-  return previewText(notificationMarkdown.parse(content ?? ''))
+  // A preview shows ~140 characters; parsing a whole 200 KB reply costs
+  // hundreds of ms on the turn-done path, so only the head is read.
+  return previewText(notificationMarkdown.parse((content ?? '').slice(0, PREVIEW_PARSE_MAX)))
     .replace(/\s+/g, ' ')
     .trim()
 }

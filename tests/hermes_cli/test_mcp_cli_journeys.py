@@ -175,14 +175,20 @@ _SERVER = ["-m", "tests.tools.mcp.fixtures.fake_mcp_server"]
         (["--command", "srv", "--args"], [*_SERVER, "--env", "TOKEN=x"], None, True),
         # One correct pair must not hide a stranded one.
         (["--command", "srv", "--env", "GOOD=1", "--args"], [*_SERVER, "--env", "TOKEN=x"], {"GOOD": "1"}, True),
+        (["--command", "srv", "--args"], [*_SERVER, "--env=TOKEN=x"], None, True),
+        (["--command", "srv", "--args"], [*_SERVER, "--env=TOKEN=x", "--connect-timeout", "90"], None, True),
         # The #68944 report: another Hermes option follows the pair.
         (["--command", "srv", "--args"], [*_SERVER, "--env", "TOKEN=x", "--connect-timeout", "90"], None, True),
         # `docker run --env K=V IMAGE`: the command's own --env, not the trailing shape.
         (["--command", "srv", "--args"], ["run", "--rm", "--env", "FOO=bar", "some/image"], None, False),
+        (["--command", "srv", "--args"], ["run", "--env=FOO=bar", "some/image"], None, False),
         # `--` already says everything after it belongs to the command.
         (["--", "srv"], [*_SERVER, "--env", "TOKEN=x"], None, False),
     ],
-    ids=["trailing", "after-correct-env", "before-hermes-option", "container-env", "double-dash"],
+    ids=[
+        "trailing", "after-correct-env", "equals", "equals-before-option",
+        "before-hermes-option", "container-env", "container-equals", "double-dash",
+    ],
 )
 def test_cli_add_warns_when_env_after_args_goes_to_the_command(
     hermes_home, capsys, monkeypatch, options, tail, env, warns

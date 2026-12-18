@@ -50,6 +50,20 @@ _Setup = TypeVar("_Setup", bound=Setup)
 _Output = TypeVar("_Output", bound=OutputHandler)
 
 
+class ArgumentError(TypeError):
+    """The model's arguments do not match the declared inputs. The tool did not run."""
+
+    def __init__(self, tool: str, problems: tuple[str, ...]) -> None:
+        self.tool = tool
+        self.problems = problems
+        super().__init__(f"{tool}: invalid arguments. {'; '.join(problems)}.")
+
+
+def _received(value: object) -> str:
+    shown = repr(value)
+    return f"{type(value).__name__} {shown if len(shown) <= 40 else shown[:37] + '...'}"
+
+
 class ToolParams(BaseModel):
     """Group the model's inputs in one strict object. Field aliases are the public argument names."""
 
@@ -131,20 +145,34 @@ class Tool:
         return {"description": self.description, "parameters": schema}
 
     def parse(self, arguments: dict[str, object]) -> ToolParams:
+        """Validate the model's arguments. Field descriptions explain each refusal."""
         if "ctx" in arguments:
-            raise TypeError(f"{self.name}: ctx is supplied by Hermes")
+            raise ArgumentError(self.name, ("ctx: supplied by Hermes",))
         try:
             return self.params.model_validate(arguments)
         except ValidationError as exc:
-            first = exc.errors(include_input=False, include_url=False)[0]
-            path = ".".join(map(str, first["loc"]))
-            raise TypeError(f"{self.name}: {path}: {first['msg']}") from exc
+            hints = {
+                field.alias or name: field.description
+                for name, field in self.params.model_fields.items()
+                if field.description
+            }
+            problems = []
+            for error in exc.errors(include_url=False)[:8]:
+                path = ".".join(map(str, error["loc"])) or "arguments"
+                hint = hints.get(str(error["loc"][0])) if error["loc"] else None
+                text = f"{path}: {error['msg'].removeprefix('Value error, ')}"
+                if hint:
+                    text += f" ({hint})"
+                if error["type"] != "missing":
+                    text += f"; got {_received(error['input'])}"
+                problems.append(text)
+            raise ArgumentError(self.name, tuple(problems)) from exc
 
     def validate(self, arguments: dict[str, object]) -> None:
         self.parse(arguments)
 
-    def invoke(self, call: ToolCall, arguments: dict[str, object]) -> object:
-        values = self.parse(arguments)
+    def run(self, call: ToolCall, values: ToolParams) -> object:
+        """Call the plugin with arguments that `parse` accepted."""
         kwargs = {self.grouped: values} if self.grouped else dict(values)
         return self.function(*((call,) if self.context else ()), **kwargs)
 

@@ -399,6 +399,23 @@ def test_unchanged_monitor_ticks_admit_nothing_and_a_change_runs_the_agent_once(
             assert edited == _grew(after, 1) and changed_runs(requests), 'workdir edit lost the change'
             monkeypatch.setattr(scheduler, '_apply_monitor_gate', real)
             assert await _tick_counts(owner, authority, db, monitor, 'again') == edited
+            # Overlapping fires (a claim expired): another run publishes the same change between this
+            # run's gate and its owner-side commit. The compare fails, so this run is stale: it ends
+            # before inference instead of alerting twice, and leaves the newer state alone.
+            from cron.monitor import _persist_monitor_state
+
+            def gate_then_overlap(*args, **kwargs):
+                outcome = real(*args, **kwargs)
+                staged = args[4] if len(args) > 4 else kwargs.get('staged')
+                if staged:
+                    _persist_monitor_state(monitor['id'], staged[0]['hash'], staged[0]['output'])
+                return outcome
+            monkeypatch.setattr(scheduler, '_apply_monitor_gate', gate_then_overlap)
+            requests = asked()
+            await _tick_counts(owner, authority, db, monitor, 'overlap')
+            assert asked() == requests, 'a stale overlapping run alerted again'
+            monkeypatch.setattr(scheduler, '_apply_monitor_gate', real)
+            assert await _tick_counts(owner, authority, db, monitor, 'overlap') and asked() == requests
         finally:
             _stop(authority, db)
 
@@ -415,7 +432,7 @@ def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
     gate_count = owner.home / 'scripts' / 'gate.count'
 
     async def probe():
-        _, authority, db = await _serve(owner.home)
+        runner, authority, db = await _serve(owner.home)
         try:
             # A booked suppressed fire retried with its ledger id: observed, never gated or run again.
             await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)
@@ -433,6 +450,24 @@ def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
             result = await asyncio.to_thread(scheduler.run_job, jobs['wake'],
                                              execution_id=admitted['request_id'].rsplit(':', 1)[-1])
             assert result[2] == 'agent done' and (owner.home / 'scripts' / 'wake.count').read_text() == ran
+            # A refused fire whose journal survived its finished ledger row: an exact retry returns
+            # the recorded refusal; the finished row wins over the journal, so no agent starts.
+            from cron.scheduler_authority import journal_path
+            runner._draining = True
+            _make_due(jobs['wake']['id'])
+            await asyncio.to_thread(scheduler.tick, verbose=False)
+            await _settled(authority)
+            runner._draining = False
+            refused = next(r for r in executions.list_executions(job_id=jobs['wake']['id']) if r['status'] == 'failed')
+            journal = journal_path(jobs['wake']['id'], refused['id'])
+            journal.parent.mkdir(parents=True, exist_ok=True)
+            journal.write_text(json.dumps({'params': {'job_id': jobs['wake']['id'], 'request_id': refused['id'],
+                                                      'extra_prompt': None},
+                                           'receipt': None, 'refusal': [False, 'refused', '', 'draining']}))
+            requests = len(owner.server.requests)
+            result = await asyncio.to_thread(scheduler.run_job, jobs['wake'], execution_id=refused['id'])
+            assert tuple(result) == (False, 'refused', '', 'draining') and len(owner.server.requests) == requests
+            journal.unlink()  # the retained file was this case's setup, not a fire's
             # Over a connection: an owner that does not affirm it reads forwarded output (an older
             # owner, or a remote one that cannot see this firer's journal) gets an ungated submission
             # (it gates and ends the row itself); one that affirms gets none.
@@ -441,10 +476,14 @@ def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
             class Connection:
                 async def rpc(self, method, **params):
                     hidden = [m.rename(m.with_suffix('.hidden')) for m in
-                              (owner.home / 'cron' / 'admissions').glob('*.pregate')] if legacy == ['remote'] else []
+                              (owner.home / 'cron' / 'admissions').glob('*.pregate')] if legacy[:1] in (['remote'], ['stale']) else []
+                    if legacy == ['stale']:  # a leftover marker in the remote owner's own home
+                        for m in hidden:
+                            m.with_suffix('.pregate').write_text('leftover')
                     answer = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
                         session_cron.operation(authority, method.split('.', 1)[1], params), loop))
                     for m in hidden:
+                        m.with_suffix('.pregate').unlink(missing_ok=True)
                         m.rename(m.with_suffix('.pregate'))
                     return {k: v for k, v in answer.items() if not (legacy == [True] and k == 'consumes_prepared')}
 
@@ -456,6 +495,8 @@ def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
             legacy.append(True)
             await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
             legacy[0] = 'remote'  # a current owner on another machine: it never sees our journal
+            await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
+            legacy[0] = 'stale'  # ...even with a stale marker for the same pair in its home: no nonce echo
             await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
             legacy.clear()
             await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)

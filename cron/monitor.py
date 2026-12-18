@@ -201,16 +201,20 @@ def check_monitor(job: dict, *, commit: bool = True) -> MonitorOutcome:
     return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block)
 
 
-def commit_staged_monitor_state(job_id: str, staged: dict) -> None:
-    """Commit an observed change, only over the baseline it was diffed against: a re-executed or
-    raced commit never overwrites a newer state."""
-    from cron.jobs import get_job
+def commit_staged_monitor_state(job_id: str, staged: dict) -> bool:
+    """Publish an observed change (snapshot and hash) only over the baseline it was diffed against,
+    compare and publish under one jobs-store lock. False: another run already published this or a
+    newer state, so this run is stale and must not alert."""
+    from cron.jobs import _jobs_lock, get_job
 
-    job = get_job(job_id) or {}
-    raw_state = job.get("monitor_state")
-    current = raw_state.get("last_output_hash") if isinstance(raw_state, dict) else None
-    if current == staged["baseline"]:
+    with _jobs_lock():
+        job = get_job(job_id) or {}
+        raw_state = job.get("monitor_state")
+        current = raw_state.get("last_output_hash") if isinstance(raw_state, dict) else None
+        if current != staged["baseline"]:
+            return False
         _persist_monitor_state(job_id, staged["hash"], staged["output"])
+        return True
 
 
 def _persist_monitor_state(job_id: str, new_hash: str, output: str) -> None:

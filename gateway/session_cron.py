@@ -182,11 +182,15 @@ async def operation(authority, name, params, actor=None):
         row = next((r for r in rows if r.request_id == request_id and same_owner(r.principal_id, actor.subject)), None)
         if row is None:
             # ``consumes_prepared``: this owner reads gate output a firer forwards on the admission
-            # journal (cron/scheduler_pregate.py) AND sees that firer's journal: the firer left a
-            # marker beside it, so a remote owner with its own home answers no and gates itself.
+            # journal (cron/scheduler_pregate.py) AND sees that firer's journal: it echoes the
+            # nonce the firer just wrote beside it, so a remote owner (or a stale marker) never matches.
             from cron.scheduler_authority import journal_path
-            if journal_path(params['job_id'], params['request_id']).with_suffix('.pregate').exists():
-                return {'status': 'missing', 'result': None, 'consumes_prepared': True}
+            try:
+                nonce = journal_path(params['job_id'], params['request_id']).with_suffix('.pregate').read_text(encoding='utf-8')
+            except OSError:
+                nonce = ''
+            if nonce:
+                return {'status': 'missing', 'result': None, 'consumes_prepared': nonce}
             return {'status': 'missing', 'result': None}
         state = await operation(authority, 'status', {'session_id': sid, 'admission_id': row.admission_id}, actor)
         from gateway.session_local_recovery import restore_local_session

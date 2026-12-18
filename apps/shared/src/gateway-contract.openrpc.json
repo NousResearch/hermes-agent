@@ -18132,7 +18132,7 @@
           "consumes_prepared": {
             "anyOf": [
               {
-                "type": "boolean"
+                "type": "string"
               },
               {
                 "type": "null"

@@ -2608,6 +2608,8 @@ def complete_task(
     or ``summary``, or a stripped result already stored on the card. Empty or
     whitespace-only evidence raises :class:`EmptyCompletionError` after an
     auditable event. Approving a card out of ``review`` stays exempt.
+    A board's ``completion_check`` (see :mod:`kanban_board_completion_check`) is
+    checked before the txn and again inside it against the same run.
     """
     now = int(time.time())
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
@@ -2620,6 +2622,7 @@ def complete_task(
         conn, task_id, metadata, summary=summary, result=result,
     )
     handoff_summary = summary if summary is not None else result
+    board_check = _board_check.prepare(conn, task_id, metadata)
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
     if acceptance is False:
         return False
@@ -2629,6 +2632,8 @@ def complete_task(
         if not _parents_satisfied(conn, task_id):
             return False
         if acceptance is not None and not record_acceptance(conn, task_id, acceptance):
+            return False
+        if not _board_check.recheck(conn, task_id, board_check, metadata):
             return False
         trow = conn.execute(
             "SELECT status, claim_lock, worker_pid, worker_started_at FROM tasks WHERE id = ?",
@@ -4115,6 +4120,8 @@ def current_run_started_ats(conn: sqlite3.Connection, task_ids: Iterable[str]) -
 
 
 # --- Split modules (imported at the tail: they import this module as ``_kb``) ---
+from hermes_cli import kanban_board_completion_check as _board_check
+from hermes_cli.kanban_board_completion_check import BoardCompletionCheckError
 from hermes_cli.kanban_db_boards import (
     _default_board_display_name,
     _dir_holds_board,

@@ -2,9 +2,21 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `a2427cb79768cf2714a2897e722b8bbdd6e6d7c8`
+Pinned commit: `a16b96b1cbf3d5d3e17df083e3662f199db22e34`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `a16b96b1cbf3`
+
+`mad-hermes` is **0 commits behind `upstream/main`**. The table below accounts for all **12 non-merge commits** (**13 total** including **1 merge commit**) in `a2427cb79768cf2714a2897e722b8bbdd6e6d7c8..a16b96b1cbf3d5d3e17df083e3662f199db22e34`, bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..a16b96b1cbf3d5d3e17df083e3662f199db22e34` to **1208 non-merge commits** (**1347 total** including **139 merge commits**).
+
+`git diff a2427cb79768..a16b96b1cbf3 -- skills/ optional-skills/ locales/` is empty.
+
+| Upstream commit | Disposition | Exact upstream files | Rust accounting |
+|---|---|---|---|
+| `8339c34dfee6`<br>`626b07203f65` | N/A — Python-only | `pm/lock.json` | `8339c34dfee6` bumps the Python `pm/lock.json` `cua-driver` dependency from 0.52.0 to 0.76.3; merge `626b07203f65` accounts for PR #172345 with no additional file delta. No Python `pm/` lockfile exists in this pure-Rust workspace, so there is no corresponding dependency surface to port. No Rust behavior was changed. |
+| `cc22839b93b8`<br>`2a2f17c8a708`<br>`15e04264c1e7`<br>`550349995def` | N/A — Python-only | `agent/tool_call_batches.py`<br>`agent/turn_tool_round.py`<br>`agent/turn_tool_validation.py`<br>`tests/agent/test_local_tool_batches.py`<br>`tests/agent/test_provider_id_mint_normalization.py` | These four commits implement Anthropic/Bedrock Python native provider-data replay pairing for sanitized tool IDs and renamed batch siblings, including narrowing native provider data before replay-ID synchronization and reusing its lookup for name and ID repairs. Neither Python `tool_call_batches` nor `_native_provider_data` replay mutation exists in this pure-Rust workspace, so there is no corresponding implementation or test surface to port. No Rust behavior was changed. |
+| `7f5ee9675c7f`<br>`ea9d94a1217a`<br>`a764082867c0`<br>`927de9e070b4`<br>`7162d1a05068`<br>`2e31fe418e81`<br>`a16b96b1cbf3` | N/A — Python-only | `hermes_cli/observability/shared_metrics_group_chats.py`<br>`hermes_cli/web_routers/update_wait.py`<br>`persistence/conversation/sessions.py`<br>`persistence/gateway/hosted_rooms.py`<br>`persistence/sqlite/_backend.py`<br>`persistence/sqlite/conversation/sessions.py`<br>`persistence/sqlite/gateway/_hosted_store.py`<br>`persistence/sqlite/gateway/hosted_rooms.py`<br>`tests/contracts/_reference/conversation/sessions_titles_config.py`<br>`tests/contracts/_reference/gateway/hosted_room_log.py`<br>`tests/contracts/conversation/test_session_reads_contract.py`<br>`tests/contracts/gateway/test_hosted_room_log_contract.py`<br>`tests/hermes_cli/test_shared_metrics_group_chats.py`<br>`tests/hermes_cli/test_update_wait_session_lookup.py`<br>`tests/persistence_sqlite/hosted/test_group_chat_rooms.py` | These seven commits cover Python persistence repository refactors, shared-metrics group chat counters routed through the storage interface, update-wait work-unit title lookup, and contract/regression tests. None of those Python modules exists in this pure-Rust workspace, so there is no corresponding implementation or test surface to port. No Rust behavior was changed. |
 
 ## Synchronization through `a2427cb79768`
 

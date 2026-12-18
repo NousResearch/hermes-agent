@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import gateway_windows, update_lock
+from tests.waiting import wait_until
 
 
 def _fast(monkeypatch, delay_ms: int) -> None:
@@ -66,13 +67,6 @@ def _runs(log: Path) -> list[str]:
 def _chainer(entry: Path) -> subprocess.Popen:
     wscript = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "wscript.exe"
     return subprocess.Popen([str(wscript), "//B", "//Nologo", str(entry)], stdin=subprocess.DEVNULL)
-
-
-def _until(predicate, timeout: float = 30.0) -> None:
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        assert time.monotonic() < deadline, "timed out"
-        time.sleep(0.1)
 
 
 def _marker_body(ct_offset: float) -> str:
@@ -133,7 +127,7 @@ def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, m
     elif case == "update-during-run":
         expected, code = ["run"], 75  # the update relaunches it after the swap
     else:
-        _until(lambda: _runs(runs))
+        wait_until(lambda: _runs(runs), timeout=30)
         gateway_windows.stop()  # the production stop, while the entry waits to relaunch
         expected, code = ["run"], 75
 

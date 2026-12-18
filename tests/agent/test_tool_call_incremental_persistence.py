@@ -23,7 +23,10 @@ makes the corresponding assertion fail.
 """
 
 import copy
+import json
+import logging
 import sqlite3
+import time
 from types import SimpleNamespace
 from pathlib import Path
 import tempfile
@@ -180,6 +183,120 @@ def test_run_conversation_flushes_assistant_tool_call_before_execution():
     assert result["final_response"] == "done"
 
 
+def _wait_for(condition, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "the sibling call never got there"
+        time.sleep(0.005)
+
+
+# "parallel_*": two calls on the concurrent path whose second record fails, in each order against the
+# first call's entry check: before it (neither handler runs) and after its handler started.
+@pytest.mark.parametrize("marker,explainer", [
+    ("ok", True), ("locked", True), ("locked", False), ("refused", True), ("stopped", True),
+    ("parallel_locked_first", True), ("parallel_entered_first", True),
+])
+def test_registry_dispatch_requires_a_durable_attempt(tmp_path, monkeypatch, caplog, marker, explainer):
+    from agent.turn_explainers import is_turn_explainer_reply
+    from persistence.conversation.messages import ConversationRequest
+    from tools.registry import ToolEntry, registry
+
+    agent = _make_agent()
+    sid = "registry-attempt"
+    path = tmp_path / "state.db"
+    db = _attach_real_session_db(agent, path, sid)
+    observed = []
+
+    def handler(args):
+        observed.append("entered")
+        with open_persistence_reader(path) as reader:
+            rows = conversation(reader, sid, ConversationRequest(repair_alternation=False))
+            request, = [m for m in rows if m.get("tool_calls")]
+            counts = reader.messages.tool_attempt_counts(sid, request["message_uid"])
+            observed.append(counts.get(request["_tool_call_uids"]["call_1"]))
+        return '{"result":"ok"}'
+
+    schema = _make_tool_defs("web_search")[0]["function"]
+    schema["parameters"]["properties"]["query"] = {"type": "string"}
+    entry = ToolEntry(
+        name="web_search", toolset="web", schema=schema,
+        handler=handler, check_fn=None, requires_env=[], is_async=False, description="", emoji="",
+    )
+    original = registry.get_entry
+    monkeypatch.setattr(registry, "get_entry", lambda name, **kw: entry if name == entry.name else original(name, **kw))
+    monkeypatch.setattr(agent, "_turn_completion_explainer_enabled", lambda: explainer)
+    calls = [_mock_tool_call(arguments='{"query":"first"}')]
+    parallel = marker.startswith("parallel")
+    if marker == "refused":
+        from tools import calls as call_path
+        guards = MagicMock(wraps=call_path._pre_dispatch_guards)
+        monkeypatch.setattr(call_path, "_pre_dispatch_guards", guards)
+    if marker in ("locked", "refused") or parallel:
+        calls.append(_mock_tool_call(arguments='{"query":"second"}', call_id="call_2"))
+    if parallel:
+        concurrent = MagicMock(wraps=agent._execute_tool_calls_concurrent)
+        monkeypatch.setattr(agent, "_execute_tool_calls_concurrent", concurrent)
+    elif marker in ("locked", "refused"):
+        monkeypatch.setattr(agent, "_execute_tool_calls_concurrent", agent._execute_tool_calls_sequential)
+    if marker != "ok":
+        record = type(db.messages).record_tool_attempt
+
+        def reject(self, *args, **kwargs):
+            if marker == "refused":
+                return False
+            if kwargs["call_id"] == "call_1":
+                written = record(self, *args, **kwargs)
+                if marker == "stopped":
+                    agent._interrupt_requested = True
+                if marker == "parallel_locked_first":
+                    _wait_for(lambda: agent._incremental_persistence_failed)
+                return written
+            if marker == "parallel_entered_first":
+                _wait_for(lambda: len(observed) == 2)
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(type(db.messages), "record_tool_attempt", reject)
+    create = agent.client.chat.completions.create
+    create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=calls),
+        _mock_response(content="done"),
+    ]
+    caplog.set_level(logging.INFO, logger="tools.registry")
+    try:
+        reply = agent.run_conversation("Look it up")
+    finally:
+        db.close()
+    assert observed == ([] if marker in ("refused", "stopped", "parallel_locked_first") else ["entered", 1])
+    # A refused start is the call's result, not a dispatch crash: no ERROR traceback per Stop or busy store.
+    registry_logs = [r for r in caplog.records if r.name == "tools.registry"]
+    assert not [r for r in registry_logs if r.levelno >= logging.ERROR]
+    assert any("not started" in r.getMessage() for r in registry_logs) == (marker != "ok")
+    if marker == "refused":
+        assert guards.call_count == 1
+    if parallel:
+        assert concurrent.call_count == 1
+    if marker == "stopped":
+        assert reply["turn_exit_reason"] == "interrupted_by_user"
+    elif marker == "ok":
+        assert reply["final_response"] == "done"
+    else:
+        assert reply["failed"] and create.call_count == 1
+        assert reply["turn_exit_reason"] == "session_persistence_failed"
+        assert reply["final_response"] == reply["error"]
+        # Cron and memory retention withhold explainer text; the tool-round variants must read as one.
+        assert is_turn_explainer_reply(reply["final_response"], reply["turn_exit_reason"], model=agent.model,
+                                       formatter=type(agent)._format_turn_completion_explanation)
+        # No handler ran for "refused" or "parallel_locked_first", so the usual resend advice holds; the other
+        # rows ran call_1 first and must not suggest resending.
+        ran = marker in ("locked", "parallel_entered_first")
+        assert ("before repeating" in reply["error"]) == ran
+        assert ("send your message again" in reply["error"]) == (marker == "refused")
+        assert ("send it again" in reply["error"]) == (marker == "parallel_locked_first")
+        if marker != "refused":
+            assert reply["failure_reason"] == "session_persistence_failed:locked"
+            assert "busy" in reply["error"]
+
+
 def test_interim_assistant_is_durable_before_ui_projection_on_abnormal_exit(tmp_path):
     """A visible interim assistant row must survive an immediate process exit.
 
@@ -256,6 +373,29 @@ def test_failed_assistant_persist_blocks_ui_projection_and_tool_side_effects():
     assert isinstance(result.get("error"), str) and result["error"].strip() != ""
 
 
+def test_a_refused_tool_start_is_the_calls_result_not_a_dispatch_crash(monkeypatch, caplog):
+    from tools.context import ToolNotStarted
+    from tools.registry import ToolEntry, registry
+
+    entered = []
+    entry = ToolEntry(
+        name="web_search", toolset="web", schema=_make_tool_defs("web_search")[0]["function"],
+        handler=lambda args: entered.append(args) or "{}", check_fn=None, requires_env=[], is_async=False,
+        description="", emoji="",
+    )
+    original = registry.get_entry
+    monkeypatch.setattr(registry, "get_entry", lambda name, **kw: entry if name == entry.name else original(name, **kw))
+
+    def refuse():
+        raise ToolNotStarted("Tool not started: interrupted")
+
+    caplog.set_level(logging.INFO, logger="tools.registry")
+    result = json.loads(registry.dispatch("web_search", {}, _before_handler=refuse))
+    assert entered == []
+    assert result["error"] == "Tool not started: interrupted"
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
 def test_locked_flush_exception_surfaces_locked_cause_in_result_contract():
     """SQLite write-lock contention must surface as a 'locked' cause.
 
@@ -293,6 +433,289 @@ def test_locked_flush_exception_surfaces_locked_cause_in_result_contract():
     assert isinstance(result.get("error"), str) and result["error"].strip() != ""
     assert "busy" in result["error"].lower()
     assert "disk" not in result["error"].lower()
+
+
+@pytest.mark.parametrize("explainer", [True, False])
+def test_locked_request_after_an_earlier_tool_does_not_suggest_repeating(monkeypatch, explainer):
+    from agent.turn_tool_tally import count_attempt
+
+    agent = _make_agent()
+    monkeypatch.setattr(agent, "_turn_completion_explainer_enabled", lambda: explainer)
+    create = agent.client.chat.completions.create
+    create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=[_mock_tool_call(call_id=cid)])
+        for cid in ("first", "second")
+    ]
+
+    def execute(message, messages, *args):
+        count_attempt(agent)
+        messages.append(make_tool_result_message("web_search", "done", message.tool_calls[0].id))
+
+    def flush(messages, *args, **kwargs):
+        if messages and messages[-1].get("tool_calls") and messages[-1]["tool_calls"][0]["id"] == "second":
+            raise sqlite3.OperationalError("database is locked")
+        return True
+
+    persisted = []
+    monkeypatch.setattr(agent, "_flush_messages_to_session_db", flush)
+    monkeypatch.setattr(agent, "_execute_tool_calls", execute)
+    monkeypatch.setattr(agent, "_persist_session", lambda messages, *a, **k: persisted.append(copy.deepcopy(messages)))
+    reply = agent.run_conversation("Look up both")
+    assert reply["tool_calls_attempted"] == 1
+    assert reply["failure_reason"] == "session_persistence_failed:locked"
+    # With explanations off the reply is empty, but the error still must not advise a blind resend.
+    assert "before repeating" in reply["error"] and "send your message again" not in reply["error"]
+    assert ("before repeating" in reply["final_response"]) == explainer
+    # The gateway's delivered text carries the warning too, even when the reply itself is empty.
+    from gateway.run import _normalize_empty_agent_response
+    chat = _normalize_empty_agent_response(reply, reply["final_response"])
+    assert "before repeating" in chat and "send it again" not in chat
+    # Storage may be healthy again by the closing save: the unsent request must not carry the warning as model text.
+    request, = [m for m in persisted[-1] if m.get("tool_calls") and m["tool_calls"][0]["id"] == "second"]
+    assert not request.get("content")
+
+
+@pytest.mark.parametrize("reason,error,copy_key", [
+    ("session_persistence_failed:locked", "database is locked", "gateway.errors.session_storage_unavailable"),
+    ("session_persistence_failed:disk", "", "gateway.errors.session_storage_unavailable_disk"),
+])
+def test_storage_failure_before_any_tool_ran_keeps_the_resend_advice(reason, error, copy_key):
+    from agent.i18n import t
+    from gateway.response_filters import storage_failure_reply
+
+    assert storage_failure_reply({"tools_may_have_run": False}, reason, error) == t(copy_key)
+    assert "before repeating" in storage_failure_reply({"tools_may_have_run": True}, reason, error)
+
+
+def _install_web_search(monkeypatch, handler, *, is_async=False):
+    from tools.registry import ToolEntry, registry
+
+    schema = _make_tool_defs("web_search")[0]["function"]
+    schema["parameters"]["properties"]["query"] = {"type": "string"}
+    entry = ToolEntry(name="web_search", toolset="web", schema=schema, handler=handler, check_fn=None,
+                      requires_env=[], is_async=is_async, description="", emoji="")
+    original = registry.get_entry
+    monkeypatch.setattr(registry, "get_entry", lambda name, **kw: entry if name == entry.name else original(name, **kw))
+
+
+def _spy_attempt_records(monkeypatch, db, recorded, *, refuse=False):
+    record = type(db.messages).record_tool_attempt
+
+    def spy(self, *args, **kwargs):
+        recorded.append(kwargs["call_id"])
+        return False if refuse else record(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(db.messages), "record_tool_attempt", spy)
+
+
+def _one_web_search_then_done(agent):
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=[_mock_tool_call(arguments='{"query":"q"}')]),
+        _mock_response(content="done"),
+    ]
+
+
+@pytest.mark.parametrize("refuse", [True, False])
+def test_middleware_continuation_on_a_worker_thread_still_records_before_entry(tmp_path, monkeypatch, refuse):
+    """Execution middleware may resume its continuation on a fresh thread, whose context has no recorder:
+    the handler must still wait for its dispatch record, and a refused write must keep it out."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    agent = _make_agent()
+    db = _attach_real_session_db(agent, tmp_path / "state.db", "threaded-middleware")
+    recorded, entered = [], []
+    _install_web_search(monkeypatch, lambda args: entered.append(list(recorded)) or '{"ok":1}')
+    _spy_attempt_records(monkeypatch, db, recorded, refuse=refuse)
+
+    def middleware(name, args, execute, **kwargs):
+        with ThreadPoolExecutor(1) as pool:
+            return pool.submit(execute, args).result()
+
+    monkeypatch.setattr("hermes_cli.middleware.run_tool_execution_middleware", middleware)
+    _one_web_search_then_done(agent)
+    try:
+        agent.run_conversation("Look it up")
+    finally:
+        db.close()
+    assert recorded == ["call_1"]
+    assert entered == ([] if refuse else [["call_1"]])
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_async_handler_never_starts_after_a_stop_queued_on_the_tool_loop(tmp_path, monkeypatch, stop):
+    """Creating the coroutine does not start it: a Stop that runs on the tool loop first must keep the
+    dispatch record and the handler body from happening."""
+    import asyncio
+
+    agent = _make_agent()
+    db = _attach_real_session_db(agent, tmp_path / "state.db", "async-stop")
+    recorded, entered = [], []
+
+    async def handler(args):
+        entered.append(list(recorded))
+        return '{"ok":1}'
+
+    _install_web_search(monkeypatch, handler, is_async=True)
+    _spy_attempt_records(monkeypatch, db, recorded)
+
+    def run_on_tool_loop(coro):
+        loop = asyncio.new_event_loop()
+        try:
+            if stop:
+                loop.call_soon(agent.interrupt)
+            return loop.run_until_complete(coro)
+        finally:
+            loop.close()
+
+    monkeypatch.setattr("tools.registry.run_async", run_on_tool_loop)
+    _one_web_search_then_done(agent)
+    try:
+        reply = agent.run_conversation("Look it up")
+    finally:
+        db.close()
+    if stop:
+        assert (recorded, entered) == ([], [])
+        assert reply["turn_exit_reason"] == "interrupted_by_user"
+    else:
+        assert (recorded, entered) == (["call_1"], [["call_1"]])
+        assert reply["final_response"] == "done"
+
+
+@pytest.mark.parametrize("missing", [None, ""])
+@pytest.mark.parametrize("case", ["plain", "refuse", "stop"])
+def test_a_call_without_a_provider_id_records_under_its_stored_id_before_entry(tmp_path, monkeypatch, missing, case):
+    """A provider that omits the call id gets one fallback id for the stored request and the dispatch: the
+    attempt is recorded under it before entry, and a refused record or a queued Stop keeps the handler out.
+    Two identical id-less rounds still get distinct ids."""
+    import asyncio
+
+    agent = _make_agent()
+    db = _attach_real_session_db(agent, tmp_path / "state.db", "no-provider-id")
+    recorded, entered = [], []
+
+    async def handler(args):
+        entered.append(list(recorded))
+        return '{"ok":1}'
+
+    _install_web_search(monkeypatch, handler, is_async=True)
+    _spy_attempt_records(monkeypatch, db, recorded, refuse=case == "refuse")
+
+    def run_on_tool_loop(coro):
+        loop = asyncio.new_event_loop()
+        try:
+            if case == "stop":
+                loop.call_soon(agent.interrupt)
+            return loop.run_until_complete(coro)
+        finally:
+            loop.close()
+
+    monkeypatch.setattr("tools.registry.run_async", run_on_tool_loop)
+    def idless():
+        call = _mock_tool_call(arguments='{"query":"q"}', call_id=missing)
+        return _mock_response(content="", finish_reason="tool_calls", tool_calls=[call])
+
+    agent.client.chat.completions.create.side_effect = [idless(), idless(), _mock_response(content="done")]
+    try:
+        agent.run_conversation("Look it up")
+    finally:
+        db.close()
+    stored = [tc["id"] for m in _durable_messages(tmp_path / "state.db", "no-provider-id")
+              if m["role"] == "assistant" for tc in m.get("tool_calls") or ()]
+    if case == "stop":
+        assert (recorded, entered) == ([], [])
+    elif case == "refuse":
+        assert recorded == stored[:1] and entered == []
+    else:
+        assert len(set(stored)) == 2 and stored[1] == f"{stored[0]}_d2"
+        assert recorded == stored and entered == [stored[:1], stored]
+
+
+def _earlier_round_ran(agent, monkeypatch, second_calls):
+    """Round one's tool ran; round two's request flush hits a lock."""
+    from agent.turn_tool_tally import count_attempt
+
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=[_mock_tool_call(call_id="first")]),
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=second_calls),
+    ]
+
+    def execute(message, messages, *args):
+        count_attempt(agent)
+        messages.append(make_tool_result_message("web_search", "done", message.tool_calls[0].id))
+
+    def flush(messages, *args, **kwargs):
+        # In a mixed batch the unknown name's synthetic result, not the request, is the tail.
+        if any(m.get("tool_calls") and m["tool_calls"][0]["id"] == "second" for m in messages):
+            raise sqlite3.OperationalError("database is locked")
+        return True
+
+    monkeypatch.setattr(agent, "_flush_messages_to_session_db", flush)
+    monkeypatch.setattr(agent, "_execute_tool_calls", execute)
+    monkeypatch.setattr(agent, "_persist_session", lambda *a, **k: True)
+    return agent.run_conversation("Look up both")
+
+
+def test_unknown_tool_in_a_locked_batch_keeps_the_storage_failure_and_its_warning(monkeypatch):
+    """The unknown name's synthetic result must not relabel a known storage failure as a pending tool
+    result whose copy says to send `continue`."""
+    agent = _make_agent()
+    reply = _earlier_round_ran(agent, monkeypatch, [
+        _mock_tool_call(call_id="second"), _mock_tool_call(name="no_such_tool", call_id="second_b")])
+    assert reply["turn_exit_reason"] == "session_persistence_failed"
+    assert reply["failure_reason"] == "session_persistence_failed:locked"
+    assert "before repeating" in reply["final_response"] and "continue" not in reply["final_response"]
+
+
+@pytest.mark.parametrize("explainer", [True, False])
+def test_closing_save_failing_for_another_cause_shows_that_causes_steps(monkeypatch, explainer):
+    """A tool-result append hit a lock and the closing save then hit a full disk: the visible text must
+    give the disk steps (not "storage was busy") and still warn before repeating."""
+    from agent.turn_tool_tally import count_attempt
+    from gateway.run import _normalize_empty_agent_response
+
+    agent = _make_agent()
+    monkeypatch.setattr(agent, "_turn_completion_explainer_enabled", lambda: explainer)
+    _one_web_search_then_done(agent)
+
+    def execute(message, messages, *args):
+        count_attempt(agent)
+        messages.append(make_tool_result_message("web_search", "done", message.tool_calls[0].id))
+        agent._last_persistence_error_cause = "locked"
+        agent._incremental_persistence_failed = True
+
+    def full_disk(*args, **kwargs):
+        agent._last_persistence_error_cause = "disk"
+        return False
+
+    monkeypatch.setattr(agent, "_flush_messages_to_session_db", lambda *a, **k: True)
+    monkeypatch.setattr(agent, "_execute_tool_calls", execute)
+    monkeypatch.setattr(agent, "_persist_session", full_disk)
+    reply = agent.run_conversation("Look it up")
+    assert reply["failure_reason"] == "session_persistence_failed:disk"
+    chat = _normalize_empty_agent_response(reply, reply["final_response"])
+    assert "free some space" in chat and "before repeating" in chat and "busy" not in chat
+    assert reply["final_response"] == chat
+    # A reopened chat reads the stored tail, so it must give the same steps as the live reply.
+    assert reply["messages"][-1]["content"] == chat
+    assert agent._session_messages[-1]["content"] == chat
+
+def test_tool_round_keeps_the_causes_recovery_steps_and_warns_before_repeating():
+    """Recovery copy (refresh the client, free disk space, run `doctor`, which files to keep), the unclassified
+    default's included, still applies after a tool may have run; retry-only copy (busy, compression, another
+    process took the session) is replaced. Either way the text stays a turn explainer cron withholds."""
+    from agent.turn_explainers import TurnExplainersMixin, is_turn_explainer_reply
+
+    fmt = TurnExplainersMixin._format_turn_completion_explanation
+    recovery = fmt("session_persistence_failed", "deleted_wal", tools_may_have_run=True)
+    assert "doctor --fix" in recovery and "before repeating" in recovery
+    rotated = fmt("session_persistence_failed", "compression_closed", tools_may_have_run=True)
+    assert "refresh the client" in rotated and "before repeating" in rotated
+    unclassified = fmt("session_persistence_failed", "unknown", tools_may_have_run=True)
+    assert "doctor` to check storage" in unclassified and "before repeating" in unclassified
+    busy = fmt("session_persistence_failed", "locked", tools_may_have_run=True)
+    assert "before repeating" in busy and "send it again" not in busy
+    for text in (recovery, rotated, unclassified, busy):
+        assert is_turn_explainer_reply(text, "session_persistence_failed")
 
 
 def test_persistence_cause_resets_between_turns():

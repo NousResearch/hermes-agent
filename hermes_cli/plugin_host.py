@@ -82,6 +82,7 @@ class PluginHost:
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._channel: Optional[Channel] = None
+        self._load_lock = threading.Lock()
         self._contexts: dict[str, Any] = {}
         # The current load of each plugin_key: a request (and the tasks it spawns) carries the load it ran
         # in, so code left running from an unloaded load is not taken for a reload of the same plugin.
@@ -275,18 +276,27 @@ class PluginHost:
         with self._lock:
             proc, channel = self._proc, self._channel
             self._proc = self._channel = None
-        if channel is not None and channel.closed_reason is None:
-            try:
-                channel.call("shutdown", {}, timeout=_SHUTDOWN_GRACE_SECS)
-            except Exception:
-                pass
+        if channel is not None:
+            if channel.closed_reason is None:
+                try:
+                    channel.call("shutdown", {}, timeout=_SHUTDOWN_GRACE_SECS)
+                except Exception:
+                    pass
+            # A read error marks the channel closed without closing its pipes. EOF on stdin
+            # lets the interpreter exit even when we can no longer send it a shutdown RPC.
             channel.close("shutdown")
         if proc is not None:
             try:
                 proc.wait(timeout=_SHUTDOWN_GRACE_SECS)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=_SHUTDOWN_GRACE_SECS)
+                # The host ignored EOF. ``proc`` may be only its launcher (a Windows venv python.exe, a
+                # ``plugins.host.launcher`` wrapper): killing that alone would leave the interpreter running.
+                from hermes_cli._subprocess_compat import kill_process_tree  # the rare path pays the import
+                kill_process_tree(proc)
+                try:
+                    proc.wait(timeout=_SHUTDOWN_GRACE_SECS)
+                except subprocess.TimeoutExpired:
+                    logger.warning("Plugin host for %s (pid %s) outlived its kill", self._home, proc.pid)
 
     # -- loading ------------------------------------------------------------------------------------
     def load(self, manifest: Any, ctx: Any, *, module_name: Optional[str], entrypoint: bool) -> str:
@@ -295,10 +305,14 @@ class PluginHost:
         plugin_key = manifest_key(manifest)
         # Claimed before ensure_started() can block on a host start, so a load abandoned at its deadline there
         # cannot take the key back from a newer load of this plugin when it resumes (see the except branch).
-        self._contexts[plugin_key] = ctx
-        self._loads[plugin_key] = next(self._load_ids)
+        with self._load_lock:
+            if ctx._load_abandoned:
+                return ""
+            load_id = next(self._load_ids)
+            self._loads[plugin_key] = load_id
+            self._contexts[plugin_key] = ctx
         params = {
-            "plugin_key": plugin_key, "load": self._loads[plugin_key], "plugin_id": ctx.plugin_id,
+            "plugin_key": plugin_key, "load": load_id, "plugin_id": ctx.plugin_id,
             "name": manifest.name,
             "path": manifest.path, "module_name": module_name, "entrypoint": entrypoint,
             "manifest": {k: getattr(manifest, k, None) for k in (
@@ -310,8 +324,20 @@ class PluginHost:
             channel = self.ensure_started()
             # After the start: a restart can move the host to another home (a renamed link's old name).
             params["profile_name"] = self._base_context.copy().run(lambda: ctx.profile_name)
-            self._loading = plugin_key
-            result = channel.call("load", params)
+            with self._load_lock:
+                if self._contexts.get(plugin_key) is not ctx:
+                    return ""
+                if ctx._load_abandoned:
+                    # No load was sent, so drop only our claim, not host-side state.
+                    self._contexts.pop(plugin_key)
+                    self._loads.pop(plugin_key)
+                    return ""
+                self._loading = plugin_key
+            try:
+                result = channel.call("load", params)
+            finally:
+                if self._contexts.get(plugin_key) is ctx:
+                    self._loading = None
         except BaseException:
             # register() may have queued host-side on_unload callbacks before raising: run them, as
             # the in-process failure path does, so the failed load leaves nothing behind in the host.
@@ -324,8 +350,6 @@ class PluginHost:
                 except Exception:
                     logger.warning("Plugin '%s' cleanup after a failed load failed", plugin_key, exc_info=True)
             raise
-        finally:
-            self._loading = None
         ctx.on_unload(functools.partial(self._unload, plugin_key))
         return str((result or {}).get("module") or module_name or "")
 
@@ -393,18 +417,31 @@ class PluginHost:
 
     def asgi_request(self, plugin_name: str, dashboard_dir: str, api_file: str, method: str, path: str,
                      query: str, headers: list, body: bytes, *, timeout: Optional[float] = None,
-                     authenticated: bool = False) -> dict[str, Any]:
+                     authenticated: bool = False, revision: str = "") -> dict[str, Any]:
         """One dashboard ``/api/plugins/<name>/`` request, served by the plugin's router in the host;
-        ``TimeoutError`` when no answer comes within ``timeout`` seconds (the host is left running)."""
+        ``TimeoutError`` when no answer comes within ``timeout`` seconds (the host is left running).
+        ``revision``: the code revision the dashboard mounted; the host re-imports the API when it
+        loaded another one (the plugin was updated)."""
         from hermes_cli.plugin_isolation import refuse_moved_plugin_dir
         self.ensure_started()
         # The request waited in its profile's queue, and the host may have just started or have releases to flush
         # first, since the lookup read ``dashboard_dir``: its name is checked right before the host is sent it.
         return self._call("asgi", {"plugin": plugin_name, "dashboard_dir": dashboard_dir, "api_file": api_file,
                                    "method": method, "path": path, "query": query,
-                                   "authenticated": authenticated is True,
+                                   "authenticated": authenticated is True, "revision": revision,
                                    "headers": [list(h) for h in headers], "body": encode(body)},
                           timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
+
+    def asgi_load(self, plugin_name: str, dashboard_dir: str, api_file: str, revision: str, *,
+                  timeout: Optional[float] = None) -> None:
+        """Have the host import the plugin's dashboard API at ``revision`` now; raises when it does not
+        import (the host keeps serving the version it had). The dashboard validates an update with
+        this before it sends ``revision`` with requests and reports the update as live."""
+        from hermes_cli.plugin_isolation import refuse_moved_plugin_dir
+        self.ensure_started()
+        self._call("asgi_load", {"plugin": plugin_name, "dashboard_dir": dashboard_dir, "api_file": api_file,
+                                 "revision": revision},
+                   timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
 
     def _unload(self, plugin_key: str) -> None:
         self._contexts.pop(plugin_key, None)
@@ -499,7 +536,15 @@ class PluginHost:
     def _context_for_origin(self, origin: Optional[int]) -> contextvars.Context:
         channel = self._channel
         caller = channel.context_of(origin) if channel is not None else None
-        return (caller or self._base_context).copy()
+        context = (caller or self._base_context).copy()
+        sender = channel.thread_of(origin) if channel is not None else None
+        if sender is not None:
+            # The host call is served on a fresh thread while the tool's own thread waits on the plugin:
+            # a Stop aimed at that thread must reach waits inside it (``ctx.request_client``).
+            from tools.context import acting_for_tid
+            if context.run(acting_for_tid.get) is None:
+                context.run(acting_for_tid.set, sender)
+        return context
 
     def _handle(self, method: str, params: dict[str, Any], _origin: Optional[int]) -> Any:
         if method == "ctx":
@@ -544,6 +589,10 @@ class PluginHost:
             HOST_OBJECT_BASES, HOST_SKIPPED_CTX_METHODS, HOST_UNSUPPORTED_CTX_METHODS,
         )
         ctx = self._plugin_ctx(params)
+        # register() may already be running when its deadline expires. Its remote context
+        # must not register against a later load of the same plugin.
+        if params.get("load") != self._loads.get(str(params.get("plugin"))):
+            return None
         method = str(params.get("method") or "")
         if (method.startswith("_") or method in HOST_UNSUPPORTED_CTX_METHODS
                 or method in HOST_SKIPPED_CTX_METHODS or method in {"on_unload", "spawn_task"}):

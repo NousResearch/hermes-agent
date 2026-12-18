@@ -101,3 +101,19 @@ def _normalize_root_model_keys(config: dict[str, Any]) -> dict[str, Any]:
         model.pop("name", None)
 
     return config
+
+
+def refuse_managed_model_updates(updates: dict[str, Any]) -> None:
+    """Refuse a model switch that touches any normalized administrator-pinned key."""
+    from hermes_cli import managed_scope
+    from hermes_cli.config import _managed_source
+    from hermes_cli.config_backend import ConfigWriteError
+
+    managed = managed_scope.apply_managed_overlay({}).get("model")
+    pinned = next((key for key in updates if isinstance(managed, dict) and key in managed), None)
+    if pinned is not None:
+        raise ConfigWriteError(
+            f"Cannot set 'model.{pinned}': it is managed by your administrator "
+            f"({_managed_source('config.yaml')}) and cannot be changed.",
+            code="config_key_managed",
+        )

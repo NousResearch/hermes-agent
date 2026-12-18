@@ -23,16 +23,20 @@ of the snapshot and every install listing settles it.
 from __future__ import annotations
 
 import concurrent.futures
+import logging
 import time
 from dataclasses import replace
 from typing import Any, Optional
 
+from agent.memory_provider import spawn_context_thread
 from hermes_cli import gateway_connections as store
 from hermes_cli.cloud_agents import accounts, portal, state, sync
 from hermes_cli.cloud_agents.accounts import Account
 from hermes_cli.cloud_agents.portal import CloudAgentsError, Session
 from hermes_cli.cloud_agents.self_id import SelfIdentity, own_identity
 from hermes_cli.cloud_agents.state import AccountListing, SCOPE_MESSAGE, SCOPE_REFUSED, SCOPE_REQUIRED
+
+logger = logging.getLogger(__name__)
 
 STALE_AFTER_S = 60.0
 SNAPSHOT_WAIT_S = 1.0
@@ -80,7 +84,7 @@ def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity, seq: i
     # Signed out while this listing was in flight, or a newer listing landed first: its answer
     # saves no row and no listing.
     sync.reconcile(sync.Listing(account.id, team, machines), is_self.matches,
-                   lambda: accounts.is_held(account) and state.store.claim_seq(account.id, seq))
+                   lambda: accounts.is_held(account) and state.store.claim_seq(account.id, seq), complete=True)
     if accounts.is_held(account):
         state.store.store_listing_if_newest(
             account.id,
@@ -127,9 +131,25 @@ def relist_now(account: Account, session: Session, is_self: SelfIdentity) -> Non
     concurrent.futures.wait([future], timeout=RELIST_WAIT_S)
 
 
+def start_discovery(name: str) -> None:
+    """Boot, sign-in and pool claim must not wait for a login refresh or depend on Portal."""
+    def discover() -> None:
+        try:
+            list_in_background()
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.warning("Hermes Cloud machines were not listed (%s)", type(exc).__name__)
+
+    try:
+        spawn_context_thread(discover, name=name).start()
+    except RuntimeError:
+        logger.warning("Could not start Cloud machine discovery")
+
+
 def list_in_background(is_self: Optional[SelfIdentity] = None) -> None:
-    """Start the install account's listing without waiting (a Nous sign-in just completed), under
-    the default profile's scope, so its machines are saved with no Machines page open."""
+    """Resolve the install login under the default profile and queue its listing.
+
+    Resolving the login can block on a refresh. Use start_discovery on a request or event loop.
+    """
     with accounts.default_scope():
         for account, session in accounts.sessions(fresh=True):
             _start_relist(account, session, is_self or own_identity())

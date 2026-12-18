@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from persistence import AuthorityRefusal, CapabilityUnsupported, FenceStale, ProofRejected, StaleFenceKind
+from persistence import AuthorityRefusal, CapabilityUnsupported, CompressionInProgress, FenceStale, ProofRejected, StaleFenceKind
 from persistence.authority import runtime as rt
 from persistence.authority.bindings import local_session_id
 from persistence.conversation.messages import NewMessage
@@ -218,8 +218,16 @@ def test_reset_branch_and_compress_run_their_fences_first(backend, scope_a):
     with pytest.raises(AuthorityRefusal, match="^runtime_coordination_required$"):
         store.runtime.mutate(epoch, principal_id="p", session_id=sid, request_id="c", expected_revision=0, expected_generation=0, command=rt.Compress(), owner=None)
     store.admissions.admit(epoch=epoch, principal_id="p", session_id=sid, request_id="q", payload={"text": "q"})
-    with pytest.raises(AuthorityRefusal, match="^session_busy$"):
+    # CONTRACT: queued input does not hold a branch; it reaches the prepared-MCP check instead.
+    with pytest.raises(AuthorityRefusal, match="^runtime_coordination_required$"):
         store.runtime.mutate(epoch, principal_id="p", session_id=sid, request_id="b", expected_revision=0, expected_generation=0, command=rt.Branch(), owner=None)
+    # CONTRACT: a live compression lock refuses a branch before the prepared-MCP check.
+    assert store.coordination.try_acquire_compression_lock(session_id=sid, holder="compactor")
+    try:
+        with pytest.raises(CompressionInProgress):
+            store.runtime.mutate(epoch, principal_id="p", session_id=sid, request_id="b", expected_revision=0, expected_generation=0, command=rt.Branch(), owner=None)
+    finally:
+        store.coordination.release_compression_lock(session_id=sid, holder="compactor")
     reset = dict(principal_id="p", session_id=sid, request_id="r", expected_revision=0, expected_generation=0, command=rt.Reset(), owner=None)
     if getattr(backend, "refuses_rotating_publication", False):
         # Reference limit: past their fences the reference refuses the publication itself (module docstring of mutation_commands).

@@ -56,6 +56,23 @@ test('custom anchors keep their identifier and hide their authoring suffix', asy
   assert.doesNotMatch(html, /\[#stable-id\]/);
 });
 
+test('Chinese Markdown links to translated headings on native and fallback pages', async () => {
+  const { _markdown } = await evaluate({
+    path: 'content/zh-Hans/getting-started/learning-path.md', value: '[按经验水平](#by-experience-level)',
+  }, { ...options, ...runtime, format: 'md' });
+  assert.equal(decodeURIComponent(_markdown.trim()), '[按经验水平](#按经验水平)');
+
+  const fallback = await evaluate({
+    path: 'content/en/developer-guide/codebase-ownership.md',
+    value: '[check](/developer-guide/contributing#before-submitting) [commands](/developer-guide/contributing#developer-commands)',
+  }, { ...options, ...runtime, format: 'md' });
+  const commands = '[commands](https://hermesagent.com/docs/developer-guide/contributing#developer-commands)';
+  assert.equal(fallback._markdown.trim(),
+    `[check](https://hermesagent.com/docs/developer-guide/contributing#before-submitting) ${commands}`);
+  assert.equal(decodeURIComponent(fallback._markdownZh ?? fallback._markdown).trim(),
+    `[check](https://hermesagent.com/docs/zh-Hans/developer-guide/contributing#提交前检查) ${commands}`);
+});
+
 test('unrecognized code languages stay readable rather than breaking the page', async () => {
   const html = await render('```hermes-example-language\nkeep every byte\n```');
   assert.match(html, /keep every byte/);

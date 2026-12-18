@@ -63,6 +63,34 @@ def profile_config(authority):
     return present_sections(_load_gateway_config(authority_persistence(authority).scope.profile_dir / 'config.yaml'))
 
 
+def _read_profile_config(authority):
+    """The owning profile's current ``config.yaml`` (present sections), or None if missing/unreadable."""
+    from gateway.run import _load_gateway_config
+    from gateway.session_persistence import authority_persistence
+    path = authority_persistence(authority).scope.profile_dir / 'config.yaml'
+    loaded = _load_gateway_config(path)
+    if loaded:
+        return present_sections(loaded)
+    from hermes_cli.config_backend import config_exists
+    from hermes_cli.config_effective import load_user_config_effective
+    try:
+        if not config_exists(path):
+            return None
+        load_user_config_effective(path, fail_closed=True, backup=False)
+    except Exception:
+        logger.debug("Profile config %s unreadable; falling back to frozen policy", path, exc_info=True)
+        return None
+    return {}
+
+
+def secret_skip(policy, live):
+    """The sections whose frozen secrets a read of *live* replaces. With no readable profile (None) the frozen
+    ``mcp_servers`` run as created, so their cached secrets are recovered; a valid ``{}`` drops them."""
+    if live is not None:
+        return policy.followed_sections
+    return FOLLOW_SECTIONS if policy.follows_profile else ()
+
+
 def unpin_reasoning(config, profile):
     """``/reasoning reset``: the level is *profile*'s (its current config) again, re-read every turn by a
     following session and on each resume by any other; a create-time ``reasoning`` included."""
@@ -190,7 +218,7 @@ class LocalSessionPolicy:
         live = self.read_profile(authority)
         if self.config_secret_ref is not None and authority is not None and secrets:
             from gateway.session_policy_credentials import disable_dropped_secrets, recover_config_secrets
-            recovered = recover_config_secrets(authority, self, skip=self.followed_sections if live else None)
+            recovered = recover_config_secrets(authority, self, skip=secret_skip(self, live))
             for path, value in recovered.items():
                 if path[0] is None:  # private terminal projection, not config
                     continue
@@ -202,7 +230,7 @@ class LocalSessionPolicy:
             disable_dropped_secrets(config, getattr(recovered, 'dropped', ()), getattr(recovered, 'session', None),
                                     getattr(recovered, 'reported_as', None))
         model = self.model
-        if live:
+        if live is not None:
             frozen, request = config.get('model') or {}, json.loads(self.request_json)
             pick = frozen.get('selection_profile')
             held = pick is not None and pick == list(profile_target(live)) and entry_serves(frozen, live)
@@ -246,13 +274,22 @@ class LocalSessionPolicy:
         return (json.loads(self.request_json).get('follow_profile_config') is True
                 or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
 
+    @cached_property
+    def follows_mcp(self):
+        """Whether this session re-reads the profile's live toolsets and ``mcp_servers`` each turn:
+        a following local-surface session without editor MCP servers or an explicit toolset pick."""
+        return (self.follows_profile and self.source in SURFACES and self.editor_mcp_json is None
+                and 'toolsets' not in json.loads(self.request_json))
+
     @property
     def followed_sections(self):
         # The hosted member's stored policy already identifies its owner, including
         # rooms created before route following. Keep its tool and approval policy frozen.
         if self.source == 'bot_room' and not self.ignore_user_config:
             return FOLLOW_MODEL_SECTIONS
-        return FOLLOW_SECTIONS if self.follows_profile else ()
+        if not self.follows_profile:
+            return ()
+        return (*FOLLOW_SECTIONS, 'mcp_servers') if self.follows_mcp else FOLLOW_SECTIONS
 
     def read_profile(self, authority, *, for_turn=False):
         """The owning profile's current config for a following session, else None; inside this policy's
@@ -266,13 +303,12 @@ class LocalSessionPolicy:
         # resolves a new model route from the owning profile.
         if self.source == 'bot_room' and not for_turn:
             return None
-        return profile_config(authority)
+        return _read_profile_config(authority)
 
     def current_toolsets(self, config):
         """The next turn's toolsets from its resolved *config*: a following session without an explicit
         toolset pick runs the profile's current selection (main #124211), else the frozen launch set."""
-        if (not self.follows_profile or self.source not in SURFACES or self.editor_mcp_json is not None
-                or 'toolsets' in json.loads(self.request_json)):
+        if not self.follows_mcp:
             return self.toolsets
         # The workspace decision is the creation-time one: a project file the agent writes mid-session must
         # not switch this conversation's toolsets (prompt cache). Only a profile change (``focus`` off) does.
@@ -688,6 +724,13 @@ def _apply_launch_overrides(params, config):
     if 'reasoning' in params:
         if not isinstance(params['reasoning'], str) or parse_reasoning_effort(params['reasoning']) is None:
             _refuse('reasoning', f"not a known effort level: {params['reasoning']!r}")
+        from hermes_cli.reasoning_persistent import persistent_rejection
+        block = config.get('model') if isinstance(config.get('model'), dict) else {}
+        refusal = persistent_rejection(params['reasoning'], block.get('provider'),
+                                       params.get('model') or block.get('default') or block.get('model'),
+                                       block.get('base_url'), block.get('api_mode'))
+        if refusal is not None:  # the launch's resolved route, not just the vocabulary
+            _refuse('reasoning', refusal)
         pin_reasoning_effort(config, params['reasoning'])
 
 
@@ -977,20 +1020,49 @@ def rebind_launch_key(authority, session, api_key):
     keys[_key_slot(ref)] = api_key
 
 
+@contextmanager
+def protect_branch_secrets(authority, session_id):
+    """Pin the slots a branch can inherit while its commit runs off the loop.
+
+    Prune can remove the parent (including its adapter policy) before the child is published.
+    Keep the references, not just the parent id: a later prune can remove their original owner.
+    """
+    from gateway.config import Platform
+    from gateway.session_local_recovery import local_adapter_map
+    adapter = local_adapter_map(authority).get(Platform.LOCAL)
+    policy = getattr(adapter, 'policies', {}).get(session_id)
+    if policy is None:
+        yield
+        return
+    pending = authority._pending_branch_policies
+    token = object()
+    pending[token] = policy
+    committed = False
+    try:
+        yield
+        committed = True
+    finally:
+        del pending[token]
+        # If prune won the transaction there is no child to publish. Finish the parent's cleanup.
+        if not committed and session_id not in authority.sessions and session_id not in authority.retired_local:
+            release_launch_secrets(authority, [session_id])
+
+
 def _secret_refs(authority, retired):
     """The launch-key slots and config-secret references the LOCAL policies outside *retired* name: the
     live sessions', and those of closed conversations ``session_retirement`` let go, which keep their
-    frozen policy on the local adapter and resume on it (a branch on its parent's slots)."""
+    frozen policy on the local adapter, plus branches committing on their parents' slots."""
     from gateway.config import Platform
     sources = [live.source for sid, live in authority.sessions.items() if sid not in retired]
     chats = {source.chat_id for source in sources if source is not None and source.platform == Platform.LOCAL}
     chats.update(sid for sid in getattr(authority, 'retired_local', ()) if sid not in retired)
-    if not chats:
-        return set()  # only a restored or retired LOCAL session has a policy in the adapter map
+    pending = getattr(authority, '_pending_branch_policies', {})
+    if not chats and not pending:
+        return set()
     from gateway.session_local_recovery import local_adapter_map
     policies = getattr(local_adapter_map(authority).get(Platform.LOCAL), 'policies', None) or {}
     refs = set()
-    for policy in filter(None, map(policies.get, chats)):
+    for policy in filter(None, (*map(policies.get, chats), *pending.values())):
         refs.update(ref for ref in (policy.credential_ref and _key_slot(policy.credential_ref),
                                     policy.config_secret_ref) if ref)
     return refs
@@ -1001,10 +1073,9 @@ def release_launch_secrets(authority, session_ids):
 
     They live only in this authority's memory for the session's lifetime; a deleted session can
     never run again, so keeping them would hold its credentials until the process exits. A branch's
-    policy names its parent's slots, so a slot named after a retired session stays while a policy the
-    local adapter holds references it, and then until restart, which revokes every launch secret anyway. Only
-    slots named after *session_ids* are released, so the set never exceeds release by name: no later
-    sweep, and a binding not yet published always sits under its own live session's name. Call
+    policy names its parent's slots. If a live, closed or committing branch still references a
+    retired session's slot, keep it until restart. Only slots named after *session_ids* are released:
+    no later sweep of unrelated bindings that may not yet be published. Call
     before the retired sessions leave ``authority.sessions``."""
     import hashlib
     from gateway.session_policy_credentials import PREFIX
@@ -1371,7 +1442,7 @@ def policy_scope(policy, *, authority=None, home=None):
     live = policy.read_profile(authority, for_turn=True)
     if policy.config_secret_ref is not None:
         from gateway.session_policy_credentials import recover_config_secrets
-        for path, value in recover_config_secrets(authority, policy, skip=policy.followed_sections if live else None).items():
+        for path, value in recover_config_secrets(authority, policy, skip=secret_skip(policy, live)).items():
             if path[0] is None:
                 terminal[path[1]] = value
     # A following session's turn reads its profile once; every resolution in the turn uses that read.

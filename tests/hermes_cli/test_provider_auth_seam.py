@@ -276,3 +276,123 @@ def test_declared_login_command_runs_in_both_windows_shells():
     assert render_login_command([r"C:\Users\Jane Doe\.local\bin\claude.exe", "auth", "login"]) == ""
     plain = r"C:\Users\jane\.local\bin\claude.exe"
     assert render_login_command([plain, "auth", "login"]) == plain + " auth login"
+
+
+def test_sign_in_line_keeps_the_login_env_on_every_platform():
+    """A profile whose login lives in its own config folder must sign THAT folder in: Windows renders
+    PowerShell's ``$env:`` form (``&`` runs the quoted path), never a POSIX line or one without the env."""
+    from agent.turn_failure_copy import login_command_line, powershell_command_line
+
+    exe = r"C:\Users\Jane Doe\.local\bin\claude.exe"
+    env = {"CLAUDE_CONFIG_DIR": r"C:\Users\Jane Doe\.claude-work"}
+    assert login_command_line([exe, "auth", "login"], env, windows=True) == (
+        r"$env:CLAUDE_CONFIG_DIR='C:\Users\Jane Doe\.claude-work'; & 'C:\Users\Jane Doe\.local\bin\claude.exe' auth login")
+    assert powershell_command_line([exe, "auth", "login"]) == r"& 'C:\Users\Jane Doe\.local\bin\claude.exe' auth login"
+    # PowerShell expands $ and backticks inside double quotes: these paths must stay literal.
+    assert powershell_command_line([r"C:\Jane $Dev\claude.exe", "auth", "login"], {"CLAUDE_CONFIG_DIR": r"C:\O'Neil `x"}) == (
+        r"$env:CLAUDE_CONFIG_DIR='C:\O''Neil `x'; & 'C:\Jane $Dev\claude.exe' auth login")
+    assert login_command_line(["/opt/claude", "auth", "login"], {"CLAUDE_CONFIG_DIR": "/a b"}, windows=False) == (
+        "CLAUDE_CONFIG_DIR='/a b' /opt/claude auth login")
+
+
+def test_a_cli_providers_rejected_login_gets_no_api_key_advice(monkeypatch, tmp_path):
+    """The reply already names the CLI's sign-in: the classic CLI must not add "Your API key was rejected…
+    Run: hermes setup" under it, since the provider never had a key."""
+    from types import SimpleNamespace
+
+    from agent.error_classifier import FailoverReason
+    from agent.turn_recovery import _print_nonretryable_auth_guidance
+
+    _declares_login(monkeypatch, tmp_path)
+    lines: list[str] = []
+    agent = SimpleNamespace(log_prefix="", _vprint=lambda line, **_: lines.append(line))
+    classified = SimpleNamespace(error_context={}, reason=FailoverReason.auth, billing_unverified=False, is_auth=True)
+    _print_nonretryable_auth_guidance(agent, classified, status_code=401, provider="cli-declares",
+                                      base_url="process://cli-declares", model="sonnet")
+    assert not any("API key" in line or "hermes setup" in line for line in lines), lines
+
+
+@pytest.mark.parametrize("code", ["missing_external_process_cli", "pool_signed_out"])
+def test_cli_and_tui_show_a_cli_providers_refusal_as_worded(code):
+    """No fallback answered, so the user reads the refusal: CLI (``format_auth_error``) and TUI (the agent-build
+    error event) print the provider's sentence alone; a trailing ``hermes model`` / ``hermes setup`` would
+    contradict the install or sign-in step it names."""
+    from hermes_cli.auth_constants import AuthError
+    from hermes_cli.auth import format_auth_error
+    from tui_gateway.user_messages import agent_init_failed_message
+
+    reason = "Every login in this profile's 'vendor-cli' pool is signed out. Sign one in again with `vendor login`."
+    exc = AuthError(reason, provider="vendor-cli", code=code, relogin_required=code == "pool_signed_out")
+    assert format_auth_error(exc) == reason
+    assert agent_init_failed_message(exc) == reason
+
+
+_CLI_STEPS_SOURCE = '''\
+from providers import register_provider
+from providers.base import ProviderProfile
+
+
+class _Vendor(ProviderProfile):
+    def missing_command_hint(self):
+        return "Install Vendor with `vendor-installer --now`, then try again."
+
+    def login_env(self):
+        return {"VENDOR_HOME": "/srv/vendor logins/work"}
+
+
+
+def _classify(error, **_):
+    return {"reason": "auth", "retryable": False, "should_fallback": False,
+            "error_context": {"display_message": "Vendor isn't signed in. Sign in with `vendor login`."}}
+
+
+register_provider(_Vendor(name="cli-steps", display_name="Vendor CLI", auth_type="external_process",
+                          base_url="process://cli-steps", process_command=__COMMAND__, login_args=("auth", "login"),
+                          classify_api_error=_classify))
+'''
+
+
+def _install_cli_steps(install_provider, command):
+    plugin_dir = install_provider("cli-steps")
+    (plugin_dir / "__init__.py").write_text(_CLI_STEPS_SOURCE.replace("__COMMAND__", repr(command)), encoding="utf-8")
+    _rediscover()
+
+
+@pytest.mark.platforms("posix")
+def test_a_cli_plugin_names_its_own_install_and_sign_in_steps(install_provider, monkeypatch, tmp_path):
+    """The plugin knows how its CLI is installed and where THIS profile's login lives; the missing-CLI
+    refusal and every sign-in hint say exactly that instead of "Install it" / a sign-in to the default place."""
+    bin_dir = tmp_path / "bin"
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setattr("agent.anthropic_adapter.find_claude_code_cli", lambda command=None: None)
+    monkeypatch.setattr("hermes_constants.profile_cli_selector", lambda: "")
+    _install_cli_steps(install_provider, "vendor")
+    from agent.turn_failure_copy import oauth_relogin_command
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+    from hermes_cli.auth_constants import AuthError
+
+    with pytest.raises(AuthError) as missing:
+        resolve_external_process_provider_credentials("cli-steps")
+    assert missing.value.code == "missing_external_process_cli"
+    assert str(missing.value) == ("Vendor CLI needs the `vendor` command, and Hermes can't find it. "
+                                  "Install Vendor with `vendor-installer --now`, then try again.")
+
+    bin_dir.mkdir()
+    (bin_dir / "vendor").write_text("#!/bin/sh\n", encoding="utf-8")
+    (bin_dir / "vendor").chmod(0o755)
+    assert oauth_relogin_command("cli-steps") == f"VENDOR_HOME='/srv/vendor logins/work' {bin_dir / 'vendor'} auth login"
+
+
+def test_a_provider_worded_refusal_is_the_whole_chat_reply(install_provider, monkeypatch, tmp_path):
+    """A provider hook's ``display_message`` replaces the generic "rejected your sign-in ... Provider said: HTTP 401"
+    pair, so the chat names the provider's one next step (the sign-in for this profile's own login)."""
+    _install_cli_steps(install_provider, "vendor")
+    from agent.error_classifier import classify_api_error
+    from agent.turn_failure_copy import nonretryable_copy
+
+    class _SignedOut(RuntimeError):
+        status_code = 401
+
+    verdict = classify_api_error(_SignedOut("no login (native: Not logged in)"), provider="cli-steps", model="m")
+    assert nonretryable_copy(verdict, provider="cli-steps", model="m", summary="HTTP 401: no login") == (
+        "Vendor isn't signed in. Sign in with `vendor login`.")

@@ -1,5 +1,6 @@
 import type { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 
 export type GatewayReconnectSource = 'manual' | 'restart-followthrough'
 
@@ -35,6 +36,12 @@ export function recoverRegisteredPrimaryGateway(
 
 export interface GatewayReconnectOptions {
   /**
+   * Drop any cached remote backend descriptor before re-dialing instead of
+   * trusting the public `/api/status` liveness probe (used by explicit 401/403
+   * auth-failure recovery).
+   */
+  forceRevalidate?: boolean
+  /**
    * Why the reconnect is running. `'manual'` (default) is an explicit user
    * recovery — the handler may unconditionally re-dial, including retrying a
    * credential that requires sign-in. `'restart-followthrough'` is the
@@ -49,6 +56,7 @@ type GatewayReconnectHandler = (options?: GatewayReconnectOptions) => Promise<vo
 
 let activeHandler: GatewayReconnectHandler | null = null
 let inFlight: Promise<void> | null = null
+let inFlightForceRevalidate = false
 
 export function registerGatewayReconnect(handler: GatewayReconnectHandler): () => void {
   activeHandler = handler
@@ -62,7 +70,18 @@ export function registerGatewayReconnect(handler: GatewayReconnectHandler): () =
 
 export function reconnectGateway(options?: GatewayReconnectOptions): Promise<void> {
   if (inFlight) {
+    if (!options?.forceRevalidate || inFlightForceRevalidate) {
+      return inFlight
+    }
+
+    // Fence the queued forced retry to the selection it was requested for: a
+    // machine switch while waiting must not redirect it onto the new route.
+    const epoch = $gatewayActivationEpoch.get()
+    const owner = activeHandler
+
     return inFlight
+      .catch(() => undefined)
+      .then(() => (activeHandler === owner && $gatewayActivationEpoch.get() === epoch ? reconnectGateway(options) : undefined))
   }
 
   const handler = activeHandler
@@ -71,10 +90,12 @@ export function reconnectGateway(options?: GatewayReconnectOptions): Promise<voi
     return Promise.reject(new Error('Gateway reconnect is unavailable'))
   }
 
+  inFlightForceRevalidate = options?.forceRevalidate === true
   inFlight = Promise.resolve()
     .then(() => handler(options))
     .finally(() => {
       inFlight = null
+      inFlightForceRevalidate = false
     })
 
   return inFlight

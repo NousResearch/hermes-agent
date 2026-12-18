@@ -1,7 +1,6 @@
 // The hermes:user-device:* IPC surface: an agent's settings page reads/sets
-// that agent's mode, the renderer relays the four `device.*` server requests
-// (with the agent each came from) and, after the consent card, asks for a
-// grant. Main owns the authority (see authority.ts); a mode change is broadcast
+// that agent's mode and the renderer relays the four `device.*` server requests
+// (with the agent each came from). Main owns the authority (see authority.ts); a mode change is broadcast
 // so every window re-declares on its remote connections.
 import fs from 'node:fs'
 import path from 'node:path'
@@ -15,8 +14,7 @@ import {
   userDeviceAgentKey,
   type UserDeviceMode,
   type UserDeviceState,
-  withAgentUserDeviceMode,
-  withoutUserDeviceMachine
+  withAgentUserDeviceMode
 } from '../../../shared/src/user-device'
 import { onConnectionEvicted } from '../connection-caches'
 import { applyWindowsMsysBashEnvDefaults } from '../windows-msys-bash-env'
@@ -127,6 +125,10 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     apply()
 
     for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed() || win.webContents.isDestroyed()) {
+        continue
+      }
+
       win.webContents.send(USER_DEVICE_CHANGED_CHANNEL, state())
     }
   }
@@ -164,15 +166,8 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   // The owner is the profile the backend named on the request, never the agent on screen (requestUserDeviceAgent).
   const owner = (rawAgent: unknown, params: unknown) => requestUserDeviceAgent(connectionOf(rawAgent), params)
 
-  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown) =>
-    authority.authorize(params, owner(rawAgent, params))
-  )
-  ipcMain.handle('hermes:user-device:grant', (_event, rawAgent: unknown, sessionId: unknown, scope: unknown) =>
-    authority.grant(
-      requestUserDeviceAgent(connectionOf(rawAgent), rawAgent),
-      String(sessionId || ''),
-      scope === 'session' ? 'session' : 'once'
-    )
+  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown, consented: unknown) =>
+    authority.authorize(params, owner(rawAgent, params), consented === true)
   )
   ipcMain.handle('hermes:user-device:exec', (_event, params, rawAgent: unknown) =>
     authority.exec(params, owner(rawAgent, params))
@@ -187,20 +182,14 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   // A connection removed or pointed at another machine (`evictConnectionCaches`): its agents' settings and
   // grants were for the machine it named.
   const stopForgetting = onConnectionEvicted(connectionId => {
-    const before = authority.agents
-    const agents = withoutUserDeviceMachine(before, connectionId)
-    const gone = Object.keys(before).filter(key => !(key in agents))
-    const unknown = userDeviceAgentKey({ connectionId, profile: null })
-
-    if (!gone.length) {
-      authority.replaceAgents(before, [unknown])
-
-      return
-    }
-
+    const saved = Object.keys(authority.agents).length
     // Revoked here first: the connection is already gone, so a failed save must not keep its grants or stop
     // the caller's own cleanup. Unsaved, the next launch still lists them, for an id nothing names.
-    authority.replaceAgents(agents, [...gone, unknown])
+    const agents = authority.forgetMachine(connectionId)
+
+    if (Object.keys(agents).length === saved) {
+      return
+    }
 
     try {
       save(agents, () => {})

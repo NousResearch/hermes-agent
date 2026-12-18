@@ -142,6 +142,28 @@ def test_without_a_gateway_rooms_stay_standalone(home):
     assert [r["room_id"] for r in srv._methods["groups.list"](2, {})["result"]["rooms"]] == ["room-desk"]
 
 
+def test_host_wide_list_keeps_rooms_only_the_standalone_store_holds(home, monkeypatch):
+    """groups.list_all merges like groups.list: a ready gateway must not hide a standalone room."""
+    _discovery(monkeypatch, "absent")
+    created = srv._methods["groups.create"](1, {"room_id": "room-desk", "name": "Desk", "members": MEMBERS})
+    assert "error" not in created, created
+
+    calls = []
+    _discovery(monkeypatch, "ready")
+
+    def forward_rpc(home, endpoint, method, params):
+        calls.append(method)
+        return {"rooms": [{"room_id": "room-writer", "profile": "writer"}], "next_offset": None}
+    monkeypatch.setattr(owner_forward, "forward_rpc", forward_rpc)
+
+    listed = srv._methods["groups.list_all"](2, {})
+    assert "error" not in listed, listed
+    assert [(room["room_id"], room["profile"]) for room in listed["result"]["rooms"]] == [
+        ("room-writer", "writer"), ("room-desk", "default"),
+    ]
+    assert calls == ["groups.list_all"]
+
+
 def test_gateway_less_list_hides_rooms_handed_to_the_gateway(home):
     from gateway.hosted_rooms import default_db_path
     from gateway.hosted_rooms_gateway_import import import_standalone_rooms

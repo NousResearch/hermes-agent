@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import pytest
 
-from tests.agent.test_route_acceptance_relay import _KEY, _profile, relay
+from tests.agent import test_route_acceptance_relay as _relay_case
+from tests.agent.test_route_acceptance_relay import _KEY, _profile
+
+relay = _relay_case.relay  # the loopback relay fixture
 
 _BASE = "http://relay.example.test/v1"
 

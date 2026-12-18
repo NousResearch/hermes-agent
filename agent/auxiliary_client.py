@@ -2575,11 +2575,9 @@ def _relay_sync_completion(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None,
     api_mode: str | None = None, create: Callable[[dict[str, Any]], Any] | None = None,
 ) -> Any:
-    from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
+    from agent.auxiliary_wire import prepare_aux_request, relay_chat_metadata
 
-    kwargs = prepare_chat_messages(client, kwargs)
-    from agent.route_acceptance import enforce_auxiliary
-    enforce_auxiliary(client, provider=provider, model=kwargs.get("model"), api_mode=api_mode)  # opt-in paid-route gate
+    kwargs = prepare_aux_request(client, kwargs, provider=provider, api_mode=api_mode)
     # The progress hook is installed per TASK, so every attempt (retries, recovery rungs, fallbacks)
     # must stream through _create_with_progress or the compression watchdog sees silence (#98466).
     # Recovery rungs / credential retries keep the task's ``no_progress_timeout`` window; the
@@ -2620,11 +2618,9 @@ async def _relay_async_completion(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None,
     api_mode: str | None = None, create: Callable[[dict[str, Any]], Any] | None = None,
 ) -> Any:
-    from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
+    from agent.auxiliary_wire import prepare_aux_request, relay_chat_metadata
 
-    kwargs = prepare_chat_messages(client, kwargs)
-    from agent.route_acceptance import enforce_auxiliary
-    enforce_auxiliary(client, provider=provider, model=kwargs.get("model"), api_mode=api_mode)  # opt-in paid-route gate
+    kwargs = prepare_aux_request(client, kwargs, provider=provider, api_mode=api_mode)
     # Async twin of the seam default above (#98466).
     judged: list[_ClassifiedAttempt] = []
     callback = _provider_callback_async(
@@ -2655,11 +2651,9 @@ async def _relay_async_completion(
 def _relay_sync_stream(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None, api_mode: str | None = None
 ) -> Any:
-    from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
+    from agent.auxiliary_wire import prepare_aux_request, relay_chat_metadata
 
-    kwargs = prepare_chat_messages(client, kwargs)
-    from agent.route_acceptance import enforce_auxiliary
-    enforce_auxiliary(client, provider=provider, model=kwargs.get("model"), api_mode=api_mode)  # opt-in paid-route gate
+    kwargs = prepare_aux_request(client, kwargs, provider=provider, api_mode=api_mode)
     # The bypass runs inside the provider callback, AFTER Relay has seen (and possibly
     # rewritten) the real conversation; applying it to `kwargs` would hand Relay an empty one.
     create = lambda request: client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))

@@ -5,6 +5,14 @@ from openai import AsyncOpenAI, OpenAI
 from agent.transports.chat_completions import ChatCompletionsTransport
 
 
+def prepare_aux_request(client, kwargs: dict, *, provider=None, api_mode=None) -> dict:
+    """Every auxiliary attempt's request before it is sent (primary, retry, fallback rung, stream): the
+    opt-in paid-route gate refuses an unaccepted payer first, then the Chat Completions messages are shaped."""
+    from agent.route_acceptance import enforce_auxiliary
+    enforce_auxiliary(client, provider=provider, model=kwargs.get("model"), api_mode=api_mode)
+    return prepare_chat_messages(client, kwargs)
+
+
 def prepare_chat_messages(client, kwargs: dict) -> dict:
     """Sanitize actual Chat Completions SDK requests, not native adapter replay.
 

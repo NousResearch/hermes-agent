@@ -235,6 +235,29 @@ async def test_idle_meter_follows_checkpoint_replay_and_the_owners_live_opt_out(
 
 
 @pytest.mark.asyncio
+async def test_resident_meter_refreshes_the_owners_policy_without_mutating_the_agent(owner, monkeypatch):
+    from agent import system_prompt
+
+    sid, stored = await _agentless_session(owner, 'resident', {'version': 'v', 'tools': []})
+    seed_messages(owner.authority.persistence, stored,
+                  {'role': 'assistant', 'content': 'old output ' * 24000},
+                  {'role': 'assistant', 'content': 'done', 'codex_reasoning_items': [
+                      {'type': 'compaction', 'encrypted_content': 'opaque', '_issuer_kind': 'codex_backend',
+                       '_issuer_model': 'gpt-5.6'}]},
+                  {'role': 'user', 'content': 'next'})
+    agent = SimpleNamespace(model='gpt-5.6', provider='openai-codex', api_mode='codex_responses', tools=[],
+                            base_url='https://chatgpt.com/backend-api/codex', codex_responses_native_compaction=True)
+    owner.authority.runner._cached_agent_for = lambda route: agent
+    monkeypatch.setattr(system_prompt, 'build_system_prompt_parts', lambda a: {'stable': 'frozen identity'})
+    compact = await owner.call('session.context_breakdown', session_id=sid)
+    assert 0 < compact['estimated_total'] < 8000
+    (owner.home / 'config.yaml').write_text('compression:\n  codex_responses_native: false\n')
+    full = await owner.call('session.context_breakdown', session_id=sid)
+    assert full['estimated_total'] > 32000
+    assert agent.codex_responses_native_compaction is True
+
+
+@pytest.mark.asyncio
 async def test_an_idle_meter_reads_the_window_of_the_endpoint_the_session_switched_to(owner):
     """A Desktop model pick persists only the provider name on the row; the window is the picked
     endpoint's (its configured per-model context_length), not the profile default's."""

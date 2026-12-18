@@ -669,7 +669,7 @@
     "agent/conversation_compression_watermark.py getattr": 1,
     "agent/conversation_loop.py getattr": 64,
     "agent/image_eviction_policy.py getattr": 2,
-    "agent/interrupt_control.py getattr": 25,
+    "agent/interrupt_control.py getattr": 26,
     "agent/turn_api_call.py getattr": 6,
     "agent/turn_api_error.py getattr": 15,
     "agent/turn_api_request.py getattr": 1,

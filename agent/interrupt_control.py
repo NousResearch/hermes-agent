@@ -71,6 +71,14 @@ def settle_turn_end_steer(agent) -> TurnEndSettlement:
     return TurnEndSettlement(leftover, user_stop)
 
 
+def await_tool_boundary(agent) -> None:
+    """Honour a cooperative hold the run's owner installed (``cron/run_hold.py``), called where none
+    of this agent's tools is in flight. It may block, or interrupt the agent to stop the run."""
+    gate = getattr(agent, "_tool_boundary_gate", None)
+    if gate is not None:
+        gate()
+
+
 def interrupt_skip_wording(agent) -> str:
     """Reason a tool call was skipped/cancelled, in words safe for tool output.
 

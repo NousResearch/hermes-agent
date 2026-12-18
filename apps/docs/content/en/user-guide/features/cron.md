@@ -342,6 +342,7 @@ What they do:
 - `resume` — re-enable the job. A recurring job whose slot came due while it was paused keeps that slot due, so the next tick fires one catch-up run (or logs the skip when `cron.catch_up_missed: false`) instead of silently jumping to the next occurrence; otherwise the next future run is computed
 - `run` — request a manual run **now**, not a dry run. A local script can finish before the CLI returns, even without a running gateway. Check the reported outcome before retrying: a request can also be forwarded, queued or skipped. A manual run is an extra fire: the scheduled run still happens and the `repeat` count is not spent, so test-firing an `in 30m` reminder keeps the real one (a run once the slot is already due is that scheduled run)
 - `cancel` — stop the job's **current** run (see [Stopping a run in flight](#stopping-a-run-in-flight-hermes-cron-cancel))
+- `hold` / `hold-status` / `resume-hold` — hold the current agent run before its next tool, then release it (see [Holding a run between tools](#holding-a-run-between-tools-hermes-cron-hold))
 - `remove` — delete it entirely
 - `edit` — modify schedule, prompt, delivery, etc.
 - `tick` — run one scheduler pass and exit (for a system crontab or other external
@@ -393,6 +394,39 @@ will keep.
 Cancelling a job with nothing running is a safe no-op that says so, and a cancel that arrives
 after the run has already finished changes nothing. A cancel cannot undo side effects the run
 already performed — it stops the run, it does not roll it back.
+
+### Holding a run between tools: `hermes cron hold`
+
+Sometimes you want to look at what an agent run is doing before it starts its next step, without
+stopping it. A hold asks the job's **newest live agent run** to wait before its next tool call:
+
+```bash
+hermes cron hold <job_id_or_name> --minutes 15 --reason "checking the diff first"
+hermes cron hold-status <job_id_or_name>
+hermes cron resume-hold <job_id_or_name> --hold-id <hold_id>
+```
+
+- **Nothing in flight is stopped.** The tool that is running keeps running, and so do any
+  subprocesses or background jobs the run started. Until that tool finishes, the hold reads
+  `pending`, not held. Once the run reaches its next tool boundary it records `held` and starts
+  nothing new.
+- **Only the newest live run is targeted.** An older attempt, or one whose owner is gone, is never
+  held or resumed. `hold-status` shows `none` when nothing is in flight.
+- **A resume releases one hold, once.** `resume-hold` without `--hold-id` releases the current
+  hold. With `--hold-id`, it releases only that hold. A stale id (an earlier hold, or a hold from
+  an attempt that has since ended) is refused with exit code 1 and changes nothing. A resume sent
+  while the hold is still `pending` withdraws it, so the run never stops.
+- **The hold has a limit** (`--minutes`, 0.5–60, default 15). A hold that is never resumed stops
+  the run as `cancelled`. It does not quietly continue. If the run loses ownership or is cancelled
+  while held, it stops. If its owner stops reporting, the hold reads `unknown`. Neither case can be
+  resumed, and nothing is replayed.
+- **The schedule is untouched.** Holding changes neither `next_run_at` nor whether the job is
+  enabled. Use `pause` for future fires.
+- Script-only (`--no-agent`) jobs have no tool boundary. A hold on one is refused, so use `cancel`
+  instead.
+
+Add `--json` to any of the three commands to get the hold record (`state`, `execution_id`,
+`hold_id`, `acked_at`, `expires_at`) for scripts.
 
 ### Creating a job paused (safe canary)
 

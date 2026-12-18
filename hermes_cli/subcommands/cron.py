@@ -219,6 +219,26 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_cancel.add_argument(
         "--reason", help="Optional note recorded with the cancelled run")
 
+    cron_hold = cron_subparsers.add_parser(
+        "hold", help="Hold a job's live agent run before its next tool (schedule untouched)")
+    cron_hold.add_argument("job_id", help="Job ID or name whose newest live run to hold")
+    cron_hold.add_argument("--minutes", type=float,
+        help="Hold limit (0.5-60, default 15); an unresumed hold stops the run")
+    cron_hold.add_argument("--reason", help="Optional note shown with the hold")
+    _flag(cron_hold, "--json", help="Print the hold record as JSON")
+
+    cron_hold_status = cron_subparsers.add_parser(
+        "hold-status", help="Show the hold of a job's live run (pending, held, ...)")
+    cron_hold_status.add_argument("job_id", help="Job ID or name")
+    _flag(cron_hold_status, "--json", help="Print the hold record as JSON")
+
+    cron_resume_hold = cron_subparsers.add_parser(
+        "resume-hold", help="Release the current hold of a job's live run, once")
+    cron_resume_hold.add_argument("job_id", help="Job ID or name")
+    cron_resume_hold.add_argument("--hold-id",
+        help="Resume only this hold (from hold-status); a stale id is refused")
+    _flag(cron_resume_hold, "--json", help="Print the result as JSON")
+
     cron_remove = cron_subparsers.add_parser(
         "remove", aliases=["rm", "delete"], help="Remove a scheduled job")
     cron_remove.add_argument("job_id", help="Job ID to remove")

@@ -55,6 +55,12 @@ interface DesktopInstallOverlayProps {
   enabled?: boolean
 }
 
+interface LocalStartState {
+  root: string | null
+  starting: boolean
+  error: string | null
+}
+
 interface StageRowProps {
   descriptor: DesktopBootstrapStageDescriptor
   result: DesktopBootstrapStageResult | undefined
@@ -417,11 +423,7 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
   // same root. Deriving it beats clearing it in an effect: the choice paints
   // as soon as the first snapshot commits, and a click landing before such an
   // effect flushed would have its error wiped before it ever rendered.
-  const [localStart, setLocalStart] = useState<{
-    root: string | null
-    starting: boolean
-    error: string | null
-  }>({ root: null, starting: false, error: null })
+  const [localStart, setLocalStart] = useState<LocalStartState>({ root: null, starting: false, error: null })
 
   const activeRoot = state.setupChoice?.activeRoot ?? null
   const forActiveRoot = localStart.root === activeRoot

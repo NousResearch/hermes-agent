@@ -138,6 +138,8 @@ def compile_claim(claim, batch):
         return claim
     prompts = [r for r in batch if not automation_descriptor(r['payload'])]
     payload = deepcopy((prompts or batch)[0]['payload'])
+    if any(r['payload'].get('reply_expected') is not False for r in batch):
+        payload.pop('reply_expected', None)
     payload['text'] = _join(batch)
     if prompts:
         if any('api_text' in r['payload'].get('cli_turn_v1', {}) for r in prompts):

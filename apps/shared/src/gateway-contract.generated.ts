@@ -5975,6 +5975,7 @@ export interface CanonicalSubmitParams {
   profile?: string | null
   session_id: string
   text: string
+  reply_expected?: false | null
   submission_id?: string | null
   input_id?: string | null
   queued?: boolean

@@ -78,6 +78,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     def __init__(self):
         self._conn = None
         self._gateway = None
+        self._gateway_reply_expectation = False
         self._connection = None
         self._connect_lock = asyncio.Lock()
         # A per-task overlay HERMES_HOME attaches to the profile its symlinked lock names (#138949).
@@ -209,6 +210,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                     await connection.__aexit__(None, None, None)
                     raise
                 self._connection, self._gateway = connection, gateway
+                self._gateway_reply_expectation = 'prompt-reply-expected-v1' in descriptor.get('capabilities', ())
                 self._event_task = asyncio.create_task(self._events())
             if self._failure:
                 raise self._failure
@@ -908,12 +910,14 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             async with self._changed:
                 self._changed.notify_all()
 
-    async def _submit_prompt(self, session_id, retry_key, input_id, staged, submit):
+    async def _submit_prompt(self, session_id, retry_key, input_id, staged, submit, *, quiet):
         self._enter_submitting(session_id)
         self._inflight_inputs.setdefault(session_id, set()).add(input_id)
         try:
             # Inside the try: a failed reconnect is as ambiguous for a retained identity as a lost ack.
             client = await self._client()
+            if quiet and self._gateway_reply_expectation:
+                submit['reply_expected'] = False
             link, resumes = self._link, self._resumes.get(session_id, 0)
             receipt = await client.rpc("prompt.submit", session_id=session_id, input_id=input_id, **submit)
         except BaseException as exc:
@@ -934,7 +938,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._discard_input(self._unacked_inputs, session_id, input_id)
         return client, link, resumes, receipt
 
-    async def prompt(self, prompt, session_id, **kwargs):
+    async def prompt(self, prompt, session_id, *, hermes=None, **kwargs):
         held_id, session_id = session_id, self._aliases.get(session_id, session_id)
         if session_id not in self._snapshots:
             raise GatewayClientError("not_found")
@@ -947,7 +951,9 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             content = _content_blocks_to_openai_user_content(prompt)
             if not isinstance(content, str) or _slash_command(content) != 'discard':
                 raise GatewayClientError(self._unknown_recovery(session_id, submitted=False))
-        prepared = await self._prepare_submit(session_id, prompt)
+        # ACP's router flattens the request's `_meta` into the handler arguments.
+        quiet = isinstance(hermes, dict) and hermes.get('replyExpected') is False
+        prepared = await self._prepare_submit(session_id, prompt, quiet=quiet)
         if prepared is None:
             return PromptResponse(stop_reason='cancelled')
         retry_key, input_id, staged = prepared
@@ -962,7 +968,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             submit['attachments'] = attachments
         await self._reject_if_closed(session_id)
         client, link, resumes, receipt = await self._submit_prompt(
-            session_id, retry_key, input_id, staged, submit,
+            session_id, retry_key, input_id, staged, submit, quiet=quiet,
         )
         if isinstance(receipt, dict) and receipt.get("status") == "terminal" and not receipt.get("admission_id"):
             # Cancelled before admission via server-side input_id tombstone.
@@ -1055,13 +1061,13 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             await self._conn.session_update(session_id=held_id, update=acp.update_agent_message_text(reply + '\n'))
         return True, None
 
-    async def _prepare_submit(self, session_id, prompt):
+    async def _prepare_submit(self, session_id, prompt, *, quiet=False):
         """``(retry_key, input_id, (text, attachments))`` for one ACP prompt, or None when the editor's Stop
         arrived while it was staged."""
         from acp_adapter.content import _content_blocks_to_openai_user_content
         from acp_adapter.gateway_media import stage_user_content, submit_fingerprint
         content = _content_blocks_to_openai_user_content(prompt)
-        retry_key = submit_fingerprint(session_id, content)
+        retry_key = (submit_fingerprint(session_id, content), quiet)
         # Only this session's very next prompt may be the editor's retry of an un-acked submit; any
         # prompt (slash work included) retires the retained identity, so a later repeat is new work.
         retained = self._unacked.pop(session_id, None)

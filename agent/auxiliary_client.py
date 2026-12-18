@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple, TYPE_CHECKING, Union
 from urllib.parse import urlparse, parse_qs, urlunparse
 
+from agent.conversation_compression_deadline import compression_call_clock
 from agent.local_prompt_progress import (
     PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
 from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
@@ -59,16 +60,11 @@ from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 if TYPE_CHECKING:
     from openai import OpenAI
 
-_OPENAI_CLS_CACHE: Optional[type] = None
-
-
 def _load_openai_cls() -> type:
-    """Import and cache ``openai.OpenAI``."""
-    global _OPENAI_CLS_CACHE
-    if _OPENAI_CLS_CACHE is None:
-        from openai import OpenAI as _cls
-        _OPENAI_CLS_CACHE = _cls
-    return _OPENAI_CLS_CACHE
+    """Import ``openai.OpenAI`` through the shared loader, which also prewarms the SDK's resources."""
+    from agent.process_bootstrap import _load_openai_cls as _shared_load
+
+    return _shared_load()
 
 
 class _OpenAIProxy:
@@ -2511,10 +2507,10 @@ def _set_relay_auxiliary_route(provider: str | None, model: str | None, api_mode
     context = _RELAY_AUX_CALL_CONTEXT.get()
     if context is None:
         return
-    context["provider"] = str(provider or "auxiliary")
-    context["model"] = str(model or "unknown")
-    context["response_model"] = None
-    context["api_mode"] = str(api_mode or "chat_completions")
+    context.update(provider=str(provider or "auxiliary"), model=str(model or "unknown"),
+                   response_model=None, api_mode=str(api_mode or "chat_completions"))
+    context.pop("local_model", None)
+    context.pop("route_class", None)  # a new candidate's attempt names its own endpoint class
 
 
 def _record_route_info(
@@ -2621,10 +2617,10 @@ async def _relay_async_completion(
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
     kwargs = prepare_chat_messages(client, kwargs)
-    # Async twin of the seam default above (#98466).
+    task = (_RELAY_AUX_CALL_CONTEXT.get() or {}).get("task")
     judged: list[_ClassifiedAttempt] = []
     callback = _provider_callback_async(
-        create or (lambda request: _acreate_with_progress(client, request, provider=provider or "")), judged)
+        create or (lambda request: _acreate_with_progress(client, request, task, provider=provider or "")), judged)
     route = _relay_auxiliary_metadata(provider=provider, api_mode=api_mode)
     if route is None:
         return await callback(kwargs)
@@ -3953,7 +3949,7 @@ async def _call_fallback_candidate_async(
         return await asyncio.to_thread(
             _validate_llm_response,
             await _relay_async_completion(client, request_kwargs, provider=dest.provider, api_mode=dest.api_mode,
-                                          create=lambda request: _acreate_with_progress(client, request, provider=provider)),
+                                          create=lambda req: _acreate_with_progress(client, req, task, provider=provider)),
             task,
         )
     from agent.auxiliary_fallback_recovery import send_with_parameter_rungs_async
@@ -4852,8 +4848,8 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         _clean_base, _dq = _extract_url_query_params(custom_base)
         extra = {"default_query": _dq} if _dq else {}
         from hermes_cli.config import get_custom_provider_extra_headers  # this endpoint's entry, as agent_init
-        _custom_headers = {**(_endpoint_default_headers(custom_base, provider, is_vision=req.is_vision) or {}),
-                           **get_custom_provider_extra_headers(custom_base, provider_name=(_hname := route_name or runtime_header_name(main_runtime, req.explicit_base_url or custom_base, custom_key) or custom_header_name(provider, req.original_provider, req.explicit_base_url or custom_base, custom_key)))}
+        _custom_headers = merge_headers_ci(_endpoint_default_headers(custom_base, provider, is_vision=req.is_vision),
+                           get_custom_provider_extra_headers(custom_base, provider_name=(_hname := route_name or runtime_header_name(main_runtime, req.explicit_base_url or custom_base, custom_key) or custom_header_name(provider, req.original_provider, req.explicit_base_url or custom_base, custom_key))))
         if _custom_headers:
             extra["default_headers"] = _custom_headers
         client = _create_openai_client(api_key=custom_key, base_url=_clean_base, **extra)
@@ -4882,9 +4878,7 @@ def _named_custom_openai_wire_client(custom_base: str, custom_key: Any, extra_he
     runtime lifts it onto every request, so aux must too (#109595). SECURITY: never log the values."""
     _clean_base, _dq = _extract_url_query_params(_to_openai_base_url(custom_base))
     _extra = {"default_query": _dq} if _dq else {}
-    _headers = _apply_user_default_headers(None)
-    if extra_headers:
-        _headers = {**(_headers or {}), **extra_headers}
+    _headers = merge_headers_ci(_apply_user_default_headers(None), extra_headers)
     if _headers:
         _extra["default_headers"] = _headers
     return _create_openai_client(api_key=custom_key, base_url=_clean_base, **_extra)
@@ -6558,17 +6552,15 @@ def _validate_llm_response(
         raise shim
     # Retain the provider-reported model for terminal relay route attribution.
     context = _RELAY_AUX_CALL_CONTEXT.get()
-    if context is not None:
-        model = _field(response, "model")
-        if isinstance(model, str) and model.strip():
-            context["response_model"] = model
+    model = _field(response, "model")
+    if context is not None and isinstance(model, str) and model.strip():
+        context["response_model"] = model
     _complete_relay_auxiliary_call()
     return response
 
 
 def _complete_relay_auxiliary_call(*, outcome: str = "success", error_class: Optional[str] = None) -> None:
-    """Close one auxiliary logical call after acceptance or terminal failure. A success
-    reports the last attempt error it recovered from (``none`` when the first attempt held)."""
+    """Close a logical call, retaining the last recovered error even on success."""
     context = _RELAY_AUX_CALL_CONTEXT.get()
     if context is None:
         return
@@ -6580,9 +6572,11 @@ def _complete_relay_auxiliary_call(*, outcome: str = "success", error_class: Opt
                        auxiliary_call_outcome.error_class(noted.error, provider=noted.provider, model=noted.model))
     relay_llm.complete_logical_call(
         str(context.get("request_id") or ""), outcome=outcome,
-        model_name=str(context.get("model") or "unknown"),
+        model_name="custom" if context.get("local_model") else str(context.get("model") or "unknown"),
         provider_name=str(context.get("provider") or "auxiliary"),
-        response_model_name=context.get("response_model"), error_class=error_class or "none",
+        response_model_name=None if context.get("local_model") else context.get("response_model"),
+        error_class=error_class or "none",
+        **({"route_class": context["route_class"]} if context.get("route_class") else {}),
     )
 
 
@@ -6806,14 +6800,16 @@ def _create_with_progress(
 _STREAM_REJECTED = object()  # the stream negotiation failed: re-send the request non-streaming
 
 
+def _chat_base_url(client: Any) -> str:
+    return str(getattr(client, "base_url", "") or "")
+
+
 def _stream_request_plan(kwargs: dict[str, Any], client: Any = None) -> tuple[dict[str, Any], str, float]:
-    """(stream kwargs, model name, total ceiling) for a streamed re-aggregation. Requests to the
-    managed llama-server also ask for prompt-reading progress, which keeps the watchdogs fed
-    through a long prefill."""
+    """Stream kwargs, model and ceiling; ask managed llama-server for progress during long prefill."""
     stream_kwargs = dict(kwargs)
     stream_kwargs["stream"] = True
     stream_kwargs["stream_options"] = {"include_usage": True}
-    if _is_managed_local_endpoint(str(getattr(client, "base_url", "") or "")):
+    if _is_managed_local_endpoint(_chat_base_url(client)):
         stream_kwargs = with_prompt_progress(stream_kwargs)
     return (stream_kwargs, str(kwargs.get("model") or ""),
             _aux_stream_total_ceiling(kwargs.get("timeout")))
@@ -6822,21 +6818,12 @@ def _stream_request_plan(kwargs: dict[str, Any], client: Any = None) -> tuple[di
 def _create_with_progress_once(
     client: Any, kwargs: dict[str, Any], task: Optional[str] = None, *, force_stream: bool = False, provider: str = ""
 ) -> Any:
-    """create() that streams (and re-aggregates, ticking the hook per substantive chunk) when a
-    progress hook is active or the provider is stream-only; plain ``create(**kwargs)`` otherwise
-    or when the adapter streams internally. Streaming rejections fall back to a plain call —
-    except under ``force_stream``.
+    """Stream when reporting progress or forced; only negotiated streams may fall back to plain create."""
+    with compression_call_clock(_chat_base_url(client), task, time.monotonic) as clock:
+        return _dispatch_chat(client, kwargs, task, force_stream, provider, clock)
 
-    Behavior is byte-for-byte identical to a plain ``create(**kwargs)`` when neither trigger applies (every
-    existing caller/task) or when the client's wire adapter streams internally. With a hook + a
-    chunk-capable client, the request is sent with ``stream=True`` and aggregated, ticking the hook only for
-    substantive chunks. The configured ``timeout`` acts per stream read (idle) rather than as a total
-    budget, and outer liveness watchdogs see tokens moving. ``force_stream=True`` (stream-only providers
-    such as Tencent Copilot — credit @kudi88, PR #60686) takes the same streamed path even without a hook.
-    Providers that reject the streamed request fall back to the plain non-streaming call — except under
-    ``force_stream``, where a stream-only provider rejects the plain call by definition, so the original
-    error is surfaced to the normal recovery chains instead.
-    """
+
+def _dispatch_chat(client, kwargs, task, force_stream, provider, clock):
     kwargs = bypass_chat_sdk_request_transform(kwargs, client)
     _notify_aux_dispatch()
     # Dispatch alone is not forward progress: a 401/retry/fallback dispatch must not
@@ -6876,18 +6863,18 @@ def _create_with_progress_once(
         return chunks
     from agent.auxiliary_stream_watchdog import chat_stream_windows
     return _aggregate_chat_stream(
-        chunks, model=model, total_ceiling=total_ceiling, no_progress=chat_stream_windows(client, kwargs, task))
+        chunks, model=model, total_ceiling=total_ceiling, clock=clock, no_progress=chat_stream_windows(client, kwargs, task))
 
 
 def _aggregate_chat_stream(
     chunks: Any, *, model: str = "", total_ceiling: Optional[float] = None,
-    no_progress: Optional[tuple[float, Optional[float]]] = None,
+    no_progress: Optional[tuple[float, Optional[float]]] = None, clock=None,
 ) -> Any:
     """Consume a chunk stream into a complete response; TimeoutError (phrased "timed out" so the
     classifier reads a timeout) past *total_ceiling* or the *no_progress* windows (#100501)."""
     from agent.auxiliary_stream_watchdog import _close_chunk_stream, consume_chat_stream
     acc = _ChatStreamAccumulator(
-        model=model, total_ceiling=total_ceiling, host_deadline=_current_aux_stream_deadline)
+        model=model, total_ceiling=total_ceiling, host_deadline=_current_aux_stream_deadline, clock=clock)
     try:
         consume_chat_stream(chunks, acc, no_progress)
     finally:
@@ -6903,10 +6890,11 @@ class _ChatStreamAccumulator:
     """Shared per-chunk accumulation so sync and async aggregation cannot drift."""
 
     def __init__(self, model: str = "", total_ceiling: Optional[float] = None,
-                 host_deadline: float | Callable[[], float | None] | None = None):
-        self._started = time.monotonic()
+                 host_deadline: float | Callable[[], float | None] | None = None, clock=None):
+        self._clock = clock or time.monotonic
+        self._started = self._clock()
         # llama-server prompt reading doesn't count toward the ceiling (``local_prompt_progress``).
-        self._prompt_reading = PromptReadingClock(self._started)
+        self._prompt_reading = PromptReadingClock(self._started, self._clock)
         self._total_ceiling = total_ceiling
         # Absolute instant the waiting host gives up, checked as well as (not instead of) the ceiling, which
         # still bounds callers with no host deadline; unaffected by pre-construction dispatch/TTFT (#99692).
@@ -6924,14 +6912,14 @@ class _ChatStreamAccumulator:
         boundary) stops the stream at its next chunk instead of letting the daemon bill on to the deadline."""
         if _aux_interrupt_cancel_requested():
             raise AuxiliaryExplicitCancellation()
-        now = time.monotonic()
-        if self._total_ceiling is not None and (now - self._started - self._prompt_reading.seconds) >= self._total_ceiling:
+        elapsed = self._clock() - self._started
+        if self._total_ceiling is not None and elapsed - self._prompt_reading.seconds >= self._total_ceiling:
             raise TimeoutError(f"Auxiliary streamed call timed out after {self._total_ceiling:.0f}s "
                                "total ceiling (stream still open but over budget)")
         host_deadline = self._host_deadline() if callable(self._host_deadline) else self._host_deadline
-        if isinstance(host_deadline, (int, float)) and now >= host_deadline:
+        if isinstance(host_deadline, (int, float)) and time.monotonic() >= host_deadline:
             raise TimeoutError("Auxiliary streamed call timed out at the host compression "
-                               f"deadline after {time.monotonic() - self._started:.0f}s "
+                               f"deadline after {elapsed:.0f}s "
                                "(the caller already stopped waiting; streaming on would only "
                                "pin its session lease)")
 
@@ -7039,11 +7027,11 @@ class _ChatStreamAccumulator:
 
 
 async def _aggregate_chat_stream_async(
-    chunks: Any, *, model: str = "", total_ceiling: Optional[float] = None
+    chunks: Any, *, model: str = "", total_ceiling: Optional[float] = None, clock=None
 ) -> Any:
     """Async mirror of :func:`_aggregate_chat_stream` (AsyncOpenAI streams need ``async for``)."""
     acc = _ChatStreamAccumulator(
-        model=model, total_ceiling=total_ceiling, host_deadline=_current_aux_stream_deadline)
+        model=model, total_ceiling=total_ceiling, host_deadline=_current_aux_stream_deadline, clock=clock)
     try:
         async for chunk in chunks:
             acc.feed(chunk)
@@ -7066,6 +7054,11 @@ async def _acreate_with_progress(
 ) -> Any:
     """Async :func:`_create_with_progress`: stream + re-aggregate (ticking the hook per substantive
     chunk) when a progress hook is active or the provider is stream-only; plain create otherwise."""
+    with compression_call_clock(_chat_base_url(client), task, time.monotonic) as clock:
+        return await _adispatch_chat(client, kwargs, task, force_stream, provider, clock)
+
+
+async def _adispatch_chat(client, kwargs, task, force_stream, provider, clock):
     kwargs = bypass_chat_sdk_request_transform(kwargs, client)
     _notify_aux_dispatch()
     # Same contract as the sync twin (#114938): dispatch alone is not progress.
@@ -7097,7 +7090,7 @@ async def _acreate_with_progress(
     if hasattr(chunks, "choices"):  # shims may hand back a complete response despite stream=True
         _notify_aux_provider_response()
         return chunks
-    return await _aggregate_chat_stream_async(chunks, model=model, total_ceiling=total_ceiling)
+    return await _aggregate_chat_stream_async(chunks, model=model, total_ceiling=total_ceiling, clock=clock)
 
 
 # Shared request head + recovery ladder for call_llm / async_call_llm: the entry points differ

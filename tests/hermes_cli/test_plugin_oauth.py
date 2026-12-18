@@ -569,7 +569,7 @@ def test_errors_raised_to_the_plugin_carry_no_token_refresh_token_or_secret(idp,
         httpx.post(f"http://127.0.0.1:{allowed.origin[2]}/token", data={"refresh_token": "rt-core-canary"}, timeout=2)
 
     _ppr_providers = dict(ppr._PROVIDERS)
-    ppr._PROVIDERS["core-x"] = (frozenset({allowed.origin}), resolver)
+    ppr._PROVIDERS["core-x"] = (lambda: frozenset({allowed.origin}), resolver)
     try:
         bare = _plugin("bare-core")
         (_home() / "plugins" / "bare-core" / "plugin.yaml").write_text(json.dumps(

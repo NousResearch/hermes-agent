@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $routineSelection } from '@/app/routines/routines-store'
 import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-update-wait'
 import { $cronJobs } from '@/store/cron'
+import { $dismissedFreeTierNoticeIds, $freeTierNotices, setFreeTierNotices } from '@/store/free-tier-notices'
+import { $freeTierSignIn } from '@/store/free-tier-sign-in'
 import { $trayCleared, $traySeen } from '@/store/notification-tray'
 import { $backendUpdateApply, $updateOverlayOpen, $updateOverlayTarget, resetUpdateApplyState } from '@/store/updates'
 import type { CronJob } from '@/types/cron'
@@ -52,12 +54,18 @@ beforeEach(() => {
   $trayCleared.set([])
   $cronJobs.set([])
   $routineSelection.set(null)
+  $freeTierNotices.set([])
+  $dismissedFreeTierNoticeIds.set([])
+  $freeTierSignIn.set({ status: 'closed' })
   resetUpdateApplyState()
   resetBackendUpdateWait()
   $updateOverlayOpen.set(false)
 })
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 describe('the routine result in the notifications tray', () => {
   it('announces a finished, non-silent run and opens that routine, run history included', () => {
@@ -188,5 +196,159 @@ describe('backend update waiting card in the notifications tray', () => {
 
     expect($updateOverlayOpen.get()).toBe(true)
     expect($updateOverlayTarget.get()).toBe('backend')
+  })
+})
+
+describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => {
+  const stubDesktop = () => {
+    const spy = vi.fn()
+    vi.stubGlobal('hermesDesktop', { openExternal: spy })
+
+    return spy
+  }
+
+  const noticeRow = (title: string) => within(tray()).getByText(title).closest('article')!
+
+  it('draws the day-5 heads-up (4.1): its line and Upgrade plan action', () => {
+    const spy = stubDesktop()
+    renderShell()
+
+    act(() =>
+      setFreeTierNotices([
+        {
+          id: 'trial-heads-up',
+          placement: 'tray',
+          tone: 'warning',
+          title: 'Trial ends in 2 days',
+          body: 'Upgrade to keep your Cloud Agent running.',
+          ctaLabel: 'Upgrade plan',
+          ctaUrl: 'https://portal.nousresearch.com/pricing'
+        }
+      ])
+    )
+
+    expect(bell().getAttribute('aria-description')).toBe(copy.tray.unseen)
+
+    fireEvent.click(bell())
+
+    const row = noticeRow('Trial ends in 2 days')
+    expect(row.className).toBe('discovery-tray-notice')
+    expect(row.getAttribute('data-tone')).toBe('warning')
+    expect(within(row).getByText('Upgrade to keep your Cloud Agent running.')).toBeTruthy()
+    // The design's heads-up row is the title alone; a notice may add its own pill when it sends one.
+    expect(row.querySelector('.free-tier-notice-pill')).toBeNull()
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Upgrade plan' }))
+    expect(spy).toHaveBeenCalledWith('https://portal.nousresearch.com/pricing')
+  })
+
+  it('draws the trial-ended notice (4.2d) with its kept-for-14-days line', () => {
+    const spy = stubDesktop()
+    renderShell()
+
+    act(() =>
+      setFreeTierNotices([
+        {
+          id: 'trial-ended',
+          placement: 'tray',
+          tone: 'danger',
+          title: 'Cloud Agent paused',
+          body: 'Your trial ended. Your chats and connected apps are kept for 14 days.',
+          ctaLabel: 'Upgrade plan',
+          ctaUrl: 'https://portal.nousresearch.com/pricing'
+        }
+      ])
+    )
+
+    fireEvent.click(bell())
+
+    const row = noticeRow('Cloud Agent paused')
+    expect(row.getAttribute('data-tone')).toBe('danger')
+    expect(
+      within(row).getByText('Your trial ended. Your chats and connected apps are kept for 14 days.')
+    ).toBeTruthy()
+    expect(within(row).queryByText('Plus active')).toBeNull()
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Upgrade plan' }))
+    expect(spy).toHaveBeenCalledWith('https://portal.nousresearch.com/pricing')
+  })
+
+  it('draws the post-payment notice (4.4) with the success pill and Manage plan', () => {
+    const spy = stubDesktop()
+    renderShell()
+
+    act(() =>
+      setFreeTierNotices([
+        {
+          id: 'plus-active',
+          placement: 'tray',
+          tone: 'success',
+          badge: 'Plus active',
+          title: 'Plus plan active',
+          body: 'Your Cloud Agent is awake and synced across devices.',
+          ctaLabel: 'Manage plan',
+          ctaUrl: 'https://portal.nousresearch.com/manage-subscription'
+        }
+      ])
+    )
+
+    fireEvent.click(bell())
+
+    const row = noticeRow('Plus plan active')
+    expect(row.getAttribute('data-tone')).toBe('success')
+    expect(within(row).getByText('Plus active').className).toBe('free-tier-notice-pill')
+    expect(within(row).getByText('Your Cloud Agent is awake and synced across devices.')).toBeTruthy()
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Manage plan' }))
+    expect(spy).toHaveBeenCalledWith('https://portal.nousresearch.com/manage-subscription')
+  })
+
+  it('opens the free-tier sign-in when the notice carries no Portal destination', () => {
+    stubDesktop()
+    renderShell()
+
+    act(() =>
+      setFreeTierNotices([
+        { id: 'no-link', placement: 'tray', title: 'Cloud Agent paused', ctaLabel: 'Upgrade plan' }
+      ])
+    )
+
+    fireEvent.click(bell())
+    fireEvent.click(within(noticeRow('Cloud Agent paused')).getByRole('button', { name: 'Upgrade plan' }))
+
+    expect($freeTierSignIn.get().status).toBe('requested')
+  })
+
+  it('dismisses the row for good, and leaves it listed when the notice is not dismissible', () => {
+    stubDesktop()
+    renderShell()
+
+    act(() =>
+      setFreeTierNotices([
+        { id: 'trial-ended', placement: 'tray', title: 'Cloud Agent paused', ctaLabel: 'Upgrade plan' }
+      ])
+    )
+
+    fireEvent.click(bell())
+    fireEvent.click(within(noticeRow('Cloud Agent paused')).getByRole('button', { name: copy.tray.dismiss }))
+
+    expect(notificationTray.$listed.get().some(({ id }) => id === 'free-tier-notice')).toBe(false)
+    expect($dismissedFreeTierNoticeIds.get()).toContain('tray:trial-ended')
+
+    act(() =>
+      setFreeTierNotices([
+        {
+          id: 'must-stay',
+          placement: 'tray',
+          title: 'Plus plan active',
+          ctaLabel: 'Manage plan',
+          dismissible: false
+        }
+      ])
+    )
+
+    fireEvent.click(bell())
+    const row = noticeRow('Plus plan active')
+    expect(within(row).queryByRole('button', { name: copy.tray.dismiss })).toBeNull()
   })
 })

@@ -848,10 +848,47 @@ describe('active running indicators (HADESK-284)', () => {
       return isTitle(this) ? 1000 : 0
     })
 
+    // The row records its title width from the shared ResizeObserver, not from a per-render
+    // clientWidth read; jsdom's inert observer never delivers, so this one does it on demand.
+    class RevealResizeObserver {
+      static all: RevealResizeObserver[] = []
+      readonly targets = new Set<Element>()
+
+      constructor(private readonly callback: ResizeObserverCallback) {
+        RevealResizeObserver.all.push(this)
+      }
+
+      observe(target: Element) {
+        this.targets.add(target)
+      }
+
+      unobserve(target: Element) {
+        this.targets.delete(target)
+      }
+
+      disconnect() {
+        this.targets.clear()
+      }
+
+      fire(target: Element, width: number) {
+        this.callback(
+          [{ contentRect: { width } as DOMRect, target } as ResizeObserverEntry],
+          this as unknown as ResizeObserver
+        )
+      }
+    }
+
+    vi.stubGlobal('ResizeObserver', RevealResizeObserver)
+
     try {
       const { container } = mount([session])
       const title = container.querySelector<HTMLElement>('[data-slot="session-title"]')!
       expect(title.classList.contains('portal-title-reveal')).toBe(false)
+
+      const observer = RevealResizeObserver.all.find(entry => entry.targets.has(title))
+      expect(observer).toBeTruthy()
+
+      act(() => observer!.fire(title, titleWidth(title)))
 
       act(() => publishSessionState('rt-reveal-1', { ...createClientSessionState('reveal-1'), busy: false }))
 
@@ -860,6 +897,7 @@ describe('active running indicators (HADESK-284)', () => {
       // The mask starts where "Working" used to end, 32px of soft edge past it.
       expect(title.style.getPropertyValue('--rv-from')).toBe(`${300 - 8 * 'Working'.length + 32}px`)
     } finally {
+      vi.unstubAllGlobals()
       vi.restoreAllMocks()
     }
   })

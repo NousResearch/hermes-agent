@@ -115,14 +115,16 @@ def is_pseudo_filesystem_write_path(path: str) -> bool:
 
 
 def _is_under(resolved: str | Path, base: str | Path) -> bool:
-    """True when ``resolved`` equals ``base`` or lies below it (both already resolved);
-    ``Path`` inputs use ``relative_to`` (platform semantics), ``str`` a realpath prefix test."""
-    if isinstance(resolved, Path):
-        try:
-            return resolved.relative_to(base) is not None
-        except ValueError:
+    """True when ``resolved`` equals ``base`` or lies below it (stdlib-only for python -S bootstrap)."""
+    try:
+        path_str, root_str = os.fspath(resolved), os.fspath(base)
+        if not path_str or not root_str:
             return False
-    return resolved == base or resolved.startswith(str(base) + os.sep)
+        target = Path(os.path.normpath(path_str))
+        root = Path(os.path.normpath(root_str))
+        return ".." not in target.relative_to(root).parts
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
 
 
 def _resolve_target(path: str) -> Optional[Path]:

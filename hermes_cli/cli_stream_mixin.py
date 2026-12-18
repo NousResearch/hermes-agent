@@ -49,6 +49,25 @@ def _terminal_columns(default: int = 80) -> int:
         return default
 
 
+def _pop_call_entry(entries_by_name: dict, name, call_id):
+    """Remove and return what ``tool.started`` stored under ``name`` for ``call_id``, else the oldest
+    entry stored without one (a runtime that projects no call id); None when none matches. Parallel
+    same-name calls need not complete oldest first, and a completion whose start was never projected
+    must not take another call's entry."""
+    entries = entries_by_name.get(name)
+    if not entries:
+        return None
+    index = next((i for i, (entry_id, _value) in enumerate(entries) if not call_id or entry_id == call_id), None)
+    if index is None:
+        index = next((i for i, (entry_id, _value) in enumerate(entries) if not entry_id), None)
+    if index is None:
+        return None
+    _entry_id, value = entries.pop(index)
+    if not entries:
+        del entries_by_name[name]
+    return value
+
+
 class CLIStreamMixin:
     """Streaming output, reasoning preview, tool progress callbacks, and busy-command spinner for the interactive CLI"""
 
@@ -777,9 +796,10 @@ class CLIStreamMixin:
         elif event_type and event_type.startswith("reasoning"):
             self._pet_reasoning = True
 
+        call_id = kwargs.get("tool_call_id")
         if event_type == "tool.completed":
             self._tool_start_time = 0.0
-            self._forget_tool_label(function_name)
+            _pop_call_entry(self.__dict__.get("_running_tool_labels", {}), function_name, call_id)
             self._turn_summary_record(
                 function_name, kwargs.get("result"), kwargs.get("is_error", False))
             # Focus view: count the hidden scrollback line for the post-turn recovery report.
@@ -792,11 +812,7 @@ class CLIStreamMixin:
             # ACP subprocess providers) never emit the "preparing" line, so nothing else builds history.
             if function_name and self.tool_progress_mode in {"new", "all", "verbose"}:
                 duration = kwargs.get("duration", 0.0)
-                # Pop stored args from tool.started for this function
-                stored = self._pending_tool_info.get(function_name)
-                stored_args = stored.pop(0) if stored else {}
-                if stored is not None and not stored:
-                    del self._pending_tool_info[function_name]
+                stored_args = _pop_call_entry(self._pending_tool_info, function_name, call_id) or {}
                 # "new" mode: skip consecutive repeats of the same tool
                 if self.tool_progress_mode == "new" and function_name == self._last_scrollback_tool:
                     self._print_tool_image(function_name, stored_args, kwargs.get("result"), kwargs.get("is_error"))
@@ -837,28 +853,22 @@ class CLIStreamMixin:
             if _pl > 0 and len(label) > _pl:
                 label = label[:_pl - 3] + "..."
             self._spinner_text = f"{tool_row_emoji(function_name, function_args)} {label}"
-            self.__dict__.setdefault("_running_tool_labels", {}).setdefault(function_name, []).append(self._spinner_text)
+            self.__dict__.setdefault("_running_tool_labels", {}).setdefault(function_name, []).append(
+                (call_id, self._spinner_text))
             self._tool_start_time = time.monotonic()
             # Store args for stacked scrollback line on completion
             self._pending_tool_info.setdefault(function_name, []).append(
-                function_args if function_args is not None else {})
+                (call_id, function_args if function_args is not None else {}))
             self._invalidate()
-
-    def _forget_tool_label(self, function_name) -> None:
-        labels = self.__dict__.get("_running_tool_labels", {})
-        if labels.get(function_name):
-            labels[function_name].pop(0)
-            if not labels[function_name]:
-                del labels[function_name]
 
     def _show_tool_progress(self, event_type, function_name, message, percent) -> None:
         """Live MCP progress rides the spinner line: ``<tool label> · 42% · message``. The CLI has one
         spinner, so progress shows only while exactly one call of that tool runs and nothing else does:
-        with parallel calls the label could belong to another call (tool.started carries no call id)."""
+        with parallel calls the label could belong to another call."""
         labels = self.__dict__.get("_running_tool_labels", {})
         running = labels.get(function_name) or []
         if event_type == "tool.progress" and len(running) == 1 and sum(map(len, labels.values())) == 1:
-            parts = [running[0]] + ([f"{percent}%"] if percent is not None else []) + ([message] if message else [])
+            parts = [running[0][1]] + ([f"{percent}%"] if percent is not None else []) + ([message] if message else [])
             self._spinner_text = " · ".join(parts)
             self._invalidate()
 

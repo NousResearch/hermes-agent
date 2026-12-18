@@ -19,6 +19,26 @@ import {
 
 beforeEach(() => { vi.mocked(hermesApi).mockReset(); setApiRequestConnection('owner'); setApiRequestProfile('work') })
 
+it.each([null, 'machine-a'])('keeps queued untagged unread writes on the clicked route %s', async connectionId => {
+  const { markSessionUnread } = await import('@/store/session-unread-remote')
+  const { makeSessionInfo } = await import('@/test/session-info')
+  const row = makeSessionInfo({ id: 'queued', profile: 'work', unread: false })
+  const gate = Promise.withResolvers<void>()
+  setApiRequestConnection(connectionId)
+  setSessionOwnerResolver(null)
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    await gate.promise
+
+    return (request.method === 'PATCH' ? { ok: true } : { exists: true, runtime_revision: 2, runtime_generation: 1 }) as never
+  })
+  const first = markSessionUnread(row, true)
+  const second = markSessionUnread(row, false)
+  setApiRequestConnection('machine-b')
+  gate.resolve()
+  await Promise.all([first, second])
+  expect(vi.mocked(hermesApi).mock.calls.map(([r]) => r.connectionId)).toEqual(Array(4).fill(connectionId))
+})
+
 it('concurrent equal sidebar edits share the missing-snapshot verdict on older standalone servers', async () => {
   vi.mocked(hermesApi).mockImplementation(async request => {
     if (!request.method || request.method === 'GET') {

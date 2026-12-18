@@ -1,7 +1,9 @@
 import { randomUuid } from '@hermes/shared'
 
+import { writeLocalStorageWithReclaim } from '@/lib/local-storage-quota'
 import type { ComposerAttachment } from '@/store/composer'
 import type { SessionOwnerScope } from '@/store/session-request-router'
+import { clearTranscriptTails } from '@/store/transcript-tail-cache'
 
 import type { SubmissionDestination } from './submission-destination'
 import type { SubmitTextOptions } from './utils'
@@ -301,6 +303,40 @@ export async function preparedSubmissionSlot(intent: string): Promise<string> {
   return key
 }
 
+// A browser origin's localStorage is one hard-capped store: the transcript-tail cache, the
+// pending-submission records and this journal all share it, so an entry the journal writes can be
+// refused for quota that has nothing to do with its own size. The browser journal is reload
+// recovery, not a durability guarantee — a full store must never refuse the send. Each step drops
+// the least valuable record there is room to lose; the write is tried again after every step.
+function* browserJournalReclaim(keepKey: string): Generator<() => void> {
+  const storage = window.localStorage
+
+  // The transcript-tail cache: rebuilt from the backend the next time its session opens.
+  yield () => clearTranscriptTails()
+
+  // Other journal entries: retry records like the one being written. Keys this window holds
+  // belong to sends still in flight, so another window's — or a closed one's — go first.
+  const listed: string[] = []
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index)
+    if (key?.startsWith(ENTRY_PREFIX)) {
+      listed.push(key)
+    }
+  }
+  const heldHere = new Set([...owned.keys()].map(key => ENTRY_PREFIX + key))
+  const release = listed
+    .filter(key => key !== ENTRY_PREFIX + keepKey)
+    .sort((a, b) => Number(heldHere.has(a)) - Number(heldHere.has(b)))
+  for (const key of release) {
+    yield () => storage.removeItem(key)
+  }
+
+  // Last, the pre-v2 single blob: only an earlier build's uncertain sends still live there.
+  if (storage.getItem(STORAGE_KEY)) {
+    yield () => storage.removeItem(STORAGE_KEY)
+  }
+}
+
 export async function writePreparedSubmission(key: string, entry: PreparedSubmission): Promise<void> {
   const native = window.hermesDesktop?.preparedSubmissions
 
@@ -313,8 +349,21 @@ export async function writePreparedSubmission(key: string, entry: PreparedSubmis
 
   // Browser-only clients retain reload recovery, not a process-crash guarantee.
   // Native write failures never fall back here: a write the native journal refused is not retained.
-  window.localStorage.setItem(ENTRY_PREFIX + key, JSON.stringify(entry))
-  clearSpent(key)
+  const stored = writeLocalStorageWithReclaim(
+    ENTRY_PREFIX + key,
+    JSON.stringify(entry),
+    () => browserJournalReclaim(key)
+  )
+
+  if (stored) {
+    clearSpent(key)
+
+    return
+  }
+
+  // An entry that did not fit even after every disposable record was dropped must not hold the
+  // send back: the prompt still leaves, it only loses its reload-recovery record.
+  console.warn('[prepared-submission-quota]', 'journal entry did not fit in localStorage')
 }
 
 /** Journal a send under its key (the retained one, else a new slot for `intent`) WITHOUT holding

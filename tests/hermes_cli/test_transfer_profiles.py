@@ -307,14 +307,18 @@ def test_a_platform_plugin_only_the_agent_carries_arrives_switched_off(tmp_path,
         "name: mybot\nkind: platform\nrequires_env:\n  - MYBOT_TOKEN\n", encoding="utf-8")
     (staged / "plugins" / "helper").mkdir()
     (staged / "plugins" / "helper" / "plugin.yaml").write_text("name: helper\n", encoding="utf-8")
-    (staged / "config.yaml").write_text("plugins:\n  enabled: [mybot, helper]\n", encoding="utf-8")
+    # A default plugin only installed and enabled, never set up (no credentials): no bot runs, left alone.
+    (staged / "plugins" / "qqbot").mkdir()
+    (staged / "plugins" / "qqbot" / "plugin.yaml").write_text(
+        "name: qqbot\nkind: platform\nrequires_env:\n  - name: QQ_APP_ID\n", encoding="utf-8")
+    (staged / "config.yaml").write_text("plugins:\n  enabled: [mybot, helper, qqbot]\n", encoding="utf-8")
     (staged / ".env").write_text("MYBOT_TOKEN=secret\n", encoding="utf-8")
 
     off = _bots_off(staged)
 
     plugins = read_config_doc(staged / "config.yaml")["plugins"]
-    assert "mybot" in off
-    assert plugins["disabled"] == ["mybot"] and plugins["enabled"] == ["helper"]
+    assert off == ["mybot"]
+    assert plugins["disabled"] == ["mybot"] and plugins["enabled"] == ["helper", "qqbot"]
 
 
 def test_undo_finds_an_agent_published_by_a_run_that_died_before_noting_it(homes, monkeypatch):
@@ -458,3 +462,22 @@ def test_two_packs_made_in_the_same_second_never_share_a_file(homes, monkeypatch
     first, second = (transfer_profiles.pack(["beta"], lambda _l: None) for _ in range(2))
 
     assert first != second
+
+
+def test_a_refused_name_never_becomes_the_prompts_default(homes, capsys):
+    """After a taken name is refused, the prompt still offers the free suggestion, not the refused name."""
+    from hermes_cli.cloud_agents import cli_profiles, transfer_profiles
+    from hermes_cli.profile_transfer import LocalProfile
+    taken = ["default", "alpha"]
+    choices = transfer_profiles.plan([LocalProfile("alpha", "")], taken, host="box")
+    asked: list[str] = []
+    answers = iter(["alpha", ""])
+
+    def prompt(question: str) -> str:
+        asked.append(question)
+        return next(answers)
+
+    settled = cli_profiles.settle_names(choices, taken, {"alpha"}, ask=True, prompt=prompt)
+
+    assert asked == ["  New name for alpha [alpha-box]: "] * 2
+    assert [c.name for c in settled] == ["alpha-box"]

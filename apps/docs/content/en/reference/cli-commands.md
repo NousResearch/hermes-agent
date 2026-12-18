@@ -1353,7 +1353,7 @@ Copies this computer's agents (profiles) into a Hermes Cloud machine from the co
 | `transfer --new [name]` | Create a new cloud agent (named after this machine by default) and copy into it. Nous Portal checks your team can create one first, and the command waits for it to be running. |
 | `transfer --only NAME[=NEWNAME]` | Copy only this agent (repeatable; default: every agent), named `NEWNAME` on the cloud machine. |
 | `transfer --replace` | Replace the whole cloud agent with this Hermes instead (`hermes import --keep-host --messaging-off --routines-paused`; it backs itself up first and the command prints the undo point). Cannot be combined with `--only`. |
-| `undo --agent <name or id> --transfer <id>` | Remove exactly the agents that transfer added; an agent made again under one of those names since is kept. |
+| `undo --agent <name or id> --transfer <id>` | Remove exactly the agents that transfer added; an agent made again under one of those names since is kept. `transfer` prints this line when it finishes, and also when the cloud machine stopped answering after the copy was sent (`The transfer stopped: ...`): the run's id is chosen before sending, so the undo finds that copy, or does nothing if it never arrived. |
 | `undo --agent <name or id> --archive <path>` | Restore a cloud agent from the undo point a `--replace` transfer printed. |
 | `--yes`, `-y` | Do not ask for confirmation (`transfer`, `undo`). Required when not in a terminal. |
 

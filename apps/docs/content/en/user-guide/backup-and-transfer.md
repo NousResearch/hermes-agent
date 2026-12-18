@@ -65,7 +65,7 @@ hermes cloud transfer --new my-cloud                # create a cloud agent and c
 hermes cloud undo --agent my-cloud --transfer <id>  # remove the agents that transfer added
 ```
 
-It lists each agent and the name it gets, and asks before copying. In a terminal, an agent whose name the cloud machine already uses is asked for a new name, with a free suggestion as the default. With `--yes` (or without a terminal) such a collision is refused until you name it with `--only NAME=NEWNAME`. When it finishes it prints where the agents went, which bots it switched off and jobs it paused, the sign-ins to redo on the cloud machine, and the exact `hermes cloud undo --transfer` line.
+It lists each agent and the name it gets, and asks before copying. In a terminal, an agent whose name the cloud machine already uses is asked for a new name, with a free suggestion as the default. With `--yes` (or without a terminal) such a collision is refused until you name it with `--only NAME=NEWNAME`. When it finishes it prints where the agents went, which bots it switched off and jobs it paused, the sign-ins to redo on the cloud machine, and the exact `hermes cloud undo --transfer` line. If the cloud machine stops answering after the copy was sent, it prints `The transfer stopped: ... It may still have added agents.` and the same undo line all the same: the command chose the run's id before sending, so the undo finds that copy (and does nothing if it never arrived).
 
 ### Replacing the whole cloud agent
 

@@ -13,7 +13,7 @@ from typing import Any, Callable, Optional
 
 from hermes_cli.cloud_agents import transfer, transfer_profiles
 from hermes_cli.cloud_agents.transfer_profiles import Choice, name_problem
-from hermes_cli.profile_transfer import LocalProfile, local_profiles
+from hermes_cli.profile_transfer import LocalProfile, local_profiles, suggest_name
 
 
 def parse_specs(specs: Optional[list[str]]) -> dict[str, str]:
@@ -41,13 +41,23 @@ def chosen_profiles(specs: dict[str, str]) -> list[LocalProfile]:
     return [known[name] for name in specs]
 
 
+def _free_name(choice: Choice, settled: list[Choice], rest: list[Choice], taken: list[str]) -> str:
+    """*choice*'s planned name when it can be used, else a fresh suggestion free on the cloud machine
+    and in this batch."""
+    if not name_problem(choice, [*settled, choice, *rest], taken):
+        return choice.name
+    return suggest_name(choice.profile, [*taken, *(c.name for c in (*settled, *rest))])
+
+
 def settle_names(choices: list[Choice], taken: list[str], clashes: set[str], *,
                  ask: bool, prompt: Callable[[str], str] = input) -> list[Choice]:
     """*choices* with every name usable. With *ask*, each of *clashes* (local names the cloud machine
     already uses) is asked for a new name, the suggestion as its default, and so is any name that
     still cannot be used; without it, any such name is refused with the ``--only`` that settles it."""
     settled: list[Choice] = []
-    for choice in choices:
+    for index, choice in enumerate(choices):
+        # The default stays a FREE name across refusals, never the name just refused.
+        default = _free_name(choice, settled, choices[index + 1:], taken)
         current, must_ask = choice, choice.profile.name in clashes
         while must_ask or (problem := name_problem(current, [*settled, current, *choices[len(settled) + 1:]], taken)):
             if not ask:
@@ -58,8 +68,8 @@ def settle_names(choices: list[Choice], taken: list[str], clashes: set[str], *,
             else:
                 print(f"  The cloud machine already has an agent called {choice.profile.name}. "
                       f"Pick a new name for {choice.profile.label}.")
-            answer = prompt(f"  New name for {choice.profile.label} [{current.name}]: ").strip()
-            current, must_ask = Choice(choice.profile, answer or current.name), False
+            answer = prompt(f"  New name for {choice.profile.label} [{default}]: ").strip()
+            current, must_ask = Choice(choice.profile, answer or default), False
         settled.append(current)
     return settled
 

@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from agent.redact import redact_sensitive_text
 from plugins.web._common import BaseWebSearchProvider, keyless_extract, keyless_search, search_fail, search_ok, setup_schema, with_origin_status
 from tools import managed_tool_gateway as _gateway
 from tools import tool_backend_helpers as _backend_helpers
@@ -271,6 +272,15 @@ def _with_scrape_status(entry: dict[str, Any], metadata: Any) -> dict[str, Any]:
     return with_origin_status(entry, metadata.get("statusCode", metadata.get("status_code")), metadata.get("error"))
 
 
+def _redact_firecrawl_error(text: str) -> str:
+    """Scrub reflected credentials (known patterns and active FIRECRAWL_API_KEY) from errors."""
+    safe = redact_sensitive_text(text, force=True)
+    api_key = _env("FIRECRAWL_API_KEY")
+    if len(api_key) >= 6 and api_key in safe:
+        safe = safe.replace(api_key, "***")
+    return safe
+
+
 def _error_entry(url: str, error: str, *, title: str = "", raw: bool = False, blocked: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Per-URL extract failure. ``raw`` adds ``raw_content`` (post-scrape failures carry
     it, pre-scrape ones don't); ``blocked`` adds ``blocked_by_policy``."""
@@ -333,7 +343,7 @@ async def _scrape_one(url: str, formats: list[str], format: Optional[str]) -> di
         return _with_scrape_status(entry, metadata)
     except Exception as scrape_err:
         logger.debug("Firecrawl scrape failed for %s: %s", url, scrape_err)
-        return _error_entry(url, str(scrape_err), raw=True)
+        return _error_entry(url, _redact_firecrawl_error(str(scrape_err)), raw=True)
 
 
 class FirecrawlWebSearchProvider(BaseWebSearchProvider):
@@ -362,8 +372,9 @@ class FirecrawlWebSearchProvider(BaseWebSearchProvider):
             logger.info("Firecrawl: found %d search results", len(web_results))
             return search_ok(web_results)
         except Exception as exc:
-            logger.warning("Firecrawl search error: %s", exc)
-            return search_fail(f"Firecrawl search failed: {exc}")
+            safe_exc = _redact_firecrawl_error(str(exc))
+            logger.warning("Firecrawl search error: %s", safe_exc)
+            return search_fail(f"Firecrawl search failed: {safe_exc}")
 
     async def extract(self, urls: list[str], **kwargs: Any) -> list[dict[str, Any]]:
         """Per-URL scrape; failures become items with an ``error`` field.

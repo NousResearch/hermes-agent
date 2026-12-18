@@ -1125,3 +1125,45 @@ class TestVisionCpuBurstCap:
             f"analyses were serialized to the cap (peak={calls_peak}); only the "
             "encode burst should be bounded, not the whole call"
         )
+
+
+def test_run_analysis_redacts_reflected_api_keys_in_error_and_analysis(monkeypatch, tmp_path):
+    """Regression for #168347: vision_analyze / video_analyze error payloads must redact
+    reflected Bearer/sk keys and the configured auxiliary.vision.api_key even when
+    security.redact_secrets is disabled."""
+    import types
+
+    from tools import vision_tools as vt
+    from tools.registry import tool_error
+    from tools.results import _sanitize_tool_error
+
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    custom_key = "custom-vision-token-4455"
+    (home / "config.yaml").write_text(f"auxiliary:\n  vision:\n    api_key: {custom_key}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    sk_key = "sk-test-vision-demo-0002"
+    err = RuntimeError(
+        f"Error code: 401 - {{'error': {{'message': 'invalid api key in header "
+        f"Authorization: Bearer {sk_key} (alt: {custom_key})', 'type': 'authentication_error'}}}}"
+    )
+    err.request = types.SimpleNamespace(headers={"Authorization": f"Bearer {custom_key}"})
+
+    async def failing_stage(_prompt, _debug, _temps):
+        raise err
+
+    raw = asyncio.run(vt._run_analysis("image", "local.png", "describe", "gpt-4o", failing_stage))
+    payload = json.loads(raw)
+
+    assert payload["success"] is False
+    for field in ("error", "analysis"):
+        assert sk_key not in payload[field], payload
+        assert custom_key not in payload[field], payload
+
+    # Central tool-error helpers must also scrub reflected credentials.
+    sanitized = _sanitize_tool_error(f"HTTP 401 Authorization: Bearer {sk_key}")
+    wrapped = json.loads(tool_error(f"HTTP 401 Authorization: Bearer {sk_key}"))
+    assert sk_key not in sanitized
+    assert sk_key not in wrapped["error"]

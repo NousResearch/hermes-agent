@@ -531,7 +531,8 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   // established channel for per-message extras (attachmentRefs below).
   const reactionMeta = {
     ...(message.rowId !== undefined ? { rowId: message.rowId } : {}),
-    ...(message.reactions?.length ? { reactions: message.reactions } : {})
+    ...(message.reactions?.length ? { reactions: message.reactions } : {}),
+    ...(message.recallSources ? { recallSources: message.recallSources } : {})
   }
 
   const timelineMeta =

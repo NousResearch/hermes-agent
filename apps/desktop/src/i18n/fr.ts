@@ -1,4 +1,3 @@
-// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
@@ -28,6 +27,8 @@ import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
+// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
+import { frRecallSources } from './fr_recall_sources'
 import { frReportExport } from './fr_report_export'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
@@ -5607,6 +5608,7 @@ export const frOverrides = {
       stopReading: 'Arrêter la lecture',
       readAloud: 'Lire à voix haute',
       copyFullResponse: 'Copier la réponse complète',
+      recallSources: frRecallSources,
       readAloudFullResponseHint: 'Maj+clic : lire la réponse complète',
       contentRefusedNotice: 'Ce message a été refusé par le filtre de sécurité du modèle — essayez une autre requête.',
       failedTurnRetry: {

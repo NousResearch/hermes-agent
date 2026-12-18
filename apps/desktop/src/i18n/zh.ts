@@ -1,4 +1,3 @@
-// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
@@ -29,6 +28,8 @@ import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
 import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
+// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
+import { zhRecallSources } from './zh_recall_sources'
 import { zhReportExport } from './zh_report_export'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
@@ -4884,6 +4885,7 @@ export const zhOverrides = {
       stopReading: '停止朗读',
       readAloud: '朗读',
       copyFullResponse: '复制完整回复',
+      recallSources: zhRecallSources,
       readAloudFullResponseHint: '按住 Shift 点击：朗读完整回复',
       contentRefusedNotice: '该消息被模型的安全过滤器拒绝 — 请换一个问题重试。',
       failedTurnRetry: {

@@ -2200,3 +2200,5 @@ def register(server) -> None:
     methods_session_seed.register(server)
     from . import methods_session_interrupt
     methods_session_interrupt.register(server)
+    from . import methods_recall_sources
+    methods_recall_sources.register(server)

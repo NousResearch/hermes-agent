@@ -4471,6 +4471,18 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       stopReading: string
       readAloud: string
       copyFullResponse: string
+      recallSources: {
+        title: string
+        hint: string
+        supplied: (count: number) => string
+        opaque: (count: number, provider: string) => string
+        opaqueAny: (count: number) => string
+        open: string
+        opening: string
+        unavailable: string
+        failed: string
+        undated: string
+      }
       readAloudFullResponseHint: string
       editMessage: string
       expandMessage: string

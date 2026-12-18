@@ -1,3 +1,4 @@
+import { arRecallSources } from './ar_recall_sources'
 import { arThemePicker } from './ar_theme_picker'
 import type { TranslationOverrides } from './define-locale'
 
@@ -308,6 +309,7 @@ export const arAssistant = {
       stopReading: 'إيقاف القراءة',
       readAloud: 'قراءة بصوت عال',
       copyFullResponse: 'نسخ الرد الكامل',
+      recallSources: arRecallSources,
       readAloudFullResponseHint: 'انقر مع الضغط على Shift: قراءة الرد الكامل بصوت عال',
       contentRefusedNotice: 'رفض فلتر الأمان في النموذج هذه الرسالة — جرّب طلبًا مختلفًا.',
       failedTurnRetry: {

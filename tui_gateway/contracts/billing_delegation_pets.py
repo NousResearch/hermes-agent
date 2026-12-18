@@ -506,6 +506,34 @@ method("message.react", params=MessageReactParams, result=MessageReactResult,
        doc="Set/clear one author's emoji reaction on a message; returns the row's full reaction list.")
 
 
+# ── message.recall_source.open ───────────────────────────────────────────────────────────────
+
+
+class MessageRecallSourceOpenParams(SessionParams):
+    """``row_id`` is the stored reply's ``messages.id``; ``index`` picks one item of its private
+    ``display_metadata.recall_sources.items`` receipt (the client never names a ref or provider)."""
+
+    row_id: int
+    index: int
+
+
+class RecallSourceState(WireEnum):
+    open = "open"
+    unavailable = "unavailable"
+
+
+class MessageRecallSourceOpenResult(Result):
+    state: RecallSourceState
+    provider: str
+    source: str
+    recorded_at: str | None = None
+    text: str | None = None
+
+
+method("message.recall_source.open", params=MessageRecallSourceOpenParams, result=MessageRecallSourceOpenResult,
+       doc="Reopen one record recall supplied to a stored reply, access re-checked by its provider now.")
+
+
 # ── pets: generate / hatch / cancel / status ──────────────────────────────────────────────────
 
 

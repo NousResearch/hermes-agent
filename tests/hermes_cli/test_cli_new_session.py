@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from persistence.conversation.sessions import MAX_TITLE_LENGTH
 from tests.fixtures.gateway_owner import GatewayOwner
 from tests.fixtures.storage_seed import seed_messages
 from tools.todo_tool import TodoStore
@@ -369,7 +370,7 @@ def test_a_title_that_was_not_stored_carries_no_escape_sequence(monkeypatch, sto
     assert shown and not any(control in line for line in shown for control in "\x01\x02\x07\x1b")
 
 
-@pytest.mark.parametrize(("title", "reason"), [("x" * (SessionDB.MAX_TITLE_LENGTH + 1), "Title too long"), ("\x01\x07", "empty after cleanup")],
+@pytest.mark.parametrize(("title", "reason"), [("x" * (MAX_TITLE_LENGTH + 1), "Title too long"), ("\x01\x07", "empty after cleanup")],
                          ids=["too long", "nothing left"])
 def test_a_title_that_cannot_be_kept_starts_an_untitled_session_and_says_why(monkeypatch, title, reason):
     """Before the first turn as after it: a title the session store would refuse is named as refused."""
@@ -379,4 +380,4 @@ def test_a_title_that_cannot_be_kept_starts_an_untitled_session_and_says_why(mon
 
     assert any(reason in line for line in printed)
     assert t("cli.session.new_session") in printed
-    assert not any("x" * SessionDB.MAX_TITLE_LENGTH in line for line in printed)
+    assert not any("x" * MAX_TITLE_LENGTH in line for line in printed)

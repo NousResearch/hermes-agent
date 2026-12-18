@@ -407,7 +407,7 @@ export const jaOverrides = {
         cap: {
           nousCap: (limit, spent) => `月間上限 ${limit}（${spent} 使用済み）`,
           nousUnknown: 'Nous のクレジット残高と月間上限（未読み込み）',
-          nousNone: '月間上限は報告されていません（Nous ポータルで管理）',
+          nousNone: '不明：Nous アカウントから月間上限が報告されていません（Nous ポータルで設定）',
           unknown: '不明：上限はそのアカウント側で設定されます',
           not_billed: '課金なし'
         },

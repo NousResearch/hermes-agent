@@ -38,10 +38,11 @@ export function useRoutePolicies() {
 
 export const routePoliciesKey = (profile: string, gateway: number) => ['route-policies', profile, gateway] as const
 
-/** `billing.state` for THIS profile and gateway, read beside its routes: the account-level `billing` cache
- *  survives profile switches, so it could describe the previous profile's Nous login. Only fetched when a
+/** `billing.state` for THIS profile, gateway and signed-in account, read beside its routes: the account-level
+ *  `billing` cache survives profile switches and re-logins, so it could describe another Nous login. `account`
+ *  is the routes' fingerprint, which changes when the profile signs into another account. Only fetched when a
  *  route is paid by the profile's own Nous login. */
-function useOwnNousBilling(enabled: boolean): BillingStateResponse | undefined {
+function useOwnNousBilling(enabled: boolean, account: string): BillingStateResponse | undefined {
   const api = useBillingApi()
   const profile = useStore($activeProfile)
   const gateway = useStore($primaryGatewayGeneration)
@@ -51,7 +52,7 @@ function useOwnNousBilling(enabled: boolean): BillingStateResponse | undefined {
     queryFn: () => api.fetchBillingState(),
     // Under `['billing', 'state']`: every billing change (Keep going on credits, a top-up, a plan change)
     // invalidates that prefix, so this read refreshes with the toggle; profile + gateway keep it per account.
-    queryKey: ['billing', 'state', profile, gateway],
+    queryKey: ['billing', 'state', profile, gateway, account],
     staleTime: 30_000
   })
 
@@ -117,7 +118,7 @@ function capText(copy: Copy, route: RoutePolicy, billing?: BillingStateResponse)
 
     const cap = state.monthly_cap
 
-    // No cap, or one without a limit: the account reports none (it is managed on the portal), not "unlimited".
+    // No cap, or one without a limit, is unknown: the portal reports no explicit "unlimited".
     return cap && cap.limit_usd != null ? copy.cap.nousCap(cap.limit_display, cap.spent_display) : copy.cap.nousNone
   }
 
@@ -223,7 +224,10 @@ export function RoutePolicies({ variant }: { variant: 'classic' | 'redesign' }) 
   const copy = t.settings.billing.routePolicies
   const query = useRoutePolicies()
   const result = query.data
-  const billing = useOwnNousBilling(Boolean(result?.ok && result.routes?.some(route => route.profile_nous_account)))
+  const billing = useOwnNousBilling(
+    Boolean(result?.ok && result.routes?.some(route => route.profile_nous_account)),
+    result?.fingerprint ?? ''
+  )
 
   if (!result?.ok || !result.routes?.length) {
     return null

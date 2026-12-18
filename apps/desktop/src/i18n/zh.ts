@@ -1903,7 +1903,7 @@ export const zhOverrides = {
         cap: {
           nousCap: (limit, spent) => `每月上限 ${limit}（已用 ${spent}）`,
           nousUnknown: '你的 Nous 积分余额和每月上限（未加载）',
-          nousNone: '未报告每月上限（在 Nous 门户中管理）',
+          nousNone: '未知：Nous 账户未报告每月上限（可在 Nous 门户中设置）',
           unknown: '未知：如有上限，在该账户中设置',
           not_billed: '不计费'
         },

@@ -185,3 +185,14 @@ def _decode_jwt_claims(token: Any) -> dict[str, Any]:
     except Exception:
         return {}
     return claims if isinstance(claims, dict) else {}
+
+
+def stored_login_digest(state: Any) -> str:
+    """Which account a stored OAuth login is, digested: the token's ``sub`` claim, else its refresh token.
+
+    Lets a cache or a payer id tell one signed-in account from another without holding or showing either."""
+    import hashlib
+
+    state = state if isinstance(state, dict) else {}
+    ident = _decode_jwt_claims(state.get("access_token")).get("sub") or state.get("refresh_token") or ""
+    return hashlib.sha256(ident.encode("utf-8")).hexdigest() if isinstance(ident, str) and ident else ""

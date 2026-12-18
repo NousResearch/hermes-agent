@@ -128,7 +128,14 @@ describe('RoutePolicies', () => {
         routes: [
           ROUTES.routes[0],
           policy({ billing: 'metered', model: 'gemini', provider: 'openrouter', role: 'worker' }),
-          policy({ available: false, billing: 'included', model: 'gpt-5.5', provider: 'openai-codex', reason: 'No login', role: 'fallback 1' })
+          policy({
+            available: false,
+            billing: 'included',
+            model: 'gpt-5.5',
+            provider: 'openai-codex',
+            reason: 'No login',
+            role: 'fallback 1'
+          })
         ]
       },
       { keep_going_on_credits: true, monthly_cap: null }
@@ -141,10 +148,14 @@ describe('RoutePolicies', () => {
       )
     )
 
-    expect(await screen.findByText('Refused until accepted: run hermes usage --routes --accept 335aa060511e')).toBeTruthy()
+    expect(
+      await screen.findByText('Refused until accepted: run hermes usage --routes --accept 335aa060511e')
+    ).toBeTruthy()
     expect(screen.getByText(/accepting alone does not make it usable/)).toBeTruthy()
-    // Signed in with no cap reported: not the "not loaded" text, and not a made-up "unlimited".
-    expect(await screen.findByText('No monthly cap reported (managed on the Nous portal)')).toBeTruthy()
+    // Signed in with no cap reported: unknown (not the "not loaded" text, and not a made-up "unlimited").
+    expect(
+      await screen.findByText('Unknown: the Nous account reported no monthly cap (set one on the Nous portal)')
+    ).toBeTruthy()
   })
 
   it("shows the Nous account's actual Keep going value and cap, the vendor's control, and a local route", async () => {
@@ -178,15 +189,19 @@ describe('RoutePolicies', () => {
 
     answer(ROUTES, { error: 'offline', logged_in: true, monthly_cap: null, ok: true })
     await act(() => client.invalidateQueries({ queryKey: ['billing', 'state'] }))
-    await waitFor(() => expect(screen.getAllByText('Your Nous credit balance and monthly cap (not loaded)')).toHaveLength(2))
-    expect(screen.queryByText(/No monthly cap reported/)).toBeNull()
+    await waitFor(() =>
+      expect(screen.getAllByText('Your Nous credit balance and monthly cap (not loaded)')).toHaveLength(2)
+    )
+    expect(screen.queryByText(/reported no monthly cap/)).toBeNull()
     expect(screen.queryByText(/Monthly cap \$50/)).toBeNull()
   })
 
   it('never invents a Keep going value or a cap it cannot read', async () => {
     renderPolicies(undefined)
 
-    expect((await screen.findAllByText('Keep going on credits decides; its setting is not visible here')).length).toBe(2)
+    expect((await screen.findAllByText('Keep going on credits decides; its setting is not visible here')).length).toBe(
+      2
+    )
     expect(screen.getAllByText('Your Nous credit balance and monthly cap (not loaded)').length).toBe(2)
     expect(screen.getAllByText('Unknown: any cap is set on that account').length).toBe(1)
   })
@@ -200,6 +215,22 @@ describe('RoutePolicies', () => {
     // keep-going-on-credits-row.tsx after a successful toggle:
     await act(() => client.invalidateQueries({ queryKey: ['billing', 'state'] }))
     expect(await screen.findByText('Credits pay (Keep going on credits is on)')).toBeTruthy()
+  })
+
+  it('treats a missing cap as unknown and re-reads billing when the profile signs into another Nous account', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    answer({ ...ROUTES, fingerprint: 'acct-a' }, cap('$50.00'))
+    render(createElement(QueryClientProvider, { client }, createElement(RoutePolicies, { variant: 'classic' })))
+    expect(await screen.findByText('Monthly cap $50.00 ($1.00 spent)')).toBeTruthy()
+
+    // Same profile and gateway, another account (a new fingerprint): Keep going off, no cap reported.
+    answer({ ...ROUTES, fingerprint: 'acct-b' }, { keep_going_on_credits: false, monthly_cap: null })
+    await act(() => client.invalidateQueries({ queryKey: ['route-policies'] }))
+    expect(
+      await screen.findByText('Unknown: the Nous account reported no monthly cap (set one on the Nous portal)')
+    ).toBeTruthy()
+    expect(screen.getByText('Hermes waits for the reset (Keep going on credits is off)')).toBeTruthy()
+    expect(screen.queryByText('Monthly cap $50.00 ($1.00 spent)')).toBeNull()
   })
 
   it("never shows another profile's routes or cap after a profile switch (A -> B -> A)", async () => {

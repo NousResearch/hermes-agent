@@ -3,7 +3,11 @@ dispatcher (the contract is enforced under test isolation)."""
 
 from __future__ import annotations
 
+import base64
 import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import tui_gateway.server as srv
 from hermes_constants import get_hermes_home
@@ -55,3 +59,49 @@ def test_only_the_profiles_own_nous_login_is_matched_to_its_billing_state():
     routes = srv.handle_request({"id": "r", "method": "billing.route_policies", "params": {}})["result"]["routes"]
     assert {r["role"]: r["profile_nous_account"] for r in routes} == {
         "primary": True, "worker": True, "fallback 1": False}
+
+
+def _jwt(sub: str) -> str:
+    enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+    return f"{enc({'alg': 'none'})}.{enc({'sub': sub, 'scope': 'inference:invoke', 'exp': int(time.time()) + 86400})}.x"
+
+
+def test_signing_into_another_nous_account_changes_the_payer_and_the_billing_it_reads():
+    """Two FAKE accounts on a loopback portal: after this profile signs into B, the preview names another payer
+    and billing.state reads B (Keep going off, no cap reported), never A's cached answer."""
+    tokens = {"A": _jwt("acct-A"), "B": _jwt("acct-B")}
+    states = {tokens["A"]: {"keepGoingOnCredits": {"enabled": True}, "monthlyCap": {"limitUsd": "50"}},
+              tokens["B"]: {"keepGoingOnCredits": {"enabled": False}}}
+
+    class Portal(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            body = states.get(self.headers.get("Authorization", "").removeprefix("Bearer "))
+            self.send_response(200 if body else 404)
+            self.end_headers()
+            self.wfile.write(json.dumps({"org": {"id": "o", "role": "OWNER"}, **(body or {})}).encode())
+
+    portal = HTTPServer(("127.0.0.1", 0), Portal)
+    threading.Thread(target=portal.serve_forever, daemon=True).start()
+    home = get_hermes_home()
+    (home / "config.yaml").write_text("model: {provider: nous, default: hermes-4-405b}\n", encoding="utf-8")
+    expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))
+
+    def sign_in(acct):
+        (home / "auth.json").write_text(json.dumps({"version": 1, "active_provider": "nous", "providers": {"nous": {
+            "access_token": tokens[acct], "refresh_token": f"rt-{acct}", "scope": "inference:invoke",
+            "expires_at": expires, "portal_base_url": f"http://127.0.0.1:{portal.server_port}"}}}), encoding="utf-8")
+        policies = srv.handle_request({"id": "r", "method": "billing.route_policies", "params": {}})["result"]
+        state = srv.handle_request({"id": "s", "method": "billing.state", "params": {}})["result"]
+        return policies["fingerprint"], state.get("data", state)
+
+    try:
+        fp_a, state_a = sign_in("A")
+        fp_b, state_b = sign_in("B")
+    finally:
+        portal.shutdown()
+    assert fp_a != fp_b
+    assert (state_a["keep_going_on_credits"], state_a["monthly_cap"]["limit_usd"]) == (True, "50")
+    assert (state_b["keep_going_on_credits"], state_b["monthly_cap"]) == (False, None)

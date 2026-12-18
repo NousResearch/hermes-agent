@@ -2236,7 +2236,7 @@ export const frOverrides = {
         cap: {
           nousCap: (limit, spent) => `Plafond mensuel ${limit} (${spent} dépensés)`,
           nousUnknown: 'Votre solde de crédits et plafond mensuel Nous (non chargés)',
-          nousNone: 'Aucun plafond mensuel signalé (géré sur le portail Nous)',
+          nousNone: 'Inconnu : le compte Nous ne signale aucun plafond mensuel (à définir sur le portail Nous)',
           unknown: 'Inconnu : tout plafond est fixé sur ce compte',
           not_billed: 'Non facturé'
         },

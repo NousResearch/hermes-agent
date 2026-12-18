@@ -144,11 +144,15 @@ def at_limit(row: RoutePreviewRow) -> str:
 
 
 # Where the vendor (and only the vendor) sets overage and spend caps for an account, per billing class.
-# Sources: Claude "Manage usage credits" help article (Settings > Usage); the Anthropic, OpenAI and
-# OpenRouter consoles' limits / key-limit pages; the Codex usage page.
+# Each URL is the one the vendor's own documentation names (checked 2026-12-18):
+# support.claude.com "Manage usage credits for paid Claude plans" (Settings > Usage);
+# platform.claude.com/docs/en/api/rate-limits ("Spend limits in the Claude Console");
+# learn.chatgpt.com/docs/pricing (the Codex usage dashboard);
+# developers.openai.com production best practices (the organization limits page);
+# openrouter.ai/docs/api_reference/authentication (per-key credit limits on the key settings page).
 _VENDOR_CONTROLS = {
     ("anthropic", RouteBilling.INCLUDED): "https://claude.ai/settings/usage",
-    ("anthropic", RouteBilling.METERED): "https://platform.claude.com/settings/limits",
+    ("anthropic", RouteBilling.METERED): "https://platform.claude.com/spending/spend-limits",
     ("openai-codex", RouteBilling.INCLUDED): "https://chatgpt.com/codex/settings/usage",
     ("openai", RouteBilling.METERED): "https://platform.openai.com/settings/organization/limits",
     ("openrouter", RouteBilling.METERED): "https://openrouter.ai/settings/keys",
@@ -304,6 +308,18 @@ def _next_pool_entry(provider: str, model: str = "") -> Any:
         return None
 
 
+def _seat_payer(provider: str, source: str) -> str:
+    """A login seat's payer: its label plus WHICH account is signed in (digested), so signing this profile
+    into another account is another payer, not the same ``auth_store_local`` label."""
+    from hermes_cli.auth import get_provider_auth_state
+    from hermes_cli.auth_constants import stored_login_digest
+    try:
+        login = stored_login_digest(get_provider_auth_state(provider))
+    except Exception:  # health: allow BLE001 -- an unreadable store leaves the label as the payer
+        login = ""
+    return f"{source}|{login}" if login else source
+
+
 def _stored_route(request: dict[str, Any]) -> dict[str, Any]:
     """A runtime-shaped dict for one route from stored state only (``resolve_runtime_provider`` kwargs in)."""
     from hermes_cli.config import get_env_value
@@ -345,7 +361,7 @@ def _stored_route(request: dict[str, Any]) -> dict[str, Any]:
         if ready and status.get("rate_limited"):
             ready, reason = False, str(status.get("error") or f"{provider} is rate limited until its reset.")
         return {"provider": provider, "base_url": base_url or str(status.get("base_url") or status.get("inference_base_url") or ""),
-                "api_key": env_key or "", "seat": "" if env_key else source, "source": source,
+                "api_key": env_key or "", "seat": "" if env_key else _seat_payer(provider, source), "source": source,
                 "available": ready, "reason": reason.splitlines()[0][:200] if reason else ""}
     # Custom / named-custom / alias endpoints: their key comes from config or a named env var, never
     # from an OAuth seat, so the session resolver itself has nothing to refresh on this path.

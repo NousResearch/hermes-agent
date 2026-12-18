@@ -1559,7 +1559,7 @@ export const zhHantSettings = {
         cap: {
           nousCap: (limit, spent) => `每月上限 ${limit}（已用 ${spent}）`,
           nousUnknown: '你的 Nous 點數餘額與每月上限（未載入）',
-          nousNone: '未回報每月上限（在 Nous 入口網站管理）',
+          nousNone: '未知：Nous 帳戶未回報每月上限（可在 Nous 入口網站設定）',
           unknown: '未知：如有上限，在該帳戶中設定',
           not_billed: '不計費'
         },

@@ -2232,7 +2232,7 @@ export const deOverrides = {
         cap: {
           nousCap: (limit, spent) => `Monatliche Obergrenze ${limit} (${spent} ausgegeben)`,
           nousUnknown: 'Ihr Nous-Guthaben und Ihre monatliche Obergrenze (nicht geladen)',
-          nousNone: 'Keine monatliche Obergrenze gemeldet (wird im Nous-Portal verwaltet)',
+          nousNone: 'Unbekannt: Das Nous-Konto meldet keine monatliche Obergrenze (im Nous-Portal festlegen)',
           unknown: 'Unbekannt: eine Obergrenze wird auf jenem Konto gesetzt',
           not_billed: 'Nicht berechnet'
         },

@@ -17,6 +17,7 @@ import urllib.request
 from enum import Enum
 from typing import Any, Optional
 
+from hermes_cli.auth_constants import stored_login_digest
 from hermes_cli.urllib_security import open_credentialed_url
 
 DEFAULT_PORTAL_BASE_URL = "https://portal.nousresearch.com"
@@ -160,7 +161,8 @@ def _absolutize_portal_url(portal_url: Optional[str]) -> Optional[str]:
 # skew), so a 30s cache can never hand back an about-to-expire token; a 401 still surfaces.
 # Keyed by hermes_home_key() so a multiplex profile never bills through a sibling's token.
 _TOKEN_CACHE_TTL_SECONDS = 30.0
-_token_cache: dict[str, tuple[float, str, str]] = {}  # home key -> (cached_at, token, base)
+_token_cache: dict[str, tuple[float, str, str, str]] = {}  # home key -> (cached_at, token, base, login)
+
 
 
 def invalidate_cached_token() -> None:
@@ -185,17 +187,24 @@ def _resolve_token_and_base(*, use_cache: bool = True) -> tuple[str, str]:
     from hermes_constants import hermes_home_key
 
     cache_key = hermes_home_key()
-    cached = _token_cache.get(cache_key) if use_cache else None
-    if cached is not None:
-        cached_at, token, base = cached
-        if (time.time() - cached_at) < _TOKEN_CACHE_TTL_SECONDS:
-            return token, base
     try:
         from hermes_cli.auth import get_provider_auth_state
 
         state = get_provider_auth_state("nous") or {}
     except Exception:
         state = {}
+    # Reuse a cached token only for the same stored account: after another process signs this profile into
+    # another account, the old token (here or in the resolver's memo) would read the OLD account's billing.
+    login = stored_login_digest(state)
+    cached = _token_cache.get(cache_key) if use_cache else None
+    if cached is not None:
+        cached_at, token, base, cached_login = cached
+        if cached_login != login:
+            from hermes_cli import auth as _auth
+            with _auth._RESOLVE_TOKEN_CACHE_LOCK:
+                _auth._RESOLVE_TOKEN_CACHE.pop(cache_key, None)
+        elif (time.time() - cached_at) < _TOKEN_CACHE_TTL_SECONDS:
+            return token, base
     base = resolve_portal_base_url(state)
     try:
         from hermes_cli.auth import AuthError, resolve_nous_access_token
@@ -210,7 +219,7 @@ def _resolve_token_and_base(*, use_cache: bool = True) -> tuple[str, str]:
         except AuthError as exc:
             raise _billing_not_logged_in(exc) from exc
     resolved = (token.strip(), base)
-    _token_cache[cache_key] = (time.time(), *resolved)
+    _token_cache[cache_key] = (time.time(), *resolved, login)
     return resolved
 
 

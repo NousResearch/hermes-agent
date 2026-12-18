@@ -2224,7 +2224,7 @@ export const esOverrides = {
         cap: {
           nousCap: (limit, spent) => `Tope mensual ${limit} (${spent} gastado)`,
           nousUnknown: 'Tu saldo de créditos y tope mensual de Nous (sin cargar)',
-          nousNone: 'No se informa ningún tope mensual (se gestiona en el portal de Nous)',
+          nousNone: 'Desconocido: la cuenta de Nous no informa ningún tope mensual (se define en el portal de Nous)',
           unknown: 'Desconocido: cualquier tope se fija en esa cuenta',
           not_billed: 'No se cobra'
         },

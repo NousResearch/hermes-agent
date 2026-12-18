@@ -76,7 +76,7 @@ export const arSettings = {
         cap: {
           nousCap: (limit, spent) => `السقف الشهري ${limit} (أُنفق ${spent})`,
           nousUnknown: 'رصيدك وسقفك الشهري في Nous (لم يُحمّلا)',
-          nousNone: 'لم يُبلَّغ عن سقف شهري (يُدار من بوابة Nous)',
+          nousNone: 'غير معروف: لم يُبلّغ حساب Nous عن سقف شهري (يُضبط من بوابة Nous)',
           unknown: 'غير معروف: أي سقف يُضبط في ذلك الحساب',
           not_billed: 'غير محتسب'
         },

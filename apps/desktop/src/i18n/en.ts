@@ -1793,7 +1793,7 @@ export const en: Translations = {
         cap: {
           nousCap: (limit, spent) => `Monthly cap ${limit} (${spent} spent)`,
           nousUnknown: 'Your Nous credit balance and monthly cap (not loaded)',
-          nousNone: 'No monthly cap reported (managed on the Nous portal)',
+          nousNone: 'Unknown: the Nous account reported no monthly cap (set one on the Nous portal)',
           unknown: 'Unknown: any cap is set on that account',
           not_billed: 'Not billed'
         },

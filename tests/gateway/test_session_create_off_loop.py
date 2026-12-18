@@ -112,3 +112,94 @@ async def test_session_create_stages_and_resolves_its_title_off_the_loop(home, m
     # Only the reads moved: the session is still created, published and registered on the owner.
     assert sid in authority.sessions
     assert authority.persistence.sessions.get(sid) is not None
+
+
+def _cold(authority, sid):
+    """Retire the session from memory the way the gateway does (``session_retirement.retire_idle``):
+    the row and its receipt stay, so the next open is a cold restore."""
+    live = authority.sessions.pop(sid)
+    authority.launch_sources.pop(sid, None)
+    authority.retired_routes[sid] = live.route
+    authority.retired_local.add(sid)
+
+
+def _watch(monkeypatch, events, *targets):
+    """Record ``(what, thread)`` for every call to ``module.name``, in call order."""
+    for module, name in targets:
+        real = getattr(module, name)
+
+        def spy(*args, _real=real, _name=name, **kwargs):
+            events.append((_name, threading.get_ident()))
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, spy)
+
+
+@pytest.mark.asyncio
+async def test_a_cold_exact_retry_publishes_on_the_loop_after_the_worker_reads_it(home, monkeypatch):
+    """Desktop's ``prepareCreate`` reuses a create's ``request_id`` until it has a result
+    (``canonical-protocol.ts``), so this retry is reachable. Its session can be out of memory (dropped
+    by ``retire_idle``, or an ended row boot left for the first touch): the retry then publishes, which
+    writes the authority's memory and the route, and that stays one step on the owner loop."""
+    from gateway import session_local_recovery
+    store, runner, authority, owner = _owner(home)
+    runner._peek_session_state = lambda key: None
+    try:
+        first = await owner.dispatch({'id': 'create', 'method': 'session.create', 'params': _params(home, 'retry')})
+        assert 'result' in first, first
+        sid = first['result']['session_id']
+        _cold(authority, sid)
+        assert sid not in authority.sessions
+        loop_thread = threading.get_ident()
+        events = []
+        _watch(monkeypatch, events, (session_local_recovery, 'publish_local_session'))
+        retry = await owner.dispatch({'id': 'retry', 'method': 'session.create', 'params': _params(home, 'retry')})
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+    assert 'result' in retry, retry
+    assert retry['result']['session_id'] == sid
+    published = [thread for name, thread in events if name == 'publish_local_session']
+    assert published, ('the retry never published the session it found', events)
+    assert all(thread == loop_thread for thread in published), ('a retry published on a worker', loop_thread, published)
+    assert sid in authority.sessions
+
+
+@pytest.mark.asyncio
+async def test_an_exact_retry_commits_its_compression_catch_up_in_a_worker(home, monkeypatch):
+    """A receipt an older build compacted past its tip has a catch-up due, which is a write. The retry
+    commits it in a tracked worker and publishes on the loop; run from the staging worker it would
+    adopt inline, outside ``tracked_write``, and publish there too."""
+    from gateway import session_local_adoption, session_local_recovery
+    from persistence_assembly import open_persistence
+    from tests.gateway.test_local_receipt_untracked_compression import _compact_like_0_22_2
+    store, runner, authority, owner = _owner(home)
+    runner._peek_session_state = lambda key: None
+    scope = authority.persistence.scope
+    try:
+        first = await owner.dispatch({'id': 'create', 'method': 'session.create', 'params': _params(home, 'retry')})
+        assert 'result' in first, first
+        sid = first['result']['session_id']
+        await owner.close()
+        store.close_all_db_handles()
+        with open_persistence(scope) as classic:
+            _compact_like_0_22_2(classic, sid, 'compressed-child')
+        # A cold owner of the same store: the row exists, nothing is in memory, the catch-up is due.
+        store, runner, authority, owner = _owner(home)
+        runner._peek_session_state = lambda key: None
+        loop_thread = threading.get_ident()
+        events = []
+        _watch(monkeypatch, events, (session_local_recovery, 'publish_local_session'), (session_local_adoption, '_adopt'))
+        retry = await owner.dispatch({'id': 'retry', 'method': 'session.create', 'params': _params(home, 'retry')})
+        lineage = list(authority.persistence.bindings.receipt(sid).lineage)
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+    assert 'result' in retry, retry
+    assert retry['result']['session_id'] == sid
+    assert 'compressed-child' in lineage, ('the catch-up never committed', lineage)
+    adopted = [thread for name, thread in events if name == '_adopt']
+    published = [thread for name, thread in events if name == 'publish_local_session']
+    assert adopted and loop_thread not in adopted, ('the catch-up ran on the event loop', loop_thread, events)
+    assert published and published[0] == loop_thread, ('the retry published off the loop', loop_thread, events)
+    assert sid in authority.sessions

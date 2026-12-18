@@ -516,6 +516,11 @@ function submissionMeta(message: ChatMessage): { submissionId?: string; voiceAsi
   }
 }
 
+
+// The private sources footer's labels ride metadata.custom like reactions (recall-sources-footer.tsx).
+function recallSourcesMeta(message: ChatMessage): { recallSources?: ChatMessage['recallSources'] } {
+  return message.recallSources ? { recallSources: message.recallSources } : {}
+}
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
@@ -532,7 +537,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const reactionMeta = {
     ...(message.rowId !== undefined ? { rowId: message.rowId } : {}),
     ...(message.reactions?.length ? { reactions: message.reactions } : {}),
-    ...(message.recallSources ? { recallSources: message.recallSources } : {})
+    ...recallSourcesMeta(message)
   }
 
   const timelineMeta =

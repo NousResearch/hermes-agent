@@ -2194,11 +2194,8 @@ def _(rid, params: dict) -> dict:
 def register(server) -> None:
     """Publish this module's helpers onto ``server`` (rebound to its globals) and install handlers."""
     bind_module(globals(), server, skip=("_",))
-    from . import methods_session_branch
+    from . import methods_recall_sources, methods_session_branch, methods_session_interrupt, methods_session_seed
     methods_session_branch.register(server)
-    from . import methods_session_seed
     methods_session_seed.register(server)
-    from . import methods_session_interrupt
     methods_session_interrupt.register(server)
-    from . import methods_recall_sources
     methods_recall_sources.register(server)

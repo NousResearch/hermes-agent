@@ -494,6 +494,12 @@ function messageReactions(metadata: SessionMessage['display_metadata']): Message
 
 // `agent/message_metadata.py::RECALL_SOURCES`: what recall supplied to an assistant reply. Only labels and
 // counts reach the renderer's message; the opaque refs stay in the stored row and are read server-side.
+function recallSourcesField(message: SessionMessage): { recallSources?: RecallSources } {
+  const recallSources = messageRecallSources(message)
+
+  return recallSources ? { recallSources } : {}
+}
+
 function messageRecallSources(message: SessionMessage): RecallSources | undefined {
   if (message.role !== 'assistant') {
     return undefined
@@ -982,7 +988,6 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     }
 
     const reactions = messageReactions(message.display_metadata)
-    const recallSources = messageRecallSources(message)
 
     const contentRefused = contentRefusedField(message)
 
@@ -1003,7 +1008,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...voiceAsideField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),
-      ...(recallSources ? { recallSources } : {}),
+      ...recallSourcesField(message),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),
       ...(extractedAttachmentRefs ? { attachmentRefs: extractedAttachmentRefs } : {}),
       ...failedTurnRetryField(message, reply, result, messages, index),

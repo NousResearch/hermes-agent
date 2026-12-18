@@ -89,7 +89,7 @@ def _seed(leg):
     for ref, record in RECORDS.items():
         (store / f"{ref}.json").write_text(json.dumps(record), encoding="utf-8")
     config_path = home / "config.yaml"
-    config = config_path.read_text(encoding="utf-8")
+    config = config_path.read_text(encoding="utf-8-sig")
     if "\nmemory:" not in f"\n{config}":  # the rig seed writes no memory block
         config_path.write_text(config.rstrip("\n") + "\nmemory:\n  provider: trailnotes\n", encoding="utf-8")
 
@@ -114,6 +114,7 @@ def _states(leg):
 
 
 def _receipt(leg, token):
+    # health: allow HX015 -- read-only peek at a disposable rig leg's database, outside any Hermes process
     db = sqlite3.connect(f"file:{_home(leg) / 'state.db'}?mode=ro", uri=True)
     try:
         rows = db.execute("SELECT m.display_metadata FROM messages m JOIN messages u ON u.session_id = m.session_id "
@@ -167,7 +168,7 @@ def run(leg):
     leg.shot("three-open")
     # Outside the app: the colleague stops sharing one record, and another is deleted from the store.
     store = _home(leg) / "trailnotes"
-    team = json.loads((store / "d-team.json").read_text())
+    team = json.loads((store / "d-team.json").read_text(encoding="utf-8-sig"))
     (store / "d-team.json").write_text(json.dumps({**team, "access": "revoked"}), encoding="utf-8")
     (store / "e-old.json").unlink()
     _open_row(leg, 3)

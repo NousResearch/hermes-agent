@@ -1,3 +1,4 @@
+import { ruRecallSources } from './ru_recall_sources'
 import type { Translations } from './types'
 import type { DataPolicyErrorCopy } from './types_data_policy'
 
@@ -43,7 +44,8 @@ const ruErrorCodes: Partial<ThreadCopy['errorCodes']> = {
   }
 }
 
-export const ruErrorCard: Pick<ThreadCopy, keyof DataPolicyErrorCopy> & { errorCodes: typeof ruErrorCodes } = {
+export const ruErrorCard: Pick<ThreadCopy, keyof DataPolicyErrorCopy | 'recallSources'> & { errorCodes: typeof ruErrorCodes } = {
+  recallSources: ruRecallSources,
   errorCodes: ruErrorCodes,
   errorUpgradePlan: 'Повысить тариф',
   errorChooseCompressionModel: 'Выбрать модель для сжатия',

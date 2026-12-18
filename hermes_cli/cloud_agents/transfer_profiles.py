@@ -111,9 +111,10 @@ def wait_for_run(dashboard: AgentDashboard, action_id: str, progress: Progress, 
                 raise
             continue
         lines = [str(line) for line in status.get("lines") or []]
-        for line in lines[shown:]:
+        total = int(status.get("line_count") or len(lines))  # the status carries only the last lines
+        for line in lines[max(0, len(lines) - (total - shown)):] if total > shown else []:
             progress(line)
-        shown = len(lines)
+        shown = max(shown, total)
         if status.get("interrupted"):
             raise TransferError("The cloud machine stopped before it added every agent. Run `hermes cloud transfer` "
                                 "again; the agents it added are listed on it.")

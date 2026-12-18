@@ -33,6 +33,9 @@ from typing import Any, Callable, Optional
 from hermes_cli.profile_transfer import MANIFEST
 
 Log = Callable[[str], None]
+#: Written into each profile a transfer creates: its run id, so an undo removes only that profile,
+#: never a later one that took the same name.
+MARKER = ".transferred-by"
 
 
 class NameTaken(ValueError):
@@ -122,7 +125,7 @@ def _extract_one(outer: tarfile.TarFile, root: str, staging_root: Path) -> Path:
     return dirs[0]
 
 
-def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, log: Log) -> None:
+def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, log: Log, run_id: str = "") -> None:
     """Add the transfer's agent *root* here as profile *name* (see the module docstring)."""
     from hermes_cli import profiles
     from hermes_cli.gateway_multiplex_served import notify_multiplexer_profiles_changed
@@ -143,6 +146,7 @@ def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, 
         off, paused = _bots_off(staged), _pause_routines(staged)
         _drop_host_env(staged)
         profiles._strip_multiplex_flag(staged / "config.yaml")
+        (staged / MARKER).write_text(run_id, encoding="utf-8")
         publish_staging(staged, profile_dir, lambda: _taken(canon))  # the name check that counts
     clear_named_profile_deleted(profile_dir)
     result.created.append({"root": root, "name": canon})
@@ -164,17 +168,19 @@ def read_manifest(outer: tarfile.TarFile) -> dict[str, Any]:
 
 
 def receive_profiles(archive: Path, wanted: list[tuple[str, str]], log: Log, *,
-                     on_change: Optional[Callable[[Received], None]] = None) -> Received:
-    """Add each ``(root, name)`` of *wanted* from the transfer *archive*. One that fails is listed in
-    ``failed`` and leaves nothing; the ones before and after it are still added."""
-    result = Received()
+                     on_change: Optional[Callable[[Received], None]] = None, run_id: str = "",
+                     result: Optional[Received] = None) -> Received:
+    """Add each ``(root, name)`` of *wanted* from the transfer *archive* into *result* (a caller's
+    own, so what was added survives an error after it). One that fails is listed in ``failed`` and
+    leaves nothing; the ones before and after it are still added."""
+    result = Received() if result is None else result
     with tarfile.open(archive, "r:") as outer:
         roots = {str(entry.get("root")) for entry in read_manifest(outer)["profiles"] if isinstance(entry, dict)}
         for root, name in wanted:
             try:
                 if root not in roots:
                     raise ValueError(f"The transfer holds no agent {root}.")
-                receive_one(outer, root, name, result, log)
+                receive_one(outer, root, name, result, log, run_id)
             except (OSError, ValueError, KeyError, tarfile.TarError) as exc:
                 result.failed.append({"root": root, "name": name, "error": str(exc)})
                 log(f"Could not add {name}: {exc}")
@@ -183,15 +189,28 @@ def receive_profiles(archive: Path, wanted: list[tuple[str, str]], log: Log, *,
     return result
 
 
-def remove_profiles(names: list[str], log: Log) -> tuple[list[str], list[dict[str, str]]]:
-    """Delete exactly the profiles *names* (a transfer's own), through the safe profile delete;
-    ``(removed, failed)``. A name already gone counts as removed."""
+def _created_by(profile_dir: Path, run_id: str) -> bool:
+    try:
+        return (profile_dir / MARKER).read_text(encoding="utf-8-sig").strip() == run_id
+    except OSError:
+        return False
+
+
+def remove_profiles(names: list[str], log: Log, run_id: str = "") -> tuple[list[str], list[dict[str, str]]]:
+    """Delete exactly the profiles *names* the run *run_id* created, through the safe profile delete;
+    ``(removed, failed)``. A name already gone counts as removed; one that now belongs to a profile
+    this run did not create (deleted and made again since) is left alone and listed as failed."""
     from hermes_cli import profiles
     removed: list[str] = []
     failed: list[dict[str, str]] = []
     for name in names:
-        if not profiles.get_profile_dir(name).exists():
+        profile_dir = profiles.get_profile_dir(name)
+        if not profile_dir.exists():
             removed.append(name)
+            continue
+        if not _created_by(profile_dir, run_id):
+            failed.append({"name": name, "error": "This agent is no longer the one the transfer added; it was kept."})
+            log(f"Kept {name}: not the agent this transfer added")
             continue
         printed = io.StringIO()
         try:
@@ -200,7 +219,7 @@ def remove_profiles(names: list[str], log: Log) -> tuple[list[str], list[dict[st
             removed.append(name)
             log(f"Removed {name}")
         except (OSError, ValueError, RuntimeError) as exc:
-            if not profiles.get_profile_dir(name).exists():  # its files are gone; only bookkeeping lagged
+            if not profile_dir.exists():  # its files are gone; only bookkeeping lagged
                 removed.append(name)
                 log(f"Removed {name} ({exc})")
                 continue

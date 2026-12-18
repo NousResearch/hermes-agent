@@ -8,11 +8,12 @@ real; only the spawned ``hermes import`` of a replace is recorded, not run.
 
 import base64
 import json
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from tests.waiting import wait_until
 
 
 def _chats(db: Path, tag: str, count: int) -> None:
@@ -100,10 +101,9 @@ def _send(http, homes, wanted: list[tuple[str, str]], key: str = "k1") -> dict:
         "profiles": [{"archive_root": root, "name": name} for root, name in wanted]})
     assert started.status_code == 200, started.text
     action_id = started.json()["action_id"]
-    deadline = time.monotonic() + 60
-    while (status := http.get("/api/ops/transfer/profiles/status", params={"action_id": action_id}).json())["running"]:
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
+    status = wait_until(lambda: (now := http.get("/api/ops/transfer/profiles/status",
+                                                params={"action_id": action_id}).json())["running"] is False and now,
+                        timeout=60, what="the transfer run")
     return {**status, "action_id": action_id}
 
 
@@ -130,10 +130,16 @@ def test_agents_arrive_beside_the_machines_own_with_their_chats_and_undo_removes
     assert done["result"]["messaging_off"] == {"beta": ["Telegram"]}
     assert all(p.read_bytes() == raw for p, raw in untouched.items())
 
+    # A profile made again under a created name since is not the transfer's: Undo keeps it.
+    import shutil
+    shutil.rmtree(new / "beta")
+    (new / "beta").mkdir()
+    (new / "beta" / "SOUL.md").write_text("made later\n")
     undone = http.post("/api/ops/transfer/profiles/undo", json={"action_id": done["action_id"]}).json()
 
-    assert undone["ok"] and sorted(undone["removed"]) == ["alpha-laptop", "beta", "laptop"]
-    assert sorted(p.name for p in new.iterdir() if not p.name.startswith(".")) == ["alpha"]
+    assert sorted(undone["removed"]) == ["alpha-laptop", "laptop"] and [f["name"] for f in undone["failed"]] == ["beta"]
+    assert sorted(p.name for p in new.iterdir() if not p.name.startswith(".")) == ["alpha", "beta"]
+    assert (new / "beta" / "SOUL.md").read_text() == "made later\n"
     assert all(p.read_bytes() == raw for p, raw in untouched.items())
 
 

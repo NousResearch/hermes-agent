@@ -69,3 +69,13 @@ def run_under_authorization_home(authorization_home: Any, check: Callable[[], An
         _warm_off_loop(home)
     with _profile_runtime_scope(home, hydrate_secrets=not on_loop):
         return check()
+
+
+async def authorize_with_prepared_scope(runner: Any, source: Any, **kwargs: Any) -> bool:
+    """``runner._is_user_authorized_for_source`` for an async handler that did not come through the inbound
+    path: the transport profile's scope is prepared off-loop first (as ``run_inbound`` does), so a
+    source-backed allowlist a reset dropped is pulled before the check, never skipped by it."""
+    from gateway.profile_scope_prefetch import prefetched_profile_scopes
+
+    async with prefetched_profile_scopes([runner._authorization_home_for_source(source)]):
+        return runner._is_user_authorized_for_source(source, **kwargs)

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -143,19 +144,14 @@ class FakeRunner:
         # a real quiet child records its turn outcome to the report file the
         # spawner provides (the settlement signal the supervisor reads back)
         report_path = (env or {}).get("HERMES_QUIET_TURN_REPORT_FILE")
-        if report_path and step.get("failure_reason"):
-            import json as json_mod
+        if report_path and not step.get("no_report"):
+            if step.get("rc", 0) != 0 or step.get("failure_reason"):
+                import json as json_mod
 
-            Path(report_path).write_text(
-                json_mod.dumps(
-                    {
-                        "pid": proc.pid,
-                        "exit_code": step.get("rc", 0),
-                        "failure_reason": step["failure_reason"],
-                    }
-                ),
-                encoding="utf-8",
-            )
+                record = {"pid": proc.pid, "exit_code": step.get("rc", 0)}
+                if step.get("failure_reason"):
+                    record["failure_reason"] = step["failure_reason"]
+                Path(report_path).write_text(json_mod.dumps(record), encoding="utf-8")
         if stdout is not None and out:
             stdout.write(out)
             stdout.flush()  # a real child's writes are visible immediately
@@ -1363,7 +1359,7 @@ def test_resume_preserves_live_in_flight_marker(tmp_path):
     the marker and runs the INBOX evaluation instead of pausing."""
     store = _mission(tmp_path, "s36")
     state = store.load_state()
-    state["in_flight"] = {"role": "executor", "cycle": 3}
+    state["in_flight"] = {"role": "executor", "cycle": 3, "token": "tok-36"}
     store.save_state(state)
     from hermes_cli.subcommands import mission as mission_cli
 
@@ -1374,7 +1370,12 @@ def test_resume_preserves_live_in_flight_marker(tmp_path):
     args.mission_dir = str(store.root)
     mission_cli.cmd_resume(args)
     # the marker survives the CLI transition...
-    assert store.load_state()["in_flight"] == {"role": "executor", "cycle": 3}
+    assert store.load_state()["in_flight"] == {
+        "role": "executor",
+        "cycle": 3,
+        "token": "tok-36",
+    }
+    assert store.load_state()["ack_in_flight"] == "tok-36"  # bound to IT
     assert store.load_state()["pending_eval"] == "INBOX"
     # ...and recovery treats the resume as its acknowledgement
     runner = FakeRunner(
@@ -1455,18 +1456,24 @@ def test_stop_daemon_never_kills_a_recycled_pid(tmp_path, monkeypatch):
         )
         # identity: initially ours (pretend), then gone after the TERM
         states = {"ours": True}
+        signals: list = []
 
         def fake_daemon_pid(_store):
             return replacement.pid if states["ours"] else None
 
         monkeypatch.setattr(spines, "daemon_pid", fake_daemon_pid)
-        # dead() probe: the replacement is verifiably ALIVE
-        monkeypatch.setattr(
-            spines.time, "sleep", lambda _s: states.update(ours=False) or None
-        )
+
+        # never deliver a real signal; record what the ladder attempted
+        def record_kill(_pid, sig):
+            signals.append(sig)
+            states["ours"] = False  # the TERM ends OUR process
+
+        monkeypatch.setattr(os, "kill", record_kill)
+        monkeypatch.setattr(spines.time, "sleep", lambda _s: None)
         assert spines.stop_daemon(store) is True
-        assert replacement.poll() is None  # never signaled
-        assert (store.run / "pid").exists() is False  # ours confirmed gone
+        assert signals == [signal.SIGTERM]  # TERM only — never SIGKILL
+        assert replacement.poll() is None  # the replacement was never touched
+        assert not (store.run / "pid").exists()  # ours confirmed gone
     finally:
         with contextlib.suppress(Exception):
             replacement.kill()
@@ -1505,3 +1512,126 @@ def test_stop_tmux_requires_positive_absence_evidence(tmp_path, monkeypatch):
 
     monkeypatch.setattr(spines.subprocess, "run", run_killed)
     assert spines.stop_tmux(store) is True
+
+
+@pytest.mark.platforms("posix")
+def test_resume_during_executor_cycle_evaluates_inbox_not_cycle_end(tmp_path):
+    """An operator resume filed DURING the executor cycle: commit_cycle
+    preserves the INBOX; the supervisor must NOT evaluate its own CYCLE_END
+    against the operator's generation — loop-top admission consumes the
+    operator's request exactly once (round-7 review P0-1)."""
+    store = _mission(tmp_path, "s40")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-c"}],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"directive": "GOAL_MET"},  # the operator's INBOX evaluation
+        ],
+    )
+    sup = make_supervisor(store, runner)
+    from hermes_cli.subcommands import mission as mission_cli
+
+    class _Args:
+        pass
+
+    args = _Args()
+    args.mission_dir = str(store.root)
+    original_spawn = runner.spawn
+
+    def spawn_with_resume(argv, env=None, stdout=None):
+        proc = original_spawn(argv, env=env, stdout=stdout)
+        if runner.executor_steps:  # during the executor cycle's spawn
+            mission_cli.cmd_resume(args)
+        return proc
+
+    runner.spawn = spawn_with_resume
+    thread, result = run_in_thread(sup)
+    thread.join(timeout=15)
+    assert not thread.is_alive()
+    assert result["rc"] == 0
+    log = _sup_log(store)
+    assert "trigger=CYCLE_END" not in log  # never evaluated our trigger
+    assert "pending-superseded" in log
+    assert log.count("trigger=INBOX") == 1  # the operator's request, once
+    assert "executor-start | cycle 2" not in log
+    assert store.has_flag("SLEEP")
+
+
+@pytest.mark.platforms("posix")
+def test_stale_resume_does_not_acknowledge_a_new_interruption(tmp_path):
+    """An INBOX queued for an EARLIER interruption must not acknowledge a
+    LATER one: acknowledgement binds to the in-flight token (round-7
+    review P0-2)."""
+    store = _mission(tmp_path, "s41")
+    state = store.load_state()
+    # a NEW unresolved execution (token B), acknowledged only for an OLD one
+    state["in_flight"] = {"role": "evaluator", "directive": 7, "token": "tok-B"}
+    state["ack_in_flight"] = "tok-A"  # the resume answered tok-A, not tok-B
+    state["pending_eval"] = "INBOX"
+    store.save_state(state)
+    runner = FakeRunner(store, [], [])
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    log = _sup_log(store)
+    assert "unresolved in-flight execution" in log  # NOT acknowledged
+    assert runner.spawned == []  # no evaluator launched on top of it
+    store.clear_flag("PAUSE")
+    thread.join(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_missing_turn_report_fails_closed(tmp_path):
+    """rc=1 with NO turn report (the report write itself failed): settlement
+    is unknown — pause, never the CRASH path (round-7 review P0-3)."""
+    store = _mission(tmp_path, "s42")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 1, "session": "local-m", "no_report": True}],
+        evaluator_steps=[{"directive": "CONTINUE"}],  # bootstrap only
+    )
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    log = _sup_log(store)
+    assert "uncertain-stop" in log
+    assert store.load_state()["last_stop"] == "interrupted"
+    assert "trigger=CRASH" not in log
+    store.clear_flag("PAUSE")
+    thread.join(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_malformed_state_never_admits_the_executor(tmp_path):
+    """Malformed/unreadable state.json: admission refuses (never substitutes
+    defaults and runs the executor); the supervisor escalates and exits
+    non-zero; the file is not modified; cmd_resume also refuses (round-7
+    review P0-4)."""
+    store = _mission(tmp_path, "s43")
+    # existing directives: defaults-based admission would run the executor
+    (store.directives / "0000-seed.md").write_text(
+        "# Directive — seed\nverdict: CONTINUE\n", encoding="utf-8"
+    )
+    store.state_file.write_text("{not json", encoding="utf-8")
+    before = store.state_file.read_text(encoding="utf-8")
+    runner = FakeRunner(store, [], [])
+    sup = make_supervisor(store, runner)
+    rc = sup.run()
+    assert rc == 1
+    log = _sup_log(store)
+    assert "state-error" in log
+    assert runner.spawned == []  # nothing admitted on defaults
+    assert store.has_flag("PAUSE")
+    assert store.state_file.read_text(encoding="utf-8") == before  # untouched
+
+    from hermes_cli.subcommands import mission as mission_cli
+
+    class _Args:
+        pass
+
+    args = _Args()
+    args.mission_dir = str(store.root)
+    with pytest.raises(SystemExit, match="cannot resume"):
+        mission_cli.cmd_resume(args)
+    assert store.state_file.read_text(encoding="utf-8") == before

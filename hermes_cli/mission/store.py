@@ -221,11 +221,28 @@ class MissionStore:
                 fcntl.flock(lock_fh, fcntl.LOCK_UN)
 
     def _read_state_locked(self) -> dict:
-        """Read state.json assuming malformed JSON is ABSENT (callers that
-        must refuse malformed state use load_state instead)."""
-        with contextlib.suppress(OSError, ValueError):
-            return json.loads(self.state_file.read_text(encoding="utf-8-sig"))
-        return {}
+        """Read state.json strictly for admission/transition sections.
+
+        A MISSING file is a fresh mission (empty dict; callers substitute
+        defaults). An EXISTING but unreadable or malformed file RAISES:
+        substituting defaults would let admission run the executor without
+        the pending evaluation, and a transition write would overwrite the
+        operator's only copy with defaults — refuse instead, and never
+        modify the file.
+        """
+        if not self.state_file.exists():
+            return {}
+        try:
+            text = self.state_file.read_text(encoding="utf-8-sig")
+        except OSError as exc:
+            raise ValueError(f"cannot read {self.state_file} ({exc})") from exc
+        try:
+            return json.loads(text)
+        except ValueError as exc:
+            raise ValueError(
+                f"cannot parse {self.state_file} ({exc}) — fix or delete the "
+                "JSON and restart the mission"
+            ) from exc
 
     def _write_state_locked(self, state: dict) -> None:
         import time
@@ -514,7 +531,9 @@ class MissionStore:
             self._write_state_locked(disk)
             return None
 
-    def commit_cycle(self, state: dict, trigger: str | None, base_gen: int) -> int:
+    def commit_cycle(
+        self, state: dict, trigger: str | None, base_gen: int
+    ) -> tuple[int, str | None]:
         """The atomic cycle-completion save: cycle number, crash accounting,
         in-flight marker AND the next pending evaluation move together —
         while preserving any operator request filed during the cycle (a
@@ -522,14 +541,21 @@ class MissionStore:
         with self._state_lock():
             disk = self._read_state_locked()
             state = dict(state)
+            # concurrent external edits survive, exactly like save_state:
+            # tunables (operator/evaluator) and operator launch settings
+            for key in (*TUNABLE_KEYS, *OPERATOR_KEYS):
+                if key in disk:
+                    state[key] = disk[key]
             gen = int(disk.get("pending_gen", 0))
+            effective = trigger
             if gen != base_gen:
                 state["pending_eval"] = disk.get("pending_eval")
+                effective = disk.get("pending_eval")
             else:
                 state["pending_eval"] = trigger
             state["pending_gen"] = gen
             self._write_state_locked(state)
-            return gen
+            return gen, effective
 
     def admission_snapshot(self) -> tuple[dict, bool, bool]:
         """State + SLEEP/PAUSE flags read atomically under the admission

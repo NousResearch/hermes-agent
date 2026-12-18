@@ -209,9 +209,21 @@ def cmd_resume(args: argparse.Namespace) -> int:
     # resolves it at cycle completion; a resume alone does not abandon a
     # running execution (recovery treats pending INBOX as the explicit
     # acknowledgement when the supervisor is down).
-    store.set_operator_transition(
-        {"last_stop": "acknowledged", "pending_eval": "INBOX"}
-    )
+    # Bind the acknowledgement to the SPECIFIC unresolved execution on
+    # disk (its unique token): a later interruption carries a new token and
+    # is never acknowledged by this resume.
+    updates: dict = {"last_stop": "acknowledged", "pending_eval": "INBOX"}
+    try:
+        state = store.load_state()
+    except ValueError as exc:
+        raise SystemExit(f"cannot resume: {exc}") from exc
+    in_flight = state.get("in_flight")
+    if isinstance(in_flight, dict) and in_flight.get("token"):
+        updates["ack_in_flight"] = in_flight["token"]
+    try:
+        store.set_operator_transition(updates)
+    except ValueError as exc:
+        raise SystemExit(f"cannot resume: {exc}") from exc
     store.clear_flag("PAUSE")
     print("resumed — the supervisor processes INBOX on its next loop")
     return 0

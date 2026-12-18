@@ -176,7 +176,13 @@ class Supervisor:
         notifier=None,
     ) -> None:
         self.store = store
-        self.state = store.load_state()  # reloaded under the admission lock in run()
+        # A pre-lock snapshot only (run() reloads strictly under the lock);
+        # malformed state must surface from run()'s admission, not crash the
+        # constructor before the lock/pidfile exist.
+        try:
+            self.state = store.load_state()
+        except ValueError:
+            self.state = store.default_state()
         self.runner = runner or CliHermesRunner()
         self.poll_interval = poll_interval
         self.evaluator_retries = evaluator_retries
@@ -349,11 +355,17 @@ class Supervisor:
                     )
 
     def _unsettled_turn(self) -> bool:
-        """True when the child's own turn report says the gateway could not
-        settle the turn (a lost connection: the outcome is unknown
-        server-side). Only the report's machine-readable failure_reason
-        counts — never stdout prose."""
+        """True when settlement is NOT positively established for a failed
+        turn. The child's PID-bound turn report is the only evidence that
+        counts: a report carrying failure_reason=gateway_connection says the
+        gateway itself calls the outcome unknown; a MISSING or unreadable
+        report (its writes are best-effort) proves nothing either way — an
+        ambiguous nonzero exit without positive settlement evidence is
+        unsettled. A report without an unsettled failure_reason is the
+        settled-failure evidence that keeps the ordinary CRASH path."""
         report = getattr(self, "_last_turn_report", None) or {}
+        if not report:
+            return True  # no report: unknown, never assume settled
         return report.get("failure_reason") == "gateway_connection"
 
     # --- executor cycle --------------------------------------------------------
@@ -481,8 +493,7 @@ class Supervisor:
                     "uncertain-stop", f"evaluator rc={rc}; settlement unconfirmed"
                 )
                 self.state["last_stop"] = "interrupted"
-                self.state["in_flight"] = None
-                self.store.save_state(self.state)
+                self._clear_in_flight()
                 self.escalate(
                     "evaluator stopped mid-run (interrupt or signal death) — "
                     "settlement unconfirmed; manual resume required"
@@ -490,14 +501,14 @@ class Supervisor:
                 return "INTERRUPTED"  # already escalated: the caller must not
             if not self._cleanup_confirmed:
                 self.escalate("evaluator process group cleanup could not be confirmed")
-                return None
+                return "INTERRUPTED"  # already escalated: the caller must not
             verdict = self._validated_verdict(rc, out, next_no, attempt, invocation)
             if verdict:
                 promoted = self.store.promote_staged_directive(
                     next_no, attempt, invocation
                 )
                 self.state["last_directive"] = f"{next_no:04d}"
-                self.state["in_flight"] = None
+                self._clear_in_flight()
                 self.store.save_state(self.state)
                 self._log(
                     "verdict",
@@ -506,8 +517,7 @@ class Supervisor:
                 return verdict
             self.store.discard_staging(next_no, attempt, invocation)
             self._log("evaluator-failed", f"rc={rc} no valid staged verdict")
-        self.state["in_flight"] = None
-        self.store.save_state(self.state)
+        self._clear_in_flight()
         return None
 
     def _validated_verdict(
@@ -557,9 +567,23 @@ class Supervisor:
 
         A supervisor death while a child runs leaves the execution
         unresolved; recovery sees the marker and pauses durably instead of
-        re-running work whose side effects may already be complete.
+        re-running work whose side effects may already be complete. Each
+        execution carries a unique token: an operator acknowledgement binds
+        to the specific execution it was answering, never to a later one.
         """
-        self.state["in_flight"] = {"role": role, **detail}
+        import uuid
+
+        self.state["in_flight"] = {
+            "role": role,
+            "token": uuid.uuid4().hex,
+            **detail,
+        }
+        self.store.save_state(self.state)
+
+    def _clear_in_flight(self) -> None:
+        """Resolve the in-flight marker AND any acknowledgement of it."""
+        self.state["in_flight"] = None
+        self.state["ack_in_flight"] = None
         self.store.save_state(self.state)
 
     def _clear_pending_eval(self) -> None:
@@ -676,11 +700,15 @@ class Supervisor:
                 # that interrupted a turn (settlement unconfirmed). Both
                 # pause durably for a manual decision instead of running on.
                 in_flight = self.state.get("in_flight")
-                if in_flight and self.state.get("pending_eval") != "INBOX":
-                    # No operator resume on file: the execution is unresolved
-                    # and unacknowledged — pause for a manual decision. (A
-                    # pending INBOX means the operator already resumed: that
-                    # IS the explicit acknowledgement.)
+                acknowledged = (
+                    in_flight
+                    and in_flight.get("token")
+                    and self.state.get("ack_in_flight") == in_flight.get("token")
+                )
+                if in_flight and not acknowledged:
+                    # Unresolved and unacknowledged — pause for a manual
+                    # decision. A queued INBOX alone is NOT acknowledgement:
+                    # it may answer an EARLIER interruption, not this one.
                     self._log("recovery", f"unresolved in-flight execution {in_flight}")
                     self.escalate(
                         f"supervisor died while {in_flight.get('role')} was "
@@ -689,8 +717,7 @@ class Supervisor:
                     )
                 elif in_flight:
                     self._log("recovery", "in-flight execution acknowledged by resume")
-                    self.state["in_flight"] = None
-                    self.store.save_state(self.state)
+                    self._clear_in_flight()
                 elif self.state.get(
                     "last_stop"
                 ) == "interrupted" and not self.store.has_flag("PAUSE"):
@@ -699,12 +726,25 @@ class Supervisor:
                         "previous executor cycle was interrupted — settlement "
                         "unconfirmed; check the session, answer in INBOX, then resume"
                     )
-                return self._run_loop()
+                try:
+                    return self._run_loop()
+                except ValueError as exc:
+                    # unreadable/malformed state.json: never run on defaults —
+                    # pause for manual repair instead of a restart crash-loop
+                    self._log("state-error", str(exc))
+                    self.escalate(f"mission state unreadable — {exc}")
+                    return 1
             finally:
                 lock.release()
         except Terminated:
             self._log("terminated", "sigterm during child run")
             return 0
+        except ValueError as exc:
+            # the initial admission load is equally strict: malformed or
+            # unreadable state never runs on defaults
+            self._log("state-error", str(exc))
+            self.escalate(f"mission state unreadable — {exc}")
+            return 1
         finally:
             if self.child is not None:
                 self._stop_survivors_of(self.child)
@@ -735,7 +775,11 @@ class Supervisor:
                 # locked transition with a generation bump); queue it
                 # ourselves only if they have not — the generation guard
                 # makes the double write harmless.
-                self.state, _sleeping, _paused = self.store.admission_snapshot()
+                self.state, sleeping_now, paused_now = self.store.admission_snapshot()
+                if sleeping_now:
+                    return 0  # SLEEP arrived with the resume
+                if paused_now:
+                    continue  # re-paused before we could admit: wait again
                 self._pending_gen = int(self.state.get("pending_gen", 0))
                 self.store.set_pending_eval("INBOX", self._pending_gen)
                 should_exit = self._evaluate_and_apply("INBOX")
@@ -787,12 +831,23 @@ class Supervisor:
         self.state["last_stop"] = "interrupted" if uncertain else "exited"
         self.state["consecutive_crashes"] = self.consecutive_executor_crashes
         self.state["in_flight"] = None
+        self.state["ack_in_flight"] = None
         # ONE atomic save: cycle completion, its pending evaluation, the stop
         # disposition and the crash count move together — while preserving
         # any operator request filed during the cycle (generation guard).
-        self._pending_gen = self.store.commit_cycle(
+        gen, effective = self.store.commit_cycle(
             self.state, None if uncertain else trigger, self._pending_gen
         )
+        self._pending_gen = gen
+        if not uncertain and effective != trigger:
+            # The operator filed a newer request during the cycle: it wins.
+            # Never evaluate our local trigger against their generation —
+            # return to loop-top admission and consume theirs.
+            self._log(
+                "pending-superseded",
+                f"cycle trigger {trigger} yields to operator request {effective}",
+            )
+            return False
         if uncertain:
             # The executor's turn ended without confirmed settlement: our
             # stop ladder signaled it, it died by signal (external kill, the

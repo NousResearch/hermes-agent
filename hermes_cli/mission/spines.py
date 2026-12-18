@@ -256,51 +256,69 @@ def stop_daemon(store: MissionStore) -> bool:
     untrustworthy identity is never signaled, and the pidfile is kept with
     a reported failure when death cannot be confirmed.
     """
+    entry = _pidfile_entry(store)
+    birth = entry.get("birth") if entry else None
     pid = daemon_pid(store)  # full identity verification
     if pid is None:
-        # not verifiably ours: never signal, keep the pidfile for inspection
+        # not verifiably ours (dead, recycled, or unreachable): never
+        # signal; keep the pidfile for inspection
         return False
     import os
     import signal as signal_module
 
-    def dead() -> bool:
-        # Probe the process itself: only a verifiable "gone" (no such
-        # process, or an exited zombie awaiting reaping) counts as death.
-        # Anything unreachable (AccessDenied) means unknown — never
-        # confirmed.
+    def status() -> str:
+        """Three-way probe: "dead" (verifiably gone: no such process, or an
+        exited zombie), "gone" (the pid lives but no longer carries OUR
+        identity — recycled), or "ours" (still verifiably this supervisor).
+        Unreachable state (AccessDenied) is "unknown" — never conflated
+        with death."""
         import psutil
 
         try:
-            return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+            proc = psutil.Process(pid)
+            if proc.status() == psutil.STATUS_ZOMBIE:
+                return "dead"
+            # pid alive: is it still OUR process (birth + argv)?
+            if birth is None or proc.create_time() != birth:
+                return "gone"
+            argv = proc.cmdline()
+            if "mission" not in argv or "supervise" not in argv:
+                return "gone"
+            if str(store.root) not in argv:
+                return "gone"
+            return "ours"
         except psutil.NoSuchProcess:
-            return True
+            return "dead"
         except psutil.AccessDenied:
-            return False  # alive but unreachable: unknown
+            return "unknown"
 
     stopped = False
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.kill(pid, signal_module.SIGTERM)
     for _ in range(30):
-        if dead() or daemon_pid(store) is None:
-            # gone, or the pid no longer carries OUR identity (recycled):
-            # either way the supervisor we targeted is dead — never signal
-            # the replacement
+        probe = status()
+        if probe in ("dead", "gone"):
+            # verifiably gone, or the pid changed hands (recycled): either
+            # way the supervisor we targeted is dead — never signal again
             stopped = True
+            break
+        if probe == "unknown":
+            # unreachable identity (e.g. AccessDenied): death NOT confirmed
             break
         time.sleep(1)
     if not stopped:
-        # identity re-verified under the same check daemon_pid uses: only a
-        # process that is STILL verifiably ours may receive SIGKILL
-        if daemon_pid(store) == pid:
+        # only a process that is STILL verifiably ours may receive SIGKILL
+        if status() == "ours":
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, signal_module.SIGKILL)
             for _ in range(10):
-                if dead() or daemon_pid(store) is None:
+                probe = status()
+                if probe in ("dead", "gone"):
                     stopped = True
                     break
+                if probe == "unknown":
+                    break
                 time.sleep(1)
-        else:
-            stopped = True  # the pid changed hands: ours is gone
     if stopped:
         (store.run / "pid").unlink(missing_ok=True)
         return True

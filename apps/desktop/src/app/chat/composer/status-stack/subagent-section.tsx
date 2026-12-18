@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 
 import { SubagentRow } from '@/app/agents'
+import { stopPendingText } from '@/components/assistant-ui/tool/delegate-model'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { StatusRow } from '@/components/chat/status-row'
 import { StatusSection } from '@/components/chat/status-section'
@@ -11,7 +12,7 @@ import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import type { SubagentPopoverTask } from '@/store/session-subagent-summary'
-import { $subagentsBySession, type SubagentProgress } from '@/store/subagents'
+import { $subagentsBySession, isSubagentStillRunning, type SubagentProgress } from '@/store/subagents'
 
 import { SubagentControls } from './subagent-controls'
 import { SubagentTranscript } from './subagent-transcript'
@@ -100,6 +101,15 @@ function ElapsedSince({ startedAt }: { startedAt: number }) {
   )
 }
 
+/** The stopping / overdue label reads the clock itself: an unchanged roster never re-renders the section. */
+function StopPendingLine({ stopRequestedAt }: { stopRequestedAt: number }) {
+  const { t } = useI18n()
+  const [nowMs, setNowMs] = useState(Date.now)
+  useViewedInterval(() => setNowMs(Date.now()), 1000, true)
+
+  return <>{stopPendingText(stopRequestedAt, nowMs, t.agents)}</>
+}
+
 function LiveSubagentDetailRow({ detail }: { detail: SubagentProgress }) {
   const [nowMs, setNowMs] = useState(Date.now)
   useViewedInterval(() => setNowMs(Date.now()), 1000, true)
@@ -114,7 +124,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
   // The branch each child works on, from the conversation's checkout record (`session.worktrees`).
   // Polled here too: the coding row (and its chip) is hidden while the chat's own folder is no checkout.
   const worktrees = useSessionWorktrees(sessionId)
-  const live = items.filter(item => item.status === 'running' || item.status === 'queued')
+  const live = items.filter(isSubagentStillRunning)
   const seeds = live.length === 0 && seedCount > 0 ? seedRowModels(sessionId, seedCount, seedTasks) : []
   const [selected, setSelected] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
@@ -132,7 +142,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
     expanded?: boolean
     goal: string
     id: string
-    line: string
+    line: ReactNode
     onActivate?: () => void
     startedAt?: number
     status: 'queued' | 'running'
@@ -180,7 +190,10 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
       expanded: selected === item.id,
       goal: item.goal,
       id: item.id,
-      line: item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity),
+      // A stop the worker has not honoured yet outranks its last activity: that activity is what it is stuck in.
+      line: item.stopRequestedAt ? (
+        <StopPendingLine stopRequestedAt={item.stopRequestedAt} />
+      ) : item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity),
       onActivate: () => setSelected(selected === item.id ? null : item.id),
       startedAt: item.startedAt,
       status: item.status === 'queued' ? 'queued' : 'running'

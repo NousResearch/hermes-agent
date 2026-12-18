@@ -141,6 +141,44 @@ def _close_subagent_steering(subagent_id: str, agent: Any) -> Optional[str]:
             return None
         return pending if isinstance(pending, str) and pending.strip() else None
 
+def note_stop_requested(subagent_id: Any, agent: Any) -> None:
+    """Stamp the first accepted stop on this child's live record. A stop is cooperative: a tool that ignores
+    cancellation keeps the worker (and this record) alive, so the record must say a stop is pending and since
+    when; the worker's own cleanup removes the record. Exact agent identity: a recycled id is never stamped."""
+    with _active_subagents_lock:
+        record = _active_subagents.get(subagent_id) if isinstance(subagent_id, str) else None
+        if record is not None and record.get("agent") is agent:
+            record.setdefault("stop_requested_at", time.time())
+
+def stop_requested_at_of(subagent_id: Any, agent: Any) -> Optional[float]:
+    """Epoch seconds of the first accepted stop on this exact child's live record, else None."""
+    with _active_subagents_lock:
+        record = _active_subagents.get(subagent_id) if isinstance(subagent_id, str) else None
+        stamp = record.get("stop_requested_at") if record is not None and record.get("agent") is agent else None
+    return stamp if isinstance(stamp, (int, float)) else None
+
+def tool_workers_running(agent: Any) -> bool:
+    """True while one of *agent*'s tool worker threads has not exited. ``_registered_tool_worker`` drops a tid
+    only when the worker itself returns, so a call the loop gave up on (abandoned after a stop) stays counted."""
+    workers, lock = getattr(agent, "_tool_worker_threads", None), getattr(agent, "_tool_worker_threads_lock", None)
+    if not isinstance(workers, set) or lock is None:  # agents built without __init__ track nothing
+        return False
+    with lock:
+        return bool(workers)
+
+def hold_for_worker_exit(subagent_id: Any, agent: Any) -> bool:
+    """The child's loop settled but a tool worker ignored the stop: keep its live record (marked
+    ``cleanup: pending``) so every roster still shows it, and continue/resume stay blocked, until that
+    worker exits. Exact agent identity: a recycled id is never held."""
+    with _active_subagents_lock:
+        record = _active_subagents.get(subagent_id) if isinstance(subagent_id, str) else None
+        if record is None or record.get("agent") is not agent:
+            return False
+        now = time.time()
+        record.setdefault("stop_requested_at", now)
+        record.update(cleanup="pending", settled_at=now, accepting_steer=False)
+        return True
+
 def interrupt_subagent(subagent_id: str) -> bool:
     """Request that one running subagent stop at its next iteration boundary
     (cooperative: the flag propagates to in-flight tools and recurses into
@@ -152,10 +190,13 @@ def interrupt_subagent(subagent_id: str) -> bool:
         return False
     agent._delegate_stop_requested = True  # read where a run that never started settles its record
     try:
-        return bool(request_hard_interrupt(agent, f"Interrupted via TUI ({subagent_id})"))
+        accepted = bool(request_hard_interrupt(agent, f"Interrupted via TUI ({subagent_id})"))
     except Exception as exc:
         logger.debug("interrupt_subagent(%s) failed: %s", subagent_id, exc)
         return False
+    if accepted:
+        note_stop_requested(subagent_id, agent)
+    return accepted
 
 def _subagent_transport_matches(record, transport) -> bool:
     """Authority follows the owning session's LIVE transport slot, read at check time.
@@ -297,6 +338,11 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
             "status": r.get("status"),
             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
             "accepting_steer": bool(r.get("accepting_steer", False)),
+            # Set once a stop was accepted: the child is still live because its worker has not exited yet.
+            **({"stop_requested_seconds_ago": round(time.time() - r["stop_requested_at"], 1)}
+               if isinstance(r.get("stop_requested_at"), (int, float)) else {}),
+            # Its run already reported; only a tool worker that ignored the stop is still alive.
+            **({"cleanup": "pending"} if r.get("cleanup") == "pending" else {}),
             "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None),
         })
     from agent.subagents.auto_resume import waiting_entries

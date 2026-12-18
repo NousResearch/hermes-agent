@@ -2908,6 +2908,18 @@ export const deOverrides = {
     steerPlaceholder: 'Anweisungen für diesen Subagent',
     steerQueued: 'Für den nächsten Checkpoint eingereiht',
     stopRequested: 'Stopp angefordert',
+    stopping: 'Wird gestoppt – wartet, bis der aktuelle Schritt endet',
+    stopLeftRunning:
+      'Gestoppt, bevor der aktuelle Schritt endete; dieser Schritt kann noch von selbst abschließen',
+    stopOverdue: seconds => `Stoppt noch nach ${seconds} s: Der aktuelle Schritt ist nicht beendet`,
+    stopReceipt: (succeeded, failed, skipped, unknown) =>
+      `Gestoppt – erfolgreich: ${succeeded}, fehlgeschlagen: ${failed}, nicht gestartet: ${skipped}, Ergebnis unbekannt: ${unknown}. Nichts wurde rückgängig gemacht.`,
+    stopCallsSucceeded: 'Erfolgreich',
+    stopReceiptEvidence: 'Aufgezeichnete Aufrufe öffnen',
+    stopCallsFailed: 'Fehlgeschlagen',
+    stopCallsUnknown: 'Unbekannt',
+    stopCallsSkipped: 'Nicht gestartet',
+    stopCallsOmitted: (omitted, listed) => `${omitted} frühere Aufrufe sind oben gezählt, aber nicht aufgeführt (die letzten ${listed} sind es)`,
     requestRejected: 'Der Subagent hat die Anfrage nicht angenommen',
     delegation: index => `Delegation ${index}`,
     workers: count => `${count} Worker`,

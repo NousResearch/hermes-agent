@@ -2466,6 +2466,18 @@ export const en: Translations = {
     steerPlaceholder: 'Instructions for this subagent',
     steerQueued: 'Queued for the next checkpoint',
     stopRequested: 'Stop requested',
+    stopping: 'Stopping — waiting for its current step to exit',
+    stopLeftRunning:
+      'Stopped before its current step exited; that step may still finish on its own',
+    stopOverdue: seconds => `Still stopping after ${seconds}s: its current step has not exited`,
+    stopReceipt: (succeeded, failed, skipped, unknown) =>
+      `Stopped — succeeded: ${succeeded}, failed: ${failed}, not started: ${skipped}, outcome unknown: ${unknown}. Nothing was undone.`,
+    stopCallsSucceeded: 'Succeeded',
+    stopReceiptEvidence: 'Open its recorded calls',
+    stopCallsFailed: 'Failed',
+    stopCallsUnknown: 'Unknown',
+    stopCallsSkipped: 'Not started',
+    stopCallsOmitted: (omitted, listed) => `${omitted} earlier calls are counted above but not listed (the latest ${listed} are)`,
     requestRejected: 'The subagent did not accept the request',
     delegation: index => `Delegation ${index}`,
     workers: count => `${count} workers`,

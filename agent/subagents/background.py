@@ -29,6 +29,7 @@ from agent.daemon_pool import DaemonThreadPoolExecutor
 from tools.context import propagate_context_to_thread
 from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
+from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
 from agent.subagents.redaction import redact_child_result, redact_completion_event
 
@@ -696,6 +697,11 @@ def failed_delegations_for_session(
     with _DB_LOCK, _ledger() as store:
         rows = store.coordination.list_finished_delegations(
             origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id, limit=limit, now=now)
+    return failed_delegation_rows(rows, limit=limit)
+
+
+def failed_delegation_rows(rows, *, limit: int = 20) -> list[dict[str, Any]]:
+    """Project the caller's profile-scoped finished rows without opening another store."""
     failed: list[dict[str, Any]] = []
     for row in rows:
         delegation_id, state, dispatched_at, completed_at = row.delegation_id, row.state, row.dispatched_at, row.completed_at
@@ -718,7 +724,9 @@ def failed_delegations_for_session(
                 # ``goals`` is the whole call's list (split units store it too); task_index indexes it.
                 "goal": str((goals[index] if 0 <= index < len(goals) else goals[0]) or ""),
                 "error": str(error) if error else None,
-                "dispatched_at": dispatched_at, "completed_at": completed_at})
+                "dispatched_at": dispatched_at, "completed_at": completed_at,
+                # A stopped task keeps its receipt and its recorded calls after the live roster forgets it.
+                **{k: entry[k] for k in ("stop_receipt", "child_session_id") if entry.get(k)}})
     return failed[:limit]
 
 

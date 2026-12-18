@@ -2465,6 +2465,18 @@ export const zhOverrides = {
     steerPlaceholder: '此子代理的指令',
     steerQueued: '已排队，等待下一个检查点',
     stopRequested: '已请求停止',
+    stopping: '正在停止 — 等待当前步骤结束',
+    stopLeftRunning:
+      '在当前步骤结束前已停止；该步骤仍可能自行完成',
+    stopOverdue: seconds => `${seconds} 秒后仍在停止：当前步骤尚未结束`,
+    stopReceipt: (succeeded, failed, skipped, unknown) =>
+      `已停止 — 成功：${succeeded}，失败：${failed}，未开始：${skipped}，结果未知：${unknown}。没有撤销任何操作。`,
+    stopCallsSucceeded: '成功',
+    stopReceiptEvidence: '打开其记录的调用',
+    stopCallsFailed: '失败',
+    stopCallsUnknown: '未知',
+    stopCallsSkipped: '未开始',
+    stopCallsOmitted: (omitted, listed) => `另有 ${omitted} 个更早的调用已计入上方统计但未列出（仅列出最近 ${listed} 个）`,
     requestRejected: '子代理未接受请求',
     delegation: index => `派发 ${index}`,
     workers: count => `${count} 个工作单元`,

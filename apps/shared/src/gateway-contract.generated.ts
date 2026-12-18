@@ -2676,6 +2676,8 @@ export interface SubagentSnapshot {
   tool_count?: number | null
   last_tool?: string | null
   accepting_steer?: boolean | null
+  stop_requested_at?: number | null
+  cleanup?: 'pending' | null
   child_session_id?: string | null
 }
 /** Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` / ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal. */
@@ -2689,6 +2691,24 @@ export interface FailedDelegation {
   error?: string | null
   dispatched_at?: number | null
   completed_at?: number | null
+  stop_receipt?: SubagentStopReceipt | null
+  child_session_id?: string | null
+}
+/** ``agent/subagents/stop_receipt.py::stop_receipt``: a stopped child's tool calls by recorded outcome. ``succeeded`` is the tool's own report (returned without an error), not an independent effect check. */
+export interface SubagentStopReceipt {
+  succeeded: number
+  failed: number
+  skipped: number
+  unknown: number
+  calls?: SubagentStopReceiptCall[]
+  omitted?: number | null
+}
+/** One call behind a stop-receipt count. ``target`` is the call's sanitized side-effect target (a path). */
+export interface SubagentStopReceiptCall {
+  tool: string
+  outcome: 'succeeded' | 'failed' | 'skipped' | 'unknown'
+  call_id: string
+  target?: string | null
 }
 export interface SubagentRosterResult {
   sessions?: SubagentRosterEntry[]
@@ -6772,6 +6792,9 @@ export interface SubagentEventPayload {
   summary?: string | null
   duration_seconds?: number | null
   tool_preview?: string | null
+  stop_receipt?: SubagentStopReceipt | null
+  cleanup?: 'pending' | null
+  stop_requested_at?: number | null
 }
 /** ``agent/subagents/results.py::_extract_output_tail`` row. */
 export interface SubagentOutputTailEntry {

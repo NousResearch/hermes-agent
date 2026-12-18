@@ -2241,6 +2241,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     steerPlaceholder: string
     steerQueued: string
     stopRequested: string
+    stopping: string
+    stopLeftRunning: string
+    stopOverdue: (seconds: number) => string
+    stopReceipt: (succeeded: number, failed: number, skipped: number, unknown: number) => string
+    stopCallsSucceeded: string
+    stopReceiptEvidence: string
+    stopCallsFailed: string
+    stopCallsUnknown: string
+    stopCallsSkipped: string
+    stopCallsOmitted: (omitted: number, listed: number) => string
     requestRejected: string
     delegation: (index: number) => string
     workers: (count: number) => string

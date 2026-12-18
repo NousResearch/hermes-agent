@@ -21,7 +21,7 @@ from agent.subagents.config import _get_max_async_children
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, describe_subagent_failure, format_batch_tag,
 )
-from agent.subagents.registry import _capture_gateway_steer_authority
+from agent.subagents.registry import _capture_gateway_steer_authority, note_stop_requested
 from agent.subagents.results import _finalize_child_results
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -167,9 +167,13 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
 
     def _entry_of(future, idx):
         if not future.done():
-            return _fabricated_entry(
-                idx, "interrupted", "Parent agent interrupted — child did not finish in time", _child_by_index.get(idx),
-            )
+            # The interrupt reached the child but its worker has not exited (a tool ignoring cancellation):
+            # the live record keeps saying so until that worker's own cleanup closes it. Its late result is
+            # never read, so the parent gets this one entry only.
+            child = _child_by_index.get(idx)
+            note_stop_requested(getattr(child, "_subagent_id", None), child)
+            return {**_fabricated_entry(idx, "interrupted", "Parent agent interrupted — child did not finish in time",
+                                        child), "cleanup": "pending"}
         try:
             return future.result()
         except Exception as exc:

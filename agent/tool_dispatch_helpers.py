@@ -433,6 +433,20 @@ def _normalize_tool_call_id(tool_call_id: Any) -> Any:
     return tool_call_id
 
 
+def record_call_outcome(agent: Any, tool_call_id: Any, name: str, arguments: Any, result: Any, *,
+                        failed: bool, effect_disposition: str | None = None) -> None:
+    """Hand one call's outcome to the agent's recorder (``_call_outcome_recorder``, set on delegated children)
+    when its result row is built: from the raw result, before untrusted-data wrapping, and before a later
+    compression can rewrite or drop that row. Best-effort: a recorder failure never touches the turn."""
+    recorder = getattr(agent, "_call_outcome_recorder", None)
+    if callable(recorder):
+        try:
+            recorder(_normalize_tool_call_id(tool_call_id), name, arguments, result,
+                     failed=failed, effect_disposition=effect_disposition)
+        except Exception:  # health: allow BLE001 -- best-effort receipt bookkeeping must never fail the tool turn
+            logger.debug("call outcome recorder failed for %s", name, exc_info=True)
+
+
 def make_tool_result_message(
     name: str,
     content: Any,

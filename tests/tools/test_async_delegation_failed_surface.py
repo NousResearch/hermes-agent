@@ -165,3 +165,20 @@ def test_other_sessions_and_old_failures_stay_out():
 
     assert ad.failed_delegations_for_session("ui-1", "agent-1") == []
     assert ad.failed_delegations_for_session() == []
+
+
+def test_a_stopped_task_keeps_its_receipt_and_recorded_calls_after_the_roster_forgets_it():
+    """The Desktop card rebuilds a stopped child's receipt and its 'Open its recorded calls' link from this row
+    once the live roster drops the child (it exited, a new turn pruned it, or the renderer reloaded)."""
+    receipt = {"succeeded": 1, "failed": 0, "skipped": 1, "unknown": 1,
+               "calls": [{"call_id": "c1", "tool": "write_file", "outcome": "succeeded", "target": "a.txt"}]}
+    _delegation("d-stop", status="completed", is_batch=True, task_indexes=[0, 1], goals=["wedge a", "wedge b"],
+                result={"results": [{"task_index": 0, "status": "interrupted", "stop_receipt": receipt,
+                                     "child_session_id": "child-sess-a"},
+                                    {"task_index": 1, "status": "completed", "summary": "ok"}]})
+
+    [row] = ad.failed_delegations_for_session("ui-1")
+    assert (row["goal"], row["status"], row["child_session_id"]) == ("wedge a", "interrupted", "child-sess-a")
+    assert row["stop_receipt"] == receipt
+    from tui_gateway.contracts.profiles_vault_complete_foreign_subagents import FailedDelegation
+    assert FailedDelegation.model_validate(row).stop_receipt.succeeded == 1

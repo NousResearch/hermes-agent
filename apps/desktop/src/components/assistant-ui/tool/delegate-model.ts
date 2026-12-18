@@ -1,5 +1,5 @@
 import { firstStringField, normalize } from '@/lib/text'
-import type { SubagentProgress, SubagentStatus } from '@/store/subagents'
+import { asStopReceipt, type StopReceipt, type SubagentProgress, type SubagentStatus } from '@/store/subagents'
 
 import { numberValue, parseMaybeObject } from './fallback-model'
 
@@ -22,6 +22,11 @@ export interface DelegateRow {
   /** The child's own session id, when it reported one — opens its window. */
   sessionId?: string
   status: DelegateRowStatus
+  /** The child already reported, but a step that ignored the stop is still running (it may still act). */
+  cleanupPending?: boolean
+  /** Epoch ms of the first accepted stop on a child that is still live. */
+  stopRequestedAt?: number
+  stopReceipt?: StopReceipt
 }
 
 /**
@@ -103,7 +108,9 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
       goal,
       id: `${toolCallId}:${index}`,
       model: entry ? field(entry, 'model') || undefined : undefined,
-      status: entry ? settledRowStatus(field(entry, 'status')) : idle
+      status: entry ? settledRowStatus(field(entry, 'status')) : idle,
+      ...(entry && field(entry, 'cleanup') === 'pending' ? { cleanupPending: true } : {}),
+      ...(entry && asStopReceipt(entry.stop_receipt) ? { stopReceipt: asStopReceipt(entry.stop_receipt) } : {})
     }
   })
 }
@@ -116,7 +123,10 @@ function fromSubagent(live: SubagentProgress, fallbackId: string, fallbackGoal: 
     id: live.id || fallbackId,
     model: live.model,
     sessionId: live.sessionId,
-    status: live.status
+    status: live.status,
+    stopReceipt: live.stopReceipt,
+    stopRequestedAt: live.stopRequestedAt,
+    ...(live.cleanupPending ? { cleanupPending: true } : {})
   }
 }
 
@@ -149,13 +159,15 @@ const sameDelegation = (childDelegationId: string | undefined, callDelegationId:
 export function mergeDelegateRows(
   rows: readonly DelegateRow[],
   live: readonly SubagentProgress[],
-  toolCallId = ''
+  toolCallId = '',
+  stopped: readonly SubagentProgress[] = []
 ): DelegateRow[] {
-  if (live.length === 0) {
+  if (live.length === 0 && stopped.length === 0) {
     return [...rows]
   }
 
-  const unclaimed = [...live]
+  // Cached receipts are history, not candidates for an unrelated new call's goal or order fallback.
+  const unclaimed = [...live, ...stopped]
 
   const claim = (predicate: (candidate: SubagentProgress) => boolean): SubagentProgress | undefined => {
     const index = unclaimed.findIndex(predicate)
@@ -182,7 +194,7 @@ export function mergeDelegateRows(
   // A child stamped with another call's delegation id is never this row's. A
   // child with no id (its batch had no live-transcript id) stays fuzzy-joinable.
   const ours = (row: DelegateRow, c: SubagentProgress): boolean =>
-    !row.delegationId || !c.delegationId || sameDelegation(c.delegationId, row.delegationId)
+    row.delegationId && c.delegationId ? sameDelegation(c.delegationId, row.delegationId) : !stopped.includes(c)
 
   const byGoal = rows.map(
     (row, index) =>
@@ -193,10 +205,53 @@ export function mergeDelegateRows(
 
   return rows.map((row, index) => {
     const matched =
-      byGoal[index] ?? (sameShape ? claim(c => ours(row, c) && c.taskIndex === index) : undefined)
+      byGoal[index] ??
+      (sameShape ? claim(c => !stopped.includes(c) && ours(row, c) && c.taskIndex === index) : undefined)
 
     return matched ? fromSubagent(matched, row.id, row.goal) : row
   })
 }
 
 export const isDelegateRowLive = (status: DelegateRowStatus): boolean => status === 'running' || status === 'queued'
+
+/** A stop that has not finished yet reads as overdue after this long. */
+const STOP_OVERDUE_MS = 30_000
+
+interface StopCopy {
+  stopOverdue: (seconds: number) => string
+  stopping: string
+}
+
+/** The line a live child shows once a stop was accepted but its worker has not exited. */
+export function stopPendingText(stopRequestedAt: number, nowMs: number, copy: StopCopy): string {
+  const waited = nowMs - stopRequestedAt
+
+  return waited >= STOP_OVERDUE_MS ? copy.stopOverdue(Math.floor(waited / 1000)) : copy.stopping
+}
+
+interface ReceiptCopy {
+  stopCallsSucceeded: string
+  stopCallsFailed: string
+  stopCallsSkipped: string
+  stopCallsUnknown: string
+}
+
+/** The calls behind each count, one line per outcome, e.g. ["Succeeded: write_file (a.txt)", "Unknown: rig_wedge"]. */
+export function stopReceiptDetail(receipt: StopReceipt, copy: ReceiptCopy): string[] {
+  const groups: [StopReceipt['calls'][number]['outcome'], string][] = [
+    ['succeeded', copy.stopCallsSucceeded],
+    ['failed', copy.stopCallsFailed],
+    ['unknown', copy.stopCallsUnknown],
+    ['skipped', copy.stopCallsSkipped]
+  ]
+
+  return groups
+    .map(([outcome, label]) => {
+      const calls = receipt.calls.filter(call => call.outcome === outcome)
+
+      return calls.length
+        ? `${label}: ${calls.map(call => (call.target ? `${call.tool} (${call.target})` : call.tool)).join(', ')}`
+        : ''
+    })
+    .filter(Boolean)
+}

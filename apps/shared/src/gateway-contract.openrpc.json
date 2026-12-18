@@ -20146,6 +20146,29 @@
             ],
             "default": null,
             "title": "Completed At"
+          },
+          "stop_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubagentStopReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "child_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Child Session Id"
           }
         },
         "required": [
@@ -48768,6 +48791,42 @@
             ],
             "default": null,
             "title": "Tool Preview"
+          },
+          "stop_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubagentStopReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "cleanup": {
+            "anyOf": [
+              {
+                "const": "pending",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cleanup"
+          },
+          "stop_requested_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stop Requested At"
           }
         },
         "required": [
@@ -49076,6 +49135,31 @@
             "default": null,
             "title": "Accepting Steer"
           },
+          "stop_requested_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stop Requested At"
+          },
+          "cleanup": {
+            "anyOf": [
+              {
+                "const": "pending",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cleanup"
+          },
           "child_session_id": {
             "anyOf": [
               {
@@ -49167,6 +49251,99 @@
           "text"
         ],
         "title": "SubagentSteerResult",
+        "type": "object"
+      },
+      "SubagentStopReceipt": {
+        "additionalProperties": false,
+        "description": "``agent/subagents/stop_receipt.py::stop_receipt``: a stopped child's tool calls by recorded outcome.\n``succeeded`` is the tool's own report (returned without an error), not an independent effect check.",
+        "properties": {
+          "succeeded": {
+            "title": "Succeeded",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "unknown": {
+            "title": "Unknown",
+            "type": "integer"
+          },
+          "calls": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SubagentStopReceiptCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
+          "omitted": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Omitted"
+          }
+        },
+        "required": [
+          "succeeded",
+          "failed",
+          "skipped",
+          "unknown"
+        ],
+        "title": "SubagentStopReceipt",
+        "type": "object"
+      },
+      "SubagentStopReceiptCall": {
+        "additionalProperties": false,
+        "description": "One call behind a stop-receipt count. ``target`` is the call's sanitized side-effect target (a path).",
+        "properties": {
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "skipped",
+              "unknown"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "call_id": {
+            "title": "Call Id",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target"
+          }
+        },
+        "required": [
+          "tool",
+          "outcome",
+          "call_id"
+        ],
+        "title": "SubagentStopReceiptCall",
         "type": "object"
       },
       "SubagentTailResult": {

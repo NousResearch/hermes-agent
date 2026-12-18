@@ -11,7 +11,8 @@ method = _registry.method
 
 _SUBAGENT_SNAPSHOT_FIELDS = (
     "subagent_id", "parent_id", "depth", "goal", "delegation_id", "model",
-    "started_at", "status", "tool_count", "last_tool", "accepting_steer",
+    "started_at", "status", "tool_count", "last_tool", "accepting_steer", "stop_requested_at",
+    "cleanup",
 )
 _SUBAGENT_TAIL_BYTES = 16384
 
@@ -213,6 +214,9 @@ def _(rid, params):
             found = bool(request_hard_interrupt(agent, f"Interrupted via TUI ({subagent_id})"))
         except Exception:
             logger.debug("subagent interrupt failed", exc_info=True)
+    if found:
+        from agent.subagents.registry import note_stop_requested
+        note_stop_requested(subagent_id, agent)
     return _ok(rid, {"found": found, "subagent_id": subagent_id})
 
 

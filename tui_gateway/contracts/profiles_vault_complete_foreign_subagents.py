@@ -18,6 +18,7 @@ from hermes_cli.profile_provision import ProfileCreateReceipt
 from .base import JsonValue, Params, Result, WireEnum
 from .common import OpenModel, ProfileParams, SessionParams, SubagentStatus
 from .config_free_tier_control import ModelOptionProvider
+from .events import SubagentStopReceipt
 from .registry import method
 
 # ── completions / paste / model keys (methods_complete) ───────────────────────────────────────
@@ -712,6 +713,12 @@ class SubagentSnapshot(Result):
     tool_count: int | None = None
     last_tool: str | None = None
     accepting_steer: bool | None = None
+    #: Epoch seconds of the first accepted stop. Set means the stop was accepted but the child's worker has not
+    #: exited yet (a tool ignoring cancellation); the row disappears once that worker's cleanup finishes.
+    stop_requested_at: float | None = None
+    #: ``pending`` once the child's run settled (its completion already reported) while a tool worker that
+    #: ignored the stop is still alive; the row leaves the roster when that worker exits.
+    cleanup: Literal["pending"] | None = None
     #: The child's own stored session (``session.transcript`` reads it by ``subagent_id``); None until it has one.
     child_session_id: str | None = None
 
@@ -726,6 +733,9 @@ class FailedDelegation(Result):
     error: str | None = None
     dispatched_at: float | None = None
     completed_at: float | None = None
+    #: A stopped task's receipt and the child session holding its recorded calls (outlive the live roster).
+    stop_receipt: SubagentStopReceipt | None = None
+    child_session_id: str | None = None
 
 
 class SubagentListResult(Result):

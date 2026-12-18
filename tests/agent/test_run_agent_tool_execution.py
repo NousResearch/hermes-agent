@@ -353,6 +353,57 @@ class TestRetryAfterCap:
 class TestConcurrentToolExecution:
     """Tests for _execute_tool_calls_concurrent and dispatch logic."""
 
+    def test_stop_receipt_tells_abandoned_running_from_never_started_and_real_failure(self, agent, monkeypatch):
+        """Stop lands mid-batch: a call still running when the executor gives up is ``unknown``
+        (it may yet take effect), a queued call no worker ever started is ``skipped``, and a call
+        that returned its own error is ``failed``."""
+        import agent.tool_executor as te
+        from tests.waiting import wait_until
+        from agent.subagents.stop_receipt import CallOutcomeLedger
+        from tools.context import is_interrupted
+
+        monkeypatch.setattr(te, "_MAX_TOOL_WORKERS", 2)  # the third call has to queue
+        agent._call_outcome_recorder = ledger = CallOutcomeLedger()
+        started = {"wedge": threading.Event(), "polite": threading.Event()}
+        release = threading.Event()
+        ran = []
+
+        def controlled_tool(name, args, task_id, **kwargs):
+            q = args.get("q")
+            ran.append(q)
+            if q == "wedge":  # ignores cancellation and outlives the 3 s stop wait
+                started["wedge"].set()
+                release.wait(30)
+                return json.dumps({"result": "late"})
+            if q == "polite":  # notices the stop and reports its own failure
+                started["polite"].set()
+                wait_until(is_interrupted, timeout=10)
+                return json.dumps({"success": False, "error": "stopped before writing"})
+            return json.dumps({"result": q})
+
+        calls = [_mock_tool_call(name="web_search", arguments=json.dumps({"q": q}), call_id=f"c_{q}")
+                 for q in ("wedge", "polite", "queued")]
+        messages = []
+        with patch("tools.calls.handle_function_call", side_effect=controlled_tool):
+            runner = threading.Thread(
+                target=agent._execute_tool_calls_concurrent,
+                args=(_mock_assistant_msg(content="", tool_calls=calls), messages, "task-1"), daemon=True)
+            runner.start()
+            try:
+                assert started["wedge"].wait(5) and started["polite"].wait(5)
+                agent.interrupt("stop", tool_reason="user stopped the task")
+                runner.join(20)
+                assert not runner.is_alive()
+            finally:
+                release.set()
+
+        outcomes = {cid: lines[0][2] for cid, lines in ledger.snapshot().items()}
+        assert outcomes == {"c_wedge": "unknown", "c_polite": "failed", "c_queued": "skipped"}
+        assert "queued" not in ran
+        rows = {m["tool_call_id"]: m for m in messages}
+        assert rows["c_wedge"].get("effect_disposition") == "unknown"
+        assert rows["c_queued"].get("effect_disposition") == "none"
+
 
     def test_concurrent_executes_all_tools(self, agent):
         """Concurrent path should execute all tools and append results in order."""

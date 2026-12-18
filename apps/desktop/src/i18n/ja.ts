@@ -1728,6 +1728,18 @@ export const jaOverrides = {
     steerPlaceholder: 'このサブエージェントへの指示',
     steerQueued: '次のチェックポイントで処理します',
     stopRequested: '停止を要求しました',
+    stopping: '停止中 — 現在のステップの終了を待っています',
+    stopLeftRunning:
+      '現在のステップが終了する前に停止しました。そのステップは自然に完了する可能性があります',
+    stopOverdue: seconds => `${seconds} 秒経っても停止中: 現在のステップが終了していません`,
+    stopReceipt: (succeeded, failed, skipped, unknown) =>
+      `停止しました — 成功: ${succeeded}、失敗: ${failed}、未開始: ${skipped}、結果不明: ${unknown}。元に戻された操作はありません。`,
+    stopCallsSucceeded: '成功',
+    stopReceiptEvidence: '記録された呼び出しを開く',
+    stopCallsFailed: '失敗',
+    stopCallsUnknown: '不明',
+    stopCallsSkipped: '未開始',
+    stopCallsOmitted: (omitted, listed) => `それ以前の ${omitted} 件の呼び出しは上の件数に含まれますが一覧にはありません（最新 ${listed} 件のみ表示）`,
     requestRejected: 'サブエージェントが要求を受け付けませんでした',
     delegation: index => `委任 ${index}`,
     workers: count => `${count} ワーカー`,

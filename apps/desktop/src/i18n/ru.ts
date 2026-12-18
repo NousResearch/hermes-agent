@@ -1845,6 +1845,18 @@ export const ruOverrides = {
     steerPlaceholder: 'Инструкции этому субагенту',
     steerQueued: 'В очереди до следующей контрольной точки',
     stopRequested: 'Запрошена остановка',
+    stopping: 'Остановка — ждём завершения текущего шага',
+    stopLeftRunning:
+      'Остановлено до завершения текущего шага; этот шаг ещё может завершиться сам',
+    stopOverdue: seconds => `Всё ещё останавливается через ${seconds} с: текущий шаг не завершился`,
+    stopReceipt: (succeeded, failed, skipped, unknown) =>
+      `Остановлено — успешно: ${succeeded}, с ошибкой: ${failed}, не начато: ${skipped}, результат неизвестен: ${unknown}. Ничего не отменено.`,
+    stopCallsSucceeded: 'Успешно',
+    stopReceiptEvidence: 'Открыть записанные вызовы',
+    stopCallsFailed: 'С ошибкой',
+    stopCallsUnknown: 'Неизвестно',
+    stopCallsSkipped: 'Не начато',
+    stopCallsOmitted: (omitted, listed) => `${omitted} более ранних вызовов учтены выше, но не перечислены (показаны последние ${listed})`,
     requestRejected: 'Субагент не принял запрос',
     delegation: index => `Делегирование ${index}`,
     workers: count => `${count} ${RU_NOUN(count, 'воркер', 'воркера', 'воркеров')}`,

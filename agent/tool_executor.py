@@ -48,7 +48,7 @@ from agent.message_metadata import stamp_data_use
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
-    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
+    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message, record_call_outcome,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
@@ -351,6 +351,7 @@ def _append_skipped_tool_results(
     for tc in tool_calls:
         name = _tc_name(tc)
         result = content.replace("{name}", name)
+        record_call_outcome(agent, _pairing_tool_call_id(tc), name, getattr(getattr(tc, "function", None), "arguments", ""), result, failed=False, effect_disposition="none")
         messages.append(make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none"))
         if hook_error_type is not None:
             _ToolCallRef(name, {}, effective_task_id, (hook_id or _pairing_tool_call_id)(tc), []).emit_post(
@@ -1111,6 +1112,7 @@ def _commit_tool_result(
     pre-persist content for UI previews) or ``None`` when the flush failed (stop the batch).
     """
     function_name, function_args, tool_call_id, effective_task_id = ref.name, ref.args, ref.call_id, ref.task_id
+    record_call_outcome(agent, tool_call_id, function_name, function_args, function_result, failed=is_error or blocked, effect_disposition=effect_disposition)
     from hermes_cli.observability.shared_metrics_harness import observe_tool_outcome
 
     observe_tool_outcome(agent, function_name, is_error)
@@ -1358,7 +1360,7 @@ class _ConcurrentBatch:
                 self.results[i] = _ToolOutcome(pc.ref(effective_task_id), pc.parse_error, 0.0, True, True)
         self.gate = _StartOrderGate(_start_order_gate_timeout(timeout_s))
         self.authorization_gate = _ConcurrentToolAuthorizationGate()
-        self.timed_out_indices: set[int] = set()
+        self.timed_out_indices, self.still_running_indices = set(), set()  # deadline hit / Stop gave up mid-run
 
     def _dispatch_worker(self, index: int, ref: _ToolCallRef, scope_block, start_gate: _WorkerStartOnce) -> Optional[_ToolOutcome]:
         """Run one call through the middleware and synthesize its slot outcome; ``None`` when
@@ -1417,7 +1419,7 @@ class _ConcurrentBatch:
         return _ToolOutcome(ref, result, duration, is_error, blocked, data_use)
 
     def run_worker(self, index: int, start_order: int) -> None:
-        """Worker function executed in a thread."""
+        """Worker function executed in a thread; one picked up after Stop never starts its tool."""
         agent, pc = self.agent, self.parsed_calls[index]
         with _registered_tool_worker(agent) as _worker_tid:
             # An interrupt may have fanned out before our registration; apply it to our tid.
@@ -1426,7 +1428,7 @@ class _ConcurrentBatch:
             _set_worker_activity_callback(agent)
             start_gate = _WorkerStartOnce(self.gate, start_order, pc.name)
             try:
-                outcome = self._dispatch_worker(index, pc.ref(self.effective_task_id), pc.scope_block, start_gate)
+                outcome = None if agent._interrupt_requested else self._dispatch_worker(index, pc.ref(self.effective_task_id), pc.scope_block, start_gate)
                 if outcome is not None:
                     self.results[index] = outcome
             finally:
@@ -1518,6 +1520,7 @@ class _ConcurrentBatch:
             else:
                 # Give running tools a moment to notice the per-thread interrupt and exit gracefully.
                 concurrent.futures.wait(not_done, timeout=3.0)
+                self.still_running_indices = {future_to_index[f] for f in not_done if f in future_to_index and not f.done()}
             return True
 
     def run(self) -> None:
@@ -1542,10 +1545,10 @@ class _ConcurrentBatch:
             executor.shutdown(wait=not abandon_executor, cancel_futures=abandon_executor)
 
 
-def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None) -> tuple[str, float, Optional[str]]:
-    """Synthesize the result for a slot no worker filled (deadline, interrupt, or a thread
-    that never returned), emit its terminal post_tool_call, and return
-    ``(function_result, tool_duration, effect_disposition)``."""
+def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None, running: bool = False) -> tuple[str, float, Optional[str]]:
+    """Synthesize an unfilled slot's result, emit its post_tool_call; ``(function_result, tool_duration, effect_disposition)``.
+    On Stop a worker still ``running`` may yet take effect (``unknown``); an empty slot whose future finished never
+    dispatched (cancelled in the queue, released at the gate, picked up after Stop: ``none``)."""
     if timed_out:
         suffix = f"{timeout_s:.1f}s" if timeout_s is not None else "the configured timeout"
         function_result = f"Error executing tool '{ref.name}': timed out after {suffix}"
@@ -1553,9 +1556,9 @@ def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeou
         tool_duration, effect_disposition = float(timeout_s or 0.0), "unknown"
     elif agent._interrupt_requested:
         why = interrupt_skip_wording(agent)
-        function_result = f"[Tool execution cancelled — {ref.name} was skipped. {why}]"
+        function_result = f"[Tool execution abandoned — {ref.name} was still running; its outcome is unknown. {why}]" if running else f"[Tool execution cancelled — {ref.name} was skipped. {why}]"
         outcome = dict(status="cancelled", error_type="keyboard_interrupt", error_message=f"Tool execution cancelled. {why}")
-        tool_duration, effect_disposition = 0.0, None
+        tool_duration, effect_disposition = 0.0, "unknown" if running else "none"
     else:
         function_result = f"Error executing tool '{ref.name}': thread did not return a result"
         outcome = dict(status="error", error_type="thread_missing_result", error_message=function_result)
@@ -1574,7 +1577,7 @@ def _append_batch_results(agent, messages: list, effective_task_id: str, batch: 
         if r is None:
             ref, is_error, blocked = pc.ref(effective_task_id), True, False
             function_result, tool_duration, effect_disposition = _unfinished_tool_result(
-                agent, ref, timed_out=i in batch.timed_out_indices, timeout_s=batch.timeout_s,
+                agent, ref, timed_out=i in batch.timed_out_indices, timeout_s=batch.timeout_s, running=i in batch.still_running_indices,
             )
         else:
             ref, function_result, tool_duration, is_error, blocked = r.ref, r.result, r.duration, r.is_error, r.blocked
@@ -1786,6 +1789,7 @@ def _skip_remaining_sequential(agent, messages: list, remaining, effective_task_
 def _append_invalid_arguments_result(agent, messages: list, ref: _ToolCallRef, parse_error: str) -> bool:
     """Emit + append the parse-error result for a call whose arguments were not a JSON object."""
     ref.emit_invalid_arguments(agent, parse_error)
+    record_call_outcome(agent, ref.call_id, ref.name, ref.args, parse_error, failed=True)
     messages.append(make_tool_result_message(ref.name, parse_error, ref.call_id))
     return _flush_session_db_after_tool_progress(agent, messages, stage=f"invalid tool arguments {ref.name}")
 

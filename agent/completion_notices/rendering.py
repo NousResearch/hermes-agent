@@ -324,12 +324,38 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
             lines += ["Partial output:", r_summary]
         else:
             lines.append(f"(no summary — status={r_status}" + (f": {r_error}" if r_error else "") + ")")
+        lines += _stop_receipt_lines(r)
         if r_status not in _DONE:
             lines += _auto_resume_lines(r) or _failure_recovery_lines(r)
         if r.get("live_transcript"):
             lines.append(f"Full live transcript (complete tool/assistant trace): {r['live_transcript']}")
         lines += _process_accounting_lines(r)
     return "\n".join(lines)
+
+
+def _stop_receipt_lines(r: dict) -> list:
+    """What a stopped child had done, from its recorded tool outcomes (``stop_receipt.stop_receipt``), and whether
+    its worker was still inside a step when the result was taken. Nothing is rolled back or rerun."""
+    lines, receipt = [], r.get("stop_receipt")
+    if isinstance(receipt, dict):
+        counts = {k: receipt.get(k, 0) for k in ("succeeded", "failed", "skipped", "unknown")}
+        lines.append(f"Stop receipt: {counts['succeeded']} succeeded, {counts['failed']} failed, {counts['skipped']} "
+                     f"never started, {counts['unknown']} unknown (cut off mid-run or no result recorded: check "
+                     "before redoing them). \"Succeeded\" is the tool's own report. Stopping undid nothing.")
+        calls = [c for c in receipt.get("calls") or () if isinstance(c, dict)]
+        for outcome, label in (("succeeded", "succeeded"), ("failed", "failed"), ("unknown", "unknown"),
+                               ("skipped", "never started")):
+            names = [f"{c.get('tool')} ({c['target']})" if c.get("target") else str(c.get("tool"))
+                     for c in calls if c.get("outcome") == outcome]
+            if names:
+                lines.append(f"  {label}: {', '.join(names)}")
+        omitted = receipt.get("omitted")
+        if isinstance(omitted, int) and omitted > 0:
+            lines.append(f"  ({omitted} earlier call(s) counted above but not listed: the receipt lists the latest "
+                         f"{len(calls)})")
+    if r.get("cleanup") == "pending":
+        lines.append("Its worker had not exited when this was reported: the step it was in may still finish on its own.")
+    return lines
 
 
 def _process_accounting_lines(r: dict) -> list:

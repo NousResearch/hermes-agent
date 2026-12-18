@@ -18,12 +18,14 @@ from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
 from dataclasses import dataclass, field
 from tools.builtin.files import state as file_state
+from agent.memory_provider import spawn_context_thread
 from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
 from agent.subagents.progress import _quiet, _resolve_workspace_hint, _safe_progress
 from agent.subagents.registry import (
     _capture_gateway_steer_authority, _close_subagent_steering, _mark_subagent_resumable, _register_subagent,
-    _unregister_subagent,
+    _unregister_subagent, hold_for_worker_exit, stop_requested_at_of, tool_workers_running,
 )
+from agent.subagents.stop_receipt import CallOutcomeLedger, stop_receipt
 from agent.subagents.results import (
     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
 )
@@ -589,6 +591,21 @@ def _defer_close_after_timeout(child: Any, child_future: Any, *, cleanup: Any = 
     _resweep_timer.daemon = True
     _resweep_timer.start()
 
+_WORKER_EXIT_POLL_SECONDS = 0.5
+
+
+def _after_tool_workers_exit(child: Any, then: Any) -> None:
+    """Run *then* once every tool worker of *child* has returned. A worker that ignores cancellation cannot be
+    joined or killed from here (a thread has no safe kill), so a daemon watcher waits it out; the parent never
+    blocks on it, and a worker that never returns keeps its record live until process exit."""
+    def _wait() -> None:
+        while tool_workers_running(child):
+            time.sleep(_WORKER_EXIT_POLL_SECONDS)
+        with _quiet("Late subagent cleanup failed: %s"):
+            then()
+
+    spawn_context_thread(_wait, name="subagent-worker-exit").start()
+
 def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
     """Lease a credential from the child's pool (if any) and bind it; ``(pool, lease_id)``. The bound entry must
     serve the child's endpoint: on a mixed same-provider pool the least-leased pick may target another host, so it is
@@ -807,6 +824,13 @@ def _build_result_entry(
             entry["usage_limit"] = result["usage_limit"]
     elif interrupt_note:
         entry["error"] = interrupt_note
+    if result.get("interrupted", False):
+        ledger = getattr(child, "_call_outcome_recorder", None)
+        entry["stop_receipt"] = stop_receipt(result.get("messages") or [],
+                                             ledger if isinstance(ledger, CallOutcomeLedger) else None)
+        entry["child_session_id"] = str(getattr(child, "session_id", "") or "") or None  # its recorded calls
+        if tool_workers_running(child):
+            entry["cleanup"] = "pending"  # a step that ignored the stop is still running; it may still act
 
     # Schema-validation outcome — emitted ONLY when a schema was requested, so
     # legacy (schema-less) payloads keep their exact shape.
@@ -1089,6 +1113,9 @@ class _ChildRun:
         task_text = self.goal if resume else _brief
         user_message: Any = _build_child_goal_message(task_text, _images, child) if _images else task_text
 
+        # Each call's outcome is classified as its result row is built (the stop receipt's source of truth).
+        child._call_outcome_recorder = CallOutcomeLedger()
+
         def _run_with_thread_capture():
             worker_thread_holder["t"] = threading.current_thread()
             from agent.delegation_context import delegated_child_context
@@ -1282,6 +1309,14 @@ class _ChildRun:
             "files_written": sorted({p for tid, paths in _files_written_map.items() if tid == self.child_task_id for p in paths})[:40],
             "output_tail": _extract_output_tail(result, max_entries=8, max_chars=600),
         }
+        if entry.get("stop_receipt"):
+            complete_kwargs["stop_receipt"] = entry["stop_receipt"]
+        if entry.get("cleanup") == "pending":
+            # The run reported, its worker did not exit: every surface keeps the row live until it does.
+            complete_kwargs["cleanup"] = "pending"
+            stop_requested_at = stop_requested_at_of(self.subagent_id, self.child)
+            if stop_requested_at is not None:
+                complete_kwargs["stop_requested_at"] = stop_requested_at
         if entry.get("failure_reason"):
             # Classified verdict rides the event so every surface glosses the failure the same way.
             complete_kwargs["failure_reason"] = entry["failure_reason"]
@@ -1299,8 +1334,14 @@ class _ChildRun:
         child = self.child
         heartbeat.stop()
 
+        # A tool worker that ignored the stop outlives the child's loop: its record stays live (cleanup pending)
+        # and the tail below waits for that worker's exit. The result was already reported: no second completion.
+        # (A timed-out run still inside its loop keeps the deferred-close path below.)
+        worker_pending = bool(self.subagent_id) and not close_deferred and tool_workers_running(child) and hold_for_worker_exit(
+            self.subagent_id, child)
         # Safe even if the child was never registered (ID missing on test doubles).
-        retained = _unregister_subagent(self.subagent_id, agent=child, stopping=True) if self.subagent_id else None
+        retained = _unregister_subagent(self.subagent_id, agent=child, stopping=True) if (
+            self.subagent_id and not worker_pending) else None
 
         if child_pool is not None and leased_cred_id is not None:
             with _quiet("Failed to release credential lease: %s"):
@@ -1317,7 +1358,11 @@ class _ChildRun:
 
         # All session/task cleanup must finish before the same IDs can be reused by continue.
         def finish():
-            self.close_resources()
+            # Child resource teardown (``child.close()``, its Relay scope) runs as the child's profile on every
+            # path: the late worker-exit watcher and the deferred close run off-turn and inherit the parent's scope.
+            from agent.subagents.routes import child_profile_scope
+            with _quiet("Failed to enter child profile for cleanup: %s"), child_profile_scope(child):
+                self.close_resources()
             with _quiet("Durable subagent stop record failed: %s"):
                 from agent.subagents.resumable import record_stop, release_unstarted
                 record_stop(self, self.final_entry)
@@ -1325,7 +1370,19 @@ class _ChildRun:
             if self.subagent_id:
                 _mark_subagent_resumable(self.subagent_id, retained)
 
-        if close_deferred:
+        if worker_pending:
+            subagent_id = self.subagent_id or ""  # worker_pending implies an id
+
+            def finish_after_worker_exit():
+                nonlocal retained
+                retained = _unregister_subagent(subagent_id, agent=child, stopping=True)
+                logger.info("subagent %s: its last tool worker exited %.1fs after the run settled; cleanup closed",
+                            self.subagent_id, time.monotonic() - settled)
+                finish()
+
+            settled = time.monotonic()
+            _after_tool_workers_exit(child, finish_after_worker_exit)
+        elif close_deferred:
             _defer_close_after_timeout(child, self.deferred_future, cleanup=finish)
         else:
             finish()

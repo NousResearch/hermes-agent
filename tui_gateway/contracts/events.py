@@ -702,6 +702,28 @@ class SubagentOutputTailEntry(Payload):
     is_error: bool
 
 
+class SubagentStopReceiptCall(Payload):
+    """One call behind a stop-receipt count. ``target`` is the call's sanitized side-effect target (a path)."""
+
+    tool: str
+    outcome: Literal["succeeded", "failed", "skipped", "unknown"]
+    call_id: str
+    target: str | None = None
+
+
+class SubagentStopReceipt(Payload):
+    """``agent/subagents/stop_receipt.py::stop_receipt``: a stopped child's tool calls by recorded outcome.
+    ``succeeded`` is the tool's own report (returned without an error), not an independent effect check."""
+
+    succeeded: int
+    failed: int
+    skipped: int
+    unknown: int
+    calls: list[SubagentStopReceiptCall] = []
+    #: Older calls counted above but left out of ``calls`` (it keeps the latest ones).
+    omitted: int | None = None
+
+
 class SubagentEventPayload(Payload):
     """``tool_progress._progress_subagent`` — every ``subagent.*`` frame; identity fields are optional
     because older emitters omit them and the TUI spawn tree falls back to flat rendering."""
@@ -730,6 +752,12 @@ class SubagentEventPayload(Payload):
     summary: str | None = None
     duration_seconds: float | None = None
     tool_preview: str | None = None
+    #: ``subagent.complete`` of a stopped child only: nothing it did was undone.
+    stop_receipt: SubagentStopReceipt | None = None
+    #: ``subagent.complete`` of a stopped child whose tool worker has not exited: the row stays live until it does.
+    cleanup: Literal["pending"] | None = None
+    #: Epoch seconds of the first accepted stop, beside ``cleanup``.
+    stop_requested_at: float | None = None
 
 
 for _name, _doc in (

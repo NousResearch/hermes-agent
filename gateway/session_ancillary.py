@@ -16,7 +16,7 @@ from persistence.core.errors import AuthorityRefusal
 
 _SUBAGENT_FIELDS = (
     'subagent_id', 'parent_id', 'depth', 'goal', 'delegation_id', 'model',
-    'started_at', 'status', 'tool_count', 'last_tool', 'accepting_steer',
+    'started_at', 'status', 'tool_count', 'last_tool', 'accepting_steer', 'stop_requested_at', 'cleanup',
 )
 _TAIL_BYTES = 16384
 _PROCESS_TAIL_CHARS = 32768  # main's dock tail view (cli_process_dock.process_tail)
@@ -51,11 +51,13 @@ async def subagent_control(connection, ref, params, *, steer):
     with live.event_stream.lock:
         _require_current_route(connection.authority, ref, target=target)
         child = next((r['agent'] for r in _owner_objects(connection.authority, ref)[1] if r.get('subagent_id') == sub), None)
+    from agent.subagents import registry
     if not steer:
         from agent.interrupt_compat import request_hard_interrupt
-        return {'found': child is not None and bool(request_hard_interrupt(child, f'Interrupted via Desktop ({sub})')),
-                'subagent_id': sub}
-    from agent.subagents import registry
+        found = child is not None and bool(request_hard_interrupt(child, f'Interrupted via Desktop ({sub})'))
+        if found:  # the roster and the completion carry when the stop was accepted (the TUI route stamps it too)
+            registry.note_stop_requested(sub, child)
+        return {'found': found, 'subagent_id': sub}
     with registry._active_subagents_lock:  # linearized with the child's final steer drain
         record = registry._active_subagents.get(sub)
         queued = bool(child is not None and record and record.get('agent') is child and record.get('accepting_steer')
@@ -317,7 +319,14 @@ async def read(connection, ref, params, *, kind):
                 return _read_tail_file(params['subagent_id'], path)
             lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
             stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
-            return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
+            projection = locked_projection(
+                authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
+            if kind == 'subagents':
+                # Read through the authorized profile's own store, outside the live event lock.
+                from agent.subagents.background import failed_delegation_rows
+                rows = authority.persistence.coordination.list_finished_delegations(parent_session_ids=tuple(stored or ()))
+                projection['delegations'] = failed_delegation_rows(rows)
+            return projection
 
         return _while_live(authority, live, ref, run)
     return await asyncio.to_thread(project)
@@ -356,7 +365,7 @@ def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, tar
     _require_current_route(authority, ref, target=target)
     agent, records = _owner_objects(authority, ref, include_fallback_evicted=kind == 'subagents', stored=stored)
     if kind == 'subagents':
-        return {'subagents': [subagent_row(record) for record in records], 'delegations': []}
+        return {'subagents': [subagent_row(record) for record in records]}
     if kind == 'tail':
         return subagent_tail(records, params['subagent_id'])
     return {'processes': process_snapshot(authority, ref, agent, records, lineage)}

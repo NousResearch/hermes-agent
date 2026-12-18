@@ -1433,14 +1433,16 @@ def _dispatch_pre_tool_call_hooks(
 
 def get_pre_verify_continue_message(
     *, hook: str = "pre_verify", session_id: str = "", platform: str = "", model: str = "", coding: bool = False,
-    attempt: int = 0, final_response: str = "", changed_paths: Optional[list[str]] = None,
+    attempt: int = 0, final_response: str = "", changed_paths: Optional[list[str]] = None, is_subagent: bool = False,
 ) -> Optional[str]:
     """Check ``hook`` (``pre_verify``/``pre_finish``) for ``{"action": "continue", "message"}`` (or Claude-Code
     Stop ``{"decision": "block", "reason"}``) to keep the turn going; first non-empty message wins, any
-    other return lets the turn finish. ``coding``/``attempt`` let hooks scope and self-throttle."""
+    other return lets the turn finish. ``coding``/``attempt`` let hooks scope and self-throttle; ``pre_finish`` also
+    gets ``is_subagent`` (a delegated child is about to hand its answer back)."""
+    extra = {"is_subagent": is_subagent} if hook == "pre_finish" else {}
     hook_results = invoke_hook(
         hook, session_id=session_id, platform=platform, model=model, coding=coding,
-        attempt=attempt, final_response=final_response, changed_paths=list(changed_paths or []),
+        attempt=attempt, final_response=final_response, changed_paths=list(changed_paths or []), **extra,
     )
     for result in hook_results:
         if not isinstance(result, dict):

@@ -95,6 +95,7 @@ def _pre_verify_nudge(
                     platform=getattr(agent, "platform", "") or "",
                     model=getattr(agent, "model", "") or "", coding=coding, attempt=attempt,
                     final_response=final_response, changed_paths=_edited,
+                    is_subagent=bool(getattr(agent, "_delegate_depth", 0)),
                 )
                 if message:
                     return hook, message
@@ -239,6 +240,8 @@ def apply_stop_gates(
             from agent.verify_hooks import max_finish_nudges
 
             agent._pre_finish_nudges += 1
+            # A delegated child's result entry reports these as ``finish_check`` (agent.subagents.child_run).
+            agent._pre_finish_reasons += (_verify_nudge2,)
             # Every pass is visible: the user sees the draft (interim row below) and why it went back.
             reason = " ".join(_verify_nudge2.split())
             agent._emit_status(

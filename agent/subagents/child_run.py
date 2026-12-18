@@ -640,7 +640,9 @@ def _validate_child_output_schema(
     child: Any, result: dict[str, Any], task_index: int, child_task_id: str, relay_child_text: Any
 ) -> _SchemaOutcome:
     """Validate the final answer against the attached output_schema with ONE bounded retry. Schema-less children (no
-    dict on ``child._delegate_output_schema``) take no branch here so their result entry stays byte-identical."""
+    dict on ``child._delegate_output_schema``) take no branch here so their result entry stays byte-identical.
+    The child's ``pre_finish`` reasons are read here first, before a retry turn resets them."""
+    result["finish_checks"] = list(getattr(child, "_pre_finish_reasons", ()))
     _output_schema = getattr(child, "_delegate_output_schema", None)
     if not isinstance(_output_schema, dict):
         return _SchemaOutcome(_output_schema, None, [], 0)
@@ -670,6 +672,7 @@ def _validate_child_output_schema(
     except Exception as _retry_exc:
         logger.warning("Subagent %d schema-retry turn failed: %s", task_index, _retry_exc)
     if isinstance(_retry_result, dict):
+        result["finish_checks"] = [*result.get("finish_checks", ()), *getattr(child, "_pre_finish_reasons", ())]
         _retry_text = _retry_result.get("final_response") or ""
         if _retry_text.strip():
             result["final_response"] = _retry_text
@@ -823,6 +826,11 @@ def _build_result_entry(
                 + "; `summary` is the child's raw, UNVALIDATED final text — extract what you need from it "
                 "yourself (see schema_errors) rather than re-running the task."
             )
+
+    # A ``pre_finish`` hook sent the child back before releasing it (an evidence gap in a well-formed answer, apart
+    # from the schema verdict above): how often, and the hook's reasons.
+    if _finish_checks := result.get("finish_checks"):
+        entry["finish_check"] = {"sent_back": len(_finish_checks), "reasons": list(_finish_checks)}
 
     # A steer queued after the final assistant turn had no tool batch to land
     # in; name it so the parent sees it was MISSED rather than silently absorbed.

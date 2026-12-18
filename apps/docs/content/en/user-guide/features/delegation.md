@@ -64,6 +64,8 @@ Each task can carry an optional `output_schema`, a JSON Schema object the child'
 
 A contract miss after the retry does **not** discard the child's work: the result keeps `status: completed` with the child's raw final text in `summary`, `schema_valid: false`, the `schema_errors`, and a `schema_note` saying the text is unvalidated. The parent extracts what it needs from the raw text instead of re-running a task that may have taken an hour. Prose or a code fence around otherwise-valid JSON (object or array) is tolerated by the validator.
 
+The schema checks shape only. To check substance before a child is released (a review that skipped the test it promised), register a [`pre_finish` hook](hooks.md#pre_finish): it sees `is_subagent: true`, can send the answer back to the same child once (`agent.max_finish_nudges`), and the result then carries `finish_check` with the hook's reasons, separate from `schema_valid`.
+
 ```python
 delegate_task(
     tasks=[{

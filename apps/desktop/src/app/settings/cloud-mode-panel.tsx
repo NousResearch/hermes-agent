@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useMemo, useState } from 'react'
 
-import { LightPortalConnect } from '@/components/remote-setup/light-welcome'
+import { LightPortalConnect } from '@/components/remote-setup/light-portal-connect'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { DesktopRegistryConnection } from '@/global'

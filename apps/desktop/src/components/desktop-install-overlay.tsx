@@ -443,7 +443,7 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
 
   if (state.setupChoice) {
     if (window.hermesDesktop?.remoteOnlyBackend) {
-      return <LightWelcome onRemote={() => setRemoteOpen(true)} />
+      return <LightWelcome />
     }
 
     const localState = state.setupChoice.local

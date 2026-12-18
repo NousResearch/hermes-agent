@@ -99,12 +99,17 @@ describe('DesktopInstallOverlay first-run setup', () => {
     Object.assign(desktop, { remoteOnlyBackend: true })
     render(<DesktopInstallOverlay />)
 
-    fireEvent.click(await screen.findByText('Connect to existing Hermes'))
-    expect(screen.getByRole('button', { name: 'Apply and reconnect' }).hasAttribute('disabled')).toBe(true)
+    const other = await screen.findByRole('button', { name: 'Other ways to use Hermes', expanded: false })
+    expect(screen.getByRole('button', { name: 'Sign in with Nous Portal' })).toBeTruthy()
+    expect(screen.queryByText('Connect to a self-hosted agent')).toBeNull()
+    fireEvent.click(other)
+    fireEvent.click(screen.getByRole('button', { name: 'Connect to a self-hosted agent' }))
+    expect(screen.getByLabelText('Hermes gateway URL')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Connect' }).hasAttribute('disabled')).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: /back/i }))
-    expect(screen.getByText('Connect to existing Hermes')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Other ways to use Hermes', expanded: true })).toBeTruthy()
     expect(screen.queryByText(/install Hermes locally|Will install to|\/lab\/unused/i)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /Run Hermes locally/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Run Hermes on this computer' }))
     expect(desktop.openExternal).toHaveBeenCalledWith('https://hermesagent.com/desktop')
     expect(desktop.continueBootstrapLocal).not.toHaveBeenCalled()
   })
@@ -116,6 +121,8 @@ describe('DesktopInstallOverlay first-run setup', () => {
     const cloud = {
       status: vi.fn().mockResolvedValue({ signedIn: false }),
       login: vi.fn().mockResolvedValue({ ok: true, signedIn: true }),
+      loginUrl: vi.fn().mockResolvedValue({ url: 'https://portal.example.invalid/sign-in' }),
+      logout: vi.fn().mockResolvedValue({ ok: true, signedIn: false }),
       discover: vi.fn().mockResolvedValue({ agents: [] }),
       agentSignIn: vi.fn().mockImplementation(async (baseUrl: string) => ({ connected: true, baseUrl })),
       cancelLogin: vi.fn().mockResolvedValue({ cancelled: true })
@@ -154,6 +161,76 @@ describe('DesktopInstallOverlay first-run setup', () => {
     expect(desktop.continueBootstrapLocal).not.toHaveBeenCalled()
   })
 
+  it('keeps selection order across searches and clears the filter when changing teams', async () => {
+    const { desktop, cloud } = lightSetup()
+    const agents = Array.from({ length: 11 }, (_, i) => ({
+      id: `id-${i}`, name: `Agent ${i}`, dashboardUrl: `https://a${i}.example`, status: 'running', dashboardGatewayState: 'active'
+    }))
+    cloud.discover.mockResolvedValue({ agents, org: { name: 'Lab' } })
+    fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
+    const search = await screen.findByRole('searchbox', { name: 'Search agents' })
+    fireEvent.click(screen.getByRole('checkbox', { name: /Agent 8/ }))
+    fireEvent.change(search, { target: { value: 'not in this team' } })
+    expect(screen.getByText('No agents match your search.')).toBeTruthy()
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    fireEvent.change(search, { target: { value: 'AGENT 2' } })
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('checkbox', { name: /Agent 2/ }))
+    expect(screen.getByText('2 selected')).toBeTruthy()
+    desktop.applyConnectionConfig.mockRejectedValueOnce(new Error('offline'))
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    await screen.findByRole('alert')
+    expect(desktop.applyConnectionConfig).toHaveBeenCalledWith(expect.objectContaining({ cloudSelection: [agents[8], agents[2]] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Lab' }))
+    expect(screen.queryByText('Sign out')).toBeNull()
+    cloud.discover.mockResolvedValue({ agents, org: { name: 'Field' } })
+    fireEvent.click(screen.getByText('Use another account or team'))
+    await screen.findByText('Field')
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', '')
+    expect(screen.getByText('0 selected')).toBeTruthy()
+    cloud.discover.mockResolvedValue({ agents: agents.slice(0, 10), org: { name: 'Field' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await screen.findByText('Field')
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    expect(screen.getAllByRole('checkbox')).toHaveLength(10)
+    expect(cloud.logout).not.toHaveBeenCalled()
+  })
+
+  it('refreshes an empty team manually and waits for a choice even with one ready agent', async () => {
+    const { cloud } = lightSetup()
+    cloud.status.mockResolvedValue({ signedIn: true })
+    fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
+    await screen.findByText('No cloud agents yet')
+    fireEvent.focus(window)
+    expect(cloud.discover).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByText('Refresh agent list'))
+    await screen.findByText('No cloud agents yet')
+    expect(cloud.discover).toHaveBeenCalledTimes(2)
+    cloud.discover.mockResolvedValue({
+      agents: [{ id: 'a', name: 'Atlas', dashboardUrl: 'https://atlas.example', status: 'running', dashboardGatewayState: 'active' }]
+    })
+    fireEvent.click(screen.getByText('Refresh agent list'))
+    await screen.findByRole('heading', { name: 'Choose your agents' })
+    expect(screen.getByRole('checkbox', { name: /Atlas/ }).getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByRole('button', { name: 'Connect' }).hasAttribute('disabled')).toBe(true)
+    expect(cloud.agentSignIn).not.toHaveBeenCalled()
+  })
+
+  it('restores focus on Escape and ends the session only on explicit sign-out', async () => {
+    const { cloud } = lightSetup()
+    fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
+    const toggle = await screen.findByRole('button', { name: 'Switch account' })
+    fireEvent.click(toggle)
+    fireEvent.keyDown(screen.getByText('Use another account or team'), { key: 'Escape' })
+    expect(toggle.ownerDocument.activeElement).toBe(toggle)
+    expect(screen.queryByText('Sign out')).toBeNull()
+    expect(cloud.logout).not.toHaveBeenCalled()
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByText('Sign out'))
+    await screen.findByText('Sign in with Nous Portal')
+    expect(cloud.logout).toHaveBeenCalledOnce()
+  })
+
   it('keeps an empty Cloud team on the Portal used for browser sign-in', async () => {
     const { desktop, cloud } = lightSetup()
     cloud.status.mockResolvedValue({ signedIn: false, portalBaseUrl: 'https://portal.staging-nousresearch.com' })
@@ -162,11 +239,24 @@ describe('DesktopInstallOverlay first-run setup', () => {
     expect(desktop.openExternal).toHaveBeenCalledWith('https://portal.staging-nousresearch.com/agents')
   })
 
+  it('keeps the current team visible if Portal cannot sign out', async () => {
+    const { cloud } = lightSetup()
+    cloud.discover.mockResolvedValue({ agents: [], org: { name: 'Research' } })
+    cloud.logout.mockResolvedValue({ ok: false, signedIn: true })
+    fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
+    fireEvent.click(await screen.findByText('Switch account'))
+    fireEvent.click(screen.getByText('Sign out'))
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Sign-out failed')
+    expect(screen.getAllByText('Research').length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: 'Refresh agent list' }).hasAttribute('disabled')).toBe(false)
+  })
+
   it('can cancel a browser login, reuse a session, and leave an empty team without provisioning', async () => {
     const { desktop, cloud } = lightSetup()
     const pending = Promise.withResolvers<{ signedIn: boolean; cancelled: boolean; ok: boolean }>()
     cloud.login.mockReturnValueOnce(pending.promise)
     fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy sign-in link' }).hasAttribute('disabled')).toBe(false))
     fireEvent.click(await screen.findByText('Cancel sign-in'))
     expect(cloud.cancelLogin).toHaveBeenCalledOnce()
     await act(async () => pending.resolve({ cancelled: true, signedIn: true, ok: false }))
@@ -179,7 +269,7 @@ describe('DesktopInstallOverlay first-run setup', () => {
     fireEvent.click(screen.getByText('Open portal'))
     expect(desktop.openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/agents')
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    expect(screen.getByText('Connect to existing Hermes')).toBeTruthy()
+    expect(screen.getByText('Other ways to use Hermes')).toBeTruthy()
     expect(desktop.applyConnectionConfig).not.toHaveBeenCalled()
     expect(desktop.continueBootstrapLocal).not.toHaveBeenCalled()
   })

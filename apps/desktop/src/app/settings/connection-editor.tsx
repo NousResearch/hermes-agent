@@ -1,5 +1,5 @@
 import { RemoteSetupFields } from '@/components/remote-setup/fields'
-import { LightPortalConnect } from '@/components/remote-setup/light-welcome'
+import { LightPortalConnect } from '@/components/remote-setup/light-portal-connect'
 import type { useRemoteSetup } from '@/components/remote-setup/use-remote-setup'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'

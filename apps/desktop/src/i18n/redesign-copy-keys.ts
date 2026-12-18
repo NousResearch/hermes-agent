@@ -41,6 +41,7 @@ import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
 import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
 import { voiceKindsCopy } from '@/app/settings/voice-kinds-copy'
+import { lightSetupCopy } from '@/components/remote-setup/light-setup-copy'
 
 import type { RedesignCopy } from './redesign-copy'
 
@@ -64,6 +65,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   hiddenAgentCopy,
   libraryCopy,
   lightRipgrepCopy,
+  lightSetupCopy,
   machineVersionCopy,
   newSessionCopy,
   overviewActionsCopy,

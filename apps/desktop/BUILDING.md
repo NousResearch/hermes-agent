@@ -51,14 +51,17 @@ Check `resources/install-stamp.json` for `payload: light` and confirm that
 `resources/agent-payload` is absent. Start with a fresh OS user or isolated
 home and app data directory. Test these paths separately:
 
-- **Sign in with Nous Portal** opens the system browser. Choose an existing
-  agent and connect. An account with no agents can refresh or go back; signing
-  in does not create an agent. Restart and resume the same conversation.
-- **Connect to existing Hermes** accepts a self-hosted gateway. Try an
-  unreachable address, correct it, then disconnect the last saved connection.
-  Setup should return without starting a local gateway.
-- **Run Hermes locally** opens the full Desktop download page. It does not
-  silently install a runtime, change the Light build, or start an existing CLI.
+- **Sign in with Nous Portal** opens the system browser if needed. With no
+  agents, open Portal and refresh the list manually. Signing in must not create
+  an agent. With more than ten agents, filter the list and check that earlier
+  selections survive. Connect and resume the first selected agent after restart.
+- Before signing in, expand **Other ways to use Hermes** and choose **Connect
+  to a self-hosted agent**. Test an unreachable gateway URL, correct it, then
+  connect. Disconnect the last saved connection. Setup should return without
+  starting a local gateway.
+- Under **Other ways to use Hermes**, **Run Hermes on this computer** opens the
+  full Desktop download page. It does not install a runtime, change the Light
+  build, or start an existing CLI.
 - **Side by side:** launch Light and full Desktop in both orders under the same
   test user, without a user-data override. Both windows should stay responsive.
   Stable Light uses `HermesLight` for Electron state and the single-instance

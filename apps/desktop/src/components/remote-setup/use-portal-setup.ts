@@ -5,7 +5,7 @@ import type { DesktopCloudAgent, DesktopCloudDiscoverResult, DesktopCloudStatus 
 import { useI18n } from '@/i18n'
 
 type Team = Extract<DesktopCloudDiscoverResult, { agents: DesktopCloudAgent[] }> & Pick<DesktopCloudStatus, 'portalBaseUrl'>
-type Phase = 'idle' | 'loading' | 'browser' | 'connecting'
+type Phase = 'idle' | 'loading' | 'browser' | 'connecting' | 'signing-out'
 
 /** Desktop's browser session is scoped to the team chosen in Portal. This
  * path must work before the app has *any* backend to make requests through. */
@@ -20,7 +20,7 @@ export function usePortalSetup(onApplied?: () => void) {
 
   useEffect(() => () => flight.current?.abort(), [])
 
-  const run = async (start: 'loading' | 'connecting', task: (signal: AbortSignal) => Promise<void>) => {
+  const run = async (start: 'loading' | 'connecting' | 'signing-out', task: (signal: AbortSignal) => Promise<void>) => {
     if (flight.current) {
       return
     }
@@ -37,7 +37,8 @@ export function usePortalSetup(onApplied?: () => void) {
       if (!controller.signal.aborted) {
         setLoginFailed(start === 'loading')
         const copy = t.settings.gateway
-        setError(start === 'loading' ? copy.cloudSignInFailed : copy.cloudConnectFailed)
+        const message = { loading: copy.cloudSignInFailed, connecting: copy.cloudConnectFailed, 'signing-out': copy.signOutFailed }
+        setError(message[start])
       }
     } finally {
       if (!controller.signal.aborted) {
@@ -116,6 +117,17 @@ export function usePortalSetup(onApplied?: () => void) {
     setError('')
   }
 
+  // Switching accounts and leaving the picker must never clear the Portal session.
+  const signOut = () => run('signing-out', async signal => {
+    const result = await window.hermesDesktop.cloud.logout()
+    signal.throwIfAborted()
+    if (!result.ok || result.signedIn) {
+      throw new Error('Sign-out incomplete')
+    }
+    setPicks([])
+    setTeam(null)
+  })
+
   function toggle(agent: DesktopCloudAgent) {
     setPicks(current => current.includes(agent) ? current.filter(item => item !== agent) : [...current, agent])
   }
@@ -130,5 +142,5 @@ export function usePortalSetup(onApplied?: () => void) {
     }
   }
 
-  return { team, picks, phase, error, loginFailed, back, connect, discover, toggle, open }
+  return { team, picks, phase, error, loginFailed, back, connect, discover, signOut, toggle, open }
 }

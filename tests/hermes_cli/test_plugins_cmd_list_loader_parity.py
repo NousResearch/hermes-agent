@@ -550,3 +550,15 @@ def test_catalog_name_reaches_hidden_install(plugin_home, monkeypatch, tmp_path,
     assert plugins_cmd._user_installed_plugin_dir("cat-demo") == installed
     entry = plugins_cmd._find_plugin_entry("demo")
     assert entry and entry[3] == winner
+
+
+@pytest.mark.parametrize("flag", ["user", "no_bundled"])
+def test_malformed_install_precedes_malformed_bundle(plugin_home, tmp_path, capsys, flag):
+    home, _, enable = plugin_home
+    _write_plugin(tmp_path / "bundled", "double", "name: [\n")
+    _write_plugin(home / "plugins", "double", "- not a mapping\n")
+    enable("double")
+    plugins_cmd.cmd_list(_args(json=True, enabled=True, **{flag: True}))
+    captured = capsys.readouterr()
+    assert [(row["source"], row["status"]) for row in json.loads(captured.out)] == [("user", "invalid manifest")]
+    assert "double" in captured.err and "mapping" in captured.err

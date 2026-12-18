@@ -1016,7 +1016,8 @@ def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: in
         src_label = "git" if source == "user" and (d / ".git").exists() else source
         row = (name, version, description, src_label, d, key)
         if _manifest_parse_error(d):
-            broken.setdefault(key, row)
+            if key not in broken or source != "bundled":
+                broken[key] = row
         elif key not in seen or source != "bundled":
             seen[key] = row
 

@@ -843,6 +843,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         self._flag_reconnect_needs_attention(platform, info, now)
         if now < info["next_retry"]:
             return  # not time yet
+        if info.get("hot_start") is not None:  # a boot install's platform: never connected unchecked
+            await self._hot_start_queued_platform(platform, info)  # ty: ignore[missing-attribute]
+            return
         platform_config = info["config"]
         attempt = info["attempts"] + 1
         info.pop("retry_now", None)  # this attempt already sees whatever the request was for

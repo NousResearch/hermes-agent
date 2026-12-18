@@ -537,3 +537,87 @@ def test_anthropic_usage_never_disables_a_credential_it_cannot_refresh(tmp_path,
     assert seen == ["sk-ant-oat01-stale", "sk-ant-oat01-explicit"]
     assert posts == []
     assert _stored_anthropic_entry(auth_path) == before
+
+
+class _CodexPool:
+    """Minimal pool stand-in: peek is read-only, select is the mutating fallback."""
+
+    def __init__(self, entry):
+        self.entry = entry
+        self.refreshed = []
+
+    def peek(self):
+        return self.entry
+
+    def select(self):
+        raise AssertionError("usage must not rotate the pool")
+
+    def entries(self):
+        return [self.entry] if self.entry is not None else []
+
+    def try_refresh_matching(self, api_key_hint=None):
+        self.refreshed.append(api_key_hint)
+        return self.entry
+
+
+def _codex_entry(key, base_url="https://chatgpt.com/backend-api/codex"):
+    return SimpleNamespace(runtime_api_key=key, runtime_base_url=base_url)
+
+
+def _patch_codex_singleton(monkeypatch, token, account_id="acct-singleton"):
+    monkeypatch.setattr(
+        account_usage, "_read_codex_tokens",
+        lambda: {"tokens": {"access_token": token, "account_id": account_id}},
+    )
+
+
+def _patch_codex_pool(monkeypatch, pool):
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda provider: pool)
+
+
+def test_codex_usage_reads_the_active_pool_entry_not_the_legacy_singleton(monkeypatch):
+    """Regression for #171649: /usage reset and `hermes usage` must target the pool account /usage shows."""
+    _patch_codex_singleton(monkeypatch, "singleton-b")
+    _patch_codex_pool(monkeypatch, _CodexPool(_codex_entry("pool-a")))
+    monkeypatch.setattr(
+        account_usage, "resolve_codex_runtime_credentials",
+        lambda **kwargs: {"api_key": "singleton-b", "base_url": "https://chatgpt.com/backend-api/codex"},
+    )
+
+    token, base_url, account_id = account_usage._resolve_codex_usage_credentials(None, None)
+
+    assert (token, base_url, account_id) == (
+        "pool-a", "https://chatgpt.com/backend-api/codex", None)
+
+
+def test_codex_usage_forced_refresh_renews_the_active_pool_entry(monkeypatch):
+    """A 401 retry refreshes the pool account being read, never a lower-priority singleton."""
+    _patch_codex_singleton(monkeypatch, "singleton-b")
+    pool = _CodexPool(_codex_entry("pool-a"))
+    _patch_codex_pool(monkeypatch, pool)
+    monkeypatch.setattr(
+        account_usage, "resolve_codex_runtime_credentials",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("singleton must not be resolved")),
+    )
+
+    token, _, _ = account_usage._resolve_codex_usage_credentials(None, None, force_refresh=True)
+
+    assert token == "pool-a"
+    assert pool.refreshed == ["pool-a"]
+
+
+def test_codex_usage_keeps_the_singleton_account_id_when_the_pool_holds_the_same_login(monkeypatch):
+    """A pool seeded from the singleton is not a different account: keep the singleton path and its header."""
+    _patch_codex_singleton(monkeypatch, "singleton-b")
+    _patch_codex_pool(monkeypatch, _CodexPool(_codex_entry("singleton-b")))
+    calls = []
+    monkeypatch.setattr(
+        account_usage, "resolve_codex_runtime_credentials",
+        lambda **kwargs: calls.append(kwargs) or {
+            "api_key": "singleton-b", "base_url": "https://chatgpt.com/backend-api/codex"},
+    )
+
+    token, _, account_id = account_usage._resolve_codex_usage_credentials(None, None)
+
+    assert (token, account_id) == ("singleton-b", "acct-singleton")
+    assert calls == [{"refresh_if_expiring": True}]

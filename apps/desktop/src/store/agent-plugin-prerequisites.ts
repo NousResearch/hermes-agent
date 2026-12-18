@@ -47,7 +47,7 @@ export function confirmDependents(name: string, dependents: string[], verb: 'dis
     confirmLabel: verb === 'remove' ? p.dependentsRemoveConfirm : p.dependentsDisableConfirm,
     description: p.dependentsBody(name, dependents.join(', ')),
     destructive: true,
-    title: p.dependentsTitle(name)
+    title: p.dependentsTitle(name, verb)
   })
 }
 

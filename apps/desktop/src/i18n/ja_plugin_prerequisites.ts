@@ -11,8 +11,8 @@ export const jaPluginPrerequisites: PluginPrerequisitesTranslations = {
   prerequisitesOptional: ids => `任意（オフのまま）: ${ids}`,
   prerequisitesConfirm: 'すべてオンにする',
   prerequisitesLeftOff: name => `${name} はインストールされましたが、必要なプラグインを承認するまでオフのままです。`,
-  dependentsTitle: name => `他のプラグインが ${name} を必要としています`,
-  dependentsBody: (name, dependents) => `${dependents} は ${name} を必要とします。続けると、それらは ${name} なしで動作します。`,
+  dependentsTitle: (name, verb) => (verb === 'remove' ? `それでも ${name} をアンインストールしますか？` : `それでも ${name} をオフにしますか？`),
+  dependentsBody: (name, dependents) => `必要としているプラグイン: ${dependents}。これらのプラグインは有効のままですが、${name} がないと動作しない可能性があります。`,
   dependentsDisableConfirm: 'それでもオフにする',
   dependentsRemoveConfirm: 'それでもアンインストール'
 }

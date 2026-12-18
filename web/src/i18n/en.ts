@@ -494,7 +494,7 @@ export const en: Translations = {
     prerequisitesLeftOff: (name: string) =>
       `${name} is installed but stays off until you approve the plugins it requires.`,
     dependentsBody: (name: string, dependents: string, verb: "disable" | "remove") =>
-      `${dependents} require ${name}. If you ${verb === "remove" ? "remove" : "turn off"} it, they keep running without it. Continue?`,
+      `Required by: ${dependents}. These plugins will stay enabled but may not work without ${name}. ${verb === "remove" ? "Uninstall" : "Turn off"} ${name} anyway?`,
     versionBadge: "Version",
     showInSidebar: "Show in sidebar",
     hideFromSidebar: "Hide from sidebar",

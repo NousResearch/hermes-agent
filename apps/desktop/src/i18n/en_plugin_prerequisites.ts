@@ -11,8 +11,8 @@ export const enPluginPrerequisites: PluginPrerequisitesTranslations = {
   prerequisitesOptional: ids => `Optional, left off: ${ids}`,
   prerequisitesConfirm: 'Turn on all',
   prerequisitesLeftOff: name => `${name} is installed but stays off until you approve the plugins it requires.`,
-  dependentsTitle: name => `Other plugins require ${name}`,
-  dependentsBody: (name, dependents) => `${dependents} require ${name}. If you continue, they keep running without it.`,
+  dependentsTitle: (name, verb) => (verb === 'remove' ? `Uninstall ${name} anyway?` : `Turn off ${name} anyway?`),
+  dependentsBody: (name, dependents) => `Required by: ${dependents}. These plugins will stay enabled but may not work without ${name}.`,
   dependentsDisableConfirm: 'Turn off anyway',
   dependentsRemoveConfirm: 'Uninstall anyway'
 }

@@ -11,8 +11,8 @@ export const dePluginPrerequisites: PluginPrerequisitesTranslations = {
   prerequisitesOptional: ids => `Optional, bleibt aus: ${ids}`,
   prerequisitesConfirm: 'Alle einschalten',
   prerequisitesLeftOff: name => `${name} ist installiert, bleibt aber aus, bis du die benötigten Plugins bestätigst.`,
-  dependentsTitle: name => `Andere Plugins benötigen ${name}`,
-  dependentsBody: (name, dependents) => `${dependents} benötigen ${name}. Wenn du fortfährst, laufen sie ohne es weiter.`,
+  dependentsTitle: (name, verb) => (verb === 'remove' ? `${name} trotzdem deinstallieren?` : `${name} trotzdem ausschalten?`),
+  dependentsBody: (name, dependents) => `Benötigt von: ${dependents}. Diese Plugins bleiben aktiviert, funktionieren ohne ${name} aber möglicherweise nicht.`,
   dependentsDisableConfirm: 'Trotzdem ausschalten',
   dependentsRemoveConfirm: 'Trotzdem deinstallieren'
 }

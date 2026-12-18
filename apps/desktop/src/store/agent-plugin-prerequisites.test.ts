@@ -62,4 +62,35 @@ describe('withPrerequisiteAnswers', () => {
     await expect(withPrerequisiteAnswers('beta', 'remove', send)).resolves.toBeUndefined()
     expect(sent).toEqual([{}, { confirm_dependents: true }])
   })
+
+  it('words the dependents warning the same for one or several plugins and promises nothing', async () => {
+    const shown: { title: string; description: string; confirmLabel: string }[] = []
+
+    const ask = (dependents: string[], verb: 'disable' | 'remove') => {
+      const stop = $confirmRequest.listen(pending => {
+        if (pending) {
+          stop()
+          shown.push(pending as unknown as (typeof shown)[number])
+          queueMicrotask(() => settleConfirm(false, pending))
+        }
+      })
+
+      return withPrerequisiteAnswers('beta', verb, async () => ({ dependents, ok: false }))
+    }
+
+    await ask(['alpha'], 'remove')
+    await ask(['alpha', 'gamma'], 'disable')
+    expect(shown.map(({ confirmLabel, description, title }) => ({ confirmLabel, description, title }))).toEqual([
+      {
+        confirmLabel: 'Uninstall anyway',
+        description: 'Required by: alpha. These plugins will stay enabled but may not work without beta.',
+        title: 'Uninstall beta anyway?'
+      },
+      {
+        confirmLabel: 'Turn off anyway',
+        description: 'Required by: alpha, gamma. These plugins will stay enabled but may not work without beta.',
+        title: 'Turn off beta anyway?'
+      }
+    ])
+  })
 })

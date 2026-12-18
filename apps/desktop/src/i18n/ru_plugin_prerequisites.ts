@@ -11,8 +11,8 @@ export const ruPluginPrerequisites: PluginPrerequisitesTranslations = {
   prerequisitesOptional: ids => `Необязательные, остаются выключенными: ${ids}`,
   prerequisitesConfirm: 'Включить все',
   prerequisitesLeftOff: name => `${name} установлен, но остаётся выключенным, пока вы не одобрите нужные ему плагины.`,
-  dependentsTitle: name => `${name} нужен другим плагинам`,
-  dependentsBody: (name, dependents) => `${dependents} требуют ${name}. Если продолжить, они будут работать без него.`,
+  dependentsTitle: (name, verb) => (verb === 'remove' ? `Всё равно удалить ${name}?` : `Всё равно выключить ${name}?`),
+  dependentsBody: (name, dependents) => `Требуется для: ${dependents}. Эти плагины останутся включёнными, но без ${name} могут не работать.`,
   dependentsDisableConfirm: 'Всё равно выключить',
   dependentsRemoveConfirm: 'Всё равно удалить'
 }

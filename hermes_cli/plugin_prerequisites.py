@@ -382,8 +382,8 @@ def confirm_dependents(console, key: str, verb: str, *, interactive: bool,
     dependents = enabled_dependents(key)
     if not dependents:
         return True
-    console.print(f"[yellow]'{escape(key)}' is required by enabled plugin(s): {escape(', '.join(dependents))}.[/yellow] "
-                  f"If you {verb} it, they run without it.")
+    console.print(f"[yellow]Required by: {escape(', '.join(dependents))}.[/yellow] These plugins will stay enabled "
+                  f"but may not work without '{escape(key)}'.")
     if not interactive:
         console.print(f"[dim]Not changed (non-interactive). Run `hermes plugins {verb} {escape(key)}` in a terminal "
                       "to confirm, or disable the plugins above first.[/dim]")

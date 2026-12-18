@@ -11,8 +11,8 @@ export const zhHantPluginPrerequisites: PluginPrerequisitesTranslations = {
   prerequisitesOptional: ids => `選用，保持關閉：${ids}`,
   prerequisitesConfirm: '全部啟用',
   prerequisitesLeftOff: name => `${name} 已安裝，但在你核准它需要的外掛之前保持關閉。`,
-  dependentsTitle: name => `其他外掛需要 ${name}`,
-  dependentsBody: (name, dependents) => `${dependents} 需要 ${name}。繼續操作後，它們將在沒有它的情況下執行。`,
+  dependentsTitle: (name, verb) => (verb === 'remove' ? `仍要解除安裝 ${name}？` : `仍要關閉 ${name}？`),
+  dependentsBody: (name, dependents) => `依賴它的外掛：${dependents}。這些外掛將保持啟用，但沒有 ${name} 可能無法正常運作。`,
   dependentsDisableConfirm: '仍要關閉',
   dependentsRemoveConfirm: '仍要解除安裝'
 }

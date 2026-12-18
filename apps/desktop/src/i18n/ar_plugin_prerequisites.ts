@@ -11,8 +11,8 @@ export const arPluginPrerequisites: PluginPrerequisitesTranslations = {
   prerequisitesOptional: ids => `اختيارية، تبقى متوقفة: ${ids}`,
   prerequisitesConfirm: 'تشغيل الكل',
   prerequisitesLeftOff: name => `تم تثبيت ${name} لكنه يبقى متوقفًا حتى توافق على الإضافات التي يتطلبها.`,
-  dependentsTitle: name => `إضافات أخرى تتطلب ${name}`,
-  dependentsBody: (name, dependents) => `${dependents} تتطلب ${name}. إذا تابعت، ستستمر في العمل بدونه.`,
+  dependentsTitle: (name, verb) => (verb === 'remove' ? `إلغاء تثبيت ${name} على أي حال؟` : `إيقاف ${name} على أي حال؟`),
+  dependentsBody: (name, dependents) => `مطلوبة بواسطة: ${dependents}. ستبقى هذه الإضافات مفعّلة، لكنها قد لا تعمل بدون ${name}.`,
   dependentsDisableConfirm: 'إيقاف على أي حال',
   dependentsRemoveConfirm: 'إلغاء التثبيت على أي حال'
 }

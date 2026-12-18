@@ -77,7 +77,7 @@ export interface PluginPrerequisitesTranslations {
   prerequisitesOptional: (ids: string) => string
   prerequisitesConfirm: string
   prerequisitesLeftOff: (name: string) => string
-  dependentsTitle: (name: string) => string
+  dependentsTitle: (name: string, verb: 'disable' | 'remove') => string
   dependentsBody: (name: string, dependents: string) => string
   dependentsDisableConfirm: string
   dependentsRemoveConfirm: string

@@ -11,8 +11,8 @@ export const zhPluginPrerequisites: PluginPrerequisitesTranslations = {
   prerequisitesOptional: ids => `可选，保持关闭：${ids}`,
   prerequisitesConfirm: '全部启用',
   prerequisitesLeftOff: name => `${name} 已安装，但在你批准它需要的插件之前保持关闭。`,
-  dependentsTitle: name => `其他插件需要 ${name}`,
-  dependentsBody: (name, dependents) => `${dependents} 需要 ${name}。继续操作后，它们将在没有它的情况下运行。`,
+  dependentsTitle: (name, verb) => (verb === 'remove' ? `仍然卸载 ${name}？` : `仍然关闭 ${name}？`),
+  dependentsBody: (name, dependents) => `依赖它的插件：${dependents}。这些插件将保持启用，但没有 ${name} 可能无法正常工作。`,
   dependentsDisableConfirm: '仍然关闭',
   dependentsRemoveConfirm: '仍然卸载'
 }

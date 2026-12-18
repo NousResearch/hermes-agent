@@ -11,8 +11,8 @@ export const esPluginPrerequisites: PluginPrerequisitesTranslations = {
   prerequisitesOptional: ids => `Opcional, queda desactivado: ${ids}`,
   prerequisitesConfirm: 'Activar todos',
   prerequisitesLeftOff: name => `${name} está instalado pero sigue desactivado hasta que apruebes los plugins que requiere.`,
-  dependentsTitle: name => `Otros plugins requieren ${name}`,
-  dependentsBody: (name, dependents) => `${dependents} requieren ${name}. Si continúas, seguirán funcionando sin él.`,
+  dependentsTitle: (name, verb) => (verb === 'remove' ? `¿Desinstalar ${name} de todos modos?` : `¿Desactivar ${name} de todos modos?`),
+  dependentsBody: (name, dependents) => `Requerido por: ${dependents}. Estos plugins seguirán activados, pero es posible que no funcionen sin ${name}.`,
   dependentsDisableConfirm: 'Desactivar de todos modos',
   dependentsRemoveConfirm: 'Desinstalar de todos modos'
 }

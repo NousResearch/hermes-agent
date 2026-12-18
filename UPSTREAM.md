@@ -2,9 +2,19 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `6e1207a8890bf49553fdbf7c1bedfd95d88204f2`
+Pinned commit: `364f6582025d4c9c85690e1030924699f175b02d`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `364f6582025d`
+
+`mad-hermes` is **0 commits behind `upstream/main`**. The table below accounts for all **1 non-merge commit** (**1 total** including **0 merge commits**) in `6e1207a8890bf49553fdbf7c1bedfd95d88204f2..364f6582025d4c9c85690e1030924699f175b02d`, bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..364f6582025d4c9c85690e1030924699f175b02d` to **1146 non-merge commits** (**1284 total** including **138 merge commits**).
+
+`git diff 6e1207a8890b..364f6582025d -- skills/ optional-skills/ locales/` is empty.
+
+| Upstream commit | Disposition | Exact upstream files | Rust accounting |
+|---|---|---|---|
+| `364f6582025d` | N/A — Python plugin catalog only | `plugin-catalog/nvidia-switchyard.yaml` | `plugin-catalog: bump nvidia-switchyard to 0.2.1 (NVIDIA Switchyard)` only updates a Python plugin catalog manifest: the NVIDIA Switchyard source SHA, version, and screenshot URLs. `plugin-catalog/` does not exist in this workspace, so there is no corresponding implementation surface to port. No Rust behavior was changed. |
 
 ## Synchronization through `6e1207a8890b`
 

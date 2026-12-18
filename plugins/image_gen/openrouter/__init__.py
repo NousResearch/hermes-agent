@@ -533,18 +533,23 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
     def display_name(self) -> str:
         return self._display
 
-    def _credentials(self) -> tuple[str, str]:
-        """``(api_key, base_url)`` — either may be ``""``; raises on resolution failure."""
+    def _runtime(self) -> tuple[Any, str]:
+        """``(credential, base_url)`` unminted: a ``key_cmd`` credential stays a token source."""
         from hermes_cli.runtime_provider import resolve_runtime_provider
 
         runtime = resolve_runtime_provider(requested=self._runtime_name)
-        return (
-            str(runtime.get("api_key") or "").strip(), str(runtime.get("base_url") or "").strip().rstrip("/"),
-        )
+        key = runtime.get("api_key")
+        return (key if callable(key) else str(key or "").strip()), str(runtime.get("base_url") or "").strip().rstrip("/")
+
+    def _credentials(self) -> tuple[str, str]:
+        """``(api_key, base_url)`` — either may be ``""``; raises on resolution failure. A ``key_cmd``
+        credential is minted here: ``str()`` of the token source would send its repr as the bearer."""
+        key, base_url = self._runtime()
+        return (key().strip() if callable(key) else key), base_url
 
     def is_available(self) -> bool:
         try:
-            return bool(self._credentials()[0])
+            return bool(self._runtime()[0])
         except Exception as exc:
             logger.debug("%s runtime resolution failed: %s", self._name, exc)
             return False

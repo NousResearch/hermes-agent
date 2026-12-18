@@ -136,13 +136,23 @@ def start_systemd(store: MissionStore, extra: list[str]) -> str:
     return unit_name(store)
 
 
-def stop_systemd(store: MissionStore) -> None:
+def stop_systemd(store: MissionStore) -> bool:
+    """Stop the unit; confirm it actually stopped (not just that the
+    command returned)."""
     subprocess.run(
         ["systemctl", "--user", "stop", unit_name(store)],
         capture_output=True,
         timeout=60,
         check=False,
     )
+    probe = subprocess.run(
+        ["systemctl", "--user", "is-active", unit_name(store)],
+        capture_output=True,
+        timeout=30,
+        check=False,
+        text=True,
+    )
+    return probe.stdout.strip() in ("inactive", "failed") and probe.returncode != 0
 
 
 def systemd_status(store: MissionStore) -> str:
@@ -253,11 +263,25 @@ def stop_daemon(store: MissionStore) -> bool:
     import os
     import signal as signal_module
 
+    def dead() -> bool:
+        # Probe the process itself: only a verifiable "gone" (no such
+        # process, or an exited zombie awaiting reaping) counts as death.
+        # Anything unreachable (AccessDenied) means unknown — never
+        # confirmed.
+        import psutil
+
+        try:
+            return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return True
+        except psutil.AccessDenied:
+            return False  # alive but unreachable: unknown
+
     stopped = False
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.kill(pid, signal_module.SIGTERM)
     for _ in range(30):
-        if daemon_pid(store) is None:
+        if dead():
             stopped = True
             break
         time.sleep(1)
@@ -265,7 +289,7 @@ def stop_daemon(store: MissionStore) -> bool:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.kill(pid, signal_module.SIGKILL)
         for _ in range(10):
-            if daemon_pid(store) is None:
+            if dead():
                 stopped = True
                 break
             time.sleep(1)
@@ -312,18 +336,26 @@ def start_tmux(store: MissionStore, extra: list[str]) -> str:
     return name
 
 
-def stop_tmux(store: MissionStore) -> None:
+def stop_tmux(store: MissionStore) -> bool:
+    """Kill the session; confirm it is gone."""
     from hermes_platform.resolver import locate_command
 
     tmux = locate_command("tmux").command
     if not tmux:
-        return
+        return False
     subprocess.run(
         [*tmux, "kill-session", "-t", tmux_session_name(store)],
         capture_output=True,
         timeout=30,
         check=False,
     )
+    probe = subprocess.run(
+        [*tmux, "has-session", "-t", tmux_session_name(store)],
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    return probe.returncode != 0  # has-session fails once the session is gone
 
 
 def stop(store: MissionStore) -> bool:
@@ -336,18 +368,14 @@ def stop(store: MissionStore) -> bool:
     record = spine_record(store)
     spine = record.get("spine") if record else None
     if spine == "systemd":
-        stop_systemd(store)
-        confirmed = True
+        confirmed = stop_systemd(store)
     elif spine == "tmux":
-        stop_tmux(store)
-        confirmed = True
+        confirmed = stop_tmux(store)
     elif spine == "daemon":
         confirmed = stop_daemon(store)
     else:
         # Unknown/missing record: try each, best effort.
-        stop_systemd(store)
-        stop_tmux(store)
-        confirmed = stop_daemon(store)
+        confirmed = stop_systemd(store) and stop_tmux(store) and stop_daemon(store)
     if confirmed:
         _clear_spine(store)
     return confirmed

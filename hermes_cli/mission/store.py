@@ -365,31 +365,38 @@ class MissionStore:
 
     # --- directive staging (evaluators write here; only validated
     # artifacts are promoted into directives/) -----------------------------
-    def staging_dir(self, number: int, attempt: int = 1) -> Path:
-        """Per-attempt staging directory: attempt N validates only what it
-        staged — a failed attempt's artifact (or one that could not be
-        cleaned up) can never authorize a retry."""
-        return self.run / "staging" / f"d{number:04d}-a{attempt}"
+    def staging_dir(self, number: int, attempt: int = 1, invocation: int = 1) -> Path:
+        """Per-invocation, per-attempt staging directory: attempt N of
+        evaluation M validates only what IT staged — a failed attempt's (or a
+        whole earlier evaluation's) artifact, even one that could not be
+        cleaned up, can never authorize a later validation."""
+        return self.run / "staging" / f"d{number:04d}-e{invocation}a{attempt}"
 
-    def staged_directive_path(self, number: int, attempt: int = 1) -> Path:
+    def staged_directive_path(
+        self, number: int, attempt: int = 1, invocation: int = 1
+    ) -> Path:
         """The exact file path the evaluator is told to write (rendered into
         its prompt; the supervisor and the evaluator cannot disagree)."""
-        return self.staging_dir(number, attempt) / "directive.md"
+        return self.staging_dir(number, attempt, invocation) / "directive.md"
 
-    def discard_staging(self, number: int, attempt: int = 1) -> None:
-        """Drop a staged (unvalidated) directive — best effort; per-attempt
-        directories make a failed cleanup harmless."""
+    def discard_staging(
+        self, number: int, attempt: int = 1, invocation: int = 1
+    ) -> None:
+        """Drop a staged (unvalidated) directive — best effort; unique
+        per-invocation directories make a failed cleanup harmless."""
         with contextlib.suppress(OSError):
-            shutil.rmtree(self.staging_dir(number, attempt))
+            shutil.rmtree(self.staging_dir(number, attempt, invocation))
 
-    def validate_staged_directive(self, number: int, attempt: int = 1) -> str | None:
+    def validate_staged_directive(
+        self, number: int, attempt: int = 1, invocation: int = 1
+    ) -> str | None:
         """The staged verdict, or None when the artifact is not trustworthy.
 
         Exactly one staged file; exactly one ``verdict:`` declaration line,
         which must be a bare known verdict word. Template lines, trailing
         junk, duplicated or malformed declarations all fail.
         """
-        staging = self.staging_dir(number, attempt)
+        staging = self.staging_dir(number, attempt, invocation)
         if not staging.is_dir():
             return None
         files = sorted(p for p in staging.iterdir() if p.is_file())
@@ -401,17 +408,23 @@ class MissionStore:
             return None
         # EVERY line that declares a verdict must be a bare known verdict;
         # there must be exactly one declaration.
-        declarations = [ln for ln in text.splitlines() if ln.startswith("verdict:")]
+        # leading whitespace is normalized: an indented conflicting
+        # declaration is still a declaration
+        declarations = [
+            ln for ln in text.splitlines() if ln.strip().startswith("verdict:")
+        ]
         if len(declarations) != 1:
             return None
-        word = declarations[0][len("verdict:") :].strip()
+        word = declarations[0].strip()[len("verdict:") :].strip()
         if word not in VERDICTS or " " in word:
             return None
         return word
 
-    def promote_staged_directive(self, number: int, attempt: int = 1) -> Path:
+    def promote_staged_directive(
+        self, number: int, attempt: int = 1, invocation: int = 1
+    ) -> Path:
         """Move the single validated staged file into directives/."""
-        staging = self.staging_dir(number, attempt)
+        staging = self.staging_dir(number, attempt, invocation)
         staged = next(p for p in sorted(staging.iterdir()) if p.is_file())
         slug = "directive"
         try:

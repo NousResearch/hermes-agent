@@ -125,7 +125,8 @@ Verdict semantics:
 - REDIRECT — off track or a better path exists; instructions state the new
   direction explicitly and plan.md reflects it
 - GOAL_MET — every acceptance criterion in goal.md verified by YOU, not
-  claimed by the executor; also create the file {mission_dir}/run/SLEEP
+  claimed by the executor (the supervisor itself puts the mission to sleep
+  when it accepts this verdict; never create run/SLEEP yourself)
 - ESCALATE — the mission cannot proceed without the human; also write
   {mission_dir}/run/ESCALATION.md stating exactly what you need and why
 - BLOCKED — external dependency missing; same handling as ESCALATE

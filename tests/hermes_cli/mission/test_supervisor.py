@@ -129,8 +129,8 @@ class FakeRunner:
                     (staged_path.parent / extra_name).write_text(
                         extra_body, encoding="utf-8"
                     )
-                if directive == "GOAL_MET" and not step.get("skip_sleep"):
-                    self.store.set_flag("SLEEP")
+                # (the supervisor sets SLEEP when it ACCEPTS a GOAL_MET
+                # verdict; an unvalidated one must never sleep the mission)
             out = step.get("out", "")
             if directive and not step.get("omit_marker"):
                 out = (
@@ -1088,3 +1088,208 @@ def test_stop_daemon_requires_birth_and_this_mission(tmp_path):
         with contextlib.suppress(Exception):
             victim.kill()
             victim.wait(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_retry_prompt_names_the_retrys_own_staging_path(tmp_path):
+    """A prompt-following evaluator must succeed on attempt 2 after a failed
+    attempt 1: each attempt's prompt names ITS staging directory (round-5
+    review: attempt 2 received attempt 1's path and could never validate)."""
+    store = _mission(tmp_path, "s29")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-t"}],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"rc": 1, "directive": "REDIRECT"},  # CYCLE_END attempt 1: fails
+            {"directive": "GOAL_MET"},  # attempt 2: valid, must validate
+        ],
+    )
+    assert make_supervisor(store, runner).run() == 0
+    log = _sup_log(store)
+    assert log.count("evaluator-start") == 3  # bootstrap + 2 attempts
+    assert "verdict | GOAL_MET" in log
+    assert store.has_flag("SLEEP")
+
+
+@pytest.mark.platforms("posix")
+def test_stale_staging_cannot_authorize_a_later_invocation(tmp_path):
+    """An interrupted evaluation's staged CONTINUE must never be promoted by
+    a later invocation whose evaluator writes nothing (round-5 review:
+    attempt numbers reset per invocation)."""
+    store = _mission(tmp_path, "s30")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-t2"}],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"rc": -9, "directive": "CONTINUE"},  # stages, then killed
+            {"rc": 0},  # INBOX evaluator writes nothing
+        ],
+    )
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    # the interrupted evaluation's staging still exists on disk...
+    leftovers = list((store.run / "staging").glob("d0001-*"))
+    assert leftovers
+    store.clear_flag("PAUSE")
+    thread.join(timeout=10)
+    log = _sup_log(store)
+    # ...but nothing was promoted from it and the mission did not continue
+    assert "verdict | CONTINUE (directive 0001" not in log
+    assert "executor-start | cycle 2" not in log
+
+
+@pytest.mark.platforms("posix")
+def test_fast_resume_is_consumed_without_observing_pause(tmp_path):
+    """A resume executed while the incumbent is still INSIDE the iteration
+    that escalated (PAUSE set and cleared before the next loop check) must
+    still run the INBOX evaluation — the loop-top reload consumes the
+    durable transition (round-5 review)."""
+    store = _mission(tmp_path, "s31")
+    runner = FakeRunner(
+        store,
+        executor_steps=[
+            {"rc": -9, "session": "local-t3"}  # cycle 1: external kill
+        ],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"directive": "GOAL_MET"},  # the INBOX evaluation after resume
+        ],
+    )
+    sup = make_supervisor(store, runner)
+    from hermes_cli.subcommands import mission as mission_cli
+
+    original_escalate = sup.escalate
+
+    def escalate_then_fast_resume(reason: str) -> None:
+        original_escalate(reason)  # writes ESCALATION.md + PAUSE
+        # the operator answers and resumes BEFORE the incumbent's next loop
+        # iteration — the PAUSE flag is gone by the time the loop checks
+        (store.root / "INBOX.md").write_text(
+            "## answer\nsession checked, continue\n", encoding="utf-8"
+        )
+
+        class _Args:
+            pass
+
+        args = _Args()
+        args.mission_dir = str(store.root)
+        mission_cli.cmd_resume(args)
+
+    sup.escalate = escalate_then_fast_resume
+    thread, result = run_in_thread(sup)
+    thread.join(timeout=15)
+    assert not thread.is_alive()
+    assert result["rc"] == 0
+    log = _sup_log(store)
+    assert "trigger=INBOX" in log  # the transition was consumed
+    assert "executor-start | cycle 2" not in log  # no work before it
+    assert store.has_flag("SLEEP")  # the INBOX evaluation decided GOAL_MET
+
+
+@pytest.mark.platforms("posix")
+def test_gateway_disconnect_is_uncertain_for_both_roles(tmp_path):
+    """rc=1 with failure_reason=gateway_connection in the emitted result
+    record: the gateway calls the outcome unknown — the mission pauses
+    instead of running a crash evaluation (executor) or retrying
+    (evaluator). A plain rc=1 stays a settled crash."""
+    from hermes_cli.mission import supervisor as supervisor_mod
+
+    disconnect_out = (
+        '{"type": "result", "session_id": "local-x", "exit_code": 1, '
+        '"error": "gateway disconnected", "failure_reason": "gateway_connection"}\n'
+    )
+    assert supervisor_mod._unsettled_failure(disconnect_out) is True
+    assert supervisor_mod._unsettled_failure("some ordinary failure\n") is False
+
+    # executor: gateway disconnect pauses (no CRASH evaluation on top)
+    store = _mission(tmp_path, "s32")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 1, "session": "local-x", "out": disconnect_out}],
+        evaluator_steps=[{"directive": "CONTINUE"}],  # bootstrap only
+    )
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    log = _sup_log(store)
+    assert "uncertain-stop" in log
+    assert store.load_state()["last_stop"] == "interrupted"
+    store.clear_flag("PAUSE")
+    thread.join(timeout=10)
+
+    # evaluator: gateway disconnect does not retry
+    store2 = _mission(tmp_path, "s32b")
+    runner2 = FakeRunner(
+        store2,
+        executor_steps=[{"rc": 0, "session": "local-x2"}],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"rc": 1, "out": disconnect_out},  # CYCLE_END attempt 1
+            {"directive": "GOAL_MET"},  # must never run
+        ],
+    )
+    sup2 = make_supervisor(store2, runner2)
+    thread2, _ = run_in_thread(sup2)
+    assert wait_until(lambda: store2.has_flag("PAUSE")), _sup_log(store2)
+    assert _sup_log(store2).count("evaluator-start") == 2
+    store2.clear_flag("PAUSE")
+    thread2.join(timeout=10)
+
+    # a settled rc=1 (no failure_reason marker) stays the CRASH path
+    store3 = _mission(tmp_path, "s32c")
+    runner3 = FakeRunner(
+        store3,
+        executor_steps=[{"rc": 1, "session": "local-x3", "out": "boom\n"}],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"directive": "GOAL_MET"},  # the CRASH evaluation runs
+        ],
+    )
+    assert make_supervisor(store3, runner3).run() == 0
+    assert "trigger=CRASH" in _sup_log(store3)
+
+
+@pytest.mark.platforms("posix")
+def test_indented_declarations_are_still_declarations(tmp_path):
+    """An indented `verdict:`/`MISSION-VERDICT:` line after a clean one is a
+    conflicting declaration, not decoration (round-5 review)."""
+    store = _mission(tmp_path, "s33")
+    sup = make_supervisor(store, FakeRunner(store, [], []))
+    no = store.next_directive_no()
+    d = store.staging_dir(no)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "directive.md").write_text(
+        "# Directive — t\nverdict: CONTINUE\n    verdict: BLOCKED\n", encoding="utf-8"
+    )
+    assert store.validate_staged_directive(no) is None
+    assert (
+        sup._validated_verdict(
+            0, "MISSION-VERDICT: CONTINUE\n  MISSION-VERDICT: ESCALATE\n", no
+        )
+        is None
+    )
+
+
+@pytest.mark.platforms("posix")
+def test_unvalidated_goal_met_never_sleeps(tmp_path):
+    """Only the supervisor writes verdict-derived SLEEP: an INVALID GOAL_MET
+    evaluation (rc!=0) must not leave the mission asleep (round-5 review)."""
+    store = _mission(tmp_path, "s34")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-t4"}],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"rc": 1, "directive": "GOAL_MET"},  # invalid: staged but rc=1
+            {"rc": 1, "directive": "GOAL_MET"},  # both attempts invalid
+        ],
+    )
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    assert not store.has_flag("SLEEP")  # never slept on an unvalidated verdict
+    store.clear_flag("PAUSE")
+    thread.join(timeout=10)

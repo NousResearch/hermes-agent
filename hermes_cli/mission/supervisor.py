@@ -23,6 +23,7 @@ Lifecycle invariants (each is pinned by a test):
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import signal
@@ -35,6 +36,28 @@ from typing import Protocol
 
 from hermes_cli.mission.prompts import EVALUATOR_PROMPT, EXECUTOR_GO_PROMPT
 from hermes_cli.mission.store import VERDICTS, MissionStore
+
+
+def _unsettled_failure(output: str) -> bool:
+    """True when the child's captured output shows a failure whose session
+    settlement the gateway itself reports as unknown (a lost connection:
+    the turn may or may not have completed server-side). The quiet CLI
+    emits a JSON result record carrying failure_reason; only that
+    machine-readable marker counts — never prose."""
+    for line in output.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("failure_reason") in (
+            "gateway_connection",
+        ):
+            return True
+    return False
+
 
 SESSION_ID_RE = re.compile(r"session_id:\s+(\S+)")
 VERDICT_RE = re.compile(r"MISSION-VERDICT:\s*(\S+)")
@@ -390,27 +413,41 @@ class Supervisor:
         """
         next_no = self.store.next_directive_no()
         query_file = self.store.run / f"eval_prompt_d{next_no:04d}.md"
-        staged_path = self.store.staged_directive_path(next_no)
-        query_file.write_text(
-            EVALUATOR_PROMPT.format(
-                mission_dir=self.store.root,
-                cycle=self.state["cycle"],
-                trigger=trigger,
-                next_directive=next_no,
-                staged_path=staged_path,
-            ),
-            encoding="utf-8",
-        )
         if isinstance(self.runner, CliHermesRunner):
             argv = self.runner.evaluator_argv(self.state, query_file)
         else:
             argv = [str(query_file)]
         budget = float(self.state.get("eval_run_budget_seconds", 1200))
+        # Each evaluation invocation gets its own staging namespace: attempt
+        # numbers reset per invocation, so a stale artifact from an earlier
+        # invocation (e.g. one killed mid-run, then resumed) can never be
+        # validated by a later one. Advanced on disk BEFORE any staging.
+        invocation = int(self.state.get("eval_invocations", 0)) + 1
+        self.state["eval_invocations"] = invocation
+        self.store.save_state(self.state)
         for attempt in range(1, self.evaluator_retries + 1):
             # A retry stages into its own directory: artifacts from a failed
             # attempt are never authority (and never reach the executor),
-            # even if cleanup could not remove them.
-            self.store.discard_staging(next_no, attempt)
+            # even if cleanup could not remove them. The prompt is rendered
+            # per attempt with the exact path the validator will read.
+            self.store.discard_staging(next_no, attempt, invocation)
+            staged_path = self.store.staged_directive_path(next_no, attempt, invocation)
+            staged_path.parent.mkdir(parents=True, exist_ok=True)
+            if any(staged_path.parent.iterdir()):
+                # not demonstrably fresh (a failed cleanup left content):
+                # refuse to let it confer authority
+                self._log("staging-not-fresh", str(staged_path.parent))
+                continue
+            query_file.write_text(
+                EVALUATOR_PROMPT.format(
+                    mission_dir=self.store.root,
+                    cycle=self.state["cycle"],
+                    trigger=trigger,
+                    next_directive=next_no,
+                    staged_path=staged_path,
+                ),
+                encoding="utf-8",
+            )
             self._set_in_flight("evaluator", directive=next_no, attempt=attempt)
             self._log(
                 "evaluator-start",
@@ -424,8 +461,16 @@ class Supervisor:
             )
             # Uncertainty is classified by HOW the child stopped, not only by
             # who stopped it: any death by signal — our ladder, an external
-            # kill, the gateway — leaves settlement unconfirmed.
-            if self.interrupted_stop or rc < 0 or rc in (130, 143):
+            # kill, the gateway — leaves settlement unconfirmed. A
+            # gateway-connection failure (rc=1, failure_reason in the emitted
+            # result record) is equally unsettled: the gateway itself calls
+            # the outcome unknown.
+            if (
+                self.interrupted_stop
+                or rc < 0
+                or rc in (130, 143)
+                or (rc != 0 and _unsettled_failure(out))
+            ):
                 self._log(
                     "uncertain-stop", f"evaluator rc={rc}; settlement unconfirmed"
                 )
@@ -440,9 +485,11 @@ class Supervisor:
             if not self._cleanup_confirmed:
                 self.escalate("evaluator process group cleanup could not be confirmed")
                 return None
-            verdict = self._validated_verdict(rc, out, next_no, attempt)
+            verdict = self._validated_verdict(rc, out, next_no, attempt, invocation)
             if verdict:
-                promoted = self.store.promote_staged_directive(next_no, attempt)
+                promoted = self.store.promote_staged_directive(
+                    next_no, attempt, invocation
+                )
                 self.state["last_directive"] = f"{next_no:04d}"
                 self.state["in_flight"] = None
                 self.store.save_state(self.state)
@@ -451,14 +498,19 @@ class Supervisor:
                     f"{verdict} (directive {next_no:04d} <- {promoted.name})",
                 )
                 return verdict
-            self.store.discard_staging(next_no, attempt)
+            self.store.discard_staging(next_no, attempt, invocation)
             self._log("evaluator-failed", f"rc={rc} no valid staged verdict")
         self.state["in_flight"] = None
         self.store.save_state(self.state)
         return None
 
     def _validated_verdict(
-        self, rc: int, output: str, number: int, attempt: int = 1
+        self,
+        rc: int,
+        output: str,
+        number: int,
+        attempt: int = 1,
+        invocation: int = 1,
     ) -> str | None:
         """Fail closed: staged artifact + stdout markers must agree.
 
@@ -469,12 +521,18 @@ class Supervisor:
         """
         if rc != 0:
             return None
-        staged_verdict = self.store.validate_staged_directive(number, attempt)
+        staged_verdict = self.store.validate_staged_directive(
+            number, attempt, invocation
+        )
         if staged_verdict is None:
             return None
-        # EVERY marker line must be a bare known verdict on its own line.
+        # EVERY marker line must be a bare known verdict on its own line;
+        # leading whitespace is normalized — an indented conflicting
+        # declaration is still a declaration.
         declarations = [
-            ln for ln in output.splitlines() if ln.startswith("MISSION-VERDICT:")
+            ln.strip()
+            for ln in output.splitlines()
+            if ln.strip().startswith("MISSION-VERDICT:")
         ]
         for line in declarations:
             word = line[len("MISSION-VERDICT:") :].strip()
@@ -636,6 +694,11 @@ class Supervisor:
 
     def _run_loop(self) -> int:
         while True:
+            # Disk is authoritative at every admission point: reload before
+            # deciding anything, so an operator transition written while we
+            # were inside the previous iteration (a fast resume: PAUSE set
+            # AND cleared between iterations) is always consumed.
+            self.state = self.store.load_state()
             self.store.refresh_tunables(self.state)
             if self.store.has_flag("SLEEP"):
                 self._log("sleep-flag", "draining and exiting")
@@ -673,7 +736,7 @@ class Supervisor:
 
     def _run_one_iteration(self) -> bool:
         """One executor cycle + evaluation; True when the supervisor should exit."""
-        cycle, rc, _out = self.executor_cycle()
+        cycle, rc, out = self.executor_cycle()
         if rc != 0:
             trigger = "CRASH"
             self.consecutive_executor_crashes += 1
@@ -689,6 +752,7 @@ class Supervisor:
             or rc < 0
             or rc in (130, 143)
             or not self._cleanup_confirmed
+            or (rc != 0 and _unsettled_failure(out))
         )
         # ONE atomic save: cycle completion, its pending evaluation, the stop
         # disposition and the crash count move together — a crash after this

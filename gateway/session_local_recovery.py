@@ -290,7 +290,8 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
             if current is None:
                 # A route the loaded store cannot see (an older release's scope, a pruned row) is the
                 # receipt's to rebuild, as on a cold restore: refusing wedges every claim until a restart.
-                entry.origin = source
+                # It names the live session's own source: background results are admitted by identity.
+                entry.origin = live.source
                 _publish_local_route_locked(store, entry)
             elif current.session_id not in receipt.get('lineage', [sid]) and not stray:
                 raise AuthorityRefusal('admission_conflict')
@@ -544,7 +545,10 @@ def restore_completion_route(runner, session_key):
     from gateway.run import _parse_session_key
     from gateway.session_authorities import active_authority
     authority, parsed = active_authority(runner), _parse_session_key(session_key) or {}
-    if authority is None or parsed.get('platform') != Platform.LOCAL.value or parsed['chat_id'] in authority.sessions:
+    if authority is None or parsed.get('platform') != Platform.LOCAL.value:
+        return
+    # A live session whose route the 90-day prune dropped is rebuilt too, or its results find no route.
+    if parsed['chat_id'] in authority.sessions and runner.session_store.lookup_by_session_key(session_key) is not None:
         return
     with contextlib.suppress(AuthorityRefusal):
         restore_local_session(authority, parsed['chat_id'])

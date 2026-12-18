@@ -215,7 +215,13 @@ def schedule_unverified_checks(authority):
         task = asyncio.create_task(_run_unverified_check_loop(authority, hold))
         tasks[execution_id] = task
         holds.pop(execution_id, None)
-        task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        task.add_done_callback(_log_hold_check_failure)
+
+
+def _log_hold_check_failure(task):
+    if not task.cancelled() and task.exception() is not None:
+        logger.error('Detached-worker hold check died; that hold is not re-checked again until the next '
+                     'gateway start', exc_info=task.exception())
 
 
 def kill_recorded(record):

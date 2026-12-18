@@ -542,7 +542,7 @@ def test_a_route_cap_that_leaves_no_tool_refuses_that_task_only(tmp_path, monkey
     refuses its own task, and siblings still run."""
     base = {"base_url": "http://127.0.0.1:9/v1", "model": "m"}
     caps = {"bad": "file", "absent": ["browser"], "disabled": ["file"], "mixed": {"file": True, 1: True},
-            "unavailable": ["probe-unavailable"]}
+            "unavailable": ["probe-unavailable"], "orchestrate": ["delegation"]}
     options = [{"name": n, "description": n, **base, "toolsets": cap} for n, cap in caps.items()] + [OPTIONS[0]]
     _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
                                                "backends": {"probe-options": {"options": options}}})
@@ -557,7 +557,7 @@ def test_a_route_cap_that_leaves_no_tool_refuses_that_task_only(tmp_path, monkey
         parent.enabled_toolsets, parent.disabled_toolsets = ["file", "terminal", "probe-unavailable"], ["file"]
         tasks = [{"goal": f"map the upload retry path {n}", "option": n} for n in (*caps, "fast")]
         try:
-            out = json.loads(delegate_task(tasks=tasks, parent_agent=parent))
+            out = json.loads(delegate_task(tasks=tasks[:5] + tasks[-1:], parent_agent=parent))
         finally:
             registry.deregister("unavailable_probe_tool")
         *refused, fast = out["results"]
@@ -581,6 +581,18 @@ def test_a_route_cap_that_leaves_no_tool_refuses_that_task_only(tmp_path, monkey
             assert out["results"][1]["status"] == "completed" and len(recorded) == 3
         finally:
             registry.deregister("mcp_probe_tool")
+
+        # A delegation-only cap is judged as the orchestrator the child would be: it runs while depth remains,
+        # and refuses once the child could only be a leaf.
+        from agent.subagents import config as subagent_config
+        monkeypatch.setattr(subagent_config, "_get_orchestrator_enabled", lambda: True)
+        monkeypatch.setattr(subagent_config, "_get_max_spawn_depth", lambda: 3)
+        parent.enabled_toolsets, parent.disabled_toolsets = ["file", "delegation"], []
+        out = json.loads(delegate_task(tasks=[tasks[-2]], parent_agent=parent))
+        assert out["results"][0]["status"] == "completed" and len(recorded) == 4
+        monkeypatch.setattr(subagent_config, "_get_orchestrator_enabled", lambda: False)
+        out = json.loads(delegate_task(tasks=[tasks[-2], tasks[-1]], parent_agent=parent))
+        assert [r["status"] for r in out["results"]] == ["error", "completed"] and len(recorded) == 5
     finally:
         manager.unload()
 

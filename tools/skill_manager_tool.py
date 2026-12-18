@@ -30,6 +30,7 @@ from agent.skill_utils import (
     is_excluded_skill_path,
     is_skill_description_truncated_for_prompt,
     iter_skill_index_files,
+    load_frontmatter_yaml,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 from tools.skill_manager_guards import (
@@ -173,7 +174,10 @@ def _validate_frontmatter(content: str) -> Optional[str]:
     end_match = _FRONTMATTER_END_RE.search(content[3:])
     if not end_match:
         return "SKILL.md frontmatter is not closed. Ensure you have a closing '---' line."
-    parsed, _ = _parse_frontmatter(content)
+    try:
+        parsed = load_frontmatter_yaml(content[3:end_match.start() + 3])
+    except yaml.YAMLError as e:
+        return f"YAML frontmatter parse error: {e}"
     if not isinstance(parsed, dict):
         return "Frontmatter must be a YAML mapping (key: value pairs)."
     for field in ("name", "description"):

@@ -2491,6 +2491,27 @@ export const esOverrides = {
       restoreUnknown:
         'No se pudo verificar si la restauración terminó. El agente sigue reservado. «Comprobar de nuevo» consulta el estado sin reiniciar la restauración.',
       sourceChanged: 'La dirección de origen cambió o no se pudo verificar. Vuelve a empezar para confirmar el origen antes de la transferencia.',
+      allowAccessTitle: 'Permitir el acceso a tus máquinas de Hermes Cloud',
+      allowAccessHelp: 'Ya iniciaste sesión en Nous Portal. Permite una vez que este Hermes abra tus máquinas de Hermes Cloud y aparecerán aquí.',
+      allowAccess: 'Permitir el acceso a tus máquinas de Hermes Cloud',
+      pitchTitle: '¿Por qué pasar a Hermes Cloud?',
+      pitchPoints: [
+        'Siempre activo: tus agentes siguen trabajando, respondiendo y ejecutando rutinas cuando este equipo está en reposo o apagado.',
+        'Sin fricciones en tu teléfono: chatea con los mismos agentes, con su historial, desde la app móvil de Hermes.',
+        'Los mismos agentes en todas partes: escritorio, web y móvil hablan con un solo lugar.',
+        'Tu equipo se queda como está: esto copia tus agentes, no se los lleva.'
+      ],
+      agentsTitle: 'Agentes que copiar',
+      collision: (cloud, name) => `${cloud} ya tiene un agente llamado ${name}. Elige un nombre nuevo para este.`,
+      invalidName: 'Usa minúsculas, dígitos, - y _ (no «default»).',
+      duplicateName: 'Otro agente de aquí ya recibe este nombre.',
+      renameLabel: agent => `Nuevo nombre para ${agent}`,
+      copyAgents: (count, cloud) => `Copiar ${count} ${count === 1 ? 'agente' : 'agentes'} a ${cloud}`,
+      doneAgents: (count, cloud) =>
+        `${count} ${count === 1 ? 'agente está' : 'agentes están'} ahora en ${cloud}, junto a los que ya había.`,
+      signInsAgain: (providers, cloud) =>
+        `Vuelve a iniciar sesión en ${cloud} en ${providers}: los inicios de sesión nunca salen de este equipo.`,
+      notAdded: (name, error) => `No se añadió: ${name}. ${error}`,
       unavailableHere:
         'No disponible para este agente: su configuración vive en una configuración remota en lugar de un archivo de ajustes en su máquina, y la copia de seguridad y la transferencia copian ese archivo.'
     },

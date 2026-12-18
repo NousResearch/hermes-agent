@@ -1493,6 +1493,25 @@ export const jaOverrides = {
       restoreUnknown:
         '復元が完了したか確認できませんでした。エージェントは引き続き予約されています。「再確認」では復元を再開せず、状態のみを確認します。',
       sourceChanged: '転送元のアドレスが変更されたか、確認できませんでした。最初からやり直して、転送前に転送元を確認してください。',
+      allowAccessTitle: 'Hermes Cloud マシンへのアクセスを許可',
+      allowAccessHelp: 'Nous Portal にはサインイン済みです。この Hermes が Hermes Cloud マシンを開くことを一度許可すると、ここに表示されます。',
+      allowAccess: 'Hermes Cloud マシンへのアクセスを許可',
+      pitchTitle: 'Hermes Cloud に移す理由',
+      pitchPoints: [
+        '常に稼働：このコンピューターがスリープ中や電源オフでも、エージェントは作業し、返信し、ルーチンを実行し続けます。',
+        'スマホでもシームレス：Hermes モバイルアプリから、履歴も含めて同じエージェントとチャットできます。',
+        'どこでも同じエージェント：デスクトップ、Web、モバイルがすべて同じ場所につながります。',
+        'このコンピューターはそのまま：エージェントをコピーするだけで、ここから移動はしません。'
+      ],
+      agentsTitle: 'コピーするエージェント',
+      collision: (cloud, name) => `${cloud} にはすでに ${name} という名前のエージェントがあります。このエージェントの新しい名前を選んでください。`,
+      invalidName: '小文字、数字、- と _ を使ってください（「default」は不可）。',
+      duplicateName: 'ここにある別のエージェントがすでにこの名前になっています。',
+      renameLabel: agent => `${agent} の新しい名前`,
+      copyAgents: (count, cloud) => `${count} 件のエージェントを ${cloud} にコピー`,
+      doneAgents: (count, cloud) => `${count} 件のエージェントが、既存のエージェントと並んで ${cloud} に追加されました。`,
+      signInsAgain: (providers, cloud) => `${cloud} で ${providers} に再度サインインしてください。サインイン情報はこのコンピューターから出ません。`,
+      notAdded: (name, error) => `追加されませんでした：${name}。${error}`,
       unavailableHere:
         'このエージェントでは使用できません。設定はマシン上の設定ファイルではなくリモート構成に保存されており、バックアップと転送はそのファイルをコピーするためです。'
     },

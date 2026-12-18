@@ -1,0 +1,269 @@
+/**
+ * Copy this computer's agents (profiles) into a Hermes Cloud machine, beside the agents already
+ * there. The source packs the chosen profiles (`POST /api/ops/transfer/pack`: each one's files,
+ * chats and API keys, never its sign-ins), the pack streams over like a backup, and the cloud
+ * machine adds each as a NEW profile under the name chosen here (`POST /api/ops/transfer/profiles`),
+ * re-checking every name when it publishes it. Nothing on this computer changes.
+ * Pure async over an injected `request`, so it is tested without Electron.
+ */
+
+import { randomUuid } from '@hermes/shared'
+
+import {
+  copyArchive,
+  type TransferEndpoint,
+  type TransferProgress,
+  type TransferRequestFn,
+  type TransferTiming
+} from './agent-transfer'
+
+/** A profile name a new agent can take: what `hermes_cli.profiles` accepts, never `default`. */
+const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+const RESERVED = new Set(['default', 'hermes', 'root', 'sudo', 'test', 'tmp'])
+const POLL_MS = 1_000
+const POLL_FAILURES = 10
+const NAME_MAX = 64
+
+/** One of this computer's agents. */
+export interface LocalAgent {
+  displayName: string
+  name: string
+}
+
+/** A local agent to copy, and the name it gets on the cloud machine. */
+export interface AgentChoice {
+  agent: LocalAgent
+  name: string
+}
+
+export interface AgentsResult {
+  actionId: string
+  created: string[]
+  failed: { error: string; name: string }[]
+  /** Bots switched off, by new agent name. */
+  messagingOff: Record<string, string[]>
+  /** Routines that arrived paused, by new agent name. */
+  routinesPaused: Record<string, number>
+  /** Sign-ins each new agent had here and must redo there (provider names), by new agent name. */
+  signIns: Record<string, string[]>
+}
+
+export const agentLabel = (agent: LocalAgent) => agent.displayName || agent.name
+
+const slug = (text: string) =>
+  text
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, NAME_MAX)
+
+export const validAgentName = (name: string) => NAME_RE.test(name) && !RESERVED.has(name)
+
+/** A free name for `agent` on a machine that has `taken`: its own when free, else `<name>-<host>`
+ *  (the default agent: its display name, else the host), numbered on. Matches the CLI's suggestion. */
+export function suggestAgentName(agent: LocalAgent, taken: string[], host: string): string {
+  const used = new Set(taken.map(name => name.toLowerCase()))
+  if (agent.name !== 'default' && !used.has(agent.name)) {
+    return agent.name
+  }
+  const candidates =
+    agent.name === 'default' ? [slug(agent.displayName), slug(host), 'agent'] : [slug(`${agent.name}-${host}`), agent.name]
+  const base = candidates.find(validAgentName) ?? 'agent'
+  let candidate = base
+  for (let number = 2; used.has(candidate) || !validAgentName(candidate); number += 1) {
+    const suffix = `-${number}`
+    candidate = `${base.slice(0, NAME_MAX - suffix.length)}${suffix}`
+  }
+  return candidate
+}
+
+export type NameProblem = 'duplicate' | 'invalid' | 'taken' | null
+
+/** Why `choice`'s name cannot be used: the rules a profile name follows, free on the cloud
+ *  machine, and not chosen twice in this batch. */
+export function agentNameProblem(choice: AgentChoice, choices: AgentChoice[], taken: string[]): NameProblem {
+  const name = choice.name.trim()
+  if (!validAgentName(name)) {
+    return 'invalid'
+  }
+  if (taken.some(other => other.toLowerCase() === name)) {
+    return 'taken'
+  }
+  return choices.filter(other => other.name.trim() === name).length > 1 ? 'duplicate' : null
+}
+
+/** This machine's agents and its host name, read from the source backend. */
+export async function localAgents(
+  request: TransferRequestFn,
+  source: TransferEndpoint
+): Promise<{ agents: LocalAgent[]; host: string }> {
+  const [listed, machine] = await Promise.all([
+    request<{ profiles?: { display_name?: string; name: string }[] }>(source, { path: '/api/profiles' }),
+    request<{ host?: string }>(source, { path: '/api/ops/transfer/profiles' })
+  ])
+  return {
+    agents: (listed.profiles ?? []).map(row => ({ displayName: row.display_name ?? '', name: row.name })),
+    host: machine.host ?? 'computer'
+  }
+}
+
+/** The names the cloud machine's agents already use. Refused for a cloud agent too old to receive
+ *  agents side by side, which is never replaced instead. */
+export async function cloudAgentNames(request: TransferRequestFn, target: TransferEndpoint): Promise<string[]> {
+  const status = await request<null | { config_file_tooling?: boolean; profile_import?: number }>(target, {
+    path: '/api/status'
+  })
+  if (!status?.profile_import) {
+    throw new Error('This cloud machine needs a Hermes update to receive agents side by side.')
+  }
+  if (status.config_file_tooling === false) {
+    throw new Error('This cloud machine keeps its settings in remote configuration, so it cannot receive agents.')
+  }
+  return (await request<{ names?: string[] }>(target, { path: '/api/ops/transfer/profiles' })).names ?? []
+}
+
+interface RunStatus {
+  exit_code: null | number
+  interrupted?: boolean
+  lines?: string[]
+  result?: {
+    created?: { name: string }[]
+    failed?: { error: string; name: string }[]
+    messaging_off?: Record<string, string[]>
+    routines_paused?: Record<string, number>
+  }
+  running: boolean
+}
+
+async function waitForRun(
+  request: TransferRequestFn,
+  target: TransferEndpoint,
+  actionId: string,
+  onLine: (line: string) => void,
+  timing: TransferTiming
+): Promise<RunStatus> {
+  let failures = 0
+  for (;;) {
+    await timing.sleep(POLL_MS)
+    let status: RunStatus
+    try {
+      status = await request<RunStatus>(target, {
+        path: `/api/ops/transfer/profiles/status?action_id=${encodeURIComponent(actionId)}`
+      })
+      failures = 0
+    } catch (error) {
+      failures += 1
+      if (failures > POLL_FAILURES) {
+        throw error
+      }
+      continue
+    }
+    const last = status.lines?.at(-1)
+    if (last) {
+      onLine(last)
+    }
+    if (status.interrupted) {
+      throw new Error('The cloud machine stopped before it added every agent.')
+    }
+    if (!status.running) {
+      if (status.exit_code !== 0) {
+        throw new Error(status.lines?.slice(-3).join('\n') || 'The cloud machine could not add the agents.')
+      }
+      return status
+    }
+  }
+}
+
+export interface AgentsTransferOptions {
+  /** The run's id once the cloud machine accepted it: what Undo removes. */
+  onAccepted?: (actionId: string) => void
+  /** Honoured until the cloud machine accepts the run. */
+  signal?: AbortSignal
+  timing?: TransferTiming
+}
+
+const realTiming: TransferTiming = { sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) }
+
+/** Pack `choices` on `source`, stream the pack to `target`, and add them there. */
+export async function transferAgents(
+  request: TransferRequestFn,
+  source: TransferEndpoint,
+  target: TransferEndpoint,
+  choices: AgentChoice[],
+  onProgress: (progress: TransferProgress) => void,
+  { onAccepted, signal, timing = realTiming }: AgentsTransferOptions = {}
+): Promise<AgentsResult> {
+  signal?.throwIfAborted()
+  await cloudAgentNames(request, target)
+  onProgress({ phase: 'backup' })
+  const pack = await request<{ archive: string; profiles: { name: string; sign_ins?: string[] }[] }>(source, {
+    body: { profiles: choices.map(choice => choice.agent.name) },
+    method: 'POST',
+    path: '/api/ops/transfer/pack',
+    timeoutMs: 600_000
+  })
+  let uploaded: { size: number; uploadId: string }
+  try {
+    onProgress({ fraction: 0, phase: 'upload' })
+    uploaded = await copyArchive(request, source, target, pack.archive, fraction => onProgress({ fraction, phase: 'upload' }), {
+      signal,
+      timing
+    })
+  } finally {
+    // It holds the agents' API keys; the cloud machine has it now.
+    void request(source, { body: { archive: pack.archive }, method: 'POST', path: '/api/ops/transfer/pack/discard' }).catch(
+      () => undefined
+    )
+  }
+  signal?.throwIfAborted()
+  onProgress({ phase: 'restore' })
+  const body = {
+    profiles: choices.map(choice => ({ archive_root: choice.agent.name, name: choice.name.trim() })),
+    request_key: randomUuid(),
+    size: uploaded.size,
+    upload_id: uploaded.uploadId
+  }
+  // A request key: a retry after a lost reply answers with the run it already started.
+  let started: { action_id: string } | undefined
+  for (let attempt = 0; !started; attempt += 1) {
+    try {
+      started = await request<{ action_id: string }>(target, { body, method: 'POST', path: '/api/ops/transfer/profiles' })
+    } catch (error) {
+      if (attempt >= 4 || /^4\d\d:/.test(String(error instanceof Error ? error.message : error))) {
+        throw error
+      }
+      await timing.sleep(Math.min(8000, 500 * 2 ** attempt))
+    }
+  }
+  onAccepted?.(started.action_id)
+  const done = await waitForRun(request, target, started.action_id, line => onProgress({ line, phase: 'restore' }), timing)
+  const created = (done.result?.created ?? []).map(row => row.name)
+  const signIns: Record<string, string[]> = {}
+  for (const choice of choices) {
+    const providers = pack.profiles.find(row => row.name === choice.agent.name)?.sign_ins ?? []
+    if (created.includes(choice.name.trim()) && providers.length) {
+      signIns[choice.name.trim()] = providers
+    }
+  }
+  return {
+    actionId: started.action_id,
+    created,
+    failed: done.result?.failed ?? [],
+    messagingOff: done.result?.messaging_off ?? {},
+    routinesPaused: done.result?.routines_paused ?? {},
+    signIns
+  }
+}
+
+/** Remove exactly the agents the run `actionId` created on the cloud machine. */
+export async function undoAgentsTransfer(request: TransferRequestFn, target: TransferEndpoint, actionId: string) {
+  const done = await request<{ failed?: { error: string; name: string }[]; ok: boolean }>(target, {
+    body: { action_id: actionId },
+    method: 'POST',
+    path: '/api/ops/transfer/profiles/undo'
+  })
+  if (!done.ok) {
+    throw new Error((done.failed ?? []).map(row => `${row.name}: ${row.error}`).join('\n') || 'Undo did not finish.')
+  }
+}

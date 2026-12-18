@@ -2503,6 +2503,27 @@ export const deOverrides = {
       restoreUnknown:
         'Es ist unklar, ob die Wiederherstellung abgeschlossen ist. Der Agent bleibt reserviert. „Erneut prüfen“ ruft nur den Status ab und startet die Wiederherstellung nicht neu.',
       sourceChanged: 'Die Quelladresse hat sich geändert oder konnte nicht geprüft werden. Beginne von vorn, um die Quelle vor der Übertragung zu bestätigen.',
+      allowAccessTitle: 'Zugriff auf deine Hermes-Cloud-Maschinen erlauben',
+      allowAccessHelp: 'Du bist bei Nous Portal angemeldet. Erlaube diesem Hermes einmal, deine Hermes-Cloud-Maschinen zu öffnen, dann erscheinen sie hier.',
+      allowAccess: 'Zugriff auf deine Hermes-Cloud-Maschinen erlauben',
+      pitchTitle: 'Warum zu Hermes Cloud wechseln?',
+      pitchPoints: [
+        'Immer an: Deine Agenten arbeiten, antworten und führen Routinen aus, auch wenn dieser Computer schläft oder aus ist.',
+        'Nahtlos auf dem Handy: Chatte mit denselben Agenten samt Verlauf in der Hermes-App für Mobilgeräte.',
+        'Überall dieselben Agenten: Desktop, Web und Mobil sprechen mit einem Ort.',
+        'Dein Computer bleibt, wie er ist: Das kopiert deine Agenten, es nimmt sie nicht weg.'
+      ],
+      agentsTitle: 'Zu kopierende Agenten',
+      collision: (cloud, name) => `${cloud} hat bereits einen Agenten namens ${name}. Wähle einen neuen Namen für diesen.`,
+      invalidName: 'Verwende Kleinbuchstaben, Ziffern, - und _ (nicht „default“).',
+      duplicateName: 'Ein anderer Agent hier bekommt bereits diesen Namen.',
+      renameLabel: agent => `Neuer Name für ${agent}`,
+      copyAgents: (count, cloud) => `${count} ${count === 1 ? 'Agenten' : 'Agenten'} nach ${cloud} kopieren`,
+      doneAgents: (count, cloud) =>
+        `${count} ${count === 1 ? 'Agent ist' : 'Agenten sind'} jetzt auf ${cloud}, neben den bereits vorhandenen.`,
+      signInsAgain: (providers, cloud) =>
+        `Melde dich auf ${cloud} erneut bei ${providers} an: Anmeldungen verlassen diesen Computer nie.`,
+      notAdded: (name, error) => `Nicht hinzugefügt: ${name}. ${error}`,
       unavailableHere:
         'Für diesen Agenten nicht verfügbar: Seine Einstellungen liegen in einer Remote-Konfiguration statt in einer Einstellungsdatei auf seinem Rechner, und Sicherung und Übertragung kopieren diese Datei.'
     },

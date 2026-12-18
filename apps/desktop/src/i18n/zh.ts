@@ -2115,6 +2115,25 @@ export const zhOverrides = {
     backup: {
       restoreUnknown: '无法确认恢复是否完成。此智能体仍被占用。“重新检查”只会查询状态，不会重新启动恢复。',
       sourceChanged: '源地址已更改或无法验证。请重新开始，在迁移前确认来源。',
+      allowAccessTitle: '允许访问你的 Hermes Cloud 机器',
+      allowAccessHelp: '你已登录 Nous Portal。允许此 Hermes 打开你的 Hermes Cloud 机器一次，它们就会显示在这里。',
+      allowAccess: '允许访问你的 Hermes Cloud 机器',
+      pitchTitle: '为什么迁移到 Hermes Cloud？',
+      pitchPoints: [
+        '始终在线：即使这台电脑休眠或关机，你的智能体也会继续工作、回复并运行例行任务。',
+        '手机上无缝使用：在 Hermes 移动应用中与同样的智能体聊天，历史记录一并保留。',
+        '处处是同一批智能体：桌面端、网页和移动端都连接到同一个地方。',
+        '你的电脑保持原样：这只是复制你的智能体，不会把它们移走。'
+      ],
+      agentsTitle: '要复制的智能体',
+      collision: (cloud, name) => `${cloud} 上已有名为 ${name} 的智能体。请为这个智能体选一个新名字。`,
+      invalidName: '请使用小写字母、数字、- 和 _（不能是“default”）。',
+      duplicateName: '这里的另一个智能体已经使用了这个名字。',
+      renameLabel: agent => `${agent} 的新名字`,
+      copyAgents: (count, cloud) => `将 ${count} 个智能体复制到 ${cloud}`,
+      doneAgents: (count, cloud) => `${count} 个智能体现已在 ${cloud} 上，与原有的智能体并列。`,
+      signInsAgain: (providers, cloud) => `请在 ${cloud} 上重新登录 ${providers}：登录信息绝不会离开这台电脑。`,
+      notAdded: (name, error) => `未添加：${name}。${error}`,
       unavailableHere:
         '此智能体不可用：它的设置保存在远程配置中，而不是其机器上的设置文件，而备份和迁移需要复制该文件。'
     },

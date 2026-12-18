@@ -223,13 +223,18 @@ export const enRedesign: RedesignOverlay = {
       }
     },
     backup: {
+      pitchPoints: [
+        'Always on: your agents keep working, answering and running routines when this computer is asleep or off.',
+        'Seamless on your phone: chat with the same agents, history included, from the Hermes mobile app.',
+        'Same agents everywhere: Desktop, web and mobile all talk to one place.',
+        "Your computer stays as it is: this copies your agents, it doesn't move them away."
+      ],
+      botNote: agent =>
+        `Messaging bots (Telegram, Discord…) arrive switched off on ${agent} and routines arrive paused, so this computer keeps answering. Sign-ins stay here: sign in again there.`,
       backupHelp:
         'One file with everything: every agent, settings, memory, skills, routines, chat history and keys. Keep it private.',
-      replaces: ['Memory', 'Persona', 'Skills', 'Conversations', 'Routines', 'Settings', 'API keys and logins'],
-      gatewayDown: agent =>
-        `The files arrived, but ${agent} did not start again, so its bots and routines are not running. Restart it from the Hermes Cloud portal, or run \`hermes gateway start\` on it.`,
       routinesPaused: (count, agent) =>
-        `${count} ${count === 1 ? 'routine' : 'routines'} came over paused on ${agent}, so each still runs only here. When you're ready, move them on the Routines page: pause here, resume there.`
+        `${count} ${count === 1 ? 'routine' : 'routines'} arrived paused on ${agent}, so each still runs only here. When you're ready, move them on the Routines page: pause here, resume there.`
     },
     vault: {
       otpHint:

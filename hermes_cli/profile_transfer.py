@@ -35,6 +35,8 @@ MANIFEST = "manifest.json"
 FORMAT = 1
 _DBS = ("state.db",)
 _NAME_MAX = 64
+#: Sign-ins the cloud machine provides itself, never listed to redo there.
+_HOST_SIGN_INS = frozenset({"nous"})
 
 
 @dataclass(frozen=True)
@@ -51,7 +53,8 @@ class LocalProfile:
 
 
 def _sign_ins(profile_dir: Path) -> tuple[str, ...]:
-    """Provider names with a sign-in in the profile's ``auth.json`` (names only, never values)."""
+    """Provider names with a sign-in in the profile's ``auth.json`` (names only, never values), except
+    Nous: the cloud machine is signed in to Nous Portal already."""
     try:
         store = json.loads((profile_dir / "auth.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
@@ -61,7 +64,8 @@ def _sign_ins(profile_dir: Path) -> tuple[str, ...]:
         section = store.get(key) if isinstance(store, dict) else None
         if isinstance(section, dict):
             names.update(str(name) for name, value in section.items() if value)
-    return tuple(sorted(names))
+    # The cloud agent keeps its own Nous sign-in: only the other providers need signing in to there.
+    return tuple(sorted(names - _HOST_SIGN_INS))
 
 
 def local_profiles() -> list[LocalProfile]:

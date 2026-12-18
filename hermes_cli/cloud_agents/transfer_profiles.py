@@ -46,6 +46,9 @@ class ProfilesResult:
     routines_paused: dict[str, int] = field(default_factory=dict)
     #: Sign-ins each created agent had here, which did not come (provider names), by its new name.
     sign_ins: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: Set when the run stopped before it finished: the agents in ``created`` arrived all the same,
+    #: and Undo (by ``action_id``) still removes them.
+    error: str = ""
 
 
 def check_receivable(status: dict[str, Any], name: str) -> None:
@@ -97,7 +100,8 @@ def pack(names: list[str], progress: Progress) -> Path:
 
 def wait_for_run(dashboard: AgentDashboard, action_id: str, progress: Progress, *,
                  sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
-    """Poll the run until it stops; its status with ``result``."""
+    """Poll the run until it stops; its status with ``result``. A run that stopped short is returned
+    too, with ``error`` set: what it added before that is in its result and Undo still applies."""
     failures, shown = 0, 0
     while True:
         sleep(_POLL_S)
@@ -116,11 +120,10 @@ def wait_for_run(dashboard: AgentDashboard, action_id: str, progress: Progress, 
             progress(line)
         shown = max(shown, total)
         if status.get("interrupted"):
-            raise TransferError("The cloud machine stopped before it added every agent. Run `hermes cloud transfer` "
-                                "again; the agents it added are listed on it.")
+            return {**status, "error": "The cloud machine stopped before it added every agent."}
         if not status.get("running"):
             if status.get("exit_code") != 0:
-                raise TransferError("\n".join(lines[-3:]) or "The cloud machine could not add the agents.")
+                return {**status, "error": "\n".join(lines[-3:]) or "The cloud machine could not add the agents."}
             return status
 
 
@@ -131,7 +134,7 @@ def _result(action_id: str, status: dict[str, Any], choices: list[Choice]) -> Pr
                    if isinstance(item, dict))
     signins = {c.name: c.profile.sign_ins for c in choices if c.name in created and c.profile.sign_ins}
     return ProfilesResult(action_id, created, failed, dict(result.get("messaging_off") or {}),
-                          dict(result.get("routines_paused") or {}), signins)
+                          dict(result.get("routines_paused") or {}), signins, str(status.get("error") or ""))
 
 
 def transfer(dashboard: AgentDashboard, name: str, choices: list[Choice], progress: Progress,

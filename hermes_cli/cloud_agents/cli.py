@@ -158,8 +158,8 @@ def _report(agent: dict[str, Any], result: transfer.TransferResult) -> None:
 
 def _run_transfer(args) -> int:
     args.replace = bool(getattr(args, "replace", False))
-    if args.replace and getattr(args, "profile", None):
-        raise transfer.TransferError("--profile chooses agents to copy; --replace moves this whole Hermes.")
+    if args.replace and getattr(args, "only", None):
+        raise transfer.TransferError("--only chooses agents to copy; --replace moves this whole Hermes.")
     agent = _target(args)
     if agent is None:
         _say("Nothing was changed.")

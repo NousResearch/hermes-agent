@@ -150,12 +150,24 @@ async fn run_chat(
     arguments: Option<&ChatArguments>,
     printer: &mut Printer<'_>,
 ) -> HermesResult<()> {
+    // `clap` does not enforce `conflicts_with` on a subcommand argument when the
+    // conflicting `global = true` option is parsed before the subcommand
+    // (`hermes -p a chat -q b`), so re-check the combination here.
+    if cli.prompt.is_some() && arguments.is_some_and(|args| args.query.is_some()) {
+        return Err(HermesError::Validation(
+            "cannot combine --prompt with chat -q/--query".to_owned(),
+        ));
+    }
     let environment = Environment::load(cli)?;
     let (session_id, title) = arguments.map_or((None, None), |arguments| {
         (arguments.session.as_deref(), arguments.title.as_deref())
     });
+    let prompt = cli
+        .prompt
+        .as_deref()
+        .or_else(|| arguments.and_then(|args| args.query.as_deref()));
 
-    if let Some(prompt) = &cli.prompt {
+    if let Some(prompt) = prompt {
         if prompt.trim().is_empty() {
             return Err(HermesError::Validation(
                 "prompt must not be empty".to_owned(),

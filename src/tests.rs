@@ -104,6 +104,95 @@ mod cli_tests {
     }
 
     #[test]
+    fn parses_chat_query_aliases() {
+        for args in [
+            vec!["hermes", "chat", "-q", "x"],
+            vec!["hermes", "chat", "--query", "x"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(matches!(
+                cli.command,
+                Some(Command::Chat(ref arguments)) if arguments.query.as_deref() == Some("x")
+            ));
+        }
+    }
+
+    // `clap` 4.6 only rejects the conflict at parse time when both flags follow
+    // the subcommand; a `global = true` `--prompt` parsed before `chat` slips
+    // through, so `run_chat` re-validates that combination.
+    #[tokio::test]
+    async fn rejects_global_prompt_with_chat_query() {
+        let error = Cli::try_parse_from(["hermes", "chat", "-p", "a", "-q", "b"]).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::ArgumentConflict,
+            "{error}"
+        );
+
+        let home = tempdir().unwrap();
+        for args in [
+            ["-p", "a", "chat", "-q", "b"],
+            ["--prompt", "a", "chat", "--query", "b"],
+        ] {
+            let error = invoke_result(&home, &args).await.unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    hermes_core::HermesError::Validation(message)
+                        if message.contains("cannot combine --prompt with chat -q/--query")
+                ),
+                "unexpected error for {args:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_chat_query_with_session_and_title() {
+        let cli = Cli::try_parse_from([
+            "hermes",
+            "chat",
+            "-q",
+            "hello",
+            "--session",
+            "session-1",
+            "--title",
+            "Demo",
+        ])
+        .unwrap();
+        assert_eq!(cli.prompt, None);
+        assert!(matches!(
+            cli.command,
+            Some(Command::Chat(ref arguments))
+                if arguments.query.as_deref() == Some("hello")
+                    && arguments.session.as_deref() == Some("session-1")
+                    && arguments.title.as_deref() == Some("Demo")
+        ));
+    }
+
+    #[tokio::test]
+    async fn chat_query_rejects_empty_and_whitespace_prompts() {
+        let home = tempdir().unwrap();
+        for (flag, value) in [
+            ("-q", ""),
+            ("--query", ""),
+            ("-q", "   \t\n"),
+            ("--query", "   \t\n"),
+        ] {
+            let error = invoke_result(&home, &["chat", flag, value])
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    hermes_core::HermesError::Validation(message)
+                        if message.contains("prompt must not be empty")
+                ),
+                "unexpected error for {flag}: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn parses_short_prompt_and_all_management_subcommands() {
         for args in [
             vec!["hermes", "-p", "hello"],

@@ -179,6 +179,10 @@ pub(crate) struct ChatArguments {
     /// Title assigned to a newly created session.
     #[arg(long, value_name = "TITLE")]
     pub(crate) title: Option<String>,
+
+    /// Headless one-shot query alias for the global `--prompt` option.
+    #[arg(short = 'q', long, value_name = "TEXT", conflicts_with = "prompt")]
+    pub(crate) query: Option<String>,
 }
 
 /// Model inspection and selection commands.

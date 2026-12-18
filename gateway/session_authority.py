@@ -76,9 +76,11 @@ class LiveSession:
     subscribers: dict = field(default_factory=dict)
     event_stream: SessionEvents = field(default_factory=SessionEvents)
     controls: PendingControls = field(init=False)
-    # The messaging ingress tells the platform user once per pause episode (unknown head,
-    # preflight refusal), not per message; the drain clears it when the FIFO moves again.
+    # The messaging ingress tells the platform user about a pause (unknown head, preflight
+    # refusal) once, then at most every few minutes (session_ingress.pause_notice), not per
+    # message; the drain clears it when the FIFO moves again.
     pause_notified: bool = False
+    pause_notified_at: float | None = None
     # Failed-delegation wakes run in a row with no viewer (session_completion_notes.UNATTENDED_WAKE_LIMIT).
     unattended_wakes: int = 0
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)

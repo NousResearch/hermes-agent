@@ -1,6 +1,7 @@
 """Trusted messaging admission and the existing TurnRunner invocation boundary."""
 import asyncio
 import logging
+import time
 from contextvars import ContextVar
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
@@ -273,18 +274,23 @@ async def _release_turn_marker(authority, event):
         await authority.runner._clear_durable_active_turn(event)
 
 
+# A pause only the user can lift (/discard, /reset) is repeated on a later message once this
+# long has passed, so a chat that looks dead says why again (#147820). Transient pauses lift
+# on their own and stay once per episode.
 _PAUSE_RENOTIFY_INTERVAL_SECONDS = 900.0
+_TRANSIENT_PAUSE_REASONS = frozenset({'runtime_draining', 'session_busy'})
 
 
 def pause_notice(authority, ref, reason):
     """The committed input stays queued behind a paused FIFO (a turn lost across an owner
-    restart, or a head the preflight refused). Tell the platform user once per pause episode
-    through the ordinary reply path, and re-notify periodically for unknown_execution."""
+    restart, or a head the preflight refused). Tell the platform user through the ordinary
+    reply path: once per episode for a transient pause, else again on a later message every
+    ``_PAUSE_RENOTIFY_INTERVAL_SECONDS``; messages in between are admitted silently."""
     live = authority.sessions[ref.session_id]
     now = time.monotonic()
     if live.pause_notified:
-        last_notified = getattr(live, 'pause_notified_at', None)
-        if reason != 'unknown_execution' or last_notified is None or (now - last_notified) < _PAUSE_RENOTIFY_INTERVAL_SECONDS:
+        last = live.pause_notified_at
+        if reason in _TRANSIENT_PAUSE_REASONS or last is None or now - last < _PAUSE_RENOTIFY_INTERVAL_SECONDS:
             return None
     live.pause_notified = True
     live.pause_notified_at = now

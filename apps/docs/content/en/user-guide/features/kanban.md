@@ -94,6 +94,31 @@ guard, not OS isolation against arbitrary direct database writes. GitHub Enterpr
 is not covered. Related publication/lifecycle work: #91230, #84254, #52311; local
 verification and publication alone are not remote acceptance.
 
+## Board completion checks
+
+A board can require named evidence before any of its tasks is marked done, for
+work that has no PR to check, such as a research board whose cards must carry a
+dataset receipt:
+
+```bash
+hermes kanban boards set-completion-check research dataset_receipt
+hermes kanban complete t_1a2b --summary "dataset collected" \
+  --metadata '{"dataset_receipt": "sha256:4be1..."}'
+hermes kanban boards set-completion-check research   # no keys: clear the rule
+```
+
+The rule lives in that board's `board.json` (`completion_check.required_metadata`,
+at most 8 key names) and applies only to that board. Every completion path
+(worker `kanban_complete`, CLI and dashboard) goes through the same check. A
+completion whose metadata lacks a listed key, or carries it empty, is refused
+with the missing names; the card stays where it was, a
+`completion_blocked_board_check` event is recorded and dependent tasks keep
+waiting. Approving a card out of `review` is exempt, as with the empty-result
+gate. The check is repeated inside the completion write: a card that moved to a
+new run since the check is not completed, and a rule added or tightened in the
+meantime still applies. Only an explicit completion counts; a worker exiting or
+an idle dispatcher tick never completes a card.
+
 ## Kanban vs. `delegate_task`
 
 They look similar; they are not the same primitive.

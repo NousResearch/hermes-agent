@@ -859,6 +859,7 @@ Multi-agent, multi-project collaboration board. Each install can host many board
 | `boards show` / `boards current` | Print the currently-active board's name, DB path, and task counts. |
 | `boards rename <slug> "<name>"` | Change a board's display name. Slug is immutable. |
 | `boards set-default-workdir` | Set the default workspace path for tasks on a board. |
+| `boards set-completion-check <slug> [KEY ...]` | Require named keys in completion `--metadata` before a task on that board can be done. Omit keys to clear. |
 | `boards export [<slug>]` | Export a board to a portable `.tar.gz` (default `./<slug>.tar.gz`; `-o` sets the path). `--no-attachments` skips attachment files; `--include-logs` adds per-task worker logs. |
 | `boards import <archive>` | Import a board archive as a **new** board (it never merges into an existing one). `--as <slug>` renames it; `--switch` makes it active. |
 | `boards rm <slug>` | Archive (default) or hard-delete a board. `--delete` skips the archive step. Archived boards move to `boards/_archived/<slug>-<ts>/`. Refused for `default`. |

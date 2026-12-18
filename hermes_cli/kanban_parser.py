@@ -120,6 +120,11 @@ _BOARD_SPECS = [
         _SLUG,
         _arg("path", nargs="?", help="Absolute path to use as default workdir. Omit to clear."),
     ], help="Set the default workspace path for tasks on a board"),
+    _cmd("set-completion-check", [
+        _SLUG,
+        _arg("keys", nargs="*", metavar="KEY",
+             help="Completion metadata keys every non-review completion must carry. Omit to clear."),
+    ], help="Require named evidence in completion metadata before a task on a board is done"),
     _cmd("export", [
         _arg("slug", nargs="?", help="Board to export (default: the current board)"),
         _arg("-o", "--output", help="Archive path (default: ./<slug>.tar.gz)"),

@@ -10,13 +10,21 @@ import pytest
 
 from hermes_cli.process_identity import worker_birth
 from persistence.core.errors import AuthorityRefusal
+from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 @pytest.fixture
-def reserved(tmp_path):
-    store = storage_handle(tmp_path)
+def store(tmp_path):
+    handle = open_persistence(profile_scope(home=tmp_path))
+    try:
+        yield handle
+    finally:
+        handle.close()
+
+
+@pytest.fixture
+def reserved(store):
     seed_session(store, 's', 'gui')
     epoch = store.runtime.begin_epoch(instance_id='old')
     admitted, _ = store.admissions.admit(epoch=epoch, principal_id='fixture', session_id='s',

@@ -224,11 +224,13 @@ def _make_lease_dirs(leases: Path) -> tuple[int, int] | None:
 
     # A root docker exec may reach a generation before the gateway does. Walk
     # leases/<kind>/<generation> from the install, never chown through a link
-    # or change the ownership of a directory provisioned by the operator.
+    # or change the ownership of a directory provisioned by another user.
     state = leases.parents[2]
     with ExitStack() as stack:
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        parent = os.open(state, flags)
+        # The install directory itself may be an operator's symlink (a bind-mounted
+        # HERMES_HOME layout); only the entries below it are walked without links.
+        parent = os.open(state, flags & ~os.O_NOFOLLOW)
         stack.callback(os.close, parent)
         owner = os.fstat(parent)
         if owner.st_uid == 0:
@@ -251,6 +253,11 @@ def _make_lease_dirs(leases: Path) -> tuple[int, int] | None:
                         os.rmdir(name, dir_fd=parent)
                     exc.filename = str(leases)
                     raise
+            elif os.fstat(child).st_uid == 0:
+                # An earlier root run left this root-owned and the service user
+                # locked out of the generation (#168959); hand it back.
+                with suppress(OSError):
+                    os.fchown(child, owner.st_uid, owner.st_gid)
             parent = child
         return owner.st_uid, owner.st_gid
 

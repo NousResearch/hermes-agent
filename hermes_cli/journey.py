@@ -269,7 +269,8 @@ def _cmd_list(args: argparse.Namespace) -> int:
     for node in nodes:
         glyph = "◆" if node.get("kind") == "memory" else "●"
         date = format_date(node.get("timestamp"))
-        console.print(f"[grey54]{node['id']}[/grey54]  {glyph} {node.get('label', '')}  [grey54]{date}[/grey54]")
+        muted = "  [grey54](muted)[/grey54]" if node.get("muted") else ""
+        console.print(f"[grey54]{node['id']}[/grey54]  {glyph} {node.get('label', '')}  [grey54]{date}[/grey54]{muted}")
     return 0
 
 
@@ -314,6 +315,14 @@ def _cmd_edit(args: argparse.Namespace) -> int:
         print("  no changes")
         return 0
     res = edit_node(args.node, edited)
+    print(f"  {res['message']}")
+    return 0 if res.get("ok") else 1
+
+
+def _cmd_mute(args: argparse.Namespace) -> int:
+    from agent.learning_mutations import mute_node
+
+    res = mute_node(args.node, args.journey_action == "mute")
     print(f"  {res['message']}")
     return 0 if res.get("ok") else 1
 
@@ -371,6 +380,14 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
     p_edit = sub.add_parser("edit", help="Edit a learned skill or memory by node id in $EDITOR.")
     p_edit.add_argument("node", help="Node id (skill name, or a memory id exactly as `journey list` prints it).")
     p_edit.set_defaults(func=_cmd_edit)
+
+    for action, help_text in (
+        ("mute", "Keep a memory on record but out of new chats (by node id)."),
+        ("unmute", "Let a muted memory back into new chats (by node id)."),
+    ):
+        p_mute = sub.add_parser(action, help=help_text)
+        p_mute.add_argument("node", help="Memory node id exactly as `journey list` prints it.")
+        p_mute.set_defaults(func=_cmd_mute)
 
 
 if __name__ == "__main__":

@@ -39,6 +39,7 @@ interface BucketNode {
   id: string
   label: string
   meta: string
+  muted?: boolean
   style: string
 }
 
@@ -135,6 +136,29 @@ function ListRow({ active, cells, t }: { active: boolean; cells: Cell[]; t: Them
   )
 }
 
+
+// Keys that act on the selected row (none without one); `m` (mute) only on a memory.
+function nodeKeyActions(node: BucketNode | undefined, actions: Record<'d' | 'e' | 'm', () => void>) {
+  if (!node) {
+    return {}
+  }
+
+  const { m, ...rest } = actions
+
+  return isMemoryNode(node) ? actions : (rest as Record<string, () => void>)
+}
+
+const isMemoryNode = (node?: BucketNode) => Boolean(node?.id.startsWith('memory:'))
+
+// Only memories can be muted (kept on record, left out of new chats); '' hides the hint and the key.
+function muteHintFor(hint: Translations['journey']['hint'], node?: BucketNode): string {
+  if (!isMemoryNode(node)) {
+    return ''
+  }
+
+  return node?.muted ? hint.unmute : hint.mute
+}
+
 export function Journey({ gw, onClose, t }: JourneyProps) {
   const T = useT()
   const { stdout } = useStdout()
@@ -184,6 +208,7 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
   const activeRow = tree[Math.min(cursor, Math.max(0, tree.length - 1))]
   const activeNode = activeRow?.kind === 'node' ? activeRow.node : undefined
   const activeBucket = activeRow && activeRow.kind !== 'gap' ? activeRow.bucket : undefined
+  const muteHint = muteHintFor(T.journey.hint, activeNode)
 
   const doDelete = () => {
     const node = activeNode
@@ -207,6 +232,26 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
         setBusy(false)
         setConfirmDelete(false)
       })
+  }
+
+  const doMute = () => {
+    const node = activeNode
+
+    if (!node) {
+      return
+    }
+
+    setBusy(true)
+    gw.request<MutationResult>('learning.mute', { id: node.id, muted: !node.muted })
+      .then(res => {
+        setNotice(res.message)
+
+        if (res.ok) {
+          setReloadKey(k => k + 1)
+        }
+      })
+      .catch((e: unknown) => setNotice(rpcErrorMessage(e)))
+      .finally(() => setBusy(false))
   }
 
   const doEdit = async () => {
@@ -277,6 +322,8 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
     return stepRow(c, 1) === c ? stepRow(c, -1) : stepRow(c, 1)
   }
 
+  const nodeActions = nodeKeyActions(activeNode, { d: () => setConfirmDelete(true), e: () => void doEdit(), m: doMute })
+
   useInput((ch, key) => {
     if (busy) {
       return
@@ -297,17 +344,13 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
       return onClose()
     }
 
-    // Edit / delete work in both modes whenever a node is selected.
-    if (activeNode && ch === 'd' && !key.ctrl) {
+    // Edit / delete (and mute, on a memory) work in both modes whenever a node is selected.
+    const nodeAction = key.ctrl ? undefined : (nodeActions as Record<string, () => void>)[ch]
+
+    if (nodeAction) {
       setNotice('')
 
-      return setConfirmDelete(true)
-    }
-
-    if (activeNode && ch === 'e') {
-      setNotice('')
-
-      return void doEdit()
+      return nodeAction()
     }
 
     if (mode === 'item') {
@@ -439,7 +482,7 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
 
         <Footer>
           <StatusLines confirm={confirmDelete} label={activeNode.fullLabel || activeNode.label} notice={notice} t={t} />
-          <Hint t={t}>{T.journey.hint.item}</Hint>
+          <Hint t={t}>{[T.journey.hint.item, muteHint].filter(Boolean).join(' · ')}</Hint>
         </Footer>
       </Box>
     )
@@ -514,6 +557,7 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
             activeNode?.body ? T.journey.hint.open : '',
             activeNode ? T.journey.hint.edit : '',
             activeNode ? T.journey.hint.delete : '',
+            muteHint,
             T.journey.hint.topBottom,
             T.journey.hint.close
           ]

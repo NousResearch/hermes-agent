@@ -98,6 +98,8 @@ export const connectionEn = {
       open: 'Enter/→ open',
       edit: 'e edit',
       delete: 'd delete',
+      mute: 'm mute (keep, but leave out of new chats)',
+      unmute: 'm unmute',
       topBottom: 'g/G top/bottom',
       close: 'q close'
     }

@@ -254,3 +254,141 @@ def test_mutation_targets_the_clicked_card_when_the_list_shifted_before_submit(h
     # The clicked card is gone now; its id must not fall back to whatever sits at that index.
     result = mutate()
     assert result["ok"] is False and "stale" in result["message"]
+
+
+# ── Mute: out of new chats, still in history (LIFE-034) ─────────────────────
+
+
+def _snapshot(target: str) -> str:
+    from tools.memory_tool import MemoryStore
+
+    store = MemoryStore()
+    store.load_from_disk()  # what a NEW chat's system prompt is built from
+    return store.format_for_system_prompt(target) or ""
+
+
+def test_muted_memory_stays_on_record_but_leaves_new_chats_until_unmuted(home):
+    """Muting is not deleting: the entry stays in USER.md and on the Journey graph (marked muted),
+    a new session's frozen memory block leaves it out, and unmuting puts it back."""
+    from agent.learning_graph import build_learning_graph
+
+    (home / "memories" / "USER.md").write_text("Plays the cello on weekends\n§\nPrefers metric units",
+                                               encoding="utf-8")
+    node_id = next(n["id"] for n in build_learning_graph()["nodes"] if n["label"].startswith("Plays the cello"))
+
+    result = lm.mute_node(node_id, True)
+    assert result["ok"], result
+
+    assert "Plays the cello" in (home / "memories" / "USER.md").read_text(encoding="utf-8")
+    assert "Plays the cello" not in _snapshot("user")
+    assert "Prefers metric units" in _snapshot("user")
+    muted = {n["label"]: n["muted"] for n in build_learning_graph()["nodes"] if n.get("memorySource") == "profile"}
+    assert muted == {"Plays the cello on weekends": True, "Prefers metric units": False}
+
+    assert lm.mute_node(node_id, False)["ok"]
+    assert "Plays the cello" in _snapshot("user")
+
+
+def test_a_rewrite_of_a_muted_memory_stays_muted(home):
+    """The agent (or the background reviewer) rewording a muted entry in place must not quietly
+    bring the subject back into new chats; deleting it from Journey drops the mute with it."""
+    from tools.memory_tool import MemoryStore
+
+    node_id = _journey_id(home, "beta")
+    assert lm.mute_node(node_id, True)["ok"]
+
+    store = MemoryStore()
+    store.load_from_disk()
+    assert store.replace("memory", "beta note", "beta note, reworded")["success"]
+    assert store.patch("memory", "reworded", "reworded twice")["success"]
+    assert "beta note" not in _snapshot("memory") and "alpha note" in _snapshot("memory")
+
+    assert lm.delete_node(_journey_id(home, "beta"))["ok"]
+    _write_memory_file(home, "alpha note", "beta note, reworded twice")
+    assert "beta note, reworded twice" in _snapshot("memory")
+
+
+_HOLD_LOCK_THEN_REWORD = """
+import sys
+from tools import memory_tool
+from tools.memory_tool import MemoryStore
+held, target_locked = sys.argv[1], sys.argv[2] == "1"
+store = MemoryStore()
+store.load_from_disk()  # before holding: this load takes both file locks itself
+with open(held, "a+") as fd:
+    memory_tool.fcntl.flock(fd, memory_tool.fcntl.LOCK_EX)
+    print("locked", flush=True)
+    sys.stdin.readline()
+    if target_locked:  # this process already holds MEMORY.md's lock: a writer working under it
+        memory_tool.fcntl = None
+    assert store.patch("memory", "beta note", "beta note, reworded")["success"]
+    print("reworded", flush=True)
+    sys.stdin.readline()
+"""
+
+
+def _blocked_on(lock_path) -> bool:
+    """Whether some process waits for an flock on *lock_path* (Linux ``/proc/locks``)."""
+    import os
+
+    inode = f":{os.stat(lock_path).st_ino} "
+    with open("/proc/locks", encoding="utf-8") as fh:
+        return any("->" in line and inode in line for line in fh)
+
+
+@pytest.mark.skipif(not __import__("os").path.exists("/proc/locks"), reason="needs Linux /proc/locks")
+@pytest.mark.parametrize("held", ["USER.md.lock", "MEMORY.md.lock"])
+@pytest.mark.parametrize("mute", [True, False])
+def test_a_mute_racing_a_rewrite_never_reports_the_opposite_of_the_next_chat(home, held, mute):
+    """Another process rewords the entry after Journey read it but before the mute is recorded,
+    while it holds a memory lock the mute waits on (USER.md: a different file's lock; MEMORY.md:
+    the entry's own). Whatever the mute call reports must be what a new chat then sees."""
+    import os
+    import subprocess
+    import sys
+    from tests.waiting import wait_until
+    from pathlib import Path
+
+    node_id = _journey_id(home, "beta")
+    if not mute:
+        assert lm.mute_node(node_id, True)["ok"]
+    lock_path = home / "memories" / held
+    lock_path.touch()
+    root = Path(lm.__file__).resolve().parents[1]
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_LOCK_THEN_REWORD, str(lock_path), "1" if held == "MEMORY.md.lock" else "0"],
+        cwd=root, env={**os.environ, "HERMES_HOME": str(home), "PYTHONPATH": str(root)},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    try:
+        assert proc.stdout.readline().strip() == "locked"
+        result: dict = {}
+        worker = threading.Thread(target=lambda: result.update(lm.mute_node(node_id, mute)), daemon=True)
+        worker.start()
+        wait_until(lambda: not worker.is_alive() or _blocked_on(lock_path),
+                   timeout=10, what="mute finished or waited on the held lock")
+        proc.stdin.write("go\n")
+        proc.stdin.flush()
+        assert proc.stdout.readline().strip() == "reworded"
+        proc.stdin.write("release\n")
+        proc.stdin.flush()
+        assert proc.wait(timeout=10) == 0
+        worker.join(timeout=10)
+        assert not worker.is_alive()
+    finally:
+        proc.kill()
+
+    shown = "beta note, reworded" in _snapshot("memory")
+    if result["ok"]:
+        assert shown is not mute, (result, _snapshot("memory"))
+    else:
+        assert "stale" in result["message"]
+        assert shown is mute  # a refused mute leaves the reworded entry as it was: muted iff it was
+
+
+@pytest.mark.parametrize(("configured", "shown"), [("builtin", ""), ("none", ""), ("Default", ""), ("honcho", "honcho")])
+def test_journey_names_only_a_real_external_memory_provider(monkeypatch, configured, shown):
+    # The built-in sentinels are not an external copy that muting cannot reach.
+    from agent.learning_graph import external_memory_provider
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"memory": {"provider": configured}})
+    assert external_memory_provider() == shown

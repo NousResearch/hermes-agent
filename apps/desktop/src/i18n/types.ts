@@ -2217,6 +2217,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     importSuccess: (nodes: number) => string
     importedBadge: string
     resetToMine: string
+    muteMemory: string
+    unmuteMemory: string
+    mutedTitle: string
+    mutedMessage: string
+    mutedProviderLimit: (provider: string) => string
+    unmutedTitle: string
+    unmutedMessage: string
+    legendMuted: string
   }
   gatewayGroupOpen: GatewayGroupOpenCopy
   agents: {

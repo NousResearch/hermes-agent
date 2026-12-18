@@ -149,12 +149,11 @@ def _validate_single_op(store, action, target, content, old_text) -> Optional[st
         return tool_error("Content is required for 'add' action.", success=False)
     if action in ("remove", "patch") and not old_text:
         FAILURE_CLASS.set("missing_old_text")
-        return json.dumps({
-            "success": False,
-            "error": (f"'{action}' needs old_text -- a short unique substring of the entry "
-                      f"to {action}. None was provided. Reissue the {action} with old_text "
-                      f"set to part of one of the current_entries below."),
-            "current_entries": store._entries_for(target), "usage": store._usage(target)}, ensure_ascii=False)
+        message, inventory = store.entry_inventory(target, (
+            f"'{action}' needs old_text -- a short unique substring of the entry to {action}. None was "
+            f"provided. Reissue the {action} with old_text set to part of one of the current_entries below."))
+        return json.dumps({"success": False, "error": message, **inventory, "usage": store._usage(target)},
+                          ensure_ascii=False)
     if action == "patch" and not content:
         FAILURE_CLASS.set("missing_content")
         return tool_error(f"content (the new text for the old_text span) is required for 'patch' action. "
@@ -238,8 +237,31 @@ def memory_tool(action: str | None = None, target: str = "memory", content: str 
     return result
 
 
-def _applied(result: dict[str, Any]) -> tuple[str, str]:
-    return ("success" if result.get("success") else "failed"), json.dumps(result, ensure_ascii=False)
+# Success fields that echo whole entries (#117952): one entry each, or {op index: entry} for a batch.
+_ENTRY_ECHO_FIELDS = ("replaced_entry", "removed_entry", "patched_entry_before", "patched_entry_after")
+_ENTRY_ECHO_MAPS = ("replaced_entries", "removed_entries", "patched_entries", "patched_entries_after")
+_MUTED_ECHO = "[muted entry: hidden from the agent; only the user can see or manage it]"
+
+
+def _hide_muted_echoes(result: dict[str, Any], store: MemoryStore, target: str) -> dict[str, Any]:
+    """*result* with every echoed entry the user muted replaced by a marker: the write still
+    reports what it touched, but a muted entry's text never reaches the model."""
+    singles = {k: str(result[k]) for k in _ENTRY_ECHO_FIELDS if result.get(k)}
+    maps = {k: {i: str(v) for i, v in result[k].items()} for k in _ENTRY_ECHO_MAPS if result.get(k)}
+    echoed = [*singles.values(), *(v for m in maps.values() for v in m.values())]
+    if not echoed:
+        return result
+    visible = set(store.visible_entries(target, echoed))
+
+    def hide(entry: str) -> str:
+        return entry if entry in visible else _MUTED_ECHO
+    return {**result, **{k: hide(v) for k, v in singles.items()},
+            **{k: {i: hide(v) for i, v in m.items()} for k, m in maps.items()}}
+
+
+def _applied(result: dict[str, Any], store: MemoryStore, target: str) -> tuple[str, str]:
+    outcome = "success" if result.get("success") else "failed"
+    return outcome, json.dumps(_hide_muted_echoes(result, store, target), ensure_ascii=False)
 
 
 def _invalid(message: str) -> tuple[str, str]:
@@ -267,7 +289,7 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
         gate_result = _apply_write_gate(store, "batch", target, None, None, operations)
         if gate_result is not None:
             return "rejected", gate_result
-        return _applied(store.apply_batch(target, operations))
+        return _applied(store.apply_batch(target, operations), store, target)
     # Reject calls with neither operations[] nor the legacy top-level action.
     # Without this guard the dispatch falls through to the generic
     # "Unknown action 'None'" error, which gives the model no signal about
@@ -286,7 +308,7 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
                or _apply_write_gate(store, action, target, content, old_text))
     if invalid is not None:
         return "rejected", invalid
-    return _applied(_STORE_ACTIONS[action][0](store, target, content, old_text))
+    return _applied(_STORE_ACTIONS[action][0](store, target, content, old_text), store, target)
 
 
 def get_builtin_memory_config(config: Optional[dict[str, Any]] = None) -> dict[str, Any]:

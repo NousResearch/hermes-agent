@@ -12,9 +12,10 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { deleteLearningNode, editLearningNode, getLearningNode } from '@/hermes'
-import { notifyError } from '@/store/notifications'
-import { evictStarmapNode, loadStarmapGraph } from '@/store/starmap'
+import { deleteLearningNode, editLearningNode, getLearningNode, muteLearningNode } from '@/hermes'
+import { useI18n } from '@/i18n'
+import { notify, notifyError } from '@/store/notifications'
+import { $starmapGraph, evictStarmapNode, loadStarmapGraph } from '@/store/starmap'
 
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 
@@ -22,6 +23,8 @@ export interface NodeMenuTarget {
   id: string
   kind: 'memory' | 'skill'
   label: string
+  /** Memory only: kept on record but left out of new chats. */
+  muted?: boolean
   x: number
   y: number
 }
@@ -40,6 +43,7 @@ interface EditState {
 
 /** Right-click actions for a star-map node: edit (modal) or delete (confirm). */
 export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextMenuProps) {
+  const { t } = useI18n()
   const [editing, setEditing] = useState<EditState | null>(null)
   const [deleting, setDeleting] = useState<Omit<NodeMenuTarget, 'x' | 'y'> | null>(null)
   const [loading, setLoading] = useState(false)
@@ -111,6 +115,33 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
     }
   }
 
+  // Mute keeps the memory on record (file, this map, chat history) and only leaves it out of new
+  // chats; the toast names the two places a mute cannot reach (open chats, an external provider).
+  const toggleMute = async (node: NodeMenuTarget) => {
+    const muted = !node.muted
+
+    try {
+      const res = await muteLearningNode(node.id, muted)
+
+      if (!res.ok) {
+        throw new Error(res.message)
+      }
+
+      const provider = $starmapGraph.get()?.memoryProvider
+
+      notify({
+        kind: 'success',
+        message: muted
+          ? [t.starmap.mutedMessage, provider ? t.starmap.mutedProviderLimit(provider) : ''].filter(Boolean).join(' ')
+          : t.starmap.unmutedMessage,
+        title: muted ? t.starmap.mutedTitle : t.starmap.unmutedTitle
+      })
+      void loadStarmapGraph(true)
+    } catch (e) {
+      notifyError(e, muted ? t.starmap.muteMemory : t.starmap.unmuteMemory)
+    }
+  }
+
   const menuOpen = target && !editing && !deleting
 
   return (
@@ -145,6 +176,11 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
             >
               Edit {noun}…
             </DropdownMenuItem>
+            {target.kind === 'memory' ? (
+              <DropdownMenuItem onSelect={() => void toggleMute(target)}>
+                {target.muted ? t.starmap.unmuteMemory : t.starmap.muteMemory}
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuItem
               onSelect={() => setDeleting({ id: target.id, kind: target.kind, label: target.label })}
               variant="destructive"

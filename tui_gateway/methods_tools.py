@@ -1400,6 +1400,14 @@ for _name, _fn, _keys in (
 del _name, _fn, _keys
 
 
+@_rpc("learning.mute", 5000, "learning.mute failed: ")
+def _(rid, params: dict) -> dict:
+    """Mute (or with ``muted: false`` unmute) a memory: kept on record, left out of new chats."""
+    mute_node = _tools_mod("agent.learning_mutations").mute_node
+    muted = params.get("muted", True) is not False
+    return _ok(rid, mute_node(str(params.get("id", "")), muted))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+
+
 def _skills_search(rid, params, query):
     search, gh = _tools_mod("tools.skills_hub_search"), _tools_mod("tools.skills_hub_github")
     raw = search.unified_search(query, search.create_source_router(gh.GitHubAuth()), source_filter="all", limit=20) or []

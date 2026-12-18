@@ -2506,6 +2506,27 @@ export const frOverrides = {
       restoreUnknown:
         'Impossible de savoir si la restauration est terminée. L’agent reste réservé. « Vérifier à nouveau » consulte l’état sans relancer la restauration.',
       sourceChanged: 'L’adresse source a changé ou n’a pas pu être vérifiée. Recommencez pour confirmer la source avant le transfert.',
+      allowAccessTitle: 'Autoriser l’accès à vos machines Hermes Cloud',
+      allowAccessHelp: 'Vous êtes connecté à Nous Portal. Autorisez une fois ce Hermes à ouvrir vos machines Hermes Cloud, et elles apparaîtront ici.',
+      allowAccess: 'Autoriser l’accès à vos machines Hermes Cloud',
+      pitchTitle: 'Pourquoi passer à Hermes Cloud ?',
+      pitchPoints: [
+        'Toujours actif : vos agents continuent de travailler, de répondre et d’exécuter leurs routines quand cet ordinateur est en veille ou éteint.',
+        'Fluide sur votre téléphone : discutez avec les mêmes agents, historique compris, depuis l’app mobile Hermes.',
+        'Les mêmes agents partout : bureau, web et mobile parlent tous au même endroit.',
+        'Votre ordinateur reste tel quel : cela copie vos agents, sans les lui retirer.'
+      ],
+      agentsTitle: 'Agents à copier',
+      collision: (cloud, name) => `${cloud} a déjà un agent nommé ${name}. Choisissez un nouveau nom pour celui-ci.`,
+      invalidName: 'Utilisez des minuscules, des chiffres, - et _ (pas « default »).',
+      duplicateName: 'Un autre agent d’ici reçoit déjà ce nom.',
+      renameLabel: agent => `Nouveau nom pour ${agent}`,
+      copyAgents: (count, cloud) => `Copier ${count} ${count === 1 ? 'agent' : 'agents'} vers ${cloud}`,
+      doneAgents: (count, cloud) =>
+        `${count} ${count === 1 ? 'agent est' : 'agents sont'} désormais sur ${cloud}, à côté de ceux qui y étaient.`,
+      signInsAgain: (providers, cloud) =>
+        `Reconnectez-vous sur ${cloud} à ${providers} : les connexions ne quittent jamais cet ordinateur.`,
+      notAdded: (name, error) => `Non ajouté : ${name}. ${error}`,
       unavailableHere:
         'Indisponible pour cet agent : ses réglages sont stockés dans une configuration distante plutôt que dans un fichier de réglages sur sa machine, et la sauvegarde comme le transfert copient ce fichier.'
     },

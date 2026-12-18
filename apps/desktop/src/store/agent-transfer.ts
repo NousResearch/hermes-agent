@@ -6,18 +6,15 @@ import type { DesktopCloudAgent, DesktopRegistryConnection } from '@/global'
 import {
   cloudEndpoint,
   createUndoLedger,
-  pollRestore,
   pollUndo,
   RestoreUnknown,
-  transferAgent,
   type TransferEndpoint,
   type TransferProgress,
   type TransferRequestFn,
-  type TransferResult,
   TransferTargetChanged,
-  type UndoLedger,
-  undoTransfer
+  type UndoLedger
 } from '@/lib/agent-transfer'
+import { type AgentChoice, type AgentsResult, transferAgents, undoAgentsTransfer } from '@/lib/agent-transfer-profiles'
 import { connectCloudAgent, transferRequest } from '@/lib/hermes-cloud-agents'
 
 import { transferDestination as reservationUrl, sshTransferSource } from '../../electron/transfer-destination'
@@ -32,6 +29,8 @@ export const transferKey = (source: TransferEndpoint) => JSON.stringify([source.
 
 interface Flow {
   agent: DesktopCloudAgent
+  /** The local agents to copy and their names on the cloud machine. */
+  choices: AgentChoice[]
   owner: TransferEndpoint
   org?: string
   source: TransferEndpoint
@@ -44,7 +43,7 @@ export type TransferStatus =
   | { kind: 'unknown'; error: RestoreUnknown }
   | { kind: 'confirm' }
   | { kind: 'working'; progress: TransferProgress }
-  | { kind: 'done'; result: TransferResult; target: TransferEndpoint }
+  | { kind: 'done'; result: AgentsResult; target: TransferEndpoint }
   | { kind: 'undoing'; line?: string }
   | { kind: 'failed'; error: unknown; action: 'transfer' | 'undo' }
 
@@ -285,14 +284,22 @@ async function run(flow: Flow, previous?: TransferStatus) {
         }
       }
     }
-    const result = await transferAgent(
+    // The undo point of a copy of agents is its run id: Undo removes exactly the agents it created.
+    const result = await transferAgents(
       boundRequest(operation, target),
       source,
       target,
+      flow.choices,
       progress => publish(operation, { kind: 'working', progress }),
-      { onRestoreAccepted, onUndoArchive: record, polling: operation.polling.signal, signal: controller.signal }
+      {
+        onAccepted: actionId => {
+          onRestoreAccepted()
+          record(actionId)
+        },
+        signal: controller.signal
+      }
     )
-    record(result.undoArchive)
+    record(result.actionId)
     publish(operation, { kind: 'done', result, target })
   } catch (error) {
     restoreFailure(operation, error)
@@ -333,33 +340,14 @@ export async function checkRestore(selected: Operation) {
       publish(undo, { kind: 'undoing', line }), undo.polling.signal
     ))
   }
-  const operation: Operation = {
-    ...selected,
-    controller: new AbortController(),
-    polling: new AbortController(),
-    status: { kind: 'working', progress: { phase: 'restore' } }
-  }
-  $agentTransfers.setKey(key, operation)
-  try {
-    const result = await pollRestore(
-      boundRequest(operation, target),
-      target,
-      status.error.action,
-      status.error.paused,
-      line => publish(operation, { kind: 'working', progress: { line, phase: 'restore' } }),
-      { polling: operation.polling.signal, onUndoArchive: archive => points.record(agent.id, { archive, target }) },
-      status.error.archive
-    )
-    publish(operation, { kind: 'done', result, target })
-  } catch (error) {
-    restoreFailure(operation, error)
-  }
+  // A copy of agents reports its outcome or an error, never an unknown restore: only an Undo is.
+  restoreFailure(selected, status.error.cause ?? status.error)
 }
 
-export function startTransfer(source: TransferEndpoint, agent: DesktopCloudAgent, org?: string) {
+export function startTransfer(source: TransferEndpoint, agent: DesktopCloudAgent, choices: AgentChoice[], org?: string) {
   const owner = transferOwner(source)
-  if (!$agentTransfers.get()[transferKey(owner)]) {
-    void run({ agent, org, owner, points: createUndoLedger(), source })
+  if (!$agentTransfers.get()[transferKey(owner)] && choices.length) {
+    void run({ agent, choices, org, owner, points: createUndoLedger(), source })
   }
 }
 
@@ -371,13 +359,15 @@ export function requiresConfirmation(operation: Operation) {
   )
 }
 
-export function retryTransfer(operation: Operation) {
+/** Run `operation` again; `choices` replaces the agents and names it copies (the pick step's). */
+export function retryTransfer(operation: Operation, choices?: AgentChoice[]) {
   if (
     $agentTransfers.get()[transferKey(operation.owner)] === operation &&
     (operation.status.kind === 'failed' || operation.status.kind === 'confirm') &&
     !requiresConfirmation(operation)
   ) {
-    void run(operation, operation.points.get(operation.agent.id) ? operation.status : undefined)
+    const flow = choices?.length ? { ...operation, choices } : operation
+    void run(flow, operation.points.get(operation.agent.id) ? operation.status : undefined)
   }
 }
 
@@ -419,9 +409,7 @@ export async function undoAgentTransfer(operation: Operation) {
     status: { kind: 'undoing' }
   }
   $agentTransfers.setKey(key, undo)
-  await settleUndo(undo, undoTransfer(boundRequest(undo, point.target), point.target, point.archive, line =>
-    publish(undo, { kind: 'undoing', line }), undefined, undo.polling.signal
-  ))
+  await settleUndo(undo, undoAgentsTransfer(boundRequest(undo, point.target), point.target, point.archive))
 }
 
 // An accepted Undo keeps the agent reserved until its outcome is known.

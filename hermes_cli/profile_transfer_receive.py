@@ -2,8 +2,7 @@
 
 Each one becomes a NEW profile under the name the sender chose; nothing that exists here is
 replaced or merged into. It is built in a hidden staging directory beside ``profiles/`` and
-published with one rename (``profiles_initialization.publish_staging``, as ``hermes profile
-import`` does), so a name taken meanwhile loses cleanly and leaves nothing; before that rename:
+published with one no-replace rename (:func:`publish_new`), so a name taken meanwhile loses cleanly and leaves nothing; before that rename:
 
 - its messaging bots are switched off (``backup_keep_host.messaging.messaging_off``, the transfer's
   policy): a bot token answers on one machine at a time, and the computer it came from still runs it;
@@ -21,6 +20,8 @@ from __future__ import annotations
 
 import contextlib
 import io
+import logging
+import secrets
 import json
 import os
 import shutil
@@ -33,9 +34,17 @@ from typing import Any, Callable, Optional
 from hermes_cli.profile_transfer import MANIFEST
 
 Log = Callable[[str], None]
-#: Written into each profile a transfer creates: its run id, so an undo removes only that profile,
-#: never a later one that took the same name.
+#: Written into each profile a transfer creates: ``<run id>:<random token>``. The token and the
+#: directory's identity (device + inode) are also kept in the run's import record; Undo removes a
+#: profile only when all three still match, so a copy (clone, export, a profile made again under the
+#: name) is never taken for it. Clone, export and transfer packing leave this file out.
 MARKER = ".transferred-by"
+#: Budgets for one run's archives, checked before anything is written.
+MAX_EXPANDED_BYTES = 64 * 1024 ** 3
+MAX_MEMBERS = 500_000
+MANIFEST_MAX_BYTES = 1024 * 1024
+_FREE_MARGIN = 256 * 1024 ** 2
+_log = logging.getLogger(__name__)
 
 
 class NameTaken(ValueError):
@@ -44,10 +53,13 @@ class NameTaken(ValueError):
 
 @dataclass
 class Received:
-    created: list[dict[str, str]] = field(default_factory=list)
+    created: list[dict[str, Any]] = field(default_factory=list)
     failed: list[dict[str, str]] = field(default_factory=list)
     messaging_off: dict[str, list[str]] = field(default_factory=dict)
     routines_paused: dict[str, int] = field(default_factory=dict)
+    #: Bytes and members this run's archives expand to so far (not reported).
+    expanded: int = 0
+    members: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {"created": self.created, "failed": self.failed, "messaging_off": self.messaging_off,
@@ -105,16 +117,37 @@ def _drop_host_env(home: Path) -> None:
             out.write(kept)
 
 
-def _extract_one(outer: tarfile.TarFile, root: str, staging_root: Path) -> Path:
-    """The tree of *root*'s inner archive, extracted under *staging_root*."""
+def _check_budget(inner: tarfile.TarFile, root: str, result: Received, target_dir: Path) -> None:
+    """Refuse (before writing) an agent whose archive would take the run past its expanded-size or
+    member budget, or past the free space where it is extracted."""
+    size = count = 0
+    for member in inner:
+        count += 1
+        size += max(member.size, 0)
+        if result.members + count > MAX_MEMBERS or result.expanded + size > MAX_EXPANDED_BYTES:
+            raise ValueError(f"The transfer's archive for {root} is larger than one transfer may unpack.")
+    free = shutil.disk_usage(target_dir).free
+    if size + _FREE_MARGIN > free:
+        raise ValueError(f"Not enough free space for {root}: it needs {size // 2**20} MB, "
+                         f"{free // 2**20} MB are free.")
+    result.expanded += size
+    result.members += count
+
+
+def _extract_one(outer: tarfile.TarFile, root: str, staging_root: Path, result: Received) -> Path:
+    """The tree of *root*'s inner archive, extracted under *staging_root* within the run's budget."""
     from hermes_cli.archive_safe import safe_extract_targz
     member = outer.getmember(f"{root}.tar.gz")
+    if member.size + _FREE_MARGIN > shutil.disk_usage(staging_root).free:
+        raise ValueError(f"Not enough free space to receive {root}.")
     source = outer.extractfile(member) if member.isfile() else None
     if source is None:
         raise ValueError(f"The transfer holds no agent {root}.")
     inner = staging_root / ".inner.tar.gz"
     with source, inner.open("wb") as out:
         shutil.copyfileobj(source, out)
+    with tarfile.open(inner, "r:gz") as listed:
+        _check_budget(listed, root, result, staging_root)
     tree = staging_root / "tree"
     tree.mkdir()
     safe_extract_targz(inner, tree, allow_symlinks=True)
@@ -125,12 +158,49 @@ def _extract_one(outer: tarfile.TarFile, root: str, staging_root: Path) -> Path:
     return dirs[0]
 
 
+def _rename_noreplace(src: Path, dst: Path) -> bool:
+    """``renameat2(RENAME_NOREPLACE)`` where the kernel and filesystem have it: True once renamed,
+    FileExistsError when *dst* exists in any form (an empty dir too), False where unsupported."""
+    import ctypes
+    import errno
+    import sys
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        renameat2 = libc.renameat2
+    except (OSError, AttributeError):
+        return False
+    at_fdcwd, rename_noreplace = -100, 1
+    if renameat2(at_fdcwd, os.fsencode(src), at_fdcwd, os.fsencode(dst), rename_noreplace) == 0:
+        return True
+    err = ctypes.get_errno()
+    if err in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)):
+        return False
+    raise OSError(err, os.strerror(err), str(dst))
+
+
+def publish_new(staging: Path, profile_dir: Path, exists_error: Callable[[], Exception]) -> None:
+    """Publish *staging* as *profile_dir* only if nothing is there, not even an empty directory made
+    after the name check (a plain rename would replace that): a no-replace rename where the OS has one,
+    else a refusal when the destination exists at all, then ``publish_staging``'s rename and race rules."""
+    from hermes_cli.profiles_initialization import publish_staging
+    try:
+        if _rename_noreplace(staging, profile_dir):
+            return
+    except FileExistsError as exc:
+        raise exists_error() from exc
+    if os.path.lexists(profile_dir):
+        raise exists_error()
+    publish_staging(staging, profile_dir, exists_error)
+
+
 def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, log: Log, run_id: str = "") -> None:
     """Add the transfer's agent *root* here as profile *name* (see the module docstring)."""
     from hermes_cli import profiles
     from hermes_cli.gateway_multiplex_served import notify_multiplexer_profiles_changed
     from hermes_cli.profile_provision import _create_lock
-    from hermes_cli.profiles_initialization import prepare_imported_tree, publish_staging
+    from hermes_cli.profiles_initialization import prepare_imported_tree
     from hermes_constants import clear_named_profile_deleted
     canon = profiles._canon_valid(name)
     if canon == "default":
@@ -141,15 +211,18 @@ def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, 
     profile_dir.parent.mkdir(parents=True, exist_ok=True)
     with _create_lock(canon), tempfile.TemporaryDirectory(
             prefix=f".{canon}.staging-", dir=profile_dir.parent, ignore_cleanup_errors=True) as staging_root:
-        staged = _extract_one(outer, root, Path(staging_root))
+        staged = _extract_one(outer, root, Path(staging_root), result)
         prepare_imported_tree(staged)
         off, paused = _bots_off(staged), _pause_routines(staged)
         _drop_host_env(staged)
         profiles._strip_multiplex_flag(staged / "config.yaml")
-        (staged / MARKER).write_text(run_id, encoding="utf-8")
-        publish_staging(staged, profile_dir, lambda: _taken(canon))  # the name check that counts
+        token = secrets.token_hex(16)
+        (staged / MARKER).write_text(f"{run_id}:{token}", encoding="utf-8")
+        publish_new(staged, profile_dir, lambda: _taken(canon))  # the name check that counts
     clear_named_profile_deleted(profile_dir)
-    result.created.append({"root": root, "name": canon})
+    identity = profile_dir.stat()
+    result.created.append({"root": root, "name": canon, "token": token,
+                           "identity": [identity.st_dev, identity.st_ino]})
     if off:
         result.messaging_off[canon] = off
     if paused:
@@ -160,8 +233,11 @@ def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, 
 
 
 def read_manifest(outer: tarfile.TarFile) -> dict[str, Any]:
-    source = outer.extractfile(outer.getmember(MANIFEST))
-    manifest = json.load(source) if source is not None else None
+    member = outer.getmember(MANIFEST)
+    if member.size > MANIFEST_MAX_BYTES:
+        raise ValueError("The transfer's list of agents is too large.")
+    source = outer.extractfile(member)
+    manifest = json.loads(source.read(MANIFEST_MAX_BYTES + 1)) if source is not None else None
     if not isinstance(manifest, dict) or not isinstance(manifest.get("profiles"), list):
         raise ValueError("The transfer has no readable list of agents.")
     return manifest
@@ -181,34 +257,43 @@ def receive_profiles(archive: Path, wanted: list[tuple[str, str]], log: Log, *,
                 if root not in roots:
                     raise ValueError(f"The transfer holds no agent {root}.")
                 receive_one(outer, root, name, result, log, run_id)
-            except (OSError, ValueError, KeyError, tarfile.TarError) as exc:
-                result.failed.append({"root": root, "name": name, "error": str(exc)})
+            except Exception as exc:  # health: allow BLE001 -- one agent's failure (a malformed config.yaml too) stays its own; logged
+                if not isinstance(exc, (OSError, ValueError, KeyError, tarfile.TarError)):
+                    _log.exception("Adding transferred agent %s failed", name)
+                result.failed.append({"root": root, "name": name, "error": str(exc) or type(exc).__name__})
                 log(f"Could not add {name}: {exc}")
             if on_change is not None:
                 on_change(result)
     return result
 
 
-def _created_by(profile_dir: Path, run_id: str) -> bool:
+def _created_by(profile_dir: Path, run_id: str, entry: dict[str, Any]) -> bool:
+    """The profile at *profile_dir* is the very one run *run_id* created (*entry*, its record): the
+    marker holds that run's token and the directory is the one it published, not a copy."""
     try:
-        return (profile_dir / MARKER).read_text(encoding="utf-8-sig").strip() == run_id
+        marker = (profile_dir / MARKER).read_text(encoding="utf-8-sig").strip()
+        identity = profile_dir.stat()
     except OSError:
         return False
+    token = str(entry.get("token") or "")
+    return bool(token) and marker == f"{run_id}:{token}" and \
+        [identity.st_dev, identity.st_ino] == list(entry.get("identity") or [])
 
 
-def remove_profiles(names: list[str], log: Log, run_id: str = "") -> tuple[list[str], list[dict[str, str]]]:
-    """Delete exactly the profiles *names* the run *run_id* created, through the safe profile delete;
-    ``(removed, failed)``. A name already gone counts as removed; one that now belongs to a profile
-    this run did not create (deleted and made again since) is left alone and listed as failed."""
+def remove_profiles(created: list[dict[str, Any]], log: Log, run_id: str = "") -> tuple[list[str], list[dict[str, str]]]:
+    """Delete exactly the profiles run *run_id* created (*created*, its record entries), through the
+    safe profile delete; ``(removed, failed)``. A name already gone counts as removed; one that now
+    holds any other profile (renamed away, cloned or made again since) is left alone, listed as failed."""
     from hermes_cli import profiles
     removed: list[str] = []
     failed: list[dict[str, str]] = []
-    for name in names:
+    for entry in created:
+        name = str(entry.get("name"))
         profile_dir = profiles.get_profile_dir(name)
         if not profile_dir.exists():
             removed.append(name)
             continue
-        if not _created_by(profile_dir, run_id):
+        if not _created_by(profile_dir, run_id, entry):
             failed.append({"name": name, "error": "This agent is no longer the one the transfer added; it was kept."})
             log(f"Kept {name}: not the agent this transfer added")
             continue

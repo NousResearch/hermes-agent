@@ -52,7 +52,8 @@ def homes(tmp_path, monkeypatch):
     use(source)
     (source / "config.yaml").write_text("model:\n  default: m\n", encoding="utf-8")
     (source / ".env").write_text("OPENROUTER_API_KEY=sk-or-here\nNOUS_API_KEY=host-owned\n", encoding="utf-8")
-    (source / "auth.json").write_text(json.dumps({"providers": {"nous": {"access_token": "t"}}}), encoding="utf-8")
+    (source / "auth.json").write_text(json.dumps({"providers": {"nous": {"access_token": "t"},
+                                                                "openai-codex": {"access_token": "c"}}}), encoding="utf-8")
     _chats(source / "state.db", "src-default", 2)
     for name in ("alpha", "beta"):
         _chats(profiles.create_profile(name, no_alias=True, no_skills=True) / "state.db", f"src-{name}", 3)
@@ -201,5 +202,75 @@ def test_a_collision_is_renamed_with_a_suggestion_and_yes_refuses_it_unnamed(hom
     asked = iter(["", "mine"])
     settled = cli_profiles.settle_names(choices, taken, {"default", "alpha"}, ask=True, prompt=lambda _q: next(asked))
     assert [c.name for c in settled] == ["work-laptop", "mine", "beta"]
-    with pytest.raises(transfer.TransferError, match="--profile alpha=<new name>"):
+    with pytest.raises(transfer.TransferError, match="--only alpha=<new name>"):
         cli_profiles.settle_names([transfer_profiles.Choice(local[1], "alpha")], taken, set(), ask=False)
+
+
+def test_only_picks_agents_and_is_not_taken_by_the_global_profile_flag():
+    """``-p/--profile`` is Hermes' own profile switch, scanned before argparse: the selector is ``--only``."""
+    import argparse
+
+    from hermes_cli._parser import scan_profile_flag
+    from hermes_cli.subcommands.cloud import build_cloud_parser
+    argv = ["cloud", "transfer", "--agent", "x", "--only", "work=w", "--only", "beta", "--replace"]
+    parser = argparse.ArgumentParser()
+    build_cloud_parser(parser.add_subparsers())
+
+    assert scan_profile_flag(argv)[0] is None
+    assert parser.parse_args(argv).only == ["work=w", "beta"]
+
+
+def test_undo_never_removes_a_copy_made_under_the_transferred_name(http, homes):
+    """Rename the transferred agent away and clone it back under its old name: the clone is not the
+    agent the transfer added (the marker does not travel, and it is another directory), so Undo keeps it."""
+    from hermes_cli import profiles
+    done = _send(http, homes, [("alpha", "first")])
+    profiles.rename_profile("first", "original")
+    profiles.create_profile("first", clone_from="original", clone_all=True, no_alias=True)
+
+    undone = http.post("/api/ops/transfer/profiles/undo", json={"action_id": done["action_id"]}).json()
+
+    assert [f["name"] for f in undone["failed"]] == ["first"]
+    assert profiles.get_profile_dir("first").is_dir() and profiles.get_profile_dir("original").is_dir()
+
+
+def test_a_malformed_config_fails_that_agent_alone(http, homes):
+    from hermes_cli import profiles
+    homes.use(homes.source)
+    (profiles.get_profile_dir("beta") / "config.yaml").write_text("model: [oops\n", encoding="utf-8")
+
+    done = _send(http, homes, [("beta", "beta"), ("alpha", "alpha-two")])
+
+    assert done["exit_code"] == 0
+    assert [f["name"] for f in done["result"]["failed"]] == ["beta"]
+    assert [c["name"] for c in done["result"]["created"]] == ["alpha-two"]
+    assert not (homes.target / "profiles" / "beta").exists()
+
+
+def test_an_archive_past_the_runs_budget_is_refused_before_anything_is_written(http, homes, monkeypatch):
+    from hermes_cli import profile_transfer_receive
+    monkeypatch.setattr(profile_transfer_receive, "MAX_MEMBERS", 3)
+
+    done = _send(http, homes, [("beta", "beta")])
+
+    assert "larger than one transfer may unpack" in done["result"]["failed"][0]["error"]
+    assert sorted(p.name for p in (homes.target / "profiles").iterdir()) == ["alpha"]
+
+
+def test_publishing_never_replaces_an_empty_directory_made_after_the_name_check(tmp_path):
+    from hermes_cli.profile_transfer_receive import publish_new
+    staging, target = tmp_path / ".x.staging-1", tmp_path / "x"
+    staging.mkdir()
+    (staging / "SOUL.md").write_text("mine\n")
+    target.mkdir()  # a racing create's claim, still empty
+
+    with pytest.raises(FileExistsError, match="taken"):
+        publish_new(staging, target, lambda: FileExistsError("taken"))
+    assert list(target.iterdir()) == [] and (staging / "SOUL.md").exists()
+
+
+def test_the_sign_ins_to_redo_never_list_nous(homes):
+    """The cloud agent keeps its own Nous Portal sign-in: only other providers are listed to redo there."""
+    from hermes_cli.profile_transfer import local_profiles
+    homes.use(homes.source)
+    assert {p.name: p.sign_ins for p in local_profiles()}["default"] == ("openai-codex",)

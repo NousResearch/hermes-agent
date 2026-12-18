@@ -5,9 +5,6 @@ import type { DesktopCloudAgent, HermesApiRequest } from '@/global'
 import { transferRequest } from '@/lib/hermes-cloud-agents'
 import {
   $agentTransfers,
-  $busyTransferTargets,
-  checkRestore,
-  pauseRestore,
   retryTransfer,
   startTransfer,
   transferKey,
@@ -156,13 +153,33 @@ function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
     return { exit_code: running ? null : 0, lines, running, ...undo, ...off, ...paused }
   }
 
+  // A copy of agents (lib/agent-transfer-profiles): the source packs, the cloud machine adds them.
+  const runStatus: Handler = (_req, _params, side, path) => {
+    if (failures > 0) {
+      failures -= 1
+
+      throw new Error('502: gateway restarting')
+    }
+    polls[`${side}${path}`] = (polls[`${side}${path}`] ?? 0) + 1
+    const running = polls[`${side}${path}`] < 2
+    if (!running && importFails) {
+      return { exit_code: 1, lines: ['Error: disk full'], running: false }
+    }
+    return { exit_code: running ? null : 0, lines: ['working'], result: { created: [{ name: 'coder' }], failed: [] }, running }
+  }
+
   const routes: Record<string, Handler> = {
+    '/api/ops/transfer/pack': () => ({ archive: '/home/u/.hermes/backups/b.zip', profiles: [{ name: 'coder', sign_ins: [] }] }),
+    '/api/ops/transfer/pack/discard': () => ({ ok: true }),
+    '/api/ops/transfer/profiles': req => (req.method === 'POST' ? restore(req, new URLSearchParams(), '', '') && { action_id: undoArchive ?? 'run-1', name: 'profiles', ok: true } : { host: 'box', names: ['default'] }),
+    '/api/ops/transfer/profiles/status': runStatus,
+    '/api/ops/transfer/profiles/undo': () => ({ failed: [], ok: true, removed: ['coder'] }),
     '/api/ops/backup': () => ({ archive: '/home/u/.hermes/backups/b.zip', name: 'backup' }),
     '/api/ops/backup/chunk': sourceChunk,
     '/api/ops/import': () => ({ name: 'import', ok: true }),
     '/api/ops/transfer/chunk': targetChunk,
     '/api/ops/transfer/restore': restore,
-    '/api/status': () => (keepHost ? { import_keep_host: 1, version: 'x' } : { version: 'old' })
+    '/api/status': () => (keepHost ? { import_keep_host: 1, profile_import: 1, version: 'x' } : { version: 'old' })
   }
 
   const request: TransferRequestFn = async <T>(owner: TransferEndpoint, req: HermesApiRequest) => {
@@ -181,6 +198,11 @@ function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
 }
 
 const targetCalls = (calls: Call[]) => calls.filter(c => c.owner === TARGET)
+
+/** The store copies agents: one local agent, its own name on the cloud machine. */
+const CHOICES = [{ agent: { displayName: '', name: 'coder' }, name: 'coder' }]
+/** The write that adds the agents on the cloud machine. */
+const ADDS = (req: HermesApiRequest) => req.path === '/api/ops/transfer/profiles' && req.method === 'POST'
 
 vi.mock('@/lib/hermes-cloud-agents', () => ({ connectCloudAgent: async () => 'saved', transferRequest: vi.fn() }))
 vi.mock('@/api/client', async importOriginal => ({
@@ -202,18 +224,19 @@ function savedGateway() {
   return row
 }
 
-it.each(['/api/ops/transfer/chunk', '/api/ops/transfer/restore', '/api/ops/import'])(
+it.each(['/api/ops/transfer/chunk', '/api/ops/transfer/profiles', '/api/ops/transfer/profiles/undo'])(
   'pins %s when the saved address changes after the registry snapshot', async path => {
     const row = savedGateway()
     const backend = fakeBackends(new Uint8Array(2))
     const current = () => $agentTransfers.get()[transferKey(SOURCE)]
     const wrongWrites: string[] = []
     const dispatch = withCloudSignInSentinel(async (owner: TransferEndpoint, req: HermesApiRequest) => {
-      if (req.path === path) {
+      const hit = req.path === path && (path !== '/api/ops/transfer/profiles' || req.method === 'POST')
+      if (hit) {
         row.url = 'https://two.cloud.example'
       }
       checkTransferDestination(req.expectedTransferUrl, row.url ?? undefined)
-      if (req.path === path) {
+      if (hit) {
         wrongWrites.push(path)
       }
       return backend.request(owner, req)
@@ -221,13 +244,13 @@ it.each(['/api/ops/transfer/chunk', '/api/ops/transfer/restore', '/api/ops/impor
     vi.mocked(transferRequest).mockImplementation((owner, req) => dispatch(owner, req).then(unwrapCloudSignInIpc))
     vi.useFakeTimers()
     try {
-      startTransfer(SOURCE, agent)
+      startTransfer(SOURCE, agent, CHOICES)
       await vi.runAllTimersAsync()
-      if (path === '/api/ops/import') {
+      if (path === '/api/ops/transfer/profiles/undo') {
         expect(current().status.kind).toBe('done')
         void undoAgentTransfer(current())
         await vi.runAllTimersAsync()
-        expect(current()?.points.get(agent.id)?.archive).toBe('/cloud/pre-transfer.zip')
+        expect(current()?.points.get(agent.id)?.archive).toBe('/cloud/pre-transfer.zip') // the run id
       }
       expect(wrongWrites).toEqual([])
       expect(current().status).toMatchObject({ kind: 'failed', error: expect.any(TransferTargetChanged) })
@@ -246,21 +269,21 @@ it.each([
   ['ssh', 'oauth', agent.dashboardUrl, false],
   ['missing', 'oauth', agent.dashboardUrl, false],
   ['remote', 'oauth', 'https://other.example', false]
-] as const)('checks %s %s at %s on Replace and Retry', async (kind, authMode, url, supported) => {
+] as const)('checks %s %s at %s on Copy and Retry', async (kind, authMode, url, supported) => {
   const row = savedGateway()
   Object.assign(row, { authMode, id: kind === 'missing' ? 'removed' : 'saved', kind, url })
   vi.useFakeTimers()
   try {
     const first = fakeBackends(new Uint8Array(2), { importFails: true })
     vi.mocked(transferRequest).mockImplementation(first.request)
-    startTransfer(SOURCE, agent)
+    startTransfer(SOURCE, agent, CHOICES)
     await vi.runAllTimersAsync()
     const retry = fakeBackends(new Uint8Array(2))
     vi.mocked(transferRequest).mockImplementation(retry.request)
     retryTransfer($agentTransfers.get()[transferKey(SOURCE)])
     await vi.runAllTimersAsync()
     for (const { calls } of [first, retry]) {
-      expect(calls.some(({ req }) => req.path === '/api/ops/transfer/restore')).toBe(supported)
+      expect(calls.some(({ req }) => ADDS(req))).toBe(supported)
       expect(calls.length === 0).toBe(!supported)
     }
     expect($agentTransfers.get()[transferKey(SOURCE)].status.kind).toBe(supported ? 'done' : 'failed')
@@ -288,7 +311,7 @@ it.each(['edited', 'label', 'chunk dispatch', 'backup dispatch', 'recovery'])(
       }
       if (owner.connectionId === row.id) {
         if ((mode === 'chunk dispatch' && req.path.includes('/backup/chunk')) ||
-            (mode === 'backup dispatch' && req.path === '/api/ops/backup')) {
+            (mode === 'backup dispatch' && req.path === '/api/ops/transfer/pack')) {
           row.url = 'https://second.example'
         }
         checkTransferDestination(req.expectedTransferUrl, row.url)
@@ -300,7 +323,7 @@ it.each(['edited', 'label', 'chunk dispatch', 'backup dispatch', 'recovery'])(
     vi.mocked(transferRequest).mockImplementation((owner, req) => dispatch(owner, req).then(unwrapCloudSignInIpc))
     vi.useFakeTimers()
     try {
-      startTransfer(source, agent)
+      startTransfer(source, agent, CHOICES)
       await vi.runAllTimersAsync()
       expect(current().status.kind).toBe('failed')
       offline = false
@@ -311,11 +334,11 @@ it.each(['edited', 'label', 'chunk dispatch', 'backup dispatch', 'recovery'])(
       await vi.runAllTimersAsync()
       expect(sent).not.toContain('https://second.example')
       expect(current().status.kind).toBe(mode === 'label' ? 'done' : 'failed')
-      expect(backend.calls.some(({ req }) => req.path === '/api/ops/transfer/restore')).toBe(mode === 'label')
+      expect(backend.calls.some(({ req }) => ADDS(req))).toBe(mode === 'label')
       if (mode === 'recovery') {
         void undoAgentTransfer(current())
         await vi.runAllTimersAsync()
-        expect(backend.calls.some(({ req }) => req.path === '/api/ops/import')).toBe(true)
+        expect(backend.calls.some(({ req }) => req.path === '/api/ops/transfer/profiles/undo')).toBe(true)
       }
     } finally {
       vi.unstubAllGlobals()
@@ -349,11 +372,11 @@ it.each(['unchanged', 'host edited at chunk dispatch'])('pins a confirmed SSH so
   vi.mocked(transferRequest).mockImplementation((owner, req) => dispatch(owner, req).then(unwrapCloudSignInIpc))
   vi.useFakeTimers()
   try {
-    startTransfer(source, agent)
+    startTransfer(source, agent, CHOICES)
     await vi.runAllTimersAsync()
     expect(read).not.toContain('two.example')
     expect(current().status.kind).toBe(mode === 'unchanged' ? 'done' : 'failed')
-    expect(backend.calls.some(({ req }) => req.path === '/api/ops/transfer/restore')).toBe(mode === 'unchanged')
+    expect(backend.calls.some(({ req }) => ADDS(req))).toBe(mode === 'unchanged')
   } finally {
     vi.unstubAllGlobals()
     vi.useRealTimers()
@@ -395,162 +418,17 @@ it.each([
   vi.mocked(transferRequest).mockImplementation((owner, req) => dispatch(owner, req).then(unwrapCloudSignInIpc))
   vi.useFakeTimers()
   try {
-    startTransfer(SOURCE, agent)
+    startTransfer(SOURCE, agent, CHOICES)
     await vi.runAllTimersAsync()
     expect(read).not.toContain('https://two.example')
     expect(current().status.kind).toBe(mode === 'unchanged' ? 'done' : 'failed')
-    expect(backend.calls.some(({ req }) => req.path === '/api/ops/transfer/restore')).toBe(mode === 'unchanged')
+    expect(backend.calls.some(({ req }) => ADDS(req))).toBe(mode === 'unchanged')
   } finally {
     vi.unstubAllGlobals()
     vi.useRealTimers()
     $agentTransfers.set({})
     vi.mocked(transferRequest).mockReset()
     vi.mocked(ambientOwnerConnectionId).mockReturnValue(undefined)
-  }
-})
-
-it.each(['offline', 'changed', 'unmount'])('pauses unresolved restore: %s', async mode => {
-  const row = savedGateway()
-  const backend = fakeBackends(new Uint8Array(2), { flaky: mode === 'offline' ? 12 : 0 })
-  const current = () => $agentTransfers.get()[transferKey(SOURCE)]
-  vi.useFakeTimers()
-  try {
-    vi.mocked(transferRequest).mockImplementation(backend.request)
-    startTransfer(SOURCE, agent)
-    await vi.advanceTimersByTimeAsync(2000)
-    if (mode === 'changed') {
-      row.id = 'replaced'
-    }
-    if (mode === 'unmount') {
-      pauseRestore(transferKey(SOURCE))
-    }
-    await vi.advanceTimersByTimeAsync(3_600_000)
-    expect(current().status.kind).toBe('unknown')
-    expect(vi.getTimerCount()).toBe(0)
-    if (mode !== 'unmount') {
-      void checkRestore(current())
-      await vi.runAllTimersAsync()
-      expect(current().status.kind).toBe('unknown')
-      expect(vi.getTimerCount()).toBe(0)
-    }
-    row.id = 'saved'
-    void checkRestore(current())
-    await vi.runAllTimersAsync()
-    expect(current().status.kind).toBe('done')
-    expect(backend.calls.filter(({ req }) => req.path === '/api/ops/transfer/restore')).toHaveLength(1)
-  } finally {
-    vi.unstubAllGlobals()
-    vi.useRealTimers()
-    $agentTransfers.set({})
-    vi.mocked(transferRequest).mockReset()
-  }
-})
-
-it.each(['no archive', 'lost polls', 'failed backup', 'rejected restore'])(
-  'retires earlier recovery at restore acceptance: %s', async scenario => {
-    savedGateway()
-    const work = { ...SOURCE, profile: 'work' }
-    const third = { ...SOURCE, profile: 'third' }
-    const first = fakeBackends(new Uint8Array(2), { undoArchive: '/before-1.zip' })
-    vi.useFakeTimers()
-    try {
-      vi.mocked(transferRequest).mockImplementation(first.request)
-      startTransfer(SOURCE, agent)
-      await vi.runAllTimersAsync()
-      const previous = $agentTransfers.get()[transferKey(SOURCE)]
-      expect(previous.points.get(agent.id)?.archive).toBe('/before-1.zip')
-      const second = fakeBackends(new Uint8Array(2), {
-        flaky: scenario === 'lost polls' ? 11 : 0,
-        undoArchive: scenario === 'no archive' ? null : '/before-2.zip'
-      })
-      vi.mocked(transferRequest).mockImplementation(async (owner, req) => {
-        if (scenario === 'failed backup' && req.path === '/api/ops/backup') {
-          throw new Error('backup failed')
-        }
-        if (scenario === 'rejected restore' && req.path === '/api/ops/transfer/restore') {
-          throw new Error('400: invalid archive')
-        }
-        return second.request(owner, req)
-      })
-      startTransfer(work, agent)
-      if (scenario === 'lost polls') {
-        await vi.advanceTimersByTimeAsync(13_000)
-        expect(second.calls.filter(({ req }) => req.path.startsWith('/api/actions/import/status'))).toHaveLength(11)
-        expect($agentTransfers.get()[transferKey(SOURCE)]).toBeUndefined()
-        startTransfer(third, agent)
-        expect($agentTransfers.get()[transferKey(third)]).toBeUndefined()
-        const current = () => $agentTransfers.get()[transferKey(work)]
-        await vi.advanceTimersByTimeAsync(3_600_000)
-        expect(current().status.kind).toBe('unknown')
-        expect(vi.getTimerCount()).toBe(0)
-        void checkRestore(current())
-      }
-      await vi.runAllTimersAsync()
-      if (scenario === 'failed backup' || scenario === 'rejected restore') {
-        expect($agentTransfers.get()[transferKey(SOURCE)]).toBe(previous)
-        const undo = undoAgentTransfer(previous)
-        await vi.runAllTimersAsync()
-        await undo
-        expect(second.calls.some(({ req }) => req.path === '/api/ops/import')).toBe(true)
-      } else {
-        expect($agentTransfers.get()[transferKey(SOURCE)]).toBeUndefined()
-        expect($agentTransfers.get()[transferKey(work)].status.kind).toBe(scenario === 'lost polls' ? 'done' : 'failed')
-        startTransfer(third, agent)
-        expect($agentTransfers.get()[transferKey(third)]).toBeDefined()
-        await vi.runAllTimersAsync()
-      }
-    } finally {
-      vi.unstubAllGlobals()
-      vi.useRealTimers()
-      $agentTransfers.set({})
-      vi.mocked(transferRequest).mockReset()
-    }
-  }
-)
-
-it.each(['reconnects', 'still offline'])('keeps an accepted Undo reserved when its status is lost: %s', async outcome => {
-  savedGateway()
-  const backend = fakeBackends(new Uint8Array(2))
-  const current = () => $agentTransfers.get()[transferKey(SOURCE)]
-  const imports = () => backend.calls.filter(({ req }) => req.path === '/api/ops/import')
-  let offline = false
-  vi.mocked(transferRequest).mockImplementation(async (owner, req) => {
-    if (offline && req.path.startsWith('/api/actions/import/status')) {
-      throw new Error('502: gateway restarting')
-    }
-    return backend.request(owner, req)
-  })
-  vi.useFakeTimers()
-  try {
-    startTransfer(SOURCE, agent)
-    await vi.runAllTimersAsync()
-    expect(current().status.kind).toBe('done')
-    offline = true
-    void undoAgentTransfer(current())
-    await vi.runAllTimersAsync()
-    const lost = current()
-    expect(lost.status.kind).toBe('unknown')
-    expect($busyTransferTargets.get().activity(agent, lost.target)).toBeTruthy()
-    // Neither Retry nor Undo may start the import again while the first one may still run.
-    retryTransfer(lost)
-    void undoAgentTransfer(lost)
-    await vi.runAllTimersAsync()
-    expect(imports()).toHaveLength(1)
-    offline = outcome === 'still offline'
-    void checkRestore(current())
-    await vi.runAllTimersAsync()
-    expect(imports()).toHaveLength(1)
-    if (outcome === 'reconnects') {
-      expect(current()).toBeUndefined()
-    } else {
-      expect(current().status.kind).toBe('unknown')
-      expect($busyTransferTargets.get().activity(agent, current().target)).toBeTruthy()
-    }
-  } finally {
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
-    $agentTransfers.set({})
-    vi.mocked(transferRequest).mockReset()
   }
 })
 
@@ -567,7 +445,7 @@ it.each(['Retry', 'Undo', 'mid-upload', 'label'])('checks the saved destination 
   })
   vi.useFakeTimers()
   try {
-    startTransfer(SOURCE, agent)
+    startTransfer(SOURCE, agent, CHOICES)
     await vi.runAllTimersAsync()
     if (action !== 'mid-upload') {
       expect(current().status.kind).toBe(action === 'Retry' ? 'failed' : 'done')
@@ -583,9 +461,7 @@ it.each(['Retry', 'Undo', 'mid-upload', 'label'])('checks the saved destination 
       }
       await vi.runAllTimersAsync()
     }
-    const writes = backend.calls.filter(({ req }) =>
-      ['/api/ops/transfer/restore', '/api/ops/import'].includes(req.path)
-    )
+    const writes = backend.calls.filter(({ req }) => ADDS(req) || req.path === '/api/ops/transfer/profiles/undo')
     expect(writes).toHaveLength(action === 'label' ? 1 : 0)
     if (action !== 'label') {
       expect(current().status.kind).toBe('failed')
@@ -606,7 +482,7 @@ it('prevents overlapping restores when different dashboards resolve to the same 
   const backend = fakeBackends(new Uint8Array(2))
   const polls: TransferEndpoint[] = []
   vi.mocked(transferRequest).mockImplementation(async (owner, req) => {
-    if (req.path.startsWith('/api/actions/import/status')) {
+    if (req.path.startsWith('/api/ops/transfer/profiles/status')) {
       polls.push(owner)
       return new Promise<never>(() => undefined)
     }
@@ -614,10 +490,10 @@ it('prevents overlapping restores when different dashboards resolve to the same 
   })
   vi.useFakeTimers()
   try {
-    startTransfer(SOURCE, agent)
-    startTransfer({ ...SOURCE, profile: 'work' }, { ...agent, id: 'new', dashboardUrl: 'https://new.cloud.example' })
+    startTransfer(SOURCE, agent, CHOICES)
+    startTransfer({ ...SOURCE, profile: 'work' }, { ...agent, id: 'new', dashboardUrl: 'https://new.cloud.example' }, CHOICES)
     await vi.runAllTimersAsync()
-    expect(backend.calls.filter(({ req }) => req.path === '/api/ops/transfer/restore')).toHaveLength(1)
+    expect(backend.calls.filter(({ req }) => ADDS(req))).toHaveLength(1)
     expect(polls).toEqual([cloudEndpoint('saved')])
   } finally {
     vi.unstubAllGlobals()

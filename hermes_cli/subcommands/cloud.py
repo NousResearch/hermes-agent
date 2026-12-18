@@ -31,12 +31,13 @@ def build_cloud_parser(subparsers) -> None:
     target.add_argument("--agent", metavar="NAME_OR_ID", help="The cloud agent to copy into (or replace)")
     target.add_argument("--new", nargs="?", const="", metavar="NAME",
                         help="Create a new cloud agent (named after this machine unless NAME is given)")
-    move.add_argument("--profile", action="append", metavar="NAME[=NEWNAME]",
-                      help="Copy this agent (repeatable; default: every agent), named NEWNAME on the cloud machine")
+    # Not --profile: the global -p/--profile scan takes that flag before argparse sees it.
+    move.add_argument("--only", action="append", metavar="NAME[=NEWNAME]",
+                      help="Copy only this agent (repeatable; default: every agent), named NEWNAME on the cloud machine")
     move.add_argument("--replace", action="store_true",
                       help="Replace the whole cloud agent with this Hermes instead of adding agents beside it")
     move.add_argument("--yes", "-y", action="store_true",
-                      help="Do not ask for confirmation (a name the cloud machine uses must be set with --profile)")
+                      help="Do not ask for confirmation (a name the cloud machine uses must be set with --only)")
 
     undo = actions.add_parser("undo", help="Undo a transfer to a cloud agent")
     undo.add_argument("--agent", metavar="NAME_OR_ID", required=True, help="The cloud agent to restore")

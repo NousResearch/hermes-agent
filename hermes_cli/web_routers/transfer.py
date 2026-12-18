@@ -199,9 +199,11 @@ _PROFILES_KIND = "profiles"
 _PROFILE_LINES: dict[str, list[str]] = {}
 
 
-def _profile_home(profile: Optional[str]) -> Path:
+def _machine_home() -> Path:
+    """The default home: its import record is the reservation a replace takes, and agents added
+    beside the machine's own are published machine-wide, whatever ``?profile=`` a request names."""
     from hermes_cli.web_routers.import_ops import profile_home
-    return profile_home(profile)
+    return profile_home("default")
 
 
 @router.post("/api/ops/transfer/pack")
@@ -246,9 +248,11 @@ def _prune_packs(current: Path) -> None:
 
 @router.get("/api/ops/transfer/profiles")
 async def list_receivable_names(profile: Optional[str] = None):
-    """The names a new agent here cannot take (``default`` and everything under ``profiles/``)."""
+    """The names a new agent here cannot take (``default`` and everything under ``profiles/``), and
+    this machine's host name as a slug (a sender suggests ``<agent>-<host>`` for a name taken there)."""
+    from hermes_cli.profile_transfer import host_slug
     from hermes_cli.profile_transfer_receive import machine_profile_names
-    return {"names": await asyncio.to_thread(machine_profile_names)}
+    return {"names": await asyncio.to_thread(machine_profile_names), "host": host_slug()}
 
 
 def _wanted(raw: Any) -> list[tuple[str, str]]:
@@ -301,8 +305,8 @@ async def receive_transfer_profiles(request: Request, profile: Optional[str] = N
     path, size = _upload_path(profile, str(body.get("upload_id") or "")), body.get("size")
     wanted = _wanted(body.get("profiles"))
     request_key = body.get("request_key") if isinstance(body.get("request_key"), str) else None
-    home = _profile_home(profile)
-    action_id = import_ops._action_id(profile, request_key)
+    home = _machine_home()
+    action_id = import_ops._action_id("default", request_key)
     with import_record.record_lock(home):
         if request_key and import_record.find(home, action_id) is not None:
             return {"ok": True, "name": _PROFILES_KIND, "action_id": action_id, "replayed": True}
@@ -329,7 +333,7 @@ def _profiles_entry(home: Path, action_id: str):
 
 @router.get("/api/ops/transfer/profiles/status")
 async def transfer_profiles_status(action_id: str, profile: Optional[str] = None):
-    entry = _profiles_entry(_profile_home(profile), action_id)
+    entry = _profiles_entry(_machine_home(), action_id)
     return {"name": _PROFILES_KIND, **entry.status(), "result": entry.result or {},
             "lines": list(_PROFILE_LINES.get(action_id, []))[-40:], "line_count": len(_PROFILE_LINES.get(action_id, []))}
 
@@ -343,7 +347,7 @@ async def undo_transfer_profiles(request: Request, profile: Optional[str] = None
     from hermes_cli.web_routers import import_ops
     profile = destructive_profile(profile, "POST /api/ops/transfer/profiles/undo")
     body = await _bounded_json(request)
-    home, action_id = _profile_home(profile), str(body.get("action_id") or "")
+    home, action_id = _machine_home(), str(body.get("action_id") or "")
     undo_id = secrets.token_hex(16)
     with import_record.record_lock(home):
         entry = _profiles_entry(home, action_id)
@@ -351,11 +355,11 @@ async def undo_transfer_profiles(request: Request, profile: Optional[str] = None
         import_record.register_in_process(home, undo_id, "profiles-undo")
     result = dict(entry.result or {})
     done = [str(name) for name in result.get("undone") or []]
-    names = [str(item.get("name")) for item in result.get("created") or []
-             if isinstance(item, dict) and str(item.get("name")) not in done]
+    created = [item for item in result.get("created") or []
+               if isinstance(item, dict) and str(item.get("name")) not in done]
     lines: list[str] = []
     try:
-        removed, failed = await asyncio.to_thread(remove_profiles, names, lines.append, action_id)
+        removed, failed = await asyncio.to_thread(remove_profiles, created, lines.append, action_id)
     finally:
         import_record.update_entry(home, undo_id, exit_code=0)
     removed = [*done, *removed]

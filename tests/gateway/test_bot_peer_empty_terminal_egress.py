@@ -180,9 +180,8 @@ async def test_auto_attached_media_and_peer_silence_on_every_route(kind, bot, tm
     """Attachment tags the runner auto-appended (recorded as ``auto_media_suffix``) never hide a runtime
     notice: a bot gets the files without the notice, a human the presented notice plus the files, on
     the queued first reply and final shaping alike, and the stream reconcile never marks a words-less
-    bot reply delivered. A bot peer's silence marker stays silent on the queued route as in final
-    shaping, and so does one whose only text beside runtime-attached files is the marker. Answers and
-    human replies are unchanged."""
+    reply delivered. A bot peer’s silence marker stays silent on the queued route as in final
+    shaping. For either author, runtime-attached files go out without a bare silence marker."""
     from gateway.run_turn import _unexpected_silence_reply
 
     media = "\nMEDIA:/tmp/img.png"
@@ -210,10 +209,11 @@ async def test_auto_attached_media_and_peer_silence_on_every_route(kind, bot, tm
         runner.session_store.close_all_db_handles()
     notice = t("gateway.shared.warn_passthrough", error=t("gateway.errors.empty_response_final", model=MODEL))
     expected = {"explainer": "MEDIA:/tmp/img.png" if bot else notice + media, "answer": TEXTS["answer"] + media,
-                "silence": None, "tagged_silence": "MEDIA:/tmp/img.png" if bot else "NO_REPLY" + media}[kind]
+                "silence": None, "tagged_silence": media.lstrip()}[kind]
     if kind == "silence":
         assert sent == ([] if bot else [(_unexpected_silence_reply(), True)])
     else:
         assert sent == [(expected, True)]
-        assert marked.get("already_sent") is (None if bot and kind != "answer" else True)
+        media_only = kind == "tagged_silence" or (bot and kind == "explainer")
+        assert marked.get("already_sent") is (None if media_only else True)
     assert result["final_response"] == text + ("" if kind == "silence" else media)

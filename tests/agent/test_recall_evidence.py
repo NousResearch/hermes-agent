@@ -49,3 +49,33 @@ def test_newer_correction_wins_and_old_value_keeps_its_date():
     # An undated item never outranks a dated correction (unknown is not "today").
     assert "9 Pine Ave" not in latest
     assert "[date unknown · evidence] Home address is 9 Pine Ave" in older
+
+
+def test_fact_marked_irrelevant_for_work_stays_for_personal_and_undo_restores(tmp_path, monkeypatch):
+    from agent.memory_context import set_irrelevant_mark
+
+    work_home, other_home = tmp_path / "work-profile", tmp_path / "other-profile"
+    monkeypatch.setenv("HERMES_HOME", str(work_home))
+    provider = _EvidenceProvider([
+        {"text": "Home address is 12 Oak St", "recorded_at": "2026-11-02", "topic": "home address"},
+        {"text": "Prefers metric units", "recorded_at": "2025-01-05"},
+    ])
+    mgr = MemoryManager()
+    mgr.add_provider(provider)
+    work_q, personal_q = "Draft my commute plan for work tomorrow", "Where should the pizza go tonight?"
+
+    set_irrelevant_mark("home address", "work", ("office",))
+    # Work-context query: the address is left out; other recall is untouched.
+    assert "12 Oak St" not in mgr.prefetch_all(work_q, session_id="s")
+    assert "Prefers metric units" in mgr.prefetch_all("Book the office room", session_id="s")
+    # Personal query: the same fact is still recalled, unchanged.
+    assert "[2026-11-02 · evidence] Home address is 12 Oak St" in mgr.prefetch_all(personal_q, session_id="s")
+    # Marks are per profile and never store the user's query text.
+    stored = (work_home / "memories" / "recall_irrelevant.json").read_text()
+    assert "commute" not in stored and "pizza" not in stored
+    monkeypatch.setenv("HERMES_HOME", str(other_home))
+    assert "12 Oak St" in mgr.prefetch_all(work_q, session_id="s")
+
+    monkeypatch.setenv("HERMES_HOME", str(work_home))
+    assert set_irrelevant_mark("home address", "work", undo=True)
+    assert "[2026-11-02 · evidence] Home address is 12 Oak St" in mgr.prefetch_all(work_q, session_id="s")

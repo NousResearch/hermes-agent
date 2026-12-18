@@ -30,4 +30,17 @@ def build_memory_parser(subparsers, *, cmd_memory: Callable) -> None:
     _reset_parser.add_argument(
         "--target", choices=["all", "memory", "user"], default="all",
         help="Which store to reset: 'all' (default), 'memory', or 'user'")
+    _irrelevant = memory_sub.add_parser(
+        "irrelevant", help="Hide a recalled fact in one context (e.g. work) without changing it",
+        description="Stop a recalled fact from being shown when your message falls in a context, "
+            "e.g. keep your home address out of work questions. The fact itself is unchanged and "
+            "still recalled everywhere else. Applies to providers that return typed recall.")
+    _irrelevant.add_argument(
+        "match", nargs="?", help="Topic or text of the recalled fact (e.g. 'home address')")
+    _irrelevant.add_argument(
+        "--context", help="Context name; a message containing this word is in the context (e.g. work)")
+    _irrelevant.add_argument(
+        "--also", default="", help="Comma-separated extra words that also put a message in the context")
+    _irrelevant.add_argument("--undo", action="store_true", help="Remove the mark (restore recall)")
+    _irrelevant.add_argument("--list", action="store_true", help="Show current marks")
     memory_parser.set_defaults(func=cmd_memory)

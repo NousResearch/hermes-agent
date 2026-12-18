@@ -443,6 +443,32 @@ def tool_frame(call_id, name, args, *result):
     return json.loads(json.dumps(frame, default=str))
 
 
+def _adopt_worker(rpc, scope, channel):
+    """``worker.adopt`` for this turn's reservation. A detachable worker's owner can change while
+    adoption is in flight: the successor's newer epoch is accepted only once that successor has
+    reattached the control channel with it, and the turn's fence then follows it."""
+    from agent.runtime_session_store import WorkerOwnerUnavailable
+    claim = {k: v for k, v in scope.items() if k != 'epoch'}
+    try:
+        adopted = rpc('worker.adopt', **claim)
+    except WorkerOwnerUnavailable:
+        # Discovery failed before anything was sent: retry once, only with a confirmed successor.
+        if channel is None or not channel.await_reattach(0):
+            raise
+        with channel.lock:
+            if channel.orphaned or channel.epoch is None or channel.epoch <= scope['epoch']:
+                raise
+        adopted = rpc('worker.adopt', **claim)
+    if adopted['owner_epoch'] != scope['epoch']:
+        if channel is None or adopted['owner_epoch'] < scope['epoch'] or not channel.await_reattach(0):
+            raise RuntimeError('stale_epoch')
+        with channel.lock:
+            if channel.orphaned or channel.epoch != adopted['owner_epoch']:
+                raise RuntimeError('stale_epoch')
+            scope['epoch'] = channel.epoch
+    return adopted
+
+
 def execute(frame, channel, controls_in=None):
     # The owner RPC below imports gateway/config modules (hermes_cli.config, providers,
     # hermes_cli.plugins) transitively; the policy must already be frozen when they load.
@@ -456,12 +482,16 @@ def execute(frame, channel, controls_in=None):
         scope['session_id'], scope['execution_id'], Fence(scope['epoch'], scope['generation'])))
     rpc = WorkerRPC(frame['home'])
     detachable = 'detach_v1' in frame
+    # A detachable worker must notice owner EOF from adoption on (and while MCP discovery blocks):
+    # that EOF is what lets a successor reattach a worker whose owner stopped mid-adoption.
+    controls = WorkerControls(channel, frame['route'], controls_in) if detachable else None
     if detachable:
         from agent.managed_worker_detach.channel import DetachedRPC
         rpc = DetachedRPC(rpc, channel)
-    adopted = rpc('worker.adopt', **{k: v for k, v in scope.items() if k != 'epoch'})
-    if adopted['owner_epoch'] != scope['epoch']:
-        raise RuntimeError('stale_epoch')
+    adopted = _adopt_worker(rpc, scope, channel if detachable else None)
+    if scope['epoch'] != frame['scope']['epoch']:
+        push_state(scope=Scope(LOCAL_TENANT, frame['home'], LOCAL_OWNER).for_turn(
+            scope['session_id'], scope['execution_id'], Fence(scope['epoch'], scope['generation'])))
     store = RuntimeSessionStore(rpc, scope, outbox_dir(frame['home'], scope['execution_id']), adopted)
     from agent.tool_dispatch_evidence import owner_requests_tool_dispatch
     store.records_tool_dispatch = owner_requests_tool_dispatch(frame)
@@ -475,8 +505,6 @@ def execute(frame, channel, controls_in=None):
     from gateway.session_policy import restore_policy, policy_scope, register_worker_hooks
     policy = restore_policy(frame['policy'])
     register_worker_hooks(policy)
-    # A detachable worker must notice owner EOF even while MCP discovery is blocked.
-    controls = WorkerControls(channel, frame['route'], controls_in) if detachable else None
     discover_profile_mcp(policy)
     from run_agent import AIAgent
     from approval.gate import register_gateway_notify, unregister_gateway_notify

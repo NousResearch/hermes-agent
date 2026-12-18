@@ -149,6 +149,17 @@ def test_unnamed_endpoint_on_parent_origin_reaches_child_with_parent_key():
     assert (kwargs["provider"], kwargs["api_key"]) == ("openai-codex", "tok-TEST-PARENT")
 
 
+@pytest.mark.parametrize("child_url,expected", [
+    ("https://configured.example/v1", "no-key-required"), ("https://live.example/v1", "tok-TEST-LIVE")])
+def test_parent_key_follows_the_url_it_is_used_on(child_url, expected):
+    """The live client's key belongs to the live client's URL, not to a stale configured base_url."""
+    parent = _codex_parent()
+    parent.provider, parent.base_url, parent.api_key = "custom", "https://configured.example/v1", ""
+    parent._client_kwargs = {"api_key": "tok-TEST-LIVE", "base_url": "https://live.example/v1"}
+
+    assert _child_kwargs(parent, {"model": "m", "base_url": child_url})["api_key"] == expected
+
+
 def test_pinned_endpoint_without_key_never_falls_back_to_parent_key():
     """A direct caller handing _build_child_agent a keyless override URL on another origin gets no parent key."""
     from unittest.mock import MagicMock, patch

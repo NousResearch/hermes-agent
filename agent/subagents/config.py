@@ -525,8 +525,8 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
             if values["api_mode"]:
                 named["api_mode"] = values["api_mode"]
             return named
-        parent_base_url = getattr(parent_agent, "base_url", None) or ""
-        return _direct_endpoint_credentials(values, explicit_request_overrides, parent_base_url)
+        parent_base_url = _inherit_parent_endpoint(parent_agent, getattr(parent_agent, "base_url", None), None)[0]
+        return _direct_endpoint_credentials(values, explicit_request_overrides, parent_base_url or "")
     if not values["provider"]:
         # Pure inherit; explicit request_overrides still merge OVER the parent's.
         return _credential_bundle(
@@ -672,10 +672,11 @@ def _resolve_child_runtime(
     # Reasoning: the task route's effort (delegation provider) > delegation.reasoning_effort > parent.
     child_reasoning = _child_reasoning(parent_agent, delegation_cfg, override_reasoning_effort)
 
-    # A pinned route carries its own key; the parent's key may follow only to the parent's own origin.
-    if (override_provider or override_base_url) and not same_base_url_origin(
-            getattr(parent_agent, "base_url", None) or "", effective_base_url or ""):
-        parent_api_key = None
+    # A pinned route carries its own key; the parent's key may follow only to the origin it is used on.
+    if override_provider or override_base_url:
+        parent_url, parent_api_key = _inherit_parent_endpoint(parent_agent, parent_agent.base_url, parent_api_key)
+        if not same_base_url_origin(parent_url or "", effective_base_url or ""):
+            parent_api_key = None
     kwargs: dict[str, Any] = {
         "base_url": effective_base_url, "api_key": override_api_key or parent_api_key, "model": effective_model,
         "provider": effective_provider, "requested_provider": effective_requested_provider,

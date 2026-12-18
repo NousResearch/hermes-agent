@@ -32,7 +32,7 @@ from hermes_cli.config_backend import supports_file_tooling
 from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
 from hermes_cli.version_info import get_version_info
 from hermes_constants import get_process_hermes_home, profile_name_for_home
-from hermes_cli.web_models import UNSETTABLE_CONFIG_BLOCKS, CuratorPause, LearningNodeRef, LearningNodeEdit, DebugShareRequest
+from hermes_cli.web_models import UNSETTABLE_CONFIG_BLOCKS, CuratorPause, LearningNodeRef, LearningNodeEdit, LearningNodeCorrection, DebugShareRequest
 from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile, scoped_to_thread
 from hermes_cli.web_routers.status_public import redact_status_for_unverified
 from pathlib import Path
@@ -949,6 +949,16 @@ async def update_learning_node(body: LearningNodeEdit, profile: Optional[str] = 
     from agent.learning_mutations import edit_node
     return await _learning_mutation(
         body.profile or profile, lambda: edit_node(body.id, body.content), 400, "edit failed")
+
+
+@router.post("/api/learning/node/correct")
+async def correct_learning_node(body: LearningNodeCorrection, profile: Optional[str] = None):
+    """Replace one selected phrase of a memory. 409 when the saved entry is no longer the text the
+    phrase was selected in, or the phrase is ambiguous there; nothing is written then."""
+    from agent.learning_mutations import correct_node
+    return await _learning_mutation(
+        body.profile or profile,
+        lambda: correct_node(body.id, body.entry, body.start, body.selected, body.replacement), 409, "correction failed")
 
 
 # Portal — Nous Portal auth + Tool Gateway routing status (read-only).

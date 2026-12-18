@@ -273,6 +273,15 @@ class LearningNodeEdit(BaseModel):
     content: str
     profile: Optional[str] = None
 
+class LearningNodeCorrection(BaseModel):
+    """One selected phrase of a memory: the full text it was selected in, and where."""
+    id: str
+    entry: str
+    start: Optional[int] = None
+    selected: str
+    replacement: str
+    profile: Optional[str] = None
+
 class DebugShareRequest(BaseModel):
     # Set by the client only after the user confirmed the Nous-private notice (full logs go to
     # Nous-internal storage); missing/false is refused so an empty POST uploads nothing (#94876).

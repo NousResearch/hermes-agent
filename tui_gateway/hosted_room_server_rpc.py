@@ -29,7 +29,7 @@ class HostedRoomServerRPC:
     """Normalize the installed server handlers for :class:`HostedRoomRuntime`."""
 
     def __init__(self, server: ModuleType, *, db_path: Path | str | None = None, root: Path | None = None,
-                 placement: str | None = None) -> None:
+                 placement: str | None = None, progress_owner: str | None = None) -> None:
         self.server = server
         self._ids = itertools.count(1)
         # Event-bound files resolve from the room store, as on the gateway route; without the
@@ -40,6 +40,8 @@ class HostedRoomServerRPC:
         self.root = root if root is not None else (self.db_path.parent if self.db_path is not None else None)
         self.placement = placement or ("profile" if self.db_path is not None and self.db_path.name == "state.db"
                                        else "shared")
+        # Stamped on each turn so its frames' member progress lands under the room store that owns the task.
+        self.progress_owner = progress_owner or (str(self.db_path) if self.db_path is not None else "in-process")
 
     def _call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         envelope = self.server._methods[method](f"hosted-room-{next(self._ids)}", params)
@@ -113,7 +115,7 @@ class HostedRoomServerRPC:
                 "_hosted_task": {
                     "room_id": task.room_id, "task_id": task.task_id, "thread_id": task.thread_id,
                     "turn_id": task.turn_id, "execution_generation": execution_generation,
-                    "member_id": member_id},
+                    "member_id": member_id, "owner": self.progress_owner},
                 "_hosted_terminal_callback": on_terminal})
         except HostedRoomSessionError as exc:
             # In-process prompt.submit error envelopes come back before the background turn is

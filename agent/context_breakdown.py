@@ -184,14 +184,25 @@ def stored_context_breakdown(system_prompt: str, tools: Sequence[dict], messages
     return _categories(_strip_blocks(system_prompt, skills_index), skills_index, tools, messages, replay=replay)
 
 
+def breakdown_replay_route(agent: Any) -> Optional[NativeReplayRoute]:
+    """Resolve the wire model without refreshing the account catalog for a status read."""
+    from agent.codex_responses_adapter import native_replay_route
+    from agent.model_metadata_http import offline
+    with offline():
+        return native_replay_route(agent)
+
+
 def compute_session_context_breakdown(agent: Any, messages: Optional[list[dict]] = None) -> dict[str, Any]:
     """Return a Cursor-style context usage breakdown for one live agent."""
-    from agent.codex_responses_adapter import native_replay_route
+    return live_context_breakdown(agent, messages or [], replay=breakdown_replay_route(agent))
+
+
+def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional[NativeReplayRoute]) -> dict[str, Any]:
+    """Measure the live prompt with the replay decision used to key this snapshot."""
     from agent.prompt_cache_clock import cache_window_payload
     from agent.usage_anchor import anchored_reading
     from agent.system_prompt import build_system_prompt_parts
 
-    messages = messages or []
     parts = build_system_prompt_parts(agent)
     stable = parts.get("stable", "") or ""
     skills_index = _skills_block(stable)
@@ -200,7 +211,7 @@ def compute_session_context_breakdown(agent: Any, messages: Optional[list[dict]]
         _strip_blocks(stable, skills_index), _strip_blocks(parts.get("volatile", "") or "", memory_block, user_block)
     )
     breakdown = _categories(system_prompt_text, skills_index, list(getattr(agent, "tools", None) or []), messages,
-                            replay=native_replay_route(agent), rules=parts.get("context", "") or "",
+                            replay=replay, rules=parts.get("context", "") or "",
                             memory=_join(memory_block, user_block))
     estimated_total = breakdown["estimated_total"]
 

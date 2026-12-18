@@ -98,6 +98,18 @@ def test_context_breakdown_counts_only_a_replayable_checkpoint_and_preserves_the
     assert rejected["estimated_total"] == foreign["estimated_total"] > compact["estimated_total"] * 2
 
 
+def test_context_estimate_never_refreshes_the_account_catalog_for_a_priority_request():
+    agent = _codex_agent(api_key="fixture", request_overrides={"service_tier": "priority"})
+    messages = _history_with_checkpoint()
+    with (
+        patch("agent.system_prompt.build_system_prompt_parts", return_value={"stable": "fixture"}),
+        patch("agent.model_metadata._codex_catalog_probe_allowed", return_value=True),
+        patch("agent.model_metadata.fetch_codex_catalog_entries", return_value=([], 200)) as fetch,
+    ):
+        assert compute_session_context_breakdown(agent, messages)["estimated_total"] < 8000
+        fetch.assert_not_called()
+
+
 def test_preflight_wrapper_uses_pruned_estimate_when_eligible():
     agent = _codex_agent()
     messages = _history_with_checkpoint()

@@ -166,8 +166,7 @@ async def context_breakdown(connection, ref, params) -> dict:
     from gateway.session_commands import _session_workspace
 
     def build():
-        from agent.codex_responses_adapter import native_replay_route
-        from agent.context_breakdown import compute_session_context_breakdown
+        from agent.context_breakdown import breakdown_replay_route, live_context_breakdown
         from agent.context_file_sources import context_file_sources_for_agent
         store = authority_persistence(authority)
         with owner_scope(authority), _session_workspace(authority.runner, live.source):
@@ -176,7 +175,7 @@ async def context_breakdown(connection, ref, params) -> dict:
             # can rewrite (session.prompt / session.tools) without moving the transcript.
             row = None if agent is not None else store.sessions.get(tip)
             window, replay = (_idle_context(authority, live, row) if agent is None
-                              else (0, native_replay_route(agent)))
+                              else (0, breakdown_replay_route(agent)))
             # A revision probe is two indexed reads; the rebuild walks the whole transcript and the
             # system prompt. Reuse the payload while neither the transcript nor the agent moved.
             key = (id(agent), replay, _agent_context_marks(agent), store.messages.conversation_revision(tip),
@@ -190,7 +189,7 @@ async def context_breakdown(connection, ref, params) -> dict:
                 if agent is None:
                     payload = _stored_breakdown(row, conversation, usage, tip=tip, store=store, replay=replay)
                 else:
-                    payload = compute_session_context_breakdown(agent, conversation)
+                    payload = live_context_breakdown(agent, conversation, replay=replay)
                     payload['context_files'] = context_file_sources_for_agent(agent)
                 live.context_breakdown = (key, payload)
             # A window edit alone doesn't change the categories. Apply it even on a cache hit.
@@ -258,7 +257,7 @@ def _idle_context(authority, live, row) -> tuple[int, NativeReplayRoute | None]:
 
 def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeReplayRoute | None:
     """Only reuse a saved Responses transport while it still describes the session's route."""
-    from agent.codex_responses_adapter import native_replay_route
+    from agent.context_breakdown import breakdown_replay_route
     from agent.native_compaction import apply_live_compaction_settings
     from gateway.session_policy import profile_config
     if row is None or not model:
@@ -280,7 +279,7 @@ def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeRep
         return None
     route = SimpleNamespace(provider=provider, base_url=url, model=model, api_mode=runtime.api_mode)
     apply_live_compaction_settings(route, compression)
-    return native_replay_route(route)
+    return breakdown_replay_route(route)
 
 
 def _idle_lookup(config: dict, model, row=None, *, launch_url=None) -> int:

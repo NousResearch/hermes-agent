@@ -23,6 +23,8 @@ import {
 import { $messages } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 
+import { useReviewCommentLines } from './review-comments'
+
 const SEVERITY_CLASS: Record<ReviewFindingSeverity, string> = {
   critical: 'border-(--ui-status-error) text-(--ui-status-error)',
   info: 'border-(--ui-stroke-secondary) text-(--ui-text-tertiary)',
@@ -72,6 +74,14 @@ export function useReviewFindingLines(selectedPath: null | string): Partial<Inte
       revealKey: focused[0] ?? null
     }
   }, [findings, selected, selectedPath])
+}
+
+/** The selected file's diff rows with line comments and findings together. */
+export function useReviewDiffLines(selectedPath: null | string): InteractiveDiffLines | undefined {
+  const commentLines = useReviewCommentLines(selectedPath)
+  const findingLines = useReviewFindingLines(selectedPath)
+
+  return useMemo(() => commentLines && { ...commentLines, ...findingLines }, [commentLines, findingLines])
 }
 
 /** Reviewer findings from the owning chat's latest `review-findings` reply:

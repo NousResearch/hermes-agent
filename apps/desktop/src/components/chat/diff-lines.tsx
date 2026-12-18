@@ -110,6 +110,39 @@ function useThemeName() {
   return theme
 }
 
+const REVIEW_ROW_CLICKABLE =
+  'cursor-pointer hover:bg-(--ui-control-hover-background) focus-visible:ring-1 focus-visible:ring-(--ui-accent) focus-visible:outline-hidden focus-visible:ring-inset'
+
+/** Review-pane marks on one diff row: clickable, the open comment draft,
+ *  a saved comment, rows a reviewer finding names, and the opened finding. */
+function reviewRowMarks(
+  lineKey: null | string,
+  interactive: InteractiveDiffLines | undefined
+): { className?: string; finding?: string } {
+  if (!interactive) {
+    return {}
+  }
+
+  if (!lineKey) {
+    return { className: 'border-l-2' }
+  }
+
+  const flagged = interactive.flagged?.has(lineKey) ?? false
+  const focused = interactive.focusedKeys?.has(lineKey) ?? false
+
+  return {
+    className: cn(
+      'border-l-2',
+      flagged && 'bg-[color-mix(in_srgb,var(--ui-status-warning)_16%,transparent)]',
+      REVIEW_ROW_CLICKABLE,
+      interactive.selectedKeys.has(lineKey) && 'ring-1 ring-(--ui-accent) ring-inset',
+      focused && 'ring-1 ring-(--ui-status-warning) ring-inset',
+      interactive.commented.has(lineKey) && 'shadow-[inset_0.375rem_0_0_var(--ui-accent)]'
+    ),
+    finding: flagged ? (focused ? 'open' : '') : undefined
+  }
+}
+
 function PreviewDiffRows({
   afterLines = 0,
   beforeLines = 0,
@@ -135,24 +168,12 @@ function PreviewDiffRows({
             const rowTokens = tokens?.[index] ?? []
             const lineKey = diffLineKey(line)
             const clickable = Boolean(interactive && lineKey)
-            const commented = Boolean(lineKey && interactive?.commented.has(lineKey))
-            const flagged = Boolean(lineKey && interactive?.flagged?.has(lineKey))
-            const focused = Boolean(lineKey && interactive?.focusedKeys?.has(lineKey))
+            const marks = reviewRowMarks(lineKey, interactive)
 
             return (
               <span
-                className={cn(
-                  PREVIEW_DIFF_LINE_BASE,
-                  DIFF_KIND_TINT[line.kind],
-                  interactive && 'border-l-2',
-                  flagged && 'bg-[color-mix(in_srgb,var(--ui-status-warning)_16%,transparent)]',
-                  clickable &&
-                    'cursor-pointer hover:bg-(--ui-control-hover-background) focus-visible:ring-1 focus-visible:ring-(--ui-accent) focus-visible:outline-hidden focus-visible:ring-inset',
-                  lineKey && interactive?.selectedKeys.has(lineKey) && 'ring-1 ring-(--ui-accent) ring-inset',
-                  focused && 'ring-1 ring-(--ui-status-warning) ring-inset',
-                  commented && 'shadow-[inset_0.375rem_0_0_var(--ui-accent)]'
-                )}
-                data-review-finding={flagged ? (focused ? 'open' : '') : undefined}
+                className={cn(PREVIEW_DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind], marks.className)}
+                data-review-finding={marks.finding}
                 data-review-line={interactive ? (lineKey ?? undefined) : undefined}
                 key={`${index}-${line.text}`}
                 onClick={clickable ? event => interactive?.onLineClick(line, event.shiftKey) : undefined}

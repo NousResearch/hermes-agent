@@ -23,7 +23,7 @@ def next_reply() -> str:
     """The scenario's queued one-shot reply, else "done"."""
     path = LOG + ".next-reply"
     try:
-        with open(path, encoding="utf-8") as handle:
+        with open(path, encoding="utf-8-sig") as handle:
             text = handle.read()
         os.remove(path)
     except OSError:

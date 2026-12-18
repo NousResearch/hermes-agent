@@ -34,6 +34,7 @@ from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
+from bots.desktop import runtime as bd_runtime
 from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
@@ -212,7 +213,12 @@ def _base_subprocess_env() -> dict:
     env.setdefault("ANONYMIZED_TELEMETRY", "false")
     # The harness reuses any live daemon of a BU_NAME in its runtime dir, and that dir is per OS user:
     # every profile (served, CLI, cron) gets its own, or one drives another's attached browser (#149829).
-    namespace_harness_dirs(env, hermes_home_key())
+    # The Bot Desktop merges its sandbox XDG_CONFIG_HOME into the env: the dirs resolve against the profile's own,
+    # or starting the screen renames every daemon and orphans the live ones.
+    desktop_xdg = bd_runtime.host_published_env().get("XDG_CONFIG_HOME")
+    home_env = ({**env, "XDG_CONFIG_HOME": os.environ.get("XDG_CONFIG_HOME", "")}
+                if desktop_xdg and env.get("XDG_CONFIG_HOME") == desktop_xdg else env)
+    namespace_harness_dirs(env, hermes_home_key(), home_env)
     # A daemon the CLI starts inherits this tag; _own_harness_daemon owns only one that names us.
     env.update(spawn_env("browser-harness-daemon"))
     return env

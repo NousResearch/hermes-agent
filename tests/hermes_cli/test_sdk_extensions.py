@@ -1,9 +1,14 @@
 """SDK extension declarations reach the native readers in either isolation mode."""
 
+import _thread
 import argparse
 import asyncio
+import io
 import json
 import os
+import signal
+import sys
+import threading
 from typing import Any
 
 import pytest
@@ -173,6 +178,126 @@ def test_commands_provider_and_skill_survive_hidden_tool(package, capsys):
     assert manager.find_plugin_skill("soundcheck:listen") is None
     assert "voice-info" not in manager._cli_commands
     assert plugins.get_plugin_command_handler("voice-login") is None
+
+
+def _cli(*names: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command")
+    for name in names:
+        _attach_plugin_cli_command(commands, plugins.get_plugin_manager()._cli_commands[name])
+    return parser
+
+
+def test_nested_cli_commands_parse_locally_and_exit_with_status(package, capsys):
+    _, activate, expected_pid = package
+    activate("""
+import json, os
+from hermes_sdk import Plugin, CliArgument, CliResult
+plugin = Plugin()
+
+@plugin.cli_command('yard', 'Route models', arguments=(CliArgument('--json', flag=True),))
+def status(ctx, args): return json.dumps(['status', os.getpid(), args])
+
+@plugin.cli_command('yard pin', arguments=(CliArgument('tier', choices=('local', 'cloud')),))
+def pin(ctx, args): return json.dumps(['pin', args])
+
+@plugin.cli_command('yard preset configure', arguments=(CliArgument('name', optional=True),
+    CliArgument('--set', repeat=True), CliArgument('--bounded', flag=True, negatable=True)))
+def configure(ctx, args):
+    if args['name'] == 'gone':
+        return CliResult('no such preset', 4)
+    return json.dumps(['configure', args])
+""")
+    pid = expected_pid()
+    parser = _cli("yard")
+
+    def run(*argv: str) -> list:
+        parsed = parser.parse_args(argv)
+        capsys.readouterr()
+        parsed.func(parsed)
+        return json.loads(capsys.readouterr().out)
+
+    assert run("yard") == ["status", pid, {"json": False}]
+    assert run("yard", "--json", "pin", "cloud") == ["pin", {"json": True, "tier": "cloud"}]
+    assert run("yard", "preset", "configure", "fast", "--set", "a=1", "--set", "b=2", "--no-bounded") == [
+        "configure", {"json": False, "name": "fast", "set": ["a=1", "b=2"], "bounded": False}]
+    assert run("yard", "preset", "configure") == [
+        "configure", {"json": False, "name": None, "set": None, "bounded": None}]
+    missing = parser.parse_args(["yard", "preset", "configure", "gone"])
+    with pytest.raises(SystemExit) as failed:
+        missing.func(missing)
+    assert failed.value.code == 4 and capsys.readouterr().out == "no such preset\n"
+    for invalid in (["yard", "pin", "moon"], ["yard", "preset"], ["yard", "extra"]):
+        with pytest.raises(SystemExit) as rejected:
+            parser.parse_args(invalid)
+        assert rejected.value.code == 2
+
+
+class _Terminal(io.StringIO):
+    def __init__(self) -> None:
+        super().__init__()
+        self._written = threading.Condition()
+
+    def write(self, text: str) -> int:
+        with self._written:
+            count = super().write(text)
+            self._written.notify_all()
+            return count
+
+    def wait_for(self, line: str) -> None:
+        with self._written:
+            assert self._written.wait_for(lambda: line in self.getvalue().splitlines(), timeout=60)
+
+
+def test_cli_lines_show_before_return_and_ctrl_c_stops_the_action(package, monkeypatch):
+    folder, activate, expected_pid = package
+    activate("""
+import os, time
+from pathlib import Path
+from hermes_sdk import Plugin, CliResult
+plugin = Plugin()
+
+@plugin.cli_command('watch')
+def watch(ctx, args):
+    ctx.echo(f'watching {os.getpid()}')
+    return CliResult(f'stopped {ctx.wait()}', 3)
+
+@plugin.cli_command('serve')
+def serve(ctx, args):
+    ctx.echo('serving')
+    ctx.echo(f'stopping {ctx.wait()}')
+    for _ in range(600):
+        if (Path(__file__).parent / 'release').exists():
+            break
+        time.sleep(0.05)
+    return 'too late'
+""")
+    pid = expected_pid()
+    parser = _cli("watch", "serve")
+    terminal = _Terminal()
+    monkeypatch.setattr(sys, "stdout", terminal)
+
+    def press_ctrl_c(*after: str) -> None:
+        for line in after:
+            terminal.wait_for(line)
+            if os.name == "posix" and pid != os.getpid():  # POSIX terminals signal the process group
+                os.kill(pid, signal.SIGINT)
+            _thread.interrupt_main()
+
+    def run(argv: str, *presses: str) -> str | int | None:
+        threading.Thread(target=press_ctrl_c, args=presses, daemon=True).start()
+        parsed = parser.parse_args([argv])
+        with pytest.raises(SystemExit) as stopped:
+            parsed.func(parsed)
+        return stopped.value.code
+
+    assert run("watch", f"watching {pid}") == 3
+    assert terminal.getvalue() == f"watching {pid}\nstopped True\n"
+    try:
+        assert run("serve", "serving", "stopping True") == 130
+        assert terminal.getvalue().endswith("serving\nstopping True\n")
+    finally:
+        (folder / "release").touch()
 
 
 def test_memory_instances_belong_to_the_selecting_manager(package):

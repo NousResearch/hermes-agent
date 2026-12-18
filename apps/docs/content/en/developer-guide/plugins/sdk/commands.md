@@ -13,9 +13,10 @@ description: "Commands and RPC in the Python plugin SDK."
 
 One declared positional or long option.
 
-A flag is `False` unless supplied. `kind` converts each value. `choices` and
-`default` use converted values. `optional` applies only to a positional.
-`repeat` collects every option occurrence into a list.
+A flag is `False` unless supplied. A `negatable` flag also accepts
+`--no-<name>` and is `None` unless supplied. `kind` converts each value.
+`choices` and `default` use converted values. `optional` applies only to a
+positional. `repeat` collects every option occurrence into a list.
 
 `from hermes_sdk import CliArgument` or `from hermes_sdk.commands import CliArgument`
 
@@ -29,6 +30,7 @@ CliArgument(
     default: CliValue = None,
     optional: bool = False,
     repeat: bool = False,
+    negatable: bool = False,
 )
 ```
 
@@ -38,13 +40,36 @@ See [`CliValue`](./commands.md#cli-value).
 
 A CLI invocation has a profile but no active chat.
 
+Call `echo` and `wait` from the handler's own thread. The first Ctrl-C
+makes `wait` return `True`. A second Ctrl-C ends the command with status
+130 while the handler is still running.
+
 `from hermes_sdk import CliContext` or `from hermes_sdk.commands import CliContext`
 
 ```python
-CliContext(plugin_id: str, services: Services)
+@dataclass(frozen=True, slots=True)
+class CliContext:
+    plugin_id: str
+    services: Services
 ```
 
 See [`Services`](./plugin.md#services).
+
+### CliContext.echo [#cli-context-echo]
+
+Show one line in the user's terminal now, before the handler returns.
+
+```python
+CliContext.echo(text: str) -> None
+```
+
+### CliContext.wait [#cli-context-wait]
+
+Sleep up to `seconds`, or until Ctrl-C with `None`. Returns whether the user interrupted.
+
+```python
+CliContext.wait(seconds: float | None = None) -> bool
+```
 
 ## CliResult [#cli-result]
 

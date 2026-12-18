@@ -197,8 +197,8 @@ class WorkerRPC:
                 return self.link
             # The link closed while idle or control confirmed a new attachment. Use a fresh ticket.
             self._drop()
-        from hermes_cli.gateway_client import _session_ticket, gateway_ws_target
-        from hermes_cli.gateway_runtime_discovery import query_identify
+        from hermes_cli.gateway_client import GatewayControlInterrupted, _session_ticket, gateway_ws_target
+        from hermes_cli.gateway_runtime_discovery import DiscoveryError, query_identify
         from websockets.sync.client import connect
         # A served secondary has no socket; its multiplexer's descriptor names it.
         from hermes_cli.gateway_runtime import discover_gateway_endpoint
@@ -216,8 +216,10 @@ class WorkerRPC:
             if descriptor.get('pid') == os.getpid():
                 raise WorkerPersistenceError('synchronous_self_rpc')
             ticket = _session_ticket(self.home, endpoint, purpose='worker-adoption')
-        except (ConnectionError, FileNotFoundError, TimeoutError) as exc:
-            if attachment is None:
+        except (ConnectionError, FileNotFoundError, TimeoutError, GatewayControlInterrupted, DiscoveryError) as exc:
+            # A reply cut off mid-read (the owner exited after reading identify or the ticket
+            # request) is a vanished owner; a malformed reply is not.
+            if attachment is None or (isinstance(exc, DiscoveryError) and exc.reason != 'incomplete_control_response'):
                 raise
             # The owner's control socket went away before any worker RPC could be sent.
             raise WorkerOwnerUnreachable('owner_unavailable') from exc

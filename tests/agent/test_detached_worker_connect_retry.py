@@ -120,10 +120,51 @@ def test_adoption_is_retried_when_the_owner_vanishes_before_identify_or_ticket(o
     assert [frame['method'] for frame in owner.sent] == ['worker.adopt']
 
 
+_CUT_REPLY = {'identify': gateway_runtime_discovery.DiscoveryError('incomplete_control_response'),
+              'ticket': gateway_client.GatewayControlInterrupted('Invalid gateway bootstrap response')}
+
+
+@pytest.mark.parametrize('stage', ['identify', 'ticket'])
+def test_adoption_is_retried_when_the_owner_exits_after_reading_identify_or_ticket(owner, monkeypatch, stage):
+    """The old owner read the request and exited before replying: still nothing was sent, so a
+    confirmed successor gets the one adoption retry instead of an unknown turn with no model call."""
+    from agent.managed_worker import _adopt_worker
+    channel = SimpleNamespace(lock=threading.RLock(), epoch=1, attachments=1, orphaned=False, reattached_at=None)
+    channel.await_reattach = lambda seen: channel.attachments > seen
+    _owner_vanishes_at(monkeypatch, stage, _CUT_REPLY[stage], channel)
+    owner.result = {'owner_epoch': 2}
+    scope = {'session_id': 's', 'execution_id': 'admission-worker:a', 'generation': 3, 'epoch': 1}
+    assert _adopt_worker(DetachedRPC(WorkerRPC(owner.home), channel), scope, channel) == {'owner_epoch': 2}
+    assert [frame['method'] for frame in owner.sent] == ['worker.adopt']
+
+
+@pytest.mark.parametrize(('stage', 'error'), [
+    ('identify', gateway_runtime_discovery.DiscoveryError('invalid_control_response')),
+    ('ticket', gateway_client.GatewayClientError('Invalid gateway bootstrap response'))])
+def test_a_malformed_control_reply_does_not_retry_adoption(owner, monkeypatch, stage, error):
+    """A reply that arrived but is wrong is not a vanished owner: adoption fails with it."""
+    from agent.managed_worker import _adopt_worker
+    channel = SimpleNamespace(lock=threading.RLock(), epoch=1, attachments=1, orphaned=False, reattached_at=None)
+    channel.await_reattach = lambda seen: channel.attachments > seen
+    _owner_vanishes_at(monkeypatch, stage, error, channel)
+    scope = {'session_id': 's', 'execution_id': 'admission-worker:a', 'generation': 3, 'epoch': 1}
+    with pytest.raises(type(error)):
+        _adopt_worker(DetachedRPC(WorkerRPC(owner.home), channel), scope, channel)
+    assert owner.sent == []
+
+
 @pytest.mark.parametrize('stage', ['identify', 'ticket'])
 def test_plain_store_keeps_the_original_pre_dial_error(owner, monkeypatch, stage):
     _owner_vanishes_at(monkeypatch, stage, ConnectionRefusedError(111, 'refused'))
     with pytest.raises(ConnectionRefusedError):
+        WorkerRPC(owner.home)('worker.persist', **PARAMS)
+    assert owner.sent == []
+
+
+@pytest.mark.parametrize('stage', ['identify', 'ticket'])
+def test_plain_store_keeps_a_cut_control_reply(owner, monkeypatch, stage):
+    _owner_vanishes_at(monkeypatch, stage, _CUT_REPLY[stage])
+    with pytest.raises(type(_CUT_REPLY[stage])):
         WorkerRPC(owner.home)('worker.persist', **PARAMS)
     assert owner.sent == []
 

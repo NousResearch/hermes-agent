@@ -131,7 +131,9 @@ def record_aux_usage(
 
         from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
 
-        usage = with_served_service_tier(normalize_usage(raw_usage, provider=provider), response)
+        # Aux clients all return Chat Completions usage (native adapters translate theirs, see
+        # auxiliary_hooks._usage_summary); the provider's native shape would read zeros.
+        usage = with_served_service_tier(normalize_usage(raw_usage, api_mode="chat_completions"), response)
         if not (
             usage.input_tokens or usage.output_tokens
             or usage.cache_read_tokens or usage.cache_write_tokens

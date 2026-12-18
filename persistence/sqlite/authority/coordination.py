@@ -740,10 +740,13 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         owner_sql = " OR ".join(clauses)
         def _read(conn):
             return conn.execute(
+                # A running unit's finished children (``record_unit_child``) count too: a stopped child leaves the
+                # roster long before a slower sibling lets the unit finish.
                 f"""SELECT delegation_id, state, dispatched_at, completed_at, task_json, result_json FROM async_delegations
-                    WHERE ({owner_sql}) AND state!='running' AND completed_at >= ?
-                    ORDER BY completed_at DESC LIMIT ?""",
-                (*(val for _, val in selectors), *parents, cutoff, limit)).fetchall()
+                    WHERE ({owner_sql}) AND ((state!='running' AND completed_at >= ?)
+                                             OR (state='running' AND result_json IS NOT NULL AND updated_at >= ?))
+                    ORDER BY COALESCE(completed_at, updated_at) DESC LIMIT ?""",
+                (*(val for _, val in selectors), *parents, cutoff, cutoff, limit)).fetchall()
         with translated():
             rows = self._ledger_read(_read)
         return tuple(FinishedDelegationRow(

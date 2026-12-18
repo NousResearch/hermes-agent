@@ -182,3 +182,20 @@ def test_a_stopped_task_keeps_its_receipt_and_recorded_calls_after_the_roster_fo
     assert row["stop_receipt"] == receipt
     from tui_gateway.contracts.profiles_vault_complete_foreign_subagents import FailedDelegation
     assert FailedDelegation.model_validate(row).stop_receipt.succeeded == 1
+
+
+def test_a_stopped_task_is_listed_while_its_slower_sibling_still_runs():
+    """The roster drops a stopped child once its worker exits; a reload before the sibling finishes must still find
+    its receipt on the unit's running row, only for the owning session, and nothing for the sibling still at work."""
+    receipt = {"succeeded": 1, "failed": 0, "skipped": 1, "unknown": 1,
+               "calls": [{"call_id": "c1", "tool": "write_file", "outcome": "succeeded", "target": "a.txt"}]}
+    ad._persist_dispatch({"delegation_id": "d-live", "session_key": "", "origin_ui_session_id": "ui-1",
+                          "parent_session_id": "agent-1", "dispatched_at": time.time() - 60, "is_batch": True,
+                          "task_indexes": [0, 1], "goals": ["wedge a", "wedge b"]})
+    ad.record_unit_child("d-live", {"task_index": 0, "status": "interrupted", "stop_receipt": receipt,
+                                    "child_session_id": "child-sess-a"})
+
+    [row] = ad.failed_delegations_for_session("ui-1")
+    assert (row["delegation_id"], row["task_index"], row["goal"]) == ("d-live", 0, "wedge a")
+    assert (row["stop_receipt"], row["child_session_id"]) == (receipt, "child-sess-a")
+    assert ad.failed_delegations_for_session("ui-other", "agent-other") == []

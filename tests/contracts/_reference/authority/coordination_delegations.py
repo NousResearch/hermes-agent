@@ -325,10 +325,13 @@ class DelegationLedger:
         if not selectors:
             return ()
         cutoff = (now if now is not None else time.time()) - DELEGATION_FAILURE_WINDOW_SECONDS
+        def finished(row):
+            if row["state"] == "running":  # a running unit's already-finished children (``record_unit_child``)
+                return bool(row["result"]) and row["updated_at"] >= cutoff
+            return row["state"] not in _IN_FLIGHT and row["completed_at"] is not None and row["completed_at"] >= cutoff
         rows = [row for row in self._ledger().values()
-                if any(row[column] == value for column, value in selectors) and row["state"] not in _IN_FLIGHT
-                and row["completed_at"] is not None and row["completed_at"] >= cutoff]
-        rows.sort(key=lambda row: row["completed_at"], reverse=True)
+                if any(row[column] == value for column, value in selectors) and finished(row)]
+        rows.sort(key=lambda row: row["completed_at"] or row["updated_at"], reverse=True)
         return tuple(FinishedDelegationRow(
             delegation_id=DelegationId(row["delegation_id"]), state=row["state"], dispatched_at=row["dispatched_at"],
             completed_at=row["completed_at"], task=_json_object(row["task"]), result=_json_object(row["result"]))

@@ -59,7 +59,8 @@ def _fetch_feed():
         return PortalConnectorClient().managed_packages()
     except GatewayAuthError as exc:
         if exc.status == 403:
-            return "This sign-in cannot read your team's managed packages (403 from Nous Portal)."
+            return ("This sign-in cannot read your team's managed packages. Desktop and mobile app sign-ins are "
+                    f"not supported yet. {_SIGN_IN}")
         return f"Not signed in. {_SIGN_IN}"
     except GatewayUnavailable:
         return "Nous Portal does not offer managed packages for this team yet."

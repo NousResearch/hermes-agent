@@ -50,6 +50,26 @@ def test_wake_readiness_is_the_served_profiles(served, monkeypatch):
                        "hint": "Wake word needs speech-to-text and text-to-speech configured"}
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("managed, expected", [("nixos", 0o660), ("", 0o600)])
+def test_wake_stop_config_mode(served, monkeypatch, managed, expected):
+    from speech.wake_word import listener
+    _launch, worker = served
+    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+    monkeypatch.setattr(listener, "load_wake_word_config", lambda: {"enabled": True})
+    if managed:
+        (worker / ".managed").write_text(managed)
+    path = worker / "config.yaml"
+    path.write_text("wake_word:\n  enabled: true\n")
+    path.chmod(0o660)
+
+    resp = _call("wake.stop", persist=True, profile="b")["result"]
+
+    assert resp["disabled_persisted"] is True
+    assert "enabled: false" in path.read_text()
+    assert path.stat().st_mode & 0o777 == expected
+
+
 def test_wake_stop_persists_off_into_the_served_profiles_config(served, monkeypatch):
     from speech.wake_word import listener
     launch, worker = served

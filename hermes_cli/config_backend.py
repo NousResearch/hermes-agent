@@ -198,6 +198,23 @@ def refuse_ignored_write() -> None:
         raise ConfigIgnoredError()
 
 
+def nixos_manages_config_mode(path: Path) -> bool:
+    """Use the destination home: a save can target a different profile."""
+    from hermes_constants import get_managed_system
+    return path.name == CONFIG_FILENAME and get_managed_system(path.parent) == "nixos"
+
+
+def finish_interactive_config_save(path: Path) -> None:
+    """Keep interactive saves owner-only except where NixOS manages the file mode.
+
+    The YAML writer already preserves existing permissions. A final chmod by
+    another group member would lock the service out of its next settings merge.
+    """
+    if not nixos_manages_config_mode(path):
+        with contextlib.suppress(OSError, NotImplementedError):
+            os.chmod(path, 0o600)
+
+
 def drop_other_access(path: Path) -> None:
     """Strip world bits from a just-written config file (#59726).
 

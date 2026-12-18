@@ -422,7 +422,7 @@ class ConfigStore:
         from hermes_cli import config as _config
         from hermes_cli.config_backend import (
             CONFIG_MUTATION_LOCK, Changes, ConfigVersionConflictError, ConfigWriteError,
-            keeping_read_base, refuse_ignored_write, supports_file_tooling, write_changes,
+            keeping_read_base, nixos_manages_config_mode, refuse_ignored_write, supports_file_tooling, write_changes,
         )
         from hermes_cli.config_effective import RootConfigUnavailable
         from hermes_cli.config_strict_read import require_readable_strict_config
@@ -471,7 +471,7 @@ class ConfigStore:
                         before_metrics = snapshot_before_write(target_path)
                     try:
                         write_changes(target_path, Changes(set=sets, unset=unsets))
-                        if file_tooling:
+                        if file_tooling and not nixos_manages_config_mode(target_path):
                             _config._secure_file(target_path)
                     finally:
                         _evict_caches(str(target_path), keep_lkg=True)

@@ -65,6 +65,20 @@ def profile_config(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("managed, expected", [("nixos", 0o660), ("", 0o600)])
+def test_global_model_save_config_mode(profile_config, monkeypatch, managed, expected):
+    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+    if managed:
+        (profile_config.parent / ".managed").write_text(managed)
+    profile_config.chmod(0o660)
+
+    persist_model_selection(_RESULT, config_path=profile_config)
+
+    assert yaml.safe_load(profile_config.read_text())["model"]["default"] == _RESULT.new_model
+    assert profile_config.stat().st_mode & 0o777 == expected
+
+
 def test_persist_publishes_only_a_complete_model_route(profile_config, monkeypatch):
     import utils.files
 

@@ -1113,6 +1113,18 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
               machine.succeed("/run/current-system/activate >&2")
               machine.succeed(f"grep -q concise {home}/config.yaml && grep -q test/model {home}/config.yaml")
 
+              # The global switch writes a whole document instead of a key.
+              machine.succeed(
+                  f"runuser -u localuser -- env HERMES_HOME={home} PYTHONPATH=${inputs.self} "
+                  "${savePython}/bin/python3 -c 'from hermes_cli.model_switch import ModelSwitchResult, persist_model_selection; "
+                  "persist_model_selection(ModelSwitchResult(success=True, new_model=\"test/other\", "
+                  "target_provider=\"openrouter\", is_global=True))'"
+              )
+              machine.succeed(f"grep -q test/other {home}/config.yaml")
+              machine.succeed(f"test $(stat -c %U:%G:%a {home}/config.yaml) = localuser:hermes:660")
+              machine.succeed("/run/current-system/activate >&2")
+              machine.succeed(f"grep -q concise {home}/config.yaml && grep -q test/model {home}/config.yaml")
+
               # Older activations used root's install -D for nested documents.
               parents = ["/var/lib/hermes/workspace/notes", f"{home}/extra"]
               for parent, name in zip(parents, ["oncall.md", "docs.md"]):

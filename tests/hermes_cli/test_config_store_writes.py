@@ -33,6 +33,23 @@ def isolated_home(tmp_path, monkeypatch):
     ConfigStore.clear_all_caches()
 
 
+@pytest.mark.platforms("linux")
+def test_patch_keys_keeps_target_nixos_mode(isolated_home, monkeypatch):
+    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+    monkeypatch.setattr(cfg, "_container_or_chmod_skipped", lambda: False)
+    target = isolated_home / "profiles" / "shared"
+    target.mkdir(parents=True)
+    (target / ".managed").write_text("nixos")
+    path = target / "config.yaml"
+    path.write_text("model: test/model\n")
+    path.chmod(0o660)
+
+    ConfigStore.for_home(target).set_key("display.skin", "noir")
+
+    assert "noir" in path.read_text()
+    assert path.stat().st_mode & 0o777 == 0o660
+
+
 def test_patch_keys_single_atomic_write_preserves_comments_and_env_refs(isolated_home, monkeypatch):
     """Multi-key patch_keys writes once atomically, keeps comments and ${VAR} untouched, and evicts caches."""
     config_path = isolated_home / "config.yaml"

@@ -486,7 +486,19 @@ _MAX_LIFECYCLE_SCAN_BYTES = _MAX_REFERENCED_SCRIPT_BYTES  # 1 MiB across the wal
 _MAX_LIFECYCLE_SCAN_LINES = 16384
 _MAX_LIFECYCLE_SCAN_LINE_BYTES = 64 * 1024
 _MAX_LIFECYCLE_SCAN_PATHS = 1024
-_MAX_LIFECYCLE_SCAN_REMOTE_READS = 64
+# One large shell script legitimately yields many path candidates: measured 2026-12-18, the 300 KB
+# host-hygiene-check.sh produced 133 candidates before the walk finished (nearly all quoted-message
+# fragments — ``faults+=("PROBLEM ... /...")`` splits into a fake "executed" token that contains a
+# slash), so the old 64 refused every terminal call naming that script before any verdict was
+# reached (60 "scan budget exhausted" events over ~2 weeks, every supervisor tick). 256 keeps the
+# walk bounded (bytes/lines/paths caps still apply and exhaustion still fails closed) while
+# admitting one such wrapper plus its real script edges.
+_MAX_LIFECYCLE_SCAN_REMOTE_READS = 256
+# Clearly non-script data files (.log/.csv/.json/.md/.txt/.state/.lock): they are still READ and
+# SCANNED when referenced (detection is unchanged), but they do not spend the remote-read roundtrip
+# budget — a wrapper legitimately names many of them (logs, manifests, tables) and charging each
+# one starved the script edges. The path, byte and line budgets still bound the walk.
+_NON_SCRIPT_DATA_SUFFIXES = frozenset({".log", ".csv", ".json", ".md", ".txt", ".state", ".lock"})
 
 
 class _LifecycleScanBudget:
@@ -1513,8 +1525,11 @@ def _read_walk_candidate(
         return None, None
     if script_text is None and read_remote_script is not None:
         # Local path missing; the remote backend's output crosses the same trust boundary as a
-        # local read — sanitize identically (binary skip + size fail-closed).
-        if not budget.charge_remote_read():
+        # local read — sanitize identically (binary skip + size fail-closed). A clearly non-script
+        # data file is still read and scanned below; only its roundtrip is not charged to the
+        # remote-read budget (see _NON_SCRIPT_DATA_SUFFIXES).
+        needs_remote_charge = script_path.suffix.lower() not in _NON_SCRIPT_DATA_SUFFIXES
+        if needs_remote_charge and not budget.charge_remote_read():
             if candidate_executed:
                 return None, _budget_exhausted(budget, "remote reads", depth)
             return None, False

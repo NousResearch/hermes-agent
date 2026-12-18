@@ -29,6 +29,7 @@ from agent.model_metadata import (
     get_cached_context_length,
     parse_context_limit_from_error,
     save_context_length,
+    save_provider_context_length,
     fetch_model_metadata,
     _MODEL_CACHE_TTL,
 )
@@ -50,6 +51,7 @@ def _codex_jwt(subject: str) -> str:
 # =========================================================================
 # Token estimation
 # =========================================================================
+
 
 class TestEstimateTokensRough:
     def test_empty_string(self):
@@ -251,6 +253,7 @@ class TestEstimateRequestTokensRough:
 # Default context lengths
 # =========================================================================
 
+
 class TestDefaultContextLengths:
     def test_nvidia_deepseek_v4_pro_context_is_endpoint_scoped(self):
         """NVIDIA's 262K NIM window must not lower DeepSeek V4 globally."""
@@ -417,6 +420,7 @@ class TestDefaultContextLengths:
 # =========================================================================
 # Codex OAuth context-window resolution (provider="openai-codex")
 # =========================================================================
+
 
 class TestCodexOAuthContextLength:
     """ChatGPT Codex OAuth context windows come from the authenticated
@@ -846,7 +850,6 @@ def _streamed(response):
     ctx.__enter__.return_value = response
     return ctx
 
-
 class TestFetchEndpointModelMetadata:
     def setup_method(self):
         import agent.model_metadata as mm
@@ -949,6 +952,7 @@ class TestFetchEndpointModelMetadata:
 # =========================================================================
 # Nous Portal context-window resolution (provider="nous")
 # =========================================================================
+
 
 class TestNousPortalContextResolution:
     """Nous Portal /v1/models is authoritative for what Nous infra enforces
@@ -1080,6 +1084,7 @@ class TestNousPortalContextResolution:
 # =========================================================================
 # get_model_context_length — resolution order
 # =========================================================================
+
 
 class TestGetModelContextLength:
     @patch("agent.model_metadata.fetch_model_metadata")
@@ -1295,6 +1300,7 @@ class TestGetModelContextLength:
 # Bedrock context resolution — must run BEFORE custom-endpoint probe
 # =========================================================================
 
+
 class TestBedrockContextResolution:
     """Regression tests for Bedrock context-length resolution order.
 
@@ -1327,6 +1333,7 @@ class TestBedrockContextResolution:
 # =========================================================================
 # Bedrock context cache persistence — only a probe result may be persisted
 # =========================================================================
+
 
 class TestBedrockContextCachePersistence:
     """``_resolve_bedrock_context_length`` persisted whatever
@@ -1396,6 +1403,7 @@ class TestBedrockContextCachePersistence:
 # _strip_provider_prefix — Ollama model:tag vs provider:model
 # =========================================================================
 
+
 class TestStripProviderPrefix:
     def test_known_provider_prefix_is_stripped(self):
         assert _strip_provider_prefix("local:my-model") == "my-model"
@@ -1457,6 +1465,7 @@ class TestStripProviderPrefix:
 # =========================================================================
 # fetch_model_metadata — caching, TTL, slugs, failures
 # =========================================================================
+
 
 class TestFetchModelMetadata:
     def _reset_cache(self):
@@ -1548,6 +1557,7 @@ class TestFetchModelMetadata:
 # Context probe tiers
 # =========================================================================
 
+
 class TestContextProbeTiers:
     def test_tiers_descending(self):
         for i in range(len(CONTEXT_PROBE_TIERS) - 1):
@@ -1566,6 +1576,7 @@ class TestGetNextProbeTier:
 # =========================================================================
 # Error message parsing
 # =========================================================================
+
 
 class TestParseContextLimitFromError:
 
@@ -1633,6 +1644,7 @@ class TestParseContextLimitFromError:
 # =========================================================================
 # Persistent context length cache
 # =========================================================================
+
 
 class TestContextLengthCache:
 
@@ -1882,6 +1894,7 @@ class TestMoAContextLength:
 # Fallback diagnostic logging
 # =========================================================================
 
+
 class TestFallbackWarning:
     """When all 9 detection methods fail, the 10th fallback should log a
     warning so users with small-context models (8K, 32K) don't silently get
@@ -1990,6 +2003,7 @@ class TestFallbackWarning:
 # get_model_context_length — OpenRouter routing-variant suffixes
 # =========================================================================
 
+
 class TestOpenRouterRoutingVariantContextLength:
     """`:nitro`/`:floor`/`:exacto`/`:online` are request-time routing modifiers, not catalog
     models: /models lists only the base id and the variant runs the same model, so a variant
@@ -2050,3 +2064,133 @@ def test_endpoint_pricing_per_token_quotes_pass_through_unchanged():
     assert float(entry.input_cost_per_million) == pytest.approx(0.6)
     assert float(entry.output_cost_per_million) == pytest.approx(1.2)
     assert float(entry.request_cost) == pytest.approx(0.005)
+
+
+@pytest.mark.parametrize(
+    ("provider", "base_url", "protected"),
+    [
+        ("", "https://generativelanguage.googleapis.com/v1beta/openai", True),
+        ("google", "https://generativelanguage.googleapis.com/v1beta/openai", True),
+        ("gemini", "https://gemini-proxy.example/v1", True),
+        (
+            "vertex",
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/1",
+            True,
+        ),
+        (
+            "google-vertex",
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/1",
+            True,
+        ),
+        ("custom", "https://other-provider.example/v1", False),
+    ],
+)
+def test_gemini_cache_floor_preserves_route_isolation(provider, base_url, protected, tmp_path, monkeypatch):
+    from agent import model_metadata as metadata
+
+    monkeypatch.setattr(metadata, "_get_context_cache_path", lambda: tmp_path / "context_length_cache.yaml")
+    model = "gemini-3.5-flash"
+    floor = DEFAULT_CONTEXT_LENGTHS["gemini"]
+    save_context_length(model, base_url, floor, provider=provider)
+    save_context_length(model, base_url, floor // 8, provider=provider)
+    assert get_cached_context_length(model, base_url) == (
+        floor if protected else floor // 8
+    )
+
+    metadata._write_context_cache({f"{model}@{base_url}/": floor // 8})
+    with (
+        patch.object(metadata, "_resolve_endpoint_context_length", return_value=None),
+        patch.object(metadata, "_query_ollama_api_show", return_value=None),
+        patch.object(metadata, "_query_local_context_length", return_value=None),
+    ):
+        resolved = get_model_context_length(model, base_url=base_url, provider=provider)
+    assert resolved == (floor if protected else floor // 8)
+    assert get_cached_context_length(model, base_url) == (
+        None if protected else floor // 8
+    )
+
+
+def test_gemini_subfloor_write_evicts_only_stale_route(tmp_path, monkeypatch):
+    from agent import model_metadata as metadata
+
+    monkeypatch.setattr(metadata, "_get_context_cache_path", lambda: tmp_path / "context_length_cache.yaml")
+    model, base_url = "gemini-3.5-flash", "https://gemini-proxy.example/v1"
+    floor = DEFAULT_CONTEXT_LENGTHS["gemini"]
+    other = "different-model@https://other-provider.example/v1"
+    metadata._write_context_cache(
+        {f"{model}@{base_url}/": floor // 8, other: floor // 4}
+    )
+    save_context_length(model, base_url, floor // 8, provider="gemini")
+    assert get_cached_context_length(model, base_url) is None
+    assert (
+        get_cached_context_length(
+            "different-model", "https://other-provider.example/v1"
+        )
+        == floor // 4
+    )
+
+
+def test_gemini_floor_ignores_vertex_hosted_non_gemini_models():
+    """Vertex serves Claude on the same aiplatform host; the model name decides which window applies."""
+    from agent import model_metadata as metadata
+
+    url = "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/1"
+    assert metadata._context_cache_known_floor("claude-sonnet-4-5", url, "vertex") is None
+    assert metadata._context_cache_known_floor("gemini-3.5-flash", url, "vertex") == DEFAULT_CONTEXT_LENGTHS["gemini"]
+
+
+def test_gemini_floor_covers_the_local_probe_persistence_path(tmp_path, monkeypatch):
+    """A provider-`gemini` route behind a local proxy persists through the local probe path; that
+    write must carry provider identity too, or a sub-floor window gets blessed into the cache."""
+    from agent import model_metadata as metadata
+
+    monkeypatch.setattr(metadata, "_get_context_cache_path", lambda: tmp_path / "context_length_cache.yaml")
+    from agent import model_metadata_cache
+
+    monkeypatch.setattr(model_metadata_cache, "_write_context_cache",
+                        lambda cache, confirmed=None: metadata._write_context_cache(cache, confirmed))
+    model, base_url = "gemini-3.5-flash", "http://localhost:4000/v1"
+    with (
+        patch.object(metadata, "_query_local_context_length", return_value=65_536),
+        patch.object(metadata, "_query_ollama_api_show", return_value=None),
+        patch.object(metadata, "_resolve_endpoint_context_length", return_value=None),
+    ):
+        resolved = metadata.get_model_context_length(model, base_url=base_url, provider="gemini")
+    assert resolved == 65_536
+    assert get_cached_context_length(model, base_url) is None
+
+
+def test_provider_identity_reaches_both_local_save_paths():
+    """Both local writers must hand the provider to the cache, or the floor is bypassed on a
+    provider-gemini route behind a proxy (the call shapes are what the floor reads)."""
+    from agent import model_metadata as metadata
+
+    with patch.object(metadata, "save_context_length") as mock_save:
+        metadata._save_unless_skipped("gemini-3.5-flash", "http://localhost:4000/v1", 65_536, "gemini")
+        metadata._maybe_cache_local_context_length(
+            "gemini-3.5-flash", "http://localhost:4000/v1", 65_536, provider="gemini")
+        with (
+            patch.object(metadata, "_query_local_context_length", return_value=65_536),
+            patch.object(metadata, "_invalidate_cached_context_length"),
+        ):
+            metadata._reconcile_local_cached_context_length(
+                "gemini-3.5-flash", "http://localhost:4000/v1", 131_072, provider="gemini")
+
+    assert [c.kwargs.get("provider") for c in mock_save.call_args_list] == ["gemini"] * 3
+
+
+def test_gemini_proxy_write_through_the_provider_persistence_seam_keeps_the_floor(tmp_path, monkeypatch):
+    """The production persistence callers (turn_usage / turn_overflow) go through
+    save_provider_context_length(agent.model, agent.base_url, ctx, agent.provider), so a Gemini
+    proxy route configured with provider="gemini" must hit the floor there too."""
+    from agent import model_metadata as metadata
+
+    monkeypatch.setattr(metadata, "_get_context_cache_path", lambda: tmp_path / "context_length_cache.yaml")
+    model, base_url = "gemini-3.5-flash", "https://gemini-proxy.example/v1"
+    floor = DEFAULT_CONTEXT_LENGTHS["gemini"]
+
+    save_provider_context_length(model, base_url, floor // 8, provider="gemini")
+    assert get_cached_context_length(model, base_url) is None
+
+    save_provider_context_length(model, base_url, floor, provider="gemini")
+    assert get_cached_context_length(model, base_url) == floor

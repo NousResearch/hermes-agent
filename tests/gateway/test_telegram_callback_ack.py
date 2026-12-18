@@ -53,7 +53,7 @@ async def test_unhandled_and_data_less_taps_are_answered(data):
 @pytest.mark.asyncio
 async def test_provider_tap_is_answered_even_when_the_picker_edit_fails():
     adapter = _adapter()
-    adapter._model_picker_state["111"] = {
+    adapter._model_picker_state["111:5"] = {
         "providers": [{"slug": "acme", "name": "Acme", "models": ["acme/big"]}],
         "current_model": "acme/small", "current_provider": "acme", "session_key": "s",
         "on_model_selected": AsyncMock(), "msg_id": 5}
@@ -64,4 +64,4 @@ async def test_provider_tap_is_answered_even_when_the_picker_edit_fails():
 
     assert query.events[0] == ("answer", None), query.events
     assert ("edit_failed", None) in query.events
-    assert adapter._model_picker_state["111"]["selected_provider"] == "acme"
+    assert adapter._model_picker_state["111:5"]["selected_provider"] == "acme"

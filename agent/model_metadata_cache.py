@@ -73,15 +73,20 @@ def drop_context_cache_rows(stale_keys: set[str], label: str) -> None:
         logger.debug("Failed to invalidate context length cache entry %s", label, exc_info=True)
 
 
-def validate_cached_context_length(model: str, base_url: str, cached: int, *, api_key: str = "") -> Optional[int]:
+def validate_cached_context_length(
+    model: str, base_url: str, cached: int, *, api_key: str = "", provider: str = ""
+) -> Optional[int]:
     """Step 1: reject invalid or stale cached windows before provider-specific handling;
-    return a validated persisted value, or None to re-resolve."""
+    return a validated persisted value, or None to re-resolve. Also drops Gemini entries
+    below the provider's known floor so a transient sub-floor limit is never reused."""
     from agent import model_metadata_http
     from agent.model_metadata import (  # facade seam: tests patch these there
-        DEFAULT_CONTEXT_LENGTHS, _infer_provider_from_url, _invalidate_cached_context_length, _longest_key_match,
-        _model_name_suggests_stale_32k_underreport, _reconcile_local_cached_context_length,
+        DEFAULT_CONTEXT_LENGTHS, _context_cache_known_floor, _infer_provider_from_url, _invalidate_cached_context_length,
+        _longest_key_match, _model_name_suggests_stale_32k_underreport, _reconcile_local_cached_context_length,
         _stale_pre_catalog_cache_entry, base_url_host_matches, is_local_endpoint)
-    # Drop invalid rows, known 32K underreports, pre-catalog leftovers, and xAI's old 2M Grok 4.20.
+    floor = _context_cache_known_floor(model, base_url, provider)
+    # Drop invalid rows, known 32K underreports, pre-catalog leftovers, xAI's old 2M Grok 4.20,
+    # and Gemini entries below the known floor.
     drop_rules = (
         (cached <= 0, logger.warning, "Dropping non-positive cache entry %s@%s -> %s; re-resolving", cached),
         (cached <= 32768 and _model_name_suggests_stale_32k_underreport(model), logger.info,
@@ -91,6 +96,8 @@ def validate_cached_context_length(model: str, base_url: str, cached: int, *, ap
         (cached == 2_000_000 and base_url_host_matches(base_url, "api.x.ai")
          and _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower()) == ("grok-4.20", 1_000_000),
          logger.info, "Dropping stale native xAI Grok 4.20 cache entry %s@%s -> %s", f"{cached:,}"),
+        (floor is not None and cached < floor, logger.info,
+         "Dropping stale Gemini cache entry %s@%s -> %s below known floor; re-resolving", f"{cached:,}"),
     )
     for hit, log, msg, shown in drop_rules:
         if hit:
@@ -108,5 +115,5 @@ def validate_cached_context_length(model: str, base_url: str, cached: int, *, ap
     # GGUF training max first which can be larger and would create a false-safe window for compression
     # (#63122). Non-local endpoints preserve the existing GGUF-first behavior.
     if is_local_endpoint(base_url):
-        return _reconcile_local_cached_context_length(model, base_url, cached, api_key=api_key)
+        return _reconcile_local_cached_context_length(model, base_url, cached, api_key=api_key, provider=provider)
     return cached

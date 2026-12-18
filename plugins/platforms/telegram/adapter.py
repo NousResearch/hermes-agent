@@ -115,6 +115,7 @@ async def _shutdown_abandoned_app(app) -> None:
         except Exception:
             logger.debug("Abandoned Telegram request shutdown failed", exc_info=True)
 
+
 try:
     from telegram import Update, Bot, Message, InlineKeyboardButton, InlineKeyboardMarkup
     try:
@@ -427,6 +428,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     _SPLIT_THRESHOLD = 4000  # chunk near this length ⇒ a client-side split continuation is almost certain
     MEDIA_GROUP_WAIT_SECONDS = 1.5  # default album debounce; extra.media_group_wait_seconds overrides
     HELD_INBOUND_MAX = 64  # inbound events held across a disconnect window; oldest dropped first
+    _MODEL_PICKER_STATE_MAX = 128  # FIFO bound for abandoned inline pickers.
     _GENERAL_TOPIC_THREAD_ID = "1"
     # send() can race a disconnect blip; failing "Not connected" (retryable=False) parks the answer in the
     # delivery ledger until next boot, so wait briefly for _bot (or a replacement adapter) instead.
@@ -609,7 +611,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._dm_topic_chat_ids: set[str] = {str(e["chat_id"]) for e in self._dm_topics_config if "chat_id" in e}
         # getFile cap: 20MB on the public Bot API, 2GB on a local telegram-bot-api (base_url).
         self._max_doc_bytes: int = 2 * 1024 * 1024 * 1024 if extra.get("base_url") else 20 * 1024 * 1024
-        self._model_picker_state: dict[str, dict] = {}  # per-chat interactive picker state
+        self._model_picker_state: dict[str, dict] = {}  # per-message interactive picker state
         self._choice_picker_state: dict[str, dict] = {}
         self._approval_state: dict[int, str] = {}  # message_id → session_key
         self._approval_request_ids: dict[int, str] = {}  # message_id → approval.gate request id
@@ -3928,10 +3930,40 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return slug
         return get_label
 
+    @classmethod
+    def _model_picker_message_thread_id(cls, message, fallback=None) -> Optional[str]:
+        thread_id = getattr(message, "message_thread_id", fallback)
+        if thread_id is None:
+            thread_id = getattr(
+                getattr(message, "direct_messages_topic", None), "topic_id", None
+            )
+        if isinstance(thread_id, bool) or not isinstance(thread_id, (int, str)):
+            return None
+        thread_id = str(thread_id)
+        return None if thread_id == cls._GENERAL_TOPIC_THREAD_ID else thread_id or None
+
+    def _lookup_model_picker_state(
+        self, chat_id: str, query
+    ) -> tuple[str, Optional[dict]]:
+        message = getattr(query, "message", None)
+        message_id = getattr(message, "message_id", None)
+        if isinstance(message_id, bool) or not isinstance(message_id, (int, str)):
+            return "", None
+        state_key = f"{chat_id}:{message_id}"
+        state = self._model_picker_state.get(state_key)
+        # ``chat_id:message_id`` is already unique; the topic only arbitrates when both sides know it,
+        # so a restored DM-Topic card whose edit response omitted the topic fields still resolves.
+        stored_thread = state.get("thread_id") if state is not None else None
+        tapped_thread = self._model_picker_message_thread_id(message)
+        if stored_thread is not None and tapped_thread is not None and stored_thread != tapped_thread:
+            return state_key, None
+        return state_key, state
+
     async def send_model_picker(
         self, chat_id: str, providers: list, current_model: str, current_provider: str, session_key: str,
         on_model_selected, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Send an inline-keyboard model picker: provider → model drill-down, edited in place."""
+
         def build():
             keyboard, provider_page_info = self._build_provider_keyboard(providers, 0)
             text = self.format_message(
@@ -3939,13 +3971,31 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             )
 
             def _remember(msg):
-                self._model_picker_state[str(chat_id)] = {
-                    "msg_id": msg.message_id, "providers": providers, "session_key": session_key, "on_model_selected": on_model_selected,
-                    "current_model": current_model, "current_provider": current_provider, "provider_page": 0}
+                self._model_picker_state[f"{chat_id}:{msg.message_id}"] = {
+                    "msg_id": msg.message_id,
+                    "providers": providers,
+                    "session_key": session_key,
+                    "on_model_selected": on_model_selected,
+                    "thread_id": self._model_picker_message_thread_id(
+                        msg, self._metadata_thread_id(metadata)
+                    ),
+                    "current_model": current_model,
+                    "current_provider": current_provider,
+                    "provider_page": 0,
+                }
+                while len(self._model_picker_state) > self._MODEL_PICKER_STATE_MAX:
+                    self._model_picker_state.pop(next(iter(self._model_picker_state)))
+
             return text, keyboard, _remember
+
         return await self._send_prompt(
-            "send_model_picker", chat_id, metadata, build, thread_id=metadata.get("thread_id") if metadata else None,
-            reply_to_mode=self._reply_to_mode)
+            "send_model_picker",
+            chat_id,
+            metadata,
+            build,
+            thread_id=self._metadata_thread_id(metadata),
+            reply_to_mode=self._reply_to_mode,
+        )
 
     _PROVIDER_PAGE_SIZE = 10
 
@@ -4135,7 +4185,15 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return None
         return idx, model_list[idx], state.get("selected_provider", ""), callback
 
-    async def _picker_switch(self, query, chat_id: str, model_id: str, provider_slug: str, callback) -> None:
+    async def _picker_switch(
+        self,
+        query,
+        chat_id: str,
+        model_id: str,
+        provider_slug: str,
+        callback,
+        state_key: str,
+    ) -> None:
         """Perform the model switch, render the result, and drop the picker state."""
         switch_failed = False
         try:
@@ -4146,7 +4204,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             switch_failed = True
         await self._edit_result_text(query, result_text)
         await answer_callback(query, _toast("platform.telegram.picker.switch_failed" if switch_failed else "platform.telegram.picker.switched"))
-        self._model_picker_state.pop(chat_id, None)
+        self._model_picker_state.pop(state_key, None)
 
     @staticmethod
     async def _parse_page(query, raw: str) -> Optional[int]:
@@ -4156,16 +4214,20 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             await answer_callback(query, _toast("platform.telegram.picker.invalid_page"))
             return None
 
-    async def _handle_model_picker_callback(self, query, data: str, chat_id: str) -> None:
+    async def _handle_model_picker_callback(
+        self, query, data: str, chat_id: str
+    ) -> None:
         """Handle model picker callbacks (mp:/mpg:/mpv:/mm:/mc:/mb/mx/mg:)."""
-        state = self._model_picker_state.get(chat_id)
+        state_key, state = self._lookup_model_picker_state(chat_id, query)
         if not state:
             await answer_or_note(self, query, _toast("platform.telegram.picker.expired_model"))
             return
         get_label = self._provider_get_label()
         if data.startswith("mp:"):  # provider selected: show model buttons (page 0)
             provider_slug = data[3:]
-            provider = next((p for p in state["providers"] if p["slug"] == provider_slug), None)
+            provider = next(
+                (p for p in state["providers"] if p["slug"] == provider_slug), None
+            )
             if not provider:
                 await answer_callback(query, _toast("platform.telegram.picker.provider_not_found"))
                 return
@@ -4186,16 +4248,23 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             sel = await self._picker_selection(query, state, data[3:])
             if sel is not None:
                 _idx, model_id, provider_slug, callback = sel
-                await self._picker_switch(query, chat_id, model_id, provider_slug, callback)
-        elif data.startswith("mm:"):  # model selected: warn if expensive, else perform the switch
+                await self._picker_switch(
+                    query, chat_id, model_id, provider_slug, callback, state_key
+                )
+        elif data.startswith(
+            "mm:"
+        ):  # model selected: warn if expensive, else perform the switch
             sel = await self._picker_selection(query, state, data[3:])
             if sel is None:
                 return
             idx, model_id, provider_slug, callback = sel
             try:
                 from hermes_cli.model_selection_guards import combined_selection_warning
+
                 # Pricing lookup may hit models.dev on a cache miss — keep it off the event loop.
-                warning = await asyncio.to_thread(combined_selection_warning, model_id, provider=provider_slug)
+                warning = await asyncio.to_thread(
+                    combined_selection_warning, model_id, provider=provider_slug
+                )
             except Exception:
                 warning = None
             if warning is not None:
@@ -4204,12 +4273,17 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 await self._picker_edit(query, f"⚠ *{warning.title}*\n\n{warning.message}", keyboard,
                                         toast=_toast("platform.telegram.picker.confirm_selection"))
                 return
-            await self._picker_switch(query, chat_id, model_id, provider_slug, callback)
+            await self._picker_switch(
+                query, chat_id, model_id, provider_slug, callback, state_key
+            )
         elif data.startswith("mpg:"):  # provider group selected: show member providers
             group_id = data[4:]
             try:
                 from hermes_cli.models_catalog_static import PROVIDER_GROUPS
-                _label, _desc, member_slugs = PROVIDER_GROUPS.get(group_id, ("", "", []))
+
+                _label, _desc, member_slugs = PROVIDER_GROUPS.get(
+                    group_id, ("", "", [])
+                )
             except Exception:
                 _label, member_slugs = "", []
             by_slug = {str(p["slug"]).lower(): p for p in state["providers"]}  # PROVIDER_GROUPS slugs are lowercase
@@ -4226,9 +4300,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 f"{t('platform.telegram.picker.select_provider')}",
                 InlineKeyboardMarkup(rows))
         elif data == "mb":  # back to provider list (folds groups)
-            await self._picker_show_providers(query, state, int(state.get("provider_page", 0) or 0), get_label)
+            await self._picker_show_providers(
+                query, state, int(state.get("provider_page", 0) or 0), get_label
+            )
         elif data == "mx":
-            self._model_picker_state.pop(chat_id, None)
+            self._model_picker_state.pop(state_key, None)
             await answer_callback(query)
             await self._edit_result_text(query, t("platform.telegram.picker.cancelled"))
         else:
@@ -4337,9 +4413,17 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     await answer_callback(query, _toast("platform.telegram.picker.expired_rerun"))
                     return
                 chat_id = str(query.message.chat_id)
-                state = getattr(self, states).get(chat_id) or {}  # one gate for every picker: admitted, then its opener or an admin
+                # Model pickers key state per sent message; choice pickers stay chat-scoped. Resolve the
+                # same state the handler will use, or the opener gate below has nothing to check against.
+                if states == "_model_picker_state":
+                    _picker_key, state = self._lookup_model_picker_state(chat_id, query)
+                else:
+                    state = getattr(self, states).get(chat_id)
+                state = state or {}  # one gate for every picker: admitted, then its opener or an admin
                 if await self._callback_authorized(query, cb, _unauthorized()):
                     # Old cards keep their callback_data after a restart; bind taps to the sent message.
+                    # Model picker state is already keyed by that message, so this guard is live for the
+                    # chat-scoped choice pickers (and any state written before the keying).
                     tapped = getattr(query.message, "message_id", None)
                     if state and None not in (state.get("msg_id"), tapped) and str(state["msg_id"]) != str(tapped):
                         await answer_or_note(self, query, _toast("platform.telegram.picker.expired_rerun"))

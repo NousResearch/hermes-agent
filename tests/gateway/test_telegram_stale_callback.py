@@ -39,7 +39,7 @@ class _RefusingQuery:
     def __init__(self, error: str = STALE, *, thread_id=None, is_topic_message=False):
         self.data = "mc:0"
         self.message = SimpleNamespace(
-            chat_id=12345, text="picker", message_thread_id=thread_id, is_topic_message=is_topic_message)
+            chat_id=12345, message_id=42, text="picker", message_thread_id=thread_id, is_topic_message=is_topic_message)
         self.from_user = SimpleNamespace(id=1, first_name="tester")
         self.edits: list = []
         self._error = error
@@ -114,19 +114,19 @@ class TestExpiredCallbackAnswer:
     async def test_stale_answer_on_a_model_switch_still_switches_and_clears_the_picker(self):
         adapter = _adapter()
         state = _picker_state()
-        adapter._model_picker_state["12345"] = state
+        adapter._model_picker_state["12345:42"] = state
         query = _RefusingQuery()
 
         await adapter._handle_model_picker_callback(query, "mc:0", "12345")
 
         state["on_model_selected"].assert_awaited_once()
-        assert "12345" not in adapter._model_picker_state
+        assert not adapter._model_picker_state
         assert query.edits, "the switch result must still replace the card"
 
     @pytest.mark.asyncio
     async def test_other_answer_errors_still_raise(self):
         adapter = _adapter()
-        adapter._model_picker_state["12345"] = _picker_state()
+        adapter._model_picker_state["12345:42"] = _picker_state()
         query = _RefusingQuery(EDIT_GONE)
 
         with pytest.raises(Exception, match="message to edit not found"):

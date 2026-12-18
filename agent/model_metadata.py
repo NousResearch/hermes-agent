@@ -46,6 +46,7 @@ except Exception:
     def _list_providers():
         return []
 
+
 _PROVIDER_PREFIXES: frozenset[str] = frozenset(
     value.lower()
     for profile in _list_providers()
@@ -645,14 +646,14 @@ def _is_codex_route(provider: str, base_url: str, custom_providers: list | None)
 def _save_unless_skipped(model: str, base_url: str, ctx: int, provider: str) -> None:
     """Persist ``ctx`` unless the provider opts out of the disk cache."""
     if not _skip_persistent_context_cache(base_url, provider):
-        save_context_length(model, base_url, ctx)
+        save_context_length(model, base_url, ctx, provider=provider)
 
 
-def _maybe_cache_local_context_length(model: str, base_url: str, length: int) -> None:
+def _maybe_cache_local_context_length(model: str, base_url: str, length: int, provider: str = "") -> None:
     """Persist a probed local window only at/above MINIMUM_CONTEXT_LENGTH: sub-minimum windows are
     still returned so agent_init can reject them, but must not be blessed into the disk cache."""
     if length >= MINIMUM_CONTEXT_LENGTH:
-        save_context_length(model, base_url, length)
+        save_context_length(model, base_url, length, provider=provider)
 
 
 @model_metadata_http.offline_skip()
@@ -662,12 +663,12 @@ def _probe_local_context_length(model: str, base_url: str, api_key: str, provide
     if not (local_ctx and local_ctx > 0):
         return None
     if not _skip_persistent_context_cache(base_url, provider):
-        _maybe_cache_local_context_length(model, base_url, local_ctx)
+        _maybe_cache_local_context_length(model, base_url, local_ctx, provider=provider)
     return local_ctx
 
 
 @model_metadata_http.offline_skip(lambda model, base_url, cached, **_kw: cached)
-def _reconcile_local_cached_context_length(model: str, base_url: str, cached: int, api_key: str = "") -> int:
+def _reconcile_local_cached_context_length(model: str, base_url: str, cached: int, api_key: str = "", provider: str = "") -> int:
     """*cached* unless a live local probe reports a different limit (operators restart
     vLLM/Ollama with a new --max-model-len / num_ctx under the same id). A failed
     probe keeps the disk entry; sub-minimum live windows invalidate but are not persisted."""
@@ -680,7 +681,7 @@ def _reconcile_local_cached_context_length(model: str, base_url: str, cached: in
         logger.info("Reconciling stale local cache entry %s@%s: %s -> %s (live probe)", model, base_url, f"{cached:,}", f"{live_ctx:,}")
     _invalidate_cached_context_length(model, base_url)
     if live_ctx >= MINIMUM_CONTEXT_LENGTH:
-        _maybe_cache_local_context_length(model, base_url, live_ctx)
+        _maybe_cache_local_context_length(model, base_url, live_ctx, provider=provider)
     return live_ctx
 
 
@@ -1103,14 +1104,46 @@ def _context_cache_key(model: str, base_url: str) -> str:
     return f"{model}@{(base_url or '').rstrip('/')}"
 
 
+def _context_cache_known_floor(
+    model: str, base_url: str, provider: str = ""
+) -> Optional[int]:
+    """Reject transient low Gemini limits, including explicitly identified proxy routes.
+
+    Vertex serves Gemini behind ``*-aiplatform.googleapis.com`` (provider ``vertex``); the model-name
+    check keeps the same host's Claude routes out, since they have their own catalog windows. Provider
+    aliases (``google``, ``google-gemini``, ``google-vertex``, ``vertex-ai``) and a native Gemini host
+    behind a non-Gemini provider slug both still identify the route, so both names are consulted."""
+    if "gemini" not in (model or "").lower():
+        return None
+    identity = " ".join(filter(None, (
+        (provider or "").strip().lower(), _infer_provider_from_url(base_url or ""))))
+    if "gemini" in identity or "vertex" in identity:
+        return DEFAULT_CONTEXT_LENGTHS["gemini"]
+    return None
+
+
 @locked_context_cache
-def save_context_length(model: str, base_url: str, length: int, *, source: str = "") -> None:
+def save_context_length(
+    model: str, base_url: str, length: int, *, provider: str = "", source: str = ""
+) -> None:
     """Persist a discovered context length under ``model@base_url`` (same model, different providers, different limits)."""
     # 0/negative is always a bug and would make get_model_context_length() return 0 (`0 is not None`).
     if length <= 0:
         logger.warning("Refusing to cache non-positive context length %s -> %s tokens", f"{model}@{base_url}", length)
         return
     key = _context_cache_key(model, base_url)
+    floor = _context_cache_known_floor(model, base_url, provider)
+    if floor is not None and length < floor:
+        existing = get_cached_context_length(model, base_url)
+        if existing is not None and existing < floor:
+            _invalidate_cached_context_length(model, base_url)
+        logger.info(
+            "Ignoring context length cache %s -> %s below known floor %s",
+            key,
+            length,
+            floor,
+        )
+        return
     document = _load_context_cache_document()
     cache = document.get("context_lengths") or {}
     confirmed = document.get("bedrock_confirmed_v1") or {}
@@ -1132,12 +1165,20 @@ def save_context_length(model: str, base_url: str, length: int, *, source: str =
         logger.debug("Failed to save context length cache: %s", e)
 
 
-def save_provider_context_length(model: str, base_url: str, length: int, provider: str = "") -> None:
+def save_provider_context_length(
+    model: str, base_url: str, length: int, provider: str = ""
+) -> None:
     """Persist a provider-confirmed window, distinguishing it from legacy Bedrock fallbacks."""
     if _is_bedrock_context(base_url, provider):
-        save_context_length(model, base_url or "bedrock://", length, source="bedrock-confirmed-v1")
+        save_context_length(
+            model,
+            base_url or "bedrock://",
+            length,
+            provider=provider,
+            source="bedrock-confirmed-v1",
+        )
     else:
-        save_context_length(model, base_url, length)
+        save_context_length(model, base_url, length, provider=provider)
 
 
 def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: bool = False) -> Optional[int]:
@@ -2149,8 +2190,12 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
 
 @records_context_defaults
 def get_model_context_length(
-    model: str, base_url: str = "", api_key: str = "", config_context_length: int | None = None,
-    provider: str = "", custom_providers: list | None = None,
+    model: str,
+    base_url: str = "",
+    api_key: str = "",
+    config_context_length: int | None = None,
+    provider: str = "",
+    custom_providers: list | None = None,
 ) -> int:
     """Context length for a model. Resolution order: 0 config override / MoA aggregator /
     model_overrides / custom_providers / endpoint-scoped; 1 persistent cache (Nous, LM
@@ -2197,6 +2242,7 @@ def get_model_context_length(
     # A profile that qualifies its own bound (external processes have no /models probe) wins
     # over the generic caches below; explicit user/endpoint overrides above still take precedence.
     from providers import get_provider_profile
+
     profile = get_provider_profile(provider)
     context = profile.get_model_context_length(model) if profile else None
     if type(context) is int and context > 0:
@@ -2208,7 +2254,7 @@ def get_model_context_length(
     codex_route = _is_codex_route(provider, base_url, custom_providers)
     # 1. Persistent cache (LM Studio / Codex routes excluded — see _skip_persistent_context_cache).
     cached = get_cached_context_length(model, base_url) if base_url and not is_bedrock_context and not codex_route and not _skip_persistent_context_cache(base_url, provider) else None
-    validated = validate_cached_context_length(model, base_url, cached, api_key=api_key) if cached is not None else None
+    validated = validate_cached_context_length(model, base_url, cached, api_key=api_key, provider=provider) if cached is not None else None
     if validated is not None:
         return validated
     # 1b. AWS Bedrock. Must run BEFORE the custom-endpoint step: bedrock-runtime.* is not in

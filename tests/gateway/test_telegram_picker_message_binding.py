@@ -58,16 +58,21 @@ async def test_old_picker_after_restart_cannot_answer_the_new_card(picker, monke
     await _send_picker(old, picker, selected)
     await _send_picker(new, picker, selected)
     state_name = "_choice_picker_state" if picker == "choice" else "_model_picker_state"
-    assert getattr(old, state_name)["12345"]["msg_id"] == 41
-    assert getattr(new, state_name)["12345"]["msg_id"] == 42
+
+    def live_msg_ids(adapter) -> list:
+        # Model pickers key state per sent message; choice pickers keep one entry per chat.
+        return [s["msg_id"] for s in getattr(adapter, state_name).values()]
+
+    assert live_msg_ids(old) == [41]
+    assert live_msg_ids(new) == [42]
 
     data = "cp:0" if picker == "choice" else "mx"
     await new._handle_callback_query(_tap(41, data), MagicMock())
 
     selected.assert_not_awaited()
-    assert "12345" in getattr(new, state_name), "old card consumed the new picker's state"
+    assert live_msg_ids(new) == [42], "old card consumed the new picker's state"
 
     await new._handle_callback_query(_tap(42, data), MagicMock())
-    assert "12345" not in getattr(new, state_name)
+    assert not getattr(new, state_name)
     if picker == "choice":
         selected.assert_awaited_once_with("12345", "high")

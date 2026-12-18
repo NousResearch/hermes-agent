@@ -54,7 +54,7 @@ async def test_message_less_taps_drive_the_dm_card_through_every_step(adapter):
     selected = AsyncMock(return_value="Switched")
     await adapter.send_model_picker(str(USER), [{"slug": "demo", "name": "Demo", "models": ["demo/one"], "total_models": 1}],
                                     "old", "other", "sk-m", selected, metadata={"thread_id": "486133"})
-    card_id = adapter._model_picker_state[str(USER)]["msg_id"]
+    card_id = next(iter(adapter._model_picker_state.values()))["msg_id"]  # model pickers key state per sent message
     for data in ("mp:demo", "mm:0"):  # mm:0 exists only on the re-rendered card
         tap = _tap(data)
         await adapter._handle_callback_query(tap, MagicMock())
@@ -102,6 +102,25 @@ def _native_tap(data, chat_id, message_id):
 
 
 @pytest.mark.asyncio
+async def test_edit_response_without_topic_fields_still_drives_the_picker(adapter):
+    """Telegram's edit response may omit the topic fields; the restored card then has no thread, and
+    the per-message key alone must carry the picker through the next message-less step."""
+    selected = AsyncMock(return_value="Switched")
+    await adapter.send_model_picker(str(USER), [{"slug": "demo", "name": "Demo", "models": ["demo/one"], "total_models": 1}],
+                                    "old", "other", "sk-m2", selected, metadata={"thread_id": "486133"})
+
+    def bare_edit(**kw):  # no message_thread_id / direct_messages_topic, as Telegram can return it
+        return SimpleNamespace(chat_id=int(kw["chat_id"]), message_id=int(kw["message_id"]), text=kw.get("text", ""))
+
+    adapter._bot.edit_message_text = AsyncMock(side_effect=bare_edit)
+    for data in ("mp:demo", "mm:0"):
+        tap = _tap(data)
+        await adapter._handle_callback_query(tap, MagicMock())
+        tap.callback_query.answer.assert_awaited()
+    selected.assert_awaited_once_with(str(USER), "demo/one", "demo")
+
+
+@pytest.mark.asyncio
 async def test_two_dm_cards_sharing_callback_data_never_guess_on_a_message_less_tap(adapter):
     """Two /reasoning cards (other topic, same ``cp:0``): a message-less tap is refused while both are
     live, and once the newest card is resolved by a tap carrying its message, a message-less tap on the
@@ -134,7 +153,7 @@ async def test_model_picker_steps_mix_message_bearing_and_message_less_taps(adap
     selected = AsyncMock(return_value="Switched")
     await adapter.send_model_picker(str(USER), [{"slug": "demo", "name": "Demo", "models": ["demo/one"], "total_models": 1}],
                                     "old", "other", "sk-m", selected, metadata={"thread_id": "486133"})
-    card_id = adapter._model_picker_state[str(USER)]["msg_id"]
+    card_id = next(iter(adapter._model_picker_state.values()))["msg_id"]  # model pickers key state per sent message
     for data, native in (("mp:demo", first_carries_message), ("mm:0", not first_carries_message)):
         tap = _native_tap(data, USER, card_id) if native else _tap(data)
         await adapter._handle_callback_query(tap, MagicMock())

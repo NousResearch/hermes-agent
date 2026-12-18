@@ -71,8 +71,36 @@ class TestHooksList:
         assert "✗ not allowlisted" in out
         assert str(script) in out
 
+    def test_shows_auto_approved_status_for_non_allowlisted_hook(self, tmp_path):
+        script = _hook_script(tmp_path, "#!/usr/bin/env bash\nprintf '{}\\n'\n")
+        cfg = {
+            "hooks": {"on_session_start": [{"command": str(script)}]},
+            "hooks_auto_accept": True,
+        }
+
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            out = _run(SimpleNamespace(hooks_action="list"))
+
+        assert "✓ auto-approved (not allowlisted)" in out
+        assert "✗ not allowlisted" not in out
+
 
 # ── test ──────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("action", ["list", "doctor"])
+def test_diagnostic_flag_does_not_grant_runtime_hook_consent(
+    action, tmp_path, monkeypatch,
+):
+    monkeypatch.delenv("HERMES_ACCEPT_HOOKS", raising=False)
+    script = _hook_script(tmp_path, "#!/usr/bin/env bash\nprintf '{}\\n'\n")
+    cfg = {"hooks": {"on_session_start": [{"command": str(script)}]}}
+
+    with patch("hermes_cli.config.load_config", return_value=cfg):
+        out = _run(SimpleNamespace(hooks_action=action, accept_hooks=True))
+
+    assert "✗ not allowlisted" in out
+    assert "auto-approved" not in out
+    assert shell_hooks.allowlist_entry_for("on_session_start", str(script)) is None
 
 
 @pytest.mark.platforms("linux")
@@ -152,6 +180,30 @@ class TestHooksRevoke:
 
 
 class TestHooksDoctor:
+
+    @pytest.mark.parametrize("channel", ["hooks_auto_accept", "HERMES_ACCEPT_HOOKS"])
+    def test_effective_opt_in_does_not_report_hook_as_nonfiring(
+        self, tmp_path, monkeypatch, channel,
+    ):
+        sentinel = tmp_path / "executed"
+        script = _hook_script(
+            tmp_path,
+            f"#!/usr/bin/env bash\ntouch {sentinel}\nprintf '{{}}\\n'\n",
+        )
+        cfg = {"hooks": {"on_session_start": [{"command": str(script)}]}}
+        if channel == "hooks_auto_accept":
+            cfg["hooks_auto_accept"] = True
+        else:
+            monkeypatch.setenv(channel, "1")
+
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            out = _run(SimpleNamespace(hooks_action="doctor"))
+
+        assert not sentinel.exists()
+        assert "will NOT fire at runtime" not in out
+        assert "auto-approved" in out
+        assert "skipped JSON smoke test" in out
+        assert "All shell hooks look healthy." in out
 
 
     def test_flags_mtime_drift(self, tmp_path, monkeypatch):

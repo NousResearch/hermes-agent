@@ -87,7 +87,7 @@ def _update_one(row, console, *, interactive: bool) -> tuple[str, str]:
         console.print(f"[yellow]Update of {escape(row.name)} not applied:[/yellow] {escape(str(exc))}")
         return "failed", _short(f"not applied: {exc}")
     except _pc().PluginOperationError as exc:
-        console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        console.print(f"[red]Error:[/red] {exc.as_markup()}", emoji=False)
         return "failed", _short(str(exc))
     except Exception as exc:  # per-plugin batch boundary: a feed timeout or crash must not stop the rest
         logger.warning("update of plugin %s failed", row.name, exc_info=True)

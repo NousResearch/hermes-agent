@@ -182,7 +182,7 @@ def cmd_update(name: str, *, interactive: bool = True, force: bool = False) -> N
         _pc()._fail(console, f"[yellow]Update of {name} not applied:[/yellow] {exc}")
     except _pc().PluginScanBlocked as exc:
         # The report quotes plugin and catalog text (findings, a reviewed reason): never parsed as markup.
-        _pc()._fail(console, f"[red]Blocked:[/red] {escape(str(exc))}")
+        _pc()._fail(console, f"[red]Blocked:[/red] {exc.as_markup()}", emoji=False)
     except _pc().PluginOperationError as exc:
         _pc()._fail(console, f"[red]Error:[/red] {escape(str(exc))}")
 

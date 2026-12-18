@@ -45,7 +45,7 @@ def _resolve_cua_driver_app_path(driver_cmd: str) -> Optional[str]:
     executable = os.path.join(head + ".app", "Contents", "MacOS", "cua-driver")
     return head + ".app" if marker and os.path.isfile(executable) and os.access(executable, os.X_OK) else None
 
-def _validate_cua_driver_app_signature(app_path: str) -> None:
+def _validate_cua_driver_app_signature(app_path: str, *, timeout: float = 15) -> None:
     """Fail closed unless *app_path* is the genuinely-signed CuaDriver.app. ``/usr/bin/open`` hands LaunchServices
     whatever bundle sits at the path, so ``codesign -dv`` must report EXACTLY ``Identifier=com.trycua.driver`` and
     an expected TeamIdentifier. ``TeamIdentifier=not set`` (ad-hoc dev builds) is allowed only with
@@ -55,7 +55,7 @@ def _validate_cua_driver_app_signature(app_path: str) -> None:
     if not codesign:
         raise RuntimeError("codesign is required to verify CuaDriver.app before launching it.")
     try:
-        proc = _cb()._run_quiet([codesign, "-dv", app_path], timeout=15)
+        proc = _cb()._run_quiet([codesign, "-dv", app_path], timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"could not verify CuaDriver.app signature: {exc}") from exc
     if proc.returncode != 0:
@@ -87,9 +87,9 @@ def _embedded_daemon_spawn_command(driver_cmd: str, serve_args: list[str], *, pl
 _STANDARD_DAEMON_START_TIMEOUT_SECONDS = 15.0
 
 
-def _standard_daemon_running(driver_cmd: str, env: dict[str, str]) -> bool:
-    """``cua-driver status`` exits 0 while a daemon answers on the default socket."""
-    probe = _cb()._run_quiet([driver_cmd, "status"], timeout=3.0, env=env, swallow=_QUIET_ERRORS)
+def _standard_daemon_running(driver_cmd: str, env: dict[str, str], remaining: float) -> bool:
+    """``cua-driver status`` exits 0 while a daemon answers on the default socket (at most 3 s, or *remaining*)."""
+    probe = _cb()._run_quiet([driver_cmd, "status"], timeout=min(3.0, remaining), env=env, swallow=_QUIET_ERRORS)
     return probe is not None and probe.returncode == 0
 
 
@@ -112,26 +112,38 @@ def ensure_standard_daemon_from_pinned_app(driver_cmd: Optional[str]) -> bool:
     # ONE budget for every probe, the launch and the readiness poll: callers (the 30 s session startup) still
     # need time for manifest discovery and the MCP handshake after this returns.
     deadline = time.monotonic() + _STANDARD_DAEMON_START_TIMEOUT_SECONDS
+
+    def left() -> float:
+        return deadline - time.monotonic()
+
     app_path = _resolve_cua_driver_app_path(driver_cmd)
     if not app_path:
         return False
     env = _cb().sanitized_cua_driver_env()
-    if _standard_daemon_running(driver_cmd, env):
+    if _standard_daemon_running(driver_cmd, env, left()):
         return False
     try:
-        _validate_cua_driver_app_signature(app_path)
+        _validate_cua_driver_app_signature(app_path, timeout=left())
     except RuntimeError as exc:
         logger.warning("not starting the cua-driver daemon from %s: %s", app_path, exc)
         return False
+    # The ``--help`` overlay probe keeps its own 3 s cap (cached per driver), so it needs that much budget left,
+    # and ``open`` is never started once the budget is spent: a daemon launched past it races the caller.
+    if left() < 3.0:
+        logger.warning("not starting the cua-driver daemon from %s: its %.0fs start budget is spent", app_path,
+                       _STANDARD_DAEMON_START_TIMEOUT_SECONDS)
+        return False
     serve_args = _driver._mcp_args_with_overlay_flag(["serve"], driver_cmd=driver_cmd)
+    if (remaining := left()) <= 0:
+        return False
     launched = _cb()._run_quiet(["/usr/bin/open", "-n", "-g", "-a", app_path, "--args", *serve_args],
-                                timeout=max(1.0, deadline - time.monotonic()), env=env, swallow=_QUIET_ERRORS)
+                                timeout=remaining, env=env, swallow=_QUIET_ERRORS)
     if launched is None or launched.returncode != 0:
         logger.warning("could not launch the cua-driver daemon from %s: %s", app_path,
                        (getattr(launched, "stderr", "") or "").strip() or "open failed")
         return False
-    while time.monotonic() < deadline:
-        if _standard_daemon_running(driver_cmd, env):
+    while (remaining := left()) > 0:
+        if _standard_daemon_running(driver_cmd, env, remaining):
             logger.info("started the cua-driver daemon from %s", app_path)
             return True
         time.sleep(0.1)

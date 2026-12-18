@@ -14,7 +14,7 @@ from acp.schema import (
     SessionCapabilities, SessionForkCapabilities, SessionListCapabilities, SessionResumeCapabilities,
 )
 
-from hermes_cli.gateway_client import GatewayClientError, connect_gateway
+from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError, connect_gateway
 from hermes_constants import get_hermes_home
 from acp_adapter.gateway_reply import GatewayReplyMixin, _text
 from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
@@ -346,6 +346,17 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         return await client.rpc("session.info", session_id=session_id)
 
     async def _resume(self, cwd, held_id, mcp_servers):
+        try:
+            return await self._resume_once(cwd, held_id, mcp_servers)
+        except GatewayRPCError as exc:
+            if str(exc) != "runtime_retired":
+                raise
+            # The owner retired this connection's authority in place (see prompt()): the
+            # socket stays open, so drop it and let the successor re-attach the session.
+            await self._teardown()
+            return await self._resume_once(cwd, held_id, mcp_servers)
+
+    async def _resume_once(self, cwd, held_id, mcp_servers):
         client = await self._client()
         from acp_adapter.catalog import logical_session_id
         from hermes_cli.gateway_client import GatewayRPCError
@@ -668,8 +679,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         prepared = await self._prepare_submit(session_id, prompt)
         if prepared is None:
             return PromptResponse(stop_reason='cancelled')
-        retry_key, input_id, staged = prepared
-        text, attachments = staged
+        text, attachments = prepared[2]
         answered, text = await self._run_slash(held_id, session_id, text) if not attachments else (False, text)
         if answered:
             return PromptResponse(stop_reason='end_turn')
@@ -678,14 +688,50 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         submit = {'text': text}
         if attachments:
             submit['attachments'] = attachments
+        client, link, resumes, receipt = await self._submit_prompt(session_id, prepared, submit)
+        admission_id = await self._admission_from_receipt(client, held_id, session_id, receipt)
+        if admission_id is None:
+            return PromptResponse(stop_reason='end_turn')
+        terminal = await self._await_terminal(session_id, admission_id, link, resumes)
+        outcome = terminal.get("outcome")
+        if outcome == "unknown":
+            # Our own lost turn: the same refusal whether session.info or this completion woke us.
+            raise GatewayClientError(self._unknown_recovery(session_id, admission_id))
+        if outcome == "failed":
+            raise GatewayClientError("admitted_turn_failed")
+        from acp_adapter.gateway_session_meta import turn_usage
+        # The turn's last ``session.usage`` precedes its ``message.complete`` on the stream.
+        return PromptResponse(stop_reason="cancelled" if outcome == "cancelled" else "end_turn",
+                              usage=turn_usage(self._usage.get(session_id)))
+
+    async def _submit_prompt(self, session_id, prepared, submit):
+        """``(client, link, resumes, receipt)`` for the admitted ``prompt.submit``. A refused dispatch
+        re-attaches once and resubmits the same input_id; an ambiguous failure keeps ``prepared`` as
+        the editor's retained retry identity."""
+        retry_key, input_id, staged = prepared
         self._submitting.add(session_id)
         try:
             # Inside the try: a failed reconnect is as ambiguous for a retained identity as a lost ack.
-            client = await self._client()
-            link, resumes = self._link, self._resumes.get(session_id, 0)
-            receipt = await client.rpc("prompt.submit", session_id=session_id, input_id=input_id, **submit)
+            for attempt in range(2):
+                client = await self._client()
+                link, resumes = self._link, self._resumes.get(session_id, 0)
+                try:
+                    receipt = await client.rpc("prompt.submit", session_id=session_id, input_id=input_id, **submit)
+                    break
+                except GatewayRPCError as exc:
+                    if str(exc) != "runtime_retired" or attempt:
+                        raise
+                    # The owner retired this connection's authority in place (a profile
+                    # reconcile inside a living gateway): the socket stays open, so
+                    # _client() would hand back the same refused connection forever and
+                    # brick the session. Dispatch refused before admission, so teardown +
+                    # re-attach to the successor and resubmitting the same input_id
+                    # admits exactly one turn.
+                    await self._teardown()
+                    await self._client()  # reconnects and re-attaches; a refused session is dropped there
+                    if session_id not in self._snapshots:
+                        raise GatewayRPCError("not_found") from exc
         except BaseException as exc:
-            from hermes_cli.gateway_client import GatewayRPCError
             if not isinstance(exc, GatewayRPCError):
                 # Transport loss, timeout or cancel before the ack: the owner may hold this admission.
                 # Keep its identity for the editor's retry of the same prompt (latest 64 sessions).
@@ -696,9 +742,11 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             raise
         finally:
             self._submitting.discard(session_id)
-        admission_id = await self._admission_from_receipt(client, held_id, session_id, receipt)
-        if admission_id is None:
-            return PromptResponse(stop_reason='end_turn')
+        return client, link, resumes, receipt
+
+    async def _await_terminal(self, session_id, admission_id, link, resumes):
+        """The committed terminal for this admission; raises when the turn is lost or the link that
+        carried its outcome died."""
         self._inflight[(session_id, admission_id)] = None
         try:
             await self._after_ack(session_id, admission_id, link, resumes)
@@ -719,23 +767,13 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                         raise self._failure
                     raise self._lost.pop(admission_id, None) or GatewayClientError(
                         self._unknown_recovery(session_id, admission_id))
-                terminal = self._terminals.pop(admission_id)
+                return self._terminals.pop(admission_id)
         finally:
             # Do not let one prompt tear down a newer mapping if the session has
             # already advanced while this coroutine unwinds.
             if self._admissions.get(session_id) == admission_id:
                 self._admissions.pop(session_id, None)
             self._inflight.pop((session_id, admission_id), None)
-        outcome = terminal.get("outcome")
-        if outcome == "unknown":
-            # Our own lost turn: the same refusal whether session.info or this completion woke us.
-            raise GatewayClientError(self._unknown_recovery(session_id, admission_id))
-        if outcome == "failed":
-            raise GatewayClientError("admitted_turn_failed")
-        from acp_adapter.gateway_session_meta import turn_usage
-        # The turn's last ``session.usage`` precedes its ``message.complete`` on the stream.
-        return PromptResponse(stop_reason="cancelled" if outcome == "cancelled" else "end_turn",
-                              usage=turn_usage(self._usage.get(session_id)))
 
     async def _admission_from_receipt(self, client, held_id, session_id, receipt):
         """The admission a ``prompt.submit`` receipt names, or None when the owner admitted nothing."""

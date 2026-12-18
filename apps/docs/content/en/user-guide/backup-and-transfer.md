@@ -35,6 +35,8 @@ Hermes checks that the cloud agent can receive a transfer (one older than this f
 
 **Undo** on the done screen restores the cloud agent from its undo point, and removes what the transfer added. If a transfer fails part-way, the error screen offers **Undo** as well as **Retry**; Undo always uses the first undo point, taken before anything changed. **Start again** goes back to the agent list.
 
+**One restore at a time:** the cloud agent keeps a record of its own imports in its `backups/` folder. While an import runs on it, a transfer from any computer or the Webapp, or one started on its own command line, it refuses another transfer or undo, so two never replace it at once; a transfer retried after a lost answer finds the restore it already started instead of starting a second one. Only the latest transfer's undo applies: once a later transfer, an undo or any other import has replaced the agent, an older undo point is refused, since going back to it would also throw away everything after it. On the cloud agent itself, `hermes import <undo point> --force --keep-host` still restores any undo point. A cloud agent older than this check says nothing about it, and Hermes handles it as before.
+
 **Signing in from the Webapp:** the Webapp uses this install's own Nous Portal sign-in (Settings ▸ Providers). If the browser is on another computer, the sign-in to the cloud agent ends on an address that computer can't open; paste that address into the field the section shows to finish.
 
 **New cloud agent** opens Nous Portal, where you create one. Hermes Desktop cannot create agents yet; `hermes cloud transfer --new` can (below).

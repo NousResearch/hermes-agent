@@ -10,6 +10,35 @@ const spyTransport = () => {
 }
 
 describe('JsonRpcRequestChannel', () => {
+  it.each(['desktop', 'tui'] as const)('only submits %s formatting to an opted-in gateway on this socket', async replySurface => {
+    const channel = new JsonRpcRequestChannel({ replySurface })
+    const { transport, last } = spyTransport()
+    const ready = (payload: object) => {
+      channel.attach(transport)
+      channel.handleFrame(JSON.stringify({ method: 'event', params: { type: 'gateway.ready', payload } }))
+      channel.handleFrame(JSON.stringify({ id: last().id, result: {} }))
+    }
+    const send = async (method: string, params: Record<string, unknown> = {}) => {
+      const pending = channel.request(method, params)
+      const frame = last()
+
+      channel.handleFrame(JSON.stringify({ id: frame.id, result: {} }))
+      await pending
+
+      return frame
+    }
+
+    ready({ reply_surface: true })
+    expect(await send('prompt.submit')).toMatchObject({ params: { surface: replySurface } })
+    expect(await send('prompt.replace_queued')).toMatchObject({ params: { surface: replySurface } })
+    for (const surface of ['hud', 'voice-live']) {
+      expect(await send('prompt.submit', { surface })).toMatchObject({ params: { surface } })
+    }
+    expect(await send('session.resume')).not.toHaveProperty('params.surface')
+    ready({})
+    expect(await send('prompt.submit')).not.toHaveProperty('params.surface')
+  })
+
   it('routes responses to the pending call and keeps JSON-RPC code/data on errors', async () => {
     const events: string[] = []
     const channel = new JsonRpcRequestChannel({ onEvent: ev => void events.push(ev.type), requestIdPrefix: 'x' })

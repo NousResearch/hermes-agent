@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getConnectionFor: payload => ipcRenderer.invoke('hermes:connection:for', payload).then(unwrapCloudSignInIpc),
   getProfileRoutes: (profiles, connectionId) =>
     ipcRenderer.invoke('hermes:plugin-profile-routes', profiles, connectionId),
+  relayOwnerId: () => ipcRenderer.invoke('hermes:relay-owner-id'),
   revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) =>
     ipcRenderer.invoke('hermes:connection:revalidate', opts),
   getGatewayWsUrl: (profile, options) =>
@@ -299,6 +300,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   getBootProgress: () => ipcRenderer.invoke('hermes:boot-progress:get'),
   getConnectionConfig: profile => ipcRenderer.invoke('hermes:connection-config:get', profile),
+  transferSource: profile => ipcRenderer.invoke('hermes:transfer-source', profile),
   saveConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:save', payload),
   applyConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:apply', payload),
   testConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:test', payload),
@@ -392,7 +394,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     get: () => ipcRenderer.invoke('hermes:data-url-read-max:get'),
     set: maxMb => ipcRenderer.invoke('hermes:data-url-read-max:set', maxMb)
   },
-  readFileText: filePath => ipcRenderer.invoke('hermes:readFileText', filePath),
+  readFileText: (filePath, options) => ipcRenderer.invoke('hermes:readFileText', filePath, options),
   readPluginSource: (filePath: string) => ipcRenderer.invoke('hermes:readPluginSource', filePath),
   selectPaths: options => ipcRenderer.invoke('hermes:selectPaths', options),
   selectSavePath: options => ipcRenderer.invoke('hermes:selectSavePath', options),
@@ -474,6 +476,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:f12-shortcut', listener)
   },
+  setArchiveUndoShortcutActive: active => ipcRenderer.send('hermes:archiveUndoShortcutActive', Boolean(active)),
+  onUndoShortcut: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, source?: 'menu') => callback(source)
+    ipcRenderer.on('hermes:undo-shortcut', listener)
+
+    return () => ipcRenderer.removeListener('hermes:undo-shortcut', listener)
+  },
   setPreviewShortcutActive: active => ipcRenderer.send('hermes:previewShortcutActive', Boolean(active)),
   setPreviewGuestHidden: (webContentsId, hidden) =>
     ipcRenderer.send('hermes:preview-guest-hidden', { webContentsId, hidden: Boolean(hidden) }),
@@ -533,6 +542,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     }
   },
   revealLogs: () => ipcRenderer.invoke('hermes:logs:reveal'),
+  takeCrashRecoveryNotices: () => ipcRenderer.invoke('hermes:crash-notice:take'),
   getRecentLogs: () => ipcRenderer.invoke('hermes:logs:recent'),
   // Fire-and-forget: persists a renderer error-boundary catch (with component
   // stack) to desktop.log so crashes survive the window (#79428).
@@ -616,7 +626,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     state: () => ipcRenderer.invoke('hermes:user-device:state'),
     setMode: (agent, mode) => ipcRenderer.invoke('hermes:user-device:set-mode', agent, mode),
     forgetAgent: (agent, renamedTo) => ipcRenderer.invoke('hermes:user-device:forget-agent', agent, renamedTo),
-    authorize: (params, agent) => ipcRenderer.invoke('hermes:user-device:authorize', params, agent),
+    authorize: (params, agent, consented) =>
+      ipcRenderer.invoke('hermes:user-device:authorize', params, agent, consented === true),
     exec: (params, agent) => ipcRenderer.invoke('hermes:user-device:exec', params, agent),
     cancel: (params, agent) => ipcRenderer.invoke('hermes:user-device:cancel', params, agent),
     release: (params, agent) => ipcRenderer.invoke('hermes:user-device:release', params, agent),

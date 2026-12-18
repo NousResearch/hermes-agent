@@ -611,6 +611,28 @@ class TestWireInvariant:
         replayed = _user_messages(_chat_requests(handler)[0])[0]["content"]
         assert replayed == history[0]["content"]
 
+    def test_return_to_cli_after_reloading_a_desktop_image_turn(self, wire_env):
+        from gateway.session_surface import arm_surface_turn, surface_turn_scope
+        from run_agent import AIAgent
+
+        make_agent, handler, db, sid = wire_env
+        agent = make_agent()
+        agent.run_conversation("Review this chart", conversation_history=[], task_id="t1")
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        with surface_turn_scope({"surface": "desktop"}), patch.object(AIAgent, "_model_supports_vision", return_value=True):
+            arm_surface_turn(agent)
+            agent.run_conversation([{"type": "text", "text": "Here it is"}, image],
+                                   conversation_history=conversation(db, sid), task_id="t2")
+
+        resumed = make_agent()
+        arm_surface_turn(resumed)
+        resumed.run_conversation("Explain", conversation_history=conversation(db, sid), task_id="t3")
+        request = _chat_requests(handler)[-1]
+        _, replayed, current = _user_messages(request)
+        assert "MEDIA:/absolute/path/to/file" in replayed["content"]
+        assert "interface: cli" in current["content"]
+        assert request["messages"][0] == _chat_requests(handler)[0]["messages"][0]
+
     @staticmethod
     def _stored_multimodal_turn(wire_env):
         from run_agent import AIAgent

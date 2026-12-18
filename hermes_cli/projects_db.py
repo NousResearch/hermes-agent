@@ -287,6 +287,28 @@ def is_active_project_id(home: Path | str, project_id: str) -> bool:
         conn.close()
 
 
+def active_project_primary_path(home: Path | str, project_id: str) -> Optional[str]:
+    """The primary folder of the unarchived project *project_id* in ``<home>/projects.db`` when it is
+    an existing directory, else None. Read-only, like :func:`is_active_project_id`."""
+    if not isinstance(project_id, str) or not project_id.strip():
+        return None
+    db_path = Path(home) / "projects.db"
+    if not db_path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return None
+    try:
+        row = conn.execute("SELECT primary_path FROM projects WHERE id = ? AND archived = 0", (project_id,)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    path = row[0] if row else None
+    return path if isinstance(path, str) and path and os.path.isdir(path) else None
+
+
 def get_project(conn: sqlite3.Connection, id_or_slug: str) -> Optional[Project]:
     """Look up a project by id first, then by slug."""
     row = (

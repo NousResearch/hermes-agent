@@ -511,8 +511,12 @@ interrupt_for_session`, selected by routing key and by the spawner's durable ses
 does the same for an idle session whose dispatching turn already ended (replying "Stopped" rather
 than "No active task to stop"). The turn's own hard interrupt never reaches those units — they are
 detached from `_active_children` at dispatch — so without the fan-out they run to completion and wake
-the chat minutes later. Each stopped unit still finalizes normally and re-enters as its completion
-notice with `status="interrupted"` and the child's partial output. `/new` and `/reset` already did this
+the chat minutes later. Before interrupting, `interrupt_for_session` calls
+`auto_resume.supersede_for_session`: for a person's stop (not an automatic end reason) it sets
+`delivery_state='dropped'` on each of the session's still-running units with any durable
+`resumable_subagents` row, so that whole unit's late outcome is saved but queues nothing and is not
+replayed at boot. `delegate_task(action='stop')` interrupts one child without that drop; its unit's
+completion follows the normal delivery and replay rules. `/new` and `/reset` already ran the fan-out
 in `_handle_reset_command`; the shared helper's earlier call is idempotent there (a hard interrupt
 requested twice is one stop).
 

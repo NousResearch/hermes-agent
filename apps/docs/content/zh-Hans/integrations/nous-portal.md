@@ -51,7 +51,7 @@ Portal 代理了来自整个生态系统的精选 agentic 模型目录——统�
 | 工具 | 合作方 | 功能说明 |
 |------|---------|--------------|
 | **网页搜索与抓取** | Nous 托管 | Agent 级搜索与整页内容提取。无需搜索 API 密钥，无需管理速率限制。 |
-| **图像生成** | FAL | 单一端点下的九个模型：FLUX 2 Klein 9B、FLUX 2 Pro、Z-Image Turbo、Nano Banana Pro（Gemini 3 Pro Image）、GPT Image 1.5、GPT Image 2、Ideogram V3、Recraft V4 Pro、Qwen Image。 |
+| **图像生成** | FAL | 支持的模型包括 FLUX 2 Klein 9B、FLUX 2 Pro、Z-Image Turbo、Nano Banana Pro（Gemini 3 Pro Image）、GPT Image 2、Ideogram V3、Recraft V4 Pro、Qwen Image。 |
 | **文字转语音** | OpenAI TTS | 无需独立 OpenAI 密钥的高质量 TTS。在各消息平台上启用[语音模式](../user-guide/features/voice-mode.md)。 |
 | **云端浏览器自动化** | Browser Use | 由 `browser_exec` 通过 CDP 驱动的无头云端 Chromium 会话。无需 Browserbase 账号。 |
 | **云端终端沙箱** | Modal | 用于代码执行的无服务器终端沙箱（可选附加项）。 |

@@ -100,6 +100,17 @@ def test_streamed_reply_reaches_stream_delta_callback(make_agent):
     assert [m["content"] for m in result["messages"]] == ["old", "hi", "Hello"]
     submit = dict(client.calls)["prompt.submit"]
     assert submit["text"] == "hi" and submit["session_id"] == SID
+    assert "surface" not in submit  # Older gateway.
+
+
+def test_cli_declares_its_reply_format_to_a_capable_gateway(make_agent):
+    agent, client = make_agent([frame("message.complete", {"text": "ok", "status": "complete"})])
+    client.reply_surface_supported = True
+    agent.run_conversation("hello")
+    assert dict(client.calls)["prompt.submit"]["surface"] == "cli"
+    agent.connection.call("prompt.replace_queued", session_id=SID, admission_id="queued",
+                          submission_id="edited", text="revised")
+    assert dict(client.calls)["prompt.replace_queued"]["surface"] == "cli"
 
 
 def test_tool_events_drive_progress_and_complete_callbacks(make_agent):

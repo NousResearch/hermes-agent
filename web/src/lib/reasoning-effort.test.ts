@@ -2,7 +2,9 @@ import { describe, it, expect } from "vitest";
 import {
   EFFORT_OPTIONS,
   VALID_EFFORTS,
+  effortOptionsFor,
   normalizeEffort,
+  persistentOfferedIn,
 } from "./reasoning-effort";
 
 describe("normalizeEffort", () => {
@@ -35,5 +37,34 @@ describe("EFFORT_OPTIONS", () => {
     for (const opt of EFFORT_OPTIONS) {
       expect(VALID_EFFORTS.has(opt.value)).toBe(true);
     }
+  });
+});
+
+describe("GPT-6.3 Astra Persistent gating", () => {
+  const options = {
+    providers: [
+      {
+        name: "OpenAI",
+        slug: "openai-api",
+        models: ["gpt-6.3-astra", "gpt-6.2-sol"],
+        capabilities: {
+          "gpt-6.3-astra": { fast: false, reasoning: true, persistent_reasoning: true },
+          "gpt-6.2-sol": { fast: false, reasoning: true },
+        },
+      },
+    ],
+  } as unknown as Parameters<typeof persistentOfferedIn>[0];
+
+  it("offers Persistent only when the backend marks the route", () => {
+    expect(effortOptionsFor(false).map((o) => o.value)).not.toContain("persistent");
+    expect(effortOptionsFor(true).map((o) => o.value)).toContain("persistent");
+  });
+
+  it("reads capabilities.persistent_reasoning, including a -900k pick of the base", () => {
+    expect(persistentOfferedIn(options, "openai-api", "gpt-6.3-astra")).toBe(true);
+    expect(persistentOfferedIn(options, "openai-api", "gpt-6.3-astra-900k")).toBe(true);
+    expect(persistentOfferedIn(options, "openai-api", "gpt-6.2-sol")).toBe(false);
+    expect(persistentOfferedIn(options, "openrouter", "gpt-6.3-astra")).toBe(false);
+    expect(persistentOfferedIn(null, "openai-api", "gpt-6.3-astra")).toBe(false);
   });
 });

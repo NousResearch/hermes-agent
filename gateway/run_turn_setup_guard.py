@@ -123,6 +123,8 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
     ``(None, reply)`` when the turn ends here. A deadline ends it with a visible resend notice, so
     a person's message is never dropped silently; a /stop or /new answers for itself."""
     turn_trace_begin("inbound")  # the turn's own task: the trace rides into the agent run
+    event._setup_ended = False
+    session_entry = None
     try:
         async with preagent_setup_guard(runner, quick_key):
             resolved = await runner._hmwa_resolve_session(event, source)
@@ -160,6 +162,10 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
                 await runner._persist_prompt_pins(session_key, session_entry.session_id)
             turn_trace_mark("prepared")
     except (PreagentSetupTimeout, PreagentSetupStopped) as ended:
+        # Cancellation doesn't end a session-store worker. Hooks may finish a loop tick
+        # with an already resolved entry, but must never wait for that worker again.
+        event._setup_ended = True
+        event._ended_setup_entry = session_entry
         runner._clear_session_env([])  # prepare may have bound them before the hang
         from gateway.session_results import execution_result, record_unexecuted_failure
         if isinstance(ended, PreagentSetupStopped):

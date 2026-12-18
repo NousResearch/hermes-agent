@@ -232,10 +232,11 @@ def _stop_session_daemons(cache_key: str, session_info: dict[str, Any], daemons:
     untracking share ``_cleanup_lock`` with ``_publish`` (lock order: ``_cleanup_lock`` then the daemon lock)."""
     if not daemons:
         return False
-    with _bs()._cleanup_lock:
-        claimed = [] if _daemon_name_shared(cache_key, session_info) else _bu_cli().forget_driven_daemons(daemons)
+    with _bs()._cleanup_lock:  # a record (re)published under this key still drives it (race loser, new call)
+        live = cache_key in _bs()._active_sessions or _daemon_name_shared(cache_key, session_info)
+        claimed = [] if live else _bu_cli().forget_driven_daemons(daemons)
     if claimed:
-        _best_effort("Harness daemon stop", lambda: _bu_cli().stop_driven_daemons(claimed))
+        _best_effort("Harness daemon stop", lambda: _bu_cli().stop_released_daemons(claimed))
     return bool(claimed)
 
 
@@ -522,11 +523,14 @@ def release_session_backend(cache_key: str, session_info: dict[str, Any]) -> Non
         from browser.lightpanda import stop_lightpanda
         stop_lightpanda(session_info.get("session_name", ""))
     launcher_key = session_info.get("launcher_key")
+    if launcher_key and (_launcher_key_in_use(launcher_key, session_info) or features.get("real_profile")):
+        _release_shared_session_tabs(cache_key, session_info)
+        return  # shared browser stays up: close this session's tabs (and daemon) and enforce tab cap
+    # The browser goes away with this record; a named session's harness daemon detaches with no idle
+    # exit and would outlive it in a long-lived owner (#121095).
+    _stop_session_daemons(cache_key, session_info, _daemons_for_session(cache_key, session_info, exclusive=True))
     if not launcher_key:
         return
-    if _launcher_key_in_use(launcher_key, session_info) or features.get("real_profile"):
-        _release_shared_session_tabs(cache_key, session_info)
-        return  # shared browser stays up: close this session's tabs and enforce tab cap
     _forget_shared_browser_tabs(cache_key, launcher_key)
     if features.get("sandbox"):
         from browser.session_sandbox import stop_sandbox_browser

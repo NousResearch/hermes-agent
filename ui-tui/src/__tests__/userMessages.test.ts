@@ -1,3 +1,4 @@
+import { type GatewayFailureKind, GatewayTransportError } from '@hermes/shared/gateway-failure'
 import { JsonRpcGatewayError } from '@hermes/shared/json-rpc-channel'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -121,12 +122,32 @@ describe('describeRpcError', () => {
     }
   })
 
-  it('keeps the timeout seconds but drops the method', () => {
-    const text = describeRpcError(new Error('request timed out after 120s: slash.exec'))
+  it('says a missed reply is slow, never naming the method or the timeout', () => {
+    for (const raw of ['request timed out after 120s: slash.exec', 'request timed out after 30s: session.resume']) {
+      const text = describeRpcError(new Error(raw))
 
-    expect(text).toContain('120s')
-    expect(text).not.toContain('slash.exec')
-    expect(text).toContain('/logs')
+      expect(text).not.toMatch(/slash\.exec|session\.resume|\d+s\b|timed out/)
+      expect(text).toMatch(/taking too long/)
+      expect(text).toContain('/logs')
+    }
+  })
+
+  it('names every typed transport failure in words, even when its own text is translated', () => {
+    const cases: Array<[GatewayFailureKind, RegExp]> = [
+      ['no_reply', /taking too long/],
+      ['disconnected', /Lost the connection/],
+      ['connection_changed', /reconnected while this was in progress/],
+      ['not_connected', /not connected/],
+      ['unreachable', /not reachable/],
+      ['restarting', /restarting/]
+    ]
+
+    for (const [kind, copy] of cases) {
+      const text = describeRpcError(new GatewayTransportError(kind, 'Gateway-Websocket geschlossen (1006)'))
+
+      expect(text).toMatch(copy)
+      expect(text).not.toMatch(/prompt\.submit|geschlossen|1006/)
+    }
   })
 
   it('explains a stale session id as saved-and-reopenable, not as loss', () => {

@@ -50,15 +50,16 @@ class TestParseJudgeResponse:
 
 
     def test_wait_verdict_with_pid(self):
+        """The judge never parks the goal on a process (pid or registry session): continue."""
         from hermes_cli.goals.manager import _parse_judge_response
 
-        v, reason, pf, wait = _parse_judge_response(
-            '{"verdict": "wait", "wait_on_pid": 4242, "reason": "CI running"}'
-        )
-        assert v == "wait"
-        assert pf is False
-        assert wait == {"pid": 4242}
-        assert reason == "CI running"
+        for raw in ('{"verdict": "wait", "wait_on_pid": 4242, "reason": "CI running"}',
+                    '{"verdict": "wait", "wait_on_session": "proc_1", "reason": "CI running"}'):
+            v, reason, pf, wait = _parse_judge_response(raw)
+            assert v == "continue"
+            assert pf is False
+            assert wait is None
+            assert reason.startswith("CI running")
 
 
 
@@ -543,6 +544,7 @@ class TestJudgeDrivenWait:
         assert mgr.is_waiting() is False
 
     def test_judge_wait_pid_parks_loop(self, hermes_home):
+        """Background processes never park /goal implicitly; only an explicit wait_on does."""
         from hermes_cli.goals import manager as goals
         from hermes_cli.goals import GoalManager
 
@@ -550,21 +552,20 @@ class TestJudgeDrivenWait:
         try:
             mgr = GoalManager(session_id="jw-pid", default_max_turns=10)
             mgr.set("ship the PR")
-            # Judge sees the running process and says wait-on-pid.
+            bg = [{"pid": proc.pid, "command": "wait_for_pr_green.sh", "status": "running", "uptime_seconds": 12}]
+            # A live process plus a judge naming it is NOT a wait: the loop continues.
             with patch.object(
                 goals, "judge_goal",
                 return_value=("wait", "CI watcher still running", False, {"pid": proc.pid}, False),
             ):
-                decision = mgr.evaluate_after_turn(
-                    "Pushed the PR, watching CI.",
-                    background_processes=[{
-                        "pid": proc.pid, "command": "wait_for_pr_green.sh",
-                        "status": "running", "uptime_seconds": 12,
-                    }],
-                )
-            assert decision["verdict"] == "wait"
-            assert decision["should_continue"] is False
-            assert decision["continuation_prompt"] is None
+                decision = mgr.evaluate_after_turn("Pushed the PR, watching CI.", background_processes=bg)
+            assert decision["verdict"] == "continue"
+            assert decision["should_continue"] is True
+            assert mgr.state.waiting_on_pid is None
+
+            # The user's explicit /goal wait <pid> still parks.
+            mgr.wait_on(proc.pid, reason="user asked to wait for CI")
+            assert decision["continuation_prompt"]
             assert mgr.state.waiting_on_pid == proc.pid
             assert mgr.is_waiting() is True
 
@@ -837,9 +838,8 @@ class TestDraftContract:
 
 
 class TestContractAndBackgroundCompose:
-    """A contract goal blocked on a background process must surface BOTH
-    the contract block and the background-process list to the judge, so it
-    can return either done (evidence met) or wait (parked on the poller)."""
+    """A contract goal reaches the judge with its contract block, and no background-process
+    context or process-wait branch: processes are never a /goal input."""
 
     def _capture_call_llm(self, captured, content='{"verdict": "wait", "wait_on_pid": 4242, "reason": "CI still running"}'):
         """judge_goal routes through call_llm (#35566) — capture its kwargs."""
@@ -862,29 +862,21 @@ class TestContractAndBackgroundCompose:
         from hermes_cli.goals import GoalContract
 
         captured = {}
-        bg = [{
-            "session_id": "ci-watch", "pid": 4242, "status": "running",
-            "command": "wait_for_pr_green.sh 50501", "trigger": "exit",
-        }]
         with patch("agent.auxiliary_client.call_llm",
                    side_effect=self._capture_call_llm(captured)):
             verdict, _reason, _parse_failed, wait_directive, _tf = goals.judge_goal(
                 "ship the PR",
                 "I pushed and started the CI watcher; waiting on it now.",
                 contract=GoalContract(verification="PR CI goes green"),
-                background_processes=bg,
             )
-        user_msg = next(
-            (m["content"] for m in (captured.get("messages") or []) if m["role"] == "user"), ""
-        )
-        # Both surfaces present in one prompt.
+        messages = captured.get("messages") or []
+        user_msg = next((m["content"] for m in messages if m["role"] == "user"), "")
         assert "completion contract" in user_msg.lower()
         assert "PR CI goes green" in user_msg
-        assert "Background processes" in user_msg
-        assert "4242" in user_msg
-        # The judge can return a wait verdict on a contract goal.
-        assert verdict == "wait"
-        assert wait_directive and wait_directive.get("pid") == 4242
+        everything = " ".join(str(m["content"]) for m in messages)
+        assert "wait_on_pid" not in everything and "wait_on_session" not in everything
+        # A process wait the judge invents anyway is refused.
+        assert verdict == "continue" and wait_directive is None
 
 
 class TestBlockedVerdict:

@@ -78,6 +78,38 @@ def _label(machine: dict, team: str, taken: set[str]) -> str:
 
 
 _LINK = ("cloudAccountId", "cloudMachineId")
+_LOCAL_LABEL = "This device"
+
+
+def _self_name(listing: Listing, is_self: Callable[[dict], bool]) -> Optional[str]:
+    """The Cloud machine this gateway is, under the name its listing gives it (None: no name)."""
+    machine = next((m for m in listing.machines if is_self(m)), None)
+    name = str((machine or {}).get("name") or "").strip()
+    return name if name and label_key(name) != label_key(_LOCAL_LABEL) else None
+
+
+def _label_self(registry: dict, name: Optional[str], account_id: str) -> dict:
+    """Name the ``local`` row after this gateway's Cloud machine while the label is ours to set."""
+    local = next((c for c in registry["connections"] if c["id"] == "local"), None)
+    if local is None or name is None:
+        return registry
+    current = local["label"]
+    applied = local.get("cloudSelfLabel") if local.get("cloudSelfAccountId") == account_id else None
+    if label_key(current) != label_key(_LOCAL_LABEL) and current != applied:
+        return registry  # the user named this machine: keep it
+    taken = {label_key(c["label"]) for c in registry["connections"] if c["id"] != "local"}
+    label = unique_label(name, taken)
+    if label == current and applied == label:
+        return registry
+    return {
+        **registry,
+        "connections": [
+            {**c, "label": label, "cloudSelfAccountId": account_id, "cloudSelfLabel": label}
+            if c["id"] == "local"
+            else c
+            for c in registry["connections"]
+        ],
+    }
 
 
 def _place(connections: list[dict], listing: Listing, machine: dict, released: dict[str, str],
@@ -164,6 +196,7 @@ def reconcile(
     the same registry lock only if *listing* contains a connectable, non-self entry for it.
     """
     self_ids = {m["id"] for m in listing.machines if is_self(m)}
+    self_name = _self_name(listing, is_self)
 
     def change(registry: dict):
         if not held():
@@ -172,13 +205,19 @@ def reconcile(
             unblock_accounts, unblock_mid = unblock
             if any(m.get("id") == unblock_mid and connectable(m) and m["id"] not in self_ids for m in listing.machines):
                 registry = _without_disconnected(registry, unblock_accounts, unblock_mid)
-        # Departed machines go before placement, so a replacement at the same address is saved now. Their
-        # ids stay taken in this write: a client or sign-in still naming one must not land on the replacement.
+        # Departed machines go before self-labeling and placement, so neither `_label_self` nor a
+        # replacement at the same address collides with a departed row. Their ids stay taken in this
+        # write: a client or sign-in still naming one must not land on the replacement.
         listed = {m["id"] for m in listing.machines}
-        retired = [c["id"] for c in registry["connections"] if c.get("autoDiscovered") and c.get("cloudAccountId")
-                   == listing.account_id and (c.get("cloudMachineId") in self_ids
-                   or (complete and c.get("cloudMachineId") not in listed))]
+        retired = [
+            c["id"]
+            for c in registry["connections"]
+            if c.get("autoDiscovered")
+            and c.get("cloudAccountId") == listing.account_id
+            and (c.get("cloudMachineId") in self_ids or (complete and c.get("cloudMachineId") not in listed))
+        ]
         registry = _without(registry, lambda c: c["id"] in retired)
+        registry = _label_self(registry, self_name, listing.account_id)
         suppressed = disconnected_links(registry)
         connections = [dict(c) for c in registry["connections"]]
         released: dict[str, str] = {}
@@ -202,15 +241,20 @@ def detach_account(account_id: str) -> dict:
     def change(registry: dict):
         registry = _without(registry, lambda c: c.get("cloudAccountId") == account_id and bool(c.get("autoDiscovered")))
         strip = ("cloudAccountId", "cloudMachineId", "autoDiscovered")
-        connections = [
-            {k: v for k, v in c.items() if k not in strip} if c.get("cloudAccountId") == account_id else c
-            for c in registry["connections"]
-        ]
+        self_strip = ("cloudSelfAccountId", "cloudSelfLabel")
+        connections = []
+        for c in registry["connections"]:
+            row = {k: v for k, v in c.items() if k not in strip} if c.get("cloudAccountId") == account_id else c
+            if row["id"] == "local" and row.get("cloudSelfAccountId") == account_id:
+                applied = row.get("cloudSelfLabel")
+                row = {k: v for k, v in row.items() if k not in self_strip}
+                if applied and row["label"] == applied:
+                    row = {**row, "label": _LOCAL_LABEL}
+            connections.append(row)
         kept = [item for item in (registry.get("disconnectedCloudMachines") or ()) if item.get("accountId") != account_id]
         return _with_disconnected({**registry, "connections": connections}, kept), None
 
     return store.mutate_registry(change)
-
 
 def rows_for(registry: dict, account_id: str) -> list[dict]:
     return [c for c in registry["connections"] if (machine_link(c) or ("",))[0] == account_id]

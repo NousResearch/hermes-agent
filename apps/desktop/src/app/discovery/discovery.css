@@ -1551,6 +1551,93 @@
   inset-block-start: 0.5rem;
   inset-inline-end: 0;
 }
+
+/* A free-tier notice (Figma 666:1406 §4.1, 4.2d, 4.4): the tray's row with the notice's own shape —
+   an info glyph, the optional tone pill, the title and line, then the solid upgrade action. */
+:root[data-shell='portal'] .discovery-tray-notice {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5625rem;
+  padding-block: 0.5rem;
+}
+
+:root[data-shell='portal'] .discovery-tray-notice:has(.discovery-tray-notice-clear) {
+  padding-inline-end: 1.75rem;
+}
+
+:root[data-shell='portal'] .discovery-tray-notice-glyph {
+  flex-shrink: 0;
+  margin-block-start: 0.125rem;
+  font-size: var(--portal-icon-size);
+  color: var(--portal-text-secondary);
+}
+
+:root[data-shell='portal'] .discovery-tray-notice-text {
+  display: flex;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.375rem;
+}
+
+:root[data-shell='portal'] .discovery-tray-notice-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1.35;
+}
+
+:root[data-shell='portal'] .discovery-tray-notice-line {
+  margin: 0;
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
+:root[data-shell='portal'] .discovery-tray-notice-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem 0.875rem;
+  border: 0;
+  border-radius: var(--portal-radius-floating);
+  background: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .discovery-tray-notice-action:hover {
+  background: var(--portal-surface-brand-hover);
+}
+
+:root[data-shell='portal'] .discovery-tray-notice-clear {
+  position: absolute;
+  inset-block-start: 0.5rem;
+  inset-inline-end: 0;
+}
+
+:root[data-shell='portal'] .discovery-tray-notice-action:focus-visible,
+:root[data-shell='portal'] .discovery-tray-notice-clear:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
 /* ── Desktop update, in the redesign (E2 18677:29477, E3 18677:29591) ─────────────────────────── */
 
 /* The updates dialog takes the 640 column while it pitches or installs an update. */

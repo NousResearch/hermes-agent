@@ -22,7 +22,6 @@ def _make_cli():
     }
     cli._pending_input = queue.Queue()
     cli._pending_agent_seed = None
-    cli._pending_moa_config = None
     cli._pending_moa_disable_after_turn = False
     cli._pending_moa_restore_model = None
     cli._agent_running = False

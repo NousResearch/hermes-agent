@@ -86,13 +86,9 @@ def _forced_sweep():
     return manager
 
 
-@pytest.mark.parametrize("isolation", ["in-process", "host"])
-def test_an_update_serves_new_sessions_whole_while_old_clients_stay_on_their_version(plugin, isolation):
-    # Under ``host`` the demo profile overrides create_client, so it is one of the profiles the plugin host
-    # hands back to the gateway process: the same lazy import, through the hosted path.
+def test_an_update_serves_new_sessions_whole_while_old_clients_stay_on_their_version(plugin):
     from providers import get_provider_profile
 
-    (plugin.parent.parent / "config.yaml").write_text(f"plugins:\n  isolation: {isolation}\n", encoding="utf-8")
     _write(plugin, 1, extra=True)
     before = get_provider_profile("demo-provider")  # loaded, but its lazy ``client`` not imported yet
     assert get_provider_profile("demo-extra") is not None and get_provider_profile("demo-old") is before
@@ -106,6 +102,26 @@ def test_an_update_serves_new_sessions_whole_while_old_clients_stay_on_their_ver
     assert get_provider_profile("demo-extra") is None and get_provider_profile("demo-old") is None
     # An agent still holding the old profile imports its lazy file for the first time now: still v1, no mix.
     assert before.create_client().version == "v1"
+
+
+def test_a_rolled_back_release_serves_again_after_its_successor(plugin):
+    # v1's exact files (bytes and mtimes) come back after v2, e.g. a rollback that preserves timestamps: the
+    # tree's fingerprint is v1's again while v1's package is still loaded, so importing it is a no-op.
+    from providers import get_provider_profile
+
+    _write(plugin, 1, extra=True)
+    v1 = get_provider_profile("demo-provider")
+    _write(plugin, 2)
+    _forced_sweep()
+    assert get_provider_profile("demo-provider").create_client().version == "v2"
+
+    _write(plugin, 1, extra=True)
+    _forced_sweep()
+
+    assert get_provider_profile("demo-provider") is v1  # v1's registrations, not none and not v2's
+    assert v1.create_client().version == "v1"
+    assert get_provider_profile("demo-alias") is v1 and get_provider_profile("demo-old") is v1
+    assert get_provider_profile("demo-extra") is not None
 
 
 def test_a_broken_update_keeps_the_previous_version_and_says_so(plugin):

@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest'
+
+import type { DesktopAgentRoster } from '@/global'
+
+import { resolveChatAgent } from './chat-agent-identity'
+
+const LOCAL_DEFAULT = {
+  display_name: 'Hermes',
+  has_env: false,
+  is_default: true,
+  model: null,
+  name: 'default',
+  path: '/profiles/default',
+  provider: null,
+  skill_count: 0
+}
+
+const ROSTER: DesktopAgentRoster = {
+  agents: [
+    {
+      connectionId: 'alpha',
+      connectionKind: 'local',
+      connectionLabel: 'Alpha',
+      handle: 'default-alpha',
+      profile: 'default',
+      profileMetadata: { title: 'Alpha Hermes' }
+    },
+    {
+      connectionId: 'beta',
+      connectionKind: 'ssh',
+      connectionLabel: 'Beta',
+      handle: 'default-beta',
+      profile: 'default',
+      profileMetadata: { title: 'Beta Hermes' }
+    }
+  ],
+  primaryConnectionId: 'alpha',
+  sources: [
+    { connectionId: 'alpha', kind: 'local', label: 'Alpha', reachable: true },
+    { connectionId: 'beta', kind: 'ssh', label: 'Beta', reachable: true }
+  ]
+}
+
+const CHAT = {
+  connection_id: 'beta',
+  id: 'remote-chat',
+  message_count: 3,
+  profile: 'default',
+  title: 'Remote notes'
+} as never
+
+describe('resolveChatAgent', () => {
+  it('names the machine that owns the chat when two gateways share the “default” profile', () => {
+    const agent = resolveChatAgent({
+      activeConnectionId: 'alpha',
+      profiles: [LOCAL_DEFAULT],
+      roster: ROSTER,
+      sessionId: 'remote-chat',
+      sessions: [CHAT]
+    })
+
+    expect(agent).toEqual({ connectionId: 'beta', profile: 'default', title: 'Beta Hermes' })
+  })
+
+  it('keeps the active gateway’s profile label for a local chat', () => {
+    const agent = resolveChatAgent({
+      activeConnectionId: 'alpha',
+      profiles: [LOCAL_DEFAULT],
+      roster: ROSTER,
+      sessionId: 'local-chat',
+      sessions: [{ id: 'local-chat', message_count: 1, profile: 'default', title: 'Local notes' } as never]
+    })
+
+    expect(agent).toEqual({ connectionId: null, profile: 'default', title: 'Hermes' })
+  })
+})

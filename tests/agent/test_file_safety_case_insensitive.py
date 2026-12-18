@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import agent.file_safety as fs
-import tools.file_tools_write_guards as write_guards
+import tools.builtin.files.guards as write_guards
 from agent.context_references import _ensure_reference_path_allowed
 from gateway.platforms import base as gateway_base
 
@@ -62,6 +62,13 @@ def test_case_variant_of_home_credential_is_not_media_deliverable(hermes_layout)
     variant = (user_home / ".SSH" / "id_ed25519").resolve()
     assert gateway_base._path_under_denied_prefix(variant) is True
     assert gateway_base._path_under_denied_prefix((user_home / "report.pdf").resolve()) is False
+
+
+@pytest.mark.parametrize("name", [".env.\u017ftaging", ".env.te\u017ft"])
+def test_case_fold_spellings_of_project_env_are_denied(tmp_path, name):
+    """APFS folds long s to s, so ``.env.ſtaging`` opens ``.env.staging`` (CERT/CC VU#604762)."""
+    assert fs.is_project_env_basename(name)
+    assert fs.get_read_block_error(str(tmp_path / name))
 
 
 @pytest.mark.platforms("linux")

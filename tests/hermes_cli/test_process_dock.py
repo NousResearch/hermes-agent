@@ -17,8 +17,8 @@ def _wait(predicate, timeout=5.0):
 def test_dock_paints_processes_under_agents_and_retires_finished_rows(monkeypatch):
     from hermes_cli import cli_process_dock
     from hermes_cli.cli_subagent_monitor import SubagentMonitor
-    from tools import delegate_tool_registry as registry
-    from tools.process_registry import process_registry
+    from agent.subagents import registry
+    from terminal_backends.process_registry import process_registry
 
     monkeypatch.setattr(registry, '_active_subagents', {})
     owner = SimpleNamespace(session_id='owner')
@@ -60,7 +60,7 @@ def test_dock_paints_processes_under_agents_and_retires_finished_rows(monkeypatc
 
 def test_monitor_controls_stop_processes_and_never_steer_them():
     from hermes_cli.cli_subagent_monitor import SubagentMonitor
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     slow = process_registry.spawn_local(command="sleep 30", cwd='.', task_id='t', owner_task_id='t', session_key='')
     slow_id = slow.id
@@ -77,3 +77,15 @@ def test_monitor_controls_stop_processes_and_never_steer_them():
         assert any(r['id'] == slow_id and r['status'] == 'killed' for r in dock.processes)
     finally:
         process_registry.kill_process(slow_id)
+
+
+def test_silent_long_running_process_reads_running_not_starting():
+    """A daemon that sends all output to a file (``exec x11vnc ... >log 2>&1``) never prints;
+    once past the startup grace it is running, as ``process_manage(action='list')`` says."""
+    from hermes_cli.cli_process_dock import process_activity
+
+    def row(elapsed):
+        return {"status": "running", "elapsed": elapsed, "detail": ""}
+
+    assert process_activity(row(1)) == f"1s · {t('cli.dock.starting')}"
+    assert process_activity(row(57830)) == f"57830s · {t('cli.dock.running')}"

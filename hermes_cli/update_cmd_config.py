@@ -47,6 +47,7 @@ def _migrate_sibling_profile_configs(notes: dict[str, list[str]] | None = None,
     ``hermes update`` still migrates it.
     """
     from hermes_cli.config import check_config_version, get_missing_config_fields, migrate_config
+    from hermes_cli.config_migrations import migration_due
     migrated: list[tuple[str, int, int]] = []
     with _best_effort('Sibling profile enumeration failed: %s'):
         from hermes_constants import (
@@ -59,13 +60,13 @@ def _migrate_sibling_profile_configs(notes: dict[str, list[str]] | None = None,
             token = set_hermes_home_override(profile_home)
             try:
                 current_ver, latest_ver = check_config_version(raise_on_parse_error=True)
-                if current_ver >= latest_ver:
+                if not migration_due(current_ver, latest_ver):
                     continue
                 results = migrate_config(interactive=False, quiet=True)
                 if stopped is not None and results.get("failed_step") is not None:
                     stopped[name] = results["failed_step"]
                 after_ver, _ = check_config_version(raise_on_parse_error=True)
-                if after_ver > current_ver:
+                if after_ver > current_ver or (current_ver == latest_ver and results.get("failed_step") is None):
                     migrated.append((name, current_ver, after_ver))
                     if notes is not None:
                         # config_added also lists the new default keys; those are not changes.
@@ -177,6 +178,7 @@ def _check_and_apply_config_migration(
     """
     from hermes_cli.update_cmd import _migrate_sibling_profile_configs
     from hermes_cli.config import check_config_version, migrate_config
+    from hermes_cli.config_migrations import migration_due
     print()
     print("→ Checking configuration for new options...")
     from hermes_cli.config import get_missing_env_vars, get_missing_config_fields
@@ -199,14 +201,17 @@ def _check_and_apply_config_migration(
     owed_cause: Exception | None = None
     sibling_stopped: dict[str, int] = {}
     has_new_options = bool(missing_env or missing_config)
-    version_bump_only = not has_new_options and current_ver < latest_ver
-    needs_migration = has_new_options or current_ver < latest_ver
+    # A current stamp can still owe a STAMP_INDEPENDENT_STEPS step (#150362): applied like a bump.
+    due = migration_due(current_ver, latest_ver)
+    version_bump_only = not has_new_options and due
+    needs_migration = has_new_options or due
 
     if version_bump_only:
         # Only the format version changed (defaults merge transparently); prompting
         # would look like a no-op on yes — apply silently and say what happened.
         print()
-        print(f"  ℹ Updating config format (v{current_ver} → v{latest_ver})…")
+        print(f"  ℹ Updating config format (v{current_ver} → v{latest_ver})…" if current_ver < latest_ver
+              else f"  ℹ Applying config steps this v{current_ver} file never received…")
         try:
             _mig_results = migrate_config(interactive=False, quiet=True)
             if _mig_results.get("failed_step") is None:

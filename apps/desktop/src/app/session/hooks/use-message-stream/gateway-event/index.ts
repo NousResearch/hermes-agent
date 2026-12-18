@@ -11,6 +11,7 @@ import {
 import { reconcileSessionCompacting } from '@/store/compaction'
 import { $gateway, activeGatewayConnectionId } from '@/store/gateway'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import { notePromptSuggestionFrame } from '@/store/prompt-suggestion'
 import { replayPendingApproval } from '@/store/prompts'
 import { setSessionProviderWait } from '@/store/provider-wait'
 import { isSessionGone } from '@/store/session-gone-latch'
@@ -21,11 +22,13 @@ import { handleDeferredPickEvent } from './deferred-pick'
 import { handleDesktopBridgeEvent } from './desktop-bridge'
 import { handleFreeTierEvent } from './free-tier'
 import { handleInputRequestEvent } from './input-requests'
+import { recordStreamedItems } from './library-items'
 import { handleLifecycleEvent } from './lifecycle'
 import { handleMessageStreamEvent } from './message-stream'
 import { handleOnboardingEvent } from './onboarding'
+import { handlePluginCardEvent } from './plugin-card'
 import { handleControlEvent } from './session-control'
-import { handleSessionInfoEvent } from './session-info'
+import { handleSessionInfoEvent, handleSessionUpdatedEvent } from './session-info'
 import { handleStatusEvent } from './status'
 import { handleToolEvent, handleToolProgressEvent, retireTurnToolProgress } from './tools'
 import type { GatewayEventContext, GatewayEventDeps, GatewayEventHandler } from './types'
@@ -89,12 +92,14 @@ const HANDLERS: GatewayEventHandler[] = [
   handleOnboardingEvent,
   handleSessionInfoEvent,
   handleDeferredPickEvent,
+  handleSessionUpdatedEvent,
   handleControlEvent,
   handleMessageStreamEvent,
   handleToolProgressEvent,
   handleToolEvent,
   handleInputRequestEvent,
   handleDesktopBridgeEvent,
+  handlePluginCardEvent,
   handleStatusEvent
 ]
 
@@ -288,6 +293,10 @@ export function useGatewayEventHandler(deps: GatewayEventDeps) {
         setSessionProviderWait(sessionId, '')
       }
 
+      // Before the family handlers: message.start/complete are consumed there, and the suggestion
+      // anchor must see every admitted frame in wire order.
+      notePromptSuggestionFrame(sessionId, event)
+
       const ctx: GatewayEventContext = {
         deps,
         event,
@@ -313,6 +322,7 @@ export function useGatewayEventHandler(deps: GatewayEventDeps) {
         if (sessionId) {
           noteSessionEvent(sessionId)
           retireTurnToolProgress(event.type, sessionId)
+          recordStreamedItems(ctx)
         }
       }
     },

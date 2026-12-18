@@ -317,8 +317,20 @@ class TelegramApplication(Application):
             task.add_done_callback(finished)
         return task
 
+    async def settle_fetched_updates(self):
+        """After the Updater stops, wait for dispatch without stopping the Application.
+
+        PTB 22.8 calls task_done after process_update, including concurrent dispatch, but
+        block=False handlers and error handlers can outlive that slot. Their claims track them.
+        """
+        await self.update_queue.join()
+        await self._wait_for_claim_completions()
+
     async def stop(self):
         await super().stop()
+        await self._wait_for_claim_completions()
+
+    async def _wait_for_claim_completions(self):
         # Gathering already-done PTB tasks need not have run their done callbacks yet: wait for the
         # claim releases themselves (shielded, so a cancelled stop waiter cannot strand them) (#146716).
         while self._claim_completions:

@@ -1,4 +1,4 @@
-"""Tests for tools/bot_mode_dm.py — the Bot-Chat-only ``message_agent`` tool.
+"""Tests for tools/message_agent_tool.py — the Bot-Chat-only ``message_agent`` tool — and its delivery in bots/dm_delivery.py.
 
 The containment contract is the headline here: the tool must exist ONLY in a
 canonical Bot Chat session on a Bot-Mode-managed install, and must refuse to
@@ -14,10 +14,12 @@ import textwrap
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from tools import bot_mode_dm, bot_mode_probe, bot_relay
+from bots import dm_delivery as bot_mode_dm, roster_probe as bot_mode_probe, relay as bot_relay
+from tools.message_agent_tool import MESSAGE_AGENT_TOOL_NAME, ensure_message_agent_tool, message_agent_tool
 
 
 @pytest.fixture(autouse=True)
@@ -52,18 +54,25 @@ def _managed_home(tmp_path, *, teammates=("researcher",), peers=()) -> Path:
     return home
 
 
-class _FakeDB:
-    def __init__(self, home: Path, title: str):
-        self.db_path = str(home / "state.db")
+class _FakeSessions:
+    def __init__(self, title: str):
         self._title = title
 
-    def get_session_title(self, _sid):
+    def get_title(self, _sid):
         return self._title
+
+
+class _FakePersistence:
+    """The agent's storage interface handle: its profile scope and the session title verb."""
+
+    def __init__(self, home: Path, title: str):
+        self.scope = SimpleNamespace(profile_dir=home)
+        self.sessions = _FakeSessions(title)
 
 
 class _FakeAgent:
     def __init__(self, home: Path, title: str = "Bot Chat"):
-        self._session_db = _FakeDB(home, title)
+        self.persistence = _FakePersistence(home, title)
         self.session_id = "sess-1"
         self._session_title_hint = None
         self._bot_mode_protocol = True
@@ -77,13 +86,13 @@ class _FakeAgent:
 def test_injects_only_into_bot_chat_on_managed_install(tmp_path):
     home = _managed_home(tmp_path)
     agent = _FakeAgent(home, title="Bot Chat")
-    assert bot_mode_dm.ensure_message_agent_tool(agent) is True
+    assert ensure_message_agent_tool(agent) is True
     names = [t["function"]["name"] for t in agent.tools]
-    assert names == [bot_mode_dm.MESSAGE_AGENT_TOOL_NAME]
-    assert bot_mode_dm.MESSAGE_AGENT_TOOL_NAME in agent.valid_tool_names
+    assert names == [MESSAGE_AGENT_TOOL_NAME]
+    assert MESSAGE_AGENT_TOOL_NAME in agent.valid_tool_names
 
     # idempotent: second call adds nothing (byte-stable tool list per turn)
-    assert bot_mode_dm.ensure_message_agent_tool(agent) is True
+    assert ensure_message_agent_tool(agent) is True
     assert len(agent.tools) == 1
 
 
@@ -100,13 +109,13 @@ def test_restores_allowlist_when_schema_survives_surface_refresh(tmp_path):
     """
     home = _managed_home(tmp_path)
     agent = _FakeAgent(home, title="Bot Chat")
-    assert bot_mode_dm.ensure_message_agent_tool(agent) is True
+    assert ensure_message_agent_tool(agent) is True
     assert len(agent.tools) == 1
 
     # capability refresh: schema survives, executor allowlist rebuilt empty
     agent.valid_tool_names = set()
-    assert bot_mode_dm.ensure_message_agent_tool(agent) is True
-    assert bot_mode_dm.MESSAGE_AGENT_TOOL_NAME in agent.valid_tool_names
+    assert ensure_message_agent_tool(agent) is True
+    assert MESSAGE_AGENT_TOOL_NAME in agent.valid_tool_names
     # byte-stable: no duplicate schema was appended
     assert len(agent.tools) == 1
 
@@ -119,7 +128,7 @@ def test_never_injects_outside_bot_chat(tmp_path, title):
     """CLI sessions, ordinary chats, group-room member sessions: no tool."""
     home = _managed_home(tmp_path)
     agent = _FakeAgent(home, title=title)
-    assert bot_mode_dm.ensure_message_agent_tool(agent) is False
+    assert ensure_message_agent_tool(agent) is False
     assert agent.tools == []
     assert agent.valid_tool_names == set()
 
@@ -129,7 +138,7 @@ def test_never_injects_on_unmanaged_install(tmp_path):
     home = tmp_path / ".hermes"
     home.mkdir()
     agent = _FakeAgent(home, title="Bot Chat")
-    assert bot_mode_dm.ensure_message_agent_tool(agent) is False
+    assert ensure_message_agent_tool(agent) is False
     assert agent.tools == []
 
 
@@ -137,7 +146,7 @@ def test_config_toggle_disables_injection(tmp_path):
     home = _managed_home(tmp_path)
     agent = _FakeAgent(home, title="Bot Chat")
     agent._bot_mode_protocol = False
-    assert bot_mode_dm.ensure_message_agent_tool(agent) is False
+    assert ensure_message_agent_tool(agent) is False
     assert agent.tools == []
 
 
@@ -145,11 +154,11 @@ def test_schema_never_in_global_registry():
     """message_agent must not be registered/toolset-reachable anywhere."""
     from tools.registry import registry
 
-    assert bot_mode_dm.MESSAGE_AGENT_TOOL_NAME not in getattr(registry, "_tools", {})
-    import toolsets
+    assert MESSAGE_AGENT_TOOL_NAME not in getattr(registry, "_tools", {})
+    from tools import toolsets
 
     for names in toolsets.TOOLSETS.values():
-        assert bot_mode_dm.MESSAGE_AGENT_TOOL_NAME not in names
+        assert MESSAGE_AGENT_TOOL_NAME not in names
 
 
 # ── dispatch gate (defense in depth) ─────────────────────────────────────────
@@ -159,7 +168,7 @@ def test_tool_refuses_outside_bot_chat(tmp_path):
     home = _managed_home(tmp_path)
     agent = _FakeAgent(home, title="Ordinary chat")
     result = json.loads(
-        bot_mode_dm.message_agent_tool(target="researcher", message="hi", agent=agent)
+        message_agent_tool(target="researcher", message="hi", agent=agent)
     )
     assert "error" in result
     assert "Bot Chat" in result["error"]
@@ -170,7 +179,7 @@ def test_tool_refuses_on_unmanaged_install(tmp_path):
     home.mkdir()
     agent = _FakeAgent(home, title="Bot Chat")
     result = json.loads(
-        bot_mode_dm.message_agent_tool(target="researcher", message="hi", agent=agent)
+        message_agent_tool(target="researcher", message="hi", agent=agent)
     )
     assert "error" in result
 
@@ -182,7 +191,7 @@ def test_unknown_target_lists_roster(tmp_path):
     home = _managed_home(tmp_path, teammates=("researcher", "coder"))
     agent = _FakeAgent(home, title="Bot Chat")
     result = json.loads(
-        bot_mode_dm.message_agent_tool(target="nosuchbot", message="hi", agent=agent)
+        message_agent_tool(target="nosuchbot", message="hi", agent=agent)
     )
     assert "error" in result
     assert set(result["teammates"]) == {"researcher", "coder"}
@@ -192,7 +201,7 @@ def test_cannot_message_self(tmp_path):
     home = _managed_home(tmp_path)
     agent = _FakeAgent(home, title="Bot Chat")  # default profile
     result = json.loads(
-        bot_mode_dm.message_agent_tool(target="hermes", message="hi", agent=agent)
+        message_agent_tool(target="hermes", message="hi", agent=agent)
     )
     assert "error" in result
     assert "yourself" in result["error"]
@@ -202,11 +211,11 @@ def test_empty_and_oversized_message_rejected(tmp_path):
     home = _managed_home(tmp_path)
     agent = _FakeAgent(home, title="Bot Chat")
     assert "error" in json.loads(
-        bot_mode_dm.message_agent_tool(target="researcher", message="  ", agent=agent)
+        message_agent_tool(target="researcher", message="  ", agent=agent)
     )
     big = "x" * (bot_mode_dm.MESSAGE_MAX_CHARS + 1)
     assert "error" in json.loads(
-        bot_mode_dm.message_agent_tool(target="researcher", message=big, agent=agent)
+        message_agent_tool(target="researcher", message=big, agent=agent)
     )
 
 
@@ -214,7 +223,7 @@ def test_unregistered_peer_rejected(tmp_path):
     home = _managed_home(tmp_path, peers=("spark",))
     agent = _FakeAgent(home, title="Bot Chat")
     result = json.loads(
-        bot_mode_dm.message_agent_tool(target="homelab/coder", message="hi", agent=agent)
+        message_agent_tool(target="homelab/coder", message="hi", agent=agent)
     )
     assert "error" in result
     assert result["peers"] == ["spark"]
@@ -245,7 +254,7 @@ class _FakeAuthority:
         self.records = {}
 
     def __call__(self, home, params):
-        from tools import bot_live_delivery as live
+        from bots import live_delivery as live
 
         self.calls.append((Path(home).resolve(), dict(params)))
         record = self.records.get(params["id"])
@@ -262,7 +271,7 @@ class _FakeAuthority:
 
     def settle(self, delivery_id, **outcome):
         """The owner settles the admission and republishes its receipt file (what waiters poll)."""
-        from tools import bot_live_delivery as live
+        from bots import live_delivery as live
 
         record = self.records[delivery_id]
         record.update(outcome)
@@ -273,7 +282,7 @@ class _FakeAuthority:
 def _canonical_target(monkeypatch, *targets: Path) -> _FakeAuthority:
     """Every ``targets`` profile home has a ready authority (its Bot Chat is admitted canonically);
     any other home has none, so a DM there falls through to the runner hand-off."""
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
 
     homes = {t.resolve() for t in targets}
 
@@ -324,7 +333,7 @@ def test_local_delivery_admits_canonically_and_acks(tmp_path, monkeypatch):
     agent = _FakeAgent(home, title="Bot Chat")
 
     result = json.loads(
-        bot_mode_dm.message_agent_tool(
+        message_agent_tool(
             target="@researcher",
             message=(
                 'status? give me the "PAYLOAD_SENTINEL_7A91" numbers '
@@ -380,7 +389,7 @@ def test_cli_runner_ack_is_queued_with_the_runner_delivery_id(tmp_path, monkeypa
     calls = _capture_spawn(monkeypatch)
     home = _managed_home(tmp_path, teammates=("researcher",))
     authority = _canonical_target(monkeypatch, home / "profiles" / "researcher")
-    result = json.loads(bot_mode_dm.message_agent_tool(
+    result = json.loads(message_agent_tool(
         target="researcher", message="hi", agent=_FakeAgent(home, title="Bot Chat")))
 
     assert result["status"] == "queued"
@@ -396,7 +405,7 @@ def test_relay_ack_is_queued_with_the_envelope_id(tmp_path, monkeypatch):
     bot_relay.write_remote_roster(home, [
         {"profile": "default", "handle": "hermes", "connection_id": "cloud-1", "connection_label": "Hermes Cloud"},
     ])
-    result = json.loads(bot_mode_dm.message_agent_tool(target="hermes", message="ping", agent=_FakeAgent(home)))
+    result = json.loads(message_agent_tool(target="hermes", message="ping", agent=_FakeAgent(home)))
 
     assert result["status"] == "queued"
     (envelope,) = bot_relay.claim_pending_envelopes(home)
@@ -412,7 +421,7 @@ def test_named_bot_relays_a_qualified_target_through_its_own_folder(tmp_path, mo
     row = {"profile": "researcher", "handle": "researcher", "connection_id": "box", "connection_label": "box"}
     for folder in (home, sender_home):
         bot_relay.write_remote_roster(folder, [row])
-    result = json.loads(bot_mode_dm.message_agent_tool(
+    result = json.loads(message_agent_tool(
         target="researcher@box", message="ping", agent=_FakeAgent(sender_home)))
 
     assert result["status"] == "queued", result
@@ -444,7 +453,7 @@ def test_friendly_names_and_desktop_slugs_resolve_to_folder_ids(tmp_path, monkey
                 "Builder": "builder"}[target]
     authority = _canonical_target(monkeypatch, *(home / "profiles" / name for name in ("writer", "foo", "builder")))
 
-    result = json.loads(bot_mode_dm.message_agent_tool(target=target, message="ping", agent=_FakeAgent(home)))
+    result = json.loads(message_agent_tool(target=target, message="ping", agent=_FakeAgent(home)))
 
     assert result["status"] == "queued", result
     assert result["to"] == f"@{expected}"
@@ -473,7 +482,7 @@ def test_connection_qualified_target_reaches_the_relay_not_a_look_alike_local_bo
         {"profile": "default", "handle": "hermes", "connection_id": "mini", "connection_label": "Mini"},
     ])
 
-    result = json.loads(bot_mode_dm.message_agent_tool(target=target, message="status?", agent=_FakeAgent(home)))
+    result = json.loads(message_agent_tool(target=target, message="status?", agent=_FakeAgent(home)))
 
     local = [_runner_parts(c["command"])[2][1:3] for c in calls if "--run-delivery" in c["command"]]
     envelopes = bot_relay.claim_pending_envelopes(home)
@@ -495,8 +504,8 @@ def test_ambiguous_friendly_name_fails_closed(tmp_path, monkeypatch):
     _rename(home, "bbb", display_name="Scribe")
     _rename(home, "ops", display_name="Hermes")
 
-    ambiguous = json.loads(bot_mode_dm.message_agent_tool(target="Scribe", message="ping", agent=_FakeAgent(home)))
-    hijack = json.loads(bot_mode_dm.message_agent_tool(target="hermes", message="ping",
+    ambiguous = json.loads(message_agent_tool(target="Scribe", message="ping", agent=_FakeAgent(home)))
+    hijack = json.loads(message_agent_tool(target="hermes", message="ping",
                                                        agent=_FakeAgent(home / "profiles" / "aaa")))
 
     assert "error" in ambiguous
@@ -513,7 +522,7 @@ def test_bare_peer_name_shadowing_a_local_teammate_is_ambiguous(tmp_path, monkey
     home = _managed_home(tmp_path, teammates=("ops",), peers=("ops",))
     agent = _FakeAgent(home, title="Bot Chat")
 
-    result = json.loads(bot_mode_dm.message_agent_tool(target="ops", message="ping", agent=agent))
+    result = json.loads(message_agent_tool(target="ops", message="ping", agent=agent))
 
     assert "error" in result
     assert "ambiguous" in result["error"]
@@ -532,7 +541,7 @@ def test_bare_peer_name_shadowing_two_local_friendly_names_is_refused(tmp_path, 
     _rename(home, "bbb", title="Ops")
 
     for target in ("ops", "@ops"):
-        result = json.loads(bot_mode_dm.message_agent_tool(target=target, message="ping",
+        result = json.loads(message_agent_tool(target=target, message="ping",
                                                            agent=_FakeAgent(home)))
         assert "ambiguous" in result["error"]
         assert "@aaa or @bbb" in result["error"]  # the names that reach them, not the colliding one
@@ -550,7 +559,7 @@ def test_peer_agent_form_still_reaches_the_peer_when_names_collide(tmp_path, mon
     agent = _FakeAgent(home, title="Bot Chat")
 
     result = json.loads(
-        bot_mode_dm.message_agent_tool(target="ops/researcher", message="ping", agent=agent)
+        message_agent_tool(target="ops/researcher", message="ping", agent=agent)
     )
 
     assert result["status"] == "queued"
@@ -566,7 +575,7 @@ def test_bare_peer_name_without_a_local_collision_still_reaches_the_peer(tmp_pat
     home = _managed_home(tmp_path, teammates=("researcher",), peers=("ops",))
     agent = _FakeAgent(home, title="Bot Chat")
 
-    result = json.loads(bot_mode_dm.message_agent_tool(target="ops", message="ping", agent=agent))
+    result = json.loads(message_agent_tool(target="ops", message="ping", agent=agent))
 
     assert result["status"] == "queued"
     _mode, _dm_file, transport_argv, _home = _runner_parts(calls[0]["command"])
@@ -583,7 +592,7 @@ def test_bare_peer_name_matching_only_the_caller_stays_peer_bound(tmp_path, monk
     home = _managed_home(tmp_path, teammates=("ops",), peers=("ops",))
     agent = _FakeAgent(home / "profiles" / "ops", title="Bot Chat")
 
-    result = json.loads(bot_mode_dm.message_agent_tool(target="ops", message="ping", agent=agent))
+    result = json.loads(message_agent_tool(target="ops", message="ping", agent=agent))
 
     assert result["status"] == "queued"
     _mode, _dm_file, transport_argv, _home = _runner_parts(calls[0]["command"])
@@ -610,7 +619,7 @@ def test_peer_delivery_command_pins_registry_profile_for_secondary_bots(
     agent = _FakeAgent(reviewer_home, title="Bot Chat")
 
     result = json.loads(
-        bot_mode_dm.message_agent_tool(target="spark", message="ping", agent=agent)
+        message_agent_tool(target="spark", message="ping", agent=agent)
     )
     assert result["status"] == "queued"
     mode, _dm_file, transport_argv, _home = _runner_parts(calls[0]["command"])
@@ -628,7 +637,7 @@ def test_peer_delivery_command(tmp_path, monkeypatch):
     agent = _FakeAgent(home, title="Bot Chat")
 
     result = json.loads(
-        bot_mode_dm.message_agent_tool(target="spark/researcher", message="ping", agent=agent)
+        message_agent_tool(target="spark/researcher", message="ping", agent=agent)
     )
     assert result["status"] == "queued"
     assert "spark" in result["to"]
@@ -640,7 +649,7 @@ def test_peer_delivery_command(tmp_path, monkeypatch):
 
     # bare peer name targets the peer's main agent
     result2 = json.loads(
-        bot_mode_dm.message_agent_tool(target="spark", message="ping", agent=agent)
+        message_agent_tool(target="spark", message="ping", agent=agent)
     )
     assert result2["status"] == "queued"
     mode, _dm_file, transport_argv, _home = _runner_parts(calls[1]["command"])
@@ -671,7 +680,7 @@ def test_delivery_pins_the_hermes_entrypoint_beside_this_interpreter(tmp_path, m
     # A local teammate is admitted through the profile authority (no inference child), but the
     # runner argv still names the pinned entrypoint so its basename-matched helpers stay compatible.
     result = json.loads(
-        bot_mode_dm.message_agent_tool(target="researcher", message="ping", agent=agent)
+        message_agent_tool(target="researcher", message="ping", agent=agent)
     )
     assert result["status"] == "queued"
     mode, _dm_file, transport_argv, _profile_home = _runner_parts(calls[0]["command"])
@@ -681,7 +690,7 @@ def test_delivery_pins_the_hermes_entrypoint_beside_this_interpreter(tmp_path, m
     assert transport_argv[1:] == ["-p", "researcher"]
 
     result2 = json.loads(
-        bot_mode_dm.message_agent_tool(target="spark", message="ping", agent=agent)
+        message_agent_tool(target="spark", message="ping", agent=agent)
     )
     assert result2["status"] == "queued"
     mode, _dm_file, transport_argv, _profile_home = _runner_parts(calls[1]["command"])
@@ -699,8 +708,8 @@ def test_peer_delivery_author_carries_the_sender_hostname_and_local_stays_bare(t
     _canonical_target(monkeypatch, home / "profiles" / "researcher")
     agent = _FakeAgent(home / "profiles" / "coder", title="Bot Chat")
 
-    assert json.loads(bot_mode_dm.message_agent_tool(target="spark", message="ping", agent=agent))["status"] == "queued"
-    assert json.loads(bot_mode_dm.message_agent_tool(target="researcher", message="ping", agent=agent))["status"] == "queued"
+    assert json.loads(message_agent_tool(target="spark", message="ping", agent=agent))["status"] == "queued"
+    assert json.loads(message_agent_tool(target="researcher", message="ping", agent=agent))["status"] == "queued"
 
     assert _runner_author(calls[0]["command"]) == {"id": "bot:erimac.local/coder", "name": "coder", "is_bot": True}
     assert _runner_author(calls[1]["command"]) == {"id": "bot:coder", "name": "coder", "is_bot": True}
@@ -717,14 +726,14 @@ def test_renamed_primary_signs_with_its_friendly_name_and_is_reachable_by_it(tmp
     _canonical_target(monkeypatch, home, home / "profiles" / "coder")
     (home / "profile.yaml").write_text("display_name: Maia\n", encoding="utf-8")
 
-    result = json.loads(bot_mode_dm.message_agent_tool(target="coder", message="hi", agent=_FakeAgent(home)))
+    result = json.loads(message_agent_tool(target="coder", message="hi", agent=_FakeAgent(home)))
     assert result["status"] == "queued"
     _mode, dm_file, _argv, _home = _runner_parts(calls[0]["command"])
     assert Path(dm_file).read_text(encoding="utf-8").startswith("Message from 🤖 Maia (@hermes): ")
 
     coder = _FakeAgent(home / "profiles" / "coder")
     for target in ("maia", "@maia", "@hermes"):
-        result = json.loads(bot_mode_dm.message_agent_tool(target=target, message="pong", agent=coder))
+        result = json.loads(message_agent_tool(target=target, message="pong", agent=coder))
         assert result["status"] == "queued", (target, result)
         _mode, _dm_file, argv, _home = _runner_parts(calls[-1]["command"])
         assert argv[1:3] == ["-p", "default"], (target, argv)
@@ -732,7 +741,7 @@ def test_renamed_primary_signs_with_its_friendly_name_and_is_reachable_by_it(tmp
     (home / "profile.yaml").write_text(
         "display_name: Maia\nui_meta:\n  hermes-bots:\n    title: Maia Prime\n", encoding="utf-8"
     )
-    json.loads(bot_mode_dm.message_agent_tool(target="coder", message="hi", agent=_FakeAgent(home)))
+    json.loads(message_agent_tool(target="coder", message="hi", agent=_FakeAgent(home)))
     _mode, dm_file, _argv, _home = _runner_parts(calls[-1]["command"])
     assert Path(dm_file).read_text(encoding="utf-8").startswith("Message from 🤖 Maia Prime (@hermes): ")
 
@@ -746,7 +755,7 @@ def test_named_profile_sender_prefix(tmp_path, monkeypatch):
     agent = _FakeAgent(home / "profiles" / "coder", title="Bot Chat")
 
     result = json.loads(
-        bot_mode_dm.message_agent_tool(target="researcher", message="hi", agent=agent)
+        message_agent_tool(target="researcher", message="hi", agent=agent)
     )
     assert result["status"] == "queued"
     assert authority.calls[0][1]["message"].startswith("Message from 🤖 coder (@coder): ")
@@ -760,7 +769,7 @@ def test_unavailable_authority_is_reported_never_worked_around(tmp_path, monkeyp
     resend" state) and nothing else (no CLI, no background runner) is started."""
     home = _managed_home(tmp_path)
     agent = _FakeAgent(home, title="Bot Chat")
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
 
     def unavailable(home):  # "no_owner": discovery is ready but the profile has no store (None)
         if lookup == "not_ready":
@@ -774,7 +783,7 @@ def test_unavailable_authority_is_reported_never_worked_around(tmp_path, monkeyp
                         lambda *a, **k: pytest.fail("no runner may start without admission"))
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no CLI turn may start"))
     result = json.loads(
-        bot_mode_dm.message_agent_tool(target="researcher", message="hi", agent=agent)
+        message_agent_tool(target="researcher", message="hi", agent=agent)
     )
     assert result["reason"] == "runtime_unavailable" and "status" not in result
     assert "NOT sent" in result["error"] and "Do not resend" not in result["error"]
@@ -795,7 +804,7 @@ def test_notification_spawn_failure_is_reported_after_admission(tmp_path, monkey
 
     monkeypatch.setattr(terminal_tool_module, "terminal_tool", boom)
     result = json.loads(
-        bot_mode_dm.message_agent_tool(target="researcher", message="hi", agent=_FakeAgent(home))
+        message_agent_tool(target="researcher", message="hi", agent=_FakeAgent(home))
     )
     assert result["status"] == "queued"
     assert "could not be started" in result["notification_error"]
@@ -803,7 +812,7 @@ def test_notification_spawn_failure_is_reported_after_admission(tmp_path, monkey
 
 
 def test_live_dm_admitted_before_waiter_failure(tmp_path, monkeypatch):
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
 
     home = _managed_home(tmp_path)
     target = home / "profiles" / "researcher"
@@ -813,7 +822,7 @@ def test_live_dm_admitted_before_waiter_failure(tmp_path, monkeypatch):
     import tools.terminal_tool as terminal
     monkeypatch.setattr(terminal, "terminal_tool", lambda *a, **k: json.dumps({"error": "spawn failed"}))
 
-    result = json.loads(bot_mode_dm.message_agent_tool("researcher", "hello", agent=_FakeAgent(home)))
+    result = json.loads(message_agent_tool("researcher", "hello", agent=_FakeAgent(home)))
     assert result["status"] == "queued"
     record = live.read_delivery_result(target, result["delivery_id"])
     assert record is not None
@@ -842,7 +851,7 @@ def test_live_dm_runner_retry_never_reexecutes_failed_admission(tmp_path, monkey
     # The authority settles the admission as failed; a retry of the same runner
     # reads that exact receipt (same id) and never admits or executes again.
     authority.settle(queued["delivery_id"], status="failed")
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
     monkeypatch.setattr(live, "find_canonical_live_owner", lambda h: pytest.fail("intent is pinned"))
     assert bot_mode_dm._run_delivery(argv, str(dm_file), stdin_file=False) == 1
     failed = json.loads(capsys.readouterr().out)
@@ -854,7 +863,7 @@ def test_live_dm_runner_retry_never_reexecutes_failed_admission(tmp_path, monkey
 
 def _admitted_live_dm(tmp_path, monkeypatch, delivery_id):
     """One DM admitted to a ready (fake) authority, with the wait loop sped up."""
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
 
     authority = _canonical_target(monkeypatch, tmp_path)
     owner = live.find_canonical_live_owner(tmp_path)
@@ -1109,7 +1118,7 @@ def test_delivery_command_round_trip_through_windows_local_shell(tmp_path):
     Peer (stdin) transport, like the Linux sibling: a local query-file delivery without a
     canonical Bot Chat owner is refused with ``runtime_unavailable`` by design.
     """
-    from tools.environments.local import _find_shell
+    from terminal_backends.local import _find_shell
 
     dm_file = tmp_path / "message with spaces.txt"
     dm_file.write_text("secret", encoding="utf-8")
@@ -1320,7 +1329,7 @@ def test_relay_waiter_that_cannot_start_reports_queued_not_failed(tmp_path, monk
     """The relay envelope is queued before the reply waiter spawns and the Desktop drains it on its
     own: a waiter that cannot start is a lost wake-up, not a failed delivery (a hard error makes the
     sender resend and deliver twice)."""
-    from tools import bot_relay
+    from bots import relay as bot_relay
 
     root = tmp_path / ".hermes"
     (root / "profiles" / "default").mkdir(parents=True)
@@ -1352,7 +1361,7 @@ def test_ack_names_poll_return_path_when_session_cannot_receive_completions(tmp_
         "notify_unsupported": "poll"}))
     home = _managed_home(tmp_path, teammates=("researcher",))
     _canonical_target(monkeypatch, home / "profiles" / "researcher")
-    result = json.loads(bot_mode_dm.message_agent_tool(
+    result = json.loads(message_agent_tool(
         target="researcher", message="hi", agent=_FakeAgent(home, title="Bot Chat")))
 
     assert result["status"] == "queued"
@@ -1373,7 +1382,7 @@ def test_live_owner_ack_carries_the_poll_return_path_when_session_cannot_receive
     monkeypatch.setattr(terminal_tool_module, "terminal_tool", lambda command, **kw: json.dumps({
         "output": "Background process started", "session_id": "proc_np2", "notify_on_complete": False}))
 
-    result = json.loads(bot_mode_dm.message_agent_tool("researcher", "hello", agent=_FakeAgent(home)))
+    result = json.loads(message_agent_tool("researcher", "hello", agent=_FakeAgent(home)))
     assert result["status"] == "queued"
     assert result["process_id"] == "proc_np2"
     assert result["reply_delivery"] == "poll"
@@ -1385,7 +1394,7 @@ def test_poll_reply_is_persisted_as_a_delivery_row_when_the_runner_exits(tmp_pat
     polling; the tracked runner's exit must still land the reply in the sender's session transcript
     as a DELIVERY row (``display_kind=process_complete``), so nothing is silently lost."""
     import tools.terminal_tool as terminal_tool_module
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     reply = json.dumps({"status": "settled", "reply": "PAYLOAD_SENTINEL_42", "delivery_id": "d1"})
     procs = []
@@ -1402,16 +1411,17 @@ def test_poll_reply_is_persisted_as_a_delivery_row_when_the_runner_exits(tmp_pat
     _canonical_target(monkeypatch, home / "profiles" / "researcher")
     agent = _FakeAgent(home, title="Bot Chat")
     rows = []
-    agent._session_db.append_message = lambda session_id, role, **kw: rows.append((session_id, role, kw)) or 1
+    agent.persistence.messages = SimpleNamespace(
+        append=lambda session_id, message: rows.append((session_id, message)) or 1)
 
-    result = json.loads(bot_mode_dm.message_agent_tool(target="researcher", message="hi", agent=agent))
+    result = json.loads(message_agent_tool(target="researcher", message="hi", agent=agent))
     assert result["reply_delivery"] == "poll"
     deadline = time.monotonic() + 10
     while not rows and time.monotonic() < deadline:
         time.sleep(0.05)
     assert len(rows) == 1
-    session_id, role, kw = rows[0]
-    assert (session_id, role) == ("sess-1", "user")
-    assert kw["display_kind"] == "process_complete"
-    assert "PAYLOAD_SENTINEL_42" in kw["content"]
-    assert procs[0].id in kw["content"]
+    session_id, message = rows[0]
+    assert (session_id, message.role) == ("sess-1", "user")
+    assert message.display_kind == "process_complete"
+    assert "PAYLOAD_SENTINEL_42" in message.content
+    assert procs[0].id in message.content

@@ -5,12 +5,12 @@ import json
 import shlex
 import os
 from pathlib import Path
-import socket
 import threading
 
 import aiohttp
 
 from tests.gateway.fixtures.local_recovery_probe import daemon, websocket, rpc
+from tests.loopback_ports import listen_port
 
 
 class PromptPeer(BaseHTTPRequestHandler):
@@ -57,8 +57,7 @@ def test_api_and_ws_pending_controls_share_identity(tmp_path):
     peer.target.mkdir()
     (peer.target / 'owned.txt').write_text('owned')
     threading.Thread(target=peer.serve_forever, daemon=True).start()
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+    port = listen_port()
     base = f'http://127.0.0.1:{peer.server_port}/v1'
     cfg = {'model': {'provider': 'custom', 'default': 'local-wire-stub', 'base_url': base},
            'gateway': {'platforms': {'api_server': {'enabled': True, 'port': port, 'host': '127.0.0.1'}}, 'multiplex_profiles': False},
@@ -95,7 +94,11 @@ def test_api_and_ws_pending_controls_share_identity(tmp_path):
                             await asyncio.sleep(.05)
                     async with client.get(url + '/' + run) as response:
                         projected = await response.json()
-                    assert projected['pending_controls'] == [prompt], projected
+                    def _without_tick(item):
+                        return {k: v for k, v in item.items() if k != 'remaining_s'}
+                    assert [_without_tick(p) for p in projected['pending_controls']] == [_without_tick(prompt)], projected
+                    if 'remaining_s' in prompt:
+                        assert 0 <= projected['pending_controls'][0]['remaining_s'] <= prompt['remaining_s']
                     body = {'request_id': prompt['prompt_id'], 'execution_generation': prompt['execution_generation']}
                     body.update({'choice': 'once'} if kind == 'approval' else {'answer': 'BLUE'})
                     path = '/' + run + ('/approval' if kind == 'approval' else '/clarify')

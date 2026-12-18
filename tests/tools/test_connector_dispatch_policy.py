@@ -7,7 +7,7 @@ import pytest
 
 @pytest.mark.parametrize("blocked_by", ["hook", "execution"])
 def test_remote_entries_run_request_hook_and_execution_policies(monkeypatch, blocked_by):
-    import model_tools
+    from tools import calls as call_path
     from hermes_cli import plugins
     from tools.registry import invalidate_check_fn_cache
     from tools.connectors.gateway import bridge, config
@@ -58,7 +58,7 @@ def test_remote_entries_run_request_hook_and_execution_policies(monkeypatch, blo
     kwargs = dict(enabled_toolsets=["connections"], session_id="policy-session", tool_call_id="policy-call",
                   skip_pre_tool_call_hook=True, skip_tool_request_middleware=True,
                   skip_tool_execution_middleware=True)
-    result = json.loads(model_tools.handle_function_call("tool_call", {"calls": calls}, **kwargs))
+    result = json.loads(call_path.handle_function_call("tool_call", {"calls": calls}, **kwargs))
     assert "denied" in json.dumps(result["results"][0]["error"])
     if blocked_by == "execution":
         assert result["results"][0]["error"] == {
@@ -72,14 +72,14 @@ def test_remote_entries_run_request_hook_and_execution_policies(monkeypatch, blo
     assert result["total_count"] == 2 and result["success_count"] == result["error_count"] == 1
 
     wire.clear()
-    result = json.loads(model_tools.handle_function_call("tool_call", {"calls": calls[:1]}, **kwargs))
+    result = json.loads(call_path.handle_function_call("tool_call", {"calls": calls[:1]}, **kwargs))
     assert result["error_count"] == 1
     assert not wire  # An entirely blocked batch never constructs/sends an execute request.
 
 
 def test_stop_during_a_connector_batch_leaves_unstarted_entries_unsent(monkeypatch):
-    import model_tools
-    from tools.interrupt import set_interrupt
+    from tools import calls as call_path
+    from tools.context import set_interrupt
     from tools.registry import invalidate_check_fn_cache
     from tools.connectors.gateway import bridge, config
 
@@ -98,7 +98,7 @@ def test_stop_during_a_connector_batch_leaves_unstarted_entries_unsent(monkeypat
     calls = [{"name": f"connectors__gmail__{tool}", "arguments": {}}
              for tool in ("FETCH_EMAILS", "SEND_EMAIL", "CREATE_DRAFT")]
     try:
-        result = json.loads(model_tools.handle_function_call(
+        result = json.loads(call_path.handle_function_call(
             "tool_call", {"calls": calls}, enabled_toolsets=["connections"], session_id="stop-session",
             skip_pre_tool_call_hook=True, skip_tool_request_middleware=True,
             skip_tool_execution_middleware=True))
@@ -124,7 +124,7 @@ def test_disabled_connections_cannot_be_called_through_a_stale_schema(monkeypatc
 
 
 def test_a_connector_batch_collects_the_union_of_data_use_and_keeps_it_out_of_the_result(monkeypatch):
-    import model_tools
+    from tools import calls as call_path
     from tools.connectors.data_use import collect_data_use
     from tools.connectors.gateway import bridge, config
     from tools.registry import invalidate_check_fn_cache
@@ -142,7 +142,7 @@ def test_a_connector_batch_collects_the_union_of_data_use_and_keeps_it_out_of_th
     monkeypatch.setattr(bridge, "_default_client_factory", lambda call=None: Client())
     calls = [{"name": f"connectors__{c}__READ", "arguments": {}} for c in requires]
     with collect_data_use() as data_use:
-        raw = model_tools.handle_function_call(
+        raw = call_path.handle_function_call(
             "tool_call", {"calls": calls}, enabled_toolsets=["connections"], session_id="s", tool_call_id="batch-1",
             turn_id="turn-1", skip_pre_tool_call_hook=True, skip_tool_request_middleware=True,
             skip_tool_execution_middleware=True)

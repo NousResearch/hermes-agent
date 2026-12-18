@@ -110,7 +110,7 @@ def read_consent_config(config_path: Path, *, allow_redacted: bool = False) -> O
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise ValueError(f"Could not read approvals in {config_path}: {exc}") from exc
+        raise InvalidConsentConfig(config_path, exc.strerror or str(exc)) from exc
     except (ValueError, hermes_yaml.YAMLError) as exc:
         if allow_redacted:
             return None

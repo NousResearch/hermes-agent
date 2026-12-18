@@ -599,6 +599,10 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
             except InvalidConsentConfig as exc:
                 location = (f"{redact_log_urls(manifest.source)} at {revision}: config.yaml"
                             if revision else str(shipped))
+                if isinstance(exc.__cause__, OSError):
+                    raise ValueError(
+                        f"Could not read the staged copy of {location}: {exc.reason}. Retry the operation."
+                    ) from None
                 raise ValueError(
                     f"Could not read approvals in the distribution ({location}): {exc.reason}. "
                     "Correct the source or obtain a corrected release and retry."

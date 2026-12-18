@@ -383,3 +383,24 @@ def test_remote_import_resets_local_archive(profile_env, tmp_path, monkeypatch):
     installed = _import(tmp_path, ["hooks_auto_accept"])
     assert _consent(installed) == {}
     assert "# shipped persona" in (installed / "config.yaml").read_text(encoding="utf-8")
+
+
+def test_staged_read_error_names_source(profile_env, tmp_path, monkeypatch):
+    from hermes_cli.config_backend import FileBackend
+
+    src = _dist_source(tmp_path, [])
+    target = install_distribution(str(src)).target_dir
+    before = (target / "config.yaml").read_bytes()
+    read = FileBackend.read_path
+
+    def fail_staged(path):
+        if path.parent.name.startswith(".dist-config-"):
+            raise OSError(5, "Input/output error", str(path))
+        return read(path)
+
+    monkeypatch.setattr(FileBackend, "read_path", staticmethod(fail_staged))
+    with pytest.raises(ValueError, match="staged copy") as exc:
+        update_distribution("shared", force_config=True)
+    assert str(src / "config.yaml") in str(exc.value) and "Input/output error" in str(exc.value)
+    assert ".dist-config-" not in str(exc.value)
+    assert (target / "config.yaml").read_bytes() == before

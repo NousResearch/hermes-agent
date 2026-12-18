@@ -2631,7 +2631,6 @@ class _StreamingCall(StreamingWaitMonitor):
         # Keep the latest cumulative trailer until the attempt is returned or discarded.
         self._receipt_lock = threading.Lock()
         self._owned_receipts: dict[int, tuple[Any, float]] = {}
-        self._trailer_attempts: set[int] = set()  # attempts that sent a choiceless usage trailer
         self._booked_attempts: set[int] = set()
         self._ledger_closed = False
         # Retry-policy state that survives a caller-side handoff (a fresh worker continues it).
@@ -2660,10 +2659,17 @@ class _StreamingCall(StreamingWaitMonitor):
                 return
             self._owned_receipts[attempt_id] = (trailer, duration)
 
-    def _refresh_held_receipt(self, attempt_id: int, chunk: Any) -> None:
-        """After the attempt's trailer, a metered choice (explicit zero too) supersedes it."""
-        if attempt_id in self._trailer_attempts:
-            self._hold_receipt(attempt_id, chunk)
+    def _refresh_held_receipt(self, attempt_id: int, chunk: Any) -> Any:
+        """Hold and return a final receipt: metered trailer or finished choice, then later metered choices."""
+        choices, usage = getattr(chunk, "choices", None), getattr(chunk, "usage", None)
+        if not has_chat_usage_counts(usage) or getattr(chunk, "error_type", None) or getattr(chunk, "error_message", None):
+            return None  # counts-less or malformed usage, or an error frame: its finish reason is never read
+        reason = _normalize_finish_reason(getattr(choices[0], "finish_reason", None)) if isinstance(choices, list) and choices else None
+        ended = reason.strip() not in ("", "null", "none") if isinstance(reason, str) else bool(reason)  # null-likes are interim
+        if choices != [] and not (isinstance(choices, list) and choices and (attempt_id in self._owned_receipts or ended)):
+            return None  # an interim snapshot, or a choices value that is not a list
+        self._hold_receipt(attempt_id, chunk)
+        return usage
 
     def _book_owned_receipts(self) -> None:
         """Owner side (caller thread): book every held receipt exactly once, priced and queued
@@ -2856,9 +2862,8 @@ class _StreamingCall(StreamingWaitMonitor):
             logger.debug("Cloud reasoning stream — read timeout raised to %.0fs to match stale-stream detector", read)
         return base, read, 30.0
 
-    @staticmethod
-    def _choiceless_chunk(chunk, finish_reason):
-        """Chunk with empty ``choices`` -> ``(usage, finish_reason)``. Raises
+    def _choiceless_chunk(self, diag, chunk, finish_reason):
+        """Chunk with empty ``choices`` -> ``(usage, finish_reason)``, finish marked seen. Raises
         ProviderStreamError for providers (DeepInfra) that send validation errors
         as in-stream chunks (choices=None + error_type/error_message), which
         would otherwise surface as a misleading EmptyStreamError plus retries."""
@@ -2880,15 +2885,7 @@ class _StreamingCall(StreamingWaitMonitor):
             last_one = chunk.model_extra.get("lastOne")
         if last_one in (True, 1, "true") and finish_reason is None:
             finish_reason = "stop"
-        return usage, finish_reason
-
-    def _take_choiceless_chunk(self, diag, chunk, finish_reason, stream_attempt_id):
-        """``(usage, finish_reason)``; holds a metered ``choices=[]`` trailer now: the next read can fail."""
-        usage, finish_reason = self._choiceless_chunk(chunk, finish_reason)
         self._mark_finish_seen(diag, finish_reason)
-        if usage and chunk.choices == []:
-            self._trailer_attempts.add(stream_attempt_id)
-            self._hold_receipt(stream_attempt_id, chunk)
         return usage, finish_reason
 
     def _open_chat_stream(self, stream_kwargs: dict[str, Any]):
@@ -2985,7 +2982,7 @@ class _StreamingCall(StreamingWaitMonitor):
         tool_calls_acc = tool_calls.acc
         from agent.reasoning_carriers import StreamCarriers, route_google_thought
         carriers = StreamCarriers()
-        finish_reason = model_name = usage_obj = None
+        finish_reason = model_name = usage_obj = exit_usage = None
         response_id = upstream_provider = None  # the provider's own id / serving upstream, from the chunks
         role = "assistant"
         _diag = self._new_diag()
@@ -3037,10 +3034,13 @@ class _StreamingCall(StreamingWaitMonitor):
 
         for chunk in _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response):
             is_progress = self._take_chunk(_diag, chunk, llamacpp)
+            active = self._stream_attempt_is_active(stream_attempt_id)  # hold final receipts first: the next read can fail
+            held_usage = active and not is_progress and self._refresh_held_receipt(stream_attempt_id, chunk)
             if self.agent._interrupt_requested:
+                exit_usage = held_usage
                 _close_half_read_stream("interrupt_stream_close_failed")
                 break
-            if not self._stream_attempt_is_active(stream_attempt_id):
+            if not active:
                 self._discard_stale_stream_chunk(stream_attempt_id, chunk)
                 continue
             if is_progress:
@@ -3048,7 +3048,7 @@ class _StreamingCall(StreamingWaitMonitor):
             model_name, response_id, upstream_provider = self._chunk_identity(
                 _diag, chunk, model_name, response_id, upstream_provider)
             if not chunk.choices:
-                usage, finish_reason = self._take_choiceless_chunk(_diag, chunk, finish_reason, stream_attempt_id)
+                usage, finish_reason = self._choiceless_chunk(_diag, chunk, finish_reason)
                 usage_obj = usage if usage and (usage_obj is None or has_chat_usage_counts(usage)) else usage_obj  # {} never replaces counts
                 continue
 
@@ -3060,7 +3060,6 @@ class _StreamingCall(StreamingWaitMonitor):
             self._mark_finish_seen(_diag, finish_reason)
             if getattr(chunk, "usage", None) and (usage_obj is None or has_chat_usage_counts(chunk.usage)):
                 usage_obj = chunk.usage
-                self._refresh_held_receipt(stream_attempt_id, chunk)
 
             reasoning_text = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
             # Same ``model_extra`` fallback as the non-streaming path: a reasoning-only stream
@@ -3158,6 +3157,7 @@ class _StreamingCall(StreamingWaitMonitor):
             "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
             refusal_parts=refusal_parts)
+        exit_usage and setattr(response, "usage", exit_usage)  # interrupt exit only; after assembly keeps partial-vs-stop
         carriers.apply(response)
         if runaway:
             # Cut, not finished: the length path ends the turn on this mark instead of continuing.

@@ -532,6 +532,9 @@ def test_dangling_source_service_blocks_on_live_work_until_force_stop(
     assert not stale_unit.exists()
 
 
+# Simulates a Linux host end to end (systemd units, /proc fallback, POSIX-absolute PID homes), so
+# the host's tmp paths must be POSIX: on Windows `C:\...` is never a Linux-absolute HERMES_HOME.
+@pytest.mark.platforms("linux", "macos")
 def test_dangling_gateway_scoping_socket_fallback_pid_reuse_and_default_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -348,4 +348,99 @@ describe('update notes', () => {
     ])
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
+
+  it('ignores bullets, headings, and mismatched closers inside fenced code blocks in prose releases', () => {
+    const body = [
+      '# Hermes Agent v1.0.8',
+      '',
+      'Adds safer markdown scanning for release notes.',
+      '',
+      '````markdown',
+      '## Highlights',
+      '- Fake highlight inside longer fence',
+      '```',
+      '- Still inside four-backtick fence',
+      '````',
+      '',
+      '```yaml',
+      'items:',
+      '- example-one',
+      '- example-two',
+      '~~~',
+      '- still-inside-backtick-fence',
+      '```',
+      '',
+      '~~~bash',
+      '# Updating',
+      '- fake-tilde-bullet',
+      '~~~',
+      '',
+      'Keeps the real summary paragraph visible.'
+    ].join('\n')
+
+    expect(extractReleaseHighlights(body)).toEqual([
+      'Adds safer markdown scanning for release notes',
+      'Keeps the real summary paragraph visible'
+    ])
+  })
+
+  it('recognizes opening and closing fenced code blocks indented by up to three spaces', () => {
+    expect(extractReleaseHighlights('## Highlights\n```sh\nhermes version\n  ```\n- Faster startup')).toEqual([
+      'Faster startup'
+    ])
+    expect(extractReleaseHighlights('  ```yaml\n- hidden\n  ```\nReal change')).toEqual(['Real change'])
+  })
+
+  it('ignores fenced list items in multi-section bulleted releases', () => {
+    const body = [
+      '## Features',
+      '- Real feature one',
+      '```yaml',
+      '- fake-yaml-item',
+      '```',
+      '## Updating',
+      '```bash',
+      '# Features',
+      '```',
+      '- Ignored updating bullet',
+      '## Bug Fixes',
+      '- Real fix one'
+    ].join('\n')
+
+    expect(extractReleaseHighlights(body)).toEqual(['Real feature one', 'Real fix one'])
+  })
+
+  it('skips colon-outside-bold Full Changelog and Release Date lines and falls back to PRs for link-only canary notes', async () => {
+    const linkOnly = [
+      '# Hermes Agent v1.0.8 (canary.20261218T050505Z-v1.0.8)',
+      '',
+      '**Release Date**: December 18, 2026',
+      '',
+      '<!-- HERMES_BUILDS_TABLE -->',
+      '',
+      '**Full Changelog**: [prev...next](https://github.com/NousResearch/hermes-agent/compare/prev...next)',
+      ''
+    ].join('\n')
+
+    expect(extractReleaseHighlights(linkOnly)).toEqual([])
+    expect(extractReleaseHighlights('**Release Date**: December 18, 2026\n\nActual release summary.\n')).toEqual([
+      'Actual release summary'
+    ])
+
+    advanceClock()
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ body: linkOnly }, 200))
+      .mockResolvedValueOnce(
+        jsonResponse([
+          { title: 'fix: link-only canary fallback', merged_at: '2026-12-18T07:00:00Z', merge_commit_sha: 'ccccccc1' }
+        ])
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(
+      fetchUpdateNoteItems({ kind: 'release', tag: 'canary.20261218T050505Z-v1.0.8' }, { channel: 'canary' })
+    ).resolves.toEqual(['fix: link-only canary fallback'])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
 })

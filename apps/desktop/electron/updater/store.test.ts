@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import { StoreStrategy, type StoreStrategyDeps } from './store'
 
@@ -105,90 +105,33 @@ describe('Microsoft Store update lifecycle', () => {
     await expect(broken.apply()).rejects.toThrow('install failed; cancel failed; restore failed')
   })
 
-  it('forwards channel and resolves releaseTag from the main package matching identityName', async () => {
+  it('forwards channel when configured and omits it otherwise without setting releaseTag', async () => {
     const { deps } = dependencies()
-    const resolveReleaseTag = vi.fn(async () => 'v0.28.0')
-
-    const strategy = new StoreStrategy({
+    const withChannel = new StoreStrategy({
       ...deps,
       channel: 'stable',
-      identityName: 'NousResearchInc.HermesAgent',
-      resolveReleaseTag,
       run: async () => ({
         ok: true,
         available: true,
-        packages: [
-          'NousResearchInc.HermesAgent.Optional_1.0.0.0_x64__e60prshbsznhj',
-          'NousResearchInc.HermesAgent_26.1201.2.4_x64__e60prshbsznhj'
-        ]
+        packages: ['NousResearchInc.HermesAgent_2026.8429.1051.3_x64__e60prshbsznhj']
       })
     })
 
-    expect(await strategy.check()).toMatchObject({
+    const configured = await withChannel.check()
+    expect(configured).toMatchObject({
       supported: true,
       mechanism: 'microsoft-store',
       channel: 'stable',
       currentVersion: '1.0.0',
       updateAvailable: true,
-      releaseTag: 'v0.28.0',
       error: undefined
     })
-    expect(resolveReleaseTag).toHaveBeenCalledTimes(1)
-    expect(resolveReleaseTag).toHaveBeenCalledWith('26.1201.2.4')
-  })
+    expect(configured.releaseTag).toBeUndefined()
+    expect('releaseTag' in configured).toBe(false)
+    expect(configured.latestTag).toBeUndefined()
 
-  it.each([
-    ['returns null', async (): Promise<string | null> => null],
-    [
-      'rejects',
-      async (): Promise<string | null> => {
-        throw new Error('network error')
-      }
-    ]
-  ])('keeps check succeeding without releaseTag when resolveReleaseTag %s', async (_label, resolveReleaseTag) => {
-    const { deps } = dependencies()
-
-    const strategy = new StoreStrategy({
-      ...deps,
-      channel: 'canary',
-      identityName: 'NousResearchInc.HermesAgentCanary',
-      resolveReleaseTag,
-      run: async () => ({
-        ok: true,
-        available: true,
-        packages: ['NousResearchInc.HermesAgentCanary_26.1201.2.4_x64__e60prshbsznhj']
-      })
-    })
-
-    const status = await strategy.check()
-    expect(status).toMatchObject({
-      channel: 'canary',
-      updateAvailable: true,
-      error: undefined
-    })
-    expect(status.releaseTag).toBeUndefined()
-    expect('releaseTag' in status).toBe(false)
-  })
-
-  it.each([
-    { available: false, ok: true },
-    { available: null, ok: false, error: 'not Store acquired' }
-  ])('does not invoke resolveReleaseTag when available is $available', async reply => {
-    const { deps } = dependencies()
-    const resolveReleaseTag = vi.fn(async () => 'v0.28.0')
-
-    const strategy = new StoreStrategy({
-      ...deps,
-      channel: 'stable',
-      identityName: 'NousResearchInc.HermesAgent',
-      resolveReleaseTag,
-      run: async () => ({ ...reply, packages: ['NousResearchInc.HermesAgent_26.1201.2.4_x64__e60prshbsznhj'] })
-    })
-
-    const status = await strategy.check()
-    expect(status.channel).toBe('stable')
-    expect(status.updateAvailable).toBe(false)
-    expect(status.releaseTag).toBeUndefined()
-    expect(resolveReleaseTag).not.toHaveBeenCalled()
+    const withoutChannel = await new StoreStrategy(deps).check()
+    expect(withoutChannel.channel).toBeUndefined()
+    expect('channel' in withoutChannel).toBe(false)
   })
 })

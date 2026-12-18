@@ -137,7 +137,7 @@ it('shows each updater stage the install has reached, the newest under way', asy
   expect(rows[0].hasAttribute('data-current')).toBe(false)
 })
 
-it('renders parsed release notes, version, and release notes link for a Microsoft Store update', async () => {
+it('renders parsed release notes, version, and release notes link for an App Installer update', async () => {
   const body = [
     '## Highlights',
     '- **Desktop:** Hermes tells you when a restart is needed ([#167519](https://x/pull/167519)).',
@@ -149,7 +149,8 @@ it('renders parsed release notes, version, and release notes link for a Microsof
   $updateStatus.set({
     channel: 'stable',
     commits: [],
-    mechanism: 'microsoft-store',
+    latestTag: '2026.8429.1051.0',
+    mechanism: 'app-installer',
     releaseTag: 'v9.9.1',
     supported: true,
     updateAvailable: true
@@ -182,14 +183,15 @@ it('renders parsed release notes, version, and release notes link for a Microsof
   )
 })
 
-it('falls back to the generic update item when fetching Microsoft Store release notes fails', async () => {
+it('falls back to the generic update item when fetching App Installer release notes fails', async () => {
   const fetchMock = vi.fn(async () => new Response(JSON.stringify({ message: 'error' }), { status: 500 }))
   vi.stubGlobal('fetch', fetchMock)
 
   $updateStatus.set({
     channel: 'stable',
     commits: [],
-    mechanism: 'microsoft-store',
+    latestTag: '2026.8429.1051.0',
+    mechanism: 'app-installer',
     releaseTag: 'v9.9.2',
     supported: true,
     updateAvailable: true
@@ -210,4 +212,64 @@ it('falls back to the generic update item when fetching Microsoft Store release 
   expect(rows[0].textContent).toContain('01')
   expect(rows[0].textContent).toContain(en.updates.changeLogFallbackItem)
   expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+it('fetches latest release notes for an untagged Microsoft Store update and fails open on HTTP 500', async () => {
+  let fakeNow = Date.now() + 11 * 60_000
+  vi.spyOn(Date, 'now').mockImplementation(() => fakeNow)
+
+  const body = ['## Highlights', '- **Store-safe release notes** — Loaded from latest.'].join('\n')
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ body }), { status: 200 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ message: 'error' }), { status: 500 }))
+  vi.stubGlobal('fetch', fetchMock)
+
+  const openStore = async (): Promise<void> => {
+    $updateStatus.set({
+      channel: 'stable',
+      commits: [],
+      mechanism: 'microsoft-store',
+      supported: true,
+      updateAvailable: true
+    })
+    $updateOverlayTarget.set('client')
+    $updateOverlayOpen.set(true)
+    await act(async (): Promise<void> => {
+      render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <UpdatesOverlay />
+        </I18nProvider>
+      )
+    })
+  }
+
+  await openStore()
+  const dialog = screen.getByRole('dialog')
+  const rows = await within(dialog).findAllByRole('listitem')
+  expect(rows).toHaveLength(1)
+  expect(rows[0].textContent).toContain('Store-safe release notes')
+  expect(dialog.textContent).not.toContain(en.updates.changeLogFallbackItem)
+  expect(within(dialog).getByText(en.updates.availableBodyAppInstaller)).toBeTruthy()
+  const link = within(dialog).getByRole('link', { name: en.updates.releaseNotes })
+  expect(link.getAttribute('href')).toBe('https://github.com/NousResearch/hermes-agent/releases/latest')
+  expect(fetchMock).toHaveBeenNthCalledWith(
+    1,
+    'https://api.github.com/repos/NousResearch/hermes-agent/releases/latest',
+    expect.anything()
+  )
+
+  cleanup()
+  $updateOverlayOpen.set(false)
+  $updateStatus.set(null)
+  fakeNow += 11 * 60_000
+
+  await openStore()
+  const retryDialog = screen.getByRole('dialog')
+  const retryRows = await within(retryDialog).findAllByRole('listitem')
+  expect(retryRows).toHaveLength(1)
+  expect(retryRows[0].textContent).toContain('01')
+  expect(retryRows[0].textContent).toContain(en.updates.changeLogFallbackItem)
+  expect(within(retryDialog).getByText(en.updates.availableBodyAppInstaller)).toBeTruthy()
+  expect(fetchMock).toHaveBeenCalledTimes(2)
 })

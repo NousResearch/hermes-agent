@@ -227,6 +227,11 @@ def test_an_attempt_nothing_can_run_reads_stale_and_every_hard_denial_stays(host
     gone = HostedTaskIdentity('room', 'pruned', 'thread', 'pruned')
     pruned = {**row, 'request_id': 'hosted:' + json.dumps([asdict(gone), 1], sort_keys=True, separators=(',', ':'))}
     assert reason(service.check_admission, ref, pruned) == 'stale_hosted_task'
+    assert reason(service.attest, selector, 'execute', {**params, 'task': asdict(gone)}) == 'stale_hosted_task'
+    rebound = HostedTaskIdentity('room', identity.task_id, 'thread', 'another-turn')  # the id now names another turn
+    assert reason(service.attest, selector, 'execute', {**params, 'task': asdict(rebound)}) == 'permission_denied'
+    moved_turn = {**row, 'request_id': 'hosted:' + json.dumps([asdict(rebound), 1], sort_keys=True, separators=(',', ':'))}
+    assert reason(service.check_admission, ref, moved_turn) == 'permission_denied'
     assert reason(service.check_admission, ref, {**row, 'payload': {'text': 'changed'}}) == 'permission_denied'
 
     monkeypatch.setattr(service, 'profile_homes', dict)  # the member's bot is no longer served here

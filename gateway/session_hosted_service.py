@@ -124,13 +124,19 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             # The exact attempt is over (deferred, finished, or retried as a newer generation): its
             # queued input can never run. Say so with the committed input, so the target still
             # hard-denies a changed row or owner before letting the member's queue move on.
-            from gateway.hosted_room_driver import get_task
             try:
-                stored = get_task(self.store, HostedTaskIdentity(**params.get('task')), placement=self.placement)
-            except KeyError:  # the source does not hold the attempt at all: its terminal row was pruned
-                raise stale_hosted_task() from None
+                identity = HostedTaskIdentity(**params.get('task'))
             except (TypeError, ValueError):
-                stored = None
+                identity = None
+            same_id = [] if identity is None or identity.room_id != room_id else [
+                t for t in list_tasks(self.store, placement=self.placement, room_id=room_id)
+                if t['identity'].task_id == identity.task_id]
+            if identity is not None and identity.room_id == room_id and not same_id:
+                # The source does not hold the attempt at all (its terminal row was pruned). The store
+                # answers that as a TaskConflictError, the same class as a task id rebound to another
+                # turn, so it is read from the room's list instead; a rebound id stays a hard denial.
+                raise stale_hosted_task()
+            stored = next((t for t in same_id if t['identity'] == identity), None)
             if (stored is not None
                     and stored['identity'].room_id == room_id
                     and stored['payload'].get('target_member_id', stored['payload']['target_profile']) == member
@@ -305,11 +311,12 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 room = self._room(identity.room_id)
             except RoomNotFoundError:  # disbanded (tombstoned for good): nothing can run this turn
                 raise stale_hosted_task('the room was disbanded') from None
-            task = next((t for t in list_tasks(self.store, placement=self.placement, room_id=identity.room_id)
-                         if t['identity'] == identity), None)
-            if task is None:
+            same_id = [t for t in list_tasks(self.store, placement=self.placement, room_id=identity.room_id)
+                       if t['identity'].task_id == identity.task_id]
+            if not same_id:
                 # The room no longer holds the attempt (a pruned terminal task): nothing can run it.
                 raise stale_hosted_task()
+            task = next(t for t in same_id if t['identity'] == identity)  # a rebound id stays a hard denial
             try:
                 rpc = self._resolve_member_transport(HostedRoomBinding(identity.room_id,
                     room['authority_gateway_id'], room['authority_epoch']), task)

@@ -1,6 +1,7 @@
 """Transient transcript contention must not strand a resume (#162062)."""
 
 import types
+from dataclasses import replace
 
 import pytest
 
@@ -26,6 +27,17 @@ def _contend_once(monkeypatch, repository, name: str, then=None) -> list:
 
     monkeypatch.setattr(type(repository), name, contended_once)
     return calls
+
+
+def _contend_prefix(monkeypatch, db, combined):
+    # Exercise the one-read backend and the separate-read compatibility path.
+    history = db.messages.read_resume_conversations("finalized")
+    if combined:
+        return _contend_once(monkeypatch, db.messages, "read_resume_conversations",
+                             then=replace(history, ancestor_prefix=(_ANCESTOR,)))
+    monkeypatch.setattr(type(db.messages), "read_resume_conversations",
+                        lambda self, session_id: replace(history, ancestor_prefix=None))
+    return _contend_once(monkeypatch, db.lineage, "ancestor_display_prefix", then=(_ANCESTOR,))
 
 
 def _resume(**params) -> dict:
@@ -55,11 +67,12 @@ def test_resume_retries_transient_queue_retirement(tmp_path, monkeypatch, mode):
         db.close()
 
 
-def test_cold_resume_retries_a_contended_ancestor_prefix_read(tmp_path, monkeypatch):
+@pytest.mark.parametrize("combined", [True, False])
+def test_cold_resume_retries_a_contended_ancestor_prefix_read(tmp_path, monkeypatch, combined):
     db, home = _finalized_db(tmp_path)
     events, built = _mount(monkeypatch, db, home, tmp_path)
     monkeypatch.setattr(server, "_schedule_agent_build", lambda *args: built.set())
-    calls = _contend_once(monkeypatch, db.lineage, "ancestor_display_prefix", then=(_ANCESTOR,))
+    calls = _contend_prefix(monkeypatch, db, combined)
     sid = None
     try:
         response = _resume()
@@ -74,8 +87,7 @@ def test_cold_resume_retries_a_contended_ancestor_prefix_read(tmp_path, monkeypa
         db.close()
 
 
-@pytest.mark.parametrize("contended", [("sessions", "retire_undrained_queue_rows"),
-                                       ("lineage", "ancestor_display_prefix")])
+@pytest.mark.parametrize("contended", ["queue", "combined", "separate"])
 def test_eager_resume_retries_a_contended_read(tmp_path, monkeypatch, contended):
     db, home = _finalized_db(tmp_path)
     events, _built = _mount(monkeypatch, db, home, tmp_path)
@@ -93,9 +105,9 @@ def test_eager_resume_retries_a_contended_read(tmp_path, monkeypatch, contended)
     monkeypatch.setattr(server, "_clear_session_context", lambda _tokens: None)
     monkeypatch.setattr(server, "_stored_session_runtime_overrides", lambda _found: {})
     monkeypatch.setattr(server, "_session_info", lambda agent, *args: {"model": "test"})
-    repository, name = contended
-    prefix = name == "ancestor_display_prefix"
-    calls = _contend_once(monkeypatch, getattr(db, repository), name, then=(_ANCESTOR,) if prefix else None)
+    prefix = contended != "queue"
+    calls = (_contend_prefix(monkeypatch, db, contended == "combined") if prefix else
+             _contend_once(monkeypatch, db.sessions, "retire_undrained_queue_rows"))
     sid = None
     try:
         response = _resume(eager_build=True)

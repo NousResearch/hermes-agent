@@ -44,7 +44,9 @@ def read_history(persistence, target: str, *, omit_messages: bool) -> tuple[list
             if omit_messages:
                 return child_history(reader, target, repair=True), [], []
             history = reader.messages.read_resume_conversations(target)
-            prefix = reader.lineage.ancestor_display_prefix(target)
+            prefix = getattr(history, "ancestor_prefix", None)
+            if prefix is None:  # a backend whose resume read does not carry the prefix
+                prefix = reader.lineage.ancestor_display_prefix(target)
         return ([m.as_openai_message() for m in history.model], [m.as_openai_message() for m in history.display],
                 [m.as_openai_message() for m in prefix])
     return read_with_retry(read)

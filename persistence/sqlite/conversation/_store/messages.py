@@ -2,6 +2,7 @@
 
 
 from __future__ import annotations
+import copy
 import hashlib
 import json
 import sqlite3
@@ -1696,7 +1697,7 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
     return messages
 
 
-def get_resume_conversations(holder: StoreHolder, session_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def get_resume_conversations(holder: StoreHolder, session_id: str, *, with_ancestor_prefix: bool = False) -> tuple:
     """``(model_history, display_history)`` for a resume from ONE SELECT; byte-identical to the separate
     reads. model: the tip's active rows, alternation-repaired, summary marker kept for pre-compress
     checkpointing. display: the full lineage (``/branch`` stands alone), compaction-archived rows deduped.
@@ -1707,8 +1708,8 @@ def get_resume_conversations(holder: StoreHolder, session_id: str) -> tuple[list
     read as deleted even though every row is still on disk, and the REST transcript read (which has
     always included them) disagreed with this one about the same session (#92080).
     """
-    rows = _fetch_conversation_rows(holder,
-        _resume_lineage_ids(holder, session_id), "", with_session_id=True, with_compacted=True)
+    session_ids = _resume_lineage_ids(holder, session_id)
+    rows = _fetch_conversation_rows(holder, session_ids, "", with_session_id=True, with_compacted=True)
     # The model projection stays active-only: it is the compressed working context. The gateway's
     # first-turn ``session_meta`` marker (tools/model/platform bookkeeping) is transcript logging,
     # never LLM input: a resuming surface that fed it to the agent would count it in the history
@@ -1717,10 +1718,20 @@ def get_resume_conversations(holder: StoreHolder, session_id: str) -> tuple[list
         [r for r in rows if r["session_id"] == session_id and r["active"] and r["role"] != "session_meta"],
         session_id=session_id,
         include_ancestors=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)
-    display_history = _rows_to_conversation(holder,
-        _dedupe_display_generations(holder, rows, drop_removed=True), session_id=session_id,
+    display_rows = _dedupe_display_generations(holder, rows, drop_removed=True)
+    display_history = _rows_to_conversation(holder, display_rows, session_id=session_id,
         include_ancestors=True, repair_alternation=False, include_row_ids=True)
-    return model_history, display_history
+    if not with_ancestor_prefix:
+        return model_history, display_history
+    # Use row origin, not the length of the alternation-repaired model history.
+    if len(session_ids) <= 1:
+        return model_history, display_history, []
+    ancestor_ids = {int(row["id"]) for row in display_rows if row["session_id"] != session_id and row["id"] is not None}
+    # Keep mutable JSON independent, as it was when these were separate reads.
+    prefix = [{k: copy.deepcopy(v) if isinstance(v, (dict, list)) else v
+               for k, v in message.items() if k != "_row_id"}
+              for message in display_history if message.get("_row_id") in ancestor_ids]
+    return model_history, display_history, prefix
 
 
 def _resume_lineage_ids(holder: ReadHolder, session_id: str) -> list[str]:

@@ -634,8 +634,9 @@ class SQLiteMessageRepository:
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            model, display = get_resume_conversations(holder, session_id)
-        return ResumeConversations(model=_conversation(model), display=_conversation(display))
+            model, display, prefix = get_resume_conversations(holder, session_id, with_ancestor_prefix=True)
+        return ResumeConversations(model=_conversation(model), display=_conversation(display),
+                                   ancestor_prefix=_conversation(prefix))
 
     def assert_resume_safe(self, session_id: SessionId, *, max_messages: int, tip_only: bool = False) -> int:
         holder = self._store.holder()

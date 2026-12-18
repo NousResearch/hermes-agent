@@ -604,6 +604,7 @@ class ConversationRequest:
 # Replay dict keys after role, content and the born-durable marker, in emission order, with the record field each maps to.
 # The dict is serialised into provider requests, so the order is part of the contract; ``_tool_call_uid`` follows the per-row columns, where a result row's uid resolved at read time goes.
 _CONVERSATION_KEYS: tuple[tuple[str, str], ...] = (
+    ("_projected_orphan", "projected_orphan"),
     ("_db_row_snapshot", "db_row_snapshot"),
     ("_row_id", "row_id"),
     ("message_uid", "message_uid"),
@@ -703,6 +704,7 @@ class ConversationMessage:
     unnamed_durable_rows: Optional[int] = None
     retired_durable_rows: Optional[JsonValue] = None
     db_persisted: bool = True
+    projected_orphan: bool = False
     _tool_call_uid_stored: bool = field(default=False, repr=False, compare=False)
 
     def as_openai_message(self) -> dict[str, JsonValue]:
@@ -1233,6 +1235,18 @@ class MessageRepository(Protocol):
 
     def deactivate_messages_by_display_kind(self, session_id: SessionId, display_kind: str) -> int:
         """Mark every active row of the session with ``display_kind`` rewound; returns the rows changed."""
+        ...
+
+    def pending_reply_holds(self, session_id: SessionId) -> tuple[tuple[str, str], ...]:
+        """Distinct (turn_id, admission_id) addresses of silence-owned pending rows, without bodies."""
+        ...
+
+    def settle_reply_visibility(self, session_id: SessionId, message_id: MessageId | None, *, turn_id: str, hidden: bool) -> bool:
+        """Settle hold-owned assistant rows of this exact turn (all when message_id is None).
+
+        Preserve content, model sidecars and unrelated metadata. False on a stale
+        turn, inactive row or different session; never search by reply text.
+        """
         ...
 
     def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: str, display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:

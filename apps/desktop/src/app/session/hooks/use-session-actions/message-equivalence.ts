@@ -15,6 +15,7 @@ import { persistedTurnsEquivalent } from './pending-turn-identity'
 //   serverRowSpan — backend rows the folded message covers; the older-page offset
 //                   accounting reads it, the transcript never paints it
 //   submissionId — a stored prompt's send id; hydration sets it with the compared rowId
+//   submissionIds — a batched prompt row's send ids; set with submissionId
 //   resolvedError — paint-only (error-cards.ts derives it at render); never in session state
 //
 // If your new field affects what the user sees in the transcript, add it to
@@ -67,7 +68,7 @@ const COMPARED_FIELDS = [
   'durationS'
 ] as const
 
-const IGNORED_FIELDS = ['attachmentRefs', 'parts', 'resolvedError', 'serverRowSpan', 'submissionId'] as const
+const IGNORED_FIELDS = ['attachmentRefs', 'parts', 'resolvedError', 'serverRowSpan', 'submissionId', 'submissionIds'] as const
 
 // Compile-time check: every ChatMessagePart discriminant must be handled by
 // chatPartsEquivalent. If @assistant-ui adds a new part type, this fails tsc.

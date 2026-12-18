@@ -379,6 +379,32 @@ def test_a_full_pool_still_settles_a_deadline(tmp_path):
     assert len(events) == 1 and events[0]["results"][0]["subagent_id"] == sid, events
 
 
+def test_a_late_give_up_cannot_consume_a_new_stop_of_the_same_child(tmp_path):
+    import agent.subagents.auto_resume as ar
+    from tests.tools.test_delegate_auto_resume import _settled
+
+    _enable()
+    parent, dispatched = _parent(), []
+    sid, original = _silent_stop(tmp_path, parent)
+    _deadline(1)
+    give_up = ar._give_up
+
+    def retry_before_settlement(record, reason):
+        with patch("run_agent.AIAgent", side_effect=_AlwaysLimited()):
+            assert ar.tick(_scheduler(parent, dispatched), capacity=1) == [sid]
+            _settled(dispatched[0])
+        return give_up(record, reason)
+
+    later = time.time() + 120
+    with patch.object(ar, "_give_up", side_effect=retry_before_settlement):
+        ar.tick(_scheduler(parent, dispatched), capacity=0, now=later)
+    assert _events(original) == []
+    assert _ledger(parent, f"{original}:auto:{sid}") is None
+    ar.tick(_scheduler(parent, dispatched), capacity=0, now=later)
+    assert _ledger(parent, f"{dispatched[0]}:auto:{sid}") == ("failed", "pending")
+    assert len(_events(dispatched[0])) == 1
+
+
 def test_a_give_up_interrupted_before_its_commit_reports_once_on_a_later_tick(tmp_path):
     """The gave-up mark and the replayable failure commit together: a failure between them loses neither, and the
     retry neither repeats nor drops the one report (its row stays pending for restart replay until acked)."""
@@ -548,6 +574,22 @@ def _no_commits(path):
         assert {p: os.stat(p).st_mtime_ns for p in stamps} == stamps
     finally:
         conn.close()
+
+
+def test_a_pruned_unit_does_not_leave_a_child_owed_on_every_disabled_tick(tmp_path):
+    from agent.subagents.auto_resume import NO_COMPLETION_ROUTE, tick
+    _enable()
+    parent = _parent()
+    sid, unit = _silent_stop(tmp_path, parent)
+    _sql(parent, "DELETE FROM async_delegations WHERE delegation_id=?", (unit,))
+    _turn_off()
+    assert tick(_scheduler(parent, []), capacity=0) == []
+    record = _db_rows(parent)[sid][2]
+    assert record["auto_gave_up"] and NO_COMPLETION_ROUTE in record["auto_note"]
+    with _no_commits(_store_path(parent)):
+        assert tick(_scheduler(parent, []), capacity=0) == []
+    assert _ledger(parent, f"{unit}:auto:{sid}") is None
+    assert _events(unit) == []
 
 
 def test_a_disabled_tick_with_nothing_owed_never_writes_the_store(tmp_path):

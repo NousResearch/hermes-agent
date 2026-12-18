@@ -180,7 +180,7 @@ setting is no longer a separate switch.
 | **Stderr** | 10 KB | Included in output on non-zero exit for debugging |
 | **Tool calls** | 50 per execution | Error returned when limit reached |
 
-All limits are configurable via `config.yaml`:
+The table shows defaults. The tool description shows the limits in effect when Hermes builds it. After editing the limits, start a new session to refresh that description. Execution uses the current configuration. Use a positive integer for the timeout because local and remote kernels handle zero differently. Set both limits in `config.yaml`:
 
 ```yaml
 # In ~/.hermes/config.yaml
@@ -235,7 +235,7 @@ When a script fails, the agent receives structured error information:
 - **Non-zero exit code**: stderr is included in the output so the agent sees the full traceback
 - **Timeout**: Script is killed and the agent sees `"Script timed out after 300s and was killed."`
 - **Interruption**: If the user sends a new message during execution, the script is terminated and the agent sees `[execution interrupted — user sent a new message]`
-- **Tool call limit**: When the 50-call limit is hit, subsequent tool calls return an error message
+- **Tool call limit**: Calls beyond the limit (default 50) return an error without running. The first such refusal also appears in `tool_errors`, even if the script finishes normally. `tool_calls_made` counts only dispatched calls. Check for incomplete results and continue with the remaining work in a new cell.
 
 The response always includes `status` (success/error/timeout/interrupted), `output`, `tool_calls_made`, and `duration_seconds`.
 

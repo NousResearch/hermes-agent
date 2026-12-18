@@ -40,8 +40,9 @@ from hermes_cli.dashboard_auth.request_utils import (
 
 _log = logging.getLogger(__name__)
 
-# Prefix-matched bypass list: auth bootstrap routes and static asset mounts. ``/assets/`` with
-# the trailing slash matches ``/assets/foo.css`` but not ``/assetsleak``.
+# Bypass list: auth bootstrap routes and static asset mounts. An entry ending in ``/`` is a
+# subtree (``/assets/`` matches ``/assets/foo.css`` but not ``/assetsleak``); every other entry is
+# one page matched exactly, so ``/login`` does not also exempt ``/loginX`` or ``/login/x``.
 _GATE_PUBLIC_PREFIXES: tuple[str, ...] = (
     "/auth/login", "/auth/callback", "/auth/native/authorize", "/auth/native/token",
     "/auth/native/refresh", "/auth/password-login", "/auth/logout", "/login",
@@ -61,9 +62,9 @@ _GATE_PUBLIC_FILES: frozenset[str] = frozenset({"/apple-touch-icon.png", "/notif
 def _path_is_public(path: str) -> bool:
     """:data:`PUBLIC_API_PATHS` (shared with the legacy middleware) and :data:`_GATE_PUBLIC_FILES`
     matched exactly so ``/api/status`` never exposes ``/api/status/extension``;
-    :data:`_GATE_PUBLIC_PREFIXES` prefix-matched."""
+    :data:`_GATE_PUBLIC_PREFIXES` prefix-matched for ``/``-terminated entries, exact otherwise."""
     return path in PUBLIC_API_PATHS or path in _GATE_PUBLIC_FILES or any(
-        path == p or path.startswith(p) for p in _GATE_PUBLIC_PREFIXES)
+        path.startswith(p) if p.endswith("/") else path == p for p in _GATE_PUBLIC_PREFIXES)
 
 
 def _safe_next_target(request: Request) -> str:

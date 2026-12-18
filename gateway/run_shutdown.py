@@ -170,18 +170,16 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
 
     @staticmethod
     def _running_cron_job_count() -> int:
-        # The FULL work aggregate, not _running_agent_count(): cron jobs run on the scheduler's own thread
-        # pool and API-server runs live on the adapter, both outside _running_agents (the #60432 blind
-        # spot), so counting agents alone let a suspend land mid-cron-job. Fail-AWAKE: the drain counters
-        # (_active_cron_job_count/_active_api_run_count) swallow exceptions to 0, unsafe for a suspend
-        # predicate, so an unreadable source counts as work (sentinel 1); so does a socket fire being claimed.
+        # Cron runs outside the chat registry. Suspend must also count jobs being claimed;
+        # let read errors reach its fail-awake guard rather than returning zero like drain.
         from cron.scheduler import get_running_job_ids
-        return len(get_running_job_ids()) + GatewayShutdownMixin._cron_fire_admissions()
+        return GatewayShutdownMixin._with_cron_fire_admissions(lambda: len(get_running_job_ids()))
 
     @staticmethod
-    def _cron_fire_admissions() -> int:
-        fires = sys.modules.get("gateway.cron_fire")  # not loaded = no fire admitted
-        return fires.admissions_in_flight() if fires is not None else 0
+    def _with_cron_fire_admissions(read_runs: Callable[[], int]) -> int:
+        """Registry count plus admissions not yet (or no longer) registered, each run once."""
+        fires = sys.modules.get("gateway.cron_fire")
+        return fires.with_admissions(read_runs) if fires is not None else read_runs()
 
     def _active_cron_job_count(self) -> int:
         """Cron jobs currently executing — they run outside ``_running_agents``; 0 if cron can't import.
@@ -749,7 +747,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         with suppress(Exception):  # restart: per profile; a scoped worker of any age outlives it
             from cron.scheduler import get_running_job_details
             if getattr(self, "_restart_requested", False):  # a fire being claimed has no worker yet
-                cron = sum(not run["restart_safe"] for run in get_running_job_details()) + self._cron_fire_admissions()
+                cron = self._with_cron_fire_admissions(
+                    lambda: sum(not run["restart_safe"] for run in get_running_job_details()))
         return (
             self._running_agent_count() + managed_turn_count(self), cron,
             self._active_api_run_count(), self._active_deferred_agent_worker_count(),
@@ -1439,27 +1438,23 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         restart-safe external worker (``_restart_safe_cron_count``), which outlives this process
         either way. Cron runs are counted per profile-scoped run by the scheduler, not by
         subtracting from the bare-ID active count: two profiles can run the same job ID, and one
-        excluded run must not hide the other.
+        excluded run must not hide the other. A fire still being claimed (socket or webhook
+        ``cron_job``) has no scheduler entry yet, so its admission hold counts too.
         """
         non_cron = (
-            self._running_agent_count()
-            + managed_turn_count(self)
-            + self._active_api_run_count()
-            + self._active_deferred_agent_worker_count()
+            self._running_agent_count() + managed_turn_count(self)
+            + self._active_api_run_count() + self._active_deferred_agent_worker_count()
         )
         return (
             max(0, non_cron - self._wedged_chat_agent_count())
             + _active_async_delegation_count()
-            + self._restart_wait_cron_counts()["awaitable"]
+            + self._with_cron_fire_admissions(lambda: self._restart_wait_cron_counts()["awaitable"])
         )
 
     def _describe_active_work(self) -> list:
-        """One dict per in-flight work unit the restart wait is holding for, so an observer
-        (``hermes update``, ``hermes gateway status``) can name it instead of printing a bare count.
+        """Name the units holding up restart. A cron admission has no scheduler job ID yet.
 
-        ``kind`` ∈ ``chat`` (session turn), ``cron`` (job id + external worker pid when the run was handed to a
-        restart-safe scope), ``managed`` (session + worker pid when a worker holds it), ``api`` / ``deferred``
-        (count only). Best-effort: a source that can't be read is omitted, never raises."""
+        Omit unreadable sources. Include worker PIDs where available, never goals or commands."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         now = time.time()
         units: list = []
@@ -1487,6 +1482,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                               "pid": job["worker_pid"] or os.getpid(), "external": bool(job["worker_pid"]),
                               "wedged": job["job_id"] in wedged,
                               "restart_safe": bool(job.get("restart_safe"))})
+        units.extend({"kind": "cron_admission", "pid": os.getpid()} for _ in range(self._with_cron_fire_admissions(int)))
         units.extend(uncounted_runtime_work_units(self))
         for kind, count in (("api", self._active_api_run_count()), ("deferred", self._active_deferred_agent_worker_count())):
             units.extend({"kind": kind, "pid": os.getpid()} for _ in range(count))

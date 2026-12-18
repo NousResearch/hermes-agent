@@ -3,7 +3,8 @@ Svix, Linear, generic), renders payloads into agent prompts, and routes response
 or any gateway platform). Routes live under platforms.webhook.extra.routes: events (header filter),
 secret (REQUIRED; "INSECURE_NO_AUTH" skips validation, loopback only), prompt template, skills,
 deliver/deliver_extra, deliver_only (rendered prompt IS the message), cron_job (fire an existing cron
-job per event; the rendered prompt is transient per-run context; exclusive with deliver_only), mirror_to_session
+job per event; the rendered prompt is transient per-run context; exclusive with deliver_only; 202
+only after the at-most-once fire claim), mirror_to_session
 (opt-in: a delivered response is also written into the target chat's transcript so follow-ups there have
 context). Per-route rate limiting,
 idempotency cache, body-size caps checked before reading. Generic HMAC V2 binds a timestamp for
@@ -14,12 +15,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextvars
 import hashlib
 import hmac
 import json
 import logging
 import os
 import re
+import sqlite3
 import subprocess
 import time
 import uuid
@@ -37,11 +40,13 @@ except ImportError:
     AIOHTTP_AVAILABLE = False
     web = None  # type: ignore[assignment]
 
+from gateway import cron_fire
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import secrets_match, timestamp_fresh
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
+from gateway.platforms.webhooks import receipts
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
 from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
 from gateway.platforms.webhook_mcp_events import (
@@ -210,6 +215,41 @@ def _json_error(message: str, status: int) -> web.Response:
     return web.json_response({"error": message}, status=status)
 
 
+# Public body for cron_job admission failures. Keep generic: do not echo job
+# lookup errors, pause reasons, or per-run prompt context to the producer.
+_CRON_JOB_UNAVAILABLE = "Cron job is not available"
+_CRON_TRIGGER_RETRY_AFTER = "60"
+_CRON_DRAIN_REFUSAL = "the gateway is draining; nothing ran and a retry is processed"
+# A repeat of a delivery whose first copy is still in flight: retry once that copy has settled.
+_IN_PROGRESS_RETRY_AFTER = "5"
+
+
+# Failures that land nothing: refusals a target gives before any part of a message lands, and the
+# connection failures ``BasePlatformAdapter._send_with_retry`` already re-sends as never-delivered. Any
+# other failed send (a read timeout, a split message whose first chunks went out, an unclassified error)
+# may already be visible at the target.
+_SEND_REFUSED_KINDS = frozenset({"too_long", "bad_format", "forbidden", "not_found", "rate_limited", "transient"})
+
+
+def _not_sent(error: str) -> SendResult:
+    """A delivery this adapter refused itself, before any send was attempted."""
+    return SendResult(success=False, error=error, raw_response={"nothing_sent": True})
+
+
+def _send_may_have_landed(result: SendResult) -> bool:
+    """Whether a failed direct delivery may still have reached its target, so its claim must stay held."""
+    raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+    if raw.get("nothing_sent"):
+        return False
+    # partial_overflow: earlier chunks of a split send landed; ambiguous: the ack was lost.
+    if raw.get("partial_overflow") or raw.get("ambiguous") or result.message_id or result.continuation_message_ids:
+        return True
+    if result.retryable:  # the adapter's "never left" signal (e.g. a connect timeout)
+        return False
+    from gateway.platforms.base import classify_send_error
+    return (result.error_kind or classify_send_error(None, result.error or "")) not in _SEND_REFUSED_KINDS
+
+
 def check_webhook_requirements() -> bool:
     """Check if webhook adapter dependencies are available."""
     return AIOHTTP_AVAILABLE
@@ -279,11 +319,18 @@ class WebhookAdapter(BasePlatformAdapter):
         self._delivery_info_created: dict[str, float] = {}
         self._delivery_info_order: deque[tuple[float, str]] = deque()
         self.gateway_runner = None  # set externally; needed for cross-platform delivery
-        # Idempotency is scoped to the authenticated route and routed profile: provider delivery
-        # IDs are not globally unique across unrelated webhook endpoints.
-        self._seen_deliveries: dict[_WebhookDeliveryIdentity, float] = {}
-        self._idempotency_ttl: int = 3600  # 1 hour
-        self._seen_deliveries_next_prune_at: float = 0.0
+        self._idempotency_ttl: int = 3600  # 1 hour: how long a delivery's reply destination is kept
+        # Durable receipts (webhooks/receipts.py): the claim that dedupes non-ledger routes across
+        # restarts, and the delivery history `hermes webhook history` shows.
+        from hermes_constants import get_hermes_home
+        self._receipts = receipts.WebhookReceipts(receipts.receipts_path(get_hermes_home()), float(
+            extra.get("receipt_retention_days", receipts.DEFAULT_RETENTION_DAYS)))
+        # Failed tries of one delivery before its next retry is answered as a terminal failure; 0 = unbounded.
+        self._max_delivery_attempts: int = int(extra.get("max_delivery_attempts", 0))
+        # cron_job deliveries in flight: strong refs teardown never cancels (the gateway drain counts them).
+        self._cron_deliveries: set[asyncio.Future] = set()
+        # Answer filings and claim give-backs in flight (a few ms of SQLite each): teardown never cancels them.
+        self._receipt_work: set[asyncio.Future] = set()
         self._rate_counts: dict[str, deque[float]] = {}  # per-route hit timestamps in a fixed window
         self._rate_limit: int = int(extra.get("rate_limit", 30))  # per minute
         self._max_body_bytes: int = int(extra.get("max_body_bytes", 1_048_576))  # 1MB
@@ -330,6 +377,13 @@ class WebhookAdapter(BasePlatformAdapter):
         self._reload_dynamic_routes()
         for name, route in self._routes.items():
             self._validate_route(name, route)
+        if not is_reconnect:  # claims a previous process left mid-flight: give back or quarantine
+            try:
+                if released := await asyncio.to_thread(self._receipts.recover_abandoned):
+                    logger.info("[webhook] %d delivery claim(s) left unadmitted by the previous gateway were "
+                                "given back; a resend of them is processed", released)
+            except sqlite3.Error:
+                logger.warning("[webhook] Could not recover unfinished delivery claims", exc_info=True)
         # client_max_size enforces the cap on every read path, including chunked bodies without
         # Content-Length that bypass the header check.
         app = web.Application(client_max_size=self._max_body_bytes)
@@ -363,6 +417,7 @@ class WebhookAdapter(BasePlatformAdapter):
             await self._runner.cleanup()
             self._runner = None
         self._mark_disconnected()
+        self._receipts.close()  # after the flush above: buffered events filed their receipts
         logger.info("[webhook] Disconnected")
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
@@ -410,15 +465,6 @@ class WebhookAdapter(BasePlatformAdapter):
                 self._delivery_info.pop(key, None)
                 created.pop(key, None)
 
-    def _prune_seen_deliveries(self, now: float) -> None:
-        """Occasionally prune expired delivery IDs without scanning every POST."""
-        if now < self._seen_deliveries_next_prune_at:
-            return
-        cutoff = now - self._idempotency_ttl
-        for k in [k for k, t in self._seen_deliveries.items() if t < cutoff]:
-            self._seen_deliveries.pop(k, None)
-        self._seen_deliveries_next_prune_at = now + min(60.0, max(1.0, self._idempotency_ttl / 10))
-
     def _record_rate_limit_hit(self, route_name: str, now: float) -> bool:
         """Return True if route is still within limit after recording this hit."""
         if not isinstance(window := self._rate_counts.get(route_name), deque):
@@ -431,16 +477,79 @@ class WebhookAdapter(BasePlatformAdapter):
         window.append(now)
         return True
 
-    def _record_delivery_id(self, identity: _WebhookDeliveryIdentity, now: float) -> bool:
-        """Return True when this route/profile-qualified delivery should be processed."""
-        if (seen_at := self._seen_deliveries.get(identity)) is not None and now - seen_at < self._idempotency_ttl:
-            return False
-        if seen_at is not None:
-            self._seen_deliveries.pop(identity, None)
-        self._seen_deliveries[identity] = now
-        if len(self._seen_deliveries) > max(self._rate_limit * 2, 128):
-            self._prune_seen_deliveries(now)
+    async def _record_delivery_id(self, identity: _WebhookDeliveryIdentity, now: float,
+                                  receipt: receipts.DeliveryReceipt, event_type: str,
+                                  max_attempts: int = 0) -> bool | receipts.Exhausted:
+        """Durably claim this route/profile-qualified delivery (``pending``); False when a claim already
+        holds it, even one a previous gateway process filed. The claim row id rides on *receipt* so the
+        final answer settles it. A failed receipts write raises: the caller answers 5xx and the provider
+        retries. Cancelled while the worker thread commits, the claim it takes is let go once it lands,
+        so the provider's retry retakes it instead of waiting on a request that no longer exists."""
+        claim = asyncio.ensure_future(asyncio.to_thread(self._receipts.claim, identity, event_type, now, max_attempts,
+                                                        receipt.owner))
+        try:
+            row_id = await asyncio.shield(claim)
+        except asyncio.CancelledError:
+            claim.add_done_callback(self._let_go_of_claim)
+            raise
+        if row_id is None or isinstance(row_id, receipts.Exhausted):
+            return row_id or False
+        receipt.claim_row = row_id
         return True
+
+    def _let_go_of_claim(self, claim: asyncio.Future) -> None:
+        if not claim.cancelled() and claim.exception() is None and isinstance(claim.result(), int):
+            self._receipts.let_go([claim.result()])
+
+    async def _hand_off(self, row_ids, reason: str = "") -> bool:
+        """Durably mark held claims ``handoff`` right before an effect that must not run twice. False when
+        a claim is no longer this generation's: the effect must not start."""
+        return await asyncio.to_thread(self._receipts.handoff, row_ids, reason)
+
+    def _drop_claim(self, receipt: Optional[receipts.DeliveryReceipt], why: str) -> None:
+        """A request that ends without filing its answer (cancelled, storage error). An effect that may
+        have started leaves the claim to be quarantined; otherwise nothing was attempted, so the claim
+        is given back without counting toward ``max_delivery_attempts``."""
+        if receipt is None or receipt.claim_row is None or receipt.buffered:
+            return
+        if receipt.effect_started:
+            self._receipts.let_go([receipt.claim_row])
+            return
+        self._abandon_claims([receipt.claim_row], why)
+
+    def _abandon_claims(self, rows, why: str) -> None:
+        """Give back claims whose work was dropped before any effect, off the cancelled caller. The
+        store holds each until its write lands, so a repeat meanwhile is told to retry."""
+        self._start_untorn(self._abandon_rows(tuple(rows), why), self._receipt_work)
+
+    async def _abandon_rows(self, rows, why: str) -> None:
+        for row in rows:
+            try:
+                await asyncio.to_thread(self._receipts.abandon, row, why)
+            except sqlite3.Error:  # kept by the store and landed on its next claim
+                logger.warning("[webhook] Could not give back delivery claim %s yet", row)
+
+    async def _replay_response(self, identity: _WebhookDeliveryIdentity, route_name: str) -> web.Response:  # ty: ignore[missing-union-attribute]
+        """Answer a repeat of a claimed non-ledger delivery with the receipt it already has, never a second
+        effect. While its first copy is still in flight it is a retryable 503 (``in_progress``): that copy
+        can still fail, and a success answer here would make the sender drop the delivery. A cron run
+        or handoff a previous gateway started and never finished answers ``quarantined``."""
+        prior = await asyncio.to_thread(self._receipts.replay, identity)
+        outcome = prior.get("outcome") if prior else None
+        if prior is None or outcome == receipts.IN_PROGRESS:
+            logger.info("[webhook] Delivery %s on route %s is still in flight; asking the sender to retry",
+                        identity.delivery_id, route_name)
+            return web.json_response({"status": receipts.IN_PROGRESS, "retryable": True,  # ty: ignore[missing-union-attribute]
+                                      "delivery_id": identity.delivery_id}, status=503,
+                                     headers={"Retry-After": _IN_PROGRESS_RETRY_AFTER})
+        status = receipts.QUARANTINED if outcome == receipts.QUARANTINED else "duplicate"
+        if status == receipts.QUARANTINED:
+            logger.warning("[webhook] Quarantined delivery %s on route %s: a previous gateway started it and "
+                           "stopped before it finished; not running it again", identity.delivery_id, route_name)
+        else:
+            logger.info("[webhook] Skipping duplicate delivery %s on route %s", identity.delivery_id, route_name)
+        return web.json_response({"status": status, "delivery_id": identity.delivery_id, "receipt": prior},  # ty: ignore[missing-union-attribute]
+                                 status=200)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": chat_id, "type": "webhook"}
@@ -653,6 +762,9 @@ class WebhookAdapter(BasePlatformAdapter):
                 result = await self._direct_deliver(prompt, delivery)
         except Exception:
             logger.exception("[webhook] direct-deliver failed route=%s delivery=%s", route_name, delivery_id)
+            # The send may have reached the target: keep the claim so a retry cannot post it twice.
+            receipt = receipts.current()
+            receipt.outcome_unknown, receipt.reason = True, "delivery outcome unknown (send raised)"
             return web.json_response(failed, status=502)
         if result.success:
             return web.json_response({"status": "delivered", "route": route_name, "target": delivery["deliver"],
@@ -660,39 +772,226 @@ class WebhookAdapter(BasePlatformAdapter):
         # Target rejected it — 502 with a generic error (don't leak adapter detail).
         logger.warning("[webhook] direct-deliver target rejected route=%s target=%s error=%s", route_name,
                        delivery["deliver"], result.error)
+        receipt = receipts.current()
+        if _send_may_have_landed(result):  # a timeout or a partial split send: a retry would post it twice
+            receipt.outcome_unknown = True
+            receipt.reason = f"delivery outcome unknown: {result.error or 'no detail'}"
+        else:
+            receipt.reason = f"target rejected the message: {result.error or 'no detail'}"
         return web.json_response(failed, status=502)
 
-    def _handle_cron_trigger(self, prompt: str, route_config: dict, route_name: str, event_type: str,
-                             delivery_id: str, profile: Optional[str] = None) -> web.Response:
+    def _cron_trigger_unavailable(self) -> web.Response:  # ty: ignore[missing-union-attribute]
+        """Retryable public refusal: the producer must not treat this delivery as consumed."""
+        return web.json_response(  # ty: ignore[missing-union-attribute]
+            {"error": _CRON_JOB_UNAVAILABLE},
+            status=503,
+            headers={"Retry-After": _CRON_TRIGGER_RETRY_AFTER},
+        )
+
+    async def _mark_cron_run_started(self, row_id: int, receipt: receipts.DeliveryReceipt, delivery_id: str) -> bool:
+        try:
+            marked = await asyncio.to_thread(self._receipts.start_run, row_id, receipt.ref)
+        except sqlite3.Error:
+            logger.warning("[webhook] Could not record the cron run start for delivery %s", delivery_id, exc_info=True)
+            marked = False
+        receipt.reason = receipts.RUN_PENDING if marked else "cron run not started: its start could not be recorded"
+        return marked
+
+    async def _admit_cron_job(self, job_ref: str, route_name: str, profile,
+                              receipt: receipts.DeliveryReceipt) -> Optional[dict]:
+        """The claimed job snapshot, or None when the job was not admitted (nothing fired)."""
+        try:
+            from tools.cronjob_tools import admit_job_for_event
+            # The job store belongs to the ROUTED profile, not the gateway's default home;
+            # to_thread copies contextvars so the scope follows.
+            with self._profile_scope(profile):
+                admitted = await asyncio.to_thread(admit_job_for_event, job_ref)
+        except Exception:
+            logger.exception("[webhook] cron-trigger admission failed job=%s route=%s", job_ref, route_name)
+            receipt.reason = "cron admission raised"
+            return None
+        # claimed:true without a job snapshot is the claim-exception dict, not admission.
+        if not admitted.get("claimed") or not isinstance(admitted.get("job"), dict):
+            logger.warning("[webhook] cron-trigger job=%s route=%s not admitted: %s", job_ref, route_name,
+                           admitted.get("error"))
+            receipt.reason = str(admitted.get("error") or "")  # local history only, never the response
+            return None
+        return admitted["job"]
+
+    async def _handle_cron_trigger(self, prompt: str, route_config: dict, route_name: str, event_type: str,
+                                   delivery_id: str, profile: Optional[str] = None) -> web.Response:
         """cron_job: fire an EXISTING cron job on this event instead of starting a webhook agent session.
+
         The rendered prompt is transient per-run context (same rail as ``cronjob(action='run', prompt=...)``);
-        the job's own prompt, skills, model and delivery apply. Same auth/rate-limit/filter/script/idempotency
-        pipeline as agent routes; 202 immediately, the run happens on a worker thread."""
+        the job's own prompt, skills, model and delivery apply. Same auth/rate-limit/filter/script pipeline
+        as agent routes. 202 is returned only after the at-most-once fire claim is acquired under the
+        routed profile; the delivery ID is consumed at that same moment. A later worker runs the claimed
+        snapshot without claiming again. Unknown/unrunnable/busy targets are 503, and filing that answer
+        releases the delivery's receipt claim so the producer's retry is processed. There is no second fire queue.
+        """
         job_ref = str(route_config["cron_job"])
+        receipt = receipts.current()
+        receipt.ref = f"cron_job:{job_ref}"
         event_context = (f"This run was triggered by webhook event '{event_type}' on route '{route_name}' "
                          f"(not the schedule).\n\n{prompt}")
         logger.info("[webhook] cron-trigger event=%s route=%s job=%s delivery=%s", event_type, route_name, job_ref,
                     delivery_id)
+        accepted = web.json_response({"status": "accepted", "route": route_name, "cron_job": job_ref,  # ty: ignore[missing-union-attribute]
+                                      "event": event_type, "delivery_id": delivery_id}, status=202)
+        release = cron_fire.hold_admission(self.gateway_runner)
+        if release is None:  # the drain fence is up: refused retryably, the claim given back uncounted
+            logger.info("[webhook] cron-trigger job=%s route=%s refused: the gateway is draining", job_ref, route_name)
+            if receipt.claim_row is not None:
+                await self._abandon_unrun(receipt, _CRON_DRAIN_REFUSAL)
+            return self._cron_trigger_unavailable()
+        if receipt.claim_row is not None:  # the answer is filed before the run may overwrite it
+            receipt.filed = asyncio.Event()
+        # A worker, not this request, owns the delivery from the run-start mark on: a request cut
+        # short there cannot strand a marked run or an admitted job's fire claim. The delivery is a
+        # cron fire to the gateway's drain from this moment until its run ends (or it unwinds unrun).
+        admission: asyncio.Future = asyncio.get_running_loop().create_future()
+        requester_gone = asyncio.Event()
+        handoff = {"release": release, "detached": False}
+        # Once admission claims the job, the 202 is true and the job runs exactly once.
+        worker = self._start_untorn(self._own_cron_delivery(
+            job_ref, route_name, profile, receipt, delivery_id, event_context, admission, requester_gone,
+            accepted, handoff), self._cron_deliveries)
+        worker.add_done_callback(lambda _w: None if handoff["detached"] else release())
+        try:
+            admitted = await asyncio.shield(admission)
+        except asyncio.CancelledError:
+            receipts.CURRENT.set(None)  # the worker files this delivery's answer; the request drops nothing
+            requester_gone.set()
+            raise
+        return accepted if admitted else self._cron_trigger_unavailable()
 
-        async def _fire_cron_job() -> None:
+    def _start_untorn(self, work, owned: set) -> asyncio.Future:
+        """Run *work* where adapter teardown cannot cancel it: a task cancelled before its first tick
+        never enters its ``finally``, so a filing or claim give-back cut there would strand its claim and
+        leave a cron run waiting on ``filed`` forever. Teardown cancels only a shielded tracker, so it
+        stays bounded; *owned* keeps the strong ref."""
+        worker = asyncio.ensure_future(work)
+        owned.add(worker)
+        worker.add_done_callback(owned.discard)
+        tracker = asyncio.ensure_future(self._await_untorn(worker))
+        self._background_tasks.add(tracker)
+        tracker.add_done_callback(self._background_tasks.discard)
+        return worker
+
+    @staticmethod
+    async def _await_untorn(worker: asyncio.Future) -> None:
+        """The adapter's bounded view of untorn work: cancelling this leaves the work running."""
+        await asyncio.shield(worker)
+
+    async def _own_cron_delivery(self, job_ref: str, route_name: str, profile, receipt: receipts.DeliveryReceipt,
+                                 delivery_id: str, event_context: str, admission: asyncio.Future,
+                                 requester_gone: asyncio.Event, accepted: web.Response,  # ty: ignore[missing-union-attribute]
+                                 handoff: dict) -> None:
+        """Mark the run started, admit the job, then run it once its answer is filed. Owned by the
+        adapter, so the request ending early changes only who files the answer: before admission
+        nothing fires (the run mark is cleared and the claim given back); after it, the job runs.
+        Adapter teardown does not cancel this, so a claimed job is never answered 202 and left unrun."""
+        row_id = receipt.claim_row
+        claimed_job = None
+        try:
+            # The run's progress rides on the claim so a restart can tell it was cut short. It must read
+            # "run started" durably before the job is claimed or acked: a run nobody recorded would replay
+            # as a plain duplicate. A write that fails refuses retryably with nothing claimed or fired, and
+            # gives this claim generation back uncounted: no attempt was made, so a cap of one still retries.
+            if row_id is not None and not await self._mark_cron_run_started(row_id, receipt, delivery_id):
+                await self._abandon_unrun(receipt, receipt.reason)
+            elif requester_gone.is_set():
+                if row_id is not None:
+                    self._receipts.abandon_run(row_id)
+                    await self._abandon_unrun(receipt, "the request ended before cron admission; nothing ran")
+                return
+            elif cron_fire.refuses_new_fires(self.gateway_runner):  # a stop began while the run mark was written
+                if row_id is not None:
+                    self._receipts.abandon_run(row_id)
+                    await self._abandon_unrun(receipt, _CRON_DRAIN_REFUSAL)
+            else:
+                claimed_job = await self._admit_cron_job(job_ref, route_name, profile, receipt)
+                if claimed_job is None and row_id is not None:
+                    self._receipts.abandon_run(row_id)  # never fired: the 503's receipt gives the claim back
+        finally:
+            if not admission.done():
+                admission.set_result(claimed_job is not None)
+        if row_id is not None:
+            answer = accepted if claimed_job is not None else self._cron_trigger_unavailable()
             try:
-                from tools.cronjob_tools import execute_job_for_event
-                # The job store (cron/jobs.json) and the run belong to the ROUTED profile, not the gateway's
-                # default home; to_thread copies contextvars so the scope follows. A cron job is a full agent
-                # run (minutes) — keep it off the gateway event loop.
-                with self._profile_scope(profile):
-                    result = await asyncio.to_thread(execute_job_for_event, job_ref, event_context)
-                if not result.get("success"):
-                    logger.warning("[webhook] cron-trigger job=%s route=%s did not complete cleanly: %s", job_ref,
-                                   route_name, result.get("error"))
-            except Exception:
-                logger.exception("[webhook] cron-trigger failed job=%s route=%s", job_ref, route_name)
+                await self._cron_answer_filed(receipt, requester_gone, answer)
+            except asyncio.CancelledError:  # only the loop itself ending gets here: the job never runs, so
+                self._receipts.abandon_run(row_id)  # a repeat reads an unfinished run, not one still running
+                raise
+        if claimed_job is not None:
+            await self._run_admitted_cron_job(claimed_job, job_ref, route_name, profile, row_id, delivery_id,
+                                              event_context, handoff)
 
-        task = asyncio.create_task(_fire_cron_job())
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
-        return web.json_response({"status": "accepted", "route": route_name, "cron_job": job_ref, "event": event_type,
-                                  "delivery_id": delivery_id}, status=202)
+    async def _abandon_unrun(self, receipt: receipts.DeliveryReceipt, why: str) -> None:
+        """Give back a cron delivery's claim before anything was admitted or fired. Flagged first, so
+        whoever files the 503 leaves the row to ``abandon`` instead of counting a failed attempt."""
+        receipt.abandoned = True
+        await self._abandon_rows([receipt.claim_row], why)
+
+    async def _cron_answer_filed(self, receipt: receipts.DeliveryReceipt, requester_gone: asyncio.Event,
+                                 answer: web.Response) -> None:  # ty: ignore[missing-union-attribute]
+        """Wait until the request files its answer, or file it here when the request ended first."""
+        filed = asyncio.ensure_future(receipt.filed.wait())  # ty: ignore[missing-union-attribute]
+        gone = asyncio.ensure_future(requester_gone.wait())
+        try:
+            await asyncio.wait({filed, gone}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            filed.cancel()
+            gone.cancel()
+        if receipt.filed.is_set():  # ty: ignore[missing-union-attribute]
+            return
+        try:
+            await receipts.file_receipt(self._receipts, receipt, answer)
+        finally:
+            self._receipts.let_go([receipt.claim_row])
+            receipt.filed.set()  # ty: ignore[missing-union-attribute]
+
+    async def _run_admitted_cron_job(self, claimed_job: dict, job_ref: str, route_name: str, profile,
+                                     row_id: Optional[int], delivery_id: str, event_context: str,
+                                     handoff: dict) -> None:
+        # A cron job is a full agent run (minutes) — keep it off the gateway event loop. The run is
+        # recorded by the same thread, and handing it to the executor commits it: nothing on the loop
+        # can strand a run still queued for a thread or stop one under way. That thread ends the
+        # delivery's drain hold, so a drain waits for the run, queued or running.
+        with self._profile_scope(profile):
+            context = contextvars.copy_context()
+        run = asyncio.get_running_loop().run_in_executor(
+            None, context.run, self._run_and_record_cron_job, claimed_job, job_ref, route_name, row_id,
+            delivery_id, event_context, handoff["release"])
+        handoff["detached"] = True
+        await asyncio.shield(run)
+
+    def _run_and_record_cron_job(self, claimed_job: dict, job_ref: str, route_name: str, row_id: Optional[int],
+                                 delivery_id: str, event_context: str, release=lambda: None) -> None:
+        try:
+            with cron_fire.admitted_run(release, str(claimed_job.get("id") or job_ref)):
+                self._record_cron_run(claimed_job, job_ref, route_name, row_id, delivery_id, event_context)
+        finally:
+            release()
+
+    def _record_cron_run(self, claimed_job: dict, job_ref: str, route_name: str, row_id: Optional[int],
+                         delivery_id: str, event_context: str) -> None:
+        error: Optional[str] = "run raised"
+        try:
+            from tools.cronjob_tools import _run_claimed_job
+            result = _run_claimed_job(claimed_job, event_context)
+            error = None if result.get("success") else str(result.get("error") or "no detail")
+            if error is not None:
+                logger.warning("[webhook] cron-trigger job=%s route=%s did not complete cleanly: %s", job_ref,
+                               route_name, error)
+        except Exception:
+            logger.exception("[webhook] cron-trigger failed job=%s route=%s", job_ref, route_name)
+        if row_id is None:
+            return
+        try:
+            self._receipts.finish_run(row_id, error)
+        except sqlite3.Error:
+            logger.warning("[webhook] Could not record the cron run for delivery %s", delivery_id, exc_info=True)
 
     def _resolve_route(self, request: web.Request) -> tuple[str, Optional[dict], Any, Optional[web.Response]]:
         """Route + profile lookup for a POST; ``(route_name, route_config, profile, error_response)``."""
@@ -733,8 +1032,85 @@ class WebhookAdapter(BasePlatformAdapter):
             logger.warning("[webhook] Skill loading failed: %s", e)
         return prompt
 
+    @staticmethod
+    def _gave_up_response(identity: _WebhookDeliveryIdentity, exhausted: receipts.Exhausted) -> web.Response:  # ty: ignore[missing-union-attribute]
+        """The terminal 200 for a delivery that failed ``max_delivery_attempts`` times, so the provider stops
+        retrying it. Recovery is a resend under a fresh delivery id."""
+        return web.json_response({"status": "failed", "terminal": True, "attempts": exhausted.attempts,  # ty: ignore[missing-union-attribute]
+                                  "delivery_id": identity.delivery_id}, status=200)
+
     async def _handle_webhook(self, request: web.Request) -> web.Response:
-        """POST /webhooks/{route_name} — receive and process a webhook event."""
+        """POST /webhooks/{route_name} — receive and process a webhook event, then file its receipt."""
+        # _process_webhook sets the receipt once the delivery is authenticated; awaited directly, so
+        # that set is visible here.
+        token = receipts.CURRENT.set(None)
+        try:
+            response = await self._process_webhook(request)
+            receipt = receipts.CURRENT.get()
+        except sqlite3.Error:
+            logger.exception("[webhook] Delivery storage unavailable for route %s", receipts.current().route)
+            self._drop_claim(receipts.CURRENT.get(), "delivery storage unavailable")
+            return _json_error("Storage unavailable; retry this delivery", 503)
+        except BaseException:  # cancelled (client gone, shutdown) or a bug: the answer is never filed
+            self._drop_claim(receipts.CURRENT.get(), "the request ended before it was handled")
+            raise
+        finally:
+            receipts.CURRENT.reset(token)
+        if receipt is not None and response.status != 429:  # authenticated, and not a flood-shed answer
+            # Cut short here (client gone, shutdown, both at once), the request only stops waiting: the
+            # answer is still filed exactly once, and the claim is let go only after that write landed.
+            await asyncio.shield(self._start_untorn(self._file_answer(receipt, response), self._receipt_work))
+        return response
+
+    async def _file_answer(self, receipt: receipts.DeliveryReceipt, response: web.Response) -> None:  # ty: ignore[missing-union-attribute]
+        """File one delivery's answer, then drop this process's hold on its claim and wake a cron run
+        waiting on it. Until the settle lands the claim stays held, so a repeat is told to retry rather
+        than quarantined, and a run never finishes before the answer that would overwrite its result."""
+        write = asyncio.ensure_future(receipts.file_receipt(self._receipts, receipt, response))
+        try:
+            await asyncio.shield(write)
+        except asyncio.CancelledError:  # adapter teardown: a few ms of SQLite, landed before letting go
+            await asyncio.wait({write})
+            raise
+        finally:
+            if receipt.claim_row is not None and not receipt.buffered:
+                self._receipts.let_go([receipt.claim_row])  # settled, or unsettleable: never stuck in flight
+            if receipt.filed is not None:
+                receipt.filed.set()
+
+    async def _claim_before_dispatch(
+        self, delivery_identity: _WebhookDeliveryIdentity, route_config: dict, receipt: receipts.DeliveryReceipt, now: float,
+    ) -> Optional[web.Response]:  # ty: ignore[missing-union-attribute]
+        """Return an early answer for retries; otherwise reserve this delivery before any effect."""
+        route_name = delivery_identity.route
+        # deliver_only, cron_job and coalesced events act before (or without) a durable admission, so
+        # the ledger cannot dedupe a provider retry or a replayed signed delivery; the durable receipt
+        # claim is their replay defence, across restarts too (main dedupes every route here). A refused
+        # cron admission or a rejected direct delivery answers 5xx, and filing that answer releases the claim.
+        immediate_effect = route_config.get("deliver_only") or route_config.get("cron_job")
+        non_durable = bool(immediate_effect or isinstance(route_config.get("coalesce"), dict))
+        if route_config.get("deliver_only"):
+            receipt.ref = f"deliver:{route_config.get('deliver', 'log')}"
+        if non_durable:
+            max_attempts = int(route_config.get("max_delivery_attempts", self._max_delivery_attempts) or 0)
+            claimed = await self._record_delivery_id(delivery_identity, now, receipt, receipt.event_type, max_attempts)
+            if isinstance(claimed, receipts.Exhausted):
+                logger.info("[webhook] Delivery %s on route %s gave up after repeated failures", delivery_identity.delivery_id,
+                            route_name)
+                receipt.ref = receipts.GAVE_UP_REF
+                return self._gave_up_response(delivery_identity, claimed)
+            if not claimed:
+                return await self._replay_response(delivery_identity, route_name)
+        if immediate_effect:
+            # Both act outside the admission ledger: once the effect may have started, a cut-short
+            # request must never be retried into a second fire or send.
+            if not await self._hand_off([receipt.claim_row], "handed off"):
+                receipt.claim_row = None  # no longer this request's claim: never settle it
+                return await self._replay_response(delivery_identity, route_name)
+            receipt.effect_started = True
+        return None
+
+    async def _process_webhook(self, request: web.Request) -> web.Response:  # ty: ignore[missing-union-attribute]
         route_name, route_config, profile, error_response = self._resolve_route(request)
         if error_response is None:
             raw_body, family, error_response = await self._read_authenticated_body(request, route_name, route_config)
@@ -742,6 +1118,9 @@ class WebhookAdapter(BasePlatformAdapter):
             return error_response
         headers = request.headers
         delivery_id = _delivery_id(family, headers, raw_body)
+        # Authenticated from here on: every answer below is filed as a receipt.
+        receipt = receipts.DeliveryReceipt(route=route_name, profile=profile, delivery_id=delivery_id)
+        receipts.CURRENT.set(receipt)
         # A parked profile is retried, before any delivery id is recorded. The check resolves
         # ``profile_routes`` against the very source admission builds for this delivery.
         from gateway.platforms.webhook_ingress import parked_profile_refusal
@@ -765,11 +1144,17 @@ class WebhookAdapter(BasePlatformAdapter):
         delivery_id = mcp_delivery_id or delivery_id
         event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
                       or payload.get("event_type", "") or payload.get("type", "") or "unknown")
+        # Only a string is an event label. Never bind or serialize a payload subtree into history.
+        receipt.delivery_id = delivery_id
+        receipt.event_type = event_type if isinstance(event_type, str) else "unknown"
+        if not (route_config.get("cron_job") or route_config.get("deliver_only")):  # ty: ignore[missing-union-attribute]
+            # Admitted as an agent run: history follows the profile admission resolves it to.
+            receipt.owner = self._admission_source(route_name, profile, delivery_id).profile or None
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:
-            logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", event_type, route_name,
+            logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", receipt.event_type, route_name,
                          allowed_events)
-            return web.json_response({"status": "ignored", "event": event_type})
+            return web.json_response({"status": "ignored", "event": receipt.event_type})
         if not self._route_processor.route_filters_match(route_config, payload, event_type, request.headers):
             logger.info("[webhook] filtered event=%s route=%s", event_type, route_name)
             return web.json_response({"status": "ignored", "reason": "filter", "route": route_name})
@@ -795,22 +1180,19 @@ class WebhookAdapter(BasePlatformAdapter):
         now = time.time()  # idempotency: skip duplicate deliveries (webhook retries)
         delivery_identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
         coalesce = route_config.get("coalesce")
-        # deliver_only, cron_job and coalesced events act before (or without) a durable admission, so
-        # the ledger cannot dedupe a provider retry or a replayed signed delivery; the route-scoped
-        # in-memory guard is their only replay defence (main dedupes every route here).
-        non_durable = bool(route_config.get("deliver_only") or route_config.get("cron_job")
-                           or isinstance(coalesce, dict))
-        if non_durable and not self._record_delivery_id(delivery_identity, now):
-            logger.info("[webhook] Skipping duplicate delivery %s on route %s", delivery_id, route_name)
-            return web.json_response({"status": "duplicate", "delivery_id": delivery_id}, status=200)
+        early = await self._claim_before_dispatch(delivery_identity, route_config, receipt, now)  # ty: ignore[invalid-argument-type]
+        if early is not None:
+            return early
         if route_config.get("cron_job"):
-            return self._handle_cron_trigger(prompt, route_config, route_name, event_type, delivery_id, profile)
+            return await self._handle_cron_trigger(prompt, route_config, route_name, event_type, delivery_id, profile)
         if route_config.get("deliver_only"):
             return await self._handle_deliver_only(prompt, payload, route_config, route_name, event_type, delivery_id,
                                                    profile)
         if isinstance(coalesce, dict) and self._coalescer.enqueue(
                 route_name=route_name, coalesce=coalesce, payload=payload, event_type=event_type, prompt=prompt,
-                delivery_id=delivery_id, now=now, route_config=route_config, profile=profile):
+                delivery_id=delivery_id, now=now, route_config=route_config, profile=profile,
+                claim_row=receipt.claim_row):
+            receipt.buffered = True  # the batch's admission settles the claim from here
             return web.json_response({"status": "coalesced", "route": route_name, "event": event_type,
                                       "delivery_id": delivery_id}, status=202)
         return await self._dispatch_agent_run(request, route_config, route_name, profile, payload, prompt, event_type,
@@ -833,22 +1215,67 @@ class WebhookAdapter(BasePlatformAdapter):
                                   "delivery_id": delivery_id}, status=202)
 
     def _spawn_agent_run(self, payload: Any, prompt: str, delivery_id: str, now: float, *, route_config: dict,
-                         route_name: str, profile, event_type: str, superseded=()) -> asyncio.Task:
+                         route_name: str, profile, event_type: str, superseded=(), claims=()) -> asyncio.Task:
         """Coalesced-path dispatch (settled timer / disconnect flush): admit the merged event as a task
-        so ``WebhookCoalescer.flush`` can await the hand-off. The HTTP ack for these deliveries was
-        already ``coalesced``: an admission failure is logged and gives back the batch's delivery ids
-        (*superseded* too), so a resend of any of them is processed, not answered as a duplicate."""
+        so ``WebhookCoalescer.flush`` can await the hand-off. The batch's claim rows (*claims*, the newest
+        last) stay ``pending`` until its admission commits, then settle ``accepted``. The superseded
+        deliveries are not in the ledger under their own ids, so they are handed off first: if this
+        process dies mid-admission they are quarantined, never run again. A refused admission gives every
+        claim back, so a resend of any of them is processed; a cancelled task lets go of them (a
+        ``pending`` claim is retaken by the next retry). A batch dropped before its admission was
+        invoked (cancelled mid-handoff, a handoff that could not be marked) made no attempt: its claims
+        are abandoned, never counted toward ``max_delivery_attempts``."""
+        state = {"started": False}
+        claims = tuple(claims)
+        batch_ids = (*superseded, delivery_id)
+
         async def _admit_or_log():
+            # This task's own receipt (its context is a copy): the admission names its run here, and the
+            # batch's claims are settled with it below.
+            admission = receipts.DeliveryReceipt(route=route_name, profile=profile, delivery_id=delivery_id)
+            receipts.CURRENT.set(admission)
+            try:
+                handed_off = await self._hand_off(claims[:-1], f"coalesced into {delivery_id}")
+            except sqlite3.Error:
+                handed_off = False
+            if not handed_off:
+                logger.error("[webhook] Coalesced batch %s on route %s could not be handed off; its deliveries "
+                             "are given back", delivery_id, route_name)
+                await self._abandon_rows(claims, "coalesced batch was not handed off")
+                return
+            state["started"] = True
             outcome = await self._admit_agent_run(payload, prompt, delivery_id, now, route_config=route_config,
                                                   route_name=route_name, profile=profile, event_type=event_type)
             if outcome is None:
                 logger.error("[webhook] Coalesced delivery %s on route %s was not admitted", delivery_id, route_name)
-                for released in (*superseded, delivery_id):
-                    self._seen_deliveries.pop(_WebhookDeliveryIdentity.from_parts(profile, route_name, released), None)
+                await self._release_batch(claims, profile, route_name, batch_ids, "coalesced batch was not admitted")
+                return
+            try:
+                await asyncio.to_thread(self._receipts.accept_batch, claims, admission.ref)
+            except sqlite3.Error:  # the run was admitted either way; the claims stay held (quarantined on replay)
+                logger.warning("[webhook] Could not settle coalesced deliveries of %s", admission.ref or delivery_id)
+
+        def _let_go(task: asyncio.Task) -> None:
+            # Whatever the task did not settle has no holder left. Cut short before its admission was
+            # invoked, nothing ran: give the claims back, uncounted. After, it is ambiguous: let go only.
+            if task.cancelled() and not state["started"] and claims:
+                self._abandon_claims(claims, "coalesced batch was cancelled before admission")
+            else:
+                self._receipts.let_go(claims)
+
         task = asyncio.create_task(_admit_or_log())
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+        task.add_done_callback(_let_go)
         return task
+
+    async def _release_batch(self, claims, profile, route_name: str, delivery_ids, reason: str) -> None:
+        for row, delivery in zip(claims, delivery_ids[-len(claims):] if claims else ()):
+            identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery)
+            try:
+                await asyncio.to_thread(self._receipts.release, row, identity, reason)
+            except sqlite3.Error:  # kept by the store and landed on its next claim
+                logger.warning("[webhook] Could not release coalesced delivery %s yet", delivery)
 
     def _admission_source(self, route_name: str, profile, delivery_id: str):
         """The ``SessionSource`` admission builds for one delivery, ``profile_routes`` resolved on it.
@@ -914,6 +1341,7 @@ class WebhookAdapter(BasePlatformAdapter):
                 await self._deliver_to(snapshot_destination(self, self._delivery_info.get(session_chat_id)),
                                        session_chat_id, reply)
             return "accepted"
+        receipts.current().ref = f"admission:{receipt.admission_id}"
         from gateway.session_authorities import active_authority, authority_for_profile_id
         runner = self._message_handler.__self__
         authority = authority_for_profile_id(runner, receipt.ref.profile_id) or active_authority(runner)
@@ -1061,17 +1489,17 @@ class WebhookAdapter(BasePlatformAdapter):
         repo, pr_number = extra.get("repo", ""), extra.get("pr_number", "")
         if not repo or not pr_number:
             logger.error("[webhook] github_comment delivery missing repo or pr_number")
-            return SendResult(success=False, error="Missing repo or pr_number")
+            return _not_sent("Missing repo or pr_number")
         try:  # input validation (prevent CLI argument injection)
             pr_int = int(pr_number)
             if pr_int <= 0:
                 raise ValueError("non-positive")
         except (ValueError, TypeError):
             logger.error("[webhook] invalid pr_number: %r", pr_number)
-            return SendResult(success=False, error="Invalid pr_number")
+            return _not_sent("Invalid pr_number")
         if not _REPO_RE.fullmatch(repo):
             logger.error("[webhook] invalid repo format: %r", repo)
-            return SendResult(success=False, error="Invalid repo format")
+            return _not_sent("Invalid repo format")
         try:
             # Off-loop: `gh` does network I/O up to its 30s timeout; inline it froze every adapter and
             # timer on the gateway event loop.
@@ -1089,7 +1517,7 @@ class WebhookAdapter(BasePlatformAdapter):
             return SendResult(success=False, error=result.stderr)
         except FileNotFoundError:
             logger.error("[webhook] 'gh' CLI not found — install GitHub CLI for github_comment delivery")
-            return SendResult(success=False, error="gh CLI not installed")
+            return _not_sent("gh CLI not installed")
         except Exception as e:
             logger.error("[webhook] github_comment delivery error: %s", e)
             return SendResult(success=False, error=str(e))
@@ -1118,7 +1546,7 @@ class WebhookAdapter(BasePlatformAdapter):
     async def _deliver_cross_platform(self, platform_name: str, content: str, delivery: dict) -> SendResult:
         """Route response to another platform (telegram, discord, etc.)."""
         if not self.gateway_runner:
-            return SendResult(success=False, error="No gateway runner for cross-platform delivery")
+            return _not_sent("No gateway runner for cross-platform delivery")
         profile = delivery.get("profile")
         try:
             target_platform = Platform(platform_name)
@@ -1128,9 +1556,9 @@ class WebhookAdapter(BasePlatformAdapter):
             # The routed profile's plugin state and commands, read from its home: entering its runtime scope
             # here would resolve its secrets on the event loop just to word an error.
             hint = platform_install_hint(platform_name, get_profile_dir(profile) if profile else None)
-            return SendResult(success=False, error=f"Unknown platform: {platform_name}{hint}")
+            return _not_sent(f"Unknown platform: {platform_name}{hint}")
         if not (adapter := self._find_adapter(target_platform, profile)):
-            return SendResult(success=False, error=f"Platform {platform_name} not connected")
+            return _not_sent(f"Platform {platform_name} not connected")
         extra = delivery.get("deliver_extra", {})
         chat_id = extra.get("chat_id", "")
         # Whole leg under the routed profile's scope: the home channel comes from THAT profile's config
@@ -1140,13 +1568,13 @@ class WebhookAdapter(BasePlatformAdapter):
             if not chat_id:
                 home = self._delivery_config(profile).get_home_channel(target_platform)
                 if not home:
-                    return SendResult(success=False, error=f"No chat_id or home channel for {platform_name}")
+                    return _not_sent(f"No chat_id or home channel for {platform_name}")
                 chat_id = home.chat_id
             thread_id = extra.get("message_thread_id") or extra.get("thread_id")  # Telegram forum topics
             # Runtime gate on the FINAL target (payload-rendered chat_id included): a shared-bot
             # satellite rides the primary's bot only to chats routed to it (#147602).
             if not self.gateway_runner._shared_bot_target_allowed(target_platform, profile, chat_id, thread_id):
-                return SendResult(success=False, error=f"{platform_name}:{chat_id} is not routed to profile {profile}")
+                return _not_sent(f"{platform_name}:{chat_id} is not routed to profile {profile}")
             result = await adapter.send(chat_id, content, metadata={"thread_id": thread_id} if thread_id else None)
             if result.success:
                 self._mirror_delivery(platform_name, str(chat_id), content, delivery, thread_id)

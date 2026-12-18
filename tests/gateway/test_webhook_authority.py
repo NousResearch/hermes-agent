@@ -61,8 +61,6 @@ async def probe(peer):
             peer.release.set()
             await async_wait_until(lambda: rows()[0].status == 'terminal', timeout=25,
                                    what='the webhook admission to settle')
-            # Lose the process-local optimization: durable identity still suppresses replay.
-            adapter._seen_deliveries.clear()
             duplicate = await client.post(url, data=body, headers=headers)
             assert duplicate.status in (200, 202), await duplicate.text()
             assert len(rows()) == 1 and len(peer.requests) == 1

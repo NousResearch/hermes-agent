@@ -241,7 +241,6 @@ async def test_exact_legacy_webhook_retry_keeps_receipt_without_inference():
         raw_holder(authority.persistence)._execute_write(lambda conn: conn.execute(
             'UPDATE session_admissions SET payload_json=?, payload_digest=? WHERE admission_id=?',
             (encoded, hashlib.sha256(encoded.encode()).hexdigest(), row['admission_id'])))
-        adapter._seen_deliveries.clear()
         retry = await client.post('/webhooks/fixture', data=body, headers=headers)
         assert retry.status == 200, await retry.text()
         assert raw_holder(authority.persistence)._read_one('SELECT payload_json FROM session_admissions')['payload_json'] == encoded
@@ -254,7 +253,6 @@ async def test_exact_legacy_webhook_retry_keeps_receipt_without_inference():
             await check_native_route(authority.runner, legacy,
                 raw_holder(authority.persistence)._read_one('SELECT target_session_id FROM session_admissions')['target_session_id'],
                 event.source, adapter)
-        adapter._seen_deliveries.clear()
         changed = json.dumps({'text': 'changed'}).encode()
         headers = standard_webhook_headers('owned-secret', 'legacy-one', changed)
         assert (await client.post('/webhooks/fixture', data=changed, headers=headers)).status == 503
@@ -286,7 +284,6 @@ async def test_fenced_webhook_retry_only_observes_existing_receipt(fence):
         authority.admit_native = forbidden_admission
         with raw_holder(authority.persistence)._read_ctx() as conn:
             before = tuple(conn.iterdump())
-        adapter._seen_deliveries.clear()
         response = await client.post('/webhooks/fixture', data=body, headers=headers)
         assert response.status == 200, await response.text()
         with raw_holder(authority.persistence)._read_ctx() as conn:

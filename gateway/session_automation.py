@@ -291,11 +291,8 @@ def _process_completed(runner, authority, owner, event):
     store = authority_persistence(authority)
     if store.admissions.match(session_id=owner, request_id=identity):
         return True
-    for row in store.admissions.list(session_id=owner, pending_only=False):
-        descriptor = row.payload.get('local_automation_v1') or row.payload.get('native_text_v1', {}).get('automation', {})
-        if identity in (descriptor.get('identities') or ()):
-            return True
-    return False
+    rows = store.admissions.list(session_id=owner, pending_only=False)
+    return any(admits_identity(row.payload, identity) for row in rows)
 
 
 def _identities(raws):

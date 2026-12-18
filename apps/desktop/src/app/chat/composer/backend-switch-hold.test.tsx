@@ -192,6 +192,7 @@ afterEach(() => {
 describe('Enter while the chat is unavailable', () => {
   it.each([
     { reason: 'reconnecting', disabled: true, sessionLoading: false, message: en.composer.placeholderReconnecting },
+    { reason: 'reconnecting while loading a chat', disabled: true, sessionLoading: true, message: en.composer.placeholderReconnecting },
     { reason: 'loading a chat', disabled: false, sessionLoading: true, message: expect.stringMatching(/loading (chat|session)/i) }
   ])('explains the blocked send while $reason and waits for an explicit retry', async ({ disabled, sessionLoading, message }) => {
     if (disabled) {

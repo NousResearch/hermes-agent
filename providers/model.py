@@ -66,6 +66,8 @@ class ExternalProcess:
     def __post_init__(self) -> None:
         if not self.command.strip():
             raise ValueError("An external process needs a command")
+        if self.login_dir_env_var and self.client is None:
+            raise ValueError("Multiple accounts require an account-aware client factory")
         if self.login_dir_env_var and not (self.login_args and self.auth_handler):
             raise ValueError("Multiple accounts require login_args and an auth_handler")
 
@@ -87,7 +89,18 @@ class ModelProvider:
         if isinstance(spec, ApiEndpoint):
             profile = ProviderProfile(name=self.name, base_url=spec.base_url, env_vars=spec.env_vars)
         else:
-            profile = _ProcessProfile(self.name, spec)
+            profile = (ProviderProfile(name=self.name, use_builtin_acp=True) if spec.client is None
+                       else _ProcessProfile(self.name, spec.client))
+            profile.base_url = f"acp://{self.name}"
+            profile.auth_type = "external_process"
+            profile.process_command = spec.command
+            profile.process_args = spec.args
+            profile.process_command_env_vars = spec.command_env_vars
+            profile.process_args_env_var = spec.args_env_var
+            profile.login_args = spec.login_args
+            profile.login_dir_env_var = spec.login_dir_env_var
+            profile.auth_handler = spec.auth_handler
+            profile.supports_health_check = profile.supports_model_listing = False
         profile.aliases = self.aliases
         profile.display_name = self.display_name
         profile.fallback_models = self.models
@@ -100,27 +113,15 @@ class ModelProvider:
 
         if not isinstance(self.transport, ExternalProcess):
             raise ValueError("Only external-process providers have CLI logins")
+        if self.transport.client is None:
+            raise ValueError("Pooled logins require an account-aware client factory")
         return ExternalLogins(self.name)
 
 
 class _ProcessProfile(ProviderProfile):
-    def __init__(self, name: str, process: ExternalProcess) -> None:
-        super().__init__(
-            name=name, base_url=f"acp://{name}", auth_type="external_process",
-            process_command=process.command, process_args=process.args,
-            process_command_env_vars=process.command_env_vars, process_args_env_var=process.args_env_var,
-            login_args=process.login_args, login_dir_env_var=process.login_dir_env_var,
-            auth_handler=process.auth_handler, supports_health_check=False, supports_model_listing=False,
-        )
-        self._process = process
+    def __init__(self, name: str, client: ClientFactory) -> None:
+        super().__init__(name=name)
+        self._client = client
 
     def create_client(self, **client_kwargs: Unpack[ClientOptions]) -> ProcessClient:
-        if self._process.client is not None:
-            return self._process.client(**client_kwargs)
-        from agent.acp_client import ACPClient
-
-        if not client_kwargs.get("command"):
-            client_kwargs["command"] = self._process.command
-        if client_kwargs.get("args") is None:
-            client_kwargs["args"] = list(self._process.args)
-        return ACPClient(**client_kwargs)
+        return self._client(**client_kwargs)

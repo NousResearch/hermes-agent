@@ -61,9 +61,12 @@ cli.register()
 
 Hermes resolves endpoint keys and command overrides. The default process transport uses
 `ACPClient` and its existing subprocess environment policy. For a different wire protocol,
-supply `client=` on `ExternalProcess`. Live client factories require in-process loading.
+supply `client=` on `ExternalProcess`. Isolated discovery accepts the built-in ACP
+transport. A plugin-supplied client factory requires in-process loading.
 
-A CLI with multiple accounts declares `login_dir_env_var` and an `auth_handler`.
+The default ACP client uses the CLI's own login. Pooled accounts require a `client=`
+factory that applies the selected login reference. To sign in from Desktop, also
+declare `login_dir_env_var`, `login_args` and an `auth_handler`.
 In that handler, `cli.logins()` opens the current profile's account list. `add()` accepts
 a login reference, label, kind and optional directory and priority. `logins()` and `find()`
 return account metadata without the reference. `sign_out()` takes a row out of rotation;

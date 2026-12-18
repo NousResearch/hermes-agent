@@ -18,7 +18,7 @@ import pytest
 import hermes_cli.auth
 import hermes_cli.auth_plugin_providers
 import providers
-from providers import ExternalProcess, ModelProvider, register_provider
+from providers import register_provider
 from providers.base import ProviderProfile
 from tests.waiting import wait_until
 
@@ -66,9 +66,11 @@ def cli_app(monkeypatch, tmp_path, request):
             source="manual:test", access_token=f"dir:{args.api_key}", base_url=f"process://{name}"))
         return True
 
-    ModelProvider(name=name, display_name="Test CLI", transport=ExternalProcess(
-        command=str(cli), login_args=("auth", "login"), login_dir_env_var="CLI_CONFIG_DIR", auth_handler=auth_handler,
-    )).register()
+    profile = ProviderProfile(
+        name=name, display_name="Test CLI", auth_type="external_process", base_url=f"process://{name}",
+        process_command=str(cli), login_args=("auth", "login"), login_dir_env_var="CLI_CONFIG_DIR")
+    profile.auth_handler = auth_handler
+    register_provider(profile)
     request.addfinalizer(lambda: (
         providers._REGISTRY.pop(name, None),
         hermes_cli.auth.PROVIDER_REGISTRY.pop(name, None),

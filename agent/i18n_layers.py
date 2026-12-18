@@ -324,8 +324,8 @@ def user_overlay_layer(home: Path | str, lang: str, surface: str = CORE_SURFACE)
     if path.is_file():
         try:
             flat = parse_locale_file(path)
-        except Exception as exc:
-            logger.warning("Failed to load i18n overlay %s: %s", path, exc)
+        except Exception:
+            logger.warning("Failed to load i18n overlay %s", path, exc_info=True)
             flat = {}
     with _lock:
         _overlay_cache[key] = flat

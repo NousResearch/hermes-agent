@@ -1,5 +1,6 @@
 """Delivery rules shared by synchronous, asynchronous and held plugin hooks."""
 
+import logging
 from collections.abc import Callable, Iterable, Iterator
 from copy import deepcopy
 from dataclasses import dataclass
@@ -7,6 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from hermes_sdk.hooks import Hook
+
+logger = logging.getLogger("hermes_cli.plugins")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -58,7 +61,8 @@ class Delivery:
             ):
                 try:
                     isolated = deepcopy(self.payload["args"])
-                except Exception:
+                except (Exception, SystemExit):
+                    logger.exception("Cannot isolate arguments for %s", self.name)
                     if self.name == "pre_tool_call":
                         self.results.append(
                             {
@@ -93,10 +97,14 @@ class Delivery:
                 return False
             if entry is not None and entry.validate_args is not None:
                 entry.validate_args(deepcopy(args))
-        except (Exception, SystemExit) as exc:
+        except (TypeError, ValueError) as exc:
             self.results.append(
                 {"action": "block", "message": f"Invalid final tool arguments: {exc}"}
             )
+            return False
+        except (Exception, SystemExit):
+            logger.exception("Final argument validation failed for %s", self.payload.get("tool_name"))
+            self.results.append({"action": "block", "message": "Tool argument validation failed"})
             return False
         return True
 

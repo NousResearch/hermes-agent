@@ -25,9 +25,11 @@ from hermes_cli.plugins_registrars import register_scoped_provider, scoped_provi
 from hermes_cli.plugins_state import PluginState
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable
     from cron.execution_identity import CronExecution
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_media import PluginMedia
+    from hermes_cli.plugin_platform import Payload
     from hermes_cli.plugins import PluginManager
 
 _UNSET = object()
@@ -305,6 +307,13 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         _facade().logger.debug("Plugin %s spawned supervised task: %s", self.manifest.name, task_name)
         return task
 
+    def register_approval_presenter(
+        self, name: str, callback: Callable[[dict[str, Any]], object],
+    ) -> None:
+        """Bind a display-only SDK callback. The raw transport remains parent-owned."""
+        from hermes_cli.plugin_surface import approval_presenter
+        self.register_approval_transport(name, approval_presenter(callback))
+
     def register_approval_transport(self, name: str, present_fn: Callable) -> None:
         """Register a human approval transport, inactive until ``security.approval.transport:
         <name>`` selects it. It receives a redacted ``ApprovalRequest`` and returns only a
@@ -559,6 +568,24 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             return False
         return (_facade()._plugin_settings_entry(cfg, self.plugin_id) or {}).get("allow_gateway_injection") is True
 
+    def register_cli_action(
+        self, name: str, description: str, fields: list[tuple[str, str, bool]], handler: Callable,
+    ) -> PluginRegistration:
+        """Keep the parser local: only declared option values may reach a hosted command."""
+        def setup(parser: Any) -> None:
+            destinations = []
+            for key, help_text, flag in fields:
+                action = parser.add_argument(key, help=help_text, action="store_true" if flag else "store")
+                destinations.append(action.dest)
+            parser.set_defaults(_plugin_arguments=tuple(destinations))
+
+        def run(namespace: Any) -> None:
+            text = handler({key: vars(namespace)[key] for key in namespace._plugin_arguments})
+            if text is not None:
+                print(text)
+
+        return self.register_cli_command(name, description, setup, run, description)
+
     @_serialized_replacement
     def register_cli_command(
         self, name: str, help: str, setup_fn: Callable, handler_fn: Callable | None = None,
@@ -705,6 +732,18 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                               registry_name, provider.display_name)
         return handle
 
+    def register_sdk_platform(
+        self, name: str, label: str, *, available: Callable[[], bool],
+        connect: Callable[[bool], Awaitable[bool]], disconnect: Callable[[], Awaitable[None]],
+        send: Callable[[Payload], Awaitable[Payload]], chat_info: Callable[[str], Awaitable[Payload]],
+    ) -> PluginRegistration | None:
+        """Only text callbacks can cross the host boundary. Hermes supplies the native factory."""
+        from hermes_cli.plugin_platform import adapter_factory
+
+        return self.register_platform(
+            name, label, adapter_factory(name, connect, disconnect, send, chat_info), available,
+        )
+
     @_serialized_replacement
     def register_platform(
         self, name: str, label: str, adapter_factory: Callable, check_fn: Callable,
@@ -757,6 +796,25 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                              lambda: self._manager._remove_identity(handlers, entry))
         _facade().logger.debug("Plugin %s registered Slack action handler: %s", self.manifest.name, action_id)
         return handle
+
+    def register_sdk_platform_handler(self, action: str, callback: Callable[[Payload], Awaitable[None]]) -> None:
+        """Wire an approved event projection without passing a native client to the plugin."""
+        from hermes_cli.plugin_platform import DirectMessageFactory, GraphFactory
+
+        if action == "discord.dm":
+            key, factory = "discord", DirectMessageFactory(callback)
+        elif action == "msgraph_webhook":
+            key, factory = "msgraph_webhook", GraphFactory(callback)
+        else:
+            raise ValueError(f"Unknown platform action: {action}")
+        self.register_platform_handler(key, factory)
+
+        def release() -> None:
+            factory.close()
+            entries = self._manager._platform_handler_factories.get(key, [])
+            entries[:] = [pair for pair in entries if pair[0] is not factory]
+
+        self._track("platform_handler", key, release)
 
     def register_platform_handler(self, platform: str, factory: Callable) -> None:
         """Register ``factory(native, adapter)``, invoked at ``connect()`` before/as the core handlers
@@ -904,6 +962,14 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         handle = self._track(kind, key, lambda: self._manager._remove_callback(mapping, key, callback))
         _facade().logger.debug("Plugin %s registered %s: %s", self.manifest.name, kind, key)
         return handle
+
+    def register_prompt_renderer(
+        self, id: str, content: str | Callable[[Mapping[str, Any]], str], *, max_chars: int,
+    ) -> PluginRegistration:
+        """Project session facts before a remote prompt renderer sees them."""
+        from hermes_cli.plugin_surface import prompt_projection
+        render = content if isinstance(content, str) else prompt_projection(content)
+        return self.register_system_prompt_section(id, render, max_chars=max_chars)
 
     def register_system_prompt_section(
         self, id: str, content: str | Callable[[Mapping[str, Any]], str], *,

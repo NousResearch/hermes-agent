@@ -17,6 +17,7 @@ import asyncio
 import contextvars
 import functools
 import importlib
+import importlib.machinery
 import importlib.metadata
 import importlib.util
 import inspect
@@ -34,7 +35,8 @@ if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
 
-from hermes_cli.plugin_sdk import registration
+from hermes_cli.middleware import SdkMiddleware
+from hermes_cli.plugin_sdk import declared_engine, memory_registration, publish_profiles, registration
 from hermes_cli.plugin_host_wire import (
     Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request,
     declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
@@ -204,7 +206,8 @@ class HostRuntime:
         self.modules: dict[str, str] = {}
         self.loads: dict[str, Optional[int]] = {}  # plugin_key -> its current load, as Hermes numbered it
         self.asgi_apps: dict[str, _ApiCache] = {}
-        self.profiles: dict[str, dict[str, Any]] = {}
+        self.profiles: dict[tuple[str, str], dict[str, Any]] = {}
+        self._profile_lock = threading.Lock()
         self.instance_modules: dict[str, Any] = {}
         self.stopped = threading.Event()
         self.loop = asyncio.new_event_loop()
@@ -223,6 +226,8 @@ class HostRuntime:
     def ref_for(self, plugin_key: str, value: Any, *, allow_objects: bool) -> Optional[dict]:
         if isinstance(value, type):
             return None
+        if isinstance(value, SdkMiddleware):
+            return {"__callable__": self._remember(plugin_key, value.apply), "sdk_middleware": value.kind}
         if callable(value) and not (allow_objects and _is_provider_object(value)):
             return {"__callable__": self._remember(plugin_key, value), "async": is_async_callable(value),
                     "sig": describe_signature(value), "name": getattr(value, "__name__", "callback"),
@@ -412,11 +417,16 @@ class HostRuntime:
         self.loads[plugin_key] = params.get("load")
         base = _import_base(str(params["base"]))
         capture = str(params["capture"])
+        if capture == "register_context_engine" and (engine := declared_engine(module)) is not None:
+            return self._describe_object(plugin_key, engine)
         captured: list[Any] = []
+        ctx = _CapturingContext(self, plugin_key, params, capture, base, captured,
+                                forward=bool(params.get("forward")))
+        if capture == "register_memory_provider" and (collect := memory_registration(module)) is not None:
+            collect(ctx)
+            return self._describe_object(plugin_key, captured[0])
         register = registration(module)
         if callable(register):
-            ctx = _CapturingContext(self, plugin_key, params, capture, base, captured,
-                                    forward=bool(params.get("forward")))
             try:
                 self._run(register(ctx))
             except Exception as exc:
@@ -437,11 +447,13 @@ class HostRuntime:
 
     def op_profile_call(self, params: dict[str, Any]) -> Any:
         """Run one overridden method (or callable field) of a model-provider profile, loading the
-        plugin on first use in this host process. Addressed by name, so it survives host restarts."""
-        profiles = self.profiles.get(str(params["path"]))
-        if profiles is None:
-            profiles = self.profiles[str(params["path"])] = {
-                p.name: p for p in capture_profiles(str(params["path"]), str(params["module_name"]))}
+        plugin on first use. A held proxy and its replacement share a path, not a module version."""
+        key = str(params["path"]), str(params["module_name"])
+        # Capture temporarily redirects the process-wide provider registrar.
+        with self._profile_lock:
+            profiles = self.profiles.get(key)
+            if profiles is None:
+                profiles = self.profiles[key] = {p.name: p for p in capture_profiles(*key)}
         target = getattr(profiles[str(params["profile"])], str(params["attr"]))
         args, kwargs = self._decode_args(params)
         return encode(self._run(target(*args, **kwargs)))
@@ -683,6 +695,14 @@ def _evict_module_tree(module_name: str) -> None:
             sys.modules.pop(name, None)
 
 
+class _ProfileLoader(importlib.machinery.SourceFileLoader):
+    """Two provider revisions can have identical pyc timestamps and sizes."""
+
+    def get_code(self, fullname: str) -> types.CodeType:
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+
 def _import_plugin(params: dict[str, Any]) -> Any:
     """Import a directory plugin under the module name Hermes assigned, or resolve an entry point."""
     if params.get("entrypoint"):
@@ -703,7 +723,8 @@ def _import_plugin(params: dict[str, Any]) -> Any:
             ns_pkg.__path__ = []  # type: ignore[attr-defined]
             ns_pkg.__package__ = parent
             sys.modules[parent] = ns_pkg
-    spec = importlib.util.spec_from_file_location(module_name, init_file,
+    loader = _ProfileLoader(module_name, str(init_file)) if module_name.startswith("_hermes_user_provider_") else None
+    spec = importlib.util.spec_from_file_location(module_name, init_file, loader=loader,
                                                   submodule_search_locations=[str(plugin_dir)])
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot create module spec for {init_file}")
@@ -741,7 +762,8 @@ def capture_profiles(path: str, module_name: str) -> list[Any]:
     original = providers_mod.register_provider
     providers_mod.register_provider = captured.append
     try:
-        _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
+        module = _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
+        publish_profiles(module, captured.append)
     finally:
         providers_mod.register_provider = original  # type: ignore[assignment]
     return captured

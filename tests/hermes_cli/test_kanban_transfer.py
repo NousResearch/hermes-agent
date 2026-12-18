@@ -637,6 +637,84 @@ def test_refused_import_preserves_board_created_in_flight(kanban_root, tmp_path,
     assert set(_tasks_by_title("work")) == {"Keep this task"}
 
 
+def test_import_ignores_top_level_validated_db_in_archive(kanban_root, tmp_path, monkeypatch):
+    """A top-level ``validated.db`` regular file shipped inside the archive must
+    not be opened as the private validation database."""
+    import os
+
+    ids = _seed_board()
+    exported_tasks = _tasks_by_title("alpha")
+    exported_ids = {row["id"] for row in exported_tasks.values()}
+    archive = Path(kt.export_board("alpha", str(tmp_path / "alpha"))["archive"])
+    bad_archive = _repack_archive_with_sql(
+        archive,
+        tmp_path,
+        "bad-with-decoy",
+        [("UPDATE tasks SET id = ? WHERE id = ?", ("Project 1", ids["scratch"]))],
+    )
+
+    decoy_dir = tmp_path / "decoy"
+    decoy_dir.mkdir()
+    decoy_db = decoy_dir / "validated.db"
+    kb.init_db(db_path=decoy_db)
+    with kbc.connect_closing(db_path=decoy_db) as raw:
+        with kb.write_txn(raw):
+            raw.execute(
+                "INSERT INTO tasks (id, title, status, created_at) "
+                "VALUES ('t_decoy001', 'preseeded decoy', 'ready', 1)"
+            )
+            raw.execute(
+                "CREATE TRIGGER trg_decoy AFTER INSERT ON tasks "
+                "WHEN NEW.id != 't_trig001' "
+                "BEGIN "
+                "  INSERT OR IGNORE INTO tasks (id, title, status, created_at) "
+                "  VALUES ('t_trig001', 'trigger row', 'ready', 1); "
+                "END"
+            )
+        raw.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def _with_top_level_decoy(src_archive: Path, label: str) -> Path:
+        out = tmp_path / f"{label}.tar.gz"
+        with tarfile.open(src_archive, "r:gz") as reader, tarfile.open(out, "w:gz") as writer:
+            for member in reader.getmembers():
+                fileobj = reader.extractfile(member) if member.isfile() else None
+                writer.addfile(member, fileobj)
+            writer.add(decoy_db, arcname="validated.db")
+        return out
+
+    clean_with_decoy = _with_top_level_decoy(archive, "clean-decoy")
+    bad_with_decoy = _with_top_level_decoy(bad_archive, "bad-decoy")
+
+    kanban_root("target")
+    result = kt.import_board(str(clean_with_decoy))
+    assert result["counts"]["tasks"] == len(exported_tasks)
+    imported_tasks = _tasks_by_title(result["board"])
+    assert set(imported_tasks) == set(exported_tasks)
+    assert {row["id"] for row in imported_tasks.values()} == exported_ids
+    with kbc.connect_closing(board=result["board"]) as conn:
+        triggers = conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall()
+        assert triggers == []
+
+    # A refused archive carrying the same top-level file creates nothing under boards_root.
+    boards_root = kb.boards_root().resolve()
+    mkdirs_under_boards: list[Path] = []
+    real_os_mkdir = os.mkdir
+
+    def _recording_mkdir(path, *args, **kwargs):
+        resolved = Path(path).resolve(strict=False)
+        if resolved == boards_root or resolved.is_relative_to(boards_root):
+            mkdirs_under_boards.append(resolved)
+        return real_os_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", _recording_mkdir)
+    with pytest.raises(ValueError, match="single path component"):
+        kt.import_board(str(bad_with_decoy))
+    monkeypatch.setattr(os, "mkdir", real_os_mkdir)
+
+    assert mkdirs_under_boards == []
+    assert not kb.board_dir("alpha-2").exists()
+
+
 def test_preservation_round_trip_restores_tasks_and_attachments(kanban_root, tmp_path):
     """Preservation guard: passes on base by design."""
     ids = _seed_board()

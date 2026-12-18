@@ -250,10 +250,10 @@ def _validate_imported_task_ids(conn: sqlite3.Connection) -> None:
         task_path_segment(row[0])
 
 
-def _stage_validated_db(staged_db: Path, staging: Path) -> Path:
-    """Copy archive rows into a private fresh database and validate task ids
-    before claiming any public board slug or directory."""
-    validated_db = staging / "validated.db"
+def _stage_validated_db(staged_db: Path, validated_dir: Path) -> Path:
+    """Copy archive rows into a fresh private database outside the extraction
+    directory and validate task ids before claiming any public board slug."""
+    validated_db = validated_dir / "validated.db"
     kb.init_db(db_path=validated_db)
     with kbc.connect_closing(db_path=validated_db) as conn:
         conn.execute("ATTACH DATABASE ? AS archive", (str(staged_db),))
@@ -345,7 +345,7 @@ def import_board(
         raise ValueError("a kanban board archive must contain exactly one top-level directory")
     archive_root = roots.pop()
 
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as validated_tmpdir:
         staging = Path(tmpdir)
         safe_extract_targz(archive, staging)
         extracted = staging / archive_root
@@ -366,7 +366,7 @@ def import_board(
         # Bring the archive's schema up to this install's version, in staging,
         # so its rows can be copied across column by column.
         kb.init_db(db_path=staged_db)
-        validated_db = _stage_validated_db(staged_db, staging)
+        validated_db = _stage_validated_db(staged_db, Path(validated_tmpdir))
 
         target = _available_slug(requested)
         board_root = kb.board_dir(target)

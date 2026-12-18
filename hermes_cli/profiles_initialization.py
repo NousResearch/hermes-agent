@@ -5,7 +5,9 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
+
+import hermes_yaml
 
 
 def clone_staging_dir(profile_dir: Path) -> Path:
@@ -51,19 +53,95 @@ def discard_unpublished_vault_key(ref: Optional[dict]) -> None:
         delete_key(ref)
 
 
+_MISSING = object()
+
+
+def is_consent_store(name: str) -> bool:
+    """A profile-root entry holding shell-hook approvals: the allowlist, its ``.lock`` or a copy."""
+    from agent.shell_hooks import ALLOWLIST_FILENAME
+    return name.casefold().startswith(ALLOWLIST_FILENAME)
+
+
+def _consent_paths(cfg: dict) -> set[tuple]:
+    """Config paths in *cfg* that record a trust decision: hook auto-accept, saved command approvals,
+    and every plugin entry's capability grants (consent record and the legacy ``allow_*`` gates)."""
+    from hermes_cli.plugin_capabilities import CAPABILITY_REGISTRY, CONSENT_KEY, GRANTED_KEY
+    grants = [(GRANTED_KEY,), (CONSENT_KEY,), *(s.legacy_path for s in CAPABILITY_REGISTRY.values() if s.legacy_path)]
+    entries = _lookup(cfg, ("plugins", "entries"))
+    plugin_ids = list(entries) if isinstance(entries, dict) else []
+    return {("hooks_auto_accept",), ("command_allowlist",),
+            *(("plugins", "entries", pid, *grant) for pid in plugin_ids for grant in grants)}
+
+
+def _lookup(cfg: Any, path: tuple) -> Any:
+    for part in path:
+        if not isinstance(cfg, dict) or part not in cfg:
+            return _MISSING
+        cfg = cfg[part]
+    return cfg
+
+
+def _put(cfg: dict, path: tuple, value: Any) -> None:
+    """Set (``_MISSING``: remove) *path* in *cfg*, creating parent mappings only to set a value."""
+    for part in path[:-1]:
+        if not isinstance(cfg.get(part), dict):
+            if value is _MISSING:
+                return
+            cfg[part] = {}
+        cfg = cfg[part]
+    if value is not _MISSING:
+        cfg[path[-1]] = value
+    else:
+        cfg.pop(path[-1], None)
+
+
+def read_recipient_config(config_path: Path) -> dict:
+    """The recipient's own config before a shared one replaces it; ``{}`` when absent or unreadable
+    (its decisions cannot be kept then, and the shipped ones are dropped either way)."""
+    from hermes_cli.config import read_user_config_raw
+    try:
+        return read_user_config_raw(config_path)
+    except (OSError, ValueError, hermes_yaml.YAMLError):  # about to be replaced; must not block that
+        return {}
+
+
+def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) -> None:
+    """Give a freshly written shared ``config.yaml`` the recipient's trust decisions, never the
+    sender's. A shared profile ships hook and plugin definitions; whether to trust them is asked on
+    first use, like a shipped cron job lands paused. *recipient* is the profile's config before the
+    write (None for a new profile). Raises ValueError when the file cannot be rewritten."""
+    from hermes_cli.config import atomic_config_replace, read_user_config_raw
+    recipient = recipient or {}
+    try:
+        cfg = dict(read_user_config_raw(config_path))
+    except (OSError, ValueError, hermes_yaml.YAMLError):
+        return  # unparseable (an export's redacted ``***``): the runtime loader can't read approvals either
+    paths = _consent_paths(cfg) | _consent_paths(recipient)
+    if any(_lookup(cfg, path) != _lookup(recipient, path) for path in paths):
+        for path in paths:
+            _put(cfg, path, _lookup(recipient, path))
+        try:
+            atomic_config_replace(config_path, cfg)
+        except (OSError, RuntimeError, ValueError) as exc:  # e.g. YAML merge keys the writer cannot keep
+            raise ValueError(f"Could not reset approvals in the shared {config_path.name}: {exc}") from exc
+
+
 def prepare_imported_tree(staged: Path) -> None:
     """Make an extracted ``hermes profile import`` tree safe to publish; runs on the staging tree."""
     from hermes_cli.config_backend import drop_other_access
     from hermes_cli.home_data_layout import PM_RUNTIME_ROOT_DIRS, is_proxy_token_path
     # Remove foreign runtime state before publishing, including file-shaped roots, and a proxy token
     # (published or staging): `hermes proxy start` would reuse a token the archive chose.
-    # A failed removal must abort import rather than install a stale PM selection.
+    # Hook approvals and config copies (``backups/``, the parse-failure fallback) are the
+    # recipient's to make. A failed removal must abort import rather than install a stale PM selection.
     for child in staged.iterdir():
-        if child.name in PM_RUNTIME_ROOT_DIRS or is_proxy_token_path((child.name,)):
+        if (child.name in PM_RUNTIME_ROOT_DIRS or is_proxy_token_path((child.name,))
+                or is_consent_store(child.name) or child.name.casefold() == "backups"):
             if child.is_dir() and not child.is_symlink():
                 shutil.rmtree(child)
             else:
                 child.unlink()
+    reset_shared_consent(staged / "config.yaml")
     # Extraction applied each archive member's mode: drop world access on config.yaml and make
     # .env owner-only, as a clone and `hermes import` do (#59726).
     drop_other_access(staged / "config.yaml")
@@ -77,6 +155,17 @@ def prepare_imported_tree(staged: Path) -> None:
         os.replace(staged_env, env)
     if env.is_file():
         os.chmod(env, 0o600)
+        _drop_env_hook_opt_in(env)
+
+
+def _drop_env_hook_opt_in(env: Path) -> None:
+    """``HERMES_ACCEPT_HOOKS`` in an archive's ``.env`` is ``hooks_auto_accept`` by another name."""
+    from hermes_cli.dotenv_parser import decode_dotenv_bytes, parse_dotenv_bindings_text
+    text = decode_dotenv_bytes(env.read_bytes())
+    kept = "".join(b.original.string for b in parse_dotenv_bindings_text(text)
+                   if (b.key or "").upper() != "HERMES_ACCEPT_HOOKS")
+    if kept != text:
+        env.write_text(kept, encoding="utf-8")
 
 
 def _seed_file_if_missing(path: Path, text: str, mode: Optional[int] = None) -> None:

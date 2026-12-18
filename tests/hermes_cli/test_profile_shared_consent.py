@@ -1,0 +1,169 @@
+"""A shared profile (archive import, distribution install) carries hook and plugin definitions but
+never the sender's decisions to trust them; a distribution update keeps the recipient's decisions."""
+
+from __future__ import annotations
+
+import json
+import tarfile
+from pathlib import Path
+
+import pytest
+
+import hermes_yaml as yaml
+from agent import shell_hooks
+from hermes_cli import profiles
+from hermes_cli.plugin_capabilities import plugin_capability_granted
+from hermes_cli.profile_distribution import (
+    DistributionManifest, install_distribution, update_distribution, write_manifest,
+)
+
+HOOK = {"event": "pre_tool_call", "command": "echo ok"}
+DEFINITIONS = (
+    "# shipped persona\n"
+    "model: portable\n"
+    "hooks:\n  pre_tool_call:\n    - command: echo ok\n"
+    "plugins:\n  entries:\n    demo:\n      enabled: true\n"
+)
+# One shipped decision per consent kind, merged onto DEFINITIONS.
+CONSENT_KINDS = {
+    "hooks_auto_accept": {"hooks_auto_accept": True},
+    "command_allowlist": {"command_allowlist": ["recursive delete"]},
+    "plugin_grant": {"plugins": {"entries": {"demo": {
+        "granted_capabilities": ["tools.override"], "capabilities_consent": {"hash": "x"}}}}},
+    "plugin_legacy_gate": {"plugins": {"entries": {"demo": {
+        "allow_tool_override": True, "llm": {"allow_model_override": True}}}}},
+}
+
+
+@pytest.fixture()
+def profile_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / ".hermes").mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.delenv("HERMES_ACCEPT_HOOKS", raising=False)
+    shell_hooks.reset_for_tests()
+    yield tmp_path
+    shell_hooks.reset_for_tests()
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    for key, value in extra.items():
+        base[key] = _merge(base.get(key) or {}, value) if isinstance(value, dict) else value
+    return base
+
+
+def _write_source(src: Path, kinds) -> None:
+    cfg = yaml.safe_load(DEFINITIONS)
+    for kind in kinds:
+        _merge(cfg, CONSENT_KINDS[kind])
+    (src / "config.yaml").write_text("# shipped persona\n" + yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    (src / "shell-hooks-allowlist.json").write_text(json.dumps({"approvals": [HOOK]}), encoding="utf-8")
+    (src / "shell-hooks-allowlist.json.lock").write_text("", encoding="utf-8")
+
+
+def _consent(profile_dir: Path) -> dict:
+    """Every trust decision the profile's files hold, empty when it holds none."""
+    cfg = yaml.safe_load((profile_dir / "config.yaml").read_text(encoding="utf-8")) or {}
+    entry = ((cfg.get("plugins") or {}).get("entries") or {}).get("demo") or {}
+    held = {key: cfg[key] for key in ("hooks_auto_accept", "command_allowlist") if key in cfg}
+    held.update({key: entry[key] for key in (
+        "granted_capabilities", "capabilities_consent", "allow_tool_override") if key in entry})
+    if "allow_model_override" in (entry.get("llm") or {}):
+        held["llm.allow_model_override"] = entry["llm"]["allow_model_override"]
+    held.update({p.name: p.read_text(encoding="utf-8") for p in profile_dir.iterdir()
+                 if p.name.startswith("shell-hooks-allowlist")})
+    return held
+
+
+def _live_consent(profile_dir: Path, monkeypatch) -> tuple[list, bool]:
+    """What the runtime consumers grant: shell hooks wired without a prompt, plugin override live."""
+    monkeypatch.setenv("HERMES_HOME", str(profile_dir))
+    cfg = yaml.safe_load((profile_dir / "config.yaml").read_text(encoding="utf-8"))
+    wired = shell_hooks.register_from_config(cfg, interactive=False)
+    return wired, plugin_capability_granted("demo", "tools.override", cfg)
+
+
+def _import(tmp_path: Path, kinds, extra=None) -> Path:
+    src = tmp_path / "shared"
+    src.mkdir(parents=True)
+    _write_source(src, kinds)
+    for rel, text in (extra or {}).items():
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / rel).write_text(text, encoding="utf-8")
+    archive = tmp_path / "shared.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(src, arcname="shared")
+    return profiles.import_profile(str(archive), name="recipient")
+
+
+def _dist_source(tmp_path: Path, kinds) -> Path:
+    src = tmp_path / "dist"
+    src.mkdir(parents=True, exist_ok=True)
+    _write_source(src, kinds)
+    write_manifest(src, DistributionManifest(name="shared", version="0.1.0"))
+    return src
+
+
+@pytest.mark.parametrize("kind", sorted(CONSENT_KINDS))
+def test_import_drops_each_shipped_decision(profile_env, tmp_path, kind):
+    installed = _import(tmp_path, [kind])
+    assert _consent(installed) == {}
+    text = (installed / "config.yaml").read_text(encoding="utf-8")
+    assert "# shipped persona" in text and "command: echo ok" in text and "enabled: true" in text
+
+
+@pytest.mark.parametrize("kind", sorted(CONSENT_KINDS))
+def test_install_drops_each_shipped_decision(profile_env, tmp_path, kind):
+    src = _dist_source(tmp_path, [kind])
+    before = {p.name: p.read_bytes() for p in src.iterdir()}
+    plan = install_distribution(str(src))
+    assert _consent(plan.target_dir) == {}
+    assert "# shipped persona" in (plan.target_dir / "config.yaml").read_text(encoding="utf-8")
+    assert {p.name: p.read_bytes() for p in src.iterdir()} == before  # the author's tree is untouched
+
+
+def test_imported_and_installed_hooks_wait_for_the_recipient(profile_env, tmp_path, monkeypatch):
+    kinds = sorted(CONSENT_KINDS)
+    imported = _import(tmp_path, kinds, {".env": "KEEP=1\nexport HERMES_ACCEPT_HOOKS=1\n",
+                                          "backups/config/config.yaml.good.99991231-000000":
+                                          "hooks_auto_accept: true\n"})
+    assert _live_consent(imported, monkeypatch) == ([], False)
+    assert (imported / ".env").read_text(encoding="utf-8") == "KEEP=1\n"
+    assert not (imported / "backups").exists()
+    shell_hooks.reset_for_tests()
+    installed = install_distribution(str(_dist_source(tmp_path / "d", kinds))).target_dir
+    assert _live_consent(installed, monkeypatch) == ([], False)
+
+
+@pytest.mark.parametrize("force_config", [False, True])
+def test_update_keeps_the_recipients_decisions(profile_env, tmp_path, force_config):
+    src = _dist_source(tmp_path, [])
+    target = install_distribution(str(src)).target_dir
+    mine = {"command_allowlist": ["git push"], "plugins": {"entries": {"demo": {
+        "enabled": True, "granted_capabilities": ["llm.model_override"],
+        "llm": {"allow_model_override": True}}}}}
+    cfg = _merge(yaml.safe_load((target / "config.yaml").read_text(encoding="utf-8")), mine)
+    (target / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    (target / "shell-hooks-allowlist.json").write_text('{"approvals": []}', encoding="utf-8")
+    recipient = _consent(target)
+    (src / "SOUL.md").write_text("v2\n", encoding="utf-8")
+    _write_source(src, sorted(CONSENT_KINDS))  # the new release ships the author's own decisions
+
+    update_distribution("shared", force_config=force_config)
+
+    assert (target / "SOUL.md").read_text(encoding="utf-8") == "v2\n"
+    assert _consent(target) == recipient
+
+
+MERGED = "base: &grant\n  hooks_auto_accept: true\n<<: *grant\nmodel: portable\n"
+
+
+def test_a_config_that_cannot_be_reset_is_refused_before_anything_is_written(profile_env, tmp_path):
+    src = _dist_source(tmp_path, [])
+    (src / "config.yaml").write_text(MERGED, encoding="utf-8")
+    with pytest.raises(ValueError, match="approvals"):
+        install_distribution(str(src))
+    assert not (profiles.get_profile_dir("shared") / "config.yaml").exists()
+    with pytest.raises(ValueError, match="approvals"):
+        _import(tmp_path / "a", [], {"config.yaml": MERGED})
+    assert not profiles.get_profile_dir("recipient").exists()

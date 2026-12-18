@@ -29,6 +29,7 @@ from hermes_cli.profiles import (
     DEFAULT_EXPORT_EXCLUDE_ROOT, profile_path_contains_private_store,
     profile_path_is_private,
 )
+from hermes_cli.profiles_initialization import is_consent_store, read_recipient_config, reset_shared_consent
 from hermes_constants import clear_named_profile_deleted
 from utils import rmtree_readonly
 
@@ -53,8 +54,9 @@ _CRON_STORE_REL = ("cron", "jobs.json")
 
 def _is_installer_owned_path(parts: tuple[str, ...]) -> bool:
     """Entries a distribution never writes: credential stores (and Hermes' copies of them) at any
-    depth, and runtime-owned entries nested under otherwise distribution-owned roots."""
-    if profile_path_is_private(parts):
+    depth, the recipient's shell-hook approvals, and runtime-owned entries nested under otherwise
+    distribution-owned roots."""
+    if profile_path_is_private(parts) or is_consent_store(parts[0]):
         return True
     if len(parts) < 2:
         return False
@@ -557,6 +559,14 @@ def _refuse_symlinked_targets(target: Path, entries) -> None:
             _refuse_store_ancestor_replacement(path / rel_parts[-1], rel_parts)
 
 
+def _check_consent_reset(shipped: Path, recipient: dict) -> None:
+    """Rehearse the consent reset on a scratch copy, so a shipped config.yaml it cannot rewrite is
+    refused before any file is replaced (never leaving the author's grants installed)."""
+    with tempfile.TemporaryDirectory(prefix="hermes_dist_config_") as tmp:
+        shutil.copyfile(shipped, Path(tmp) / "config.yaml")
+        reset_shared_consent(Path(tmp) / "config.yaml", recipient)
+
+
 def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifest, preserve_config: bool) -> None:
     """Copy distribution-owned files (see ``_owned_entries``) from *staged* into *target*.
 
@@ -572,6 +582,12 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
     target.mkdir(parents=True, exist_ok=True)
     entries = list(_owned_entries(staged, manifest))
     _refuse_symlinked_targets(target, entries)
+    shipped_config = next((src for src, rel in entries if rel == ("config.yaml",)), None)
+    if shipped_config is not None and not (preserve_config and (target / "config.yaml").exists()):  # config-reader: ok — file tooling
+        recipient = read_recipient_config(target / "config.yaml")
+        _check_consent_reset(shipped_config, recipient)
+    else:
+        recipient = shipped_config = None
 
     # The cron merge runs first: it is the one step that can reject shipped content
     # (an unschedulable job), and rejecting before any file is replaced keeps the profile whole.
@@ -595,6 +611,8 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
             _merge_dir(src, _real_dir(target, rel_parts), rel_parts)
             continue
         _replace_entry(src, _real_dir(target, rel_parts[:-1]) / rel_parts[-1])
+    if shipped_config is not None:  # the installed copy only: a local-dir source is the author's own tree
+        reset_shared_consent(target / "config.yaml", recipient)
     drop_other_access(target / "config.yaml")  # copy2 carries the staged checkout's mode
 
     # Emit .env.EXAMPLE from manifest if the staged tree didn't ship one

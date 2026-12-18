@@ -462,8 +462,9 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `post_llm_call` | Observer | Successful, non-interrupted turn finalization; return ignored. | `session_id`, `task_id`, `turn_id`, `user_message`, `assistant_response`, `conversation_history`, `model`, `platform`, `side_question_token`, `review_signals` | Full prompt, response, and history. |
 | `transform_llm_output` | Transform | Before `post_llm_call` and final delivery; first non-empty string replaces the response. | `response_text`, `session_id`, `model`, `platform` | Full final assistant text. |
 | `pre_verify` | Directive/control | At the bounded edited-code verify gate; first valid continue/block-stop directive keeps the turn going. | `session_id`, `platform`, `model`, `coding`, `attempt`, `final_response`, `changed_paths` | Draft response and changed paths. |
-| `pre_api_request` | Observer | Per provider attempt, immediately before the request; return ignored. | `task_id`, `turn_id`, `api_request_id`, `session_id`, `user_message`, `conversation_history`, `platform`, `model`, `provider`, `base_url`, `api_mode`, `api_call_count`, `retry_count`, `request_messages`, `message_count`, `tool_count`, `approx_input_tokens`, `request_char_count`, `max_tokens`, `started_at`, `middleware_trace`, `request` | High sensitivity: legacy `user_message`, `conversation_history`, and `request_messages` are intentionally raw; prefer sanitized `request`. || [`pre_model_call_policy`](#pre_model_call_policy) | Directive/control (fail-closed) | Once per physical provider attempt (turn, subagent, compression summary and other auxiliary requests), after request middleware, right before it is sent; the first `{"action": "block", "message": ...}` stops it. | `call_kind`, `aux_task`, `session_id`, `parent_session_id`, `task_id`, `turn_id`, `api_request_id`, `retry_count`, `platform`, `model`, `provider`, `base_url_host`, `api_mode`, `message_count`, `tool_count`, `last_message_role` | Low: metadata only, no message content. |
-
+| `pre_api_request` | Observer | Per provider attempt, immediately before the request; return ignored. | `task_id`, `turn_id`, `api_request_id`, `session_id`, `user_message`, `conversation_history`, `platform`, `model`, `provider`, `base_url`, `api_mode`, `api_call_count`, `retry_count`, `request_messages`, `message_count`, `tool_count`, `approx_input_tokens`, `request_char_count`, `max_tokens`, `started_at`, `middleware_trace`, `request` | High sensitivity: legacy `user_message`, `conversation_history`, and `request_messages` are intentionally raw; prefer sanitized `request`. |
+| [`pre_model_call_policy`](#pre_model_call_policy) | Directive/control (fail-closed) | Once per physical provider attempt (turn, subagent, compression summary and other auxiliary requests), after request middleware, right before it is sent; the first `{"action": "block", "message": ...}` stops it. | `call_kind`, `aux_task`, `session_id`, `parent_session_id`, `task_id`, `turn_id`, `api_request_id`, `retry_count`, `platform`, `model`, `provider`, `base_url_host`, `api_mode`, `message_count`, `tool_count`, `last_message_role` | Low: metadata only, no message content. |
+| [`pre_model_switch_policy`](#pre_model_switch_policy) | Directive/control (fail-closed) | Once per model switch (`/model` in the CLI, TUI, Desktop and messaging, the messaging model picker, ACP, the dashboard, `/model --once`, an automatic fallback), before anything is switched or saved; the first `{"action": "block", "message": ...}` refuses it. | `source`, `from_provider`, `from_model`, `to_provider`, `to_model`, `to_base_url_host`, `is_global`, `reason` | Low: route names only. |
 | `post_api_request` | Observer | After normalized provider success; return ignored. | `task_id`, `turn_id`, `api_request_id`, `session_id`, `platform`, `model`, `provider`, `base_url`, `api_mode`, `api_call_count`, `api_duration`, `started_at`, `ended_at`, `finish_reason`, `message_count`, `response_model`, `response`, `usage`, `assistant_message`, `assistant_content_chars`, `assistant_tool_call_count` | Sanitized `response` is available, but raw normalized `assistant_message` may contain model/user content; `usage` is accounting data. |
 | `api_request_error` | Observer | On each failed provider attempt; return ignored. | `task_id`, `turn_id`, `api_request_id`, `session_id`, `platform`, `model`, `provider`, `base_url`, `api_mode`, `api_call_count`, `api_duration`, `started_at`, `ended_at`, `status_code`, `retry_count`, `max_retries`, `retryable`, `reason`, `error`, `request` | Error text may contain provider/user data; `request` is intended to be sanitized. |
 | `pre_auxiliary_call` | Observer | Per provider attempt of an auxiliary LLM call (titling, compression, MoA, vision, approval, ...), immediately before the request; return ignored. | `aux_task`, `task_id`, `turn_id`, `session_id`, `platform` (the parent turn's, empty outside a turn), `api_request_id`, `api_call_count`, `retry_count`, `streaming`, `model`, `provider`, `base_url`, `api_mode`, `request_messages`, `system_prompt`, `message_count`, `tool_count`, `approx_input_tokens`, `request_char_count`, `max_tokens`, `started_at`, `request` | `request_messages` is raw (compression sees the whole transcript); prefer sanitized `request`. |
@@ -815,6 +816,29 @@ def register(ctx):
 - **Scope:** hooks come from the plugins enabled in the active profile, and evaluation is local, in-process. With no callback registered nothing runs.
 - **Not covered:** native Responses-API `/compress` on Codex routes, and the opt-in Codex app-server runtime (its whole turn runs in a subprocess).
 - Shell hooks cannot register it yet (no response parser).
+
+### `pre_model_switch_policy`
+
+Decides each **model switch before it happens**, so a project can pin or forbid routes whatever surface asks: `/model` typed in the CLI, TUI, Desktop or a messaging chat, the messaging model picker, ACP clients, the dashboard's model assignment, a one-turn `/model --once`, and an automatic fallback after a provider failure.
+
+```python
+ALLOWED = {"openrouter", "anthropic"}
+
+def policy(source, to_provider, to_model, **kwargs):
+    if to_provider not in ALLOWED:
+        return {"action": "block", "message": f"this project only uses {', '.join(sorted(ALLOWED))}"}
+    return None  # allow
+
+def register(ctx):
+    ctx.register_hook("pre_model_switch_policy", policy)
+```
+
+- **Allow:** return `None` (or anything that is not a block).
+- **Block:** return `{"action": "block", "message": "..."}`. The user sees `Model switch to <model> via <provider> refused by policy: <message>` and **nothing changes**: no credential lookup or validation request for the target, the session keeps its model, and nothing is written to `config.yaml`. A refused fallback entry is skipped (the next entry is asked), and the turn shows `Fallback skipped: ...`.
+- **Fails closed:** a callback that raises, or runs past `plugins.hook_callback_timeout`, refuses the switch. The message names the plugin and says to disable or fix it, or raise the timeout.
+- **Payload:** `source` (`cli`, `tui`, `gateway`, `gateway_picker`, `session`, `acp`, `dashboard`, `once`, `fallback`), the current route (`from_provider`, `from_model`), the requested route (`to_provider`, `to_model`, `to_base_url_host`; the host is set for fallback entries), `is_global` (the switch would be saved as the default) and `reason`. No credentials or message content.
+- **Scope:** only plugins enabled in the active profile run, in-process. With no callback registered nothing runs. Shell hooks cannot register it (no response parser).
+- **Not covered:** a model changed by editing `config.yaml` by hand, or by the `hermes model` setup command.
 
 ### `post_llm_call`
 

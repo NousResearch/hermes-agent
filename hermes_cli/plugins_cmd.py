@@ -264,8 +264,10 @@ def _preserved_files_note(exc: PluginScanBlocked, merged: list[str]) -> str:
     findings = exc.scan_result.findings if exc.scan_result is not None else ()
     hits = sorted({f.file for f in findings if f.file in preserved})
     if hits:
+        from tools.skills_guard import _one_line
+
         note = ("These findings come from user files preserved from the installed copy: "
-                f"{', '.join(hits)}. Move or remove them and retry the update.")
+                f"{', '.join(map(_one_line, hits))}. Move or remove them and retry the update.")
     else:
         note = "The scanned tree included user files preserved from the installed copy."
     return f"{exc}\n\n{note}"

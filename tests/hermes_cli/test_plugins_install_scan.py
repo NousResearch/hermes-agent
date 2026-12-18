@@ -1158,3 +1158,18 @@ class TestProcKeyAndBytecodeShapes:
         assert [(f.pattern_id, f.file, f.severity) for f in result.findings] == [
             ("bytecode_file", "tests/__pycache__/t.cpython-312.pyc", "high")], format_scan_report(result)
         assert result.verdict == "caution"
+
+
+def test_preserved_files_note_matches_report_paths():
+    from hermes_cli.plugins_cmd import PluginScanBlocked, _preserved_files_note
+    from tools.skills_guard import Finding, ScanResult
+
+    local = [r"part\nsecond.txt", "two\nlines.txt"]
+    findings = [Finding("x", "medium", "execution", name, 1, "run()", "test")
+                for name in ["part\nsecond.txt", *local]]
+    report = ScanResult("demo", "github", "community", "caution", findings=findings)
+    exc = PluginScanBlocked(format_scan_report(report), scan_result=report)
+    note = _preserved_files_note(exc, local)
+    assert r"part\\nsecond.txt, two\nlines.txt. Move or remove" in note
+    assert note.count(r"part\\nsecond.txt") == 2
+    assert note.count(r"part\nsecond.txt") == 1

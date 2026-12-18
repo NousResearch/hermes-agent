@@ -269,6 +269,19 @@ def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
     return steer_marker_text(sidecar)
 
 
+OPEN_TURN_TAIL_ROLES = frozenset({"user", "tool"})
+
+
+def needs_discard_boundary(role: str, row_id: int, transcript_mark: int | None, *, has_tool_calls: bool) -> bool:
+    """Discard must not close an older turn when the claim died before its first write."""
+    # Legacy claims can close prompts and parked calls as before, but cannot date a tool result.
+    if transcript_mark is None and role == "tool":
+        return False
+    if transcript_mark is not None and row_id <= transcript_mark:
+        return False
+    return role in OPEN_TURN_TAIL_ROLES or (role == "assistant" and has_tool_calls)
+
+
 PARTIAL_FAILED_TURN_NOTICE = (
     "This turn did not complete. Some actions may already have run; verify their effects "
     "before resending."

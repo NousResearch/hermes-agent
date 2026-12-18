@@ -7,6 +7,8 @@ and voice / wake-word control (``methods_voice.py``).
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
@@ -139,6 +141,44 @@ method("image.attach_bytes", params=ImageAttachBytesParams, result=AttachedImage
        doc="Queue an image uploaded as base64 (remote client); reply mirrors image.attach.")
 
 
+class AttachedMediaResult(Result):
+    """``methods_prompt.py::_attached_media_result``: an audio file or video is queued for the next turn
+    (``agent/media_input.py`` decides native parts vs a path note at submit)."""
+
+    attached: bool
+    kind: Literal["audio", "video"] | None = None
+    path: str | None = None
+    mime: str | None = None  # session authority: the staged clip's type, for prompt.submit ``attachments``
+    name: str | None = None
+    count: int | None = None
+    bytes: int | None = None
+    remainder: str | None = None
+    text: str | None = None
+    message: str | None = None
+
+
+class MediaAttachParams(SessionParams):
+    path: str  # a host path, optionally followed by remainder text (drop syntax accepted)
+
+
+method("media.attach", params=MediaAttachParams, result=AttachedMediaResult,
+       doc="Queue a gateway-visible audio file or video for the next turn; 4016 when it is neither.")
+
+
+class MediaAttachBytesParams(SessionParams):
+    """``content_base64`` (or the ``data`` alias) carries the bytes (≤ 64 MiB decoded); ``filename`` /
+    ``ext`` name the extension, which decides audio vs video (ambiguous containers by their streams)."""
+
+    content_base64: str | None = None
+    data: str | None = None
+    filename: str | None = None
+    ext: str | None = None
+
+
+method("media.attach_bytes", params=MediaAttachBytesParams, result=AttachedMediaResult,
+       doc="Queue an audio file or video uploaded as base64 (remote client); reply mirrors media.attach.")
+
+
 class PdfAttachParams(SessionParams):
     """Host ``path`` or base64 ``content_base64`` / ``data``; ``first_page`` / ``last_page`` bound the
     render (per-call page cap enforced server-side)."""
@@ -210,7 +250,7 @@ class ImageDetachResult(Result):
 
 
 method("image.detach", params=ImageDetachParams, result=ImageDetachResult,
-       doc="Drop a queued image before the turn is sent.")
+       doc="Drop a queued image or audio/video clip before the turn is sent.")
 
 
 class InputDetectDropParams(SessionParams):
@@ -235,8 +275,22 @@ method("input.detect_drop", params=InputDetectDropParams, result=InputDetectDrop
 # ── side agents ───────────────────────────────────────────────────────────────────────────────
 
 
+class SideAttachment(Params):
+    """One file for a side agent, in ``prompt.submit``'s ``attachments`` shape: an image
+    (png/jpeg/gif/webp) or audio/video staged for native input. Non-media files ride ``text`` as
+    ``@file:`` refs."""
+
+    path: str  # shared owner: an image.attach_bytes upload (captured like /steer); sidecar: a queued attach path
+    mime: str
+
+
 class SideAgentParams(SessionParams):
+    """``attachments`` names exactly the files this side agent sees (never the staged queue
+    implicitly); a backend predating it refuses the key (``invalid_params`` / ``4000``) rather
+    than dropping the files."""
+
     text: str
+    attachments: list[SideAttachment] | None = None
 
 
 class TaskIdResult(Result):

@@ -22,6 +22,7 @@ function fixture({
   checkLabel = 'Check now',
   detailsLabel = "See what's new",
   alwaysShowDetails = false,
+  updateLabel = 'Update now',
 } = {}) {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(0)
@@ -37,7 +38,7 @@ function fixture({
     document.body.append(button)
     return button
   }
-  const revealUpdate = () => addButton('Update now')
+  const revealUpdate = () => addButton(updateLabel)
   const check = addButton(checkLabel, () => {
     check.disabled = true
     if (!available) return
@@ -162,6 +163,20 @@ test('redesigned About & Updates triggers Check for updates directly without cli
   expect(await update.isVisible()).toBe(true)
   expect(f.clicks).toEqual(['Check for updates'])
   expect(f.shot).toHaveBeenCalledWith(f.page, '04-update-available')
+})
+
+test('redesigned About & Updates: the This device row\'s plain Update is the action, never Update all', async () => {
+  const f = fixture({ details: false, checkLabel: 'Check for updates', updateLabel: 'Update' })
+  f.addButton('Update all')
+  const update = await updateUi.waitForUpdate(f.page, f)
+  expect(await update.textContent()).toBe('Update')
+  expect(f.clicks).toEqual(['Check for updates'])
+})
+
+test('Update all and Check for updates alone never count as the update action', async () => {
+  const f = fixture({ details: false, available: false, checkLabel: 'Check for updates' })
+  f.addButton('Update all')
+  await expect(updateUi.waitForUpdate(f.page, f)).rejects.toThrow(/"Update now" never appeared/)
 })
 
 test('openAbout prefers exact Settings over Agent settings and opens About & Updates', async () => {

@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
+import { formatApiRequestFailure, formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
+
+it('keeps the API failure stack while bounding the path and log entry', () => {
+  const error = new Error('failed')
+  error.stack = 'trace'.repeat(1500)
+  const line = formatApiRequestFailure({ method: 'post', path: 'x'.repeat(600) }, error)
+  expect(line).toHaveLength(6000)
+  expect(line.startsWith(`[hermes:api POST ${'x'.repeat(500)}] trace`)).toBe(true)
+  expect(formatApiRequestFailure(null, 'offline')).toBe('[hermes:api GET (no path)] offline')
+})
 
 describe('formatDesktopLogLine', () => {
   it('stamps lines with the local wall-clock time, in the shape Python logs use', () => {

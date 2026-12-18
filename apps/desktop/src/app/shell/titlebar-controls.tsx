@@ -25,6 +25,7 @@ import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { registry } from '@/contrib/registry'
 import { useI18n } from '@/i18n'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { triggerHaptic } from '@/lib/haptics'
 import { hostHas } from '@/lib/host-capabilities'
 import { formatModifierToken } from '@/lib/keybinds/combo'
@@ -722,6 +723,8 @@ function TitlebarToolButton({ navigate, portal, tool }: TitlebarToolButtonProps)
             aria-label={tool.label}
             data-tour={tool.tour}
             href={tool.href}
+            onAuxClick={event => handleExternalAnchorAuxClick(event, tool.href)}
+            onClick={event => handleExternalAnchorClick(event, tool.href)}
             onPointerDown={event => event.stopPropagation()}
             rel="noreferrer"
             target="_blank"

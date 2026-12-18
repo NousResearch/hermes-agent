@@ -25,6 +25,7 @@ from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_messag
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
+from agent.stream_diag import turn_trace_mark
 from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
@@ -979,6 +980,12 @@ def _collect_pre_llm_call_context(
         return ""
     try:
         from hermes_cli.lifecycle import invoke_hook as _invoke_hook
+        from agent.turn_observer_lifecycle import mark_turn_started
+        platform = getattr(agent, "platform", None) or ""
+        mark_turn_started(
+            agent, session_id=agent.session_id, task_id=effective_task_id, turn_id=turn_id,
+            model=agent.model, platform=platform,
+        )
         _pre_results = _invoke_hook(
             "pre_llm_call",
             session_id=agent.session_id,
@@ -988,7 +995,7 @@ def _collect_pre_llm_call_context(
             conversation_history=list(messages),
             is_first_turn=(not bool(conversation_history)),
             model=agent.model,
-            platform=getattr(agent, "platform", None) or "",
+            platform=platform,
             parent_session_id=getattr(agent, "_parent_session_id", None) or "",
             sender_id=getattr(agent, "_user_id", None) or "",
         )
@@ -1267,7 +1274,7 @@ def build_turn_context(
     persist_user_display_metadata: Optional[dict[str, Any]]=None, turn_author: Optional[dict[str, Any]]=None,
     restore_or_build_system_prompt,
     install_safe_stdio, sanitize_surrogates, summarize_user_message_for_log, set_session_context,
-    set_current_write_origin, ra, moa_active: bool=False,
+    set_current_write_origin, ra,
     title_user_message: Optional[str]=None,
 ) -> TurnContext:
     """Run the once-per-turn setup and return the loop's input context.
@@ -1276,8 +1283,11 @@ def build_turn_context(
     Order matters: the DB session row is created only AFTER the system prompt is built
     (else it persists system_prompt=NULL and costs a cache miss) and BEFORE preflight
     compression."""
+    # The updater imports transcript helpers here without the full prompt builder.
+    from agent.surface_switch import stage_turn_reply_surface
     from agent.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
 
+    turn_trace_mark("prompt_start")
     # Guard stdio against OSError from broken pipes (systemd/headless/daemon).
     install_safe_stdio()
 
@@ -1382,6 +1392,12 @@ def build_turn_context(
             f"{'...' if len(_preview_text) > 60 else ''}'"
         )
 
+    # Before the prompt is built or restored: a first turn lists the gateway's current guides, and a
+    # continuing turn's skills delta (below) announces a guide granted or revoked since the prompt was built.
+    from agent.system_prompt import gateway_guides_in_reach
+    from tools.gateway_skills import refresh_gateway_skills_for_turn
+    if gateway_guides_in_reach(agent):
+        refresh_gateway_skills_for_turn()
     # System prompt is cached per session for prefix caching. A warm agent (kept across turns)
     # first adopts any `hermes sessions refresh-prompts` request recorded since it set its prompt.
     refresh_warm_prompt(agent, system_message, conversation_history)
@@ -1436,8 +1452,9 @@ def build_turn_context(
     active_system_prompt = compaction.active_system_prompt
     conversation_history = compaction.conversation_history
     current_turn_user_idx = compaction.current_turn_user_idx
-    # Every turn, not only on a prompt restore: a long-lived agent (CLI, TUI, Desktop) keeps its
-    # prompt in memory for the whole conversation and would never re-check its skills index.
+    # Check what will actually reach the model: compaction may have dropped a notice
+    # seen during restore, or retained it across a rotation that reset the flush history.
+    stage_turn_reply_surface(agent, active_system_prompt, messages)
     stage_skills_index_note(agent, active_system_prompt, messages)
     from agent.voice_turn_route import voice_turn_note
     spoken_reply_note = voice_turn_note(agent)
@@ -1456,7 +1473,7 @@ def build_turn_context(
     if not plugin_block_message:
         _maybe_title_session_at_turn_start(agent, messages, title_user_message)
 
-    # Sidecar skipped for codex_app_server/MoA; list content carries its context as a part in every mode.
+    # Sidecar skipped for codex_app_server; list content carries its context as a part in every mode.
     if 0 <= current_turn_user_idx < len(messages) and messages[current_turn_user_idx].get("role") == "user":
         if plugin_block_message:
             _withhold_blocked_prompt(agent, messages[current_turn_user_idx], original_user_message)
@@ -1465,7 +1482,7 @@ def build_turn_context(
                 agent, messages[current_turn_user_idx], ext_prefetch_cache, plugin_user_context,
                 preflight_compressed=compaction.compressed,
             )
-        elif not moa_active and getattr(agent, "api_mode", None) != "codex_app_server":
+        elif getattr(agent, "api_mode", None) != "codex_app_server":
             _stamp_api_content_sidecar(
                 agent, messages, current_turn_user_idx, ext_prefetch_cache,
                 plugin_user_context, preflight_compressed=compaction.compressed,
@@ -1473,6 +1490,7 @@ def build_turn_context(
 
     _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
 
+    turn_trace_mark("prompt_built")
     return TurnContext(
         user_message=user_message, original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, active_system_prompt=active_system_prompt,
@@ -1484,28 +1502,18 @@ def build_turn_context(
     )
 
 
-def _sanitize_model_for(agent: Any, moa_config: Any) -> Any:
+def _sanitize_model_for(agent: Any) -> Any:
     """Model name for strict-API tool-call sanitization. In MoA mode ``agent.model`` is
-    the virtual preset name; use the resolved aggregator so Gemini keeps
-    thought_signature (extra_content)."""
-    _sanitize_model = agent.model
+    the virtual preset name; use the facade's aggregator slot from the previous create()
+    so Gemini keeps thought_signature (extra_content)."""
     if agent.provider == "moa":
-        if moa_config:
-            _agg = moa_config.get("aggregator") or {}
-            if _agg.get("model"):
-                _sanitize_model = _agg["model"]
-        if _sanitize_model == agent.model:
-            # Virtual-provider mode: no moa_config is threaded through; ask the facade
-            # for the aggregator slot from the previous create().
-            _agg_slot = getattr(getattr(agent, "client", None), "last_aggregator_slot", None)
-            if _agg_slot and _agg_slot.get("model"):
-                _sanitize_model = _agg_slot["model"]
-    return _sanitize_model
+        _agg_slot = getattr(getattr(agent, "client", None), "last_aggregator_slot", None)
+        if _agg_slot and _agg_slot.get("model"):
+            return _agg_slot["model"]
+    return agent.model
 
 
-def _backfill_committed_api_content(
-    agent: Any, msg: dict[str, Any], composed: str, *, moa_config: Any,
-) -> bool:
+def _backfill_committed_api_content(agent: Any, msg: dict[str, Any], composed: str) -> bool:
     """Persist ``composed`` onto an already-committed user row before sending it.
 
     Mid-turn compaction commits its summary / restatement row to ``state.db`` with
@@ -1516,7 +1524,7 @@ def _backfill_committed_api_content(
     """
     from agent.context_compressor import _DB_PERSISTED_MARKER
 
-    if not msg.get(_DB_PERSISTED_MARKER) or moa_config or getattr(agent, "api_mode", None) == "codex_app_server":
+    if not msg.get(_DB_PERSISTED_MARKER) or getattr(agent, "api_mode", None) == "codex_app_server":
         return True
     from agent.session_persistence import _persist_lock
 
@@ -1552,7 +1560,7 @@ def _backfill_committed_api_content(
 
 def build_api_messages(
     agent: Any, messages: list[dict[str, Any]], *, current_turn_user_idx: Any,
-    ext_prefetch_cache: Any, plugin_user_context: Any, moa_config: Any, active_system_prompt: Any,
+    ext_prefetch_cache: Any, plugin_user_context: Any, active_system_prompt: Any,
 ) -> tuple[list[dict[str, Any]], str]:
     """Build the wire copy of ``messages`` for one API call plus the effective system
     message. Returns ``(api_messages, effective_system)``.
@@ -1585,6 +1593,9 @@ def build_api_messages(
     canonical_messages = canonicalize_replay_history(messages[:split], now=turn_now) + messages[split:]
 
     api_messages = []
+    # Only the Responses converter needs the root boundary. Mark its wire copy, not durable
+    # history or unrelated transports: later user-role nudges must not renew a task deadline.
+    root = len(canonical_messages) - (len(messages) - split) if has_current else len(canonical_messages)
     for idx, msg in enumerate(canonical_messages):
         # Structural clone, NOT msg.copy(): in-place transforms below must not reach
         # persisted history via nested containers; see _clone_message_for_send.
@@ -1613,9 +1624,7 @@ def build_api_messages(
                 _composed = compose_user_api_content(
                     api_msg.get("content", ""), ext_prefetch_cache, plugin_user_context
                 )
-                if _composed is not None and _backfill_committed_api_content(
-                    agent, msg, _composed, moa_config=moa_config
-                ):
+                if _composed is not None and _backfill_committed_api_content(agent, msg, _composed):
                     api_msg["content"] = _composed
         elif (
             isinstance(_api_content, str) and _api_content
@@ -1639,11 +1648,13 @@ def build_api_messages(
         # Strip length-continuation marks; some transports keep underscore keys.
         api_msg.pop("_length_continuation_fragment", None)
         api_msg.pop("_length_continuation_nudge", None)
+        if idx > root and msg.get("role") == "user" and _str_attr(agent, "api_mode") == "codex_responses":
+            api_msg["_turn_continuation"] = True
         # Strip Codex Responses fields (call_id, response_item_id): strict providers
         # reject unknown fields. New dicts keep the internal list intact for Codex.
         if agent._should_sanitize_tool_calls():
             agent._sanitize_tool_calls_for_strict_api(
-                api_msg, model=_sanitize_model_for(agent, moa_config),
+                api_msg, model=_sanitize_model_for(agent),
                 base_url=agent.base_url, provider=agent.provider,
             )
         # 'reasoning_details' is shaped by the replay policy above on chat_completions and
@@ -1654,6 +1665,11 @@ def build_api_messages(
     # images on this wire copy (vision.replay_recent_images; native image input only).
     from agent.image_replay import replay_for_agent
     replay_for_agent(agent, api_messages)
+
+    # Reuse route-scoped image shrinks from an earlier 413/400 recovery on this agent so later
+    # tool iterations and replayed turns keep a stable prompt-cache prefix without re-rejecting.
+    from agent.conversation_compression_image_shrink import apply_cached_image_shrinks
+    apply_cached_image_shrinks(agent, api_messages)
 
     # A provider-rejected Anthropic signature is suppressed outside canonical history and
     # survives fresh request construction / process resume via session model_config.

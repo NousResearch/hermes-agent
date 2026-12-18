@@ -793,8 +793,9 @@ def _unstage_refused_images(session) -> int:
     behind an image the composer may no longer show. The refusal names the removal, so the user re-attaches
     it knowingly instead of losing it silently."""
     with session["history_lock"]:
-        dropped = len(session.get("attached_images") or ())
+        dropped = len(session.get("attached_images") or ()) + len(session.get("attached_media") or ())
         session["attached_images"] = []
+        session["attached_media"] = []
     return dropped
 
 
@@ -1100,6 +1101,79 @@ def _(rid, params: dict) -> dict:
         remainder="", text=f"[User attached image: {img_path.name}]", bytes=len(img_bytes)))
 
 
+@method("media.attach")
+def _(rid, params: dict) -> dict:
+    """Queue a host audio file or video (drop syntax accepted, like ``image.attach``)."""
+    from pathlib import Path
+
+    import importlib
+    srv: Any = importlib.import_module("tui_gateway.server")  # handler bodies run on server's globals
+    session, err = srv._sess_building(params, rid)
+    if err:
+        return err
+    raw = str(params.get("path", "") or "").strip()
+    if not raw:
+        return srv._err(rid, 4015, "path required")
+    try:
+        from agent.media_input import media_kind
+        from cli import _detect_file_drop, _resolve_attachment_path, _split_path_input
+        if dropped := _detect_file_drop(raw):
+            media_path, remainder = Path(dropped["path"]), dropped["remainder"]
+        else:
+            path_token, remainder = _split_path_input(raw)
+            found = _resolve_attachment_path(path_token)
+            if found is None:
+                return srv._err(rid, 4016, f"media not found: {path_token}")
+            media_path = Path(found)
+        if (kind := media_kind(media_path)) is None:
+            return srv._err(rid, 4016, f"unsupported media: {media_path.name}")
+        return srv._ok(rid, _queue_attached_media(
+            session, media_path, kind, remainder=remainder,
+            text=remainder or f"[User attached {kind}: {media_path.name}]"))
+    except (OSError, ValueError) as e:
+        return srv._err(rid, 5027, str(e))
+
+
+@method("media.attach_bytes")
+def _(rid, params: dict) -> dict:
+    """Stage base64 audio/video bytes under ``<session home>/media`` and queue them; reply mirrors
+    ``media.attach``. The extension (``filename`` / ``ext``) decides the kind."""
+    from pathlib import Path
+
+    from agent.media_input import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, media_kind
+    import importlib
+    srv: Any = importlib.import_module("tui_gateway.server")  # handler bodies run on server's globals
+    session, err = srv._sess_building(params, rid)
+    if err:
+        return err
+    raw_b64 = str(params.get("content_base64") or params.get("data") or "").strip()
+    if not raw_b64:
+        return srv._err(rid, 4015, "content_base64 required")
+    if raw_b64[:5].lower() == "data:" and "," in raw_b64:  # any audio/* or video/* data URL
+        raw_b64 = raw_b64.split(",", 1)[1]
+    filename = srv._sanitize_attachment_name(str(params.get("filename", "") or "upload"))
+    ext = str(params.get("ext", "") or "").strip().lower() or Path(filename).suffix.lower()
+    ext = ext if not ext or ext.startswith(".") else "." + ext
+    if ext not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
+        return srv._err(rid, 4016, f"unsupported media: {ext or 'no extension'}")
+    data, err = srv._decode_attach_payload(
+        rid, raw_b64, mime_prefix="", max_bytes=srv._MEDIA_ATTACH_BYTES_MAX_BYTES,
+        label="media", empty_msg="media is empty")
+    if err is not None:
+        return err
+    try:
+        media_path = srv.stage_image_bytes(
+            srv._session_home_dir(session, "media"), data, ext, prefix=Path(filename).stem[:40] or "upload")
+    except OSError as e:
+        return srv._err(rid, 5027, f"write failed: {e}")
+    if (kind := media_kind(media_path)) is None:
+        media_path.unlink(missing_ok=True)
+        return srv._err(rid, 4016, f"unsupported media: {ext}")
+    return srv._ok(rid, _queue_attached_media(
+        session, media_path, kind, remainder="", text=f"[User attached {kind}: {media_path.name}]",
+        bytes=len(data)))
+
+
 @method("pdf.attach")
 def _(rid, params: dict) -> dict:
     """Attach a PDF by rendering each page to PNG (``pdftoppm``; 5028 if missing) and
@@ -1189,10 +1263,16 @@ def _(rid, params: dict) -> dict:
     raw = str(params.get("path", "") or "").strip()
     if not raw:
         return _err(rid, 4015, "path required")
+    # A deleted composer chip drops its file from whichever queue holds it: images or audio/video clips.
     before = len(images := session.setdefault("attached_images", []))
     session["attached_images"] = [path for path in images if path != raw]
+    clips = list(session.get("attached_media") or [])
+    clip_hit = raw in clips
+    if clip_hit:  # one chip, one clip: the same file attached twice keeps its other chip's copy
+        del clips[len(clips) - 1 - clips[::-1].index(raw)]
+    session["attached_media"] = clips
     return _ok(rid, {
-        "detached": len(session["attached_images"]) != before,
+        "detached": len(session["attached_images"]) != before or clip_hit,
         "count": len(session["attached_images"])})
 
 
@@ -1227,14 +1307,19 @@ def _(rid, params: dict) -> dict:
     session, text, parent, task_id, err = _side_agent_args(rid, params, "bg")
     if err:
         return err
+    files, err = _side_agent_files(rid, session, params)
+    if err:
+        return err
 
     def body():
         from run_agent import AIAgent
+        from tui_gateway.side_attachments import side_run_message
         kwargs = _background_agent_kwargs(session["agent"], task_id)
         with _side_agent_session_db(kwargs.get("session_db")) as session_db, _persistence_for(session_db) as persistence:
             agent = AIAgent(**{**kwargs, "session_db": session_db, "persistence": persistence})
             try:
-                result = agent.run_conversation(user_message=text, task_id=task_id)
+                result = agent.run_conversation(
+                    user_message=side_run_message(agent, text, files), task_id=task_id)
             finally:
                 # AIAgent.close() is the owner boundary (memory shutdown, tool
                 # subprocesses, httpx clients); an unclosed side agent leaks
@@ -1253,6 +1338,9 @@ def _(rid, params: dict) -> dict:
     session, text, parent, task_id, err = _side_agent_args(rid, params, "btw")
     if err:
         return err
+    files, err = _side_agent_files(rid, session, params)
+    if err:
+        return err
     agent = session.get("agent")
     snapshot = list(getattr(agent, "_session_messages", None) or session.get("history") or [])
     main_runtime = {
@@ -1261,8 +1349,9 @@ def _(rid, params: dict) -> dict:
 
     def body():
         from agent.side_question import answer_side_question
+        extra = {"attachments": files} if files else {}
         return answer_side_question(
-            text, snapshot, parent_agent=agent, main_runtime=main_runtime) or ""
+            text, snapshot, parent_agent=agent, main_runtime=main_runtime, **extra) or ""
 
     return _spawn_side_agent(
         rid, session, task_id, parent, "btw.complete", body, extra={"question": text})
@@ -1404,6 +1493,14 @@ def _attached_image_result(session, image_path, **extra) -> dict:
         **extra, **_image_meta(image_path)}
 
 
+def _queue_attached_media(session, media_path, kind: str, **extra) -> dict:
+    """Queue an audio file or video for the next turn; the ``AttachedMediaResult`` reply."""
+    session.setdefault("attached_media", []).append(str(media_path))
+    return {
+        "attached": True, "kind": kind, "path": str(media_path), "name": media_path.name,
+        "count": len(session["attached_media"]), **extra}
+
+
 def _pdf_attach_source(rid, params, td_path, raw_path, raw_b64):
     """Materialize the PDF to render: ``(pdf_path, display_name, err)``."""
     if raw_b64:
@@ -1524,6 +1621,27 @@ def _side_agent_args(rid, params, prefix):
     if not text:
         return None, None, None, None, _err(rid, 4012, "text required")
     return session, text, parent, f"{prefix}_{uuid.uuid4().hex[:6]}", None
+
+
+def _side_agent_files(rid, session, params):
+    """``(paths, err)`` for a side verb's explicit ``attachments: [{path, mime}]``
+    (``tui_gateway/side_attachments.py``). A named file must be one this session admitted through
+    ``image.attach`` / ``media.attach``. The side agent claims exactly the queue entries it names —
+    so they do not ride the next main turn as well — and never touches the rest of the queue."""
+    from tui_gateway.side_attachments import check_session_files, parse_side_attachments
+    try:
+        items = parse_side_attachments(params.get("attachments"))
+        if not items:
+            return [], None
+        queued = [*(session.get("attached_images") or ()), *(session.get("attached_media") or ())]
+        files = check_session_files(items, queued)
+    except ValueError as exc:
+        return None, _err(rid, 4016, str(exc))  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+    named = {raw for raw, _mime in items}
+    for key in ("attached_images", "attached_media"):
+        if session.get(key):
+            session[key] = [path for path in session[key] if path not in named]
+    return files, None
 
 
 _PREVIEW_RESTART_RULES = (

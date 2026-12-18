@@ -10,9 +10,11 @@ import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText, pathLabel } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
-import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
+import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
+import { isGatewayStagedKind, isMediaAttachmentKind } from '@/lib/media-attachments'
 import { setMutableRef } from '@/lib/mutable-ref'
+import { assertOwnerSttEnabled } from '@/lib/stt-gate'
 import { normalize } from '@/lib/text'
 import type { VoiceAside } from '@/lib/voice-aside'
 import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
@@ -60,6 +62,7 @@ import type {
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
 import type { BranchTarget } from '../use-session-actions/options'
 
+import { uploadComposerMedia } from './attach-media'
 import {
   appendMidTurnUserMessage,
   applyBranchVisibility,
@@ -203,15 +206,20 @@ export async function uploadComposerAttachment(
   // Edit-message drops bypass the main composer store, so also resolve their
   // source descriptor here. Absence means an older browser backend/native file
   // and retains the existing byte-upload rules.
-  const stagedUpload = attachment.kind === 'file'
-    ? attachment.stagedUpload ?? window.hermesDesktop?.getStagedFileForAttach?.(path)
-    : undefined
+  const stagedUpload =
+    attachment.kind === 'file'
+      ? (attachment.stagedUpload ?? window.hermesDesktop?.getStagedFileForAttach?.(path))
+      : undefined
 
   if (stagedUpload && stagedUpload.path !== path) {
     throw new Error(`Could not attach ${label}: staged source changed; select the file again`)
   }
 
   const uploadBytes = !stagedUpload && (remote || attachmentPathNeedsUpload(path, backendCwd, terminalBackend))
+
+  if (isMediaAttachmentKind(attachment.kind)) {
+    return uploadComposerMedia(attachment, { ...opts, destination, label, path, requestGateway, uploadBytes })
+  }
 
   if (attachment.kind === 'image' && serverOwnsComposerQueue(storedSessionId ?? opts.sessionId)) {
     // Pin HTTP to the same owner before the native byte read yields. Images
@@ -525,7 +533,7 @@ export function usePromptActions({
           continue
         }
 
-        if (attachment.kind === 'image' || attachment.kind === 'file') {
+        if (isGatewayStagedKind(attachment.kind)) {
           const nextAttachment = await uploadComposerAttachment(attachment, {
             backendCwd,
             remote,
@@ -761,6 +769,7 @@ export function usePromptActions({
     selectedStoredSessionIdRef,
     startFreshSessionDraft,
     submitPromptText,
+    syncAttachmentsForSubmit,
     updateSessionState
   })
 
@@ -786,11 +795,11 @@ export function usePromptActions({
       }
 
       if (isSlashCommandText(visibleText)) {
-        if (attachments.length) {
+        if (attachments.length && rejectsSlashAttachments(visibleText)) {
           notify({
             kind: 'warning',
             title: copy.slashCommandIgnoredTitle,
-            message: slashWithAttachmentsRefusal(visibleText, copy)
+            message: copy.slashCommandIgnoredBody
           })
 
           return false
@@ -800,7 +809,7 @@ export function usePromptActions({
 
         // Forward the explicit target (background queue drain, tile) — dropping
         // it ran the command against whatever chat happened to be in front.
-        return await executeSlashCommand(visibleText, options)
+        return await executeSlashCommand(visibleText, { ...options, attachments })
       }
 
       return await submitPromptText(rawText, options)
@@ -810,9 +819,12 @@ export function usePromptActions({
 
   const transcribeVoiceAudio = useCallback(
     async (audio: Blob, owner?: ResolvedOwner) => {
-      if (!sttEnabled) {
+      if (!owner && !sttEnabled) {
         throw new Error(copy.sttDisabled)
       }
+
+      // The recording's own agent decides, read fresh for this take (fails closed).
+      await assertOwnerSttEnabled(owner, copy)
 
       // Client-direct first: mic audio goes straight to the profile's STT
       // provider (config + key fetched from the connected gateway), cutting
@@ -833,7 +845,7 @@ export function usePromptActions({
 
       return result.transcript
     },
-    [copy.sttDisabled, sttEnabled]
+    [copy, sttEnabled]
   )
 
   // One Stop of one chat. Its Retry is bound to that chat: clicked after switching chats, it must not
@@ -1347,7 +1359,9 @@ export function usePromptActions({
           plan.truncateRowId,
           plan.sourceText,
           durableRowIdsForRebind(messages),
-          true
+          true,
+          undefined,
+          plan.attachmentRefs
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)
@@ -1384,7 +1398,9 @@ export function usePromptActions({
                 retryPlan.truncateRowId,
                 retryPlan.sourceText,
                 durableRowIdsForRebind(refreshed),
-                true
+                true,
+                undefined,
+                retryPlan.attachmentRefs
               )
 
               applySurvivorRowIds(sessionId, survivorRowIds)
@@ -1526,7 +1542,9 @@ export function usePromptActions({
           retryPlan.truncateRowId,
           retryPlan.sourceText,
           durableRowIdsForRebind(target),
-          surfacedConfirmed
+          surfacedConfirmed,
+          undefined,
+          retryPlan.attachmentRefs
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)
@@ -1617,7 +1635,9 @@ export function usePromptActions({
           plan.truncateRowId,
           plan.sourceText,
           durableRowIdsForRebind(messages),
-          plan.confirmDeepTruncate
+          plan.confirmDeepTruncate,
+          undefined,
+          plan.attachmentRefs
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)

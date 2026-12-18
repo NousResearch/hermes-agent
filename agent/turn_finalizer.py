@@ -122,6 +122,19 @@ def _guarded_cleanup(label: str, fn: Callable[[], Any], errors: list[str], logge
         logger.error("finalize_turn: _%s failed: %s", label, err, exc_info=True)
 
 
+def _stamp_unsaved(agent, result: dict, saved) -> None:
+    """A turn whose closing flush wrote nothing says so: ``unsaved`` names the storage cause and
+    ``warning`` (the line every viewer renders on ``message.complete``) tells the user, so no surface
+    offers to resume a reply the store does not hold. A turn already failed for persistence carries
+    its own error instead."""
+    if saved is not False or str(result.get("failure_reason") or "").startswith("session_persistence_failed"):
+        return
+    from storage_user_copy import unsaved_reply_notice
+    cause = getattr(agent, "_last_persistence_error_cause", None) or "unknown"
+    result["unsaved"] = cause
+    result.setdefault("warning", unsaved_reply_notice(cause))
+
+
 def _resolve_budget_fallback(
     agent, *, final_response, api_call_count, interrupted, failed, messages, _turn_exit_reason,
     _pending_verification_response, _pending_verification_response_previewed, logger,
@@ -495,11 +508,18 @@ def _apply_output_hooks(
         # Leased on the turn thread so the capture holds this turn's context; None unless a
         # loaded plugin holds llm.side_question. The response must survive a failed capture.
         try:
-            from agent.side_question_lease import issue_side_question_token
+            from agent.side_question_lease import issue_side_question_token, lease_capture
             side_question_token = issue_side_question_token(agent, messages, turn_id)
         except Exception:
             side_question_token = None
+            lease_capture = None
             logger.warning("side question lease failed", exc_info=True)
+        try:
+            from agent.prompt_suggestion import capture_after_turn
+            shared_capture = lease_capture(side_question_token) if lease_capture is not None else None
+            capture_after_turn(agent, messages, turn_id, capture=shared_capture)
+        except Exception:
+            logger.warning("prompt suggestion capture failed", exc_info=True)
         from hermes_cli.lifecycle import has_hook
         review_signals = build_review_signals(
             agent, memory_review_due=memory_review_due, skill_review_due=skill_review_due,
@@ -767,8 +787,10 @@ def finalize_turn(
     # stream-recovered ``final_response`` is rebound the moment it is computed — BEFORE
     # the fallible tail-shaping / override / micro-compaction / persist calls — so a
     # raise in any of them can't drop text the user already saw (#95514, #8049).
+    saved = False  # stays False when the step raises: those rows are not proven written either
+
     def _persist_step():
-        nonlocal final_response
+        nonlocal final_response, saved
         _drop_transcript_scaffolding(agent, messages)
         final_response, _recovered_from_stream = _recover_final_from_stream(
             agent, final_response, interrupted, failed
@@ -784,7 +806,7 @@ def finalize_turn(
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
         if not interrupted and not failed and not vetoed:
             _micro_compact_after_turn(agent, messages, final_response, logger, effective_task_id)
-        agent._persist_session(messages, conversation_history)
+        saved = agent._persist_session(messages, conversation_history)
 
     _guarded_cleanup("persist_session", _persist_step, _cleanup_errors, logger)
 
@@ -815,6 +837,9 @@ def finalize_turn(
             turn_id=turn_id, original_user_message=original_user_message, messages=messages,
             memory_review_due=_should_review_memory, skill_review_due=_should_review_skills,
         )
+    else:
+        from agent.prompt_suggestion import score_previous_offer
+        score_previous_offer(agent, messages)
 
     # Context engine observation hook: the turn finished with the finalized transcript.
     # Fail-open. ``_last_turn_usage`` is the last response's canonical usage dict, or
@@ -895,6 +920,7 @@ def finalize_turn(
         if failed:
             result["error"] = final_response or str(_turn_exit_reason)
         stamp_failure(result, _exit_failure.reason, _exit_failure.retryable)
+    _stamp_unsaved(agent, result, saved)
     # Cleanup failures are surfaced, but the response is returned either way (#8049).
     if _cleanup_errors:
         result["cleanup_errors"] = _cleanup_errors
@@ -930,6 +956,8 @@ def finalize_turn(
     # Memory provider on_session_end()/shutdown_all() are NOT called here:
     # run_conversation() runs once per message; CLI/gateway own session-end cleanup.
     if not getattr(agent, "_persist_disabled", False):
+        from agent.turn_observer_lifecycle import mark_turn_finished, turn_failure_fields
+        mark_turn_finished(agent, turn_id)
         _invoke_hook_safely(
             "on_session_end", logger,
             session_id=agent.session_id,
@@ -941,6 +969,7 @@ def finalize_turn(
             turn_exit_reason=_turn_exit_reason,
             model=agent.model,
             platform=_platform,
+            **turn_failure_fields(result, interrupted=interrupted),
         )
 
     agent._turn_preflight_display_snapshot = None

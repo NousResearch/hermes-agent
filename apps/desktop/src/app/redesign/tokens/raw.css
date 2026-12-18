@@ -150,6 +150,25 @@
   --portal-raw-danger-14: color-mix(in srgb, var(--portal-raw-danger) 14%, transparent);
   --portal-raw-danger-20: color-mix(in srgb, var(--portal-raw-danger) 20%, transparent);
   --portal-raw-danger-50: color-mix(in srgb, var(--portal-raw-danger) 50%, transparent);
+  /* The sidebar's agent cards and open chat (HADESK-861 "After B"): the dark palette's cool lavender
+     veil for a resting agent, the brand's Cobalt ramp for the open chat, and the deeper solid Bot
+     Mode cobalt when that agent's own Bot Chat is the focused tab. The rims are the same inks one
+     step brighter than each fill so the card separates from the panel. */
+  --portal-raw-agent-idle-from: rgb(135 145 255 / 0.08);
+  --portal-raw-agent-idle-to: rgb(255 255 255 / 0.035);
+  --portal-raw-agent-idle-rim: rgb(165 172 255 / 0.2);
+  --portal-raw-agent-idle-highlight: rgb(190 196 255 / 0.09);
+  --portal-raw-agent-chat-from: rgb(64 72 255 / 0.28);
+  --portal-raw-agent-chat-to: rgb(44 50 195 / 0.18);
+  --portal-raw-agent-chat-rim: rgb(133 138 255 / 0.42);
+  --portal-raw-agent-bot-from: #2727b8;
+  --portal-raw-agent-bot-to: #191a78;
+  --portal-raw-agent-bot-rim: rgb(133 138 255 / 0.55);
+  /* The open chat's Solid Slate (HADESK-861 "After B"): a brand-free pill that sits above the
+     agent card without borrowing the accent, with the spec's top highlight, rim and drop. */
+  --portal-raw-slate-selected: #1f202c;
+  --portal-raw-slate-selected-highlight: color-mix(in srgb, var(--portal-raw-white) 14%, transparent);
+  --portal-raw-slate-selected-shadow: color-mix(in srgb, var(--portal-raw-black) 45%, transparent);
 }
 
 /* The accent picked in "Make it yours" (store/portal-accent.ts). Blue sets no attribute. A block names

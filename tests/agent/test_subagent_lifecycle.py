@@ -385,6 +385,12 @@ def test_explicit_toolsets_resolve_against_the_parent_before_any_child_is_built(
     assert _resolve_child_toolsets(net, ["file"], "leaf", exact=True)[0] == ["file"]
     assert _resolve_child_toolsets(net, ["file"], "leaf")[0] == ["file", "mcp-netfetch"]
     assert _resolve_child_toolsets(net, ["file", "mcp-netfetch"], "leaf", exact=True)[0] == ["file", "mcp-netfetch"]
+    # A truly read-only reviewer: a parent holding `file` holds `file_read`, which selects only read/search.
+    from agent.subagents.toolsets import explicit_toolsets_error
+    from tools.toolsets import _select_tool_names
+    assert explicit_toolsets_error(net, ["file_read"]) is None
+    enabled, disabled = _resolve_child_toolsets(net, ["file_read"], "leaf", exact=True)
+    assert _select_tool_names(enabled, disabled, quiet_mode=True) == {"read_file", "search_files"}
 
 
 def test_provider_is_plugin_facing_only():

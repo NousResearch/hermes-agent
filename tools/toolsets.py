@@ -259,6 +259,12 @@ TOOLSET_SESSION_PLATFORMS = {name: spec["platforms"] for name, spec in TOOLSETS.
 BUILTIN_TOOL_NAMES = frozenset(tool for spec in TOOLSETS.values() for tool in spec["tools"])
 BUILTIN_TOOLSET_NAMES = frozenset(TOOLSETS)
 
+# Not a user switch (absent from CONFIGURABLE_TOOLSETS and, added after the capture above, from shared metrics):
+# an exact read-only list for a subagent, e.g. a plugin reviewer launched with allowed_toolsets=("file_read",).
+# A parent holding `file` holds it; it selects only read_file and search_files.
+TOOLSETS["file_read"] = _ts("Read-only file access: read and search files (no writes or patches)",
+                            ["read_file", "search_files"])
+
 
 def _registry():
     """Live tool registry, or None when tools.registry can't be imported."""

@@ -27,7 +27,7 @@ def launch_review(ctx):
         context="Only inspect the supplied repository.",
         role="leaf",
         correlation_id="review-42",
-        allowed_toolsets=("file",),
+        allowed_toolsets=("file_read",),  # read_file + search_files only
     ))
     # Persist handle.to_dict() if desired.
     if service.wait(handle, timeout_seconds=2).timed_out:
@@ -85,8 +85,10 @@ built, so a refused request makes no model call:
 
 `allowed_toolsets` is exact: the child gets only the toolsets you list. The
 parent's MCP toolsets are not added (unlike a narrowed `delegate_task` child
-under the default `delegation.inherit_mcp_toolsets: true`), so a read-only
-retry with `("file",)` gets no MCP network tools. Name an MCP toolset
+under the default `delegation.inherit_mcp_toolsets: true`), so `("file",)`
+gets file tools and no MCP network tools. `file` can still write and patch;
+for a read-only reviewer use `("file_read",)`, which gives exactly
+`read_file` and `search_files` (a session with `file` holds it). Name an MCP toolset
 (`mcp-<server>`) in the list when the child needs it; it is still checked
 against the parent, so a listed toolset never widens access.
 

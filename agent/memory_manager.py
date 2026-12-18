@@ -1028,7 +1028,8 @@ class MemoryManager:
         if self._history is not None:
             store = SessionMemory(self._history.read)
             observers: list[MemoryProvider] = [
-                p for p in self._providers if type(p).bind_store is not MemoryProvider.bind_store
+                p for p in self._providers
+                if getattr(type(p), "bind_store", MemoryProvider.bind_store) is not MemoryProvider.bind_store
             ]
             self._each_provider("history binding failed", lambda p: p.bind_store(store), providers=observers)
         self._each_provider("initialize failed", lambda p: p.initialize(session_id=session_id, **kwargs),

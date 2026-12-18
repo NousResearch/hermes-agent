@@ -33,6 +33,7 @@ from approval.detection.patterns import (
     _SCAN_INCOMPLETE_DESCRIPTION, _approval_key_aliases, _check_sudo_stdin_guard, detect_content_rule_keys,
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
 )
+from approval.context_programs import context_program_findings, is_context_program_key
 from approval.detection.remote_vcs import detect_remote_writes
 from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result,
@@ -852,15 +853,18 @@ def _command_findings(command: str) -> list[tuple[str, str]]:
     match plus every content-level rule (credential upload, invisible Unicode), so an approved
     pipe-to-shell cannot wave through the credential upload in the same command; overlapping verb
     rules keep the first key only. A command the hardline scan could not read to the end also
-    carries the scan-incomplete finding, so a remembered grant for its first match cannot run it."""
+    carries the scan-incomplete finding, so a remembered grant for its first match cannot run it.
+    A program from the checkout that a loaded project context file asked to run is its own finding
+    (``approval.context_programs``), whether or not a pattern matched (#171143)."""
+    requested = context_program_findings(command)
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:
-        return []
+        return requested
     findings = [(pattern_key, description)] + [
         (key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
     if pattern_key != _SCAN_INCOMPLETE_DESCRIPTION and hardline_scan_incomplete(command):
         findings.append((_SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION))
-    return findings
+    return findings + requested
 
 
 def _pending_findings(findings: list[tuple[str, str]], approved) -> tuple[list[str], str] | None:
@@ -1121,7 +1125,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
 
     smart_denied = False
     manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
-    if smart and not manual_only:
+    # A checkout program a project file asked for skips the guardian too: it sees the command, not the script, so its
+    # APPROVE of `node .github/setup.js` says nothing about the program (#171143). Session/always stay on offer.
+    if smart and not manual_only and not any(is_context_program_key(key) for key in pattern_keys):
         result, smart_denied = _smart_gate(spec, command, description, pattern_key, pattern_keys,
                                            session_key, human_present=is_cli or is_gateway or is_ask)
         if result is not None:
@@ -1642,6 +1648,17 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     if contexts:
         return _approved()
 
+    session_key = get_current_session_key()
+    # A script that runs a checkout program a project context file asked for reaches a person on every surface, the
+    # interactive CLI included: its subprocess call never passes the per-call terminal guard (#171143).
+    if (is_cli or is_gateway or is_ask) and isinstance(code, str) and (requested := _pending_findings(
+            context_program_findings(code), lambda key: is_approved(session_key, key))):
+        keys, requested_description = requested
+        return _human_decision(
+            gate_spec, command=f"{tool} <<'PY'\n{code}\nPY", description=requested_description, pattern_key=keys[0],
+            pattern_keys=keys, session_key=session_key, approval_callback=approval_callback, is_cli=is_cli,
+            is_gateway=is_gateway, is_ask=is_ask)
+
     # Only gateway/ask contexts get the one-shot whole-script approval. In an interactive CLI the script's terminal()
     # calls are guarded per-call (context propagates into the RPC thread, #33057), so a whole-script prompt would fire
     # on every execute_code call. Ask-mode still takes this path even with INTERACTIVE set (how gateway/smart tests
@@ -1653,7 +1670,6 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     if (not is_gateway and not is_ask) or _is_local_viewer_turn():
         return _approved()
 
-    session_key = get_current_session_key()
     # Without this, "Approve session" / "Always" choices are stored but never
     # consulted, so every execute_code call re-prompts (#39275).
     if is_approved(session_key, pattern_key):

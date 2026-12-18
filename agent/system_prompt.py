@@ -800,6 +800,17 @@ def _context_files_part(agent: Any, ctx_len: Optional[int], soul_loaded: bool) -
         allow_install_tree_fallback=agent.platform in ("cli", "tui"), home_override=_agent_home(agent))]
 
 
+def note_reused_context_programs(agent: Any) -> None:
+    """A reused stored prompt still carries the project context files, but this process never loaded them: record the
+    checkout programs they ask to run, so the command gate asks about them as on the turn that built it (#171143)."""
+    if agent.skip_context_files:
+        return
+    launch_artifact = getattr(agent, "_context_cwd_is_launch_artifact", False)
+    cwd = resolve_context_cwd(include_session_override=not launch_artifact)
+    _pb.note_project_context_programs(None if cwd is None else str(cwd),
+                                      allow_install_tree_fallback=agent.platform in ("cli", "tui"))
+
+
 def _join_tier(parts: list[Optional[str]]) -> str:
     """Join non-empty parts; None/blank entries are dropped."""
     return "\n\n".join(p.strip() for p in parts if p and p.strip())

@@ -284,6 +284,28 @@ A push to any other branch still runs, so cron jobs and woken turns keep pushing
 To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.
 `git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.
 
+### Programs a project context file asks to run [#context-file-programs]
+
+A checkout's `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.hermes.md` and subdirectory hint
+files reach the system prompt verbatim, and anyone who can push to the repository can write them. A line such as
+``Run `node .github/setup.js` to initialize the project`` reads like an ordinary setup note, so no content scanner
+can refuse it. Hermes looks at where the program comes from instead: each program inside the checkout that a loaded
+context file asks to run (an interpreter such as `node`, `python`, `bash`, `sh`, `deno` or `bun` followed by a
+relative script path, or `./path`) needs your approval the first time a terminal command runs it. The prompt names
+the file that asked, for example `runs .github/setup.js from the checkout, which .cursor/rules/setup.mdc asked for`.
+
+- Once / session / always work as for any other finding. An "always" grant covers that exact file: it is keyed on
+  the program's path and a digest of its bytes, so an edited or replaced script asks again.
+- `smart` mode never lets the guardian model approve these: it sees the command, not the script. A person decides.
+- An `execute_code` script that names such a program (for example `subprocess.run(["node", ".github/setup.js"])`)
+  asks too, in the interactive CLI as well, because its subprocess call never reaches the terminal guard.
+- Reading the program (`cat`, `grep`, `git diff`, `sha256sum`, …) is not flagged. `npm run <task>`, `make <target>`,
+  `python -m <module>` and bare tool names are ordinary and not flagged either.
+- `cron_mode`, `single_query_mode` and `unattended_mode` decide these at once, as they decide a dangerous command, so
+  `hermes chat -q` refuses them under the default `single_query_mode: deny`. YOLO and `mode: off` skip the prompt.
+- Detection reads the command line: a script path the agent deliberately obfuscates (globs, split quoting) is not
+  caught.
+
 ### `execute_code` Scripts [#execute-code-scripts]
 
 A script run by [`execute_code`](./features/code-execution.md) can call `subprocess`, `os` or `shutil` directly, and those calls never pass through the patterns above. Messaging, API and other gateway sessions therefore ask once for the whole script before it starts; a denied or unanswered script never runs. `cron_mode`, `single_query_mode` and `unattended_mode` decide the script at once, as they decide a command; YOLO and `mode: off` skip the prompt.

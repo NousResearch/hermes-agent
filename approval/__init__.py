@@ -9,6 +9,7 @@
 - ``human_wait``: per-session accounting of time spent waiting on a person.
 - ``notify_lease``: the dispatch-owned approval transport for background children.
 - ``provenance``: why a flagged command ran without a prompt.
+- ``context_programs``: checkout programs a loaded project context file asked to run (each one is a finding).
 - ``yolo``: the session ``/yolo`` toggle, restore and carry contract.
 - ``clarify_gateway``: the gateway-side clarify queue; ``clarify_batch`` is a batch clarify's terminal result.
 - ``slash_confirm``: the gateway-side slash-command confirmation prompt.

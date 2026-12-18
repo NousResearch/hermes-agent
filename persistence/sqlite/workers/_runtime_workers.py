@@ -120,10 +120,6 @@ def _detached_worker_liveness(pid, birth) -> Literal['alive', 'dead', 'unverifie
     return 'unverified'
 
 
-def _detached_worker_alive(pid, birth):
-    return _detached_worker_liveness(pid, birth) == 'alive'
-
-
 def _meta_records(conn, prefix, linker):
     records = conn.execute('SELECT key,value FROM state_meta WHERE key>=? AND key<?',
                            (prefix, prefix[:-1] + '/')).fetchall()
@@ -168,11 +164,6 @@ def detached_hold_for_admission(conn, admission_id) -> DetachedWorkerHold | None
     except (ValueError, TypeError):
         return None
     return record if _detached_hold_link(conn, key, record) is not None else None
-
-
-def held_detached_admission_ids(conn) -> frozenset[str]:
-    """Every admission id currently protected by a durable unverified detached-worker hold."""
-    return frozenset(record['admission_id'] for _, record, link in _detached_hold_records(conn) if link is not None)
 
 
 def _held_root_execution_ids(conn) -> frozenset[str]:
@@ -312,8 +303,7 @@ def recheck_detached_hold(holder, *, epoch: int, execution_id: str) -> DetachedH
             reservation = _promote_hold_to_reservation(conn, epoch, key, live_record, link[0], link[1])
             return DetachedHoldVerdict(status='alive', reservation=reservation)
         return DetachedHoldVerdict(
-            status='unverified', hold=live_record,
-            check_window_expired=now >= float(live_record['check_deadline_at']),
+            status='unverified', check_window_expired=now >= float(live_record['check_deadline_at']),
         )
 
     return holder._execute_write(write)

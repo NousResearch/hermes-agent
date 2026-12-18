@@ -6,6 +6,7 @@ The harness speaks CDP to whatever ``browser.session`` resolved for the call: an
 (real profile, Lightpanda, or the packaged Chromium started by ``browser.launcher``).
 """
 
+import ast
 import contextlib
 import contextvars
 import functools
@@ -845,16 +846,19 @@ _CODE_HINT = ("Pass Python that uses the pre-imported helpers, e.g. "
               "new_tab(\"https://example.com\") then print(page_info()).")
 
 
-def _only_comments(code: str) -> bool:
-    """True when every line is blank or a comment: no such line can open a string, so none is code."""
-    return all(line.strip()[:1] in ("", "#") for line in code.splitlines())
-
-
 def _no_code_error(code: str) -> Optional[str]:
     if not code or not code.strip():
         return "No code provided. " + _CODE_HINT
-    # The step-label comment alone runs nothing yet would report success with empty output (#170333).
-    if _only_comments(code):
+    # The harness runs `code` with exec(), so Python's own parser decides exactly what could run. A
+    # body of only comments (the step label alone, #170333) runs nothing yet reports success with
+    # empty output; one that does not parse (a label written as prose) fails at launch with a raw
+    # traceback. Refuse both here, with the hint.
+    try:
+        body = ast.parse(code).body
+    except (SyntaxError, ValueError) as error:
+        where = f" (line {error.lineno}: {error.msg})" if isinstance(error, SyntaxError) else ""
+        return f"`code` is not valid Python{where}, so nothing would run. " + _CODE_HINT
+    if not body:
         return "`code` holds only comments, so nothing would run. " + _CODE_HINT
     return None
 

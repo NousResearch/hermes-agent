@@ -815,6 +815,19 @@ class TestBrowserExec:
         result = json.loads(bu_cli.browser_exec(code))
         assert result["output"].strip() == "ran"
 
+    @pytest.mark.parametrize("code", ["step: read the title", "Navigating to the docs page\nthen read it",
+                                      "print(page_info()"])
+    def test_code_that_does_not_parse_is_rejected_before_launch(self, tmp_path, monkeypatch, code):
+        # The harness runs `code` with exec(), so a step label written as prose (no `#`) or an
+        # unclosed call can run nothing; it used to reach the CLI and fail with a raw traceback.
+        marker = tmp_path / "launched"
+        cli = _fake_cli(tmp_path, f'cat > /dev/null\ntouch "{marker}"\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        result = json.loads(bu_cli.browser_exec(code))
+        assert "is not valid Python" in result["error"] and "line " in result["error"]
+        assert "print(page_info())" in result["error"]
+        assert not marker.exists()
+
     def test_code_piped_on_stdin(self, tmp_path, monkeypatch):
         cli = _fake_cli(tmp_path, 'code=$(cat)\necho "got:$code"\n')
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])

@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from tui_gateway import server
+from tui_gateway import app_vault_lock, server
 from agent.message_sanitization import _sanitize_surrogates
 from gateway.session_presence import INPUT_METHODS, ClientPresence, receipt_time as presence_receipt_time
 from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
@@ -1069,6 +1069,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         reaped_sessions = detached_sessions = 0
         if transport is not None:
             server.unregister_live_transport(transport)
+            app_vault_lock.client_left(lambda: bool(server._live_transports))
             transport.close()
             try:
                 await asyncio.to_thread(server._release_wake_for_transport, transport)

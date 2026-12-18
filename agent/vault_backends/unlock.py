@@ -21,9 +21,10 @@ approvals take where nobody can answer.
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from dataclasses import dataclass, field
-from typing import Callable, Dict, NamedTuple, Optional
+from typing import Callable, Dict, Iterator, NamedTuple, Optional
 
 import hermes_time
 
@@ -93,6 +94,37 @@ def set_current_session_id(session_id: Optional[str]) -> None:
 def get_current_session_id() -> Optional[str]:
     """The session bound on this thread (``tools.context`` carries it to tool workers)."""
     return getattr(_current_session_tls, "sid", None)
+
+
+# Owner of an unlock made in the app itself (Settings, the Browser bar's key button) rather than by a
+# chat. The gateway outlives the app, so it releases this owner once no client is left.
+APP_OWNER = "app"
+
+
+@contextlib.contextmanager
+def owned_by_app() -> Iterator[None]:
+    """Record an unlock made on this thread as the app's own, not a chat session's."""
+    previous = get_current_session_id()
+    set_current_session_id(APP_OWNER)
+    try:
+        yield
+    finally:
+        set_current_session_id(previous)
+
+
+_browsing_tls = threading.local()
+
+
+@contextlib.contextmanager
+def browsing() -> Iterator[None]:
+    """Manager calls on this thread only show what is saved: they leave the idle timer alone, or looking
+    at the Passwords & Logins page would keep the manager unlocked."""
+    previous = getattr(_browsing_tls, "active", False)
+    _browsing_tls.active = True
+    try:
+        yield
+    finally:
+        _browsing_tls.active = previous
 
 
 _Key = tuple[str, str]  # (profile home, backend)
@@ -219,8 +251,8 @@ _tokens = _token_store()
 
 
 def get_session_token(backend: str) -> Optional[str]:
-    """Token for a real manager call; refreshes the idle timer."""
-    return _tokens.live(_key(backend), True)
+    """Token for a real manager call; refreshes the idle timer, except under ``browsing()``."""
+    return _tokens.live(_key(backend), not getattr(_browsing_tls, "active", False))
 
 
 def begin_unlock(backend: str) -> int:
@@ -239,7 +271,7 @@ def lock(backend: Optional[str] = None) -> None:
 
 
 def release_session(session_id: str) -> None:
-    """A gateway session ended: drop only the tokens that session unlocked."""
+    """A gateway session ended (or ``APP_OWNER``'s clients left): drop only the tokens that owner unlocked."""
     _tokens.release(session_id)
 
 

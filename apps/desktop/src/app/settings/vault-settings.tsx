@@ -45,6 +45,9 @@ export const vaultOwnerKey = (connectionId: null | string, profile: string) => `
 const vaultQueryKey = (owner: string) => ['vault-items', owner] as const
 const vaultSourcesQueryKey = (owner: string) => ['vault-sources', owner] as const
 
+// The backend locks an idle manager on its own and sends no event for it.
+const SOURCES_POLL_MS = 30_000
+
 export type VaultSourceName = 'bitwarden' | 'local' | 'onepassword'
 
 /** One login source as reported by `vault.sources` — the backend is authoritative for enabled/unlocked. */
@@ -286,8 +289,17 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     // metadata query immediately stale so remount and closed-to-open recovery
     // refetch instead of honouring the shared 60s cache.
     staleTime: 0,
+    refetchInterval: SOURCES_POLL_MS,
+    refetchOnWindowFocus: true,
     queryFn: async () => {
       const result = await requestGateway<{ sources: VaultSource[] }>('vault.sources', {})
+      const shown = queryClient.getQueryData<VaultSource[]>(VAULT_SOURCES_QUERY_KEY)
+      const stillUnlocked = new Set(result.sources.filter(s => s.unlocked).map(s => s.name))
+
+      // A manager that locked by itself takes its logins out of the list.
+      if (shown?.some(s => s.unlocked && !stillUnlocked.has(s.name))) {
+        void queryClient.invalidateQueries({ queryKey: VAULT_QUERY_KEY })
+      }
 
       return result.sources
     }

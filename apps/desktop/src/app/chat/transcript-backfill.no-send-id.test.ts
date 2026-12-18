@@ -324,6 +324,23 @@ describe('a mid-turn refresh against rows the window drew live (#162028)', () =>
       expect(count(merged, 'working on it')).toBe(1)
     })
 
+    it('keeps pending answer text after a silent stored tool step', () => {
+      const stream = runningTurn('continue')
+      stream[1].parts.unshift(liveCall('one-call'))
+      const tail = toChatMessages([
+        ...watched.slice(5),
+        ...next,
+        user(25, 'continue'),
+        narration(26, 'one-call'),
+        tool(27, 'one-call')
+      ])
+      const merged = refresh(tail, [...settled(), ...stream])
+
+      expect(count(merged, 'working on it')).toBe(1)
+      expect(toolCards(merged).filter(id => id === 'one-call')).toHaveLength(1)
+      expect(count(merged, 'continue')).toBe(1)
+    })
+
     it('reconciles a stored tool step before an identical queued follow-up', () => {
       const stream = runningTurn('continue')
       stream[1].parts.unshift(liveCall('one-call'))
@@ -367,6 +384,21 @@ describe('a mid-turn refresh against rows the window drew live (#162028)', () =>
 describe('a turn the page cut at its boundary keeps the window bubble (#162028)', () => {
   // old-b's reply never stored: the page's copy of the turn is a tool-only fold with no stored id.
   const unstored = watched.slice(0, -1)
+
+  it('takes the fresh tool result even when the live answer already holds the call', () => {
+    const live = watchedTurn(watched, 'old-b', true)
+    live[1].parts = live[1].parts.map(part =>
+      part.type === 'tool-call' && part.toolCallId === 'old-b-5'
+        ? { ...part, result: undefined, completedAt: undefined }
+        : part
+    )
+    const window = [...live, ...watchedTurn(next, 'old-c', true)]
+    const merged = graftRefreshedTailOntoBackfill(page(), window)
+    const actual = merged.flatMap(m => m.parts).find(part => part.type === 'tool-call' && part.toolCallId === 'old-b-5')
+
+    expect(actual).toMatchObject({ result: 'ok' })
+    expectEachCardOnce(merged, [...watched, ...next])
+  })
 
   it('joins a tool result split across the two pages fetched for a refresh', async () => {
     const first = toChatMessages(next.slice(0, 2))

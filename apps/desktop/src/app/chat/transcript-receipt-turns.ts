@@ -286,6 +286,38 @@ function settledToolCopies(window: ChatMessage[], page: ChatMessage[]): Set<numb
   return dropped
 }
 
+/** Preserve the stream's order and its pre-boundary tools, but prefer a
+ * result the page has received since the live card was drawn. */
+export function withStoredToolResults(live: ChatMessage, stored: ChatMessage): ChatMessage {
+  const completed = new Map(
+    stored.parts.flatMap(part =>
+      part.type === 'tool-call' && part.toolCallId && part.result !== undefined
+        ? [[part.toolCallId, part] as const]
+        : []
+    )
+  )
+
+  if (!completed.size) {
+    return live
+  }
+
+  const parts = live.parts.map(part => {
+    if (part.type !== 'tool-call' || !part.toolCallId) {
+      return part
+    }
+
+    const fresh = completed.get(part.toolCallId)
+
+    if (!fresh || (part.result !== undefined && fresh.resultTruncated)) {
+      return part
+    }
+
+    return fresh
+  })
+
+  return { ...live, parts }
+}
+
 /**
  * A page starting mid-turn can fold the same answer under a different tool row.
  * Keep the complete bubble in the page's slot. Its renderer id also retires an
@@ -340,8 +372,9 @@ export function restoreBoundaryReply(window: ChatMessage[], page: ChatMessage[])
   // A receipt can be incomplete or absent. Give an unbound reply its actual
   // stored text row, never the last tool result in an incomplete receipt.
   const rowId = whole.rowId ?? [...targets].at(-1)
+  const restored = withStoredToolResults(whole, head)
 
-  return [rowId === whole.rowId ? whole : { ...whole, rowId }, ...page.slice(1)]
+  return [{ ...head, ...restored, rowId }, ...page.slice(1)]
 }
 
 /** The window and page with the page's partial copies of boundary-cut turns swapped for the live rows. */

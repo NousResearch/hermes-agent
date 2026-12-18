@@ -20,7 +20,8 @@ import {
   dropPageRowsOfStoppedTurns,
   dropReceiptTurnsThePageHolds,
   restoreBoundaryReply,
-  swapPageRowsCutByTheBoundaryForLiveCopy
+  swapPageRowsCutByTheBoundaryForLiveCopy,
+  withStoredToolResults
 } from '@/app/chat/transcript-receipt-turns'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
@@ -487,18 +488,12 @@ function withoutLiveTurnsThePageStores(
   return copies.size ? withoutPairedPrompts(trailing, copies, page) : trailing
 }
 
-function withoutPairedPrompts(
-  trailing: ChatMessage[],
-  copies: Map<string, Map<string, number>[]>,
-  page: ChatMessage[]
-): ChatMessage[] {
+// Prompt text → stack of turns in reverse send order. Each turn maps reply text to a page slot.
+type StoredPromptCopies = Map<string, Map<string, number>[]>
+
+function withoutPairedPrompts(trailing: ChatMessage[], copies: StoredPromptCopies, page: ChatMessage[]): ChatMessage[] {
   const stream = trailing.findLastIndex(message => message.role === 'assistant' && message.pending)
   const lastSend = trailing.findLastIndex((message, index) => message.role === 'user' && (stream < 0 || index < stream))
-  // With no stream, the last send may still be waiting for its interrupted
-  // completion to bind the live prompt by id. Leave that pair to the receipt.
-  if (stream < 0 && lastSend === 0) {
-    return trailing
-  }
 
   // A queued repeat would be mistaken for a stored send by the pending-turn
   // reconciler. Keep the stream and queue in place in that case (#162028).
@@ -512,6 +507,7 @@ function withoutPairedPrompts(
 
   for (const [index, message] of trailing.entries()) {
     if (message.role === 'user') {
+      // Leave a stopped last send in place until its interrupted completion binds the prompt.
       storedReplies =
         (index < lastSend || (index === lastSend && stream >= 0)) && isUnboundPrompt(message)
           ? copies.get(chatMessageText(message).trim())?.pop()
@@ -519,6 +515,7 @@ function withoutPairedPrompts(
 
       if (storedReplies) {
         if (index === lastSend && stream >= 0 && !queuedRepeat) {
+          pairStoredReply(trailing[stream], storedReplies, page)
           return kept
         }
 
@@ -526,23 +523,45 @@ function withoutPairedPrompts(
       }
     }
 
-    // One stored reply can stand in for one live copy. The page is our new
-    // array, so enrich its row without changing either input transcript.
-    if (message.role === 'assistant' && storedReplies) {
-      const text = chatMessageText(message).trim()
-      const slot = storedReplies.get(text)
-
-      if (slot !== undefined) {
-        storedReplies.delete(text)
-        page[slot] = withLiveTools(page[slot], message)
-        continue
-      }
+    if (message.role === 'assistant' && storedReplies && pairStoredReply(message, storedReplies, page)) {
+      continue
     }
 
     kept.push(message)
   }
 
   return kept.length === trailing.length ? trailing : kept
+}
+
+/** Pair each stored reply once, enriching only the freshly assembled page.
+ * A silent tool step has no text for the pending reconciler to match. Keep
+ * the pending suffix if its tool cards prove it owns the stored step. */
+function pairStoredReply(live: ChatMessage, slots: Map<string, number>, page: ChatMessage[]): boolean {
+  const text = chatMessageText(live).trim()
+  const slot = slots.get(text)
+  const silent = slots.get('')
+
+  if (slot !== undefined && text) {
+    slots.delete(text)
+    page[slot] = withLiveTools(page[slot], live)
+    return true
+  }
+
+  if (silent !== undefined && live.pending && ownsStoredTools(live, page[silent])) {
+    slots.delete('')
+    page[silent] = withStoredToolResults(live, page[silent])
+    return true
+  }
+
+  return false
+}
+
+function ownsStoredTools(live: ChatMessage, stored: ChatMessage): boolean {
+  const ids = new Set(live.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : [])))
+  return (
+    stored.parts.some(part => part.type === 'tool-call') &&
+    stored.parts.every(part => part.type === 'tool-call' && !!part.toolCallId && ids.has(part.toolCallId))
+  )
 }
 
 function withLiveTools(stored: ChatMessage, live: ChatMessage): ChatMessage {
@@ -569,7 +588,7 @@ function isUnboundPrompt(message: ChatMessage): boolean {
 /** Some backends store no send id. Only rows newer than the entire held window
  *  can represent a live send. Stack them newest first so each occurrence pairs
  *  with one live prompt in send order, even for repeated words (#162028). */
-function newPromptsWithoutSendIds(page: ChatMessage[], previous: ChatMessage[]): Map<string, Map<string, number>[]> {
+function newPromptsWithoutSendIds(page: ChatMessage[], previous: ChatMessage[]): StoredPromptCopies {
   let newestHeld = 0
 
   for (const message of previous) {
@@ -578,7 +597,7 @@ function newPromptsWithoutSendIds(page: ChatMessage[], previous: ChatMessage[]):
     }
   }
 
-  const copies = new Map<string, Map<string, number>[]>()
+  const copies: StoredPromptCopies = new Map()
   let replies = new Map<string, number>()
 
   for (let index = page.length - 1; index >= 0; index -= 1) {
@@ -591,9 +610,7 @@ function newPromptsWithoutSendIds(page: ChatMessage[], previous: ChatMessage[]):
     if (message.role === 'assistant') {
       const reply = chatMessageText(message).trim()
 
-      if (reply) {
-        replies.set(reply, index)
-      }
+      replies.set(reply, index)
     } else if (message.role === 'user') {
       const text = chatMessageText(message).trim()
 

@@ -577,9 +577,11 @@ export function ConnectionsRegistrySection({
     [s]
   )
 
-  const { available: canUpdateAll, busy: updatingAll, run: updateAll } = useUpdateAllMachines(
-    registry?.connections ?? NO_CONNECTIONS
-  )
+  const {
+    available: canUpdateAll,
+    busy: updatingAll,
+    run: updateAll
+  } = useUpdateAllMachines(registry?.connections ?? NO_CONNECTIONS)
 
   const sortedConnections = useMemo(
     () => sortConnectionsForDisplay(registry?.connections ?? []),

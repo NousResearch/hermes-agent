@@ -55,7 +55,9 @@ export function isMachineDisplayName(label: null | string | undefined): boolean 
  *  an untitled `default` on the machine "Spark" answers to `@spark` too. Never "This device" or a
  *  raw address. */
 export function defaultBotMachineName(bot: Partial<RosterRow> | null | undefined): null | string {
-  return String(bot?.name || '').trim().toLowerCase() === 'default' && isMachineDisplayName(bot?.connectionLabel)
+  return String(bot?.name || '')
+    .trim()
+    .toLowerCase() === 'default' && isMachineDisplayName(bot?.connectionLabel)
     ? (bot?.connectionLabel ?? null)
     : null
 }

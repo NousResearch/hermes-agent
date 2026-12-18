@@ -364,9 +364,9 @@ function OAuthPicker({
   // names it (Nous · free tier) and offers the sign-in that keeps its connectors.
   const isConnected = providerSignedIn
   // A known expired account needs a visible recovery, never a Connected badge or a hidden first sign-in.
-  const expiredRows = ordered.filter(p => p.status?.expired === true).map(provider => (
-    <ExpiredAccountRow key={provider.id} onSelect={select} provider={provider} />
-  ))
+  const expiredRows = ordered
+    .filter(p => p.status?.expired === true)
+    .map(provider => <ExpiredAccountRow key={provider.id} onSelect={select} provider={provider} />)
   const active = ordered.filter(p => p.status?.expired !== true)
   const featured = active.find(p => p.id === FEATURED_ID && !isConnected(p)) ?? null
   const rest = featured ? active.filter(p => p.id !== FEATURED_ID) : active
@@ -466,7 +466,13 @@ function OAuthPicker({
   )
 }
 
-function ExpiredAccountRow({ onSelect, provider }: { onSelect: (provider: OAuthProvider) => void; provider: OAuthProvider }) {
+function ExpiredAccountRow({
+  onSelect,
+  provider
+}: {
+  onSelect: (provider: OAuthProvider) => void
+  provider: OAuthProvider
+}) {
   const { t } = useI18n()
   const email = connectedAccountEmail(provider)
   const redesign = usePortalShell()

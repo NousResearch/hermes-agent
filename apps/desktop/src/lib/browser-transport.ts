@@ -423,7 +423,9 @@ export async function browserFetch(
       text = await response.text()
     } catch (error) {
       if (
-        response.status === 200 && !response.redirected && request.method === 'POST' &&
+        response.status === 200 &&
+        !response.redirected &&
+        request.method === 'POST' &&
         (request.path === '/api/ops/transfer/restore' || request.path === '/api/ops/import') &&
         new Headers(request.headers).has('X-Hermes-Transfer-Url') &&
         response.headers.get('content-type')?.startsWith('application/json')
@@ -535,7 +537,10 @@ export async function browserApi<T>(
   let body: BodyInit | undefined
 
   if (request.expectedTransferUrl !== undefined) {
-    if (!request.connectionId || !bootstrap.basePath.endsWith(`/api/relay/${encodeURIComponent(request.connectionId)}`)) {
+    if (
+      !request.connectionId ||
+      !bootstrap.basePath.endsWith(`/api/relay/${encodeURIComponent(request.connectionId)}`)
+    ) {
       throw new TransferTargetChanged()
     }
     headers.set('X-Hermes-Transfer-Url', request.expectedTransferUrl)

@@ -116,9 +116,32 @@ class TestBuildSourceWebPropagatesLimits:
         assert captured["env"]["PATH"] == "/bin"
         assert captured["label"] == "Building the web UI"
 
+    def test_build_source_webapp_applies_limits(self, tmp_path, monkeypatch):
+        from hermes_cli import source_build
+
+        captured: dict = {}
+
+        def fake_run_source_script(project_root, script, *args, env, label):
+            captured["script"] = script
+            captured["args"] = args
+            captured["env"] = env
+            captured["label"] = label
+
+        monkeypatch.setattr(source_build, "run_source_script", fake_run_source_script)
+        monkeypatch.delenv("NODE_OPTIONS", raising=False)
+        monkeypatch.delenv("RAYON_NUM_THREADS", raising=False)
+
+        env = {"PATH": "/bin"}
+        source_build.build_source_webapp(tmp_path, env=env)
+        assert captured["script"] == "apps/desktop/scripts/build-webapp.mjs"
+        assert "--max-old-space-size=" in captured["env"]["NODE_OPTIONS"]
+        assert captured["env"]["RAYON_NUM_THREADS"].isdigit()
+        assert captured["env"]["PATH"] == "/bin"
+        assert captured["label"] == "Building the Webapp renderer"
+
 
 class TestPackageJsonBuildScriptCapped:
-    """``scripts/build/web.mjs`` must carry the caps for direct npm runs."""
+    """``scripts/build/web.mjs`` must carry the caps for ``pnpm --dir web build``."""
 
     def test_build_script_has_heap_and_thread_caps(self):
         from pathlib import Path

@@ -11,6 +11,7 @@
  *   POST /edit           - Edit a sent message { chatId, messageId, message }
  *   POST /send-media     - Send media natively { chatId, filePath, mediaType?, caption?, fileName?, mentions? }
  *   POST /send-location  - Send location pin { chatId, latitude, longitude, name?, address? }
+ *   POST /react          - Send or remove an emoji reaction { chatId, messageId, emoji, fromMe?, participant?, key? }
  *   POST /typing         - Send typing indicator { chatId }
  *   GET  /chat/:id       - Get chat info
  *   GET  /health         - Health check
@@ -47,6 +48,7 @@ import {
   installConsoleStamps,
   pairCloseFailure,
   buildLocationPayload,
+  buildReactionPayload,
   buildTextSendPayload,
   createBoundedMessageStore,
   createQuotedMediaCache,
@@ -1221,6 +1223,33 @@ app.post('/send-location', async (req, res) => {
   }
 });
 
+// Send or remove an emoji reaction on a message (empty emoji removes the reaction)
+app.post('/react', async (req, res) => {
+  if (!sock || connectionState !== 'connected') {
+    return res.status(503).json({ error: 'Not connected to WhatsApp' });
+  }
+
+  const { chatId, messageId, emoji, fromMe, participant, key } = req.body || {};
+  let built;
+  try {
+    built = buildReactionPayload({ chatId, messageId, emoji, fromMe, participant, key, messageStore });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  try {
+    const sent = await sendWithTimeout(built.chatId, built.payload);
+    trackSentMessageId(sent);
+    res.json({
+      success: true,
+      messageId: built.payload.react.key.id,
+      emoji: built.payload.react.text,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Typing indicator
 app.post('/typing', async (req, res) => {
   if (!sock || connectionState !== 'connected') {
@@ -1304,7 +1333,7 @@ app.get('/health', (req, res) => {
     versionRefusals,
     // path.resolve, not realpath: the adapter compares against os.path.abspath, which keeps symlinks.
     session: path.resolve(SESSION_DIR),
-    capabilities: { outboundMentions: true },
+    capabilities: { outboundMentions: true, reactions: true },
   });
 });
 

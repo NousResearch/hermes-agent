@@ -1258,7 +1258,6 @@ def parse_available_output_tokens_from_error(error_msg: str) -> Optional[int]:
         r'supports at most\s+(\d+)\s*(?:completion\s+)?tokens',
         # Scaleway: "max_completion_tokens is limited to 16384 for glm-5.2".
         r'(?:max_tokens|max_completion_tokens) is limited to\s*(\d+)',
-        r"exceeds this server(?:'s)? cap of\s*(\d+)",
         r'=\s*(\d+)\s*$',
     ):
         match = re.search(pattern, error_lower)
@@ -1267,12 +1266,10 @@ def parse_available_output_tokens_from_error(error_msg: str) -> Optional[int]:
     # OpenRouter/Nous: "maximum context length is N … (A of text input, B of tool input, C in the output)" -> ctx - A - B.
     _m_ctx = re.search(r'maximum context length is (\d+)', error_lower)
     _m_parts = re.search(r'\((\d+)\s+of text input,\s*(\d+)\s+of tool input,\s*(\d+)\s+in the output\)', error_lower)
-    if (
-        _m_ctx
-        and _m_parts
-        and (_available := int(_m_ctx.group(1)) - int(_m_parts.group(1)) - int(_m_parts.group(2))) >= 1
-    ):
-        return _available
+    if _m_ctx and _m_parts:
+        _available = int(_m_ctx.group(1)) - int(_m_parts.group(1)) - int(_m_parts.group(2))
+        if _available >= 1:
+            return _available
     _split_available = _completion_split_budget(error_lower)
     if _split_available is not None:
         return _split_available
@@ -1335,7 +1332,7 @@ _PARSEABLE_OUTPUT_CAP_SIGNALS = (
     ("range of max_tokens should be",), ("exceeds model", "maximum output tokens"),
     ("output limit",), ("max_tokens", "maximum allowed number of output tokens"),
     ("max_tokens is too large", "supports at most"), ("tokens from the input messages", "tokens for the completion"),
-    ("limited to",), ("max_tokens", "exceeds this server", "cap of"),
+    ("limited to",),
 )
 
 

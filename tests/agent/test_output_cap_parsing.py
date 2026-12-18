@@ -116,11 +116,6 @@ class TestParseSymbolicOutputCap:
         assert parse_available_output_tokens_from_error(msg) is None
         assert is_output_cap_error(msg) is False
 
-    def test_existing_english_server_cap_wording_still_parses(self):
-        msg = "max_tokens 64000 exceeds this server's cap of 4096"
-        assert parse_available_output_tokens_from_error(msg) == 4096
-        assert is_output_cap_error(msg) is True
-
     def test_context_overflow_wording_stays_out_of_output_cap_path(self):
         msg = (
             "This model's maximum context length is 131072 tokens. However, "

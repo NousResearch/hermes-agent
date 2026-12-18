@@ -288,6 +288,25 @@ def quiet_notify_linger_seconds() -> float:
     return ProcessRegistry._oneshot_completion_wait_seconds()
 
 
+def after_follow_up_decision(follow, drained, last):
+    """The follow-up presentation/settlement decision, as one pure function.
+
+    Presentation first (a VISIBLE failure displaces the answer and drives
+    the exit exactly as on main), then the stop rule: only an UNKNOWN
+    gateway outcome (gateway_connection) ends follow-ups — other failures
+    (timeouts) keep the loop's existing behavior — so the uncertainty can
+    never be overwritten by a later turn while visible failures never
+    become successful exits.
+    """
+    if not _diagnostic_only_wake_muted([event for event, text in drained if text]):
+        last = follow
+    stop = (
+        isinstance(follow, dict)
+        and follow.get("failure_reason") == "gateway_connection"
+    )
+    return last, stop
+
+
 def continue_quiet_notify_completions(
     session_id: str,
     run_turn: Callable[[str], Any],
@@ -336,18 +355,14 @@ def continue_quiet_notify_completions(
         texts = [text for _event, text in drained if text]
         if texts:
             follow = run_turn("\n\n".join(texts))
-            if isinstance(follow, dict) and follow.get("failure_reason"):
-                # an unknown gateway outcome ends follow-ups: the
-                # uncertainty must survive to process exit, never be
-                # overwritten by a later turn
+            last, stop_follow_ups = after_follow_up_decision(follow, drained, last)
+            if stop_follow_ups:
+                # an unknown gateway outcome ends follow-ups (after the
+                # presentation decision, so a visible failure still
+                # displaces the answer and drives the exit): the
+                # uncertainty survives to process exit, never overwritten
+                # by a later turn
                 break
-            # Same admission rule as the interactive CLI turn: a wake made ONLY of automatic
-            # diagnostics (early failure / watch notices) still runs, but under suppression its
-            # reply never displaces the requested one-shot answer on stdout.
-            if not _diagnostic_only_wake_muted(
-                [event for event, text in drained if text]
-            ):
-                last = follow
         if wait.get("timed_out"):
             break
         if not texts:

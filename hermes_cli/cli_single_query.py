@@ -405,7 +405,15 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
             return _steer.may_run_steer_turns(result)
 
         if _steer.deliver_leftover_steers(
-            _take_steers, _steer_turn, may_run=_steer.may_run_steer_turns(result)
+            _take_steers,
+            _steer_turn,
+            # gate on the INDEPENDENTLY tracked settlement class, not the
+            # presentation result (which can still be the successful main
+            # turn): no steer may run after an unknown gateway outcome
+            may_run=(
+                last_failure_reason != "gateway_connection"
+                and _steer.may_run_steer_turns(result)
+            ),
         ):
             _report_turn(result)  # the steer's reply is the answer this run prints
         response = (

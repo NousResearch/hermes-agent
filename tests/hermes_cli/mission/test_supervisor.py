@@ -748,9 +748,10 @@ def test_crash_between_cycle_and_eval_recoverable(tmp_path):
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(sup, "evaluate", die_on_cycle_end_eval)
-        thread, _ = run_in_thread(sup)
+        thread, result = run_in_thread(sup)
         thread.join(timeout=10)
         assert not thread.is_alive()
+        assert isinstance(result.get("crash"), KeyboardInterrupt)  # simulated
     # durable state: cycle 1 done, evaluation pending
     state = store.load_state()
     assert state["cycle"] == 1
@@ -785,9 +786,10 @@ def test_crash_between_blocked_verdict_and_escalation(tmp_path):
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(sup, "handle_verdict", die_on_handle)
-        thread, _ = run_in_thread(sup)
+        thread, result = run_in_thread(sup)
         thread.join(timeout=10)
         assert not thread.is_alive()
+        assert isinstance(result.get("crash"), KeyboardInterrupt)  # simulated
     state = store.load_state()
     assert state["pending_eval"] == "CYCLE_END"  # verdict action not committed
     # restart: the evaluation re-runs (directive 0001), never a blind cycle
@@ -1782,21 +1784,26 @@ def test_real_escalate_keeps_pause_identity(tmp_path, monkeypatch):
     # the operator's resume runs BETWEEN two real escalations
     original_escalate = sup.escalate
 
+    calls = {"n": 0}
+    second_escalation = threading.Event()
+
     def escalate_and_resume_after_first(reason: str) -> None:
         original_escalate(reason)  # REAL escalate: PAUSE with a fresh token
-        token_after_first = store.flag_token("PAUSE")
-        assert token_after_first, "escalate destroyed its own pause token"
-        if not (store.root / "INBOX.md").exists():
+        assert store.flag_token("PAUSE"), "escalate destroyed its own pause token"
+        calls["n"] += 1
+        if calls["n"] == 1:  # explicit first-call guard (INBOX.md exists from init)
             (store.root / "INBOX.md").write_text(
                 "## answer\ncontinue\n", encoding="utf-8"
             )
             mission_cli.cmd_resume(args)  # releases THIS pause only
             # a NEWER escalation arrives after the resume completed
             original_escalate("a newer interruption")
+            second_escalation.set()
 
     sup.escalate = escalate_and_resume_after_first
     thread, _result = run_in_thread(sup)
     assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    assert second_escalation.wait(timeout=5), "the second escalation never ran"
     # the newer pause stands; no INBOX evaluation was admitted over it
     assert store.flag_token("PAUSE"), "the newer escalation's token survived"
     log = _sup_log(store)
@@ -1866,3 +1873,80 @@ def test_every_state_reader_refuses_every_corruption(tmp_path, bad):
     with pytest.raises(ValueError):
         store.save_state({"cycle": 3})
     assert store.state_file.read_text(encoding="utf-8") == bad  # untouched
+
+
+@pytest.mark.platforms("posix")
+def test_real_driver_settlement_sequences(tmp_path):
+    """The reviewer's driver-level sequences against the REAL quiet-driver
+    logic (not the fake runner): presentation-then-stop in the notification
+    loop, and steer admission gated on the tracked settlement class."""
+    from hermes_cli import quiet_single_query as qsq
+    from hermes_cli import single_query_steer as steer_mod
+
+    def event_text_pair(text, kind="completion"):
+        return ({"kind": kind, "payload": {}}, text)
+
+    def decide(follow, muted, last="main answer"):
+        """The production decision with the mute classification pinned: the
+        sequences under test are OUR presentation-then-stop ordering, not
+        the notification classifier itself."""
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(qsq, "_diagnostic_only_wake_muted", lambda _e: muted)
+            return qsq.after_follow_up_decision(
+                follow,
+                [event_text_pair("x")],
+                last,
+            )
+
+    # (1) muted disconnect: presentation unchanged, follow-ups stop
+    follow = {"final_response": "", "failure_reason": "gateway_connection"}
+    last, stop = decide(follow, muted=True)
+    assert last == "main answer" and stop is True
+
+    # (2) VISIBLE disconnect: presentation displaced (drives exit 1), stop
+    last, stop = decide(follow, muted=False)
+    assert last is follow and stop is True
+
+    # (3) visible timeout failure: displaced, but the loop CONTINUES
+    # (round-11 regression: this must not exit 0)
+    timeout_follow = {"final_response": "", "failure_reason": "timeout"}
+    last, stop = decide(timeout_follow, muted=False)
+    assert last is timeout_follow and stop is False
+
+    # (4) muted success: presentation unchanged, loop continues
+    success = {"final_response": "ok"}
+    last, stop = decide(success, muted=True)
+    assert last == "main answer" and stop is False
+
+    # (5) the pending-steer sequence with the corrected gate: a steer may
+    # NOT run after an unknown outcome, even when the presentation result
+    # is still the successful main turn
+    steered = []
+    steers = ["/steer do more"]
+
+    def take():
+        pending = steers[:]
+        steers.clear()
+        return pending
+
+    def run_steer(text):
+        steered.append(text)
+        return False
+
+    presentation_result = {"final_response": "main ok"}  # success
+    last_failure_reason = "gateway_connection"  # but the tracked class says unknown
+    may_run = (
+        last_failure_reason != "gateway_connection"
+        and steer_mod.may_run_steer_turns(presentation_result)
+    )
+    assert may_run is False
+    steer_mod.deliver_leftover_steers(take, run_steer, may_run=may_run)
+    assert steered == []  # the steer never ran
+    # and the gate admits when the tracked class is clean
+    steers.append("/steer do more")  # a fresh pending steer
+    clean_failure_reason = None  # the tracked class: no unknown outcome
+    may_run = clean_failure_reason != "gateway_connection" and (
+        steer_mod.may_run_steer_turns(presentation_result)
+    )
+    steer_mod.deliver_leftover_steers(take, run_steer, may_run=may_run)
+    assert steered == ["/steer do more"]

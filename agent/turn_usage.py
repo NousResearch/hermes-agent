@@ -177,7 +177,8 @@ def _record_usage_less_response(agent: Any, compressor: Any, api_duration: float
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
-    accepted: bool = True,
+    accepted: bool = True, receipt_route: tuple[str, str, str, str] | None = None,
+    receipt_task: str | None = None,
 ) -> ResponseUsageOutcome:
     """Fold ``response.usage`` into compressor, anchors, session counters, state.db
     and the API-call log line (see module docstring). Responses without usage still count as calls
@@ -197,12 +198,16 @@ def record_response_usage(
         _record_usage_less_response(agent, compressor, api_duration, accepted=accepted)
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
+    # Preserve the dispatch identity across a concurrent /model, including during pricing.
+    model, provider, base_url, api_mode = receipt_route or (agent.model, agent.provider, agent.base_url, agent.api_mode)
+    task = _response_route_task(agent) if receipt_task is None else receipt_task
     canonical_usage = with_served_service_tier(
-        normalize_usage(response.usage, provider=agent.provider, api_mode=agent.api_mode), response)
+        normalize_usage(response.usage, provider=provider, api_mode=api_mode), response)
     # Aggregator-only usage kept for pricing: advisor tokens are priced at each advisor's
     # OWN model rate and added as dollars below.
     aggregator_usage = canonical_usage
-    _moa_client, canonical_usage, _moa_ref_cost = _fold_moa_usage(agent, canonical_usage)
+    _moa_client, canonical_usage, _moa_ref_cost = (
+        _fold_moa_usage(agent, canonical_usage) if receipt_route is None else (None, canonical_usage, None))
     prompt_tokens = canonical_usage.prompt_tokens
     completion_tokens = canonical_usage.output_tokens
     total_tokens = canonical_usage.total_tokens
@@ -322,7 +327,7 @@ def record_response_usage(
 
     # MoA: agent.model/provider are the virtual preset/"moa" with no pricing entry, silently
     # dropping aggregator spend. Price at the REAL model/provider from the aggregator slot.
-    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = agent.model, agent.provider, agent.base_url
+    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = model, provider, base_url
     _agg_slot = getattr(_moa_client, "last_aggregator_slot", None) if _moa_client is not None else None
     if _agg_slot and _agg_slot.get("model"):
         _agg_cost_model = _agg_slot["model"]
@@ -332,8 +337,8 @@ def record_response_usage(
     from agent.prompt_cache_lifecycle.warmer import fold_reply
     # Under the warmer's lock: a keep-alive of this request renews its attempt before, or folds after.
     _cache_event = fold_reply(agent, lambda: record_cache_response(
-        agent, aggregator_usage, model=agent.model, provider=agent.provider, base_url=agent.base_url,
-        api_mode=agent.api_mode, upstream=response_upstream(response)))
+        agent, aggregator_usage, model=model, provider=provider, base_url=base_url,
+        api_mode=api_mode, upstream=response_upstream(response)))
     cost_result = estimate_usage_cost(
         _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
         base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),
@@ -375,13 +380,13 @@ def record_response_usage(
                 estimated_cost_usd=_cost_delta,
                 cost_status=cost_result.status,
                 cost_source=cost_result.source,
-                billing_provider=agent.provider,
-                billing_base_url=agent.base_url,
+                billing_provider=provider,
+                billing_base_url=base_url,
                 billing_mode="subscription_included"
                 if cost_result.status == "included" else None,
-                model=agent.model,
+                model=model,
                 api_call_count=1,
-                task=_response_route_task(agent),
+                task=task,
                 **cache_clock_column(_cache_event),
             )
         except Exception as e:  # silent loss here undercounts analytics

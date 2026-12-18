@@ -766,6 +766,7 @@ class _Pageable(NamedTuple):
     lead: str = ""
     trail: str = ""
     command_output: bool = False
+    preview_lead: str = ""
 
     @property
     def content(self) -> str:
@@ -779,13 +780,20 @@ def _tool_metadata_block(fields: dict) -> str:
 
 def _pageable_tool_json(content: str, payload: dict) -> _Pageable:
     strings = [(key, value) for key, value in payload.items() if isinstance(value, str)]
-    if not strings:
-        return _Pageable(content)
-    key, text = strings[0]
+    key, text = strings[0] if strings else ("", "")
     for name, value in strings[1:]:
         if len(value) > len(text):
             key, text = name, value
-    if "\n" not in text or "\x00" in text or len(text) < len(content) / 2:
+    if not text or "\n" not in text or "\x00" in text or len(text) < len(content) / 2:
+        # No dominant text to unwrap. A clipped search_files array/map hides its
+        # pagination flags after the rows: keep them in the preview only, since
+        # the saved file must remain loadable as JSON.
+        if type(payload.get("total_count")) is int and payload.keys() & {"files", "counts", "matches"}:
+            fields = {"total_count": payload["total_count"]}
+            for flag in ("total_count_is_lower_bound", "truncated"):
+                if isinstance(payload.get(flag), bool):
+                    fields[flag] = payload[flag]
+            return _Pageable(content, preview_lead=f"{_tool_metadata_block(fields)}\n\n")
         return _Pageable(content)
     header, trailer = {"text_field": key}, {}
     for name, value in payload.items():
@@ -998,7 +1006,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     persisted_content = page.content
     filename = _safe_result_filename(tool_use_id)
     preview, has_more = _head_tail_preview(page, config.preview_size) or generate_preview(
-        persisted_content, max_chars=config.preview_size)
+        page.preview_lead + persisted_content, max_chars=config.preview_size)
 
     def _persisted(path: str, host_suffix: str = "") -> str:
         logger.info("Persisted large tool result: %s (%s, %d chars -> %s%s)",

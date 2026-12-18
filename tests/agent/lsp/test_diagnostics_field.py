@@ -4,7 +4,9 @@ The field exists so the agent can read syntax errors (``lint``) and
 semantic errors (``lsp_diagnostics``) as separate signals rather than
 having LSP output prepended to the lint string.
 """
-from unittest.mock import MagicMock, patch
+from __future__ import annotations
+
+from unittest.mock import patch
 
 
 from terminal_backends.local import LocalEnvironment
@@ -60,20 +62,18 @@ def test_write_file_skips_lsp_when_syntax_failed(tmp_path):
     assert res.lint["status"] == "error"
 
 
-def test_maybe_lsp_diagnostics_swallows_enabled_for_failure(tmp_path):
-    """``_maybe_lsp_diagnostics`` gates through the guarded ``_lsp_will_handle``
-    helper, so a workspace-resolution failure (e.g. the process cwd was removed
-    under a running worker) degrades to "no LSP for this write" instead of
-    surfacing as an error from a write that already landed on disk."""
+def test_maybe_lsp_diagnostics_swallows_resolve_failure(tmp_path, monkeypatch):
+    """A workspace-resolution failure (e.g. the process cwd was removed under a running worker)
+    degrades to "no LSP for this write" instead of surfacing as an error from a write that already
+    landed on disk."""
     fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
 
-    with patch.object(fops.linter, "_lsp_service") as mock_service:
-        mock_service.return_value.enabled_for = MagicMock(
-            side_effect=FileNotFoundError(2, "No such file or directory")
-        )
-        result = fops.linter.lsp_diagnostics(str(tmp_path / "x.py"))
+    class FailingService:
+        def resolve_server(self, path):
+            raise FileNotFoundError(2, "No such file or directory")
 
-    assert result == ""
+    monkeypatch.setattr("agent.lsp.get_service", lambda: FailingService())
+    assert fops.linter.lsp_diagnostics(str(tmp_path / "x.py")) == ""
 
 
 # ---------------------------------------------------------------------------

@@ -340,4 +340,22 @@ describe('disk plugins that are off', () => {
     expect($pluginRecords.get().shop).toBeUndefined()
     expect($pluginDecisions.get()).toEqual({ half: true, shop: true, shipped: true })
   })
+
+  it.each([false, true])('Agent enable keeps a mismatched desktop half off (rescan: %s)', async rescan => {
+    const files = { '.hermes-package.json': packageMarker('paired'), 'plugin.js': countingPlugin('differentId') }
+    stubDisk({ paired: files })
+    await discoverRuntimePlugins()
+    await enablePackageDesktopHalf('paired')
+    expect($pluginRecords.get().differentId.status).toBe('loaded')
+    await setPluginEnabled('differentId', false)
+    files['plugin.js'] = countingPlugin('differentId', 2)
+    if (rescan) {
+      await discoverRuntimePlugins()
+    }
+    const before = evaluated('differentId')
+    await enablePackageDesktopHalf('paired', { keepUserChoice: true })
+    expect($pluginDecisions.get().paired).toBe(false)
+    expect($pluginRecords.get().differentId.status).toBe('disabled')
+    expect(evaluated('differentId')).toBe(before)
+  })
 })

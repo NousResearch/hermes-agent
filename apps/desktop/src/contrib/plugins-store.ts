@@ -176,14 +176,12 @@ export async function enableCatalogDesktopPlugin(catalogName: string): Promise<v
 }
 
 async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, keepUserChoice: boolean) {
-  const decisions = $pluginDecisions.get()
-
   for (const record of Object.values($pluginRecords.get())) {
     if (!matches(record) || record.status !== 'disabled') {
       continue
     }
 
-    if (!keepUserChoice || !(record.id in decisions)) {
+    if (!keepUserChoice || !Object.hasOwn($pluginDecisions.get(), record.folder ?? record.id)) {
       await setPluginEnabled(record.id, true)
     }
   }

@@ -21,7 +21,7 @@ from agent.session_activity import format_iteration_progress
 from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
-from gateway.bot_peer_notices import automatic_notices_allowed, empty_terminal_withheld
+from gateway.bot_peer_notices import automatic_notices_allowed, runtime_copy_withheld
 from gateway.config import Platform
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
@@ -249,7 +249,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure = (
                 self._hmwa_classify_turn_failure(agent_result, history, session_entry)
             )
-            if agent_failed_early and not is_context_overflow_failure and automatic_notices_allowed(source):
+            # Retry guidance answers the chain's terminal sender, not the opener (#137027).
+            if agent_failed_early and not is_context_overflow_failure and automatic_notices_allowed(
+                    agent_result.get("queued_terminal_source", source)):
                 response = self._hmwa_add_failed_turn_notice(response, self._hmwa_failed_turn_notice(agent_result))
             response, session_entry = await self._hmwa_compression_exhaustion_reset(
                 agent_result, response, session_entry, session_key, source, event=event,
@@ -1485,12 +1487,16 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # Delivery uses the finalized task result (empty/failure normalization), not raw ``result``.
         _delivery_result = response if isinstance(response, dict) else (result or {})
         first_response = _delivery_result.get("final_response", "")
-        # This reply answers the ORIGINAL author (``turn_ctx.source``), not the queued next sender.
-        if empty_terminal_withheld(turn_ctx.source, _delivery_result, first_response):
+        # This reply answers the ORIGINAL author (``turn_ctx.source``), not the queued next sender: a bot
+        # gets no runtime copy, a human gets the same localized empty-turn notice as a final reply.
+        if runtime_copy_withheld(turn_ctx.source, _delivery_result, first_response):
             first_response = ""
         _already_streamed = self._run_agent_stream_confirmed_final_delivery(
             _sc, first_response, previewed=bool(_delivery_result.get("response_previewed")),
         )
+        if first_response and automatic_notices_allowed(turn_ctx.source):
+            from gateway.run_turn_persistence import _present_empty_turn
+            first_response = _present_empty_turn(_delivery_result, first_response)
         # Same silence predicate as the normal path, else this branch leaks the literal marker.
         _silent = False
         if self._is_intentional_silence(_delivery_result, first_response):
@@ -1771,7 +1777,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return
         _final = response.get("final_response") or ""
         # The final's author is the queued chain's terminal sender when there is one (#137027).
-        _is_empty_sentinel = not _final or empty_terminal_withheld(
+        _is_empty_sentinel = not _final or runtime_copy_withheld(
             response.get("queued_terminal_source", source), response, _final) or _final == "(empty)"
         # response_previewed: only suppress if that EXACT text was delivered, not unrelated commentary.
         # Unrelated commentary/progress must not be mistaken for the final response (#14238).

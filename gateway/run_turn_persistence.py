@@ -18,7 +18,7 @@ from agent.turn_failure_copy import (
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
-from gateway.bot_peer_notices import automatic_notices_allowed, empty_terminal_withheld, is_exhausted_empty_terminal
+from gateway.bot_peer_notices import automatic_notices_allowed, runtime_copy_withheld, is_exhausted_empty_terminal
 from gateway.config import Platform
 from storage_user_copy import error_type_name
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -151,8 +151,7 @@ class GatewayTurnPersistenceMixin:
 
         # The reply's author is the chain's terminal sender (``_silence_source``), not the opener.
         _notices_allowed = automatic_notices_allowed(_silence_source)
-        if empty_terminal_withheld(_silence_source, agent_result, response) or (
-                not _notices_allowed and agent_result.get("failed")):
+        if runtime_copy_withheld(_silence_source, agent_result, response):
             # A failed or empty turn's text is runtime failure copy, never the model's answer: a bot
             # peer would take it as a message to answer (#137027).
             response = ""

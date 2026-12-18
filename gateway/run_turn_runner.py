@@ -24,7 +24,7 @@ from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.replay_cleanup import canonicalize_replay_history
 from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
-from gateway.bot_peer_notices import empty_terminal_withheld
+from gateway.bot_peer_notices import runtime_copy_withheld
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
@@ -1306,7 +1306,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         ):
             fr = result.get("final_response")
             # A bot peer never gets the exhausted empty terminal as its streamed final (#137027).
-            if isinstance(fr, str) and fr.strip() and fr != "(empty)" and not empty_terminal_withheld(ctx.source, result, fr):
+            if isinstance(fr, str) and fr.strip() and fr != "(empty)" and not runtime_copy_withheld(ctx.source, result, fr):
                 _final_for_stream = fr
         if _final_for_stream is None:
             stream_consumer.finish()

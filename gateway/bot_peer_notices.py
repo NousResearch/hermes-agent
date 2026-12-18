@@ -31,8 +31,11 @@ def is_exhausted_empty_terminal(result: dict, text: str) -> bool:
         text == "(empty)" or is_turn_explainer_reply(text, "empty_response_exhausted", model=model))
 
 
-def empty_terminal_withheld(source: Any, result: dict, text: str) -> bool:
-    """True when ``text`` is the ``(empty)`` sentinel or an exhausted empty terminal and ``source`` (the
-    author of the message this text replies to) is a known bot. Every egress that can carry a turn's
-    final text (stream adoption, queued first reply, final shaping) asks this before sending."""
-    return not automatic_notices_allowed(source) and (text == "(empty)" or is_exhausted_empty_terminal(result, text))
+def runtime_copy_withheld(source: Any, result: dict, text: str) -> bool:
+    """True when ``source`` (the author of the message this text replies to) is a known bot and ``text``
+    is runtime copy rather than the model's words: a failed turn's text, the ``(empty)`` sentinel or an
+    exhausted empty terminal. Every egress that can carry a turn's final text (stream adoption and its
+    reconcile, the queued first reply, final shaping) asks this before sending. Streamed partial
+    answers already on screen are not ``text`` here and stay."""
+    return not automatic_notices_allowed(source) and (
+        bool(result.get("failed")) or text == "(empty)" or is_exhausted_empty_terminal(result, text))

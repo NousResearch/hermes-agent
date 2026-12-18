@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.i18n import t
 from agent.turn_explainers import TurnExplainersMixin
 from gateway.config import GatewayConfig, Platform, StreamingConfig
 from gateway.run import GatewayRunner
@@ -25,8 +26,10 @@ TEXTS = {
     "sentinel": "(empty)",
     "answer": "Your meeting is at 3pm.",
     "partial": "The appointment starts at\n\n" + EXPLAINER,
+    "failed": "failure detail",
 }
-RUNTIME = {"explainer", "spaced", "sentinel"}
+RUNTIME = {"explainer", "spaced", "sentinel", "failed"}
+EMPTY = {"explainer", "spaced", "sentinel"}
 
 
 def _source(bot):
@@ -35,7 +38,7 @@ def _source(bot):
 
 def _result(kind):
     return {"final_response": TEXTS[kind], "model": MODEL, "turn_exit_reason": "empty_response_exhausted",
-            "messages": [], "api_calls": 4, "completed": True, "failed": False}
+            "messages": [], "api_calls": 4, "completed": True, "failed": kind == "failed"}
 
 
 class _Consumer:
@@ -58,17 +61,17 @@ class _Consumer:
 async def test_stream_adoption_and_reconcile_withhold_the_terminal_from_a_bot(kind, bot):
     """The stream consumer adopts the final text unless it is runtime copy for a bot; the reconcile then
     never marks such a turn delivered (an open preview could otherwise be edited into the notice)."""
-    withheld = bot and kind in RUNTIME and kind != "sentinel"
+    withheld = bot and kind in EMPTY and kind != "sentinel"
     consumer = _Consumer()
     ctx = SimpleNamespace(source=_source(bot), result_holder=[None], stream_consumer_holder=[consumer],
                           session_key="k")
     result = _result(kind)
     TurnRunner(SimpleNamespace(), ctx)._finish_stream_consumer(result, [], consumer)
-    expected = None if withheld or kind == "sentinel" else TEXTS[kind]
+    expected = None if withheld or kind in ("sentinel", "failed") else TEXTS[kind]
     assert consumer.finished == [expected]
     runner = object.__new__(GatewayRunner)
     await runner._run_agent_mark_streamed_delivery(result, ctx)
-    assert result.get("already_sent") is (None if withheld or kind == "sentinel" else True)
+    assert result.get("already_sent") is (None if withheld or kind in ("sentinel", "failed") else True)
     assert result["final_response"] == TEXTS[kind]
 
 
@@ -77,7 +80,8 @@ async def test_stream_adoption_and_reconcile_withhold_the_terminal_from_a_bot(ki
 @pytest.mark.parametrize("bot", [True, False])
 async def test_queued_first_reply_withholds_the_terminal_from_a_bot(kind, bot, tmp_path, monkeypatch):
     """The first reply of a queued chain goes to the ORIGINAL author (the context's source), never judged
-    by the next sender; a human keeps exactly what it got before."""
+    by the next sender: a bot gets no runtime copy (failed text included), a human gets the localized
+    "no final reply" notice instead of the raw sentinel or explainer, and answers pass unchanged."""
     runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions", streaming=StreamingConfig()))
     sent = []
 
@@ -97,5 +101,7 @@ async def test_queued_first_reply_withholds_the_terminal_from_a_bot(kind, bot, t
         await runner._run_agent_deliver_first_response(ctx, object(), result, dict(result), None)
     finally:
         runner.session_store.close_all_db_handles()
-    assert sent == ([] if bot and kind in RUNTIME else [(TEXTS[kind], bot)])
+    notice = t("gateway.shared.warn_passthrough", error=t("gateway.errors.empty_response_final", model=MODEL))
+    human = notice if kind in EMPTY else TEXTS[kind]
+    assert sent == ([] if bot and kind in RUNTIME else [(TEXTS[kind] if bot else human, bot)])
     assert result["final_response"] == TEXTS[kind]

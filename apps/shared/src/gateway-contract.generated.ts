@@ -2674,6 +2674,8 @@ export interface SubagentSnapshot {
   goal?: string | null
   delegation_id?: string | null
   model?: string | null
+  route_label?: string | null
+  delegate_profile?: string | null
   started_at?: number | null
   status?: SubagentStatus | null
   tool_count?: number | null
@@ -6760,6 +6762,8 @@ export interface SubagentEventPayload {
   delegation_id?: string | null
   depth?: number | null
   model?: string | null
+  route_label?: string | null
+  delegate_profile?: string | null
   tool_count?: number | null
   toolsets?: string[] | null
   input_tokens?: number | null

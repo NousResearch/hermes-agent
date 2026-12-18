@@ -347,3 +347,25 @@ def route_for_config(routing_cfg: dict[str, Any], parent_agent: Any) -> TaskRout
     """The route an internal caller's explicit config block describes (``/review`` ->
     ``auxiliary.review``); bypasses the provider, as those callers own their route."""
     return TaskRoute(_resolve_delegation_credentials(routing_cfg, parent_agent), routing_cfg)
+
+
+def delegate_profile_name(profile_home: Optional[Path]) -> Optional[str]:
+    """Derive the logical profile name for a delegated ``profile_home`` (``default`` for the root home)."""
+    if profile_home is None:
+        return None
+    try:
+        from hermes_constants import get_default_hermes_root
+        if Path(profile_home).resolve() == get_default_hermes_root().resolve():
+            return "default"
+    except Exception:  # health: allow BLE001 -- fall back to directory name outside a default root
+        pass
+    name = Path(profile_home).name.strip()
+    return name or None
+
+
+def route_label_from(route_report: Any) -> Optional[str]:
+    """Extract the non-empty string route label from a ``TaskRoute.report()`` mapping."""
+    if not isinstance(route_report, Mapping):
+        return None
+    label = route_report.get("label")
+    return label.strip() if isinstance(label, str) and label.strip() else None

@@ -299,6 +299,29 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
 
 
 
+def _reply_context_model_message(run_message, reply_to, persist_user_message=None):
+    """``(model input, persisted user message)`` for a Desktop quote-reply turn.
+
+    The quoted excerpt is folded into the text sent to the model only; the persisted user row
+    keeps the clean message (or unmodified multimodal parts), so the note never lands in the
+    transcript or the streamed history."""
+    from agent.reply_quote import reply_context_note, with_reply_context
+    if not reply_context_note(reply_to):
+        return run_message, persist_user_message
+    # A native-image model input is a content-parts list. Its persisted twin must be a LIST too:
+    # ``_override_replaces_content`` refuses a str override for list content, which would persist the
+    # framed note. Build the clean parts before prepending, with an authored text override replacing
+    # the leading text part when one was supplied.
+    if isinstance(run_message, list) and not isinstance(persist_user_message, list):
+        clean = [{**part} for part in run_message]
+        if isinstance(persist_user_message, str) and clean and clean[0].get("type") == "text":
+            clean[0]["text"] = persist_user_message
+        persist_user_message = clean
+    elif persist_user_message is None:
+        persist_user_message = run_message
+    return with_reply_context(run_message, reply_to), persist_user_message
+
+
 def _observed_turn_persist_message(run_message, override, live_text):
     """The durable user row for an observed-group turn: the clean text, or for a native image turn the
     pre-wrap content-part list (a str override cannot replace list content, so the wrapped list would be
@@ -1213,6 +1236,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     and isinstance(ctx.message, str) and run_message != ctx.message and run_message.endswith(ctx.message)):
                 # A clip that could not be attached natively left a path note: keep it in the saved row.
                 persist_user_message_override = run_message[:-len(ctx.message) or None] + persist_user_message_override
+            # HADESK-838: the quote is folded in after the persistence resolution above so the saved row
+            # carries both the path note and the pre-wrap turn, never the quoted context.
+            persist_user_message = (
+                _observed_turn_persist_message(run_message, persist_user_message_override, ctx.message)
+                if observed_group_context else persist_user_message_override)
+            run_message, persist_user_message = _reply_context_model_message(
+                run_message, (ctx.persist_user_display_metadata or {}).get('reply_to'), persist_user_message)
             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
             from gateway.session_api_turn import api_execution
@@ -1227,12 +1257,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                                                "is_bot": bool(getattr(ctx.source, "is_bot", False))})
             if ctx.title_user_message is not None:
                 kwargs["title_user_message"] = ctx.title_user_message
-            if observed_group_context:
-                # The observed wrapper is API-only: persist the PRE-wrap turn (#137627).
-                kwargs["persist_user_message"] = _observed_turn_persist_message(
-                    run_message, persist_user_message_override, ctx.message)
-            elif persist_user_message_override is not None:
-                kwargs["persist_user_message"] = persist_user_message_override
+            if persist_user_message is not None:
+                kwargs["persist_user_message"] = persist_user_message
             if ctx.persist_user_display_kind:
                 # Internal self-injected turn: type the persisted user row so UIs render it as a
                 # timeline notice, not a user bubble (stripped from provider payloads downstream).

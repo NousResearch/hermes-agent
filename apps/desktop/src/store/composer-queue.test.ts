@@ -11,6 +11,7 @@ import {
   getFrozenQueuedTransport,
   getQueuedPrompts,
   isQueueParked,
+  isSteerableEntry,
   migrateQueuedPrompts,
   parkQueuedPrompts,
   promoteQueuedPrompt,
@@ -383,6 +384,17 @@ describe('hidden entries', () => {
       { text: '[setup] links opened', displayKind: 'hidden' },
       { text: 'Start without connections.', displayKind: undefined }
     ])
+  })
+})
+
+describe('steerable entries', () => {
+  const entry = { attachments: [], text: 'next prompt' }
+
+  it('does not steer a quote reply, but steers the same words without one', () => {
+    const replyTo = { author: 'user' as const, excerpt: 'the earlier question', messageId: 'user-1' }
+
+    expect(isSteerableEntry({ ...entry, replyTo })).toBe(false)
+    expect(isSteerableEntry(entry)).toBe(true)
   })
 })
 

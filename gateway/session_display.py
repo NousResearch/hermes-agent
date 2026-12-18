@@ -13,7 +13,7 @@ from persistence.core.errors import AuthorityRefusal
 
 HIDDEN = 'hidden'
 _TITLE_PREVIEW_LIMIT = 1000
-_SUBMIT_FIELDS = ('display_kind', 'title_preview')
+_SUBMIT_FIELDS = ('display_kind', 'title_preview', 'reply_to')
 _display_turn: ContextVar[tuple | None] = ContextVar('display_turn', default=None)
 _submission_turn: ContextVar[tuple | None] = ContextVar('submission_turn', default=None)
 
@@ -38,15 +38,22 @@ def admit_display(params):
         committed['kind'] = HIDDEN
     if preview and preview.strip():
         committed['title_preview'] = preview[:_TITLE_PREVIEW_LIMIT]
+    if params.get('reply_to') is not None:
+        from agent.reply_quote import normalize_reply_to
+        reply_to = normalize_reply_to(params.get('reply_to'))
+        if reply_to is None:
+            raise AuthorityRefusal('invalid_params')
+        committed['reply_to'] = reply_to
     return {'display_v1': committed} if committed else {}
 
 
 def restore_display(committed):
     """A committed ``display_v1`` arriving across a process boundary (managed worker), re-checked by the
     admission validator: only an object admission itself could have committed is accepted."""
-    if not isinstance(committed, dict) or not committed or set(committed) - {'kind', 'title_preview'}:
+    if not isinstance(committed, dict) or not committed or set(committed) - {'kind', 'title_preview', 'reply_to'}:
         raise AuthorityRefusal('invalid_params')
-    wire = {'display_kind': committed.get('kind'), 'title_preview': committed.get('title_preview')}
+    wire = {'display_kind': committed.get('kind'), 'title_preview': committed.get('title_preview'),
+            **({'reply_to': committed['reply_to']} if committed.get('reply_to') else {})}
     if admit_display(wire).get('display_v1') != committed:
         raise AuthorityRefusal('invalid_params')
     return committed
@@ -98,5 +105,7 @@ def worker_display_kwargs():
     bound = _display_turn.get()
     committed = bound[1] if bound is not None else {}
     return {**({'persist_user_display_kind': HIDDEN} if committed.get('kind') == HIDDEN else {}),
-            **({'persist_user_display_metadata': {'title_preview': committed['title_preview']}}
-               if committed.get('title_preview') else {})}
+            **({'persist_user_display_metadata': {
+                **({'title_preview': committed['title_preview']} if committed.get('title_preview') else {}),
+                **({'reply_to': committed['reply_to']} if committed.get('reply_to') else {}),
+            }} if committed.get('title_preview') or committed.get('reply_to') else {})}

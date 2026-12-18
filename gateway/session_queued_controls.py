@@ -62,6 +62,10 @@ def queued_controls(authority, row):
             or (payload.get('display_v1') or {}).get('kind') == 'hidden'
             or not _interactive(authority, row['target_session_id'])):
         return []
+    # A quoted row cannot be steered as plain text: the transfer carries no display metadata, so the
+    # quote (and the reply header the eventual turn persists) would be dropped. Editing it preserves.
+    if (payload.get('display_v1') or {}).get('reply_to'):
+        return ['replace']
     return ['steer', 'replace']
 
 
@@ -230,12 +234,15 @@ async def replace_queued(connection, ref, params):
     ``submission_id`` is ``admission_conflict``, decided inside the admission's own transaction."""
     authority, actor, old_id = connection.authority, connection.actor, params['admission_id']
     # Editing a text-only queued prompt must not sweep in or consume unrelated composer-staged images.
-    request = connection.submission(
-        ref,
-        {key: value for key, value in params.items() if key != 'admission_id'},
-        use_staged_images=False,
-    )
+    # Validate the submission (including subscription fencing) before looking up the queued row.
+    request_params = {key: value for key, value in params.items() if key != 'admission_id'}
+    request = connection.submission(ref, request_params, use_staged_images=False)
     receipt, row = await _queued(connection, ref, old_id)
+    # An edit that says nothing about the quote keeps the one the queued row already carries: the
+    # replacement is the same message, and its eventual turn must still persist the reply header.
+    committed_reply = ((row.get('payload') or {}).get('display_v1') or {}).get('reply_to')
+    if committed_reply and 'reply_to' not in request_params:
+        request = connection.submission(ref, {**request_params, 'reply_to': committed_reply}, use_staged_images=False)
     store = authority_persistence(authority)
     replacement = await asyncio.to_thread(store.admissions.find, principal_id=actor.subject,
                                           session_id=ref.session_id, request_id=request.request_id)

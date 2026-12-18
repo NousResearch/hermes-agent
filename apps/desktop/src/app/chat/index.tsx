@@ -149,9 +149,17 @@ interface ChatRuntimeBoundaryProps {
   /** Route points at an unloaded session — render empty until resume swaps in
    *  the new transcript, so the previous session's messages don't linger. */
   suppressMessages: boolean
+  /** The durable chat key the composer/thread render under (queue scope). */
+  sessionKey?: null | string
 }
 
 const NO_MESSAGES: ChatMessage[] = []
+/** The chat key a composer and its transcript file presentation state under: the
+ *  durable queue scope when the route has one, else the live runtime id. */
+function composerSessionKey(queueKey: null | string | undefined, runtimeId: null | string): null | string {
+  return queueKey ?? runtimeId
+}
+
 
 /**
  * The view's $messages, live only while this surface is the VISIBLE tab.
@@ -221,6 +229,7 @@ export function ChatRuntimeBoundary({
   onThreadMessagesChange,
   routeOwner,
   readOnly = false,
+  sessionKey,
   suppressMessages
 }: ChatRuntimeBoundaryProps) {
   const view = useSessionView()
@@ -250,10 +259,14 @@ export function ChatRuntimeBoundary({
   // agent. Publish that chat's owner as a matched pair for naming and voice
   // playback; a tile's scope already names its owner and is kept as is.
   const parentScope = useComposerScope()
-  const composerScope = useChatAgentScope(storedId, parentScope, {
+  const chatScope = useChatAgentScope(storedId, parentScope, {
     connectionId: ownerConnection,
     profile: ownerProfile
   })
+  const composerScope = useMemo(
+    () => (sessionKey ? { ...chatScope, sessionKey } : chatScope),
+    [chatScope, sessionKey]
+  )
 
   const history = useHistoryWindow({
     scopeKey: JSON.stringify([runtimeId, storedId, tailProfile, connectionId, activeProfile, suppressMessages]),
@@ -523,7 +536,6 @@ const ChatViewContent = memo(function ChatViewContent({
   const isPrimary = view.kind === 'primary'
   const { classicPrimary, guideStarted, introHoldsThread } = useClassicIntro(isPrimary)
   const activeSessionId = useStore(view.$runtimeId)
-
   const transcriptStoredSessionId = useStoreSelector($sessionStates, states =>
     activeSessionId ? (states[activeSessionId]?.storedSessionId ?? null) : null
   )
@@ -589,7 +601,7 @@ const ChatViewContent = memo(function ChatViewContent({
 
   // When the tip row arrives after compression, migrate any tip-keyed stash onto
   // the durable lineage key before the composer remounts onto that key.
-  useComposerScopeMigration(selectedSessionId, queueSessionKey, sessions)
+  useComposerScopeMigration(selectedSessionId, queueSessionKey, sessions, activeSessionId)
 
   // Transcript-side stops (the streaming message's hover Stop, the runtime's
   // cancel) are explicit halts, same as the composer's Stop button: park any
@@ -750,6 +762,7 @@ const ChatViewContent = memo(function ChatViewContent({
         onThreadMessagesChange={onThreadMessagesChange}
         readOnly={readOnlyByFreeTier}
         routeOwner={routeOwner}
+        sessionKey={composerSessionKey(queueSessionKey, activeSessionId)}
         suppressMessages={routeSessionMismatch}
       >
         <div

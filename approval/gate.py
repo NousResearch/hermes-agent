@@ -1600,8 +1600,9 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     ``tool="browser_exec"`` applies the same gate to browser_exec's harness script, which runs
     on this host whatever the terminal backend (pass ``env_type="local"``), under its own key.
     ``code`` may be a callable that builds the text to assess and show (browser_exec's code plus the
-    workspace files its harness loads); it is called only where a person answers for this session
-    (asked, or covered by a grant they gave), and may raise to refuse the call (#157913).
+    workspace files its harness loads); it is called only where someone is asked (a person or the
+    smart approver), never under a configured decision or an earlier grant, and may raise to refuse the call
+    (#157913).
 
     The script can call ``subprocess``/``os.system``/``ctypes`` directly, none of which pass
     through ``terminal()`` / ``DANGEROUS_PATTERNS``; in gateway/ask contexts we fail closed by
@@ -1653,14 +1654,15 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         return _approved()
 
     session_key = get_current_session_key()
-    # Built only past the early-return gates so common paths don't copy a potentially-large script into this string.
-    script = code if isinstance(code, str) else code()
-    command = f"{tool} <<'PY'\n{script}\nPY"
-
     # Without this, "Approve session" / "Always" choices are stored but never
     # consulted, so every execute_code call re-prompts (#39275).
     if is_approved(session_key, pattern_key):
         return _approved()
+
+    # Built only past the early-return gates (a grant included) so common paths don't copy a potentially-large script
+    # into this string, and a callable script is built only where someone is asked.
+    script = code if isinstance(code, str) else code()
+    command = f"{tool} <<'PY'\n{script}\nPY"
 
     # Smart mode: an APPROVE only suppresses the redundant whole-script prompt; the per-call terminal() guards still
     # run independently. The gateway renders the pending payload to Discord/Slack, so the script body is redacted for

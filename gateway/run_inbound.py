@@ -1614,14 +1614,14 @@ class GatewayInboundMixin(
     def _inbound_attachment_display_name(path: str, original_name: str = "") -> tuple[str, str | None]:
         """Original or parsed name (never the relay temp name), plus a readable path if available."""
         from terminal_backends.credential_files import to_agent_visible_cache_path
-        basename = os.path.basename(path)
-        name = clean_attachment_filename(original_name)
+        basename, name = os.path.basename(path), clean_attachment_filename(original_name)
+        visible = to_agent_visible_cache_path(path, host_spill=os.path.isabs(path))
         if not name and basename.startswith(_RELAY_MEDIA_PREFIX):
-            return _UNKNOWN_ATTACHMENT_NAME, to_agent_visible_cache_path(path)
+            return _UNKNOWN_ATTACHMENT_NAME, visible
         if not name:
             parts = basename.split("_", 2)
             name = parts[2] if len(parts) >= 3 else basename
-        return re.sub(r'[^\w.\- ]', '_', name), to_agent_visible_cache_path(path)
+        return re.sub(r'[^\w.\- ]', '_', name), visible
 
     @staticmethod
     def _inbound_original_names(event: MessageEvent) -> dict[str, str]:

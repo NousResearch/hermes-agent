@@ -2305,7 +2305,7 @@ def _build_media_placeholder(event) -> str:
     parts = []
     for i, url in enumerate(getattr(event, "media_urls", None) or []):
         kind = next((name for matches, name in kinds if matches(event, i)), "a file")
-        location = url if to_agent_visible_cache_path(url) else "unavailable in this sandbox"
+        location = url if to_agent_visible_cache_path(url, host_spill=os.path.isabs(url)) else "unavailable in this sandbox"
         parts.append(f"[User sent {kind}: {location}]")
     return "\n".join(parts)
 

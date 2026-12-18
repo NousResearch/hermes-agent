@@ -128,12 +128,10 @@ def rehome_inbound_media(event: MessageEvent) -> None:
             shutil.move(str(src), str(dest))
         except OSError:
             logger.warning("Could not move inbound attachment %s into the routed profile's cache", raw, exc_info=True)
+            # Host consumers still need the bytes; only the annotation depends on terminal access.
             if src.is_file():
-                # The host can still transcribe the original even if the terminal cannot open it.
-                from gateway.run import _event_media_is_stt_input
-                if _event_media_is_stt_input(event, i) or to_agent_visible_cache_path(raw, host_spill=True):
-                    _render_attachment(event, raw, raw)
-                    continue
+                _render_attachment(event, raw, raw)
+                continue
             _render_attachment(event, raw, None)
             failed.append(i)
             continue

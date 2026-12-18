@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Hermes extended chat platform adapters (WhatsApp Cloud API, Microsoft Graph / Teams), delivery ledger, and media sniffer"

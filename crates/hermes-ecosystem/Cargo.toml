@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Hermes remote Skills Hub, OAuth PKCE/device flows, plugin manager, Kanban, Git worktrees, self-update guard, and eval runner"

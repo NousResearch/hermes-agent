@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use hermes_providers::failure::mask_response_size_phrases;
 use serde::Deserialize;
 
-const UPSTREAM_SHA: &str = "2c772fda02709747d85929a7cde7559b9e8b3d20";
+const UPSTREAM_SHA: &str = "41a682ef336b99a71e80a30ea09641415caa6876";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

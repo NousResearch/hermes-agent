@@ -621,6 +621,7 @@ pub(crate) struct RuntimeState {
     ws_outgoing_capacity: usize,
     sse_output_capacity: usize,
     stream_send_timeout: Duration,
+    strict_session_create: bool,
     #[cfg(test)]
     ws_read_hook: Option<Arc<WsReadHook>>,
 }
@@ -1558,13 +1559,32 @@ pub fn build_router(state: Arc<GatewayState>) -> Router {
 /// `HERMES_HOME` root used by the dashboard `.managed` write guard.
 #[allow(clippy::needless_pass_by_value)]
 pub fn build_router_with_home(state: Arc<GatewayState>, hermes_home: Option<PathBuf>) -> Router {
-    router_from_runtime(runtime_from_gateway(&state, hermes_home, None))
+    router_from_runtime(runtime_from_gateway(&state, hermes_home, None, false))
+}
+
+/// Construct all gateway routes around shared state with strict
+/// `session.create` parameter validation.
+///
+/// Strict mode rejects unexpected params, non-object params, invalid or
+/// conflicting `session_id`/`sessionId`, and invalid `model`/`cols`/`gui`/
+/// `source` values with JSON-RPC `-32602` instead of silently regenerating
+/// the session or ignoring them. The `cols` and `gui` aliases are accepted in
+/// both modes: `gui: true` maps the session source to `"gui"` unless an
+/// explicit `source` is provided, and an explicit `source` is preserved
+/// instead of being forced to `"ws"`.
+#[allow(clippy::needless_pass_by_value)]
+pub fn build_router_strict_session_create(
+    state: Arc<GatewayState>,
+    hermes_home: Option<PathBuf>,
+) -> Router {
+    router_from_runtime(runtime_from_gateway(&state, hermes_home, None, true))
 }
 
 fn runtime_from_gateway(
     state: &Arc<GatewayState>,
     hermes_home: Option<PathBuf>,
     shutdown: Option<watch::Receiver<bool>>,
+    strict_session_create: bool,
 ) -> Arc<RuntimeState> {
     let bearer_token = normalize_secret(state.bearer_token.clone());
     let webhook_secret = normalize_secret(state.webhook_secret.clone());
@@ -1614,6 +1634,7 @@ fn runtime_from_gateway(
         ws_outgoing_capacity: WS_OUTGOING_CHANNEL_CAPACITY,
         sse_output_capacity: SSE_OUTPUT_CHANNEL_CAPACITY,
         stream_send_timeout: STREAM_SEND_TIMEOUT,
+        strict_session_create,
         #[cfg(test)]
         ws_read_hook: None,
     })
@@ -1621,7 +1642,7 @@ fn runtime_from_gateway(
 
 #[cfg(test)]
 pub(crate) fn runtime_controls_for_gateway(state: &Arc<GatewayState>) -> Arc<TurnControls> {
-    Arc::clone(&runtime_from_gateway(state, None, None).controls)
+    Arc::clone(&runtime_from_gateway(state, None, None, false).controls)
 }
 
 fn router_from_runtime(state: Arc<RuntimeState>) -> Router {
@@ -2860,7 +2881,18 @@ async fn handle_ws_request(
             }
         }
         "session.create" => {
-            let session_id = optional_session(&params).unwrap_or_else(SessionId::generate);
+            let request = match parse_session_create_params(&params, state.strict_session_create) {
+                Ok(request) => request,
+                Err((code, message)) => {
+                    return Some(ws_rpc_error(
+                        response_id.clone(),
+                        code,
+                        &message,
+                        None,
+                        state.secrets(),
+                    ));
+                }
+            };
             let model_param = params.get("model");
             if let Some(model) = model_param.and_then(Value::as_str)
                 && let Err(message) = validate_model_name(model)
@@ -2873,7 +2905,8 @@ async fn handle_ws_request(
                     .and_then(Value::as_str)
                     .filter(|model| !model.trim().is_empty())
                     .unwrap_or("hermes");
-                match ensure_session_for_agent(state, &session_id, "ws", model).await {
+                let session_id = request.session_id.unwrap_or_else(SessionId::generate);
+                match ensure_session_for_agent(state, &session_id, &request.source, model).await {
                     Ok(metadata) => to_value(&metadata),
                     Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
                 }
@@ -3384,6 +3417,178 @@ fn validate_model_name(model: &str) -> Result<(), &'static str> {
         return Err("model must not contain control characters");
     }
     Ok(())
+}
+
+/// Parameter keys accepted by `session.create`.
+///
+/// Beyond the gateway-native `session_id`/`sessionId`, `model`, `cols`, `gui`,
+/// and `source` keys, the upstream `SessionCreateParams` contract keys are
+/// tolerated so strict mode does not reject callers following the upstream
+/// schema even where the gateway has no consumer for them yet.
+const SESSION_CREATE_PARAM_KEYS: &[&str] = &[
+    "session_id",
+    "sessionId",
+    "model",
+    "cols",
+    "gui",
+    "source",
+    "cwd",
+    "cwd_explicit",
+    "messages",
+    "parent_session_id",
+    "title",
+    "provider",
+    "reasoning_effort",
+    "fast",
+    "service_tier",
+    "close_on_disconnect",
+    "hidden",
+    "room_plumbing",
+    "follow_profile_config",
+    "idempotency_key",
+];
+
+/// Upper bound for a `session.create` `source` value.
+const MAX_SOURCE_NAME_CHARS: usize = 64;
+
+/// Validate a `session.create` `source` value.
+fn validate_source_name(source: &str) -> Result<(), &'static str> {
+    if source.trim().is_empty() {
+        return Err("source must not be empty");
+    }
+    if source.chars().count() > MAX_SOURCE_NAME_CHARS {
+        return Err("source must be at most 64 characters");
+    }
+    if source.chars().any(char::is_control) {
+        return Err("source must not contain control characters");
+    }
+    Ok(())
+}
+
+/// Validated `session.create` parameters resolved from a WebSocket RPC request.
+struct SessionCreateRequest {
+    session_id: Option<SessionId>,
+    source: String,
+}
+
+/// Parse `session.create` params into a validated request.
+///
+/// Lenient mode (the default) ignores every unexpected or invalid value,
+/// matching the historical behavior; strict mode rejects each of them with
+/// `-32602` instead of silently regenerating the session or ignoring it.
+fn parse_session_create_params(
+    params: &Value,
+    strict_session_create: bool,
+) -> Result<SessionCreateRequest, (i64, String)> {
+    if strict_session_create && !params.is_null() && !params.is_object() {
+        return Err((-32602, "session.create params must be an object".to_owned()));
+    }
+    if strict_session_create
+        && let Some(map) = params.as_object()
+        && let Some(key) = map
+            .keys()
+            .find(|key| !SESSION_CREATE_PARAM_KEYS.contains(&key.as_str()))
+    {
+        return Err((-32602, format!("unknown session.create parameter '{key}'")));
+    }
+    let session_id = parse_session_create_session_id(params, strict_session_create)?;
+    parse_session_create_cols(params, strict_session_create)?;
+    let source = parse_session_create_source(params, strict_session_create)?;
+    Ok(SessionCreateRequest { session_id, source })
+}
+
+/// Resolve the `session_id`/`sessionId` pair for `session.create`.
+///
+/// Lenient mode regenerates a fresh id when neither key yields a valid one;
+/// strict mode rejects non-string, invalid, or conflicting values instead of
+/// silently regenerating.
+fn parse_session_create_session_id(
+    params: &Value,
+    strict_session_create: bool,
+) -> Result<Option<SessionId>, (i64, String)> {
+    let snake = params.get("session_id").filter(|value| !value.is_null());
+    let camel = params.get("sessionId").filter(|value| !value.is_null());
+    if strict_session_create {
+        for (key, raw) in [("session_id", snake), ("sessionId", camel)] {
+            if let Some(raw) = raw {
+                let id = raw
+                    .as_str()
+                    .ok_or_else(|| (-32602, format!("{key} must be a string")))?;
+                if !valid_session_id(id) {
+                    return Err((-32602, format!("{key} is invalid")));
+                }
+            }
+        }
+        if let (Some(snake), Some(camel)) = (snake, camel)
+            && snake != camel
+        {
+            return Err((
+                -32602,
+                "session_id and sessionId must match when both are provided".to_owned(),
+            ));
+        }
+    }
+    Ok(optional_session(params))
+}
+
+/// Validate the `cols` alias for `session.create`.
+///
+/// `cols` is accepted for upstream compatibility but has no gateway-side
+/// consumer yet; strict mode still enforces the integer `>= 1` shape.
+fn parse_session_create_cols(
+    params: &Value,
+    strict_session_create: bool,
+) -> Result<(), (i64, String)> {
+    let Some(raw) = params.get("cols").filter(|value| !value.is_null()) else {
+        return Ok(());
+    };
+    if raw.as_i64().is_some_and(|cols| cols >= 1) {
+        return Ok(());
+    }
+    if strict_session_create {
+        return Err((-32602, "cols must be an integer >= 1".to_owned()));
+    }
+    Ok(())
+}
+
+/// Resolve the `source` for `session.create` honoring the `gui` alias.
+///
+/// An explicit valid `source` always wins; otherwise `gui: true` maps the
+/// source to `"gui"`; the default stays `"ws"` when neither is supplied.
+/// Lenient mode falls back to those same defaults for invalid values instead
+/// of rejecting them.
+fn parse_session_create_source(
+    params: &Value,
+    strict_session_create: bool,
+) -> Result<String, (i64, String)> {
+    let explicit = params.get("source").filter(|value| !value.is_null());
+    if let Some(raw) = explicit {
+        match raw.as_str() {
+            Some(source) => match validate_source_name(source) {
+                Ok(()) => return Ok(source.to_owned()),
+                Err(message) if strict_session_create => {
+                    return Err((-32602, message.to_owned()));
+                }
+                Err(_) => {}
+            },
+            None if strict_session_create => {
+                return Err((-32602, "source must be a string".to_owned()));
+            }
+            None => {}
+        }
+    }
+    if let Some(raw) = params.get("gui").filter(|value| !value.is_null()) {
+        match raw.as_bool() {
+            Some(true) if explicit.is_none() => return Ok("gui".to_owned()),
+            None if strict_session_create => {
+                return Err((-32602, "gui must be a boolean".to_owned()));
+            }
+            // The merged catch-all stays last so the strict arm above keeps
+            // rejecting non-boolean `gui` values.
+            Some(_) | None => {}
+        }
+    }
+    Ok("ws".to_owned())
 }
 
 fn parse_ws_offset(params: &Value) -> Result<usize, (i64, String)> {
@@ -4829,6 +5034,27 @@ pub async fn serve_with_home(
     hermes_home: Option<PathBuf>,
     shutdown: watch::Receiver<bool>,
 ) -> HermesResult<()> {
+    serve_with_session_mode(state, hermes_home, shutdown, false).await
+}
+
+/// Bind and serve the HTTP and WebSocket gateway with strict `session.create`
+/// parameter validation.
+///
+/// See [`build_router_strict_session_create`] for the strict-mode contract.
+pub async fn serve_strict_session_create(
+    state: Arc<GatewayState>,
+    hermes_home: Option<PathBuf>,
+    shutdown: watch::Receiver<bool>,
+) -> HermesResult<()> {
+    serve_with_session_mode(state, hermes_home, shutdown, true).await
+}
+
+async fn serve_with_session_mode(
+    state: Arc<GatewayState>,
+    hermes_home: Option<PathBuf>,
+    shutdown: watch::Receiver<bool>,
+    strict_session_create: bool,
+) -> HermesResult<()> {
     let ip: IpAddr = state.config.bind.parse().map_err(|error| {
         HermesError::Config(format!(
             "invalid gateway bind address '{}': {error}",
@@ -4850,7 +5076,12 @@ pub async fn serve_with_home(
     let address = SocketAddr::new(ip, state.config.port);
     let listener = TcpListener::bind(address).await?;
     tracing::info!(%address, "Hermes gateway listening");
-    let runtime = runtime_from_gateway(&state, hermes_home, Some(shutdown.clone()));
+    let runtime = runtime_from_gateway(
+        &state,
+        hermes_home,
+        Some(shutdown.clone()),
+        strict_session_create,
+    );
     serve_runtime(listener, runtime, shutdown).await
 }
 
@@ -4994,6 +5225,7 @@ pub(crate) struct TestRouterOptions {
     pub(crate) ws_outgoing_capacity: usize,
     pub(crate) sse_output_capacity: usize,
     pub(crate) stream_send_timeout: Duration,
+    pub(crate) strict_session_create: bool,
     pub(crate) shutdown: Option<watch::Receiver<bool>>,
     pub(crate) ws_read_hook: Option<Arc<WsReadHook>>,
 }
@@ -5023,6 +5255,7 @@ impl Default for TestRouterOptions {
             ws_outgoing_capacity: WS_OUTGOING_CHANNEL_CAPACITY,
             sse_output_capacity: SSE_OUTPUT_CHANNEL_CAPACITY,
             stream_send_timeout: STREAM_SEND_TIMEOUT,
+            strict_session_create: false,
             shutdown: None,
             ws_read_hook: None,
         }
@@ -5144,6 +5377,7 @@ fn build_runtime_for_test_with_options(
         ws_outgoing_capacity: options.ws_outgoing_capacity,
         sse_output_capacity: options.sse_output_capacity,
         stream_send_timeout: options.stream_send_timeout,
+        strict_session_create: options.strict_session_create,
         ws_read_hook: options.ws_read_hook,
     }))
 }
@@ -5196,6 +5430,7 @@ pub(crate) async fn serve_for_test(
         ws_outgoing_capacity: WS_OUTGOING_CHANNEL_CAPACITY,
         sse_output_capacity: SSE_OUTPUT_CHANNEL_CAPACITY,
         stream_send_timeout: STREAM_SEND_TIMEOUT,
+        strict_session_create: false,
         ws_read_hook: None,
     });
     serve_runtime(listener, runtime, shutdown).await
@@ -7061,5 +7296,191 @@ mod hs16_35_tests {
             assert_eq!(resp.headers()["referrer-policy"], "no-referrer");
         }
         server.abort();
+    }
+
+    async fn ws_session_create(runtime: &Arc<RuntimeState>, params: &Value) -> Value {
+        let (tx, _rx) = mpsc::channel(4);
+        let turn_permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let control_permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let mut tasks = JoinSet::new();
+        handle_ws_request(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "session.create", "params": params}),
+            runtime,
+            &tx,
+            &turn_permits,
+            &control_permits,
+            &mut tasks,
+        )
+        .await
+        .unwrap()
+    }
+
+    fn lenient_session_create_runtime() -> Arc<RuntimeState> {
+        build_runtime_for_test_with_options(
+            Arc::new(DummyAgent),
+            test_pairing(),
+            TestRouterOptions::default(),
+        )
+        .unwrap()
+    }
+
+    fn strict_session_create_runtime() -> Arc<RuntimeState> {
+        build_runtime_for_test_with_options(
+            Arc::new(DummyAgent),
+            test_pairing(),
+            TestRouterOptions {
+                strict_session_create: true,
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn session_create_lenient_default_ignores_unknown_params_and_regenerates() {
+        let runtime = lenient_session_create_runtime();
+        // Unknown params are ignored and an invalid session_id silently
+        // regenerates, matching the historical lenient behavior exactly.
+        let response = ws_session_create(
+            &runtime,
+            &json!({"session_id": "bad id!", "unknown_key": true, "cols": 0, "gui": "yes"}),
+        )
+        .await;
+        assert!(response["result"]["id"].is_string());
+        assert_ne!(response["result"]["id"], json!("bad id!"));
+        assert_eq!(response["result"]["platform"], json!("ws"));
+
+        let response = ws_session_create(&runtime, &json!({"session_id": "lenient-1"})).await;
+        assert_eq!(response["result"]["id"], json!("lenient-1"));
+        assert_eq!(response["result"]["platform"], json!("ws"));
+    }
+
+    #[tokio::test]
+    async fn session_create_strict_rejects_unknown_param_naming_the_key() {
+        let runtime = strict_session_create_runtime();
+        let response = ws_session_create(&runtime, &json!({"bogus_param": 1})).await;
+        assert_eq!(response["error"]["code"], json!(-32602));
+        let message = response["error"]["message"].as_str().unwrap();
+        assert!(message.contains("bogus_param"), "{message}");
+        // Upstream SessionCreateParams keys stay accepted in strict mode.
+        let response = ws_session_create(
+            &runtime,
+            &json!({
+                "session_id": "strict-known",
+                "title": "t",
+                "cwd": "/tmp",
+                "idempotency_key": "k"
+            }),
+        )
+        .await;
+        assert_eq!(response["result"]["id"], json!("strict-known"));
+    }
+
+    #[tokio::test]
+    async fn session_create_strict_rejects_invalid_session_id_instead_of_regenerating() {
+        let runtime = strict_session_create_runtime();
+        for params in [
+            json!({"session_id": "bad id!"}),
+            json!({"session_id": ""}),
+            json!({"session_id": 123}),
+            json!({"sessionId": "current"}),
+            json!({"session_id": "strict-a", "sessionId": "strict-b"}),
+        ] {
+            let response = ws_session_create(&runtime, &params).await;
+            assert_eq!(response["error"]["code"], json!(-32602), "{params}");
+            assert!(response.get("result").is_none(), "{params}");
+        }
+        // An equal session_id/sessionId pair is accepted.
+        let response = ws_session_create(
+            &runtime,
+            &json!({"session_id": "strict-same", "sessionId": "strict-same"}),
+        )
+        .await;
+        assert_eq!(response["result"]["id"], json!("strict-same"));
+    }
+
+    #[tokio::test]
+    async fn session_create_strict_rejects_non_object_params() {
+        let runtime = strict_session_create_runtime();
+        for params in [json!([]), json!(5), json!("x"), json!(true)] {
+            let response = ws_session_create(&runtime, &params).await;
+            assert_eq!(response["error"]["code"], json!(-32602), "{params}");
+        }
+        // Null params keep the absent-params meaning.
+        let response = ws_session_create(&runtime, &Value::Null).await;
+        assert!(response["result"]["id"].is_string());
+    }
+
+    #[tokio::test]
+    async fn session_create_cols_alias_is_validated_in_strict_mode_only() {
+        let strict = strict_session_create_runtime();
+        let response =
+            ws_session_create(&strict, &json!({"cols": 80, "session_id": "cols-ok"})).await;
+        assert_eq!(response["result"]["id"], json!("cols-ok"));
+        for bad_cols in [json!(0), json!(-3), json!("80"), json!(1.5), json!(true)] {
+            let response = ws_session_create(&strict, &json!({"cols": bad_cols})).await;
+            assert_eq!(response["error"]["code"], json!(-32602), "{bad_cols}");
+        }
+        // Lenient mode keeps ignoring invalid cols.
+        let lenient = lenient_session_create_runtime();
+        let response = ws_session_create(&lenient, &json!({"cols": 0})).await;
+        assert!(response["result"]["id"].is_string());
+    }
+
+    #[tokio::test]
+    async fn session_create_gui_true_maps_source_to_gui() {
+        for runtime in [
+            lenient_session_create_runtime(),
+            strict_session_create_runtime(),
+        ] {
+            let response =
+                ws_session_create(&runtime, &json!({"gui": true, "session_id": "gui-1"})).await;
+            assert_eq!(response["result"]["platform"], json!("gui"));
+            // An explicit source still wins over gui: true.
+            let response = ws_session_create(
+                &runtime,
+                &json!({"gui": true, "source": "desktop", "session_id": "gui-2"}),
+            )
+            .await;
+            assert_eq!(response["result"]["platform"], json!("desktop"));
+        }
+        // gui: false keeps the "ws" default and strict rejects non-boolean gui.
+        let response =
+            ws_session_create(&lenient_session_create_runtime(), &json!({"gui": false})).await;
+        assert_eq!(response["result"]["platform"], json!("ws"));
+        let response =
+            ws_session_create(&strict_session_create_runtime(), &json!({"gui": "yes"})).await;
+        assert_eq!(response["error"]["code"], json!(-32602));
+    }
+
+    #[tokio::test]
+    async fn session_create_explicit_source_is_preserved_and_validated() {
+        for runtime in [
+            lenient_session_create_runtime(),
+            strict_session_create_runtime(),
+        ] {
+            let response = ws_session_create(
+                &runtime,
+                &json!({"source": "desktop-cli", "session_id": "source-1"}),
+            )
+            .await;
+            assert_eq!(response["result"]["platform"], json!("desktop-cli"));
+        }
+        // Strict mode rejects malformed sources with -32602.
+        let strict = strict_session_create_runtime();
+        for bad_source in [
+            json!(""),
+            json!(" "),
+            json!(123),
+            json!("x".repeat(65)),
+            json!("gui\r\ninjected"),
+        ] {
+            let response = ws_session_create(&strict, &json!({"source": bad_source})).await;
+            assert_eq!(response["error"]["code"], json!(-32602), "{bad_source}");
+        }
+        // Lenient mode falls back to the "ws" default for malformed sources.
+        let lenient = lenient_session_create_runtime();
+        let response = ws_session_create(&lenient, &json!({"source": "gui\r\ninjected"})).await;
+        assert_eq!(response["result"]["platform"], json!("ws"));
     }
 }

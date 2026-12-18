@@ -1,5 +1,5 @@
 {
-  "upstream_sha": "2c772fda02709747d85929a7cde7559b9e8b3d20",
+  "upstream_sha": "41a682ef336b99a71e80a30ea09641415caa6876",
   "family": "locale_catalog_keys",
   "description": "Sorted top-level and flattened translation keys for each base locale catalog.",
   "cases": [
@@ -20,7 +20,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -2502,6 +2502,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -3641,7 +3643,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -6123,6 +6125,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -7262,7 +7266,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -9744,6 +9748,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -10883,7 +10889,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -13365,6 +13371,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -14504,7 +14512,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -16986,6 +16994,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -18125,7 +18135,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -20607,6 +20617,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -21746,7 +21758,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -24228,6 +24240,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -25367,7 +25381,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -27849,6 +27863,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -28988,7 +29004,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -31470,6 +31486,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -32609,7 +32627,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -35091,6 +35109,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -36230,7 +36250,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -38712,6 +38732,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -39851,7 +39873,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -42333,6 +42355,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -43472,7 +43496,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -45954,6 +45978,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -47093,7 +47119,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -49575,6 +49601,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -50714,7 +50742,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -53196,6 +53224,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -54335,7 +54365,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -56817,6 +56847,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",
@@ -57956,7 +57988,7 @@
         "slash",
         "tips"
       ],
-      "flattened_key_count": 3595,
+      "flattened_key_count": 3597,
       "flattened_keys": [
         "account_usage.persistent.reset",
         "account_usage.persistent.shares",
@@ -60438,6 +60470,8 @@
         "gateway.status.matrix_scope_thread",
         "gateway.status.model",
         "gateway.status.model_provider",
+        "gateway.status.network_wait",
+        "gateway.status.network_wait_interrupted",
         "gateway.status.platforms",
         "gateway.status.queued",
         "gateway.status.session_id",

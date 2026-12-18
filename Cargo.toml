@@ -26,6 +26,7 @@ rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/madronis/mad-hermes"
 authors = ["Madronis <58168744+awops@users.noreply.github.com>"]
+publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -58,7 +59,7 @@ rand = "0.9"
 ratatui = "0.30"
 regex = "1.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false }
 rustls-pki-types = "1.16"
 serde = { version = "1.0", features = ["derive"] }
@@ -104,6 +105,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Hermes Agent — high-performance Rust AI agent runtime, gateway, and mad-core-ux TUI"
 
 [[bin]]

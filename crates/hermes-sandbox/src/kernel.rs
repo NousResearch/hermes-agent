@@ -7,6 +7,12 @@
 //! - writes the snippet to a fresh per-session directory and invokes the
 //!   language interpreter through argv only, never through `sh -c` string
 //!   concatenation;
+//! - gates execution on interpreter availability: a language whose
+//!   interpreter does not resolve to an executable regular file on the
+//!   effective `PATH` (an injected search list when the kernel was built
+//!   with one, otherwise the ambient `PATH`) is rejected with a validation
+//!   error naming both the language and the missing interpreter binary,
+//!   before any session directory is created;
 //! - rebuilds the child environment with
 //!   [`hermes_terminal::build_clean_env`], additionally stripping caller
 //!   supplied `PATH` overrides so environment entries cannot hijack
@@ -24,6 +30,7 @@
 //! the kernel.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -140,7 +147,30 @@ impl CodeLanguage {
     /// `PATH`.
     #[must_use]
     pub fn is_available(self) -> bool {
-        interpreter_available(self.interpreter())
+        let path_value = std::env::var_os("PATH");
+        self.is_available_on(path_value.as_deref())
+    }
+
+    /// Whether the interpreter for this language resolves to an existing
+    /// executable regular file on `path_value`, a `PATH`-style search list.
+    ///
+    /// Passing `None` (no `PATH` to search) fails closed and reports every
+    /// language as unavailable.
+    #[must_use]
+    pub fn is_available_on(self, path_value: Option<&OsStr>) -> bool {
+        interpreter_available_on(self.interpreter(), path_value)
+    }
+
+    /// Validation error for invoking this language while its interpreter is
+    /// unavailable, naming both the language and the missing binary.
+    #[must_use]
+    pub(crate) fn unavailable_interpreter_error(self) -> HermesError {
+        HermesError::Validation(format!(
+            "code execution for language '{}' is unavailable: interpreter binary '{}' \
+             was not found as an executable file on PATH",
+            self.slug(),
+            self.interpreter()
+        ))
     }
 }
 
@@ -241,6 +271,7 @@ pub struct CodeExecutionKernel {
     workspace_root: PathBuf,
     scratch_root: PathBuf,
     limits: KernelLimits,
+    interpreter_path: Option<OsString>,
     active_sessions: Arc<Mutex<BTreeSet<PathBuf>>>,
 }
 
@@ -262,8 +293,33 @@ impl CodeExecutionKernel {
             workspace_root,
             scratch_root,
             limits,
+            interpreter_path: None,
             active_sessions: Arc::new(Mutex::new(BTreeSet::new())),
         })
+    }
+
+    /// Restrict interpreter availability checks to `path`, a `PATH`-style
+    /// search list, instead of the ambient `PATH` read at call time.
+    ///
+    /// The kernel and every tool sharing it gate snippet execution on this
+    /// exact search list, so the advertised languages, tool validation, and
+    /// kernel validation can never disagree. Snippet processes still run
+    /// with the rebuilt child environment from
+    /// [`hermes_terminal::build_clean_env`].
+    #[must_use]
+    pub fn with_interpreter_path(mut self, path: Option<OsString>) -> Self {
+        self.interpreter_path = path;
+        self
+    }
+
+    /// Effective `PATH` for interpreter availability: the value injected
+    /// with [`CodeExecutionKernel::with_interpreter_path`] when present,
+    /// otherwise the ambient `PATH` read at call time.
+    #[must_use]
+    pub fn effective_path(&self) -> Option<OsString> {
+        self.interpreter_path
+            .clone()
+            .or_else(|| std::env::var_os("PATH"))
     }
 
     /// Workspace root confining all session directories.
@@ -299,6 +355,14 @@ impl CodeExecutionKernel {
         self.execute_with_secrets(request, None).await
     }
 
+    fn ensure_interpreter_available(&self, language: CodeLanguage) -> HermesResult<()> {
+        let path = self.effective_path();
+        if !language.is_available_on(path.as_deref()) {
+            return Err(language.unavailable_interpreter_error());
+        }
+        Ok(())
+    }
+
     /// Execute `request` and additionally redact values from `secrets` in captured output.
     pub async fn execute_with_secrets(
         &self,
@@ -306,6 +370,7 @@ impl CodeExecutionKernel {
         secrets: Option<&SecretScope>,
     ) -> HermesResult<CodeExecutionOutput> {
         let language = request.language;
+        self.ensure_interpreter_available(language)?;
         let (timeout_secs, max_output_bytes) = self.resolve_limits(&request)?;
         let (session_dir, _session) = self.create_session()?;
 
@@ -878,12 +943,23 @@ fn is_forbidden_env_key(key: &str) -> bool {
         )
 }
 
-/// Whether `program` exists as an executable file on the ambient `PATH`.
-fn interpreter_available(program: &str) -> bool {
-    let Some(path_value) = std::env::var_os("PATH") else {
+/// Whether `program` resolves to an existing executable regular file on
+/// `path_value`, a `PATH`-style search list.
+///
+/// `None` (no `PATH` to search) fails closed. Empty and relative entries
+/// (an empty `PATH`, `.`, `./bin`, or the empty segments of `a::b` and a
+/// trailing `:`) also fail closed: they resolve against the process cwd, so
+/// an interpreter-named file there could spoof availability. The lookup never
+/// mutates the process environment; callers pass the effective `PATH`
+/// explicitly.
+fn interpreter_available_on(program: &str, path_value: Option<&OsStr>) -> bool {
+    let Some(path_value) = path_value else {
         return false;
     };
-    std::env::split_paths(&path_value).any(|directory| {
+    std::env::split_paths(path_value).any(|directory| {
+        if directory.as_os_str().is_empty() || !directory.is_absolute() {
+            return false;
+        }
         let candidate = directory.join(program);
         match std::fs::metadata(&candidate) {
             Ok(metadata) => metadata.is_file() && is_executable(&metadata),
@@ -943,6 +1019,25 @@ mod tests {
         directory.path().join(SCRATCH_DIR_NAME)
     }
 
+    #[cfg(unix)]
+    fn write_interpreter_stub(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Restores the process cwd when dropped so a test that changes it cannot
+    /// leak the change into tests running on other threads.
+    #[cfg(unix)]
+    struct CwdRestore(PathBuf);
+
+    impl Drop for CwdRestore {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
     #[test]
     fn kernel_limits_default_to_hardened_values() {
         let limits = KernelLimits::default();
@@ -972,10 +1067,126 @@ mod tests {
 
     #[test]
     fn code_language_interpreters_are_probeable() {
-        assert!(CodeLanguage::Sh.is_available());
+        let path_value = std::env::var_os("PATH");
+        for language in CodeLanguage::ALL {
+            assert_eq!(
+                language.is_available(),
+                language.is_available_on(path_value.as_deref())
+            );
+        }
         assert_eq!(CodeLanguage::Python.interpreter(), "python3");
         assert_eq!(CodeLanguage::RustScript.file_extension(), "rs");
         assert_eq!(CodeLanguage::Bash.file_extension(), "sh");
+    }
+
+    #[test]
+    fn interpreter_availability_fails_closed_without_a_path() {
+        for language in CodeLanguage::ALL {
+            assert!(!language.is_available_on(None));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interpreter_availability_requires_executable_regular_file_on_injected_path() {
+        let directory = tempdir().unwrap();
+        let bin = directory.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        write_interpreter_stub(&bin.join("python3"), 0o755);
+        write_interpreter_stub(&bin.join("sh"), 0o755);
+        // A regular file without execute permission never resolves.
+        write_interpreter_stub(&bin.join("node"), 0o644);
+        // A directory named like an interpreter is not a regular file, even
+        // though directories carry execute permission bits.
+        std::fs::create_dir(bin.join("bash")).unwrap();
+        let missing = directory.path().join("missing-bin");
+        let path_value =
+            std::env::join_paths([missing.as_os_str().to_owned(), bin.as_os_str().to_owned()])
+                .unwrap();
+        let path = path_value.as_os_str();
+
+        assert!(CodeLanguage::Python.is_available_on(Some(path)));
+        assert!(CodeLanguage::Sh.is_available_on(Some(path)));
+        assert!(!CodeLanguage::JavaScript.is_available_on(Some(path)));
+        assert!(!CodeLanguage::Bash.is_available_on(Some(path)));
+        assert!(!CodeLanguage::RustScript.is_available_on(Some(path)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interpreter_availability_fails_closed_on_empty_or_relative_path_entries() {
+        let directory = tempdir().unwrap();
+        // An interpreter-named executable in the process cwd is exactly what
+        // the empty segments of `a::b` or a trailing `:`, and relative entries
+        // like `.` or `./bin`, would resolve against.
+        write_interpreter_stub(&directory.path().join("sh"), 0o755);
+        let _restore_cwd = CwdRestore(std::env::current_dir().unwrap());
+        std::env::set_current_dir(directory.path()).unwrap();
+        for path_value in ["", ":", ":/nonexistent", ".:", "."] {
+            assert!(
+                !CodeLanguage::Sh.is_available_on(Some(OsStr::new(path_value))),
+                "PATH {path_value:?} must fail closed"
+            );
+        }
+        // The same executable resolves when referenced by an absolute entry,
+        // proving the failures above come from the entry shape, not the file.
+        assert!(CodeLanguage::Sh.is_available_on(Some(directory.path().as_os_str())));
+    }
+
+    #[test]
+    fn kernel_effective_path_prefers_the_injected_interpreter_path() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        assert_eq!(kernel.effective_path(), std::env::var_os("PATH"));
+        let injected = OsString::from("/injected/interpreter/bin");
+        let kernel = kernel.with_interpreter_path(Some(injected.clone()));
+        assert_eq!(kernel.effective_path(), Some(injected));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kernel_gates_on_the_injected_interpreter_path_not_the_ambient_one() {
+        if !CodeLanguage::Sh.is_available() {
+            return;
+        }
+        let directory = tempdir().unwrap();
+        let bin = directory.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let path_value = std::env::join_paths([bin.as_os_str().to_owned()]).unwrap();
+        let kernel = kernel(&directory).with_interpreter_path(Some(path_value));
+
+        // `sh` is available on the ambient PATH but not on the injected one,
+        // so the request must be rejected before any session is created.
+        let error = kernel
+            .execute(request(CodeLanguage::Sh, "echo never-runs"))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        let message = error.to_string();
+        assert!(message.contains("sh"), "{message}");
+        assert_eq!(kernel.active_session_count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kernel_accepts_languages_resolving_only_on_the_injected_interpreter_path() {
+        let directory = tempdir().unwrap();
+        let bin = directory.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        write_interpreter_stub(&bin.join("sh"), 0o755);
+        let path_value = std::env::join_paths([bin.as_os_str().to_owned()]).unwrap();
+        let kernel = kernel(&directory).with_interpreter_path(Some(path_value));
+
+        // The interpreter gate consults the injected path, so an `sh` that
+        // resolves only there must not be rejected as unavailable; past the
+        // gate, spawn resolution uses the rebuilt child environment, so the
+        // run may still fail with an Io error on hosts without ambient `sh`.
+        if let Err(HermesError::Validation(message)) =
+            kernel.execute(request(CodeLanguage::Sh, "echo ok")).await
+        {
+            panic!("kernel gated on the ambient PATH instead of the injected one: {message}");
+        }
+        assert_eq!(kernel.active_session_count(), 0);
     }
 
     #[test]
@@ -1010,6 +1221,9 @@ mod tests {
 
     #[tokio::test]
     async fn kernel_executes_bash_snippet() {
+        if !CodeLanguage::Bash.is_available() {
+            return;
+        }
         let directory = tempdir().unwrap();
         let kernel = kernel(&directory);
         let output = kernel
@@ -1028,6 +1242,9 @@ mod tests {
 
     #[tokio::test]
     async fn kernel_executes_sh_snippet() {
+        if !CodeLanguage::Sh.is_available() {
+            return;
+        }
         let directory = tempdir().unwrap();
         let kernel = kernel(&directory);
         let output = kernel
@@ -1090,13 +1307,19 @@ mod tests {
                 .execute(request(CodeLanguage::RustScript, "fn main() {}"))
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains("failed to spawn interpreter"));
+            assert!(matches!(error, HermesError::Validation(_)), "{error}");
+            let message = error.to_string();
+            assert!(message.contains("rust_script"), "{message}");
+            assert!(message.contains("rust-script"), "{message}");
             assert_eq!(kernel.active_session_count(), 0);
         }
     }
 
     #[tokio::test]
     async fn kernel_timeout_kills_interpreter_and_cleans_session() {
+        if !CodeLanguage::Sh.is_available() {
+            return;
+        }
         let directory = tempdir().unwrap();
         let kernel = kernel(&directory);
         let mut req = request(CodeLanguage::Sh, "sleep 30; echo never");
@@ -1120,6 +1343,9 @@ mod tests {
 
     #[tokio::test]
     async fn kernel_output_truncation_keeps_head_and_tail() {
+        if !CodeLanguage::Sh.is_available() {
+            return;
+        }
         let directory = tempdir().unwrap();
         let kernel = kernel(&directory);
         let mut req = request(
@@ -1137,6 +1363,9 @@ mod tests {
 
     #[tokio::test]
     async fn kernel_strips_env_hijack_variables_and_path_overrides() {
+        if !CodeLanguage::Sh.is_available() {
+            return;
+        }
         let directory = tempdir().unwrap();
         let kernel = kernel(&directory);
         let mut req = request(CodeLanguage::Sh, "env");
@@ -1218,6 +1447,9 @@ mod tests {
 
     #[tokio::test]
     async fn kernel_passes_stdin_to_snippet() {
+        if !CodeLanguage::Sh.is_available() {
+            return;
+        }
         let directory = tempdir().unwrap();
         let kernel = kernel(&directory);
         let mut req = request(CodeLanguage::Sh, "cat");
@@ -1229,6 +1461,9 @@ mod tests {
 
     #[tokio::test]
     async fn kernel_captures_stderr_and_exit_code() {
+        if !CodeLanguage::Sh.is_available() {
+            return;
+        }
         let directory = tempdir().unwrap();
         let kernel = kernel(&directory);
         let output = kernel
@@ -1241,6 +1476,9 @@ mod tests {
 
     #[tokio::test]
     async fn kernel_redacts_secret_shapes_from_output() {
+        if !CodeLanguage::Sh.is_available() {
+            return;
+        }
         let directory = tempdir().unwrap();
         let kernel = kernel(&directory);
         let output = kernel
@@ -1256,6 +1494,9 @@ mod tests {
 
     #[tokio::test]
     async fn kernel_runs_inside_ephemeral_confined_directory() {
+        if !CodeLanguage::Sh.is_available() {
+            return;
+        }
         let directory = tempdir().unwrap();
         let kernel = kernel(&directory);
         let output = kernel
@@ -1276,6 +1517,9 @@ mod tests {
 
     #[tokio::test]
     async fn kernel_removes_session_directory_after_completion() {
+        if !CodeLanguage::Sh.is_available() {
+            return;
+        }
         let directory = tempdir().unwrap();
         let kernel = kernel(&directory);
         kernel
@@ -1319,19 +1563,21 @@ mod tests {
         // Place the secret directly across the head/tail truncation boundary.
         let directory = tempdir().unwrap();
         let kernel = kernel(&directory);
-        let mut req = request(CodeLanguage::Sh, &format!("printf 'HEAD-{secret}-TAIL'"));
-        req.max_output_bytes = Some(24);
-        let output = kernel
-            .execute_with_secrets(req, Some(&secrets))
-            .await
-            .unwrap();
-        assert!(
-            !output.stdout.contains("opaque-kernel"),
-            "{}",
-            output.stdout
-        );
-        assert!(!output.stdout.contains("secret-12345"), "{}", output.stdout);
-        assert!(output.stdout.contains("[REDACTED]"), "{}", output.stdout);
+        if CodeLanguage::Sh.is_available() {
+            let mut req = request(CodeLanguage::Sh, &format!("printf 'HEAD-{secret}-TAIL'"));
+            req.max_output_bytes = Some(24);
+            let output = kernel
+                .execute_with_secrets(req, Some(&secrets))
+                .await
+                .unwrap();
+            assert!(
+                !output.stdout.contains("opaque-kernel"),
+                "{}",
+                output.stdout
+            );
+            assert!(!output.stdout.contains("secret-12345"), "{}", output.stdout);
+            assert!(output.stdout.contains("[REDACTED]"), "{}", output.stdout);
+        }
 
         // When the raw stream overflowed RAW_CAPTURE_CEILING, a partial secret
         // sitting right at the cut point must be dropped via the guard band,
@@ -1416,6 +1662,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn kernel_timeout_and_cancellation_kill_process_group() {
+        if !CodeLanguage::Sh.is_available() {
+            return;
+        }
         let directory = tempdir().unwrap();
         let kernel = kernel(&directory);
         let script = r#"sleep 60 </dev/null >/dev/null 2>&1 &

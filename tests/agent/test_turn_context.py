@@ -330,6 +330,21 @@ def test_prefetch_runs_for_substantive_user_message():
     assert ctx.ext_prefetch_cache == "REMEMBERED CONTEXT"
 
 
+def test_ambiguous_continuation_hands_the_open_task_to_prefetch():
+    from tools.todo_tool import TodoStore
+
+    agent, mm = _agent_with_memory_manager()
+    agent._todo_store = TodoStore()
+    agent._todo_store.write([{"id": "1", "content": "Keep email nullable during the migration",
+                              "status": "in_progress"}])
+    _build(agent, user_message="continue")
+    mm.prefetch_all.assert_called_once_with(
+        "continue", session_id=agent.session_id, checkpoint_query="Keep email nullable during the migration")
+    mm.prefetch_all.reset_mock()
+    _build(agent, user_message="thanks")
+    mm.prefetch_all.assert_not_called()
+
+
 # ── Per-turn author ──────────────────────────────────────────────────────────
 
 

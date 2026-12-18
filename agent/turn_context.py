@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.memory_context import build_memory_context_block, sanitize_context
-from agent.memory_provider import is_trivial_prompt
+from agent.memory_provider import checkpoint_query, is_trivial_prompt
 from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
@@ -1144,9 +1144,15 @@ def _memory_turn_start_and_prefetch(
             previous_message=previous_message,
         )
     ext_prefetch_cache = ""
+    # "continue the migration" after compression: the open task (explicit session state, never summary
+    # prose) is the query opted-in providers search with. The transcript and the prompt stay as typed.
+    _checkpoint = ""
     with suppress(Exception):
-        if not is_trivial_prompt(_query):
-            ext_prefetch_cache = agent._memory_manager.prefetch_all(_query, session_id=agent.session_id) or ""
+        _checkpoint = checkpoint_query(_query, agent._todo_store.read())
+    with suppress(Exception):
+        _extra = {"checkpoint_query": _checkpoint} if _checkpoint else {}
+        if _checkpoint or not is_trivial_prompt(_query):
+            ext_prefetch_cache = agent._memory_manager.prefetch_all(_query, session_id=agent.session_id, **_extra) or ""
     # Deterministic recall indicator via _emit_status so the model can't silently
     # drop injected memory.
     if ext_prefetch_cache:

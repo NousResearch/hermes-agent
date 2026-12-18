@@ -74,6 +74,52 @@ def is_trivial_prompt(text: Optional[str]) -> bool:
     return bool(TRIVIAL_PROMPT_RE.match(stripped))
 
 
+# A prompt that only asks to keep going ("continue", "continue the migration"). The rest after the verb
+# names the task at most; a longer remainder is a new, specific ask and keeps its own query.
+_CONTINUATION_RE = re.compile(
+    r"^(?:(?:ok(?:ay)?|please|now|so|alright|right)[\s,]+)*"
+    r"(?:continue|resume|keep\s+going|carry\s+on|proceed|go\s+ahead|go\s+on|pick\s+(?:it\s+)?up|finish|next\s+step)"
+    r"\b(?P<rest>.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_CHECKPOINT_STOPWORDS = frozenset(
+    "with the this that where left off from our your then please and now task work job one".split())
+_MAX_CONTINUATION_TASK_WORDS = 6
+MAX_CHECKPOINT_QUERY_CHARS = 400
+
+
+def _task_words(text: str) -> set[str]:
+    """Lower-cased 5-char word stems (``migration`` and ``migrate`` share ``migra``), stopwords dropped."""
+    words = re.findall(r"[a-z0-9]{3,}", (text or "").lower())
+    return {w[:5] for w in words if w not in _CHECKPOINT_STOPWORDS}
+
+
+def checkpoint_query(prompt: Optional[str], todos: Optional[list[dict[str, Any]]]) -> str:
+    """Bounded recall query for an ambiguous continuation, taken from the session's open task list.
+
+    The checkpoint is the explicit, persisted todo state of this session, never summary prose: the first
+    in-progress item, else the first pending one. Returns ``""`` unless ``prompt`` is a continuation, an
+    open item exists, and (when the prompt names a task) that item shares a word with it, so thanks, a new
+    ask, or "continue the essay" during a migration never reuse the checkpoint.
+    """
+    match = _CONTINUATION_RE.match((prompt or "").strip())
+    if not match:
+        return ""
+    named = _task_words(match.group("rest"))
+    if len(named) > _MAX_CONTINUATION_TASK_WORDS:
+        return ""
+    items = [t for t in todos or [] if isinstance(t, dict)]
+    by_id = {str(t.get("id")): t for t in items}
+    active = sorted((t for t in items if t.get("status") in ("in_progress", "pending")),
+                    key=lambda t: t.get("status") != "in_progress")
+    for item in active:
+        parent = by_id.get(str(item.get("parent") or ""))
+        text = " > ".join(str(t.get("content") or "").strip() for t in (parent, item) if t)
+        if text and (not named or named & _task_words(text)):
+            return text[:MAX_CHECKPOINT_QUERY_CHARS]
+    return ""
+
+
 class MemoryProvider(ABC):
     """Abstract base class for memory providers.
 
@@ -98,6 +144,10 @@ class MemoryProvider(ABC):
     # Providers that durably checkpoint every successful on_pre_compress() set this to
     # PRE_COMPRESS_CHECKPOINT_API_VERSION; 1 = best-effort legacy.
     pre_compress_checkpoint_api_version = 1
+
+    # Opt in to receive the session's open task as the prefetch query when the user only asks to continue
+    # it ("continue the migration" after compression). Off: the provider sees the user's words as typed.
+    reads_checkpoint_query = False
 
     @property
     @abstractmethod

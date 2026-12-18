@@ -1319,6 +1319,51 @@ class TestTrivialPromptClassifier:
             assert not is_trivial_prompt(t), f"expected non-trivial: {t!r}"
 
 
+class TestCheckpointQueryRouting:
+    """After compression the open task is the only record of what "continue" refers to: an opted-in reader
+    searches with it, everyone else keeps the typed words, and thanks or a different task never reuse it."""
+
+    def test_only_opted_in_reader_gets_the_matching_open_task(self):
+        from agent.turn_context import _memory_turn_start_and_prefetch
+        from tools.todo_tool import TodoStore
+
+        class CheckpointReader(FakeMemoryProvider):
+            reads_checkpoint_query = True
+
+        store = TodoStore()
+        store.write([
+            {"id": "1", "content": "Migrate users table to v2", "status": "in_progress"},
+            {"id": "2", "content": "Keep legacy email column nullable until clients ship",
+             "status": "pending", "parent": "1"},
+            {"id": "3", "content": "Draft release notes", "status": "completed"},
+        ])
+        mgr = MemoryManager()
+        plain, reader = FakeMemoryProvider("builtin"), CheckpointReader("reader")
+        mgr.add_provider(plain)
+        mgr.add_provider(reader)
+
+        agent = SimpleNamespace(_memory_manager=mgr, _todo_store=store, _user_turn_count=1, session_id="s1",
+                                model="", _emit_status=lambda *_: None)
+
+        def turn(prompt):
+            plain.prefetch_queries.clear()
+            reader.prefetch_queries.clear()
+            _memory_turn_start_and_prefetch(agent, prompt, None, "")
+            return plain.prefetch_queries[:], reader.prefetch_queries[:]
+
+        assert turn("continue the migration") == (["continue the migration"], ["Migrate users table to v2"])
+        assert turn("continue") == ([], ["Migrate users table to v2"])
+        assert turn("thanks!") == ([], [])
+        assert turn("write a haiku about autumn") == (["write a haiku about autumn"],) * 2
+        assert turn("continue the essay") == (["continue the essay"],) * 2
+        store.write([{"id": "1", "content": "Migrate users table to v2", "status": "completed"}], merge=True)
+        assert turn("keep going with the migration") == (["keep going with the migration"],
+                                                         ["Migrate users table to v2 > Keep legacy email column "
+                                                          "nullable until clients ship"])
+        store.write([], merge=False)
+        assert turn("continue") == ([], [])
+
+
 # ---------------------------------------------------------------------------
 # System-prompt gate parity — #81014
 # ---------------------------------------------------------------------------

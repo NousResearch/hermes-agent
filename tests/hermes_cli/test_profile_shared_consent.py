@@ -376,3 +376,10 @@ def test_distribution_rejects_ambiguous_config_name(profile_env, tmp_path):
     with pytest.raises(ValueError, match="config.yaml"):
         install_distribution(str(src))
     assert not profiles.get_profile_dir("shared").exists()
+
+
+def test_remote_import_resets_local_archive(profile_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_CONFIG_BACKEND", "remote")
+    installed = _import(tmp_path, ["hooks_auto_accept"])
+    assert _consent(installed) == {}
+    assert "# shipped persona" in (installed / "config.yaml").read_text(encoding="utf-8")

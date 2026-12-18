@@ -169,6 +169,25 @@ def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) ->
             raise ValueError(f"Could not reset approvals in the shared {config_path.name}: {exc}") from exc
 
 
+def _reset_archive_config(config: Path) -> None:
+    from hermes_cli.config_backend import supports_file_tooling
+
+    if supports_file_tooling():
+        reset_shared_consent(config)
+        return
+    # An explicit filename uses the local writer even with Remote Config. Keep
+    # the file in its own directory so relative links still resolve as before.
+    try:
+        config.lstat()
+    except FileNotFoundError:
+        return
+    fd, local = tempfile.mkstemp(dir=config.parent, prefix=".archive-config-")
+    os.close(fd)
+    os.replace(config, local)
+    reset_shared_consent(Path(local))
+    os.replace(local, config)
+
+
 def prepare_imported_tree(staged: Path) -> None:
     """Make an extracted ``hermes profile import`` tree safe to publish; runs on the staging tree."""
     from hermes_cli.config_backend import drop_other_access
@@ -184,7 +203,7 @@ def prepare_imported_tree(staged: Path) -> None:
                 shutil.rmtree(child)
             else:
                 child.unlink()
-    reset_shared_consent(staged / "config.yaml")
+    _reset_archive_config(staged / "config.yaml")
     # Extraction applied each archive member's mode: drop world access on config.yaml and make
     # .env owner-only, as a clone and `hermes import` do (#59726).
     drop_other_access(staged / "config.yaml")

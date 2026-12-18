@@ -11,6 +11,9 @@
  * (`app/redesign/tokens/raw.css`), so classic never changes colour.
  */
 
+import { ensureContrast, readableOn } from '@hermes/shared/color'
+import { atom, computed } from 'nanostores'
+
 import { persistentAtom } from '@/lib/persisted'
 
 import { recordIaAction } from './ia-metrics'
@@ -18,11 +21,15 @@ import { recordIaAction } from './ia-metrics'
 /** In the order the swatches show. Blue is the redesign's own brand. */
 export const PORTAL_ACCENTS = ['blue', 'violet', 'pink', 'red', 'orange', 'yellow', 'green', 'cyan'] as const
 
-export type PortalAccent = (typeof PORTAL_ACCENTS)[number]
+export type CustomAccent = `#${string}`
+export type PortalAccent = (typeof PORTAL_ACCENTS)[number] | CustomAccent
+
+export const isCustomAccent = (value: string): value is CustomAccent => /^#[\da-f]{6}$/i.test(value)
 
 export const PORTAL_ACCENT_KEY = 'hermes.desktop.portalAccent.v1'
 
-const isAccent = (value: string): value is PortalAccent => (PORTAL_ACCENTS as readonly string[]).includes(value)
+const isAccent = (value: string): value is PortalAccent =>
+  isCustomAccent(value) || (PORTAL_ACCENTS as readonly string[]).includes(value)
 
 export const $portalAccent = persistentAtom<PortalAccent>(PORTAL_ACCENT_KEY, 'blue', {
   decode: raw => (isAccent(raw) ? raw : 'blue'),
@@ -35,12 +42,31 @@ export function pickPortalAccent(accent: PortalAccent): void {
   }
 
   $portalAccent.set(accent)
-  recordIaAction(`ia.theme_pick.color_${accent}`)
+  if (!isCustomAccent(accent)) {
+    recordIaAction(`ia.theme_pick.color_${accent}`)
+  }
 }
+
+// A drag is local to this window. Only commit once when the picker closes.
+export const $accentPreview = atom<CustomAccent | null>(null)
+export const $visibleAccent = computed([$accentPreview, $portalAccent], (preview, saved) => preview ?? saved)
 
 /** main.tsx, before first render: mirror the accent onto `<html>` and follow every change. */
 export function installPortalAccentAttribute(root: HTMLElement = document.documentElement): () => void {
-  return $portalAccent.subscribe(accent => {
+  return $visibleAccent.subscribe(accent => {
+    if (isCustomAccent(accent)) {
+      root.dataset.portalAccent = 'custom'
+      root.style.setProperty('--portal-custom-fill', accent)
+      root.style.setProperty('--portal-custom-on', readableOn(accent))
+      root.style.setProperty('--portal-custom-light', ensureContrast(accent, '#f2f2f2', 5, 0.05))
+      root.style.setProperty('--portal-custom-dark', ensureContrast(accent, '#0b0b24', 5, 0.05))
+      return
+    }
+
+    for (const role of ['fill', 'on', 'light', 'dark']) {
+      root.style.removeProperty(`--portal-custom-${role}`)
+    }
+
     if (accent === 'blue') {
       delete root.dataset.portalAccent
     } else {

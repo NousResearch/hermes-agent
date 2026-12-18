@@ -2621,7 +2621,7 @@ callback_url = cfg_get(load_root_config(), "myplugin", "callback_url", default="
 
 ### Hold new work while Hermes is paused
 
-`hermes pause` (or `/pause`) holds new work until `hermes resume`: cron, Kanban, `/loop` and new gateway turns stop starting it, and work already running is left alone. A plugin that starts agent work on its own, from a webhook, a poller or a platform event outside the normal message path, checks `agent.estop.check_paused(component, logger)` before it starts. It returns `True` while the pause is on, for the agent's own home or the root home, and logs one line to `logger` the first time `component` (a short name for your plugin's trigger) sees that pause. It also returns `True` when the pause marker cannot be checked. It reads the disk on every call (one or two `stat`s, no cache), so call it per event rather than once at startup.
+`hermes pause` (or `/pause`) holds new work until `hermes resume`: cron, Kanban, `/loop` and new gateway turns stop starting it, and work already running is left alone. A plugin that starts agent work on its own, from a webhook, a poller or a platform event outside the normal message path, checks `agent.estop.check_paused(component, logger)` before it starts. It returns `True` while the pause is on, for the agent's own home or the root home. It logs one line to `logger` the first time `component` (a short name for your plugin's trigger) sees the pause, and logs again only after a call with that `component` has seen Hermes unpaused. Nothing is cached, so call it per event rather than once at startup.
 
 ```python
 import logging

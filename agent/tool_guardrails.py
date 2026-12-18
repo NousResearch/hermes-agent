@@ -392,7 +392,9 @@ class ToolCallGuardrailController:
             self._halt_decision = decision
         return decision
 
-    def before_call(self, tool_name: str, args: Mapping[str, Any] | None) -> ToolGuardrailDecision:
+    def before_call(
+        self, tool_name: str, args: Mapping[str, Any] | None, *, loop_caps: bool = True,
+    ) -> ToolGuardrailDecision:
         args = _coerce_args(args)
         signature = ToolCallSignature.from_call(tool_name, args)
         allow = ToolGuardrailDecision(tool_name=tool_name, signature=signature)
@@ -419,8 +421,8 @@ class ToolCallGuardrailController:
         if record is not None and record[1] >= self.config.no_progress_block_after:
             self._no_progress[signature] = (record[0], record[1] + 1)
             return self._steer("idempotent_no_progress_steer", tool_name, record[1] + 1, signature)
-        # Loop caps apply regardless of hard_stop_enabled.
-        return self._check_loop_cap(tool_name, args, signature) or allow
+        # A call that will not run neither spends nor meets a cap; caps otherwise ignore hard_stop_enabled.
+        return (self._check_loop_cap(tool_name, args, signature) if loop_caps else None) or allow
 
     def _steer(self, code: str, tool_name: str, count: int, signature: ToolCallSignature, **fmt: Any) -> ToolGuardrailDecision:
         return self._decide("steer", code, tool_name, count, signature, **fmt)

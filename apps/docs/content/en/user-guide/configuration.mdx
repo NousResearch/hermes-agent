@@ -2385,6 +2385,8 @@ Hermes detects when the agent is stuck in an unproductive tool-calling loop — 
 
 A repeated **identical** call (same tool, same arguments) past its `hard_stop_after` threshold is **steered**, never stopped, on every surface (CLI, TUI, Desktop, ACP, gateway, cron, subagents): the call is not run again and its tool result tells the model how many times it made that exact call with the same result and that it must change approach or answer. The turn keeps going, so the model can recover on its own; the iteration budget (`agent.max_turns`) is the backstop for a model that ignores the steer. Hard stops (`hard_stop_enabled`) now govern only the `same_tool_failure` halt (the same tool failing with *different* arguments): interactive CLI, TUI, Desktop, and ACP sessions keep it off because a person can intervene; unattended gateway and cron sessions enable it by default.
 
+A `tool_call` the bridge rejects (wrong or missing arguments for a deferred tool, or a tool outside the session's toolsets) counts as a failed call of that tool.
+
 The platform-aware default can be disabled for an unattended deployment, or hard stops can be explicitly enabled on every platform:
 
 ```yaml

@@ -9,6 +9,7 @@ normalisation, and the tool-result message constructor with untrusted-content wr
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -180,6 +181,53 @@ def _peel_bridge_call(tool_name: str, function_args: dict) -> tuple[str, dict]:
         return underlying, underlying_args
     except Exception:
         return tool_name, function_args
+
+
+def _bridge_rejection_target(function_name: str, function_args: dict) -> tuple[str, dict]:
+    """Match successful bridged calls so a corrected call resets the tool's failures."""
+    from tools.deferral import resolve_underlying_call
+
+    with contextlib.suppress(Exception):
+        name, args, error = resolve_underlying_call(function_args)
+        if name and not error:
+            return name, args
+    return function_name, function_args
+
+
+def _parse_tool_arguments(raw_arguments: Any) -> tuple[dict, Optional[str]]:
+    """Parse model-emitted arguments without repairing or coercing them."""
+    try:
+        arguments = json.loads(raw_arguments)
+    except (json.JSONDecodeError, TypeError):
+        arguments = None
+    if isinstance(arguments, dict):
+        return arguments, None
+    return {}, json.dumps(
+        {"error": "Invalid tool arguments", "message": "Tool arguments must be a valid JSON object; tool was not executed."},
+        ensure_ascii=False,
+    )
+
+
+def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effective_task_id: str) -> None:
+    """Checkpoint the same workspace path that the file tool will mutate, resolved the way
+    file tools do (against the task's live cwd, which differs from the process cwd in Docker)."""
+    file_path = function_args.get("path", "")
+    if not file_path:
+        return
+    from agent.file_safety import is_nt_namespace_path
+    from terminal_backends.workspace_paths import _resolve_path_for_task, container_backend_for_task
+
+    if container_backend_for_task(effective_task_id or "default") is not None:
+        return  # container paths: nothing to checkpoint on the host
+
+    # Resolving an NT-namespace path is itself the NTLM-leak trigger; leave the
+    # tool's raw-string guard to refuse it without a checkpoint stat.
+    if is_nt_namespace_path(file_path):
+        return
+    resolved_path = _resolve_path_for_task(file_path, effective_task_id or "default")
+    agent._checkpoint_mgr.ensure_checkpoint(
+        agent._checkpoint_mgr.get_working_dir_for_path(str(resolved_path)), f"before {function_name}",
+    )
 
 
 def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, list[Path], bool] | None:
@@ -596,9 +644,11 @@ __all__ = [
     "_PATH_SCOPED_WRITERS",
     "_REDIRECT_OVERWRITE",
     "_append_subdir_hint_to_multimodal",
+    "_bridge_rejection_target",
     "_canonical_path",
     "_context_pruned_argument_paths",
     "_detect_upstream_elision",
+    "_ensure_file_checkpoint",
     "_extract_error_preview",
     "_extract_file_mutation_targets",
     "_extract_landed_file_mutation_paths",
@@ -606,6 +656,7 @@ __all__ = [
     "_extract_parallel_scope_paths",
     "_is_destructive_command",
     "_maybe_append_elision_notice",
+    "_parse_tool_arguments",
     "_paths_overlap",
     "_plan_tool_batch_segments",
     "_should_parallelize_tool_batch",

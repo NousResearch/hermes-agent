@@ -134,3 +134,47 @@ def test_success_marks_applied_and_second_call_noop(tmp_path, monkeypatch):
     env_loader._apply_external_secret_sources(home)
     assert calls["n"] == 1
     monkeypatch.delenv("KEY_OK_40597", raising=False)
+
+
+def test_hydration_locks_per_home_and_still_fetches_once(tmp_path, monkeypatch):
+    """#152902: a slow pull for home A holds only A's lock. An already-hydrated home and a cold home B
+    return without waiting; a second caller for A waits for the first and reuses its result."""
+    import threading
+
+    from agent.secret_sources import registry
+
+    homes = {name: tmp_path / name for name in ("a", "b", "c")}
+    for home in homes.values():
+        home.mkdir()
+    for name in ("a", "c"):
+        (homes[name] / "config.yaml").write_text("secrets:\n  command:\n    enabled: true\n    command: \"true\"\n")
+    real_apply_all = registry.apply_all
+    entered, release, calls = threading.Event(), threading.Event(), []
+
+    def _apply_all(cfg, home, environ=None):
+        calls.append(Path(home).name)
+        if Path(home).name == "a":
+            entered.set()
+            release.wait(timeout=20)
+        return real_apply_all(cfg, home, environ=environ)
+
+    monkeypatch.setattr(registry, "apply_all", _apply_all)
+    env_loader.hydrate_profile_secret_sources(homes["c"])
+    assert hermes_home_key(homes["c"]) in env_loader._APPLIED_HOMES
+    first = threading.Thread(target=env_loader.hydrate_profile_secret_sources, args=(homes["a"],), daemon=True)
+    second = threading.Thread(target=env_loader.hydrate_profile_secret_sources, args=(homes["a"],), daemon=True)
+    first.start()
+    try:
+        assert entered.wait(timeout=10)
+        second.start()
+        for name in ("b", "c"):
+            done = threading.Event()
+            threading.Thread(target=lambda h=homes[name]: (env_loader.hydrate_profile_secret_sources(h), done.set()),
+                             daemon=True).start()
+            assert done.wait(timeout=5), f"home {name} waited for home a's pull"
+        assert second.is_alive()  # same home: serialized behind the first pull
+    finally:
+        release.set()
+        first.join(timeout=10)
+        second.join(timeout=10)
+    assert calls == ["c", "a"]

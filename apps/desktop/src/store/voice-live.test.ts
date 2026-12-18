@@ -20,7 +20,7 @@ vi.mock('@/store/gateway', () => ({
   requestGatewayForProfile: request
 }))
 
-vi.mock('@/lib/voice-live', async importOriginal => ({
+vi.mock('@/lib/voice-live-meta', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchVoiceLiveStatus: () =>
     new Promise<null | VoiceLiveStatus>(resolve => {

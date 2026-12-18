@@ -95,8 +95,8 @@ import { useComposerSubmit } from './hooks/use-composer-submit'
 import { triggerKeyUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
 import { useComposerUndo } from './hooks/use-composer-undo'
 import { useComposerUrlDialog } from './hooks/use-composer-url-dialog'
-import { useComposerVoice } from './hooks/use-composer-voice'
 import { useEmojiCompletions } from './hooks/use-emoji-completions'
+import { useLazyComposerVoice } from './hooks/use-lazy-composer-voice'
 import { useComposerMicroActions } from './hooks/use-micro-actions'
 import { useMiddlewareSubmit } from './hooks/use-middleware-submit'
 import { usePromptSuggestion } from './hooks/use-prompt-suggestion'
@@ -1428,8 +1428,9 @@ export function ChatBar({
     stopAndSend,
     voiceActivityState,
     voiceConversationActive,
+    voiceHost,
     voiceStatus
-  } = useComposerVoice({
+  } = useLazyComposerVoice({
     busy,
     clearDraft,
     disabled: composerControlsDisabled,
@@ -1933,6 +1934,7 @@ export function ChatBar({
         </div>
       </ComposerPrimitive.Unstable_TriggerPopoverRoot>
 
+      {voiceHost}
       <UrlDialog
         inputRef={urlInputRef}
         onChange={setUrlValue}

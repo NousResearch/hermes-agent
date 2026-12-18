@@ -6,8 +6,7 @@ import { FadeScroll } from '@/components/ui/fade-scroll'
 import { useI18n } from '@/i18n'
 import { iconSize, Loader2, Mic, Volume2, VolumeX } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import { stopVoicePlayback } from '@/lib/voice-playback'
-import { $voicePlayback } from '@/store/voice-playback'
+import { $voicePlayback, requestStopVoicePlayback } from '@/store/voice-playback'
 
 import type { VoiceActivityState } from './types'
 
@@ -270,7 +269,7 @@ export function VoicePlaybackActivity() {
 
       <Button
         className="h-6 shrink-0 gap-1 rounded-full px-2 text-[0.6875rem]"
-        onClick={stopVoicePlayback}
+        onClick={requestStopVoicePlayback}
         size="sm"
         type="button"
         variant="ghost"

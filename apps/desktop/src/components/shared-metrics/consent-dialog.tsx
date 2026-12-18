@@ -1,9 +1,7 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useState } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
-import { UsageStatsDialog } from '@/app/discovery/usage-stats-dialog'
-import { DocsLink } from '@/components/onboarding/flow'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -41,6 +39,11 @@ interface SharedMetricsConsentDialogProps {
   /** Re-ask per profile: each profile keeps its own opt-ins and install ID. */
   profile: string
 }
+
+const LazyUsageStatsDialog = lazy(() =>
+  import('@/app/discovery/usage-stats-dialog').then(mod => ({ default: mod.UsageStatsDialog }))
+)
+const LazyDocsLink = lazy(() => import('@/components/onboarding/flow').then(mod => ({ default: mod.DocsLink })))
 
 const CHOICE_ORDER: readonly SharedMetricsChoice[] = ['share', 'off']
 
@@ -141,7 +144,11 @@ function SharedMetricsConsentDialogForOwner({ connectionId, enabled, profile }: 
   if (portal) {
     const reask = consent?.reask === true
 
-    return <UsageStatsDialog choose={choose} onClose={closeSharedMetricsDetails} reask={reask} saving={saving} />
+    return (
+      <Suspense fallback={null}>
+        <LazyUsageStatsDialog choose={choose} onClose={closeSharedMetricsDetails} reask={reask} saving={saving} />
+      </Suspense>
+    )
   }
 
   return (
@@ -184,7 +191,9 @@ function SharedMetricsConsentDialogForOwner({ connectionId, enabled, profile }: 
         <div className="grid gap-2 text-[0.8125rem] leading-5 text-(--ui-text-secondary)">
           <p>{copy.sending}</p>
           <div>
-            <DocsLink href={SHARED_METRICS_DOCS_URL}>{copy.readDocs}</DocsLink>
+            <Suspense fallback={null}>
+              <LazyDocsLink href={SHARED_METRICS_DOCS_URL}>{copy.readDocs}</LazyDocsLink>
+            </Suspense>
           </div>
         </div>
 

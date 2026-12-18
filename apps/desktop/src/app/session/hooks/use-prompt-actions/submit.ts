@@ -9,12 +9,6 @@ import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { isMediaAttachmentKind } from '@/lib/media-attachments'
 import { setMutableRef } from '@/lib/mutable-ref'
 import {
-  isVoicePlaybackActive,
-  markVoicePlaybackInterrupted,
-  stopVoicePlayback,
-  takeVoicePlaybackInterrupted
-} from '@/lib/voice-playback'
-import {
   $composerAttachments,
   type ComposerAttachment,
   type ComposerAttachmentPatch,
@@ -51,6 +45,12 @@ import { recordSessionSubmitScope } from '@/store/session-live-source'
 import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
+import {
+  isVoicePlaybackActive,
+  markVoicePlaybackInterrupted,
+  requestStopVoicePlayback,
+  takeVoicePlaybackInterrupted
+} from '@/store/voice-playback'
 import type { SessionInfo } from '@/types/hermes'
 
 import { cronRunWriteGateApplies, refreshCronRunWriteGate } from '../../../cron/open-cron-run'
@@ -680,7 +680,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // Typing barge-in: a new send silences any in-flight spoken reply.
       if (isVoicePlaybackActive()) {
         markVoicePlaybackInterrupted()
-        stopVoicePlayback()
+        requestStopVoicePlayback()
       }
 
       // The gateway already told us this profile has no usable provider (a

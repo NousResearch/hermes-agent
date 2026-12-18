@@ -7,7 +7,7 @@
  * Beside a workspace page the chat sidebar is collapsed for the route, not unmounted
  * (pane-shell/tree/store-route-collapse.ts). Background sessions keep streaming into their stores.
  */
-import { memo, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { memo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type Location, Routes, useLocation } from 'react-router'
 
 import { PaneVisibleContext, usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -42,7 +42,7 @@ function useFocusReturn(covered: boolean) {
     return () => region.removeEventListener('focusin', remember)
   }, [])
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const target = lastFocused.current
     const focus = document.activeElement
 

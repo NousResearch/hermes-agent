@@ -39,7 +39,6 @@ import { INSTALL_ORIGIN, PACKAGE_MARKER } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
-import { installPluginSdk, sdkImportMap } from '@/sdk/runtime'
 import { notifyError } from '@/store/notifications'
 import { forgetPluginPreviewAccess } from '@/store/plugin-preview-grants'
 
@@ -333,8 +332,7 @@ function inCode(ranges: Array<[number, number]>, at: number): boolean {
 
 /** Rewrite ONLY mapped import specifiers (@hermes/plugin-sdk, react*) to their
  *  live shim blob URLs — never occurrences inside strings/comments. */
-function rewriteSpecifiers(source: string): string {
-  const map = sdkImportMap()
+function rewriteSpecifiers(source: string, map: Record<string, string>): string {
   const ranges = codeRanges(source)
 
   return source.replace(importSpecifierRe(), (whole, pre, quote, spec, offset) =>
@@ -349,8 +347,7 @@ function rewriteSpecifiers(source: string): string {
  *  evaluated from, and a URL scheme (`import 'https://…'`) is a second stage
  *  the admission lint must never be able to wave through — the loader is the
  *  last tripwire for catalog installs. */
-function unsupportedImports(source: string): string[] {
-  const map = sdkImportMap()
+function unsupportedImports(source: string, map: Record<string, string>): string[] {
   const unsupported = new Set<string>()
   const ranges = codeRanges(source)
 
@@ -396,10 +393,12 @@ export async function loadRuntimePlugin(
   origin: string,
   options: LoadOptions = {}
 ): Promise<null | string> {
+  const { installPluginSdk, sdkImportMap } = await import('@/sdk/runtime')
   installPluginSdk()
+  const map = sdkImportMap()
 
   try {
-    const unsupported = unsupportedImports(source)
+    const unsupported = unsupportedImports(source, map)
 
     if (unsupported.length > 0) {
       throw new Error(
@@ -408,7 +407,7 @@ export async function loadRuntimePlugin(
       )
     }
 
-    const url = URL.createObjectURL(new Blob([rewriteSpecifiers(source)], { type: 'text/javascript' }))
+    const url = URL.createObjectURL(new Blob([rewriteSpecifiers(source, map)], { type: 'text/javascript' }))
 
     let mod: { default?: HermesPlugin }
     let deadline: ReturnType<typeof setTimeout> | undefined

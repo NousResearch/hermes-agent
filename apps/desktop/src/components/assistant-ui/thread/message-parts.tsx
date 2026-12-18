@@ -534,35 +534,94 @@ function clipGraphemes(text: string, max: number, end: 'head' | 'tail'): string 
 }
 
 
+const SETTLED_SNIPPET_CACHE_MAX = 256
+const settledSnippetCache = new Map<string, string>()
+
+function cleanReasoningLine(raw: string): string {
+  return raw
+    .replace(/^[\s#>*\-•]+/, '')
+    .replace(/[*_`]+/g, '')
+    .trim()
+}
+
+function findReadableReasoningLine(text: string, live: boolean): string {
+  if (!live) {
+    let start = 0
+
+    while (start <= text.length) {
+      const nl = text.indexOf('\n', start)
+      const end = nl === -1 ? text.length : nl
+      const cleaned = cleanReasoningLine(text.slice(start, end))
+
+      if (hasReadableReasoning(cleaned)) {
+        return cleaned
+      }
+
+      if (nl === -1) {
+        break
+      }
+
+      start = nl + 1
+    }
+
+    return ''
+  }
+
+  let end = text.length
+
+  while (end >= 0) {
+    const nl = end > 0 ? text.lastIndexOf('\n', end - 1) : -1
+    const cleaned = cleanReasoningLine(text.slice(nl + 1, end))
+
+    if (hasReadableReasoning(cleaned)) {
+      return cleaned
+    }
+
+    if (nl === -1) {
+      break
+    }
+
+    end = nl
+  }
+
+  return ''
+}
+
 /** One readable line of reasoning: markdown markers stripped. Settled, the opening of its first
  *  line; live, the TAIL of its newest line, so a model reasoning in one long paragraph visibly
  *  moves as tokens stream instead of freezing on that paragraph's first words. */
 export function reasoningSnippet(text: string, live: boolean): string {
-  const lines = text
-    .split('\n')
-    .map(line =>
-      line
-        .replace(/^[\s#>*\-•]+/, '')
-        .replace(/[*_`]+/g, '')
-        .trim()
-    )
-    .filter(hasReadableReasoning)
+  if (!live) {
+    const cached = settledSnippetCache.get(text)
 
-  const line = (live ? lines.at(-1) : lines[0]) ?? ''
+    if (cached !== undefined) {
+      return cached
+    }
+  }
+
+  const line = findReadableReasoningLine(text, live)
+  let result: string
 
   if (line.length <= SNIPPET_MAX_CHARS) {
-    return line
+    result = line
+  } else if (!live) {
+    result = `${clipGraphemes(line, SNIPPET_MAX_CHARS, 'head')}…`
+  } else {
+    // Start the tail on a word boundary when one is near, never mid-word.
+    const tail = clipGraphemes(line, SNIPPET_MAX_CHARS, 'tail')
+    const boundary = tail.search(/\s\S/)
+    result = `…${boundary >= 0 && boundary < 24 ? tail.slice(boundary + 1) : tail}`
   }
 
   if (!live) {
-    return `${clipGraphemes(line, SNIPPET_MAX_CHARS, 'head')}…`
+    if (settledSnippetCache.size >= SETTLED_SNIPPET_CACHE_MAX) {
+      settledSnippetCache.clear()
+    }
+
+    settledSnippetCache.set(text, result)
   }
 
-  // Start the tail on a word boundary when one is near, never mid-word.
-  const tail = clipGraphemes(line, SNIPPET_MAX_CHARS, 'tail')
-  const boundary = tail.search(/\s\S/)
-
-  return `…${boundary >= 0 && boundary < 24 ? tail.slice(boundary + 1) : tail}`
+  return result
 }
 
 // Read the part from context, same contract as MarkdownText's

@@ -46,7 +46,7 @@ const status: VoiceLiveStatus = {
   voice: ''
 }
 
-vi.mock('@/lib/voice-live', async importOriginal => ({
+vi.mock('@/lib/voice-live-meta', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchVoiceLiveStatus: vi.fn(async () => status)
 }))

@@ -20,7 +20,6 @@ import { previewTabIdsVisibleTo } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import { isBrowserWindow, windowBrowserTabId } from '@/store/windows'
 
-import { actOnActivePreview } from './preview-act'
 import { activePreviewNav } from './preview-nav'
 import { type PreviewReadOptions, type PreviewReadResult, readActivePreview } from './preview-reader'
 import { activePreviewScriptRunner } from './preview-script-runner'
@@ -349,6 +348,7 @@ export function installPopoutPreviewResponder(): () => void {
     void (async () => {
       try {
         if (request.kind === 'act') {
+          const { actOnActivePreview } = await import('./preview-act')
           const result = await actOnActivePreview(request.payload as ActPayload)
           bus.post({ id, kind: 'act', result } satisfies BridgeResponse)
 

@@ -125,6 +125,7 @@ import { $viewport, type ViewportRect } from './viewport'
 
 /** Pane, status bar and titlebar slots; see `./areas` for the mount rules. */
 export * from './areas'
+export { CapabilitiesView, ConnectorsTab, ModelCatalogMenu, ToolsetConfigPanel } from './lazy-views'
 /** The plugin authoring contract (`HermesPlugin`, `PluginContext`, `ctx.*` door types). */
 export type * from './plugin-contract'
 export type { PluginProfileRequestOptions, PluginProfileRoute } from './profile-request'
@@ -1437,22 +1438,6 @@ export type { DesktopSettingKey, DesktopSettingValues } from './settings'
 // -- ui: the design language --------------------------------------------------
 
 export type { ViewportRect } from './viewport'
-/** THE whole Capabilities surface (Skills / Tools / MCP tabs, installed
- *  lists, full-skill detail pane, embedded hub picker with one-click
- *  installs). For plugin dialogs pass `embedded` (tab state stays local —
- *  never touches the page router) and `fixedProfile` to pin every tab to one
- *  bot's backend; the internal profile selector hides itself. Add
- *  `fixedConnection` (registry connection id) to pin a bot living on another
- *  registered gateway — probe `CapabilitiesView.supportsFixedConnection` first;
- *  builds without it would route the pin to the ACTIVE gateway. Bot Mode's
- *  Advanced section is the reference consumer. */
-export { CapabilitiesView } from '@/app/capabilities'
-/** THE Connectors tab core Capabilities renders — managed apps, the user's
- *  own MCP servers, plugin servers and the catalog, with per-server enable,
- *  sign-in and live probes. Renders anywhere under the app router (a plugin
- *  dialog); pass a live `gateway` (see `host.getGateway()`) and the `profile`
- *  to scope it to one bot. */
-export { ConnectorsTab } from '@/app/capabilities/connectors/connectors-tab'
 // Every contribution surface, plugin-reachable: register keybinds, palette
 // commands, routes, themes, panes, composer extensions, and bar items with
 // the same area ids + payload types core uses.
@@ -1561,23 +1546,14 @@ export { APPEARANCE_AREAS } from '@/app/settings/appearance-contrib'
  *  never an Off/On pill pair. Use them for preference rows in plugin panes and
  *  dialogs so they line up with core Settings. */
 export { ListRow, ToggleRow } from '@/app/settings/primitives'
-/** THE full per-toolset config panel core Settings renders — provider picker,
- *  env vars / API keys, model catalog picker, and post-setup runners. Route-
- *  decoupled (the "manage keys" deep link is a no-op outside the router); pass
- *  `toolset`, optional `onConfiguredChange`, and an optional `profile`. */
-export { ToolsetConfigPanel } from '@/app/settings/toolset-config-panel'
 /** THE model catalog menu — the same searchable, provider-grouped, family-
  *  collapsing picker the chat composer uses, including the per-row
  *  thinking/effort/fast submenu. Drive it with a `ModelMenuController`: the
  *  menu renders and navigates, your controller decides what a selection MEANS
  *  (write to a session, hold a per-task override, …). Never fork it — a copy
  *  drifts from the composer the first time either side changes. */
-export {
-  ModelCatalogMenu,
-  type ModelChoice,
-  ModelMenuCloseContext,
-  type ModelMenuController
-} from '@/app/shell/model-catalog-menu'
+export type { ModelChoice, ModelMenuController } from '@/app/shell/model-catalog-menu'
+export { ModelMenuCloseContext } from '@/app/shell/model-menu-close-context'
 /** Per-model marks inside that same menu: register a `MODEL_MENU_ROW_AREA`
  *  data contribution whose `decorate({ provider, model, label })` returns
  *  `{ icon?, badge? }` (or `null`). Core paints the leading icon slot and a
@@ -1727,6 +1703,7 @@ export { type GrabScroll, useGrabScroll } from '@/hooks/use-grab-scroll'
 export {
   type AppLocaleRegistration,
   type BundledLocale,
+  getRuntimeI18nLocale,
   type I18nConfigStatus,
   type I18nContextWithConfigStatus,
   type LanguageOption,

@@ -1,14 +1,17 @@
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
 import type { ConnectionTargetState, ConnectorsConnectResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, type RefObject, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router'
 
 import { accountRenameRoute } from '@/app/capabilities/connectors/data/deep-link'
 import { useSessionView } from '@/app/chat/session-view'
 import { sessionRoute } from '@/app/routes'
-import { ConnectorDirectoryCard } from '@/components/assistant-ui/connector-directory-card'
 import { ToolFallback } from '@/components/assistant-ui/tool/fallback'
+
+const LazyConnectorDirectoryCard = lazy(() =>
+  import('@/components/assistant-ui/connector-directory-card').then(m => ({ default: m.ConnectorDirectoryCard }))
+)
 import { TypedAnswer } from '@/components/assistant-ui/typed-answer'
 import { useConnectionOwner } from '@/components/assistant-ui/use-connection-owner'
 import { SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
@@ -170,10 +173,12 @@ interface ConnectorDirectoryToolProps {
 function ConnectorDirectoryTool({ live, part, request }: ConnectorDirectoryToolProps) {
   if (live && request && !request.settled) {
     return (
-      <ConnectorDirectoryCard
-        onContinue={() => void continueConnectionRequest(request)}
-        suggested={request.display?.suggested}
-      />
+      <Suspense fallback={null}>
+        <LazyConnectorDirectoryCard
+          onContinue={() => void continueConnectionRequest(request)}
+          suggested={request.display?.suggested}
+        />
+      </Suspense>
     )
   }
 

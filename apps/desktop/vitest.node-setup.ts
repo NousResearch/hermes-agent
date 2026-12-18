@@ -2,12 +2,21 @@ import { setTimeout as nodeSetTimeout } from 'node:timers'
 
 import { afterAll, afterEach, vi } from 'vitest'
 
+import { TRANSLATIONS } from './src/i18n/catalog'
+import { seedBundledLocalesForTest } from './src/i18n/catalog-lazy'
+import { REDESIGN_OVERLAYS } from './src/i18n/redesign'
+import { BOTS_NON_EN_LOCALES } from './src/plugins/hermes-bots/i18n-non-en'
+import { seedBotsLocalesForTest } from './src/plugins/hermes-bots/i18n-test-seed'
+import { BOTS_REDESIGN_WORDING } from './src/plugins/hermes-bots/redesign-wording'
 import {
   captureBaselineNodeState,
   hasCapturedBaselineNodeState,
   resetDesktopNodeFileState,
   resetDesktopNodeTestState
 } from './src/test/reset-desktop-node-state'
+
+seedBundledLocalesForTest(TRANSLATIONS, REDESIGN_OVERLAYS)
+seedBotsLocalesForTest(BOTS_NON_EN_LOCALES, BOTS_REDESIGN_WORDING)
 
 // Snapshot pristine Node worker descriptors on file #1. On file #2+, skip the pre-file reset
 // when the previous file's afterAll already left this worker clean; otherwise reset globals

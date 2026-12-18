@@ -2730,14 +2730,6 @@ class _StreamingCall(StreamingWaitMonitor):
         self.result["partial_tool_names"] = []
         return attempt_id
 
-    def _cancel_current_stream_attempt(self, reason: str) -> None:
-        with self.stream_attempt_lock:
-            current = int(self.stream_attempt_state["current"])
-            if current:
-                self.stream_attempt_state["cancelled"].add(current)
-        if current:
-            logger.debug("Marked stream attempt %s cancelled: %s", current, reason)
-
     def _stream_attempt_is_active(self, stream_attempt_id: int) -> bool:
         with self.stream_attempt_lock:
             state = self.stream_attempt_state
@@ -2886,6 +2878,13 @@ class _StreamingCall(StreamingWaitMonitor):
         if last_one in (True, 1, "true") and finish_reason is None:
             finish_reason = "stop"
         return usage, finish_reason
+
+    def _take_choiceless_chunk(self, diag, chunk, finish_reason, trailer):
+        """``(usage, finish_reason, trailer)`` after a choiceless chunk; a metered ``choices=[]``
+        chunk becomes the attempt's usage trailer."""
+        usage, finish_reason = self._choiceless_chunk(chunk, finish_reason)
+        self._mark_finish_seen(diag, finish_reason)
+        return usage, finish_reason, (chunk if usage and chunk.choices == [] else trailer)
 
     def _open_chat_stream(self, stream_kwargs: dict[str, Any]):
         apply_stream_policy(stream_kwargs, self.agent)
@@ -3045,11 +3044,8 @@ class _StreamingCall(StreamingWaitMonitor):
             model_name, response_id, upstream_provider = self._chunk_identity(
                 _diag, chunk, model_name, response_id, upstream_provider)
             if not chunk.choices:
-                usage, finish_reason = self._choiceless_chunk(chunk, finish_reason)
-                if usage and chunk.choices == []:
-                    trailer = chunk
+                usage, finish_reason, trailer = self._take_choiceless_chunk(_diag, chunk, finish_reason, trailer)
                 usage_obj = usage or usage_obj
-                self._mark_finish_seen(_diag, finish_reason)
                 continue
 
             choice = chunk.choices[0]
@@ -3717,128 +3713,7 @@ class _StreamingCall(StreamingWaitMonitor):
         finally:
             self._call_done.set()
 
-    def _shutdown_stale_attempt_socket(self, response: Any) -> None:
-        """Best-effort ``shutdown()`` on the killed attempt's socket (monitor thread).
-
-        The pool sweep in ``close_once`` can miss a connection that is checked
-        out for the in-flight body read. ``shutdown(SHUT_RDWR)`` is FD-safe
-        from any thread — it wakes the owner's ``recv`` without releasing the
-        descriptor — so the worker unwinds and releases its own response on
-        the owner thread (``_call``'s ``except``/``finally``). Never
-        ``close()`` here: releasing a live TLS descriptor from a stranger
-        thread lets the kernel recycle it under the owner's SSL BIO, which is
-        exactly what the shutdown-only rule in ``_abort_request_slot_client``
-        forbids (it covers request-local clients too, #30858).
-        """
-        if response is None or response is not self._attempt_stream_response:
-            return
-        try:
-            from agent.agent_runtime_helpers import _shutdown_socket, _socket_from_response
-            sock = _socket_from_response(response)
-            if sock is not None:
-                _shutdown_socket(sock)
-                logger.info("Shut down the stale stream's socket to unblock the reader "
-                            "(attempt superseded; model=%s).", self.api_kwargs.get("model", "unknown"))
-                return
-            logger.debug("Stale stream socket shutdown found no socket; pool sweep is the only abort")
-        except Exception:
-            logger.debug("Stale stream socket shutdown failed", exc_info=True)
-
-    def _uncounted_stale_attempt(self) -> int:
-        """The started attempt the circuit breaker (see ``_stale_streak()``) has not counted
-        yet, else 0. Like the non-streaming and inline watchdogs, each attempt counts once:
-        the stale timer re-fires every window while the worker has not dispatched yet or is
-        still unwinding a kill, and none of those re-kills is another unresponsive attempt."""
-        with self.stream_attempt_lock:
-            attempt = int(self.stream_attempt_state["current"])
-        return 0 if attempt in self._stale_counted_attempts else attempt
-
-    def _count_stale_attempt(self) -> None:
-        attempt = self._uncounted_stale_attempt()
-        if attempt:
-            self._stale_counted_attempts.add(attempt)
-            _bump_stale_streak(self.agent)
-
-    def _kill_stale_stream(self, elapsed: float) -> None:
-        """SSE pings but no chunks: cancel the attempt and abort the request-local
-        client so the retry loop opens a fresh one. The shared client is never
-        closed from this (stranger) thread — earlier stale-killed workers may
-        still be unwinding SSL BIOs (FD-recycle corruption); the OpenAI primary
-        is replaced lazily."""
-        _est_ctx = estimate_request_context_tokens(self.api_kwargs)
-        logger.warning(
-            "Stream stale for %.0fs (threshold %.0fs) — no chunks received. model=%s context=~%s tokens. Killing connection.",
-            elapsed, self._stream_stale_timeout, self.api_kwargs.get("model", "unknown"), f"{_est_ctx:,}",
-        )
-        self.agent._buffer_diagnostic_status(
-            f"⚠️ No response from provider for {int(elapsed)}s (model: {self.api_kwargs.get('model', 'unknown')}, "
-            f"context: ~{_est_ctx:,} tokens). Reconnecting...")
-        # Captured BEFORE the cancel/abort: the pool sweep can miss a checked-out
-        # connection, so shut down the killed attempt's own socket too — still
-        # shutdown-only, never close (see the helper).
-        _killed_response = self._attempt_stream_response
-        with contextlib.suppress(Exception):
-            self._cancel_current_stream_attempt("stale_stream_kill")
-            self.clients.close_once("stale_stream_kill")
-        self._shutdown_stale_attempt_socket(_killed_response)
-        self._count_stale_attempt()
-        self._rearm_or_abandon_after_kill(elapsed)
-
-    def _abort_for_interrupt(self, stale_elapsed: float) -> None:
-        """/stop seen by the monitor: mark cancelled, abort the request-local
-        socket, wait for the worker, flag the interrupt."""
-        # Once per attempt: a stale kill that already counted this attempt wins.
-        attempt = self._uncounted_stale_attempt()
-        if attempt and self._stream_stale_timeout is not None and stale_elapsed <= self._stream_stale_timeout and _record_interrupted_provider_wait(
-                self.agent, stale_elapsed, response_started=self.deltas_were_sent["yes"]):
-            self._stale_counted_attempts.add(attempt)
-        self._abort_stream_worker()
-        self._monitor_interrupted["yes"] = True
-
-    def _abort_stream_worker(self) -> None:
-        # Mark cancelled BEFORE force-closing so the worker treats the forced
-        # transport error as a cancel, not a network error (#6600).
-        self._request_cancelled["value"] = True
-        logger.debug("Force-closing streaming httpx client due to interrupt (not a network error).")
-        # Same as the stale kill: the pool sweep can miss the connection checked out for the
-        # in-flight body read, so shut down the attempt's own socket too (#98974).
-        _killed_response = self._attempt_stream_response
-        with contextlib.suppress(Exception):
-            self._cancel_current_stream_attempt("stream_interrupt_abort")
-            # Kind-aware: only the request-local socket; the shared _anthropic_client is never closed here.
-            self.clients.close_once("stream_interrupt_abort")
-        self._shutdown_stale_attempt_socket(_killed_response)
-        # Let the worker unwind Relay-managed scopes first; raising first lets
-        # turn teardown race a still-open scope and corrupt the LIFO stack.
-        if self.worker is not None:
-            _join_worker_for_relay_teardown(self.worker, label="Streaming")
-
-    def _guarded_monitor(self) -> None:
-        try:
-            self._monitor_loop()
-        except BaseException as error:
-            # A failed monitor cannot leave an unobserved retry or a blocked reader.
-            # Inline monitors also have to ferry the original failure to the owner.
-            self._monitor_error = error
-            # The reconnect backoff polls the cancel flag, so the worker exits without a fixed wait.
-            self._abort_stream_worker()
-
     # ── orchestration ───────────────────────────────────────────────────
-
-    def _resolve_stale_timeout(self) -> None:
-        """Set ``_stream_stale_timeout``. Local endpoints (unless a stale timeout is set) get
-        long but FINITE patience — 900s / ``agent.local_stream_stale_timeout`` /
-        HERMES_LOCAL_STREAM_STALE_TIMEOUT — an infinite one stalled sessions on a
-        crashed endpoint forever. Cloud values scale with context size and are
-        floored for known reasoning models (else BrokenPipeError from the gateway)."""
-        # Presence, not value: an explicit 180 is the operator's deadline, not the unset default.
-        if (not _stream_stale_timeout_is_explicit(self.agent)
-                and waits_like_local(self.agent.base_url, self.agent.provider)):
-            self._stream_stale_timeout = _local_stream_stale_timeout_default()
-            logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",
-                self.agent.base_url, self._stream_stale_timeout)
-            return
-        self._stream_stale_timeout = _cloud_stale_timeout_for(self.agent, self.api_kwargs)
 
     def _partial_stream_stub(self, error):
         """Tokens already reached the platform: a finish_reason="length" stub fires the

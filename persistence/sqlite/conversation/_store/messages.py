@@ -1696,16 +1696,17 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
     return messages
 
 
-def get_resume_conversations(holder: StoreHolder, session_id: str, *, with_ancestor_prefix: bool = False) -> tuple:
-    """``(model_history, display_history)`` for a resume from ONE SELECT; byte-identical to the separate
-    reads. model: the tip's active rows, alternation-repaired, summary marker kept for pre-compress
-    checkpointing. display: the full lineage (``/branch`` stands alone), compaction-archived rows deduped.
+def get_resume_conversations(holder: StoreHolder, session_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    model, display, _ = resume_projections(holder, session_id, with_ancestor_prefix=False)
+    return model, display
 
-    The display projection also includes rows preserved by IN-PLACE compaction (``active=0,
-    compacted=1``), deduped by :meth:`_dedupe_display_generations`. Without them a compacted
-    conversation resumes showing only its summary plus the carried-forward tail — the user's own turns
-    read as deleted even though every row is still on disk, and the REST transcript read (which has
-    always included them) disagreed with this one about the same session (#92080).
+
+def resume_projections(holder: StoreHolder, session_id: str, *, with_ancestor_prefix: bool
+                       ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Optional[list[dict[str, Any]]]]:
+    """Read the active model context, full display history and optional ancestor prefix in one SELECT.
+
+    Include in-place compacted rows in the deduped display, not just the summary and carried tail:
+    otherwise earlier turns appear deleted on resume and disagree with the REST transcript (#92080).
     """
     session_ids = _resume_lineage_ids(holder, session_id)
     rows = _fetch_conversation_rows(holder, session_ids, "", with_session_id=True, with_compacted=True)
@@ -1721,14 +1722,13 @@ def get_resume_conversations(holder: StoreHolder, session_id: str, *, with_ances
     display_history = _rows_to_conversation(holder, display_rows, session_id=session_id,
         include_ancestors=True, repair_alternation=False, include_row_ids=True)
     if not with_ancestor_prefix:
-        return model_history, display_history
+        return model_history, display_history, None
     # Row origin, not the length of the alternation-repaired model history; a lone session has none.
     ancestor_ids = {int(row["id"]) for row in display_rows if row["session_id"] != session_id and row["id"] is not None}
     if not ancestor_ids:
         return model_history, display_history, []
-    # Decode the same deduped rows again (exactly get_ancestor_display_prefix's pass, minus its fetch): fresh
-    # JSON keeps the prefix independent of the display history without a deepcopy, which recursion-bombs on
-    # deeply nested stored payloads (reasoning_details), and a tip-row clone still displaces its ancestor copy.
+    # Decode fresh JSON instead of recursively copying nested metadata. Include tip rows in this
+    # pass because a cloned user message in the tip can displace its ancestor copy.
     lineage = _rows_to_conversation(holder, display_rows, session_id=session_id,
         include_ancestors=True, repair_alternation=False, include_row_ids=True)
     return model_history, display_history, [{k: v for k, v in message.items() if k != "_row_id"}

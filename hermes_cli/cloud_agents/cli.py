@@ -1,9 +1,11 @@
-"""``hermes cloud``: list your Hermes Cloud agents, move this Hermes into one, and undo that.
+"""``hermes cloud``: list your Hermes Cloud agents, copy this computer's agents into one, and undo that.
 
-``transfer`` replaces an existing cloud agent (``--agent``) or creates a new one (``--new``) and
-moves this Hermes into it, as Settings ▸ Backup & Transfer does in Desktop
-(:mod:`hermes_cli.cloud_agents.transfer`). With neither flag it asks which. Every portal call uses
-this install's Nous sign-in; one without the Cloud scope is told to sign in again.
+``transfer`` copies this computer's agents (profiles) into an existing cloud machine (``--agent``)
+or a new one (``--new``), beside the agents already there, as Settings ▸ Backup & Transfer does in
+Desktop (:mod:`hermes_cli.cloud_agents.cli_profiles`). ``--replace`` instead replaces the whole
+cloud agent with this Hermes (:mod:`hermes_cli.cloud_agents.transfer`). With neither ``--agent`` nor
+``--new`` it asks which. Every portal call uses this install's Nous sign-in; one without the Cloud
+scope is told to sign in again.
 """
 
 from __future__ import annotations
@@ -64,12 +66,14 @@ def _label(agent: dict[str, Any]) -> str:
     return f"{agent['name']}  ({agent['status'].lower()}, {agent['id']})"
 
 
-def _pick(agents: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """The agent to replace, ``{}`` for a new one, None when cancelled."""
+def _pick(agents: list[dict[str, Any]], replace: bool) -> Optional[dict[str, Any]]:
+    """The agent to replace or copy into, ``{}`` for a new one, None when cancelled."""
     from hermes_cli.curses_ui import curses_single_select
 
-    labels = [f"Replace {_label(a)}" for a in agents] + ["Create a new cloud agent"]
-    picked = curses_single_select("Move this Hermes into which Hermes Cloud agent?", labels)
+    verb, question = (("Replace", "Move this Hermes into which Hermes Cloud agent?") if replace
+                      else ("Copy into", "Copy your agents into which Hermes Cloud machine?"))
+    labels = [f"{verb} {_label(a)}" for a in agents] + ["Create a new cloud agent"]
+    picked = curses_single_select(question, labels)
     if picked is None:
         return None
     return agents[picked] if picked < len(agents) else {}
@@ -107,16 +111,17 @@ def _new_agent(args) -> Optional[dict[str, Any]]:
         reason = eligible.get("blockedReason") or ""
         text = _BLOCKED.get(reason, f"Nous Portal cannot create a cloud agent right now ({reason or 'no reason given'}).")
         raise transfer.TransferError(text.format(min=float(eligible.get("minBalanceUsd") or 0)))
-    if not _confirm(f"Create a new Hermes Cloud agent named {name} and move this Hermes into it?{_price(eligible)}",
-                    args):
+    what = "move this Hermes into it" if getattr(args, "replace", True) else "copy your agents into it"
+    if not _confirm(f"Create a new Hermes Cloud agent named {name} and {what}?{_price(eligible)}", args):
         return None
     return transfer.create_and_wait(name, _say)
 
 
 def _existing(agent: dict[str, Any], args) -> Optional[dict[str, Any]]:
-    _say(_REPLACES.format(name=agent["name"]))
-    if not _confirm(f"Replace {agent['name']}?", args):
-        return None
+    if getattr(args, "replace", True):  # copying agents in asks once it knows which agents and names
+        _say(_REPLACES.format(name=agent["name"]))
+        if not _confirm(f"Replace {agent['name']}?", args):
+            return None
     return transfer.wake(agent, _say)
 
 
@@ -128,10 +133,10 @@ def _target(args) -> Optional[dict[str, Any]]:
     if args.agent:
         return _existing(_match(agents, args.agent), args)
     if not sys.stdin.isatty():
-        raise transfer.TransferError("Pass --agent <name or id> to replace a cloud agent, or --new [name] to "
+        raise transfer.TransferError("Pass --agent <name or id> to choose a cloud agent, or --new [name] to "
                                      "create one. Your cloud agents: "
                                      + (", ".join(_label(a) for a in agents) or "none"))
-    picked = _pick(agents)
+    picked = _pick(agents, getattr(args, "replace", True))
     if picked is None:
         return None
     return _existing(picked, args) if picked else _new_agent(args)
@@ -152,10 +157,16 @@ def _report(agent: dict[str, Any], result: transfer.TransferResult) -> None:
 
 
 def _run_transfer(args) -> int:
+    args.replace = bool(getattr(args, "replace", False))
+    if args.replace and getattr(args, "profile", None):
+        raise transfer.TransferError("--profile chooses agents to copy; --replace moves this whole Hermes.")
     agent = _target(args)
     if agent is None:
         _say("Nothing was changed.")
         return 1
+    if not args.replace:
+        from hermes_cli.cloud_agents import cli_profiles
+        return cli_profiles.run(agent, args, _say, _fraction, _confirm)
     dashboard = transfer.dashboard_for(agent)
     try:
         result = transfer.transfer(dashboard, agent["name"], _say, _fraction, source=args.source_context)
@@ -170,9 +181,19 @@ def _run_transfer(args) -> int:
 
 def _run_undo(args) -> int:
     agent = transfer.wake(_match(_agents(), args.agent), _say)
-    if not _confirm(f"Restore {agent['name']} from {args.archive}?", args):
+    transfer_id = getattr(args, "transfer", None)
+    question = (f"Remove the agents transfer {transfer_id} added to {agent['name']}?" if transfer_id
+                else f"Restore {agent['name']} from {args.archive}?")
+    if not _confirm(question, args):
         _say("Nothing was changed.")
         return 1
+    if transfer_id:
+        from hermes_cli.cloud_agents import transfer_profiles
+        done = transfer_profiles.undo(transfer.dashboard_for(agent), transfer_id)
+        _say(f"Removed from {agent['name']}: {', '.join(done.get('removed') or []) or 'nothing'}.")
+        for failed in done.get("failed") or []:
+            _say(f"Could not remove {failed.get('name')}: {failed.get('error')}")
+        return 0 if done.get("ok") else 1
     transfer.undo(transfer.dashboard_for(agent), args.archive, _say)
     _say(f"{agent['name']} is back the way it was before the transfer.")
     return 0

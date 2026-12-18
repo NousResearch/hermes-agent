@@ -1,0 +1,192 @@
+"""Pack this computer's agents (profiles) for a Hermes Cloud machine, which adds them beside its own.
+
+The transfer archive is an uncompressed tar holding ``manifest.json`` and one ``<root>.tar.gz`` per
+profile, where ``<root>`` is the profile's id here. Each inner archive is what ``hermes profile
+export`` stages (the same exclusions: universal ones, credential stores, package-manager runtime
+dirs; the default profile keeps only its root allow-list) and the same secret scrub of its text,
+plus two files an export leaves out, added after the scrub:
+
+- ``state.db``, the profile's chats, taken with SQLite's online backup API (a raw copy of a live
+  WAL database can be torn);
+- ``.env``, the profile's API keys, unscrubbed: the archive goes to the user's own cloud machine
+  over an authenticated channel, and is deleted here once sent.
+
+Never: ``auth.json`` and other sign-in stores (a refresh token is single use, so a copy would break
+the sign-in here; the manifest names those providers so the user can sign in again there), logs,
+caches, gateway runtime files. Nothing in the profile itself is changed.
+
+The receiving side is :mod:`hermes_cli.profile_transfer_receive`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import tarfile
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable, Optional
+
+MANIFEST = "manifest.json"
+FORMAT = 1
+_DBS = ("state.db",)
+_NAME_MAX = 64
+
+
+@dataclass(frozen=True)
+class LocalProfile:
+    """A profile this computer can send: its id, the name people see, and the sign-ins left behind."""
+
+    name: str
+    display_name: str
+    sign_ins: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def label(self) -> str:
+        return self.display_name or self.name
+
+
+def _sign_ins(profile_dir: Path) -> tuple[str, ...]:
+    """Provider names with a sign-in in the profile's ``auth.json`` (names only, never values)."""
+    try:
+        store = json.loads((profile_dir / "auth.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ()
+    names: set[str] = set()
+    for key in ("providers", "credential_pool"):
+        section = store.get(key) if isinstance(store, dict) else None
+        if isinstance(section, dict):
+            names.update(str(name) for name, value in section.items() if value)
+    return tuple(sorted(names))
+
+
+def local_profiles() -> list[LocalProfile]:
+    """Every profile on this computer, default first."""
+    from hermes_cli import profiles
+    return [LocalProfile(info.name, info.display_name, _sign_ins(info.path))
+            for info in profiles.list_profiles(lazy_skill_count=True)]
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9_-]+", "-", text.strip().lower()).strip("-_")[:_NAME_MAX]
+
+
+def host_slug() -> str:
+    return _slug(socket.gethostname().split(".")[0]) or "computer"
+
+
+def valid_name(name: str) -> Optional[str]:
+    """The canonical id for *name* when it can name a new profile, else None."""
+    from hermes_cli.profiles import _canon_valid
+    try:
+        canon = _canon_valid(name)
+    except ValueError:
+        return None
+    return None if canon == "default" else canon
+
+
+def suggest_name(profile: LocalProfile, taken: Iterable[str], host: Optional[str] = None) -> str:
+    """A free name for *profile* on a machine that has *taken*: its own id when free, else
+    ``<id>-<host>`` (the default profile: its display name's slug, else the host's), numbered on."""
+    taken = {name.casefold() for name in taken}
+    host = host or host_slug()
+    if profile.name != "default" and profile.name not in taken:
+        return profile.name
+    if profile.name == "default":
+        base = valid_name(_slug(profile.display_name)) or valid_name(host) or "agent"
+    else:
+        base = valid_name(f"{profile.name}-{host}"[:_NAME_MAX]) or profile.name
+    candidate, number = base, 2
+    while candidate in taken or valid_name(candidate) is None:
+        suffix = f"-{number}"
+        candidate, number = f"{base[:_NAME_MAX - len(suffix)]}{suffix}", number + 1
+    return candidate
+
+
+def _named_ignore(profile_dir: Path):
+    """``export_profile``'s rules for a named profile, plus the root's runtime state and the
+    databases an export would copy raw (``state.db`` is added from a backup instead)."""
+    from hermes_cli.home_data_layout import PM_RUNTIME_ROOT_DIRS
+    from hermes_cli.profiles import (
+        DEFAULT_EXPORT_EXCLUDE_ROOT, _export_credential_entries, _non_exportable_entries, profile_path_is_private)
+
+    def ignore(directory: str, contents: list) -> set:
+        ignored = _non_exportable_entries(directory, contents)
+        ignored.update(_export_credential_entries(directory, contents))
+        rel = Path(directory).relative_to(profile_dir).parts
+        ignored.update(entry for entry in contents if profile_path_is_private((*rel, entry)))
+        if Path(directory) == profile_dir:
+            ignored |= (PM_RUNTIME_ROOT_DIRS | DEFAULT_EXPORT_EXCLUDE_ROOT) & set(contents)
+        return ignored
+
+    return ignore
+
+
+def backup_database(source: Path, target: Path) -> None:
+    """Copy a SQLite database with the online backup API: consistent even while it is written."""
+    src = sqlite3.connect(str(source), timeout=30)
+    try:
+        dst = sqlite3.connect(str(target))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+
+
+def stage_profile(name: str, staged: Path) -> Path:
+    """A copy of profile *name* at *staged*, ready to archive (see the module docstring)."""
+    from hermes_cli.profiles import _default_export_ignore, _existing_profile_dir
+    from hermes_cli.profiles_export_scrub import scrub_export_secrets
+    canon, profile_dir = _existing_profile_dir(name)
+    ignore = _default_export_ignore(profile_dir) if canon == "default" else _named_ignore(profile_dir)
+    shutil.copytree(profile_dir, staged, symlinks=True, ignore=ignore)
+    scrub_export_secrets(staged)
+    env = profile_dir / ".env"
+    if env.is_file():
+        fd = os.open(staged / ".env", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as out, env.open("rb") as src:
+            shutil.copyfileobj(src, out)
+    for db in _DBS:
+        if (profile_dir / db).is_file():
+            backup_database(profile_dir / db, staged / db)
+    return profile_dir
+
+
+def pack_profiles(names: list[str], output: Path) -> list[LocalProfile]:
+    """Write the transfer archive of profiles *names* to *output*; what it holds, in order."""
+    from hermes_cli.archive_safe import make_targz
+    known = {profile.name: profile for profile in local_profiles()}
+    chosen = [known[name] for name in dict.fromkeys(names) if name in known]
+    missing = [name for name in names if name not in known]
+    if missing:
+        raise ValueError(f"No such agent on this computer: {', '.join(missing)}")
+    if not chosen:
+        raise ValueError("Choose at least one agent to copy.")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".transfer-pack-", dir=output.parent) as work:
+        root = Path(work)
+        manifest = {"format": FORMAT, "profiles": []}
+        inner: list[Path] = []
+        (root / "inner").mkdir()
+        for profile in chosen:
+            profile_dir = stage_profile(profile.name, root / "stage" / profile.name)
+            inner.append(Path(make_targz(str(root / "inner" / profile.name), str(root / "stage"), profile.name,
+                                         link_source=profile_dir)))
+            shutil.rmtree(root / "stage" / profile.name)
+            manifest["profiles"].append({"root": profile.name, "display_name": profile.display_name,
+                                         "sign_ins": list(profile.sign_ins)})
+        (root / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+        partial = output.with_name(f".{output.name}.partial")
+        with tarfile.open(partial, "w", format=tarfile.GNU_FORMAT) as tf:
+            tf.add(str(root / MANIFEST), arcname=MANIFEST)
+            for path in inner:
+                tf.add(str(path), arcname=path.name)
+        os.replace(partial, output)
+    return chosen

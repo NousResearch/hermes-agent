@@ -778,6 +778,26 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         live_by_name = {_key_name(key): (key, _store.servers[key]) for key in owned if key in _store.servers}
         connecting = {_key_name(key) for key in owned if key in _store.connecting}
         lazy_in_scope = {key: cfg for key, cfg in _store.lazy_configs.items() if _key_scope(key) == scope}
+        # A first connect that failed at discovery leaves its task in the store with no
+        # session and no _ever_connected: _unregistered() counts it as known, the parked
+        # self-probe is a property of a task that connected once, and its config never
+        # changes — so reconcile-on-drift stayed silent for the life of the process and
+        # the profile kept a dead registration whose tools stay hidden even after the
+        # endpoint comes back (seen in production: the endpoint was down at a gateway
+        # restart's discovery pass and the profile never got its tools back).
+        # Reprovision such a registration once its connect cooldown has lapsed: tear the
+        # dead task down (shutdown clears the key and the cooldown) so the discovery pass
+        # below re-registers it fresh from this profile's config.
+        reprovision = sorted(
+            name
+            for name in (set(live_by_name) & wanted)
+            if (key := live_by_name[name][0]) not in _store.connecting
+            and live_by_name[name][1].session is None
+            and not getattr(live_by_name[name][1], "_ever_connected", False)
+            and not isinstance(getattr(live_by_name[name][1], "_auth_park", None), tuple)
+            and not isinstance(getattr(live_by_name[name][1], "_header_auth_park", None), str)
+            and (_store.connect_retry_after.get(key) or 0) <= time.monotonic()
+        )
     lazy = {
         key
         for key, saved_cfg in lazy_in_scope.items()
@@ -809,9 +829,10 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         except Exception:
             logger.warning("MCP server '%s': hot policy update failed; restarting server", name, exc_info=True)
             policy_needs_teardown.append(name)
-    teardown = sorted(set(stale) | set(changed) | set(policy_needs_teardown))
+    teardown = sorted(set(stale) | set(changed) | set(policy_needs_teardown) | set(reprovision))
     if teardown:
-        logger.info("MCP server(s) %s removed, disabled, or config changed; disconnecting", ", ".join(teardown))
+        logger.info("MCP server(s) %s removed, disabled, re-provisioned, or config changed; disconnecting",
+                    ", ".join(teardown))
         shutdown_mcp_servers(scope=scope, names=set(teardown))
     for key in lazy:
         _discovery._forget_lazy_server(key)

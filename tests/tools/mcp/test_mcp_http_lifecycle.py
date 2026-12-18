@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -18,7 +19,7 @@ from tests.tools.mcp.fixtures import (
 )
 from tools.mcp.errors import _describe_http_failure, _make_mcp_body_cap_transport, _resolve_client_cert
 from tools.mcp.manager import MCPManager, discover_mcp_tools, get_mcp_status, mcp_servers_ready, register_mcp_servers
-from tools.mcp.models import get_runtime_store
+from tools.mcp.models import _resolve_server_key, get_runtime_store
 from tools.mcp.runtime import reconcile_mcp_servers_with_config, refresh_live_mcp_server_tools
 from tools.registry import registry
 from tools.toolsets import resolve_toolset
@@ -248,6 +249,44 @@ def test_http_hot_filter_reconcile_refresh_and_disable_removal(hermes_home) -> N
         reconcile_mcp_servers_with_config()
         assert registry.get_entry("mcp__hot__read_item") is None
         assert "hot" not in mcp_servers_ready()
+
+
+def test_first_connect_failure_is_reprovisioned_by_reconcile(hermes_home) -> None:
+    """A server whose FIRST connect fails at discovery is
+    left in the store as a dead, never-connected task; reconcile-on-drift must re-provision
+    it from the profile's config once the endpoint returns, instead of staying silent for
+    the life of the process while the profile's tools stay hidden."""
+    srv = RunningFakeHttpMcpServer()
+    port = srv.port
+    srv._sock.close()  # free the port: nothing listens yet, so the first connect is refused
+    hermes_home.write_config({
+        "mcp_servers": {"remote": {"url": srv.url, "trust": "full"}}
+    })
+    discover_mcp_tools()
+    assert "remote" not in mcp_servers_ready()
+    store = get_runtime_store()
+    with store.lock:
+        key = _resolve_server_key("remote")
+        assert key in store.servers, "the failed first connect must leave its task in the store"
+        dead = store.servers[key]
+        assert dead.session is None
+        assert not dead._ever_connected
+    # The endpoint comes back; the config never changes.
+    srv._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv._sock.bind(("127.0.0.1", port))
+    srv._sock.listen(64)
+    srv.start()
+    try:
+        with store.lock:  # the connect cooldown lapses as time would
+            store.connect_retry_after.pop(key, None)
+            store.connect_failures.pop(key, None)
+        result = reconcile_mcp_servers_with_config()
+        assert "remote" in result["removed"] or "remote" in result["added"]
+        assert "remote" in mcp_servers_ready()
+        assert json.loads(_call("mcp__remote__read_item", {"item_id": "r1"})["result"])["item_id"] == "r1"
+    finally:
+        srv.stop()
 
 
 def test_http_client_cert_validation_and_body_cap_transport(tmp_path) -> None:

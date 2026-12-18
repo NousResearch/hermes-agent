@@ -198,6 +198,21 @@ interface ModelConfirmation {
 const needsModelConfirmation = (result: CanonicalControlResult): result is ModelConfirmation =>
   result.status === 'confirmation_required' && typeof result.confirm === 'string'
 
+/** The owner's estimate on an applied pick that left the session's route: the context the next reply
+ *  re-reads uncached, priced only when the target publishes a rate. Absent: nothing to say. */
+export function prefixAtRiskLine(value: unknown): null | string {
+  const estimate = value as { rewrite_usd?: unknown; tokens?: unknown } | null | undefined
+
+  if (!estimate || typeof estimate.tokens !== 'number' || estimate.tokens <= 0) {
+    return null
+  }
+
+  const usd = typeof estimate.rewrite_usd === 'string' ? Number(estimate.rewrite_usd) : Number.NaN
+  const cost = Number.isFinite(usd) ? ` (~$${usd > 0 && usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2)})` : ''
+
+  return t('session.main.modelRereads', estimate.tokens.toLocaleString('en-US'), cost)
+}
+
 /** The owner refused a guarded model target (cost / data policy / large context) and wrote
  *  nothing. Ask with the same dialog the legacy `config.set` path used; only "switch anyway"
  *  re-sends, once, with the owner's token. A confirmed send refused again (a turn or another
@@ -292,6 +307,11 @@ function applyModelResult(result: CanonicalControlResult, sys: (text: string) =>
   }))
   // `/model reset` on a session already on the configured default: the owner's note, nothing changed.
   sys(typeof result.note === 'string' ? result.note : t('session.main.modelSwitched', result.model))
+  const rereads = prefixAtRiskLine(result.prefix_at_risk)
+
+  if (rereads) {
+    sys(rereads)
+  }
 
   if (typeof result.effort === 'string') {
     // The level committed in the same selection (a deferred result carries none yet).

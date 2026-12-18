@@ -51,6 +51,8 @@ export const sessionEn = {
       failedToStartLiveSession: 'failed to start new live session',
       invalidModelSwitchResponse: 'invalid response: model switch',
       modelSwitched: (model: string) => `model → ${model}`,
+      modelRereads: (tokens: string, cost: string) =>
+        `prompt cache: the next reply re-reads ~${tokens} tokens of context uncached${cost}`,
       widgetLive: (id: string) => `widget /${id} is live — type /${id} to open`,
       widgetRemoved: (id: string) => `widget /${id} removed (file deleted)`,
       // {0}=file {1}=message

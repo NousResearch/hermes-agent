@@ -1,5 +1,9 @@
 export const zhModelMenu = {
   pickDeferred: (model: string) => `${model} 将从你的下一条消息开始生效`,
+  preSwitch: (tokens: string, model: string, cost: string) =>
+    (model ? `切换到 ${model} 将在无缓存的情况下重新读取约 ${tokens} 个上下文令牌` : `切换模型将在无缓存的情况下重新读取约 ${tokens} 个上下文令牌`) + (cost ? `（${cost}）` : ''),
+  pickRereads: (model: string, tokens: string, cost: string) =>
+    `切换到 ${model}：下一条回复将在无缓存的情况下重新读取约 ${tokens} 个上下文令牌` + (cost ? `（${cost}）` : ''),
   search: '搜索模型',
   noModels: '未找到模型',
   editModels: '编辑模型…',

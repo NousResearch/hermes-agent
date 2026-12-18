@@ -738,3 +738,78 @@ async def test_large_context_guard_reads_the_persisted_anchor_with_no_resident_a
     finally:
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_model_pick_answers_with_the_prefix_it_re_reads_uncached(tmp_path, monkeypatch):
+    """A canonical pick that leaves the session's route answers with the prompt the provider measured on
+    that route, priced at the target's cache-write rate (tokens only when unpriced). The estimate rides on
+    the RPC answer, never the stored receipt, and stale evidence prices nothing: a size measured on another
+    route, a compacted (cleared) count, or the persisted anchor alone."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from agent import usage_pricing
+    from agent.usage_anchor import capture_usage_anchor
+    from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
+    from gateway import run
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+    from hermes_cli import model_selection_guards, model_switch
+    monkeypatch.setattr(run, '_load_gateway_config', lambda *a: {})
+    monkeypatch.setattr(model_selection_guards, '_context_cache_threshold', lambda: 0)
+    monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
+        success=True, new_model=k['raw_input'], target_provider='custom', base_url='http://127.0.0.1:9/v1'))
+    priced = SimpleNamespace(source='official_docs_snapshot', cache_write_cost_per_million=Decimal('3.75'),
+                             input_cost_per_million=Decimal(3))
+    monkeypatch.setattr(usage_pricing, 'get_pricing_entry',
+                        lambda model, **k: priced if model == 'priced' else None)
+    route = {'model': 'frozen'}
+    agent = SimpleNamespace(model='frozen', context_compressor=SimpleNamespace(last_prompt_tokens=40_000))
+    resident = {'agent': None}
+    store = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    db = store.persistence
+    runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,
+                             _evict_cached_agent=lambda r: None, _cached_agent_for=lambda r: resident['agent'],
+                             _resolve_session_agent_runtime=lambda **k: (route['model'], {}))
+    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    authority = SessionAuthority(runner, profile_id='owned', instance_id='owner', persistence=storage_handle(db.scope.profile_dir),
+                                 epoch=db.runtime.begin_epoch(instance_id='owner'))
+    owner = AuthorityConnection(authority, object(), {'user_id': 'human'})
+    ref = create_local_session(authority, owner.actor, dict(request_id='m', source='cli', cwd=str(tmp_path),
+                                                            model='frozen', toolsets=[]))
+
+    async def pick(model, request_id, params=None):
+        snap = session_row(db, ref.session_id)
+        params = params or {'session_id': ref.session_id, 'request_id': request_id, 'operation': 'model',
+                            'payload': {'model': model}, 'expected_revision': snap['runtime_revision'],
+                            'expected_generation': snap['runtime_generation']}
+        response = await owner.dispatch({'id': 1, 'method': 'session.mutate', 'params': params})
+        assert 'result' in response, response
+        route['model'] = session_row(db, ref.session_id)['model'] or route['model']
+        return response['result'], params
+    try:
+        seed_messages(db, ref.session_id, {'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'content': 'hi'})
+        db.sessions.patch_model_config(ref.session_id, {
+            USAGE_ANCHOR_MODEL_CONFIG_KEY: capture_usage_anchor(40_000, 10, conversation(db, ref.session_id))})
+        anchored, _ = await pick('other', 'anchor-only')
+        assert 'prefix_at_risk' not in anchored, 'the persisted anchor records no route: it must not price'
+        resident['agent'], agent.model = agent, route['model']
+        applied, params = await pick('priced', 'one')
+        assert applied['model'] == 'priced'
+        assert applied['prefix_at_risk'] == {'tokens': 40_000, 'rewrite_usd': str(Decimal('0.150000'))}
+        retried, _ = await pick('priced', 'one', params)
+        assert 'prefix_at_risk' not in retried, 'the stored receipt must not carry a stale estimate'
+        stale, _ = await pick('unpriced', 'after-route-change')
+        assert 'prefix_at_risk' not in stale, 'a size measured on the previous route priced the next switch'
+        agent.model = route['model']  # a reply on the new route measured it again
+        fresh, _ = await pick('back', 'fresh')
+        assert fresh['prefix_at_risk'] == {'tokens': 40_000, 'rewrite_usd': None}, 'an unpriced target shows tokens only'
+        agent.model, agent.context_compressor.last_prompt_tokens = route['model'], 0  # a compaction cleared it
+        compacted, _ = await pick('priced', 'compacted')
+        assert 'prefix_at_risk' not in compacted
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

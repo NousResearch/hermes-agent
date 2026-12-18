@@ -1,5 +1,10 @@
 export const jaModelMenu = {
   pickDeferred: (model: string) => `${model} は次のメッセージから適用されます`,
+  preSwitch: (tokens: string, model: string, cost: string) =>
+    (model ? `${model} に切り替えると、キャッシュなしでコンテキスト約 ${tokens} トークンを再読み込みします` : `モデルを切り替えると、キャッシュなしでコンテキスト約 ${tokens} トークンを再読み込みします`) + (cost ? `（${cost}）` : ''),
+  pickRereads: (model: string, tokens: string, cost: string) =>
+    `${model} に切り替え: 次の返信はキャッシュなしでコンテキスト約 ${tokens} トークンを再読み込みします` +
+    (cost ? `（${cost}）` : ''),
   search: 'モデルを検索',
   noModels: 'モデルが見つかりません',
   editModels: 'モデルを編集…',

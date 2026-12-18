@@ -1,5 +1,10 @@
 export const frModelMenu = {
   pickDeferred: (model: string) => `${model} s’applique à partir de votre prochain message`,
+  preSwitch: (tokens: string, model: string, cost: string) =>
+    (model ? `Passer à ${model} relit ~${tokens} jetons de contexte sans cache` : `Changer de modèle relit ~${tokens} jetons de contexte sans cache`) + (cost ? ` (${cost})` : ''),
+  pickRereads: (model: string, tokens: string, cost: string) =>
+    `Passage à ${model} : la prochaine réponse relit ~${tokens} jetons de contexte sans cache` +
+    (cost ? ` (${cost})` : ''),
   search: 'Rechercher des modèles',
   noModels: 'Aucun modèle trouvé',
   editModels: 'Modifier les modèles…',

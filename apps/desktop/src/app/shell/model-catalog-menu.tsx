@@ -106,6 +106,7 @@ import {
   usePickerProviders,
   useSelectModelFamily
 } from './model-picker/use-model-picker-filters'
+import { ModelSwitchEstimate } from './model-switch-estimate'
 
 // Lets the host dropdown (model-pill, a kanban field trigger, …) hand the panel
 // a way to dismiss itself so clicking a model row commits + closes, while the
@@ -333,6 +334,11 @@ function CatalogGroupHeading({
       <PersistentUsageHeading menu provider={provider} />
     </div>
   )
+}
+
+/** The highlighted catalog row as a pre-pick estimate target (families only). */
+function switchTarget(row: undefined | { kind: string; family?: { id: string }; provider: ModelOptionProvider }) {
+  return row?.kind === 'family' && row.family ? { model: row.family.id, provider: row.provider } : null
 }
 
 export function ModelCatalogMenu({
@@ -760,6 +766,11 @@ export function ModelCatalogMenu({
       />
 
       {!hideCatalog && <DropdownMenuSeparator className="mx-0" />}
+      <ModelSwitchEstimate
+        currentModel={current.model}
+        sessionId={sessionId}
+        target={switchTarget(kbRows[kbIndex])}
+      />
 
       {hideCatalog ? null : loading ? (
         <DropdownMenuGroup className="py-1">

@@ -13,6 +13,7 @@ import {
   modelOptionsQueryKey,
   requestModelOptions
 } from '@/lib/model-options'
+import { prefixAtRiskMessage } from '@/lib/model-pick-cache-notice'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteQueuedLaunchPick } from '@/store/composer-queued-pick'
 import { notify, notifyError } from '@/store/notifications'
@@ -676,6 +677,12 @@ export function useModelControls({
         // the switch publishes session.info when it lands, and that is what
         // re-syncs every surface.
         if (!result?.deferred) {
+          const rereads = prefixAtRiskMessage(result, selection.model)
+
+          if (rereads) {
+            notify({ id: `model-pick-rereads-${liveSessionId}`, kind: 'info', message: rereads })
+          }
+
           void queryClient.invalidateQueries({
             queryKey: modelOptionsQueryKey(liveGatewayProfile, liveSessionId, cacheOwnerConnectionId)
           })

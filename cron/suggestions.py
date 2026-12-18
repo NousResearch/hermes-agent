@@ -287,7 +287,8 @@ def _accept_trigger(s: dict[str, Any]) -> dict[str, Any]:
     result = subscribe_replacing_poll(rp["server"], rp["event"], rp["arguments"], rp["job_id"], rp["job_name"])
     if "error" in result or "subscribed" not in result:
         # Stays pending: the user can retry or dismiss it. The job was never touched.
-        raise TriggerSetupError(str(result.get("error") or "the subscription was not confirmed"))
+        error = result.get("error") or "the subscription was not confirmed"
+        raise TriggerSetupError(str(error.get("message") or error) if isinstance(error, dict) else str(error))
     _set_status(s["id"], _STATUS_ACCEPTED)
     return {"name": rp["job_name"], "replace_poll": rp}
 

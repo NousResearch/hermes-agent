@@ -241,8 +241,13 @@ FOLDED_COMPLETION_TEXT = '[folded into a later completion batch]'
 
 
 def automation_descriptor(payload: Mapping[str, Any]) -> dict:
-    """The automation descriptor an admission payload carries (local or native-text), ``{}`` for none."""
-    return payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation') or {}
+    """The automation descriptor an admission payload carries (local or native-text), ``{}`` for none.
+
+    Rows are stored JSON, so a malformed envelope (one row of many on a route) must read as no descriptor."""
+    if not isinstance(payload, Mapping):
+        return {}
+    native = payload.get('native_text_v1')
+    return payload.get('local_automation_v1') or (native.get('automation') if isinstance(native, Mapping) else None) or {}
 
 
 def process_completion_identity(process_id: str, started_at: object) -> tuple[str, str, object] | None:

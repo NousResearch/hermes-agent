@@ -413,6 +413,27 @@ def test_retained_exit_survives_config_outage_during_admission_lookup(tmp_path, 
     assert _poll_retained(event)['completion_handoff']['admission'] == 'unknown'
 
 
+def test_retained_exit_survives_a_malformed_admission_on_its_route(messaging):
+    from gateway.session_automation import _process_completed
+    from session_rules.automation import encode_completion_identity
+
+    db, authority, owner, route = messaging.authority.persistence, messaging.authority, messaging.owner, messaging.route
+    event = messaging.event('completion', session_id='proc_two', exit_code=7)
+
+    def admit(request_id, payload):
+        db.admissions.admit(epoch=authority.epoch, principal_id='automation:' + route, session_id=owner,
+                            request_id=request_id, payload=payload)
+
+    # Stored JSON, seeded directly: one malformed row on the route must not make poll or the tick check raise.
+    admit('malformed', {'native_text_v1': ['invalid']})
+    assert _poll_retained(event)['completion_handoff']['admission'] == 'unknown'
+    assert _process_completed(messaging.runner, authority, owner, event) is False
+    ids = [encode_completion_identity(('completion', p, 1.0)) for p in ('proc_one', 'proc_two')]
+    admit(ids[0], {'native_text_v1': {'text': 'done', 'automation': {'identity': ids[0], 'identities': ids}}})
+    assert _poll_retained(event)['completion_handoff']['admission'] == 'recorded'
+    assert _process_completed(messaging.runner, authority, owner, event) is True
+
+
 def test_retained_exit_is_withheld_with_one_warning_under_an_unsupported_provider(messaging, monkeypatch, caplog):
     import persistence_assembly
     from gateway.session_context import scoped_current_session_id

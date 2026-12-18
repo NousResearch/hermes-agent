@@ -158,7 +158,10 @@ def test_manual_claim_refuses_dependency_committed_after_it_read_the_card(kanban
         assert kb.parent_ids(conn, child) == [blocker]
 
 
-def test_duplicate_unblock_starts_the_child_once(kanban_home, all_assignees_spawnable):
+@pytest.mark.parametrize("racer", ["dispatch", "claim"])
+def test_duplicate_unblock_starts_the_child_once(kanban_home, all_assignees_spawnable, racer):
+    """Two writers unblock the same child, then two dispatchers (or two direct
+    claimers, which skip the dispatch lock) race it: one owner, one run."""
     with kbc.connect() as conn:
         blocker = kb.create_task(conn, title="blocker")
         child = kb.create_task(conn, title="child", assignee="worker-a", parents=[blocker])
@@ -166,22 +169,25 @@ def test_duplicate_unblock_starts_the_child_once(kanban_home, all_assignees_spaw
         assert kb.claim_task(conn, blocker, claimer="blocker-worker") is not None
         assert kb.complete_task(conn, blocker, result="ok")
 
-    # Two writers each try to unblock, then two dispatchers race the same card.
     gate = threading.Barrier(2)
     spawned: list[str] = []
+    owners: list[str] = []
     errors: list[BaseException] = []
 
-    def unblock_and_dispatch():
+    def unblock_then_start(name: str):
         try:
             with kbc.connect() as c:
                 gate.wait(timeout=10)
                 kb.recompute_ready(c)
                 gate.wait(timeout=10)
-                kbd.dispatch_once(c, spawn_fn=_spawner(spawned))
+                if racer == "dispatch":
+                    kbd.dispatch_once(c, spawn_fn=_spawner(spawned))
+                elif kb.claim_task(c, child, claimer=name, expect_assignee="worker-a"):
+                    owners.append(name)
         except BaseException as exc:  # surfaced below
             errors.append(exc)
 
-    threads = [threading.Thread(target=unblock_and_dispatch) for _ in range(2)]
+    threads = [threading.Thread(target=unblock_then_start, args=(f"w{i}",)) for i in range(2)]
     for t in threads:
         t.start()
     for t in threads:
@@ -190,7 +196,7 @@ def test_duplicate_unblock_starts_the_child_once(kanban_home, all_assignees_spaw
 
     with kbc.connect() as conn:
         kinds = _kinds(conn, child)
-        assert spawned == [child]
+        assert len(spawned if racer == "dispatch" else owners) == 1
         assert kinds.count("promoted") == 1
         assert kinds.count("claimed") == 1
         assert len(kb.list_runs(conn, child)) == 1

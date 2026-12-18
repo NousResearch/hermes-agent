@@ -969,3 +969,31 @@ def test_anthropic_fast_response_without_a_fast_rate_is_unknown():
     result = estimate_usage_cost("claude-sonnet-4-6", _anthropic_usage("fast"), provider="anthropic")
     assert result.amount_usd is None
     assert result.status == "unknown"
+
+
+def test_vertex_maas_partner_deepseek_prices_through_the_google_route():
+    """A Vertex ``-maas`` DeepSeek session must price, not read ``unknown``.
+
+    Regressed in practice: sessions ran with ``billing_provider="vertex"`` and hundreds of API
+    calls recorded ``cost_status="unknown"`` / ``$0.00``, so every cost surface was blank. The ids
+    are the Model Garden partner rows (flat rate, cached input at $0.006 for the 1017 build).
+    """
+    usage = CanonicalUsage(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_tokens=1_000_000)
+    for model, provider in (
+        ("deepseek-ai/deepseek-v4.1-flash-1017-maas", "vertex"),
+        ("deepseek-v4.1-flash-1017-maas", "google"),
+    ):
+        result = estimate_usage_cost(model, usage, provider=provider)
+        assert result.status == "estimated", model
+        assert result.source == "official_docs_snapshot", model
+        # $0.30 input + $1.20 output + $0.006 cached input per 1M, priced off the 1017 row.
+        assert result.amount_usd == Decimal("1.506"), model
+        assert result.label == "~$1.51", model
+
+    # The sibling MaaS build carries a different cached-input rate ($0.03, not $0.006).
+    sibling = estimate_usage_cost(
+        "deepseek-v4.1-flash-maas",
+        CanonicalUsage(input_tokens=1_000_000, output_tokens=0, cache_read_tokens=1_000_000),
+        provider="vertex",
+    )
+    assert sibling.amount_usd == Decimal("0.33")

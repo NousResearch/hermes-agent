@@ -1,7 +1,7 @@
 name: blotato
 title: Blotato
-repo: https://github.com/blotato-integrations/blotato-mcp
-sha: ae15102dfcc2b728bb1650bdc25435b4dd7aef84
+repo: https://github.com/blotato/blotato-mcp
+sha: 81dbb75b441419d35b191c6be974eee0a709f479
 version: "1.0.0"
 description: >-
   Draft and schedule social posts, review analytics and manage Instagram and Facebook
@@ -15,7 +15,7 @@ description: >-
 maintainer: blotato-integrations
 category: tools
 requires_hermes: ">=0.23.6"
-docs_url: https://github.com/blotato-integrations/blotato-mcp/blob/ae15102dfcc2b728bb1650bdc25435b4dd7aef84/README.md#install-in-hermes-agent
+docs_url: https://github.com/blotato/blotato-mcp/blob/81dbb75b441419d35b191c6be974eee0a709f479/README.md#install-in-hermes-agent
 platforms: []
 capabilities:
   provides_tools: []

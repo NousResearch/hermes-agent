@@ -40,7 +40,7 @@ export const jaApproval: Partial<ApprovalCopy> = {
   device: {
     badge: 'あなたのコンピューター',
     badgeHint: 'エージェントのマシンではなく、あなたのコンピューターで実行されました。',
-    askTitle: agent => `${agent} にこのコンピューターの使用を許可しますか？`,
+    askTitle: (agent, machine) => `${machine} の ${agent} にこのコンピューターの使用を許可しますか？`,
     askBody:
       'このエージェントは、通常のコマンド承認を経て、ここでコマンドの実行、ファイルの編集、アプリの操作ができます。「許可しない」を選ぶとこのエージェントではオフになります。エージェントのページから再びオンにできます。',
     allow: '許可',

@@ -1,3 +1,4 @@
+from argparse import Namespace
 from io import StringIO
 from unittest.mock import patch
 
@@ -1241,3 +1242,47 @@ def test_inspect_styles_label_and_trust(monkeypatch, width):
     assert "SKILL.md (first 50 lines)" in plain and "Hello world" in plain
     assert "\x1b[1mTrust:\x1b[0m" in styled
     assert "\x1b[32mofficial\x1b[0m" in styled
+
+
+def test_install_keeps_a_skill_the_hub_does_not_own(hub_env, monkeypatch, tmp_path):
+    """The lock-file check sees only hub installs; an edited copy of a formerly bundled skill
+    (now an official optional one) sits at the install path with no lock entry. Installing
+    over it without --force must leave it intact; --force still replaces it."""
+    import hermes_cli.skills_hub as cli_hub
+    from tools.skills_hub import HubLockFile
+    from tools.skills_hub_official import OptionalSkillSource
+
+    official = tmp_path / "optional-skills" / "notes" / "note-taker"
+    official.mkdir(parents=True)
+    (official / "SKILL.md").write_text(
+        "---\nname: note-taker\ndescription: Take notes.\n---\n# upstream\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_OPTIONAL_SKILLS", str(tmp_path / "optional-skills"))
+    monkeypatch.setattr(cli_hub, "_sources", lambda: [OptionalSkillSource()])
+    mine = tmp_path / "skills" / "notes" / "note-taker"
+    (mine / "references").mkdir(parents=True)
+    edited = "---\nname: note-taker\ndescription: My notes.\n---\n# weeks of edits\n"
+    (mine / "SKILL.md").write_text(edited, encoding="utf-8")
+    (mine / "references" / "deck.md").write_text("mine\n", encoding="utf-8")
+
+    sink = StringIO()
+    monkeypatch.setattr(cli_hub, "_console", Console(file=sink, width=300, color_system=None))
+    args = Namespace(skills_action="install", identifier="official/notes/note-taker",
+                     category="", force=False, yes=True)
+    assert cli_hub.skills_command(args) == 1
+    assert (mine / "SKILL.md").read_text(encoding="utf-8") == edited
+    assert (mine / "references" / "deck.md").read_text(encoding="utf-8") == "mine\n"
+    assert HubLockFile().get_installed("note-taker") is None
+    assert "notes/note-taker" in sink.getvalue() and "--force" in sink.getvalue()
+
+    args.force = True
+    assert cli_hub.skills_command(args) is None
+    assert "# upstream" in (mine / "SKILL.md").read_text(encoding="utf-8")
+    assert HubLockFile().get_installed("note-taker")["install_path"] == "notes/note-taker"
+
+    # Update permission follows the recorded destination, not just the name.
+    other = tmp_path / "skills" / "personal" / "note-taker"
+    other.mkdir(parents=True)
+    (other / "SKILL.md").write_text(edited, encoding="utf-8")
+    assert do_install(args.identifier, category="notes", reinstall_existing=True, skip_confirm=True) is True
+    assert do_install(args.identifier, category="personal", reinstall_existing=True, skip_confirm=True) is False
+    assert (other / "SKILL.md").read_text(encoding="utf-8") == edited

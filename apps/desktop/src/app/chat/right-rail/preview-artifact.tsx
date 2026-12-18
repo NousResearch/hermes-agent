@@ -139,7 +139,7 @@ function VersionStepper({
           <ChevronLeft className="size-3" />
         </button>
       </Tip>
-      <span className="text-[0.625rem] font-bold tabular-nums text-muted-foreground">
+      <span className="whitespace-nowrap text-[0.625rem] font-bold tabular-nums text-muted-foreground">
         {copy.versionOf(current + 1, total)}
       </span>
       <Tip label={copy.newerVersion}>
@@ -155,7 +155,7 @@ function VersionStepper({
       </Tip>
       {current < total - 1 && (
         <button
-          className="text-[0.625rem] font-bold text-muted-foreground underline decoration-current/25 underline-offset-4 transition-colors hover:text-foreground"
+          className="whitespace-nowrap text-[0.625rem] font-bold text-muted-foreground underline decoration-current/25 underline-offset-4 transition-colors hover:text-foreground"
           onClick={() => onSelect(total - 1)}
           type="button"
         >
@@ -232,7 +232,6 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
                   type="button"
                 >
                   <MessageSquareText className="size-3" />
-                  {copy.comment}
                 </button>
               </Tip>
             )}

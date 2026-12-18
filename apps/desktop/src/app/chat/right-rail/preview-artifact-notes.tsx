@@ -213,18 +213,20 @@ export function ArtifactNotesLayer({
         </div>
       )}
       {stack.notes.length > 0 && (
-        <div className="absolute inset-x-3 bottom-3 z-20 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-popover/95 px-3 py-2 text-[0.6875rem] shadow-nous backdrop-blur">
-          <ol className="flex min-w-0 flex-1 flex-wrap gap-x-3 gap-y-1">
+        <div className="absolute inset-x-3 bottom-3 z-20 grid gap-2 rounded-xl border border-border bg-popover/95 px-3 py-2 text-[0.6875rem] shadow-nous backdrop-blur">
+          <ol className="grid min-w-0 gap-1">
             {stack.notes.map(item => (
-              <li className="flex min-w-0 items-center gap-1" data-artifact-note-row={item.number} key={item.id}>
-                <span className="font-bold tabular-nums" style={{ color: ANNOTATE_BLUE }}>
+              <li className="flex min-w-0 items-center gap-1.5" data-artifact-note-row={item.number} key={item.id}>
+                <span className="shrink-0 font-bold tabular-nums" style={{ color: ANNOTATE_BLUE }}>
                   {item.number}
                 </span>
-                <span className="truncate text-muted-foreground">{copy.commentOnVersion(item.versionNumber)}</span>
-                {item.note && <span className="max-w-40 truncate">{item.note}</span>}
+                <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+                  {copy.commentOnVersion(item.versionNumber)}
+                </span>
+                <span className="min-w-0 flex-1 truncate">{item.note}</span>
                 <button
                   aria-label={copy.removeComment(item.number)}
-                  className="rounded px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  className="shrink-0 rounded px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                   onClick={() => deleteArtifactNote(artifactId, item.id)}
                   type="button"
                 >
@@ -233,20 +235,22 @@ export function ArtifactNotesLayer({
               </li>
             ))}
           </ol>
-          <button
-            className="rounded-md px-2 py-1 font-semibold text-muted-foreground hover:bg-accent hover:text-foreground"
-            onClick={() => clearSentArtifactNotes(artifactId)}
-            type="button"
-          >
-            {copy.discardComments}
-          </button>
-          <button
-            className="rounded-md bg-primary px-2.5 py-1 font-semibold text-primary-foreground hover:bg-primary/90"
-            onClick={addToChat}
-            type="button"
-          >
-            {copy.addCommentsToChat(stack.notes.length)}
-          </button>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              className="rounded-md px-2 py-1 font-semibold text-muted-foreground hover:bg-accent hover:text-foreground"
+              onClick={() => clearSentArtifactNotes(artifactId)}
+              type="button"
+            >
+              {copy.discardComments}
+            </button>
+            <button
+              className="rounded-md bg-primary px-2.5 py-1 font-semibold text-primary-foreground hover:bg-primary/90"
+              onClick={addToChat}
+              type="button"
+            >
+              {copy.addCommentsToChat(stack.notes.length)}
+            </button>
+          </div>
         </div>
       )}
     </>

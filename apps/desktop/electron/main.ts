@@ -3412,7 +3412,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
   return buildNative()
 }
 
-async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
+async function resolveCheckoutUpdateStrategy(uiLocale?: unknown): Promise<CheckoutStrategy> {
   const [{ createCheckoutStrategy }, { readSourceUpdate }] = await Promise.all([
     import('./updater/checkout'), import('./updater/checkout-source')
   ])
@@ -3420,6 +3420,7 @@ async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
   return createCheckoutStrategy({
     hermesHome: HERMES_HOME,
     isWindows: IS_WINDOWS,
+    uiLocale,
     isMac: IS_MAC,
     defaultUpdateBranch: DEFAULT_UPDATE_BRANCH,
     updateHandoffDwellMs: UPDATE_HANDOFF_DWELL_MS,
@@ -4159,17 +4160,9 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
   return { unlocked: false }
 }
 
-// applyUpdates — hand off to the installer's --update flow, then exit.
-//
-// The desktop is a pure consumer: it does NOT git pull / pip install / rebuild
-// itself (the old open-coded git dance lived here and drifted from
-// `hermes update`). Instead we spawn the staged Hermes-Setup binary with
-// --update and quit, so it can run `hermes update` (which refuses while we
-// hold the venv shim) and rebuild the desktop with our exe already gone.
-//
-// Detection (checkUpdates / commit changelog / "N behind") stays in the UI;
-// only this apply action changed.
-async function applyUpdates(): Promise<UpdaterApplyResultWire> {
+// Apply through the installation's update owner. Checkout strategies hand off
+// before Desktop exits so Windows can replace the app after its files are released.
+async function applyUpdates(uiLocale?: unknown): Promise<UpdaterApplyResultWire> {
   return updateOperation.apply(async (): Promise<UpdaterApplyResultWire> => {
     updateInFlight = true
     let handedOff: boolean = false
@@ -4190,7 +4183,7 @@ async function applyUpdates(): Promise<UpdaterApplyResultWire> {
       }
 
       const packaged: UpdaterStrategy | null = await resolvePackagedUpdateStrategy()
-      const strategy: UpdaterStrategy = packaged ?? (await resolveCheckoutUpdateStrategy())
+      const strategy: UpdaterStrategy = packaged ?? (await resolveCheckoutUpdateStrategy(uiLocale))
       const result: UpdaterApplyResultWire = await desktopMetrics.trackUpdateApply(packaged, strategy)
       handedOff = result.handedOff === true
 
@@ -14239,7 +14232,7 @@ ipcMain.handle('hermes:connections:update-all', async (_event, payload) => {
         if (connection.kind === 'local') {
           // The app-managed runtime updates through the same pipeline as the
           // Settings → Updates button (marker + venv gate + relaunch flow).
-          const result: any = await applyUpdates()
+          const result: any = await applyUpdates(payload?.locale)
 
           return { ...base, ok: result?.ok !== false, detail: result?.message || 'update started' }
         }
@@ -16191,7 +16184,7 @@ ipcMain.handle(
 )
 
 ipcMain.handle('hermes:updates:apply', async (_event, payload) =>
-  applyUpdates().catch(error => ({
+  applyUpdates(payload?.locale).catch(error => ({
     ok: false,
     error: 'apply-failed',
     message: error?.message || String(error)

@@ -4,10 +4,15 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from types import SimpleNamespace
 
 import psutil
 import pytest
 
+from gateway import session_detached_workers as detached
+from gateway.session_authority import admission_row
+from gateway.session_managed_worker import _automation_kind
+from gateway.session_queue_batch import compile_claim
 from hermes_cli.process_identity import worker_birth
 from persistence.core.errors import AuthorityRefusal
 from persistence_assembly import open_persistence, profile_scope
@@ -38,6 +43,13 @@ def reserved(store):
         finally:
             child.stdin.close()
             child.wait(timeout=5)
+
+
+@pytest.fixture
+def live_worker():
+    with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read()'],
+                          stdin=subprocess.PIPE) as child:
+        yield child
 
 
 def _reserve(store, old, claimed, child, *, birth_offset=0):
@@ -199,3 +211,117 @@ def test_boot_recovery_leaves_a_held_turn_alone_and_gives_no_discard_advice(rese
         assert settle_recovered_unattended(store, new) == 0
     assert '/discard' not in caplog.text and claimed.admission_id not in caplog.text
     assert store.admissions.get(admission_id=claimed.admission_id).status == 'unknown'
+
+
+def _denied_for(child):
+    real_process = psutil.Process
+
+    def denied_process(pid=None):
+        if pid == child.pid:
+            raise psutil.AccessDenied(pid)
+        return real_process(pid)
+    return denied_process
+
+
+@pytest.mark.platforms('linux')
+def test_a_loss_the_owner_cannot_inspect_holds_the_live_worker(reserved, monkeypatch):
+    """Startup verified the worker, reattaching it then failed and its pid became uninspectable:
+    the loss must hold the turn, as boot recovery would, not let it be discarded while it may run."""
+    store, epoch, claimed, child = reserved
+    scope = _reserve(store, epoch, claimed, child)
+    with monkeypatch.context() as inspection:
+        inspection.setattr(psutil, 'Process', _denied_for(child))
+        store.worker_executions.lose_reservation(epoch=epoch, admission_id=claimed.admission_id,
+                                                 execution_id=scope.execution_id, generation=scope.generation)
+        (hold,) = store.worker_executions.detached_holds(epoch=epoch)
+        assert hold['execution_id'] == scope.execution_id
+        with pytest.raises(AuthorityRefusal, match='unknown_execution'):
+            store.admissions.resolve_unknown(epoch=epoch, admission_id=claimed.admission_id,
+                                             generation=claimed.generation)
+    new = store.runtime.begin_epoch(instance_id='new')
+    store.admissions.recover(epoch=new)
+    (record,) = store.worker_executions.detached_reservations(epoch=new)
+    assert record['execution_id'] == scope.execution_id
+    assert store.admissions.get(admission_id=claimed.admission_id).status == 'started'
+
+
+@pytest.mark.platforms('linux')
+def test_a_loss_with_a_readable_worker_still_settles_unheld(reserved):
+    store, epoch, claimed, child = reserved
+    scope = _reserve(store, epoch, claimed, child)
+    store.worker_executions.lose_reservation(epoch=epoch, admission_id=claimed.admission_id,
+                                             execution_id=scope.execution_id, generation=scope.generation)
+    assert store.worker_executions.detached_holds(epoch=epoch) == ()
+    assert store.worker_executions.detached_reservations(epoch=epoch) == ()
+    assert store.admissions.get(admission_id=claimed.admission_id).status == 'unknown'
+
+
+def _grouped_claim(store, old, *payloads):
+    admitted = [store.admissions.admit(epoch=old, principal_id='fixture', session_id='s', request_id=f'r{i}',
+                                       payload=payload)[0] for i, payload in enumerate(payloads)]
+    claimed = store.admissions.claim(epoch=old, session_id='s', head=admitted[0].admission_id,
+                                     batch=tuple(a.admission_id for a in admitted[1:]))
+    return admitted, claimed
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.parametrize('by', ['head', 'sibling'])
+def test_a_held_group_is_not_discarded_by_any_members_id(store, monkeypatch, by):
+    """The hold is keyed on the group's head; Discard of the sibling resolves the same execution."""
+    seed_session(store, 's', 'gui')
+    old = store.runtime.begin_epoch(instance_id='old')
+    admitted, claimed = _grouped_claim(store, old, {'text': 'first'}, {'text': 'second'})
+    with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read()'],
+                          stdin=subprocess.PIPE) as child:
+        try:
+            _reserve(store, old, claimed, child)
+            new = store.runtime.begin_epoch(instance_id='new')
+            monkeypatch.setattr(psutil, 'Process', _denied_for(child))
+            store.admissions.recover(epoch=new)
+            target = admitted[0 if by == 'head' else 1].admission_id
+            with pytest.raises(AuthorityRefusal, match='unknown_execution'):
+                store.admissions.resolve_unknown(epoch=new, admission_id=target, generation=claimed.generation)
+            assert [store.admissions.get(admission_id=a.admission_id).status for a in admitted] == ['unknown'] * 2
+        finally:
+            child.stdin.close()
+            child.wait(timeout=5)
+
+
+NOTE = {'text': 'NOTE', 'local_automation_v1': {'identity': 'proc-1', 'owner': 's',
+                                                'display_kind': 'internal_notification'}}
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.asyncio
+@pytest.mark.parametrize('recovery', ['boot', 'held-then-verified'])
+async def test_a_resumed_group_is_the_turn_its_drain_claimed(store, monkeypatch, live_worker, recovery):
+    """A notification and a person's prompt claimed as one turn resume as that mixed turn (its reply
+    is not settled as an automation's, every member is settled and cleaned up), and a message queued
+    behind the group stays out of it."""
+    seed_session(store, 's', 'gui')
+    old = store.runtime.begin_epoch(instance_id='old')
+    admitted, claimed = _grouped_claim(store, old, NOTE, {'text': 'HUMAN'})
+    later, _ = store.admissions.admit(epoch=old, principal_id='fixture', session_id='s', request_id='later',
+                                      payload={'text': 'LATER'})
+    rows = [admission_row(store.admissions.get(admission_id=a.admission_id)) for a in admitted]
+    claimed_turn = compile_claim(rows[0], rows)
+    _reserve(store, old, claimed, live_worker)
+    new = store.runtime.begin_epoch(instance_id='new')
+    authority = SimpleNamespace(persistence=store, epoch=new, retiring=False, sessions={},
+                                runner=SimpleNamespace(_draining=False), detached_hold_slots={},
+                                _detached_hold_checks={}, detached_resume_slots={})
+    if recovery == 'boot':
+        store.admissions.recover(epoch=new)
+        slots = detached.read_resume_slots(authority)
+    else:
+        with monkeypatch.context() as inspection:
+            inspection.setattr(psutil, 'Process', _denied_for(live_worker))
+            store.admissions.recover(epoch=new)
+        (hold,) = store.worker_executions.detached_holds(epoch=new)
+        await detached._run_unverified_check_loop(authority, hold)
+        slots = authority.detached_resume_slots
+    ((row, _record),) = slots.values()
+    assert _automation_kind(row) is None
+    assert row['payload'] == claimed_turn['payload'] and row['submission_ids'] == ['r1']
+    assert [member['admission_id'] for member in row['batch_rows']] == [admitted[1].admission_id]
+    assert later.admission_id not in {member['admission_id'] for member in row['batch_rows']}

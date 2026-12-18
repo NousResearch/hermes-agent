@@ -220,6 +220,36 @@ def _promote_hold_to_reservation(conn, epoch, key, record, old_epoch, worker_sta
     return reservation
 
 
+def _hold_reservation(conn, key, record, target_session_id, now):
+    hold = dict(record, target_session_id=target_session_id, first_detected_at=now,
+                check_deadline_at=now + UNVERIFIED_CHECK_WINDOW_S)
+    conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                 (DETACHED_HOLD_PREFIX + record['execution_id'], json.dumps(hold)))
+    conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+
+
+def hold_unverified_loss(conn, execution_id) -> bool:
+    """A lost detached worker this owner cannot inspect may still run: hold it (as boot recovery
+    does) instead of letting its loss settle into a discardable turn. True when held; the caller
+    then leaves the declaration's compaction to the hold's verdict."""
+    key = DETACHED_RECORD_PREFIX + execution_id
+    saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+    if saved is None:
+        return False
+    try:
+        record = json.loads(saved[0])
+    except (ValueError, TypeError):
+        return False
+    link = _detached_link(conn, key, record)
+    if link is None or _detached_worker_liveness(record['pid'], record['birth']) != 'unverified':
+        return False
+    _hold_reservation(conn, key, record, link[1], time.time())
+    conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') "
+                 "AND (execution_id=? OR (execution_id>=? AND execution_id<?))",
+                 (execution_id, *descendant_range(execution_id)))
+    return True
+
+
 def transfer_detached_workers(conn, epoch):
     """After the owner fence rotates, carry verified survivors and hold unverified ones."""
     # A durable hold from an earlier restart is re-evaluated first, without resetting its deadline.
@@ -247,11 +277,7 @@ def transfer_detached_workers(conn, epoch):
             conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
             continue
         if verdict == 'unverified':
-            hold = dict(record, target_session_id=link[1], first_detected_at=now,
-                        check_deadline_at=now + UNVERIFIED_CHECK_WINDOW_S)
-            conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                         (DETACHED_HOLD_PREFIX + record['execution_id'], json.dumps(hold)))
-            conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+            _hold_reservation(conn, key, record, link[1], now)
             continue
         moved_worker = conn.execute('UPDATE worker_executions SET owner_epoch=? WHERE execution_id=?',
                                     (epoch, record['execution_id'])).rowcount

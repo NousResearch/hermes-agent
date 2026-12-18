@@ -12,7 +12,8 @@ the claim is stamped as if just claimed, and resumes over the socket (``reattach
 routing through new-turn ingress, so the rest of
 the turn's frames reach the same settlement path a never-interrupted turn takes. A record whose
 worker is gone, or that fails its handshake, keeps the native verdict: the admission is ``unknown``.
-One whose liveness cannot be read is held (``DETACHED_HOLD_PREFIX``): neither resumed nor resolvable
+One whose liveness cannot be read, at boot or when its loss is settled, is held
+(``DETACHED_HOLD_PREFIX``): neither resumed nor resolvable
 until a re-check (``schedule_unverified_checks``, or the next start) proves the worker alive or gone.
 """
 import asyncio
@@ -105,9 +106,22 @@ def _worker_alive(record, *, numeric_uid=False):
         return False
 
 
+def _resume_row(persistence, admission):
+    """The claimed row as its drain built it: a grouped claim's head with its started siblings
+    (one generation, FIFO order) compiled in, never input queued behind them."""
+    from gateway.session_authority import admission_row
+    row = admission_row(admission)
+    siblings = [admission_row(r) for r in persistence.admissions.list(session_id=admission.target_session_id)
+                if r.admission_id != admission.admission_id and r.status == 'started'
+                and r.owner_epoch == admission.owner_epoch and r.generation == admission.generation]
+    if not siblings:
+        return row
+    from gateway.session_queue_batch import compile_claim
+    return dict(compile_claim(row, [row, *siblings]), batch_rows=siblings)
+
+
 def read_resume_slots(authority):
     """Read startup candidates without publishing routes, starting a drain or recording loss."""
-    from gateway.session_authority import admission_row
     persistence = authority_persistence(authority)
     slots = {}
     for record in persistence.worker_executions.detached_reservations(epoch=authority.epoch):
@@ -115,7 +129,7 @@ def read_resume_slots(authority):
         if (admission is None or admission.status != 'started'
                 or admission.owner_epoch != authority.epoch or admission.generation != record['generation']):
             continue
-        row = admission_row(admission)
+        row = _resume_row(persistence, admission)
         slots[row['target_session_id']] = (row, record)
     return slots
 
@@ -171,7 +185,6 @@ def _unverified_check_due_times(hold):
 async def _run_unverified_check_loop(authority, hold):
     """Single-flight bounded re-verification for one unverified hold. A verified live or gone worker
     releases the hold; the deadline only stops the checks, it never releases the hold."""
-    from gateway.session_authority import admission_row
     execution_id = hold['execution_id']
     persistence = authority_persistence(authority)
     due_times = _unverified_check_due_times(hold)
@@ -205,7 +218,9 @@ async def _run_unverified_check_loop(authority, hold):
                 if (admission is not None and admission.status == 'started'
                         and admission.owner_epoch == authority.epoch
                         and admission.generation == verdict.reservation['generation']):
-                    row = admission_row(admission)
+                    row = await asyncio.to_thread(_resume_row, persistence, admission)
+                    if _owner_stopping(authority):
+                        return
                     authority.detached_resume_slots[row['target_session_id']] = (row, verdict.reservation)
                     start_reserved_resume_slots(authority)
                 return
@@ -226,7 +241,8 @@ async def _run_unverified_check_loop(authority, hold):
 def _warn_hold_outlived_checks(hold):
     logger.warning('Session %s is held: its detached worker (pid %s) could not be verified alive or gone, so the '
                    'turn and every message queued behind it wait and /discard is refused while it may still run. '
-                   'If pid %s is not a running Hermes worker, end it, then restart the gateway to release them.',
+                   'Do not stop an unverified process: pid %s may have been reused. Restore process inspection, '
+                   'then restart the gateway to recheck the worker.',
                    hold['target_session_id'], hold['pid'], hold['pid'])
 
 

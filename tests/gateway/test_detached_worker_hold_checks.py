@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from gateway import session_detached_workers as detached
+from gateway import session_detached_workers as detached, session_managed_worker as managed
 from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionSource, SessionStore
 from gateway.session_authority import LiveSession, initialize_session_authority
@@ -19,6 +19,7 @@ from gateway.session_controls import AuthorityConnection
 from hermes_cli.process_identity import worker_birth
 from persistence.core.errors import AuthorityRefusal
 from persistence.workers.executions import DetachedHoldVerdict
+from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
 from tests.waiting import async_wait_until
 
@@ -163,6 +164,8 @@ def test_a_hold_past_its_check_window_names_the_session_and_the_remedy(caplog):
         detached.schedule_unverified_checks(authority)
     assert not authority._detached_hold_checks and not authority.detached_hold_slots
     assert 'held-session' in caplog.text and 'pid 4242' in caplog.text and 'restart the gateway' in caplog.text
+    # The pid may now be another program's: the remedy is a recheck, never ending that process.
+    assert 'Do not stop an unverified process' in caplog.text and 'end it' not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -193,3 +196,44 @@ async def test_a_recheck_that_returns_to_a_retiring_owner_starts_nothing(monkeyp
     monkeypatch.setattr(detached, 'start_reserved_resume_slots', started.append)
     await detached._run_unverified_check_loop(authority, hold)
     assert woken == [] and started == [] and authority.detached_resume_slots == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('linux')
+async def test_a_lost_worker_the_owner_cannot_inspect_is_held_and_rechecked(tmp_path, monkeypatch, held_worker):
+    """A reattach that fails after startup, for a worker whose pid then cannot be inspected, settles
+    through the hold: Discard is refused and the hold's re-checks start, which reattach the worker
+    once it can be verified alive again."""
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(store, 's', 'gui')
+        epoch = store.runtime.begin_epoch(instance_id='owner')
+        store.admissions.admit(epoch=epoch, principal_id='fixture', session_id='s', request_id='r',
+                               payload={'text': 'turn'})
+        claimed = store.admissions.claim(epoch=epoch, session_id='s')
+        scope = store.worker_executions.reserve_for_admission(
+            epoch=epoch, admission_id=claimed.admission_id, principal_id='fixture', profile_id='p',
+            pid=held_worker.pid, birth=worker_birth(psutil.Process(held_worker.pid)), secret='unused-by-this-test',
+            owner=None, detach_socket='/fixture/worker.sock')
+        authority = _authority(store, {})
+        authority.epoch, authority.sessions = epoch, {}
+        real_process = psutil.Process
+
+        def denied_process(pid=None):
+            if pid == held_worker.pid:
+                raise psutil.AccessDenied(pid)
+            return real_process(pid)
+
+        with monkeypatch.context() as inspection:
+            inspection.setattr(psutil, 'Process', denied_process)
+            await managed._settle_lost(authority, {'admission_id': claimed.admission_id}, {
+                'epoch': epoch, 'execution_id': scope.execution_id, 'generation': scope.generation}, None)
+            with pytest.raises(AuthorityRefusal, match='unknown_execution'):
+                store.admissions.resolve_unknown(epoch=epoch, admission_id=claimed.admission_id,
+                                                 generation=claimed.generation)
+        check = authority._detached_hold_checks[scope.execution_id]
+        await asyncio.wait_for(check, 10)
+        assert 's' in authority.detached_resume_slots
+        assert store.admissions.get(admission_id=claimed.admission_id).status == 'started'
+    finally:
+        store.close()

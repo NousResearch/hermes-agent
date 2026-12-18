@@ -681,11 +681,23 @@ async def _settle_lost(authority, row, scope, recording):
     """
     from gateway.session_worker_reservation import lose_admission_worker
     from gateway.session_runtime_workers import tracked_write
+    from gateway.session_detached_workers import read_hold_slots, schedule_unverified_checks
+
+    def settle():
+        lose_admission_worker(authority, row, scope)
+        # A worker this owner could not inspect is held, not lost: its hold gets the bounded re-checks.
+        return read_hold_slots(authority).get(scope['execution_id'])
+
+    def recheck(hold):
+        if hold is not None and not authority.retiring and not getattr(authority.runner, '_draining', False):
+            authority.detached_hold_slots[hold['execution_id']] = hold
+            schedule_unverified_checks(authority)
+
     try:
         if recording is not None:
             await asyncio.wait({recording}, timeout=LOSS_RECORD_WAIT_S)
     finally:
-        await tracked_write(authority, partial(lose_admission_worker, authority, row, scope))
+        await tracked_write(authority, settle, then=recheck)
 
 
 def _worker_launch(authority, row, policy):

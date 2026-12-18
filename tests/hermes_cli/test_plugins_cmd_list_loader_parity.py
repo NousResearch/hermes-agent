@@ -277,6 +277,26 @@ def test_broken_nested_copy_keeps_only_its_full_key(plugin_home, capsys, alias):
     assert "Status: invalid manifest" in capsys.readouterr().out
 
 
+def test_lookup_leaf_does_not_hide_configured_manifest_error(plugin_home, capsys):
+    home, _, enable = plugin_home
+    _write_plugin(home / "plugins", "foo", "name: [\n")
+    _write_plugin(home / "plugins", "tools/foo", "name: bar\n")
+    enable("foo")
+    assert not _loaded_by_runtime()["tools/foo"]["enabled"]
+    plugins_cmd.cmd_list(_args(enabled=True, json=True))
+    result = capsys.readouterr()
+    assert [(r["name"], r["status"]) for r in json.loads(result.out)] == [("foo", "invalid manifest")]
+    assert "foo is enabled but does not load" in result.err
+    plugins_cmd.cmd_list(_args(enabled=True))
+    assert "foo is enabled but does not load" in capsys.readouterr().out
+    plugins_cmd.cmd_show("foo")
+    shown = capsys.readouterr().out
+    assert "Status: invalid manifest" in shown and "Manifest error:" in shown
+    for spelling in ("bar", "tools/foo"):
+        plugins_cmd.cmd_show(spelling)
+        assert "Status: not enabled" in capsys.readouterr().out
+
+
 def test_numeric_name_does_not_hide_other_rows(plugin_home, capsys):
     home, _, enable = plugin_home
     _write_plugin(home / "plugins", "one", "name: 123\n")

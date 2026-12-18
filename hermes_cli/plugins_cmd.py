@@ -1022,14 +1022,12 @@ def _with_diagnostics(seen: dict, broken: dict) -> list:
     if broken:
         from hermes_cli.plugin_identity import plugin_identity
 
-        aliases = set()
-        for name, _, _, _, _, key in seen.values():
-            aliases.update(plugin_identity(key, name))
-            if isinstance(key, str):
-                aliases.add(key.rsplit("/", 1)[-1])
+        aliases = {alias for name, *_, key in seen.values() for alias in plugin_identity(key, name)}
+        # A leaf is a lookup shortcut, not an activation identity. It cannot claim a flat key.
+        leaves = {key.rsplit("/", 1)[-1] for key in seen if isinstance(key, str)}
         for key, row in broken.items():
             if key not in aliases:
-                seen.setdefault(key, (key, *row[1:]) if row[0] in aliases else row)
+                seen.setdefault(key, (key, *row[1:]) if row[0] in aliases or row[0] in leaves else row)
     return list(seen.values())
 
 

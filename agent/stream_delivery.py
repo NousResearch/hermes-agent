@@ -3,6 +3,7 @@
 Single-writer stream ownership, delta/reasoning hook fan-out, and interim assistant text dedup.
 Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO unchanged.
 """
+import contextlib
 import logging
 import re
 import threading
@@ -140,6 +141,36 @@ def _codex_commentary_texts(agent, assistant_msg: dict[str, Any]) -> list[str]:
     return texts
 
 
+def capture_stream_hook_identity(agent: Any) -> dict[str, Any]:
+    """Snapshot ``agent``'s stream-hook payload on the dispatching thread, before the request runs:
+    /stop can return and the next turn begin before a worker emits. Never raises: on failure the
+    request still runs but its hooks are skipped (empty identity), never stamped with a later turn."""
+    try:
+        return agent._stream_hook_base_payload()
+    except Exception:
+        logger.debug("stream hook identity capture failed; skipping this request's hooks", exc_info=True)
+        return {}
+
+
+@contextlib.contextmanager
+def stream_hook_identity(agent: Any, identity: dict[str, Any] | None):
+    """Stamp this thread's stream hooks with ``identity`` (see ``capture_stream_hook_identity``),
+    restoring the enclosing scope on any exit, KeyboardInterrupt included, so no slot outlives it."""
+    tls = getattr(agent, "_stream_writer_tls", None)
+    if not isinstance(identity, dict) or not isinstance(tls, threading.local):
+        yield
+        return
+    prior = getattr(tls, "hook_identity", None)
+    tls.hook_identity = identity
+    try:
+        yield
+    finally:
+        if prior is None:
+            del tls.hook_identity
+        else:
+            tls.hook_identity = prior
+
+
 class StreamDeliveryMixin:
     """Stream ownership, delta/reasoning hook fan-out and interim-text dedup (see module docstring)."""
 
@@ -167,7 +198,11 @@ class StreamDeliveryMixin:
         try:
             from agent.plugin_stream_hooks import enqueue_plugin_stream_hook
 
-            enqueue_plugin_stream_hook(event, **self._stream_hook_base_payload(), **fields)
+            # A request bound its identity at dispatch: a late worker never borrows the next turn's.
+            bound = getattr(getattr(self, "_stream_writer_tls", None), "hook_identity", None)
+            if bound == {}:
+                return  # dispatch could not capture a trustworthy identity
+            enqueue_plugin_stream_hook(event, **(bound or self._stream_hook_base_payload()), **fields)
         except Exception:
             logger.debug("%s plugin hook enqueue failed", label or event, exc_info=True)
 

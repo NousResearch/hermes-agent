@@ -58,16 +58,21 @@ export async function prepareCloudSelection(
     await test({ ...input, remoteUrl: url, cloudName: name })
   }
 
+  function reconcile(registry: ConnectionRegistry, { id, name, url }: (typeof picks)[number]) {
+    const remote = { name, url, authMode: 'oauth', org: input.cloudOrg }
+
+    return reconcileAppliedGlobalConnection(registry, { mode: 'cloud', remote }, id)
+  }
+
   return (registry: ConnectionRegistry) => {
     checkBindings()
 
-    // Reconcile in reverse because each apply selects its row. Reuse the normal
-    // URL identity and label collision rules, including for a repeated sign-in.
-    return picks.reduceRight((next, { id, name, url }) => {
-      const remote = { name, url, authMode: 'oauth', org: input.cloudOrg }
+    // Disconnect falls back in registry order. Append in click order, but
+    // keep the first pick active even though each apply selects its own row.
+    const selected = reconcile(registry, first)
+    const next = picks.slice(1).reduce(reconcile, selected)
 
-      return reconcileAppliedGlobalConnection(next, { mode: 'cloud', remote }, id)
-    }, registry)
+    return { ...next, primary: selected.primary, lastUsed: selected.primary }
   }
 }
 

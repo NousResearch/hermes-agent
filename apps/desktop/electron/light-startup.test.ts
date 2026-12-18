@@ -115,7 +115,7 @@ test('Light keeps the second Cloud pick on disconnect and cold launch', async ({
   const launch = () => createDesktopGatewayConnectionsStore({ root, userData, readV1Config, decrypt: () => '' })
   writeConfig({ mode: 'local' })
   const store = launch()
-  const cloudSelection = ['east', 'west'].map(id => ({ id, name: id, dashboardUrl: `https://${id}.example` }))
+  const cloudSelection = ['east', 'west', 'north'].map(id => ({ id, name: id, dashboardUrl: `https://${id}.example` }))
   const remoteUrl = cloudSelection[0].dashboardUrl
   const apply = await prepareCloudSelection(
     { mode: 'cloud', remoteAuthMode: 'oauth', cloudName: 'east', remoteUrl, cloudSelection },
@@ -124,6 +124,9 @@ test('Light keeps the second Cloud pick on disconnect and cold launch', async ({
   )
   store.write(apply(store.read()))
   writeConfig({ mode: 'cloud', remote: { url: remoteUrl, authMode: 'oauth' } })
+  expect
+    .soft(availableConnections(launch().read()).connections.map(row => row.url))
+    .toEqual(cloudSelection.map(agent => agent.dashboardUrl))
 
   const disconnect = async () => {
     const current = launch()
@@ -146,6 +149,7 @@ test('Light keeps the second Cloud pick on disconnect and cold launch', async ({
     kind: 'cloud',
     url: west.url
   })
+  expect((await disconnect()).connections.map(row => row.url)).toEqual(['https://north.example'])
   expect(await disconnect()).toMatchObject({ primary: '', connections: [] })
   expect(
     resolveDesktopRemoteRoute({ config: readV1Config(), registry: availableConnections(launch().read()) })

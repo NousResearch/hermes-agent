@@ -13,7 +13,9 @@ the frame on the correct transcript transport (#80678).
 """
 
 import json
-from typing import Callable, FrozenSet, Optional
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Callable, FrozenSet, Iterator, Optional
 
 from gateway.session_context import get_session_env
 from tools.registry import tool_error
@@ -27,6 +29,37 @@ _emit: Optional[Callable[[str, str, dict], None]] = None
 # the frame lands on a stream that doesn't own the transcript and is
 # never painted (#80678).
 _SESSION_SCOPED_EVENTS: frozenset[str] = frozenset({"message.reaction"})
+
+# The delegated worker a tool call runs for ('' = the chat's own agent). Set by the runtime around a
+# worker's conversation (agent/subagents/child_run.py), never from tool arguments: the Desktop gives
+# each worker its own Browser tab and keeps it out of its siblings' tabs by this id.
+_PREVIEW_LANE: ContextVar[str] = ContextVar("hermes_preview_lane", default="")
+# Events that carry the lane: a worker's open lands in that worker's own tab.
+_LANE_EVENTS: frozenset[str] = frozenset({"preview.open"})
+
+
+def preview_lane() -> str:
+    """The worker lane of the current tool call, '' for the chat's own agent."""
+    return _PREVIEW_LANE.get()
+
+
+def with_preview_lane(params: dict) -> dict:
+    """``params`` for a Browser read/action request carrying the runtime's lane: a ``lane`` the
+    caller (tool arguments) supplied is dropped, the current worker's lane is stamped."""
+    stamped = {k: v for k, v in params.items() if k != "lane"}
+    if lane := preview_lane():
+        stamped["lane"] = lane
+    return stamped
+
+
+@contextmanager
+def preview_lane_scope(lane: str) -> Iterator[None]:
+    """Run a delegated worker's conversation as Browser lane ``lane``."""
+    token = _PREVIEW_LANE.set(str(lane or ""))
+    try:
+        yield
+    finally:
+        _PREVIEW_LANE.reset(token)
 
 
 def set_emitter(fn: Optional[Callable[[str, str, dict], None]]) -> None:
@@ -61,6 +94,8 @@ def emit(event: str, payload: dict) -> bool:
             sid = get_session_env("HERMES_UI_SESSION_ID", "")
     else:
         sid = get_session_env("HERMES_UI_SESSION_ID", "")
+    if event in _LANE_EVENTS and (lane := preview_lane()):
+        payload = {**payload, "lane": lane}
     _emit(sid, event, payload)
     return True
 

@@ -6180,6 +6180,12 @@ export interface ReadRangeRequestParams {
   start?: number | null
   count?: number | null
 }
+export interface PreviewReadRequestParams {
+  session_id: string
+  start?: number | null
+  count?: number | null
+  lane?: string | null
+}
 export interface EmptyRequestParams {
   session_id: string
 }
@@ -6198,6 +6204,7 @@ export interface PreviewActRequestParams {
   max?: number | null
   allow_shortcut?: boolean | null
   vault?: PreviewVaultOperation | null
+  lane?: string | null
 }
 /** Internal vault transport, never arguments exposed to the model. */
 export interface PreviewVaultOperation {
@@ -6765,6 +6772,7 @@ export interface MoaPhasePayload {
 export interface PreviewOpenPayload {
   url: string
   label?: string
+  lane?: string | null
 }
 /** ``tools/preview_tool.py``; ``url`` '' closes every tab. */
 export interface PreviewClosePayload {
@@ -7898,7 +7906,7 @@ export interface ServerRequestMap {
   /** Click / type / scroll / annotate inside the in-app browser preview. */
   'preview.act': { params: PreviewActRequestParams; result: ValueResult }
   /** Read the in-app browser preview's text (JSON text answer). */
-  'preview.read': { params: ReadRangeRequestParams; result: ValueResult }
+  'preview.read': { params: PreviewReadRequestParams; result: ValueResult }
   /** Masked value for a named env var (skills / setup flows). */
   secret: { params: SecretRequestParams; result: ValueResult }
   /** The onboarding chat's card for one beat; blocks setup_beat until answered (300 s). */

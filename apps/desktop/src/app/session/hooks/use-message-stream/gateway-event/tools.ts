@@ -10,6 +10,7 @@ import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { noteSkillManageComplete } from '@/store/ia-sticking'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
+import { laneLeaseKey } from '@/store/preview-lease'
 import { recordPreviewArtifact, reofferPreviewArtifact } from '@/store/preview-status'
 import { $sessionStates, storedSessionIdForRuntimeId } from '@/store/session-states'
 import { setupBeatResult } from '@/store/setup-beat'
@@ -115,6 +116,15 @@ function toolMayAffectBackgroundProcesses(payload: GatewayEventContext['payload'
       : name
 
   return BACKGROUND_PROCESS_TOOLS.has(ran ?? '')
+}
+
+/** A finished worker's own Browser tab is no longer its to act in. */
+function endWorkerBrowserLease(sessionId: string, payload: Record<string, unknown>): void {
+  const lane = payload.subagent_id
+
+  if (typeof lane === 'string' && lane) {
+    endAgentTurn(laneLeaseKey(sessionId, lane))
+  }
 }
 
 /** A finished turn retires its live tool progress even if a tool.complete went missing, and its
@@ -284,6 +294,7 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
       // (or had its own background processes reaped at teardown).
       if (acceptWhileInterrupted) {
         void refreshBackgroundProcesses(sessionId)
+        endWorkerBrowserLease(sessionId, payload as Record<string, unknown>)
       }
     }
 

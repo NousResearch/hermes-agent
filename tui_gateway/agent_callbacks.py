@@ -151,9 +151,14 @@ def _agent_cbs(sid: str) -> dict:
     def _read_block(method: str, timeout: int):
         # read_terminal / read_preview (desktop GUI): server request like clarify; the preview
         # read gets longer since a URL tab extracts text from a live page.
-        return lambda start=None, count=None: _ask(
-            method, sid, {k: v for k, v in (("start", start), ("count", count)) if v is not None},
-            timeout=timeout)
+        def read(start=None, count=None):
+            from tools.desktop_ui import with_preview_lane  # feature import: keeps tools/ off gateway boot
+            params = {k: v for k, v in (("start", start), ("count", count)) if v is not None}
+            # A delegated worker reads only its own Browser tab (lane set by the runtime).
+            if method == "preview.read":
+                params = with_preview_lane(params)
+            return _ask(method, sid, params, timeout=timeout)
+        return read
 
     callbacks = {
         "tool_start_callback": lambda tc_id, name, args: _on_tool_start(sid, tc_id, name, args),

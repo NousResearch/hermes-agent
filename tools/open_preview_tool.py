@@ -6,6 +6,7 @@ the normalizer + open action. Emits ``preview.open`` via ``desktop_ui``: the ren
 the pane for the window that asked and never steals focus for a background session.
 """
 
+import json
 import os
 import re
 from pathlib import Path
@@ -67,7 +68,7 @@ def _is_existing_directory(target: str) -> bool:
         return False
 
 
-def open_preview_tool(url: str, label: str = "") -> str:
+def open_preview_tool(url: str, label: str = "", opener=None) -> str:
     """Ask the desktop GUI to show ``url`` in the preview pane beside the chat."""
     target = _normalize_target(url or "")
     if not target:
@@ -81,6 +82,11 @@ def open_preview_tool(url: str, label: str = "") -> str:
         )
 
     label = (label or "").strip()
+    if opener is not None:
+        # A delegated worker opens through its chat's live session (agent.open_preview_callback).
+        if not opener({"url": target, "label": label}):
+            return tool_error("Failed to open the preview pane: the chat this worker belongs to is no longer open.")
+        return json.dumps({"success": True, "url": target, "label": label}, ensure_ascii=False)
     return desktop_ui.emit_or_error(
         "preview.open",
         {"url": target, "label": label},

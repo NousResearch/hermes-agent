@@ -302,7 +302,12 @@ class ReadRangeRequestParams(ServerRequestParams):
 
 server_request("terminal.read", params=ReadRangeRequestParams, result=ValueResult,
                doc="Read the visible in-app terminal buffer (JSON text answer).")
-server_request("preview.read", params=ReadRangeRequestParams, result=ValueResult,
+class PreviewReadRequestParams(ReadRangeRequestParams):
+    # The delegated worker asking (runtime-assigned, never a tool argument): it reads only its own tab.
+    lane: str | None = None
+
+
+server_request("preview.read", params=PreviewReadRequestParams, result=ValueResult,
                doc="Read the in-app browser preview's text (JSON text answer).")
 server_request("window.read", params=EmptyRequestParams, result=ValueResult,
                doc="Enumerate the native window below the app (JSON text answer).")
@@ -331,6 +336,8 @@ class PreviewActRequestParams(ServerRequestParams):
     max: int | None = None
     allow_shortcut: bool | None = None
     vault: PreviewVaultOperation | None = None
+    # The delegated worker acting (runtime-assigned, never a tool argument): it acts only in its own tab.
+    lane: str | None = None
 
 
 server_request("preview.act", params=PreviewActRequestParams, result=ValueResult,

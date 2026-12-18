@@ -96,6 +96,44 @@ def test_gui_reads_are_server_requests_to_the_session_viewers(window):
     assert terminal["params"] == {"session_id": "canon", "start": 0, "count": 2}
 
 
+def test_a_workers_browser_open_read_and_action_carry_its_runtime_lane_only(window):
+    local_viewer_events.wire(window.turn, window.agent)
+    window.agent.drive_preview_callback({"action": "click", "ref": "a", "lane": "sa-forged"})
+    with desktop_ui.preview_lane_scope("sa-0-build-a"):
+        _emit("preview.open", {"url": "http://127.0.0.1:5173"})
+        window.agent.read_preview_callback()
+        window.agent.drive_preview_callback({"action": "click", "ref": "a", "lane": "sa-forged"})
+    lanes = [(f["method"], f["params"].get("lane")) for f in window.requests if f["method"].startswith("preview.")]
+    assert lanes == [("preview.act", None), ("preview.read", "sa-0-build-a"), ("preview.act", "sa-0-build-a")]
+    assert window.published[-1] == ("preview.open", {"url": "http://127.0.0.1:5173", "lane": "sa-0-build-a"})
+
+
+def test_a_background_worker_reaches_only_its_own_live_session_after_the_chat_turn(window):
+    from agent.subagents.spawn import _lane_bound
+    sinks = local_viewer_events.wire(window.turn, window.agent)
+    worker = {attr: _lane_bound(getattr(window.agent, attr), "sa-1-b")
+              for attr in ("open_preview_callback", "drive_preview_callback", "read_preview_callback")}
+    local_viewer_events.restore(window.agent, sinks)  # the chat's turn ended; the worker keeps going
+
+    assert worker["open_preview_callback"]({"url": "http://127.0.0.1:5174", "label": ""}) is True
+    assert window.streamed[-1] == ("canon", "preview.open", {"url": "http://127.0.0.1:5174", "label": "", "lane": "sa-1-b"})
+    worker["drive_preview_callback"]({"action": "click", "ref": "a"})
+    assert window.requests[-1]["params"]["lane"] == "sa-1-b"
+
+    # A new session under the same id is not the worker's: stale calls refuse, nothing is sent.
+    authority = window.turn._approval_owner[0]
+    sent, streamed = len(window.requests), len(window.streamed)
+    authority.sessions["canon"] = SimpleNamespace(event_stream=SimpleNamespace(fanout=None, publish=None))
+    assert worker["open_preview_callback"]({"url": "http://127.0.0.1:5174"}) is False
+    assert "No Hermes Desktop window" in worker["drive_preview_callback"]({"action": "click", "ref": "a"})
+    assert worker["read_preview_callback"]() == ""
+    del authority.sessions["canon"]  # detached
+    assert worker["open_preview_callback"]({"url": "http://127.0.0.1:5174"}) is False
+    assert (len(window.requests), len(window.streamed)) == (sent, streamed)
+    # A chat with no Browser bridge gives its workers none: no fallback to anything else.
+    assert _lane_bound(None, "sa-2-c") is None
+
+
 def test_set_theme_applies_and_picks(window):
     local_viewer_events.wire(window.turn, window.agent)
     assert window.agent.theme_callback({"accent": "violet"}) == {"applied": {"accent": "violet"}}

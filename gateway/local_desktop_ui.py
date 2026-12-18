@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 # Agent attributes ``wire`` installs for one local-viewer turn (restored by ``local_viewer_events``).
 CALLBACK_ATTRS = ("read_terminal_callback", "read_preview_callback", "drive_preview_callback",
                   "read_window_below_callback", "theme_callback", "tour_callback", "setup_beat_callback",
-                  "connection_callback")
+                  "connection_callback", "open_preview_callback")
 
 # main: tui_gateway/agent_callbacks.py ``_read_block`` budgets and tui_gateway/server.py's preview.act ladder.
 _TERMINAL_READ_TIMEOUT_S = 30
@@ -269,13 +269,35 @@ def _setup_beat(turn, agent, payload):
     return _ask_result(turn, agent, "setup_beat", payload, CARD_TIMEOUT_S)
 
 
+def _live_session(turn):
+    """The session this turn's window bridges were wired to, while it is still that live session:
+    None once it was detached, or replaced by another session under the same id. A delegated worker
+    outliving the chat's turn reaches the window through this, never through a finished turn."""
+    authority, session_id, _generation = turn._approval_owner
+    live = authority.sessions.get(session_id)
+    if live is None or live.event_stream is not getattr(turn, "_desktop_ui_stream", live.event_stream):
+        return None
+    return live
+
+
+def _open_preview(turn, payload) -> bool:
+    """``preview.open`` on the session's live stream (not the turn's), so a background worker's open
+    still reaches the chat's window after the chat's turn ended; False when that session is gone."""
+    from tools.desktop_ui import with_preview_lane
+    live = _live_session(turn)
+    if live is None:
+        return False
+    live.event_stream.publish(turn._approval_owner[1], with_preview_lane(dict(payload or {})), event_type="preview.open")
+    return True
+
+
 def _ask(turn, agent, method, params, timeout):
     """One ``ValueResult`` server request to the session's attached viewers; "" when none answered."""
     from gateway.session_server_requests import ask_viewer
-    authority, session_id, _generation = turn._approval_owner
-    live = authority.sessions.get(session_id)
+    live = _live_session(turn)
     if live is None:
         return ""
+    session_id = turn._approval_owner[1]
     # Automatic window requests (reads, a preview click, the tour) are not handed to a reconnecting
     # viewer again: a second delivery would repeat the action.
     value = ask_viewer(live.event_stream, session_id, method, dict(params), timeout=timeout, replay=False,
@@ -284,8 +306,13 @@ def _ask(turn, agent, method, params, timeout):
 
 
 def _read_block(turn, agent, method, timeout):
-    return lambda start=None, count=None: _ask(
-        turn, agent, method, {k: v for k, v in (("start", start), ("count", count)) if v is not None}, timeout)
+    from tools.desktop_ui import with_preview_lane
+
+    def read(start=None, count=None):
+        params = {k: v for k, v in (("start", start), ("count", count)) if v is not None}
+        # A delegated worker reads only its own Browser tab (the runtime's lane, never a tool argument).
+        return _ask(turn, agent, method, with_preview_lane(params) if method == "preview.read" else params, timeout)
+    return read
 
 
 def _preview_action(turn, agent, payload) -> str:
@@ -300,7 +327,9 @@ def _preview_action(turn, agent, payload) -> str:
             return _PREVIEW_ACTION_BRIDGE_UNAVAILABLE
         if state == "unanswered":
             bridge["retry_at"] = now + _PREVIEW_ACTION_REPROBE_COOLDOWN_S
-    answer = _ask(turn, agent, "preview.act", payload,
+    from tools.desktop_ui import with_preview_lane
+    # A delegated worker acts only in its own Browser tab (the runtime's lane, never a tool argument).
+    answer = _ask(turn, agent, "preview.act", with_preview_lane(payload),
                   _PREVIEW_ACTION_TIMEOUT_S if state == "answered" else _PREVIEW_ACTION_PROBE_TIMEOUT_S)
     with _lock:
         if answer:
@@ -325,6 +354,9 @@ def wire(turn, agent):
         logger.warning("Desktop UI sink install failed", exc_info=True)
     key = str(getattr(turn._ctx, "session_id", "") or owner[1])
     publish = turn._publish_execution
+    # The session's stream these bridges belong to: a later session under the same id is not it.
+    live = owner[0].sessions.get(owner[1])
+    turn._desktop_ui_stream = live.event_stream if live is not None else None
     process_key = str(getattr(turn._ctx, "session_key", "") or "")
     with _lock:
         _turns[key] = publish
@@ -334,6 +366,7 @@ def wire(turn, agent):
     agent.read_terminal_callback = _read_block(turn, agent, "terminal.read", _TERMINAL_READ_TIMEOUT_S)
     agent.read_preview_callback = _read_block(turn, agent, "preview.read", _PREVIEW_READ_TIMEOUT_S)
     agent.drive_preview_callback = lambda payload: _preview_action(turn, agent, dict(payload or {}))
+    agent.open_preview_callback = lambda payload: _open_preview(turn, payload)
     agent.read_window_below_callback = lambda: _ask(turn, agent, "window.read", {}, _WINDOW_READ_TIMEOUT_S)
     agent.theme_callback = lambda payload: _theme(turn, agent, dict(payload or {}))
     agent.tour_callback = lambda payload: _tour(turn, agent, dict(payload or {}))

@@ -1073,6 +1073,9 @@ def _preview_action_request(sid: str, payload: dict) -> str:
                     return _PREVIEW_ACTION_BRIDGE_UNAVAILABLE
                 _preview_action_reprobe[sid] = object()
                 session["preview_action_bridge_retry_at"] = now + _PREVIEW_ACTION_REPROBE_COOLDOWN_S
+    from tools.desktop_ui import with_preview_lane  # feature import: keeps tools/ off gateway boot
+    # The lane is the runtime's (the delegated worker running this call), never the tool's arguments.
+    payload = with_preview_lane(payload)
     try:
         answer = _ask("preview.act", sid, dict(payload),
                       timeout=_PREVIEW_ACTION_TIMEOUT_S if state == "answered" else _PREVIEW_ACTION_PROBE_TIMEOUT_S)

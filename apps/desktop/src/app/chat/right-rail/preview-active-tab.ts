@@ -18,6 +18,7 @@ import {
   agentLeasedTabId,
   bindAgentLease,
   isPreviewTabHeld,
+  isPreviewTabLeasedToOther,
   previewLeaseKey,
   TAKEN_OVER_REASON
 } from '@/store/preview-lease'
@@ -79,13 +80,18 @@ export function resolveActivePreviewTab(tabs: readonly PreviewTab[] = previewTab
 const LEASED_TAB_CLOSED =
   'The tab you were working in was closed. Open a page with open_preview to continue, or ask the user which tab to use.'
 
-const ALL_TABS_HELD = 'The user has taken control of the open preview tabs. Ask them to hand one back, or open a new page.'
+const WORKER_HAS_NO_TAB =
+  'You are one of several parallel workers and have no Browser tab of your own yet. Open your page with open_preview first; you can act only in the tab you opened.'
+
+const ALL_TABS_HELD =
+  'The user has taken control of the open preview tabs. Ask them to hand one back, or open a new page.'
 
 /** The tab an agent request acts on, or why it may not act. An agent request
  *  (one naming its runtime) keeps the tab its turn first resolved — the
  *  pointer moving elsewhere never redirects it, and a closed or taken-back
  *  tab refuses rather than falling to a sibling. Tabs the user took control
- *  of are never resolved fresh. Null = nothing open. */
+ *  of, and other agents' working tabs, are never resolved fresh; a delegated
+ *  worker (a lane) acts only in the tab it opened. Null = nothing open. */
 export function resolveAgentPreviewTab(
   owner?: PreviewOwner
 ): null | { refusal: string; tab?: undefined } | { refusal?: undefined; tab: PreviewTab } {
@@ -103,7 +109,16 @@ export function resolveAgentPreviewTab(
     return isPreviewTabHeld(tab.id) ? { refusal: TAKEN_OVER_REASON } : { tab }
   }
 
-  const tab = resolveActivePreviewTab(tabs.filter(candidate => !isPreviewTabHeld(candidate.id)))
+  // A delegated worker acts only in the tab it opened: it never borrows the
+  // page the user is on, nor a sibling worker's.
+  if (owner && typeof owner === 'object' && owner.lane) {
+    return { refusal: WORKER_HAS_NO_TAB }
+  }
+
+  // Another agent's working tab (a worker's) is never resolved fresh.
+  const tab = resolveActivePreviewTab(
+    tabs.filter(candidate => !isPreviewTabHeld(candidate.id) && !isPreviewTabLeasedToOther(candidate.id, key))
+  )
 
   if (!tab) {
     return tabs.length > 0 ? { refusal: ALL_TABS_HELD } : null

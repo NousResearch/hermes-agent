@@ -43,10 +43,34 @@ const endedTurns = new Map<string, number>()
 
 export const TAKEN_OVER_REASON = 'The user took control of this tab.'
 
-/** The lease key of an agent request: its runtime id. A bare id or nothing is
- *  a request from the chat on screen, which holds no lease. */
+/** The lease key of one delegated worker of `runtimeId`. Workers of one chat
+ *  run in parallel, so each holds its own tab; a worker's lease outlives the
+ *  chat's turn and ends when the worker finishes. */
+export function laneLeaseKey(runtimeId: string, lane: string): string {
+  return `${runtimeId}\u241flane:${lane}`
+}
+
+/** The lease key of an agent request: its runtime id, or its worker lane. A
+ *  bare id or nothing is a request from the chat on screen, which holds no
+ *  lease. */
 export function previewLeaseKey(owner: PreviewOwner | undefined): null | string {
-  return owner && typeof owner === 'object' ? owner.runtimeId : null
+  if (!owner || typeof owner !== 'object' || !owner.runtimeId) {
+    return null
+  }
+
+  return owner.lane ? laneLeaseKey(owner.runtimeId, owner.lane) : owner.runtimeId
+}
+
+/** True when `tabId` is the working tab of an agent other than `key` (another
+ *  worker, or the chat's agent): no fresh resolution or open may take it. */
+export function isPreviewTabLeasedToOther(tabId: string, key: null | string): boolean {
+  for (const [holder, leased] of $previewAgentLeases.get()) {
+    if (leased === tabId && holder !== key) {
+      return true
+    }
+  }
+
+  return false
 }
 
 export function agentLeasedTabId(key: null | string): string | undefined {

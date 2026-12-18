@@ -1,0 +1,51 @@
+"""A file sent outside a turn (cron, a late notification) is uploaded with the per-user token of the
+space's latest sender. That slot belongs to senders the gateway serves: a member it denies must
+not take it from the owner by posting in the same space."""
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from gateway.config import PlatformConfig
+
+OWNER, GUEST = "owner@example.com", "guest@example.com"
+
+
+def _adapter(tmp_path):
+    from plugins.platforms.google_chat.adapter import GoogleChatAdapter, _ThreadCountStore
+
+    adapter = GoogleChatAdapter(PlatformConfig(enabled=True, extra={"project_id": "p"}))
+    adapter._thread_count_store = _ThreadCountStore(tmp_path / "thread_counts.json")
+    adapter._acquire_user_chat_api = AsyncMock(return_value=(None, None))
+    adapter._post_attachment_fallback = AsyncMock(return_value=MagicMock(success=True))
+    return adapter
+
+
+def _group_message(email):
+    space = {"name": "spaces/S", "spaceType": "SPACE"}
+    msg = {
+        "name": f"spaces/S/messages/{email}",
+        "sender": {"name": "users/1", "email": email, "displayName": "User", "type": "HUMAN"},
+        "text": "hi",
+        "argumentText": "hi",
+        "thread": {"name": "spaces/S/threads/T"},
+        "space": space,
+    }
+    return msg, {"space": space}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guest_verdict, uploads_as", [(False, OWNER), (True, GUEST), (None, GUEST)])
+async def test_only_a_sender_the_gateway_does_not_deny_becomes_the_spaces_uploader(
+        tmp_path, guest_verdict, uploads_as):
+    adapter = _adapter(tmp_path)
+    verdicts = {OWNER: True, GUEST: guest_verdict}
+    adapter.set_authorization_check(lambda user_id, *_args, **_kwargs: verdicts[user_id])
+    for sender in (OWNER, GUEST):
+        await adapter._build_message_event(*_group_message(sender))
+    report = tmp_path / "report.pdf"
+    report.write_bytes(b"%PDF")
+
+    await adapter._send_file("spaces/S", str(report), caption=None, mime_hint="application/pdf")
+
+    adapter._acquire_user_chat_api.assert_awaited_once_with(uploads_as)

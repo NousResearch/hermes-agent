@@ -203,7 +203,7 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
           minWidth: cfg.minWidth,
           width,
           newTab: cfg.newTab?.(key),
-          onDragCollapse: cfg.onDragCollapse ? () => cfg.onDragCollapse!(key) : undefined,
+          onDragCollapse: cfg.onDragCollapse?.bind(undefined, key),
           // Every mirrored tile is a full workspace surface docked beside main —
           // and closeable, which is what keeps its tab when it lands in a zone of
           // its own (see strip-visibility.ts).

@@ -827,6 +827,11 @@ class WebhookAdapter(BasePlatformAdapter):
                                               pre_upgrade_id=pre_upgrade_id)
         if outcome is None:
             return _json_error("Admission unavailable; retry this delivery", 503)
+        if outcome == "conflict":
+            # The ledger holds this delivery's identity with other content (the route was edited since,
+            # or a signed id was reused for a new body): every resend conflicts the same way, so a 4xx
+            # tells the sender to stop instead of a 503 it would retry forever.
+            return _json_error("Delivery conflicts with one already admitted; send it as a new delivery", 409)
         if outcome == "duplicate":
             return web.json_response({"status": "duplicate", "delivery_id": delivery_id}, status=200)
         return web.json_response({"status": "accepted", "route": route_name, "event": event_type,
@@ -841,7 +846,7 @@ class WebhookAdapter(BasePlatformAdapter):
         async def _admit_or_log():
             outcome = await self._admit_agent_run(payload, prompt, delivery_id, now, route_config=route_config,
                                                   route_name=route_name, profile=profile, event_type=event_type)
-            if outcome is None:
+            if outcome in (None, "conflict"):
                 logger.error("[webhook] Coalesced delivery %s on route %s was not admitted", delivery_id, route_name)
                 for released in (*superseded, delivery_id):
                     self._seen_deliveries.pop(_WebhookDeliveryIdentity.from_parts(profile, route_name, released), None)
@@ -869,7 +874,8 @@ class WebhookAdapter(BasePlatformAdapter):
                                route_name: str, profile, event_type: str,
                                pre_upgrade_id: Optional[str] = None) -> Optional[str]:
         """Record delivery info and admit the run through the durable producer (shared by the immediate
-        and coalesced paths). ``"accepted"`` / ``"duplicate"``, or None when admission failed.
+        and coalesced paths). ``"accepted"`` / ``"duplicate"``, ``"conflict"`` when the ledger already holds
+        this delivery's identity with other content, or None when admission failed.
         *pre_upgrade_id* (``_pre_upgrade_delivery_id``) finds a receipt an earlier build committed."""
         # (profile, route, delivery_id) in the session key → concurrent webhooks get independent runs.
         identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
@@ -899,7 +905,7 @@ class WebhookAdapter(BasePlatformAdapter):
         except AuthorityRefusal as exc:
             logger.error("[webhook] Delivery %s on route %s refused (%s)%s", delivery_id, route_name, exc.reason,
                          f": {exc.detail}" if exc.detail else "")
-            return None
+            return "conflict" if exc.reason == "admission_conflict" else None
         except Exception:
             logger.exception("[webhook] Durable admission failed for %s", delivery_id)
             return None

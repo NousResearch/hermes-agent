@@ -257,7 +257,7 @@ async def test_exact_legacy_webhook_retry_keeps_receipt_without_inference():
         adapter._seen_deliveries.clear()
         changed = json.dumps({'text': 'changed'}).encode()
         headers = standard_webhook_headers('owned-secret', 'legacy-one', changed)
-        assert (await client.post('/webhooks/fixture', data=changed, headers=headers)).status == 503
+        assert (await client.post('/webhooks/fixture', data=changed, headers=headers)).status == 409
 
 
 @pytest.mark.asyncio
@@ -299,3 +299,27 @@ async def test_fenced_webhook_retry_only_observes_existing_receipt(fence):
         assert (await client.post('/webhooks/fixture', data=body, headers=headers)).status == 503
         assert len(raw_holder(authority.persistence)._read_all('SELECT admission_id FROM session_admissions')) == 1
         assert schedules == []
+
+
+@pytest.mark.asyncio
+async def test_admission_conflict_is_refused_as_permanent_not_retryable():
+    """A delivery the ledger already holds with other content (here the route's prompt was edited
+    after it was admitted) conflicts on every resend, so it is answered 409, not a 503 that tells
+    a sender to retry it forever (#170925). A new delivery on the edited route is still admitted."""
+    config = PlatformConfig(enabled=True, extra={'secret': 'owned-secret', 'routes': {
+        'fixture': {'prompt': '{text}', 'deliver': 'log'}}})
+    adapter = WebhookAdapter(config)
+    app = web.Application()
+    mount_authority(app, adapter)
+    app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as client:
+        body = json.dumps({'text': 'wake'}).encode()
+        headers = standard_webhook_headers('owned-secret', 'conflict-one', body)
+        assert (await client.post('/webhooks/fixture', data=body, headers=headers)).status == 202
+        adapter._routes['fixture'] = {**adapter._routes['fixture'], 'prompt': 'edited: {text}'}
+        for _ in range(2):
+            adapter._seen_deliveries.clear()
+            resent = await client.post('/webhooks/fixture', data=body, headers=headers)
+            assert resent.status == 409, await resent.text()
+        fresh = standard_webhook_headers('owned-secret', 'conflict-two', body)
+        assert (await client.post('/webhooks/fixture', data=body, headers=fresh)).status == 202

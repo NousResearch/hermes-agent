@@ -188,6 +188,7 @@ def test_explicit_token_cap_400_is_context_overflow(message):
     "Response content-length exceeds 50331648 bytes",
     "Response content-length exceeds the limit of 50331648 bytes",
     "Response content-length 50331649 exceeds 50331648 bytes",
+    "Response content-length 50331649 exceeds the limit of 50331648 bytes",
     "Response  decoded body exceeds 50331648 bytes",
 ])
 def test_response_size_does_not_trigger_request_compression(message, status):

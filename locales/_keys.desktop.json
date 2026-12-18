@@ -1790,6 +1790,7 @@
     "desktop.slashCommandIgnoredBody",
     "desktop.slashCommandIgnoredTitle",
     "desktop.stopFailed",
+    "desktop.stopHoldNotStored",
     "desktop.stopRetry",
     "desktop.sttCheckFailed",
     "desktop.sttDisabled",

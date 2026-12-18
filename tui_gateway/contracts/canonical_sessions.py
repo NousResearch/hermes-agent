@@ -88,6 +88,13 @@ class CanonicalSessionHandle(Result):
     execution_state: Literal['idle', 'running', 'waiting', 'unknown', 'terminal']
 
 
+class CanonicalInterruptResult(CanonicalSessionHandle):
+    """``session.interrupt``'s handle. ``hold_stored`` is ``false`` only when a Stop's ``hold_queue``
+    held queued input but the owner could not store that hold: the turn is stopped and this owner keeps
+    the queue paused, but an owner restart releases it. Absent otherwise."""
+    hold_stored: bool | None = None
+
+
 class CanonicalPendingAdmission(AdmissionStatus):
     input_id: str
     text: str
@@ -399,7 +406,7 @@ for _name, _params, _result in (
     ('session.create', CanonicalCreateParams, CanonicalSnapshot),
     ('session.resume', CanonicalResumeParams, CanonicalSnapshot),
     ('session.list', CanonicalListParams, CanonicalListResult),
-    ('session.interrupt', CanonicalInterruptParams, CanonicalSessionHandle),
+    ('session.interrupt', CanonicalInterruptParams, CanonicalInterruptResult),
     ('session.steer', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.redirect', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.events.since', CanonicalEventsParams, CanonicalEventsResult),

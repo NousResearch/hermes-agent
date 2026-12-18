@@ -75,6 +75,9 @@ class AdmissionReadsMixin:
         row = rows.lookup(self._committed(), admission_id)
         return rows.record(row) if row is not None else None
 
+    def queue_hold(self, *, session_id: str) -> frozenset[str]:
+        return rows.held_requests(self._committed(), session_id)
+
     def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
         selected = rows.session_rows(self._committed(), session_id)
         row = next((r for r in reversed(selected) if isinstance(r["payload"], dict) and payload_marker in r["payload"]), None)

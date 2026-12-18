@@ -182,3 +182,12 @@ export function stopInterruptParams(
 
   return { session_id: liveId, ...(hold ? { hold_queue: true } : {}), [USER_STOP]: true }
 }
+
+/**
+ * A Stop the owner served but whose queue hold it could not store (`session.interrupt` answered
+ * `hold_stored: false`): the turn stopped and this owner keeps the queue paused, but an owner restart
+ * would run the queued messages. Not a failed Stop: the busy state stays cleared.
+ */
+export function stopHoldNotStored(reply: unknown): boolean {
+  return (reply as null | { hold_stored?: unknown })?.hold_stored === false
+}

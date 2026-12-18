@@ -245,13 +245,20 @@ async def replace_queued(connection, ref, params):
         if 'replace' not in queued_controls(authority, row):
             raise AuthorityRefusal('unsupported_control')
         authority.cancel_obligations.add(old_id)  # owed from before the write, like prompt.cancel
-        from gateway.session_queue_hold import inherit
-        inherit(authority, ref, row['request_id'], request.request_id)  # an edit of a held row stays held
+        from gateway.session_queue_hold import reserve
+        # Before the write is enqueued: an edit of a held row stays held, and a Stop racing the edit
+        # holds the replacement with the row it replaces (``session_queue_hold``).
+        reserve(authority, ref, old_id, request.request_id, actor.subject, old_request_id=row['request_id'])
     elif (receipt.status, receipt.outcome) != ('terminal', 'cancelled'):
         raise AuthorityRefusal('admission_conflict')  # that request id names other work
     try:
         admitted = await authority.submit(actor, request, queue_while_restarting=connection._operator is True,
                                           replaces=QueuedReplacement(old_id))
+    except Exception:
+        # Refused before its write (whose own task retires the reservation, even for a cancelled caller).
+        from gateway.session_queue_hold import retire
+        retire(authority, ref, request.request_id)
+        raise
     finally:
         old = store.admissions.get(admission_id=old_id)
         if old_id in authority.cancel_obligations and (old.status, old.outcome) == ('terminal', 'cancelled'):

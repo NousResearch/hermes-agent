@@ -237,3 +237,55 @@ async def test_a_lost_worker_the_owner_cannot_inspect_is_held_and_rechecked(tmp_
         assert store.admissions.get(admission_id=claimed.admission_id).status == 'started'
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('linux')
+@pytest.mark.parametrize('stop', ['matching', 'none', 'stale'])
+async def test_a_stop_accepted_before_the_hold_reaches_the_same_generation_s_reattach(
+        tmp_path, monkeypatch, held_worker, stop):
+    """A Stop the user had accepted while the reattach failed is cleared by the failing drain. When
+    the hold's re-check reattaches that same generation the Stop must be latched again for the
+    adoption path to send; no Stop, or one for another generation, latches nothing."""
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(store, 's', 'gui')
+        epoch = store.runtime.begin_epoch(instance_id='owner')
+        store.admissions.admit(epoch=epoch, principal_id='fixture', session_id='s', request_id='r',
+                               payload={'text': 'turn'})
+        claimed = store.admissions.claim(epoch=epoch, session_id='s')
+        scope = store.worker_executions.reserve_for_admission(
+            epoch=epoch, admission_id=claimed.admission_id, principal_id='fixture', profile_id='p',
+            pid=held_worker.pid, birth=worker_birth(psutil.Process(held_worker.pid)), secret='unused-by-this-test',
+            owner=None, detach_socket='/fixture/worker.sock')
+        authority = _authority(store, {})
+        authority.epoch, authority.sessions = epoch, {}
+        authority.pending_stops = {} if stop == 'none' else {
+            's': claimed.generation - (stop == 'stale')}
+        real_process = psutil.Process
+
+        def denied_process(pid=None):
+            if pid == held_worker.pid:
+                raise psutil.AccessDenied(pid)
+            return real_process(pid)
+
+        with monkeypatch.context() as inspection:
+            inspection.setattr(psutil, 'Process', denied_process)
+            await managed._settle_lost(authority, {'admission_id': claimed.admission_id}, {
+                'epoch': epoch, 'execution_id': scope.execution_id, 'generation': scope.generation,
+                'require_exit': True}, None)
+            await asyncio.sleep(0)
+            authority.pending_stops.pop('s', None)  # the ManagedExecutionUnknown cleanup
+        await asyncio.wait_for(authority._detached_hold_checks[scope.execution_id], 10)
+        row, record = authority.detached_resume_slots.pop('s')
+        latched = []
+
+        async def run_claimed(ref, live, row, resume):
+            latched.append(authority.pending_stops.get(ref.session_id))
+            return False
+
+        authority._stamp_claim, authority._run_claimed = (lambda *args: None), run_claimed
+        await detached._resume(authority, SessionRef('p', 's'), None, row, record)
+        assert latched == [claimed.generation if stop == 'matching' else None]
+    finally:
+        store.close()

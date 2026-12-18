@@ -693,6 +693,10 @@ async def _settle_lost(authority, row, scope, recording):
 
     def recheck(hold):
         if hold is not None and not authority.retiring and not getattr(authority.runner, '_draining', False):
+            # The failing drain clears its Stop latch next: a Stop the user already had accepted
+            # rides this local hold, so the same generation's reattach still delivers it.
+            if scope.get('require_exit') and authority.pending_stops.get(hold['target_session_id']) == hold['generation']:
+                hold = dict(hold, stop_generation=hold['generation'])
             authority.detached_hold_slots[hold['execution_id']] = hold
             schedule_unverified_checks(authority)
 

@@ -265,3 +265,7 @@ def test_mcp_stdio_child_withholds_another_servers_header_credential(isolated_ho
         monkeypatch.setitem(env_loader._SECRET_SOURCES, name, "vault")
     env = _build_safe_env(None)
     assert {k: env.get(k) for k in names} == {**dict.fromkeys(MCP_HEADER_REFS), "LOCAL_SERVER_TOKEN": SECRET}
+
+    explicit = _build_safe_env({"MCP_REMOTE_BEARER": "explicit"})
+    assert explicit["MCP_REMOTE_BEARER"] == "explicit"
+    assert "MCP_REMOTE_WORKSPACE_KEY" not in explicit

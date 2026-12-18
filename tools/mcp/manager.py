@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import logging
 import threading
@@ -928,6 +929,7 @@ def _find_parked_mcp_server(tool_name: str) -> Optional[tuple[Any, str, _conn.MC
     if not isinstance(tool_name, str) or not tool_name.startswith(MCP_TOOL_NAME_PREFIX):
         return None
     current_scope = _models._mcp_registry_scope()
+    profile_only = _parked_profile_fallback.get()
     from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
     missing_in_registry = registry.get_entry(tool_name) is None
     with _store.lock:
@@ -936,6 +938,9 @@ def _find_parked_mcp_server(tool_name: str) -> Optional[tuple[Any, str, _conn.MC
                 continue
             parked_names = getattr(srv, "_parked_tool_names", None)
             in_parked = isinstance(parked_names, (set, frozenset)) and tool_name in parked_names
+            if profile_only and _store.scope_keys.get(key, _key_scope(key)) != current_scope \
+                    and current_scope not in _store.tool_scopes.get(key, ()):
+                continue  # another session's private server: not this profile's, whatever None sees
             if current_scope is None or _store.scope_keys.get(key) == current_scope:
                 if in_parked:
                     return key, _key_name(key), srv
@@ -960,10 +965,26 @@ def _parked_tool_scope(tool_name: str):
     session does not own itself is the serving profile's (its own or one it adopted), so the
     profile scope decides; the session's own editor tools stay under the session (#143502)."""
     if _models._is_session_tool_scope(_models._mcp_registry_scope()) and _find_parked_mcp_server(tool_name) is None:
-        from tools.registry import session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
-
-        return session_tool_scope(None)
+        return _profile_parked_scope()
     return contextlib.nullcontext()
+
+
+# Set while a parked tool is matched under the profile on an editor turn's behalf: the profile's
+# own and adopted keys only. A single-profile scope is None, which otherwise sees every key, a
+# sibling editor session's private servers included.
+_parked_profile_fallback: contextvars.ContextVar = contextvars.ContextVar("mcp_parked_profile_fallback", default=False)
+
+
+@contextmanager
+def _profile_parked_scope():
+    from tools.registry import session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    token = _parked_profile_fallback.set(True)
+    try:
+        with session_tool_scope(None):
+            yield
+    finally:
+        _parked_profile_fallback.reset(token)
 
 
 def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[str]:

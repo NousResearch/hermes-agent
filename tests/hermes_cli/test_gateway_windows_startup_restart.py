@@ -95,12 +95,14 @@ def test_startup_entry_relaunches_75_under_a_rolling_cap_every_logon_shares(
     if damage == "broken decision launcher":
         script.with_name(script.stem + ".decide.vbs").write_text("this is not VBScript\r\n", encoding="utf-16")
     elif damage is not None and damage != "clock forward":
-        ledger.write_text(damage, encoding="ascii")
+        ledger.write_text(damage, encoding="ascii", newline="")  # the rows as written, CRLF and all
 
     done = [_chainer(entry).wait(timeout=90)]
     if damage == "clock forward":  # every recorded wall time an hour and more back, as after the jump
+        rows = ledger.read_text(encoding="ascii").splitlines()
+        assert len(rows) == 5 and all(rows)  # the five relaunches, one clean row each
         ledger.write_text("".join(f"{float(row.split()[0]) - 3700:.3f} {' '.join(row.split()[1:])}\r\n"
-                                  for row in ledger.read_text(encoding="ascii").splitlines()), encoding="ascii")
+                                  for row in rows), encoding="ascii", newline="")
     done += [_chainer(entry).wait(timeout=90) for _ in range(logons - 1)]
 
     assert _runs(runs) == ["run"] * runs_expected

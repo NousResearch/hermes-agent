@@ -874,9 +874,7 @@ async def resume_managed(authority, ref, row, record):
     from gateway.session_detached_workers import kill_recorded, reattach, resume_scope
     scope, worker = resume_scope(authority, record), None
     sid = ref.session_id
-    reattaching = getattr(authority, '_managed_reattaching', None)
-    if reattaching is None:
-        reattaching = authority._managed_reattaching = {}
+    reattaching = authority._managed_reattaching
     reattaching[sid] = False
     try:
         try:

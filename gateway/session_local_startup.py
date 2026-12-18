@@ -121,7 +121,7 @@ async def _prepare_operation(authority, schedule, initial):
         from gateway.session_detached_workers import read_hold_slots, read_resume_slots
         # The authority is still private. Guard each FIFO before a restored route can schedule it.
         authority.detached_resume_slots.update(await asyncio.to_thread(read_resume_slots, authority))
-        authority.detached_hold_slots = await asyncio.to_thread(read_hold_slots, authority)
+        authority.detached_hold_slots.update(await asyncio.to_thread(read_hold_slots, authority))
     # Compression adoption retains the expected-receipt and owner-epoch fences.
     await adopt_local_compressions(authority, tracked=not initial)
     from gateway.session_viewer_close import forget_finished_closes

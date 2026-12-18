@@ -210,13 +210,19 @@ _QUOTED_MANAGER = "\n".join([r"SOMEVAR=$'it\'s two words'", r"GUESTFISH_PS1=$'\\
 @pytest.mark.parametrize(("gateway", "refused"), [
     (_show(""), False),  # the gateway inherits the manager's decoded value: the old unit's own
     (_show("SOMEVAR=other"), True),  # the gateway unit's Environment= still wins over the manager
-], ids=["inherited", "unit-override"])
-def test_a_move_compares_the_managers_systemd_quoted_values_decoded(home, capsys, monkeypatch, gateway_unit,
+    (None, False),  # first install: no gateway unit yet, so the manager plus what `gateway install` writes
+], ids=["inherited", "unit-override", "first-install"])
+def test_a_move_compares_the_managers_systemd_quoted_values_decoded(home, capsys, monkeypatch, request,
                                                                     gateway, refused):
     _dotenv(home, _TEMPLATE)
     old = _show(f"HERMES_HOME={_installed(home)} \"SOMEVAR=it's two words\"")
-    monkeypatch.setattr(backends_host, "_systemctl",
-                        FakeSystemctl(_QUOTED_MANAGER, {"hermes-dashboard.service": old, gateway_unit: gateway}))
+    units = {"hermes-dashboard.service": old}
+    if gateway is None:
+        request.getfixturevalue("no_gateway_unit")
+        monkeypatch.setattr(SystemHost, "gateway_kind", lambda self: "systemd")  # a Mac would read a LaunchAgent
+    else:
+        units[request.getfixturevalue("gateway_unit")] = gateway
+    monkeypatch.setattr(backends_host, "_systemctl", FakeSystemctl(_QUOTED_MANAGER, units))
 
     code, out = _plan(RealUnitsHost(home, {}), capsys)
 

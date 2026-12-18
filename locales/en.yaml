@@ -1723,6 +1723,8 @@ slash:
     description: "Toggle YOLO mode (skip all dangerous command approvals)"
   approvals:
     description: "Show or set the persistent dangerous-command approval mode"
+  gate:
+    description: "Answer a decision-model pass: /gate ok|wrong <id>, /gate status"
   reasoning:
     description: "Manage reasoning effort and display"
   fast:

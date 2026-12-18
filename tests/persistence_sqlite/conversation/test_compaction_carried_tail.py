@@ -12,7 +12,7 @@ import sqlite3
 
 import pytest
 
-from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptRead, TranscriptView
+from persistence.conversation.messages import ConversationRequest, HeldCoverage, NewMessage, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import NewSession
 from tests.persistence_sqlite.conftest import store_for
 
@@ -169,3 +169,45 @@ def test_a_rewritten_carry_claims_only_what_the_compressor_rewrote(store, scope_
     assert _live(store) == expected_live
     display = _display(store)
     assert versions and all(text in display for text in versions)
+
+
+def test_repaired_replies_keep_separate_display_rows_across_compactions(backend, scope_a):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(SID, "test"))
+    messages = store.messages
+    messages.append(SID, NewMessage("user", "ping", timestamp=100.0))
+    messages.append(SID, NewMessage("assistant", "alpha", timestamp=101.0))
+    messages.append(SID, NewMessage("assistant", "bravo", timestamp=3701.0, display_metadata={"notice": "later"}))
+
+    def display(**page):
+        rows = messages.read_transcript(SID, TranscriptRead(view=TranscriptView.DISPLAY, **page))
+        return [(row.content, row.timestamp, row.display_metadata) for row in rows]
+
+    before = display()
+    assert [row[0] for row in before] == ["ping", "alpha", "bravo"]
+    for _ in range(2):
+        request = ConversationRequest(repair_alternation=True, include_row_ids=True)
+        tail = [NewMessage.from_live(m.as_openai_message()) for m in messages.read_conversation(SID, request)]
+        assert [m.content for m in tail] == ["ping", "alpha\nbravo"]
+        ids = tuple(i for m in tail for i in (m.repair_target, *m.absorbed_row_ids))
+        messages.compact(SID, tail, carried_tail_count=2, coverage=HeldCoverage(covered_ids=ids))
+        assert _live(store) == ["ping", "alpha\nbravo"]
+        assert display() == before
+        assert len(store.search.search_messages("bravo")) == 1
+        assert display(limit=1, latest=True) == before[-1:]
+        assert display(limit=1, latest=True, offset=1) == before[-2:-1]
+
+    messages.rewind_user_turn(SID, 0)
+    assert all(text == "ping" for text, _, _ in display())
+
+
+def test_rewritten_join_is_not_hidden_by_its_source_ids(store):
+    messages = store.messages
+    messages.append(SID, NewMessage("assistant", "another reply"))
+    first, second = _held(store, 2)
+    replacement = NewMessage("assistant", "edited", message_uid=first.message_uid, repair_target=first.repair_target,
+                             absorbed_message_uids=(second.message_uid,), absorbed_row_ids=(second.repair_target,))
+    messages.compact(SID, [replacement], carried_tail_count=1,
+                     coverage=HeldCoverage(covered_ids=(first.repair_target, second.repair_target)))
+    assert "edited" in _display(store)
+    assert "another reply" not in _display(store)

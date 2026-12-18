@@ -1,6 +1,7 @@
 """The rewind body run inside a write transaction."""
 
 
+from persistence.sqlite.conversation._store.compaction_display import rewind_repaired_replies
 from persistence.sqlite.conversation._store.sql_common import _placeholders
 from persistence.sqlite.conversation._store.messages import _active_transcript_counts, _check_transcript_write_guards, _insert_message_rows, _split_rewind_target
 from persistence.sqlite.conversation._store.messages_sql import _ACTIVE_IDS_SQL, _SET_COUNTERS_SQL
@@ -29,6 +30,7 @@ def rewind_in_transaction(holder, conn, session_id, target_message_id, *,
     ids = [r[0] for r in conn.execute("SELECT id FROM messages WHERE session_id = ? AND id >= ? AND active = 1",
                                      (session_id, target_message_id)).fetchall()]
     if ids:
+        rewind_repaired_replies(conn, session_id, target_message_id)
         conn.execute(f"UPDATE messages SET active = 0 WHERE id IN ({_placeholders(ids)})", ids)
     if replacement is not None:
         _insert_message_rows(holder, conn, session_id, [replacement])

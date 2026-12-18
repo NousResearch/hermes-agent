@@ -365,6 +365,10 @@ Provider and model changes remain a local draft until you click **Apply**. **Can
 
 Explore and preview the working directory without leaving the app — useful for following along as the agent reads, writes, and edits files. Set the initial project directory with `hermes desktop --cwd <path>` (or the `HERMES_DESKTOP_CWD` environment variable).
 
+### Pull requests in Review
+
+The **Review** pane lists the open pull requests in the project's GitHub repository that are yours to act on, using the GitHub CLI (`gh`) you are signed in with on this computer. Each pull request appears once, with every reason it is yours: **For you** (a review requested of you by name), **Your teams** (requested only through a team you are on), **Assigned** and **Yours** (you opened it). Pick one of those, **All** or **Pinned** from the menu beside the section title. Pins are kept on this computer for the agent you have selected; switching agent shows that agent's pins instead. Click a row to open it on GitHub. Projects on a remote machine show the list as unavailable, because the signed-in `gh` lives on this computer.
+
 ### Artifacts
 
 Preview links above the composer are session suggestions, not a task-completion checklist. Dismissing one keeps historical tool rows from bringing it back after navigation or reload. A new successful tool completion can offer the file again. Read-only file inspection and failed writes do not create suggestions. Files with the same name show enough directory context to distinguish them; dismissing a suggestion does not delete its file or transcript. Changing a `/goal` does not erase a conversation's artifacts.

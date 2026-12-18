@@ -287,7 +287,12 @@ describe('a mid-turn refresh against rows the window drew live (#162028)', () =>
       const window: ChatMessage[] = [
         ...settled(),
         { ...runningTurn('first')[0], id: 'user-first' },
-        { id: 'assistant-stopped', role: 'assistant', interrupted: true, parts: [{ type: 'text', text: 'partial' }] },
+        {
+          id: 'assistant-stopped',
+          role: 'assistant',
+          interrupted: true,
+          parts: [liveCall('stopped-call'), { type: 'text', text: 'partial' }]
+        },
         ...runningTurn('second')
       ]
       const merged = refresh(
@@ -300,6 +305,7 @@ describe('a mid-turn refresh against rows the window drew live (#162028)', () =>
         ]),
         window
       )
+      expect(toolCards(merged)).toContain('stopped-call')
       expect(merged.slice(-4).map(chatMessageText)).toEqual(['first', 'partial continued', 'second', 'working on it'])
     })
 
@@ -399,7 +405,7 @@ describe('a mid-turn refresh against rows the window drew live (#162028)', () =>
         const stream = runningTurn('continue')
         stream[1].parts.unshift(liveCall('one-call'))
         const queued = { ...stream[0], id: 'user-sub-next' }
-        const step = { ...narration(26, 'one-call'), content }
+        const step = { ...narration(26, 'one-call'), content, reasoning: 'thinking' }
         const tail = toChatMessages([...watched.slice(5), ...next, user(25, 'continue'), step, tool(27, 'one-call')])
         const merged = refresh(tail, [...settled(), ...stream, queued])
         for (const result of [merged, refresh(tail, merged)]) {
@@ -476,6 +482,20 @@ describe('a turn the page cut at its boundary keeps the window bubble (#162028)'
     const actual = merged.flatMap(m => m.parts).find(part => part.type === 'tool-call' && part.toolCallId === 'old-b-5')
 
     expect(actual).toMatchObject({ result: 'ok' })
+    expectEachCardOnce(merged, [...watched, ...next])
+  })
+
+  it('keeps call arguments and failure state when a refresh begins with its result', () => {
+    const live = watchedTurn(watched, 'old-b', true)
+    live[1].parts = live[1].parts.map(part =>
+      part.type === 'tool-call' && part.toolCallId === 'old-b-2' ? { ...part, isError: true } : part
+    )
+    const tail = toChatMessages([...watched.slice(6), ...next])
+    const merged = graftRefreshedTailOntoBackfill(tail, [...live, ...toChatMessages(next)])
+    const call = merged.flatMap(m => m.parts).find(part => part.type === 'tool-call' && part.toolCallId === 'old-b-2')
+
+    expect(call).toMatchObject({ args: { command: 'echo' }, isError: true })
+    expect(call).not.toHaveProperty('unpairedStoredToolResult', true)
     expectEachCardOnce(merged, [...watched, ...next])
   })
 

@@ -315,11 +315,24 @@ export function withStoredToolResults(live: ChatMessage, stored: ChatMessage): C
 
     const fresh = completed.get(part.toolCallId)
 
-    if (!fresh || (part.result !== undefined && fresh.resultTruncated)) {
+    if (!fresh || (part.result !== undefined && !part.resultTruncated)) {
       return part
     }
 
-    return fresh
+    // The first row can be just a result. Its placeholder arguments and
+    // inferred status must never replace the call the window actually saw.
+    return {
+      ...part,
+      completedAt: fresh.completedAt ?? part.completedAt,
+      isError: part.isError || fresh.isError,
+      result: fresh.result,
+      storedResultToolName: fresh.storedResultToolName ?? fresh.toolName,
+      toolResultMetadata: fresh.toolResultMetadata,
+      resultRowId: fresh.resultRowId,
+      resultTruncated: fresh.resultTruncated,
+      resultBytes: fresh.resultBytes,
+      resultChars: fresh.resultChars
+    }
   })
 
   return { ...live, parts }

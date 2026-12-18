@@ -186,7 +186,7 @@ async def operation(authority, name, params, actor=None):
             # nonce the firer just wrote beside it, so a remote owner (or a stale marker) never matches.
             from cron.scheduler_authority import journal_path
             try:
-                nonce = journal_path(params['job_id'], params['request_id']).with_suffix('.pregate').read_text(encoding='utf-8')
+                nonce = journal_path(params['job_id'], params['request_id']).with_suffix('.pregate').read_text(encoding='utf-8-sig')
             except OSError:
                 nonce = ''
             if nonce:

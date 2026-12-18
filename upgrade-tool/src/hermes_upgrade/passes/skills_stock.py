@@ -12,6 +12,7 @@ from hermes_upgrade.engine.api import StepContext
 from hermes_upgrade.lib.writers.text import manifest
 from hermes_upgrade.passes.api import Binding, Member
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.scoped_write import stage
 from hermes_upgrade.passes.skills_stock_memory import Memory, State, load
 from hermes_upgrade.routines import skills_clean_bundled_provenance
 
@@ -22,7 +23,7 @@ VARIANTS = skills_clean_bundled_provenance.VARIANTS
 def open_work(
     ctx: StepContext, member: Member, write: bool, machine: Machine
 ) -> Iterator[tuple[dict, Memory]]:
-    yield load(ctx.target, member.home, member.key, machine)
+    yield load(ctx, member.home, member.key, machine)
 
 
 def save(work: dict[str, str], state: State, stopped: bool) -> None:
@@ -31,14 +32,10 @@ def save(work: dict[str, str], state: State, stopped: bool) -> None:
     image = manifest(
         state.target, work, platform=state.machine.platform, old=state.extra.mode, umask=state.machine.umask
     )
-    # v1.0.2 tools/skills_sync.py:162-170 catches writer failures. Discard a partial stage;
-    # only catch I/O here, not engine policy errors or a later transaction commit failure.
-    try:
-        state.home.write_bytes(state.key, image.data)
-        if image.mode is not None:
-            state.home.chmod(state.key, image.mode)
-    except OSError:
-        state.home.discard(state.key)
+    # v1.0.2 tools/skills_sync.py:162-170 catches writer failures. Drop only this write's stage (an
+    # earlier pass's staged manifest is put back, passes/scoped_write.py; SK03); only catch I/O here,
+    # not engine policy errors or a later transaction commit failure.
+    if stage(state.home, state.key, image.data, image.mode) is not None:
         state.hold("H06", f"{state.key}: Manifest replacement failed.")
 
 

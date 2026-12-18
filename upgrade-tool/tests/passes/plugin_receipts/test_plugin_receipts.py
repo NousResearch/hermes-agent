@@ -75,6 +75,19 @@ def image(metadata) -> bytes:
     return (json.dumps(metadata, indent=2, sort_keys=True) + "\n").encode()
 
 
+@pytest.fixture
+def symlinks(tmp_path: Path) -> None:
+    # Same probe as tests/preflight/conftest.py: a standard Windows user cannot create symlinks.
+    if "symlinks" in os.environ.get("HERMES_UPGRADE_TEST_DISABLE", "").split(","):
+        pytest.skip("symlinks disabled by test override")
+    link = tmp_path / "probe-link"
+    try:
+        link.symlink_to("absent")
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"cannot create symlinks here: {exc}")
+    link.unlink()
+
+
 def snapshot(root: Path) -> dict:
     return {
         p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns)
@@ -131,13 +144,85 @@ def test_coercions_and_other_keys(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "raw", [b"[]", b"{", b"", b"null"], ids=["array", "truncated", "empty", "null"]
+    "raw,detail",
+    [(b"[]", "not a JSON object"), (b"{", "not valid JSON"), (b"", "not valid JSON"),
+     (b"null", "not a JSON object")],
+    ids=["array", "truncated", "empty", "null"],
 )
-def test_unreadable_sidecar_converts_nothing(tmp_path, raw):
+def test_unreadable_sidecar_is_reported_and_kept(tmp_path, raw, detail):
+    # SK07: the release's reader raises PluginOperationError and every lookup answers None
+    # (v1.0.2 hermes_cli/plugins_cmd_git.py:38-49, plugins_cmd_catalog.py:107-110): kept and reported.
     sidecar(tmp_path, None, dirs=["p"], raw=raw)
     before = snapshot(tmp_path)
-    assert execute(tmp_path)[0] == [True]
+    skipped, owed = execute(tmp_path, owed=1)
+    assert skipped == [False] and detail in owed[0].message and "Left as it is" in owed[0].message
+    assert (owed[0].home, owed[0].kind) == ("root", "damaged")
     assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b'{"n": ' + b"9" * 5000 + b"}", b'{"d": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"],
+    ids=["oversized-integer", "too-deep"],
+)
+def test_parser_rejection_is_scoped_to_its_sidecar(tmp_path, raw):
+    # SK07 / owner rule 3A: a plain ValueError (integer digit limit) or RecursionError from the
+    # parser is damage to this receipt: reported and kept; the healthy profile receipt still nests.
+    sidecar(tmp_path, None, dirs=["p"], raw=raw)
+    profile = tmp_path / "profiles/a"
+    path = sidecar(profile, {"p": FLAT}, dirs=["p"])
+    before = snapshot(tmp_path / "plugins")
+    skipped, owed = execute(tmp_path, owed=1)
+    assert skipped == [False, False] and (owed[0].home, owed[0].kind) == ("root", "damaged")
+    assert "not valid JSON" in owed[0].message
+    assert snapshot(tmp_path / "plugins") == before
+    assert path.read_bytes() == image({"p": NESTED})
+
+
+def test_directory_at_sidecar_path_is_reported(tmp_path):
+    (tmp_path / KEY).mkdir(parents=True)
+    (tmp_path / "plugins/p").mkdir()
+    _, owed = execute(tmp_path, owed=1)
+    assert "a directory" in owed[0].message and (tmp_path / KEY).is_dir()
+
+
+def test_absent_and_dangling_sidecar_are_silent(tmp_path, symlinks):
+    (tmp_path / "plugins/p").mkdir(parents=True)
+    assert execute(tmp_path)[0] == [True]
+    (tmp_path / KEY).symlink_to("missing.json")
+    assert execute(tmp_path)[0] == [True]
+    assert (tmp_path / KEY).is_symlink() and not (tmp_path / KEY).exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this platform")
+@pytest.mark.parametrize("linked", [False, True], ids=["fifo", "link-to-fifo"])
+def test_special_sidecar_is_reported_without_opening(tmp_path, linked):
+    (tmp_path / "plugins/p").mkdir(parents=True)
+    fifo = tmp_path / ("fifo" if linked else KEY)
+    os.mkfifo(fifo)  # opening it for reading would block the run
+    if linked:
+        (tmp_path / KEY).symlink_to(fifo)
+    _, owed = execute(tmp_path, owed=1)
+    assert "not a regular file" in owed[0].message and fifo.is_fifo()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a backslash is a separator in Windows file names")
+def test_unaddressable_plugin_name_is_kept_and_reported(tmp_path):
+    # SK06: a legal POSIX directory name the engine's portable path policy rejects. The release can
+    # reach its record (v1.0.2 hermes_cli/plugins_cmd.py:747-759); the tool keeps and reports it and
+    # still nests the addressable sibling, without rolling the migration back.
+    path = sidecar(tmp_path, {"local\\name": FLAT, "next": FLAT}, dirs=["local\\name", "next"])
+    skipped, owed = execute(tmp_path, owed=1)
+    assert skipped == [False] and "cannot address" in owed[0].message
+    assert path.read_bytes() == image({"local\\name": FLAT, "next": NESTED})
+
+
+def test_inadmissible_metadata_only_key_is_unreachable(tmp_path):
+    # No entry of that name: no lookup reaches the record, nothing is uncertain.
+    path = sidecar(tmp_path, {"local\\name": FLAT, "c:x": FLAT, "next": FLAT}, dirs=["next"])
+    assert execute(tmp_path)[0] == [False]
+    assert path.read_bytes() == image({"local\\name": FLAT, "c:x": FLAT, "next": NESTED})
+    assert execute(tmp_path)[0] == [True]
 
 
 def test_bom_is_accepted_and_dropped(tmp_path):
@@ -153,7 +238,7 @@ def test_undecodable_sidecar_is_reported_and_kept(tmp_path):
     assert "not UTF-8" in owed[0].message and snapshot(tmp_path) == before
 
 
-def test_symlinked_sidecar_with_work_is_reported(tmp_path):
+def test_symlinked_sidecar_with_work_is_reported(tmp_path, symlinks):
     real = put(tmp_path, "elsewhere.json", json.dumps({"p": FLAT}).encode())
     (tmp_path / "plugins/p").mkdir(parents=True)
     (tmp_path / KEY).symlink_to(real)

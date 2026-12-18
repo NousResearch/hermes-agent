@@ -86,11 +86,14 @@ def _cleaned(work: dict[str, str], state: State) -> set[str]:
     return removed
 
 
+# A ValueError is a native entry name the engine's portable path policy cannot address (e.g. a POSIX
+# backslash): its skill name is unknowable, so it may retain any candidate; the manifest is kept whole
+# and reported (SK06).
 # Original: a failed enumeration must reach the action for scoped reporting.
 def pending(work: dict[str, str], state: State) -> bool:
     try:
         return bool(state.extra.error or _cleaned(work, state))
-    except OSError:
+    except OSError, ValueError:
         return True
 
 
@@ -100,4 +103,6 @@ def run(work: dict[str, str], state: State) -> None:
         cleaned = _cleaned(work, state)
     except OSError:
         state.stop("H06", f"{state.key}: Cannot enumerate active or archived skills.")
+    except ValueError:
+        state.stop("H06", f"{state.key}: A skill entry name the tool cannot address may keep any entry.")
     apply(work, state, cleaned)

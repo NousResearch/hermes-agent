@@ -147,6 +147,82 @@ def test_unproved(tmp_path, cause):
     assert p.stat() == before
 
 
+@pytest.mark.parametrize("profile_env", [b"HERMES_BUNDLED_SKILLS=\n", b"", None])
+def test_process_override_reaches_every_home(tmp_path, profile_env):
+    # SK02: each profile's sync is a child with the update process's environment and only a new
+    # HERMES_HOME (v1.0.2 hermes_cli/update_cmd_maint.py:1076-1088, profiles.py:1458-1475); a profile's
+    # own (empty) dotenv value cannot cancel the process override. Both manifests are kept.
+    root_manifest = file(tmp_path, data=b"vanished:drop\n")
+    profile = tmp_path / "profiles/p"
+    profile_manifest = file(profile, data=b"vanished:drop\n")
+    if profile_env is not None:
+        file(profile, ".env", profile_env)
+    reporter = Mock(spec=api.Reporter)
+    machine = replace(Machine.current(), umask=0o027, platform=POSIX, managed_file=lambda name: None,
+                      hermes_env=lambda name: "other-bundle" if name == "HERMES_BUNDLED_SKILLS" else None)
+    reg = Registry(PLANS, plan.PASSES, {PASS: replace(BINDING, machine=machine)}, VARIANTS)
+    installation = discover(tmp_path)
+    result = run(installation, [api.Migration("1.0.1", "1.0.2", reg.steps("1.0.2"))], reporter=reporter,
+                 evidence=detect(installation))
+    assert sorted(o.home for o in result.owed) == ["profile:p", "root"]
+    assert root_manifest.read_bytes() == profile_manifest.read_bytes() == b"vanished:drop\n"
+
+
+@pytest.mark.parametrize("carrier", ["root", "p", "q"])
+def test_override_in_any_home_reaches_every_home(tmp_path, carrier):
+    # SK02 ruling (the review's sibling-launch witness): the launch home is unknown, so an override
+    # bound only in one named profile's dotenv may be the update process's for every home. All three
+    # manifests are kept and reported, not only the carrier's.
+    homes = {"root": tmp_path, "p": tmp_path / "profiles/p", "q": tmp_path / "profiles/q"}
+    manifests = [file(home, data=b"vanished:keep-until-inventory-known\n") for home in homes.values()]
+    file(homes[carrier], ".env", b"HERMES_BUNDLED_SKILLS=selected-bundle\n")
+    reporter = Mock(spec=api.Reporter)
+    machine = replace(Machine.current(), umask=0o027, platform=POSIX, managed_file=lambda name: None,
+                      hermes_env=lambda name: None)
+    reg = Registry(PLANS, plan.PASSES, {PASS: replace(BINDING, machine=machine)}, VARIANTS)
+    installation = discover(tmp_path)
+    result = run(installation, [api.Migration("1.0.1", "1.0.2", reg.steps("1.0.2"))], reporter=reporter,
+                 evidence=detect(installation))
+    assert sorted(o.home for o in result.owed) == ["profile:p", "profile:q", "root"]
+    assert all("H06" in o.message for o in result.owed)
+    assert all(m.read_bytes() == b"vanished:keep-until-inventory-known\n" for m in manifests)
+
+
+@pytest.mark.parametrize("value", [b"' '", b""], ids=["blank", "empty"])
+def test_blank_skills_selector_is_stock(tmp_path, value):
+    # v1.0.2 hermes_constants.py:691-708 strips the selector: a blank value in a home's dotenv selects
+    # the stock bundle; the cleanup proceeds in every home.
+    file(tmp_path, ".env", b"HERMES_BUNDLED_SKILLS=" + value + b"\n")
+    manifest = file(tmp_path / "profiles/p", data=b"vanished:drop\n")
+    assert execute(tmp_path) == [True, False]  # root: no manifest; the profile's is cleaned
+    assert manifest.read_bytes() == b""
+
+
+def test_root_dotenv_override_reaches_profiles(tmp_path):
+    # The launch home's dotenv is applied to the update process; the root's may be that home.
+    file(tmp_path, ".env", b"HERMES_BUNDLED_SKILLS=other\n")
+    file(tmp_path)
+    profile_manifest = file(tmp_path / "profiles/p")
+    reporter = Mock(spec=api.Reporter)
+    machine = replace(Machine.current(), umask=0o027, platform=POSIX, managed_file=lambda name: None,
+                      hermes_env=lambda name: None)
+    reg = Registry(PLANS, plan.PASSES, {PASS: replace(BINDING, machine=machine)}, VARIANTS)
+    installation = discover(tmp_path)
+    result = run(installation, [api.Migration("1.0.1", "1.0.2", reg.steps("1.0.2"))], reporter=reporter,
+                 evidence=detect(installation))
+    assert len(result.owed) == 2 and profile_manifest.read_bytes() == b"gone:x\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a backslash is a separator in Windows file names")
+def test_unaddressable_skill_folder_keeps_the_manifest(tmp_path):
+    # SK06: a legal POSIX folder name the engine cannot address may declare any skill name
+    # (v1.0.2 tools/skills_sync.py:90-100,441-449 scans it); keep the manifest and report, no rollback.
+    p = file(tmp_path, data=b"vanished:drop\n")
+    file(tmp_path, "skills/dir\\name/SKILL.md", b"---\nname: unrelated\n---\n")
+    assert execute(tmp_path, debt=True) == [False]
+    assert p.read_bytes() == b"vanished:drop\n"
+
+
 def test_levels_and_held_profile(tmp_path):
     p = file(tmp_path)
     before = snapshot(p)

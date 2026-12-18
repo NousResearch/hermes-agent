@@ -56,6 +56,19 @@ def put(root: Path, rel: str, data: bytes) -> Path:
     return path
 
 
+@pytest.fixture
+def symlinks(tmp_path: Path) -> None:
+    # Same probe as tests/preflight/conftest.py: a standard Windows user cannot create symlinks (SK09).
+    if "symlinks" in os.environ.get("HERMES_UPGRADE_TEST_DISABLE", "").split(","):
+        pytest.skip("symlinks disabled by test override")
+    link = tmp_path / "probe-link"
+    try:
+        link.symlink_to("absent")
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"cannot create symlinks here: {exc}")
+    link.unlink()
+
+
 def snapshot(root: Path) -> dict:
     return {
         p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns)
@@ -152,7 +165,7 @@ def test_unwritable_object_keeps_the_only_copy(tmp_path):
     assert snapshot(tmp_path) == before and not (tmp_path / NEW).exists()
 
 
-def test_dangling_destination_link_is_reported(tmp_path):
+def test_dangling_destination_link_is_reported(tmp_path, symlinks):
     put(tmp_path, OLD, b"{}")
     (tmp_path / NEW).symlink_to("nowhere")
     _, owed = execute(tmp_path, "0.21.5", owed=1)

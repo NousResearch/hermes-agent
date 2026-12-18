@@ -1659,9 +1659,13 @@ def _register_connected_into_current_scope(servers: dict) -> int:
     if scope is None:
         return 0
 
+    # A session tool scope owns the editor's servers. The profile's config is not their allowlist
+    # (the session's frozen manifest is), so a pass that connects a profile server leaves them alone.
+    session_owned = _models._is_session_tool_scope(scope)
     with _store.lock:
         omitted = {_key_name(key) for key, scopes in _store.tool_scopes.items()
-                   if scope in scopes and _key_name(key) not in servers}
+                   if scope in scopes and _key_name(key) not in servers
+                   and not (session_owned and _key_scope(key) == scope)}
         foreign = {_key_name(key) for key in _store.servers if _key_scope(key) != scope}
     from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
     with _owner_secret_scope():
@@ -1698,6 +1702,10 @@ def _register_connected_into_current_scope(servers: dict) -> int:
             continue
         with _store.lock:
             if _server_key(name, scope, current=False) in _store.servers:
+                continue
+            if session_owned and _resolve_server_key(name, scope, current=False) in _store.servers:
+                # The serving profile's own connection: a session tool scope reaches it directly
+                # (``_resolve_server_key``), so there is nothing to adopt and nothing to leave behind.
                 continue
             shared = [(key, live) for key, live in _store.servers.items()
                       if _key_name(key) == name and getattr(live, "session", None) is not None

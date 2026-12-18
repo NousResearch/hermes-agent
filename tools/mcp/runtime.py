@@ -767,6 +767,13 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     from tools.mcp import handlers as _registration  # health: allow PLC0415 -- avoid registration<->runtime cycle
     from tools.mcp import transport as _config  # health: allow PLC0415 -- avoid config<->runtime cycle
     from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid discovery<->runtime cycle
+    from tools.registry import current_session_tool_scope, session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    if current_session_tool_scope() is not None:
+        # config.yaml lists the profile's servers. A session tool scope owns only the editor's
+        # servers, which are never in it: reconcile the profile, not the session (#143502).
+        with session_tool_scope(None):
+            return reconcile_mcp_servers_with_config()
 
     with _discovery._owner_secret_scope():
         servers = _config._load_mcp_config()

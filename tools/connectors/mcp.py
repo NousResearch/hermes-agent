@@ -304,7 +304,10 @@ def _register_connected(runner: _Runner, target: Target, name: str, *, reconcile
         else:
             from tools.connectors.mcp_oauth import server_mutation_guard  # health: allow PLC0415 -- avoid mcp<->mcp_oauth startup import
 
-            with server_mutation_guard(name):
+            from tools.registry import session_tool_scope  # health: allow PLC0415 -- avoid connectors<->registry startup import
+
+            # Under the profile, as ``reconcile_and_register_server`` does: never under a session tool scope.
+            with server_mutation_guard(name), session_tool_scope(None):
                 config = _load_mcp_config().get(name)
                 if not isinstance(config, dict) or config.get("enabled", True) is False:
                     raise RuntimeError(f"no enabled MCP configuration for '{name}'")

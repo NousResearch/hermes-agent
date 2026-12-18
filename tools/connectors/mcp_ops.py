@@ -134,7 +134,12 @@ def reconcile_and_register_server(name: str) -> bool:
     from tools.mcp.runtime import reconcile_mcp_servers_with_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
     from tools.mcp.transport import _load_mcp_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
-    with server_mutation_guard(name):
+    from tools.registry import session_tool_scope  # health: allow PLC0415 -- avoid connectors<->registry startup import
+
+    # A config server belongs to the profile. Connected under a session tool scope it would be a
+    # second connection that closes with the session, and the editor's servers would be judged
+    # against config.yaml.
+    with server_mutation_guard(name), session_tool_scope(None):
         diff = reconcile_mcp_servers_with_config()
         current = _load_mcp_config().get(name)
         if not isinstance(current, dict) or current.get("enabled", True) is False:

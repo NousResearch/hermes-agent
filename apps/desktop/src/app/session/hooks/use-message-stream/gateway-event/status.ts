@@ -16,6 +16,7 @@ import {
   type NoticeOwner,
   showAgentNotice
 } from '@/store/agent-notices'
+import { recordRefineOutcome } from '@/store/chat-review'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting, setSessionCompacting, takeCompressDeferred } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
@@ -314,6 +315,11 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     const text = coerceGatewayText(payload?.text)
       .trim()
       .replace(/^[^\p{L}\p{N}]+/u, '')
+
+    // A user-asked /refine also says how it ended (Settings › Memory Layers › Review this chat).
+    if (sessionId && !event.replayed) {
+      recordRefineOutcome(sessionId, (payload as { refine?: unknown } | undefined)?.refine)
+    }
 
     if (text && sessionId) {
       // Keyed by the frame, not the clock: a second copy of this event keeps its one row.

@@ -28,5 +28,36 @@ export const frMemoryLayers: MemoryLayersTranslations = {
   off: 'Désactivée',
   onlyFile: file => `${file} uniquement`,
   builtinDesc:
-    'MEMORY.md et USER.md sont la mémoire propre de Hermes, indépendante de tout fournisseur externe. Les deux sont chargés dans les sessions par défaut ; les interrupteurs mémoire et profil utilisateur dans Réglages › Mémoire et contexte désactivent chacun. Un fournisseur s’ajoute à cette couche ; il ne la remplace jamais.'
+    'MEMORY.md et USER.md sont la mémoire propre de Hermes, indépendante de tout fournisseur externe. Les deux sont chargés dans les sessions par défaut ; les interrupteurs mémoire et profil utilisateur dans Réglages › Mémoire et contexte désactivent chacun. Un fournisseur s’ajoute à cette couche ; il ne la remplace jamais.',
+  reviewChat: {
+    title: 'Revoir cette discussion',
+    action: 'Revoir cette discussion',
+    running: 'Revue en cours…',
+    untitled: 'Discussion sans titre',
+    noChatDesc:
+      'Ouvrez d’abord une discussion. Une revue lit une discussion ; elle ne reconstruit pas la mémoire à partir des autres.',
+    scopeDesc: title =>
+      `Lit uniquement « ${title} » avec le modèle de revue configuré. Les autres discussions ne sont pas lues.`,
+    lastReview: 'Dernière revue',
+    readMessages: count => `${count} messages de cette discussion lus`,
+    pendingDesc: 'En cours en arrière-plan. Rien n’est enregistré avant la fin.',
+    notStartedDesc: 'La revue n’a pas démarré.',
+    failedDesc: error => `Échec : ${error}. Rien n’a été modifié.`,
+    unknownError: 'le modèle de revue a renvoyé une erreur',
+    stoppedDesc: 'Arrêtée car un nouveau tour a commencé. Rien d’autre n’a été modifié.',
+    unchangedDesc: 'Terminée : rien dans cette discussion ne méritait d’être enregistré. La mémoire est inchangée.',
+    savedDesc: count =>
+      `${count === 1 ? '1 modification enregistrée' : `${count} modifications enregistrées`}. Les nouvelles discussions les chargent ; celles ouvertes gardent leur mémoire de départ.`,
+    stagedDesc: count =>
+      `${count === 1 ? '1 modification attend' : `${count} modifications attendent`} votre approbation (/memory pending ou /skills pending). Inactive tant qu’elle n’est pas approuvée.`,
+    state: {
+      pending: 'En cours',
+      not_started: 'Non démarrée',
+      failed: 'Échec',
+      stopped: 'Arrêtée',
+      unchanged: 'Aucun changement',
+      saved: 'Enregistré',
+      staged: 'À approuver'
+    }
+  }
 }

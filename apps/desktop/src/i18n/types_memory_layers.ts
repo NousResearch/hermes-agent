@@ -27,4 +27,33 @@ export interface MemoryLayersTranslations {
   off: string
   onlyFile: (file: string) => string
   builtinDesc: string
+  /** "Review this chat": `/refine` of the open chat only, and how that review ended. */
+  reviewChat: {
+    title: string
+    action: string
+    running: string
+    untitled: string
+    noChatDesc: string
+    /** `title` names the chat the review reads. */
+    scopeDesc: (title: string) => string
+    lastReview: string
+    readMessages: (count: number) => string
+    pendingDesc: string
+    notStartedDesc: string
+    failedDesc: (error: string) => string
+    unknownError: string
+    stoppedDesc: string
+    unchangedDesc: string
+    savedDesc: (count: number) => string
+    stagedDesc: (count: number) => string
+    state: {
+      pending: string
+      not_started: string
+      failed: string
+      stopped: string
+      unchanged: string
+      saved: string
+      staged: string
+    }
+  }
 }

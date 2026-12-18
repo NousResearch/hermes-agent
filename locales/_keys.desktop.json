@@ -5403,6 +5403,7 @@
     "settings.gateway.signInWith",
     "settings.gateway.signOut",
     "settings.gateway.signOutFailed",
+    "settings.gateway.signOutUnconfirmed",
     "settings.gateway.signedIn",
     "settings.gateway.signedOutMessage",
     "settings.gateway.signedOutTitle",

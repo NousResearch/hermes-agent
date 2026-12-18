@@ -5121,6 +5121,22 @@ export const frOverrides = {
           questionNamed: title => `Compacter « ${title} » en un résumé ?`,
           working: 'Compaction…'
         },
+        memory: {
+          changed: 'Modifiée',
+          entries: n => `${n} ${n === 1 ? 'entrée' : 'entrées'}`,
+          freshChat: 'Démarrer un nouveau chat',
+          loading: 'Vérification de la mémoire…',
+          none: 'Aucune',
+          notes: 'Notes de l’agent',
+          now: value => `maintenant ${value}`,
+          profile: 'Profil utilisateur',
+          same: 'À jour',
+          staleHint: 'La mémoire a changé après son chargement dans ce chat. Ce chat garde ce qu’il a chargé ; un nouveau chat charge la mémoire actuelle.',
+          title: 'Mémoire de ce chat',
+          unavailable: 'L’état de la mémoire n’est pas disponible pour le moment',
+          unknown: 'Non enregistrée',
+          unknownHint: 'Ce chat n’a pas encore enregistré quelle mémoire il a chargée.'
+        },
         empty: 'Aucune donnée de contexte pour le moment',
         loading: 'Chargement du détail…',
         percentFull: percent => `${percent}% plein`,

@@ -17,7 +17,7 @@ from functools import partial
 from pathlib import Path
 
 from gateway.session_busy_controls import authorize
-from gateway.session_tui_reads import context_breakdown
+from gateway.session_tui_reads import context_breakdown, memory_snapshot
 from persistence.core.errors import AuthorityRefusal
 from hermes_cli.profile_env import invalidate_env_file_cache
 
@@ -32,6 +32,7 @@ def handlers(connection):
             'rollback.restore': partial(rollback, connection, kind='restore'),
             'rollback.session_diff': partial(rollback, connection, kind='session_diff'),
             'session.context_breakdown': partial(context_breakdown, connection),
+            'session.memory_snapshot': partial(memory_snapshot, connection),
             'session.history': partial(session_history, connection)}
 
 

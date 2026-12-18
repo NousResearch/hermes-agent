@@ -5097,6 +5097,22 @@ export const esOverrides = {
           questionNamed: title => `¿Compactar «${title}» en un resumen?`,
           working: 'Compactando…'
         },
+        memory: {
+          changed: 'Cambiada',
+          entries: n => `${n} ${n === 1 ? 'entrada' : 'entradas'}`,
+          freshChat: 'Iniciar un chat nuevo',
+          loading: 'Comprobando memoria…',
+          none: 'Ninguna',
+          notes: 'Notas del agente',
+          now: value => `ahora ${value}`,
+          profile: 'Perfil de usuario',
+          same: 'Al día',
+          staleHint: 'La memoria cambió después de que este chat la cargara. Este chat conserva lo que cargó; un chat nuevo carga la memoria actual.',
+          title: 'Memoria en este chat',
+          unavailable: 'El estado de la memoria no está disponible ahora',
+          unknown: 'Sin registrar',
+          unknownHint: 'Este chat aún no ha registrado qué memoria cargó.'
+        },
         empty: 'Aún no hay datos de contexto',
         loading: 'Cargando desglose…',
         percentFull: percent => `${percent}% lleno`,

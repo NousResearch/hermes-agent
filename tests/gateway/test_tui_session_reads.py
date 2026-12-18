@@ -300,3 +300,106 @@ async def test_context_breakdown_follows_an_in_place_row_rewrite(owner, monkeypa
     assert db.messages.set_user_message_content(stored, row_id, expanded) is True
     after = await owner.call('session.context_breakdown', session_id=sid)
     assert after['estimated_total'] == len(expanded) > before['estimated_total']
+
+
+@pytest.mark.asyncio
+async def test_memory_snapshot_reports_the_chats_loaded_version_without_content(owner):
+    """LIFE-027: ``session.memory_snapshot`` compares the memory blocks in the chat's stored prompt with
+    what a new chat would load now. No stored prompt is ``unknown`` (never empty); a later correction on
+    disk marks the chat stale while its prompt keeps the old version; no memory text crosses the wire."""
+    sid = (await owner.call('session.create', request_id='r', source='cli', cwd=str(owner.workdir)))['session_id']
+    unknown = await owner.call('session.memory_snapshot', session_id=sid)
+    assert unknown['state'] == 'unknown' and {s['status'] for s in unknown['scopes']} == {'unknown'}
+    assert unknown['scopes'][0]['chat'] == {'loaded': 'unknown', 'entries': None, 'chars': None, 'fingerprint': None}
+
+    memories = owner.home / 'memories'
+    memories.mkdir(exist_ok=True)
+    (memories / 'USER.md').write_text('Lives in Portland\n§\nPrefers metric')
+    from tools.memory_tool import load_on_disk_store
+    prompt = 'You are Hermes.\n\n' + load_on_disk_store().format_for_system_prompt('user') + '\n\nConversation started'
+    from gateway.session_tui_reads import _stored_id
+    owner.authority.persistence.sessions.update_system_prompt(
+        _stored_id(owner.authority, SimpleNamespace(session_id=sid)), prompt)
+    same = await owner.call('session.memory_snapshot', session_id=sid)
+    user = same['scopes'][1]
+    assert same['state'] == 'known' and not same['stale'] and user['status'] == 'same'
+    assert user['chat']['entries'] == 2 and same['scopes'][0]['chat']['loaded'] == 'none'
+
+    (memories / 'USER.md').write_text('Lives in Seattle\n§\nPrefers metric')
+    changed = await owner.call('session.memory_snapshot', session_id=sid)
+    user = changed['scopes'][1]
+    assert changed['stale'] and changed['fresh_chat_recommended'] and user['status'] == 'changed'
+    assert user['chat'] == same['scopes'][1]['chat'] and user['current']['fingerprint'] != user['chat']['fingerprint']
+    assert not any(word in repr(changed) for word in ('Portland', 'Seattle', 'metric'))
+
+
+def _memory_prompt(user_text):
+    from tools.memory_tool import load_on_disk_store
+    return 'You are Hermes.\n\n' + load_on_disk_store().format_for_system_prompt('user') + '\n\nConversation started'
+
+
+@pytest.mark.asyncio
+async def test_memory_snapshot_after_new_reads_the_receipts_current_chat_on_gateway_and_cli(owner, monkeypatch, capsys):
+    """After ``/new`` the chat's receipt names a fresh row: both the gateway read and ``hermes memory
+    snapshot <id>`` compare that row's prompt, not the abandoned one still stored under the creation id."""
+    import json
+    from gateway.session_tui_reads import _stored_id
+    from hermes_cli.main_agent_cmds import _cmd_memory_snapshot
+    memories = owner.home / 'memories'
+    memories.mkdir(exist_ok=True)
+    (memories / 'USER.md').write_text('Lives in Portland')
+    old_prompt = _memory_prompt('Portland')
+    (memories / 'USER.md').write_text('Lives in Seattle')
+    sid = (await owner.call('session.create', request_id='r', source='cli', cwd=str(owner.workdir)))['session_id']
+    db = owner.authority.persistence
+    db.sessions.update_system_prompt(_stored_id(owner.authority, SimpleNamespace(session_id=sid)), old_prompt)
+    fresh = owner.authority.runner.session_store.reset_session(owner.authority.sessions[sid].route)
+    assert _stored_id(owner.authority, SimpleNamespace(session_id=sid)) == fresh.session_id != sid
+    db.sessions.update_system_prompt(fresh.session_id, _memory_prompt('Seattle'))
+
+    gateway = await owner.call('session.memory_snapshot', session_id=sid)
+    monkeypatch.setenv('HERMES_HOME', str(store_location(db.scope).resolve().parent))
+    assert _cmd_memory_snapshot(SimpleNamespace(session=sid, json=True)) == 0
+    cli = json.loads(capsys.readouterr().out)
+    assert cli['session_id'] == sid
+    for receipt in (gateway, cli):
+        assert receipt['state'] == 'known' and not receipt['stale'], receipt
+        assert receipt['scopes'][1]['status'] == 'same'
+
+
+@pytest.mark.asyncio
+async def test_memory_snapshot_reads_an_old_unadopted_row_only_for_its_native_reader(tmp_path, monkeypatch):
+    """An old local row (no receipt, no route) the picker lists reads at its compression tip without being
+    adopted; a remote reader the picker does not offer it to gets ``session.transcript``'s ``not_found``."""
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from tests.gateway.test_session_stored_reads import _call, _legacy_owner, _native
+    store, db, runner = _legacy_owner(tmp_path, monkeypatch)
+    (tmp_path / 'memories').mkdir(exist_ok=True)
+    (tmp_path / 'memories' / 'USER.md').write_text('Prefers metric')
+    db.sessions.update_system_prompt('tui-tip', _memory_prompt('metric'))
+    authority = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id='owner')
+    native = _native(authority, tmp_path, 'native')
+    remote = AuthorityConnection(authority, object(), {'provider': 'remote', 'user_id': 'remote',
+        'profile_id': str(tmp_path), 'instance_id': 'owner'}, operator=True)
+    try:
+        reply = await _call(native, 'session.memory_snapshot', session_id='old-tui')
+        assert reply['result']['state'] == 'known' and reply['result']['scopes'][1]['status'] == 'same', reply
+        assert authority.sessions == {}  # read, never adopted
+        refused = await _call(remote, 'session.memory_snapshot', session_id='old-tui')
+        assert refused['error']['data']['reason'] == 'not_found', refused
+    finally:
+        await native.close()
+        store.close_all_db_handles()
+
+
+def test_snapshot_does_not_guess_from_ambiguous_or_incomplete_headers():
+    from agent.memory_snapshot import compare
+    from tools.memory_tool_store import MEMORY_BLOCK_HEADERS
+
+    sep = '═' * 46
+    block = f"{sep}\n{MEMORY_BLOCK_HEADERS['user']} [1% — 4/500 chars]\n{sep}\nJune"
+    for prompt in (block.replace('4/', ',/'), block[:-1], block + '\n' + block.replace('June', 'July')):
+        receipt = compare(prompt, {'user': 'July'})
+        assert receipt['scopes'][1]['status'] == 'unknown'
+        assert receipt['scopes'][0]['status'] == 'same' and not receipt['stale']

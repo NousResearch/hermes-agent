@@ -5113,6 +5113,22 @@ export const deOverrides = {
           questionNamed: title => `„${title}“ zu einer Zusammenfassung verdichten?`,
           working: 'Verdichte …'
         },
+        memory: {
+          changed: 'Geändert',
+          entries: n => `${n} ${n === 1 ? 'Eintrag' : 'Einträge'}`,
+          freshChat: 'Neuen Chat starten',
+          loading: 'Gedächtnis wird geprüft…',
+          none: 'Keine',
+          notes: 'Agentennotizen',
+          now: value => `jetzt ${value}`,
+          profile: 'Benutzerprofil',
+          same: 'Aktuell',
+          staleHint: 'Das Gedächtnis hat sich geändert, nachdem dieser Chat es geladen hat. Dieser Chat behält den geladenen Stand; ein neuer Chat lädt den aktuellen.',
+          title: 'Gedächtnis in diesem Chat',
+          unavailable: 'Gedächtnisstatus ist gerade nicht verfügbar',
+          unknown: 'Nicht erfasst',
+          unknownHint: 'Dieser Chat hat noch nicht erfasst, welches Gedächtnis er geladen hat.'
+        },
         empty: 'Noch keine Kontext-Daten',
         loading: 'Aufschlüsselung wird geladen…',
         percentFull: percent => `${percent}% voll`,

@@ -1,4 +1,5 @@
-"""``session.transcript``: a stored conversation read without attaching (``gateway/session_stored_reads.py``).
+"""Stored reads without attaching: ``session.transcript`` (``gateway/session_stored_reads.py``) and
+``session.memory_snapshot`` (``gateway/session_tui_reads.py::memory_snapshot``).
 
 A picker previews a conversation before it opens it: ``session.resume`` would subscribe the caller's
 pane, and ``session.events.since`` replays only what an attached viewer missed. A poller follows a
@@ -79,3 +80,41 @@ canonical_method('session.transcript', params=StoredTranscriptParams, result=Sto
                      "unknown child is `available: false`. Refusals: invalid_params (a cursor issued for "
                      "another session, child or order, or not by this read), not_found, permission_denied, "
                      "profile_mismatch.")
+
+
+class MemorySnapshotSide(Result):
+    """One side of a ``session.memory_snapshot`` scope: counts and a fingerprint, never memory text.
+    ``loaded: 'none'`` = no block (empty file or scope off); ``'unknown'`` = no stored prompt to read."""
+
+    loaded: Literal['loaded', 'none', 'unknown']
+    entries: int | None
+    chars: int | None
+    # ``sha256:<16 hex>`` of the rendered block body; null when none or unknown.
+    fingerprint: str | None
+
+
+class MemorySnapshotScope(Result):
+    scope: Literal['memory', 'user']
+    status: Literal['same', 'changed', 'unknown']
+    # What this chat's stored system prompt carries.
+    chat: MemorySnapshotSide
+    # What a new chat in this profile would load from disk now (config gates honoured).
+    current: MemorySnapshotSide
+
+
+class SessionMemorySnapshotResult(Result):
+    """``agent/memory_snapshot.py::compare``. ``state: 'unknown'`` (a legacy row, or no prompt built yet)
+    is never an empty snapshot."""
+
+    state: Literal['known', 'unknown']
+    stale: bool
+    fresh_chat_recommended: bool
+    scopes: list[MemorySnapshotScope]
+
+
+canonical_method('session.memory_snapshot', params=CanonicalSessionParams, result=SessionMemorySnapshotResult,
+                 doc="The built-in memory (MEMORY.md, USER.md) this chat's stored system prompt carries, as entry "
+                     "counts, sizes and fingerprints beside what a new chat in this profile would load now. "
+                     "Never returns memory text and never changes the chat's prompt; `stale` means a new chat "
+                     "would see different memory. `state: 'unknown'` = no stored prompt (legacy or not built "
+                     "yet), never empty. Refusals: invalid_params, not_found, permission_denied, profile_mismatch.")

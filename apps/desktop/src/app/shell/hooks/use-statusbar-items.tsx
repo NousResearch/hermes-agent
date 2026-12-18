@@ -16,6 +16,7 @@ import { GatewayMenuPanel } from '@/app/shell/gateway-menu-panel'
 import { useCompactConversation } from '@/app/shell/hooks/use-compact-conversation'
 import { useContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { rowOnOtherGateway, useFocusedSessionRow } from '@/app/shell/hooks/use-focused-session-row'
+import { startFreshChatForMemory, useMemorySnapshot } from '@/app/shell/hooks/use-memory-snapshot'
 import { usePromptCacheStatusbarItem } from '@/app/shell/prompt-cache-statusbar'
 import { useSystemResourcesStatusbarItem } from '@/app/shell/system-resources-statusbar'
 import { useWorkspaceStatusbarItem } from '@/app/shell/workspace-statusbar-item'
@@ -428,6 +429,25 @@ export function useStatusbarItems({
 
   const compactConversation = useCompactConversation({ busy, sessionId: activeSessionId })
 
+  // Which memory this chat loaded vs. what a new chat would load now (LIFE-027). Same gate as the
+  // breakdown: fetched only while the context gauge is on, refreshed when a turn ends or the prompt
+  // is rebuilt outside one (compression, reclaim).
+  const memorySnapshot = useMemorySnapshot({
+    busy,
+    compressions: currentUsage.compressions,
+    enabled: !contextItemHidden,
+    requestGateway,
+    sessionId: activeSessionId
+  })
+
+  const memoryReceipt = useMemo(
+    () => ({
+      onStartFresh: (target: string) => void startFreshChatForMemory(target, memorySnapshot.owner),
+      state: memorySnapshot
+    }),
+    [memorySnapshot]
+  )
+
   // The breakdown wins whenever we have one, for two reasons: it reports the
   // MEASURED occupancy once the backend has it (falling back to the estimate
   // only before that), and it is keyed to the session it describes. The global
@@ -809,6 +829,7 @@ export function useStatusbarItems({
             breakdown={contextBreakdown}
             compact={compactConversation}
             loading={contextBreakdownLoading}
+            memory={memoryReceipt}
             routeCatalog={cachedModelOptions}
             usage={gaugeUsage}
           />
@@ -902,6 +923,7 @@ export function useStatusbarItems({
       copy,
       currentUsage.compressions,
       gaugeUsage,
+      memoryReceipt,
       sessionStartedAt,
       gatewayState,
       planGauge,

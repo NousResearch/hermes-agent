@@ -4624,6 +4624,22 @@ export const en: Translations = {
           questionNamed: title => `Compress “${title}” into a summary?`,
           working: 'Compacting…'
         },
+        memory: {
+          changed: 'Changed',
+          entries: n => `${n} ${n === 1 ? 'entry' : 'entries'}`,
+          freshChat: 'Start a new chat',
+          loading: 'Checking memory…',
+          none: 'None',
+          notes: 'Agent notes',
+          now: value => `now ${value}`,
+          profile: 'About you',
+          same: 'Up to date',
+          staleHint: 'Memory changed after this chat loaded it. This chat keeps what it loaded; a new chat loads the current memory.',
+          title: 'Memory in this chat',
+          unavailable: 'Memory status is not available right now',
+          unknown: 'Not recorded',
+          unknownHint: 'This chat has not recorded which memory it loaded yet.'
+        },
         empty: 'No context data yet',
         loading: 'Loading breakdown…',
         percentFull: percent => `${percent}% Full`,

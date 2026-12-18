@@ -1671,6 +1671,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             "failed": result.get("failed", False), "failure_reason": result.get("failure_reason"),
             # Usage-window limit (agent/plan_limits.py): the gateway offers the plan's model as a button.
             "usage_limit": result.get("usage_limit"),
+            # Routes the paid-route gate refused this turn: a quiet (-Q) viewer prints them from here.
+            **({"paid_route_refusals": result["paid_route_refusals"]} if result.get("paid_route_refusals") else {}),
             "partial": result.get("partial", False), "completed": result.get("completed"),
             "interrupted": result.get("interrupted", False), "interrupt_message": result.get("interrupt_message"),
             "error": result.get("error"),

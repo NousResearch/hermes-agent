@@ -140,12 +140,13 @@ def _announce(agent: Any, message: str) -> None:
     agent._paid_route_refusals = [*(getattr(agent, "_paid_route_refusals", None) or ()), message]
 
 
-def take_refusals(agent: Any) -> list[str]:
-    """The refusals this agent showed since the last call, each once, in order (and forgets them)."""
+def stamp_refusals(agent: Any, result: dict[str, Any]) -> None:
+    """Move the refusals this turn showed onto its result (``paid_route_refusals``), each once, in order.
+    The result is what crosses to a driver whose status rail is off, a gateway-hosted turn included."""
     notes = list(dict.fromkeys(getattr(agent, "_paid_route_refusals", None) or ()))
-    if agent is not None:
-        agent._paid_route_refusals = []
-    return notes
+    agent._paid_route_refusals = []
+    if notes:
+        result["paid_route_refusals"] = notes
 
 
 def enforce_auxiliary(client: Any, *, provider: Optional[str], model: Optional[str], api_mode: Optional[str] = "") -> None:

@@ -193,6 +193,8 @@ class TurnFacadeMixin:
                     if lease is not None:
                         lease.stop_refresher()
             terminal = result if isinstance(result, dict) else {}
+            from agent.route_acceptance import stamp_refusals
+            stamp_refusals(self, terminal)  # a driver with the status rail off (-Q) reads them here
             relay_outcome = (
                 "cancelled" if terminal.get("interrupted") is True
                 else "failed" if terminal.get("failed") is True

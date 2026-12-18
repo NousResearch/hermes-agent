@@ -38,8 +38,7 @@ def test_an_auxiliary_call_sends_no_completion_to_an_unaccepted_paid_route(relay
 
 
 def test_a_refused_fallback_is_kept_for_a_quiet_run(relay):
-    """With the status rail suppressed (``hermes chat -Q``), the refusal is kept for the driver to print."""
-    from agent.route_acceptance import take_refusals
+    """With the status rail suppressed (``hermes chat -Q``), the refusal rides the turn's result for the driver to print."""
     from run_agent import AIAgent
 
     local = f"http://127.0.0.1:{relay.server_address[1]}/v1"
@@ -54,7 +53,6 @@ def test_a_refused_fallback_is_kept_for_a_quiet_run(relay):
         agent.close()
     assert result.get("failed"), result
     assert not _completions(relay), relay.paths
-    notes = take_refusals(agent)
-    assert len(notes) == 1 and "fallback route custom / m" in notes[0], notes
+    notes = result.get("paid_route_refusals") or []
+    assert len(notes) == 1 and "fallback route custom / m" in notes[0], result
     assert "account-" not in notes[0]
-    assert take_refusals(agent) == []

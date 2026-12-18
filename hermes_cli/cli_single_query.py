@@ -317,8 +317,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
         response = result.get("final_response", "") if isinstance(result, dict) else str(result)
     # -Q mutes the status rail: a route the paid-route gate refused (a fallback, a rotated key) would
     # otherwise leave only the primary's own error. stderr, so piped stdout stays clean.
-    from agent.route_acceptance import take_refusals
-    for note in take_refusals(getattr(cli, "agent", None)):
+    for note in (result.get("paid_route_refusals") or []) if isinstance(result, dict) else []:
         print(f"⚠️ {note}", file=sys.stderr)
     # Surface backend errors that produced no visible output (e.g. invalid model slug
     # -> provider 4xx) on stderr so piped stdout stays clean.

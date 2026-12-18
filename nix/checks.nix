@@ -752,6 +752,29 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
         # ── The NixOS module ─────────────────────────────────────────────
         # This check runs on Linux only. The evaluation of a NixOS module
         # needs a Linux hostPlatform.
+        workspace-activation-boundary =
+          let
+            check = stateDir: workingDirectory: external:
+              let
+                cfg = (evalNixosModule {
+                  enable = true;
+                  inherit stateDir workingDirectory;
+                }).config;
+                script = cfg.system.activationScripts."hermes-agent-setup".text;
+                rootCreates = lib.hasInfix "install -d -o hermes -g hermes -m 2770 ${workingDirectory}\n" script;
+              in
+              lib.optional (rootCreates != external) "${stateDir} -> ${workingDirectory}";
+            failures =
+              check "/var/lib/hermes" "/var/lib/hermes/workspace" false
+              ++ check "/var/lib/hermes/" "/var/lib/hermes/workspace" false
+              ++ check "/var/lib/hermes//" "/var/lib/hermes/workspace/" false
+              ++ check "/var/lib/hermes" "/var/lib/hermes2/workspace" true;
+          in
+          if failures != [ ] then
+            throw "wrong root workspace creation step: ${lib.concatStringsSep ", " failures}"
+          else
+            pkgs.runCommand "hermes-workspace-activation-boundary" { } "touch $out";
+
         nixos-module =
           let
             cfg = (evalNixosModule {

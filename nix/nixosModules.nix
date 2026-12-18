@@ -212,11 +212,18 @@
       '';
       containerModeFile = pkgs.writeText "hermes-container-mode" containerModeText;
 
+      # Compare directory components so a trailing slash cannot change who
+      # creates the workspace, and /var/lib/hermes2 stays outside /var/lib/hermes.
+      components = path: lib.filter (part: part != "" && part != ".") (lib.splitString "/" path);
+      stateParts = components cfg.stateDir;
+      workParts = components cfg.workingDirectory;
+      workspaceInState = lib.lists.hasPrefix stateParts workParts;
+
       # Default: /var/lib/hermes/workspace → /data/workspace.
       # Custom paths outside stateDir pass through unchanged (user must add extraVolumes).
       containerWorkDir =
-        if lib.hasPrefix "${cfg.stateDir}/" cfg.workingDirectory then
-          "${containerDataDir}/${lib.removePrefix "${cfg.stateDir}/" cfg.workingDirectory}"
+        if workspaceInState then
+          lib.concatStringsSep "/" ([ containerDataDir ] ++ lib.drop (lib.length stateParts) workParts)
         else
           cfg.workingDirectory;
 
@@ -477,7 +484,7 @@
                   # stateDir, so each step there runs as that user (asUser): a
                   # link in that tree then reaches only what the user can.
                   install -d -o ${cfg.user} -g ${cfg.group} -m 2770 ${cfg.stateDir}
-                  ${lib.optionalString (!lib.hasPrefix "${cfg.stateDir}/" cfg.workingDirectory) ''
+                  ${lib.optionalString (!workspaceInState) ''
                     install -d -o ${cfg.user} -g ${cfg.group} -m 2770 ${cfg.workingDirectory}
                   ''}
                   ${asUser}mkdir -p ${hermesHome} ${cfg.stateDir}/home ${cfg.workingDirectory}

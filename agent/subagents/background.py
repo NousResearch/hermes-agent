@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from hermes_constants import get_hermes_home, hermes_home_key
+from persistence import AuthorityRefusal
 from persistence.authority.coordination import (
     DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORPHAN_STALE_SECONDS,
     DELEGATION_REPLAY_MAX_AGE_SECONDS, OwnerStamp,
@@ -53,6 +54,8 @@ _FENCED_FIELDS = ("session_key", "parent_session_id")
 ADMISSION_FAILED = "admission_failed"
 ADMISSION_ERROR = ("Failed to schedule async delegation: could not confirm durable registration. "
                    "Background work was not started.")
+ADMISSION_CONFLICT_ERROR = ("Failed to schedule async delegation: its delegation ID is already recorded. "
+                            "Background work was not started.")
 _DEFAULT_MAX_ASYNC_CHILDREN = 3
 # Completed records retained (in memory and in the ledger) for status queries.
 _MAX_RETAINED_COMPLETED = 50
@@ -873,7 +876,8 @@ def _register_dispatch(
             if any((field, record[field]) in _refused_by for field in _FENCED_FIELDS):
                 return 0, {"status": "rejected", "error": "This session was closed (exit or /new): no new background work."}
             if delegation_id in _records:
-                return 0, failed
+                logger.warning("Async delegation %s refused: the ID is already in use in this process", delegation_id)
+                return 0, {**failed, "error": ADMISSION_CONFLICT_ERROR}
             active_slots = {r.get("slot_key") or r["delegation_id"] for r in _records.values()
                             if r.get("status") in _ACTIVE_STATES}
             if record["slot_key"] not in active_slots and len(active_slots) >= max_async_children:
@@ -888,6 +892,9 @@ def _register_dispatch(
         _drop_unsubmitted(record, confirmed=False)
         if not isinstance(exc, Exception):
             raise
+        if isinstance(exc, AuthorityRefusal) and exc.reason == "admission_conflict":
+            logger.warning("Async delegation %s refused: the ID is already recorded", delegation_id)
+            return 0, {**failed, "error": ADMISSION_CONFLICT_ERROR}
         logger.exception("Could not register background delegation %s", delegation_id)
         return 0, failed
     return live_units, None

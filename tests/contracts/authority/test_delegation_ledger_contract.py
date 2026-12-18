@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from persistence import DelegationId, SessionId
+from persistence import AuthorityRefusal, DelegationId, SessionId
 from persistence.authority.coordination import (
     DELEGATION_CLAIM_STALE_SECONDS,
     DELEGATION_MAX_DELIVERY_ATTEMPTS,
@@ -53,7 +53,7 @@ def test_delegation_record_validates_identity_and_counters():
                          delivery_state=DeliveryState.PENDING, delivery_attempts=-1, origin_session_id="")
 
 
-def test_dispatch_creates_a_running_row_and_replaces_a_reused_id(backend, scope_a, clock):
+def test_dispatch_cannot_replace_a_retained_id(backend, scope_a, clock):
     coord = backend.open(scope_a).coordination
     did = dispatch(coord, "d-1")
     assert coord.get_delegation(delegation_id=did) == DelegationRecord(
@@ -62,10 +62,17 @@ def test_dispatch_creates_a_running_row_and_replaces_a_reused_id(backend, scope_
     (inflight,) = coord.list_inflight_delegations()
     assert (inflight.origin_ui_session_id, inflight.parent_session_id, inflight.owner_pid, inflight.owner_started_at, inflight.task, inflight.updated_at) == (
         "ui-1", "parent-1", 4242, 777, {"goal": "g"}, NOW)
-    # CONTRACT: a reused id replaces the row and starts over (no Conflict).
+    # CONTRACT: an existing id refuses admission_conflict; the row and a live claim are unchanged.
+    with pytest.raises(AuthorityRefusal, match="^admission_conflict$"):
+        dispatch(coord, "d-1")
+    assert coord.list_inflight_delegations() == (inflight,)
     complete(coord, did)
-    dispatch(coord, "d-1", task={"goal": "again"})
-    assert coord.get_delegation(delegation_id=did).state == "running"
+    assert coord.claim_delivery(delegation_id=did, claim_id="first")
+    saved = coord.get_delegation(delegation_id=did)
+    with pytest.raises(AuthorityRefusal, match="^admission_conflict$"):
+        dispatch(coord, "d-1", task={"goal": "again"})
+    assert coord.get_delegation(delegation_id=did) == saved
+    assert coord.complete_delivery(delegation_id=did, claim_id="first")
     assert coord.get_delegation(delegation_id=DelegationId("missing")) is None
 
 
@@ -332,6 +339,7 @@ def test_delete_unscheduled_delegation_removes_the_row(backend, scope_a, clock):
 def test_retract_only_the_unstarted_registration(backend, scope_a, clock):
     coord = backend.open(scope_a).coordination
     did = dispatch(coord, "same-id", task={"registration_id": "first"})
+    coord.delete_unscheduled_delegation(delegation_id=did, registration_id="first")
     dispatch(coord, "same-id", task={"registration_id": "second"})
     coord.delete_unscheduled_delegation(delegation_id=did, registration_id="first")
     assert coord.get_delegation(delegation_id=did).state == "running"

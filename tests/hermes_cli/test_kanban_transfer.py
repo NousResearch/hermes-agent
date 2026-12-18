@@ -489,12 +489,167 @@ def test_imported_attachment_rows_cannot_point_outside_the_board(kanban_root, tm
     with tarfile.open(tampered, "w:gz") as tf:
         tf.add(staged / "alpha", arcname="alpha")
 
-    result = kt.import_board(str(tampered))
-    with kbc.connect_closing(board=result["board"]) as conn:
-        rows = conn.execute("SELECT id, stored_path FROM task_attachments").fetchall()
-        root = kb.attachments_root(result["board"]).resolve()
-        assert all(Path(r["stored_path"]).resolve().is_relative_to(root) for r in rows), rows
-        for r in rows:
-            kb.delete_attachment(conn, r["id"], board=result["board"])
+    with pytest.raises(ValueError, match="single path component"):
+        kt.import_board(str(tampered))
 
+    assert not kb.board_dir("alpha").exists()
     assert victim.read_text(encoding="utf-8") == "keep me"
+
+
+def _repack_archive_with_sql(
+    archive: Path,
+    tmp_path: Path,
+    label: str,
+    statements: list[tuple[str, tuple]],
+) -> Path:
+    """Extract an exported archive, mutate its SQLite copy, and re-tar it."""
+    staged = tmp_path / f"restage-{label}"
+    safe_extract_targz(archive, staged)
+    db = next(staged.rglob("kanban.db"))
+    with contextlib.closing(sqlite3.connect(db)) as raw:
+        for sql, params in statements:
+            raw.execute(sql, params)
+        raw.commit()
+    out = tmp_path / f"{label}.tar.gz"
+    with tarfile.open(out, "w:gz") as tf:
+        tf.add(staged / "alpha", arcname="alpha")
+    return out
+
+
+@pytest.mark.parametrize("kind", ["abs_task", "rel_task", "orphan_attachment"])
+def test_import_refuses_non_segment_task_ids_before_creating_board_dir(kanban_root, tmp_path, monkeypatch, kind):
+    import os
+
+    ids = _seed_board()
+    archive = Path(kt.export_board("alpha", str(tmp_path / "alpha"))["archive"])
+
+    kanban_root("target")
+    kb.create_board("existing", name="Existing")
+    with kbc.connect_closing(board="existing") as conn:
+        kb.create_task(conn, title="keep existing")
+
+    outside = tmp_path / f"outside-{kind}"
+    outside.mkdir()
+    sentinel = outside / "notes.txt"
+    sentinel.write_text("unchanged", encoding="utf-8")
+    rel_escape = os.path.relpath(outside, kb.attachments_root("alpha"))
+
+    if kind == "abs_task":
+        stmts = [
+            ("UPDATE tasks SET id = ? WHERE id = ?", (str(outside), ids["scratch"])),
+            ("UPDATE task_attachments SET task_id = ? WHERE task_id = ?", (str(outside), ids["scratch"])),
+        ]
+    elif kind == "rel_task":
+        stmts = [
+            ("UPDATE tasks SET id = ? WHERE id = ?", (rel_escape, ids["scratch"])),
+            ("UPDATE task_attachments SET task_id = ? WHERE task_id = ?", (rel_escape, ids["scratch"])),
+        ]
+    else:
+        stmts = [
+            (
+                "INSERT INTO task_attachments (task_id, filename, stored_path, size, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (rel_escape, "notes.txt", "x/notes.txt", 9, int(time.time())),
+            ),
+        ]
+
+    bad_archive = _repack_archive_with_sql(archive, tmp_path, kind, stmts)
+    boards_root = kb.boards_root().resolve()
+    mkdirs_under_boards: list[Path] = []
+    real_os_mkdir = os.mkdir
+
+    def _recording_mkdir(path, *args, **kwargs):
+        resolved = Path(path).resolve(strict=False)
+        if resolved == boards_root or resolved.is_relative_to(boards_root):
+            mkdirs_under_boards.append(resolved)
+        return real_os_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", _recording_mkdir)
+    with pytest.raises(ValueError, match="single path component"):
+        kt.import_board(str(bad_archive))
+    monkeypatch.setattr(os, "mkdir", real_os_mkdir)
+
+    assert mkdirs_under_boards == []
+    assert not kb.board_dir("alpha").exists()
+    assert not kb.board_exists("alpha")
+    assert sentinel.read_text(encoding="utf-8") == "unchanged"
+    assert sorted(p.name for p in outside.iterdir()) == ["notes.txt"]
+    assert set(_tasks_by_title("existing")) == {"keep existing"}
+
+    # Clean archive still imports under ``alpha`` (and suffixes on a second import).
+    retried = kt.import_board(str(archive))
+    assert retried["board"] == "alpha"
+    assert retried["counts"]["tasks"] == 2
+    assert retried["attachments_restored"] == 1
+    second = kt.import_board(str(archive))
+    assert second["board"] == "alpha-2"
+    assert second["renamed"] is True
+    assert second["attachments_restored"] == 1
+
+
+def test_refused_import_preserves_board_created_in_flight(kanban_root, tmp_path, monkeypatch):
+    """A board created under the requested slug after import starts (right before
+    phase 2 would claim/populate it) survives a refused import with its task."""
+    kb.create_board("alpha", name="Alpha")
+    with kbc.connect_closing(board="alpha") as conn:
+        with kb.write_txn(conn):
+            conn.execute(
+                "INSERT INTO tasks (id, title, status, created_at) VALUES ('Project 1', 'Older task', 'triage', 1)"
+            )
+    logs = kb.worker_logs_dir("alpha")
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "Project 1.log").write_text("log", encoding="utf-8")
+    bad_archive = Path(kt.export_board("alpha", str(tmp_path / "alpha"), include_logs=True)["archive"])
+
+    kanban_root("target")
+    created = {"done": False}
+
+    def _create_concurrent_board() -> None:
+        if created["done"]:
+            return
+        created["done"] = True
+        assert not kb.board_exists("work")
+        kb.create_board("work", name="Concurrent")
+        with kbc.connect_closing(board="work") as conn:
+            kb.create_task(conn, title="Keep this task")
+
+    real_move = kt.shutil.move
+
+    def _wrap_move(src, dst, *args, **kwargs):
+        if Path(dst) == kb.board_dir("work") / "logs":
+            _create_concurrent_board()
+        return real_move(src, dst, *args, **kwargs)
+
+    real_validate = kt._validate_imported_task_ids
+
+    def _wrap_validate(conn):
+        _create_concurrent_board()
+        return real_validate(conn)
+
+    monkeypatch.setattr(kt.shutil, "move", _wrap_move)
+    monkeypatch.setattr(kt, "_validate_imported_task_ids", _wrap_validate)
+
+    with pytest.raises(ValueError, match="single path component"):
+        kt.import_board(str(bad_archive), slug="work")
+
+    assert created["done"] is True
+    assert kb.board_exists("work")
+    assert set(_tasks_by_title("work")) == {"Keep this task"}
+
+
+def test_preservation_round_trip_restores_tasks_and_attachments(kanban_root, tmp_path):
+    """Preservation guard: passes on base by design."""
+    ids = _seed_board()
+    archive = kt.export_board("alpha", str(tmp_path / "alpha"))["archive"]
+
+    kanban_root("target")
+    result = kt.import_board(archive)
+
+    assert result["board"] == "alpha"
+    assert result["counts"]["tasks"] == 2
+    assert result["attachments_restored"] == 1
+    with kbc.connect_closing(board="alpha") as conn:
+        assert kb.get_task(conn, ids["scratch"]) is not None
+        atts = kb.list_attachments(conn, ids["scratch"])
+        assert len(atts) == 1
+        assert Path(atts[0].stored_path).read_bytes() == b"hello attachment"

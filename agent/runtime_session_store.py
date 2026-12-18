@@ -211,10 +211,16 @@ class WorkerRPC:
             raise WorkerOwnerUnavailable('owner_unavailable')
         from hermes_cli.gateway_runtime import control_home_for
         endpoint = self.endpoint
-        descriptor = query_identify(control_home_for(self.home, endpoint), timeout=5)
-        if descriptor.get('pid') == os.getpid():
-            raise WorkerPersistenceError('synchronous_self_rpc')
-        ticket = _session_ticket(self.home, endpoint, purpose='worker-adoption')
+        try:
+            descriptor = query_identify(control_home_for(self.home, endpoint), timeout=5)
+            if descriptor.get('pid') == os.getpid():
+                raise WorkerPersistenceError('synchronous_self_rpc')
+            ticket = _session_ticket(self.home, endpoint, purpose='worker-adoption')
+        except (ConnectionError, FileNotFoundError, TimeoutError) as exc:
+            if attachment is None:
+                raise
+            # The owner's control socket went away before any worker RPC could be sent.
+            raise WorkerOwnerUnreachable('owner_unavailable') from exc
         url, protocols = gateway_ws_target(endpoint, ticket)
         # The owner is loopback, like connect_gateway's peer: an inherited HTTPS_PROXY must not carry it.
         # No library keepalive: its pong deadline would run independently of (and could fail) a call

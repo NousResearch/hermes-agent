@@ -21,13 +21,13 @@ PARAMS = dict(execution_id='fixture', epoch=7, generation=3, sequence=37, operat
 
 
 class _Socket:
-    def __init__(self, sent):
-        self.sent, self.replies = sent, queue.SimpleQueue()
+    def __init__(self, sent, result):
+        self.sent, self.result, self.replies = sent, result, queue.SimpleQueue()
 
     def send(self, raw):
         frame = json.loads(raw)
         self.sent.append(frame)
-        self.replies.put(json.dumps({'jsonrpc': '2.0', 'id': frame['id'], 'result': {'count': 1}}))
+        self.replies.put(json.dumps({'jsonrpc': '2.0', 'id': frame['id'], 'result': self.result}))
 
     def recv(self):
         return self.replies.get()
@@ -47,17 +47,17 @@ def owner(monkeypatch, tmp_path):
     monkeypatch.setattr(gateway_runtime_discovery, 'query_identify', lambda home, timeout: {'pid': -1})
     monkeypatch.setattr(gateway_client, '_session_ticket', lambda home, ep, purpose: f'ticket-{len(dials)}')
     monkeypatch.setattr(gateway_client, 'gateway_ws_target', lambda ep, ticket: ('ws://fixture/api/ws', ['p']))
-    failures = []
+    state = SimpleNamespace(home=tmp_path, dials=dials, sent=sent, failures=[], result={'count': 1})
 
     def connect(url, **kwargs):
         dials.append(kwargs['open_timeout'])
-        if failures:
-            raise failures.pop(0)
-        return _Socket(sent)
+        if state.failures:
+            raise state.failures.pop(0)
+        return _Socket(sent, state.result)
 
     monkeypatch.setattr(ws_client, 'connect', connect)
     monkeypatch.setattr(managed_worker_detach.time, 'sleep', lambda seconds: None)
-    return SimpleNamespace(home=tmp_path, dials=dials, sent=sent, failures=failures)
+    return state
 
 
 def _detached(owner, *, reattached_at):
@@ -82,6 +82,50 @@ def test_pre_send_dial_failure_without_reattach_window_stays_terminal(owner):
     with pytest.raises(runtime_session_store.WorkerOwnerUnreachable):
         detached('worker.persist', **PARAMS)
     assert len(owner.dials) == 1 and owner.sent == []
+
+
+_PRE_DIAL = {'identify': (gateway_runtime_discovery, 'query_identify', {'pid': -1}),
+             'ticket': (gateway_client, '_session_ticket', 'ticket')}
+
+
+def _owner_vanishes_at(monkeypatch, stage, error, channel=None):
+    """The old owner's control socket is gone when the dial reaches *stage*; its successor then
+    reattaches the control channel at epoch 2."""
+    module, name, answer = _PRE_DIAL[stage]
+    pending = [error]
+
+    def vanished(*args, **kwargs):
+        if pending:
+            if channel is not None:
+                with channel.lock:
+                    channel.attachments, channel.epoch = 2, 2
+            raise pending.pop()
+        return answer
+
+    monkeypatch.setattr(module, name, vanished)
+
+
+@pytest.mark.parametrize('stage', ['identify', 'ticket'])
+@pytest.mark.parametrize('error', [ConnectionRefusedError(111, 'refused'), FileNotFoundError(2, 'gone')])
+def test_adoption_is_retried_when_the_owner_vanishes_before_identify_or_ticket(owner, monkeypatch, stage, error):
+    """No worker RPC was sent yet, so a confirmed successor gets the one adoption retry, not an unknown turn."""
+    from agent.managed_worker import _adopt_worker
+    channel = SimpleNamespace(lock=threading.RLock(), epoch=1, attachments=1, orphaned=False, reattached_at=None)
+    channel.await_reattach = lambda seen: channel.attachments > seen
+    _owner_vanishes_at(monkeypatch, stage, error, channel)
+    owner.result = {'owner_epoch': 2}
+    scope = {'session_id': 's', 'execution_id': 'admission-worker:a', 'generation': 3, 'epoch': 1}
+    assert _adopt_worker(DetachedRPC(WorkerRPC(owner.home), channel), scope, channel) == {'owner_epoch': 2}
+    assert scope['epoch'] == 2
+    assert [frame['method'] for frame in owner.sent] == ['worker.adopt']
+
+
+@pytest.mark.parametrize('stage', ['identify', 'ticket'])
+def test_plain_store_keeps_the_original_pre_dial_error(owner, monkeypatch, stage):
+    _owner_vanishes_at(monkeypatch, stage, ConnectionRefusedError(111, 'refused'))
+    with pytest.raises(ConnectionRefusedError):
+        WorkerRPC(owner.home)('worker.persist', **PARAMS)
+    assert owner.sent == []
 
 
 def test_plain_store_keeps_the_original_dial_error(owner):

@@ -88,7 +88,9 @@ def pack(names: list[str], progress: Progress) -> Path:
     """The transfer archive of *names*, in this Hermes home's ``backups/`` folder."""
     from hermes_cli.profile_transfer import pack_profiles
     from hermes_constants import get_default_hermes_root
-    out = get_default_hermes_root() / "backups" / f"transfer-profiles-{datetime.now():%Y-%m-%d-%H%M%S}.tar"
+    # A random suffix: two commands packing in the same second never share (or delete) one pack.
+    stamp = f"{datetime.now():%Y-%m-%d-%H%M%S}-{secrets.token_hex(4)}"
+    out = get_default_hermes_root() / "backups" / f"transfer-profiles-{stamp}.tar"
     progress(f"Packing {len(names)} agent(s) ...")
     try:
         pack_profiles(names, out)
@@ -133,7 +135,9 @@ def _result(action_id: str, status: dict[str, Any], choices: list[Choice]) -> Pr
                     if isinstance(item, dict) and not item.get("pending"))
     failed = tuple((str(item.get("name")), str(item.get("error"))) for item in result.get("failed") or []
                    if isinstance(item, dict))
-    signins = {c.name: c.profile.sign_ins for c in choices if c.name in created and c.profile.sign_ins}
+    # By the name the machine published: the canonical one (``--only default=Work`` creates ``work``).
+    canon = {c: valid_name(c.name) or c.name for c in choices}
+    signins = {canon[c]: c.profile.sign_ins for c in choices if canon[c] in created and c.profile.sign_ins}
     return ProfilesResult(action_id, created, failed, dict(result.get("messaging_off") or {}),
                           dict(result.get("routines_paused") or {}), signins, str(status.get("error") or ""))
 

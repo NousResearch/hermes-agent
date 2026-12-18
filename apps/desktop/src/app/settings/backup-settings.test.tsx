@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopCloudAgent } from '@/global'
 import type * as AgentTransferProfiles from '@/lib/agent-transfer-profiles'
+import { $webappOauthPending } from '@/lib/browser-saved-connection-oauth'
 import { $agentTransfers } from '@/store/agent-transfer'
 import type * as Connections from '@/store/connections'
 import { $settingsScopeOverride } from '@/store/settings-scope'
@@ -86,6 +87,7 @@ vi.mock('@/lib/agent-transfer-profiles', async importOriginal => ({
 afterEach(() => {
   cleanup()
   $agentTransfers.set({})
+  $webappOauthPending.set(null)
   connection.set(null)
   $settingsScopeOverride.set(null)
   mocks.transferAgents.mockReset()
@@ -246,6 +248,14 @@ describe('Transfer to Hermes Cloud', () => {
 
     expect(await screen.findByRole('button', { name: 'Allow access to your Hermes Cloud machines' })).toBeTruthy()
     expect(screen.queryByText('Sign in to Hermes Cloud')).toBeNull()
+  })
+
+  it('offers to finish a Webapp sign-in the pick step started, before anything is copied', async () => {
+    $webappOauthPending.set({ connectionId: 'cloud-conn' } as never)
+    renderPage()
+    await openPick()
+
+    expect(screen.getByRole('textbox', { name: 'Finish signing in' })).toBeTruthy()
   })
 
   it('shows a failed machine listing as an error with Retry, never as an account with no machines', async () => {

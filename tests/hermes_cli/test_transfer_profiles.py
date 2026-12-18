@@ -409,3 +409,52 @@ def test_a_lost_start_reply_keeps_the_run_id_so_undo_is_offered(homes, monkeypat
 
     key = sent[-1]["request_key"]
     assert result.action_id == _action_id("default", key) and result.error
+
+
+def test_a_copys_undo_record_outlives_later_imports(homes):
+    """The record of a copy whose agents are not undone is its Undo's only record: twenty later
+    imports never prune it, while an undone copy ages out like any import."""
+    from hermes_cli import import_record
+    home = homes.target
+    with import_record.record_lock(home):
+        import_record.register_in_process(home, "copy", "profiles")
+        import_record.register_in_process(home, "undone-copy", "profiles")
+    import_record.update_entry(home, "copy", exit_code=0, result={"created": [{"name": "laptop"}]})
+    import_record.update_entry(home, "undone-copy", exit_code=0,
+                               result={"created": [{"name": "old"}], "undone": ["old"]})
+    for index in range(25):
+        with import_record.record_lock(home):
+            import_record.register_in_process(home, f"later-{index}", "profiles-undo")
+        import_record.update_entry(home, f"later-{index}", exit_code=0)
+
+    assert import_record.find(home, "copy") is not None
+    assert import_record.find(home, "undone-copy") is None
+
+
+def test_the_sign_ins_follow_the_name_the_machine_published(homes):
+    from hermes_cli.cloud_agents import transfer_profiles
+    from hermes_cli.profile_transfer import LocalProfile
+    choice = transfer_profiles.Choice(LocalProfile("default", "", ("openai-codex",)), "Work")
+
+    result = transfer_profiles._result("run", {"result": {"created": [{"name": "work"}]}}, [choice])
+
+    assert result.sign_ins == {"work": ("openai-codex",)}
+
+
+def test_two_packs_made_in_the_same_second_never_share_a_file(homes, monkeypatch):
+    from hermes_cli.cloud_agents import transfer_profiles
+    from hermes_cli import profile_transfer
+    homes.use(homes.source)
+    from datetime import datetime as real_datetime
+
+    class Frozen(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime(2026, 12, 18, 12, 0, 0)
+
+    monkeypatch.setattr(transfer_profiles, "datetime", Frozen)
+    monkeypatch.setattr(profile_transfer, "pack_profiles", lambda names, out: out.write_bytes(b"x"))
+
+    first, second = (transfer_profiles.pack(["beta"], lambda _l: None) for _ in range(2))
+
+    assert first != second

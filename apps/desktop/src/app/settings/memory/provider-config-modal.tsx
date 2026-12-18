@@ -11,8 +11,10 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
+import type { ProfileScope } from '@/hermes'
 import { saveMemoryProviderConfig } from '@/hermes'
 import { ExternalLink, Loader2, Save, SlidersHorizontal } from '@/lib/icons'
+import { shellCopy } from '@/lib/shell-copy'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import type { MemoryProviderConfig, MemoryProviderField } from '@/types/hermes'
@@ -46,12 +48,14 @@ function groupFields(fields: MemoryProviderField[]): [string, MemoryProviderFiel
 
 export function ProviderConfigModal({
   config,
+  profile = null,
   provider,
   open,
   onOpenChange,
   onSaved
 }: {
   config: MemoryProviderConfig
+  profile?: ProfileScope
   provider: string
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -78,7 +82,7 @@ export function ProviderConfigModal({
     setSaving(true)
 
     try {
-      await saveMemoryProviderConfig(provider, edited)
+      await saveMemoryProviderConfig(provider, edited, profile)
       notify({ kind: 'success', title: `${config.label} saved`, message: 'Memory provider configuration updated.' })
       await onSaved()
       onOpenChange(false)
@@ -91,12 +95,16 @@ export function ProviderConfigModal({
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent className="max-w-2xl dt-portal-scrollbar">
+      <DialogContent bodyClassName="dt-portal-scrollbar" className="max-w-2xl">
         <DialogHeader>
           <DialogTitle icon={SlidersHorizontal}>{config.label} — full configuration</DialogTitle>
           <DialogDescription>
-            Every {config.label} option for the <span className="font-medium">{activeProfile}</span> profile. Blank
-            fields fall back to the resolved host or built-in default.
+            Every {config.label} option for the{' '}
+            <span className="font-medium">
+              {(typeof profile === 'string' ? profile : profile?.profile) ?? activeProfile}
+            </span>{' '}
+            {shellCopy({ classic: 'profile', redesign: 'agent' })}. Blank fields fall back to the resolved host or
+            built-in default.
           </DialogDescription>
           {config.docs_url && (
             <a

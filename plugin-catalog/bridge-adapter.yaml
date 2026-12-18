@@ -1,0 +1,15 @@
+name: bridge-adapter
+repo: https://github.com/Kesuek/hermes-bridge-adapter
+sha: 55de1620684d9656130431e228ecc09064a5a82b
+version: "2.0.1"
+description: Generic JSON-file-based bridge adapter. Bridges self-register via a registry/ manifest (presence = registered, rm = unregistered). Polls inbox/ for incoming messages, writes outgoing to outbox/. External services (imsg, Matrix, Telegram, ...) write/read JSON files in a shared directory.
+maintainer: Kesuek
+tier: community
+category: platform
+docs_url: https://github.com/Kesuek/hermes-bridge-adapter#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - BRIDGE_DIR

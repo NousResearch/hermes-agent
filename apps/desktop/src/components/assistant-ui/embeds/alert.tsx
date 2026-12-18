@@ -13,11 +13,11 @@ interface AlertStyle {
 
 // GitHub's five alert kinds, mapped to our icon set + a tinted accent.
 const ALERT_STYLES: Record<AlertType, AlertStyle> = {
-  caution: { accent: 'text-rose-600 dark:text-rose-400', icon: AlertTriangle, label: 'Caution' },
+  caution: { accent: 'text-ds-danger', icon: AlertTriangle, label: 'Caution' },
   important: { accent: 'text-violet-600 dark:text-violet-400', icon: AlertCircle, label: 'Important' },
   note: { accent: 'text-blue-600 dark:text-blue-400', icon: Info, label: 'Note' },
-  tip: { accent: 'text-emerald-600 dark:text-emerald-400', icon: Zap, label: 'Tip' },
-  warning: { accent: 'text-amber-600 dark:text-amber-400', icon: AlertTriangle, label: 'Warning' }
+  tip: { accent: 'text-ds-success', icon: Zap, label: 'Tip' },
+  warning: { accent: 'text-ds-warning', icon: AlertTriangle, label: 'Warning' }
 }
 
 const MARKER_RE = /^\s*\[!(note|tip|important|warning|caution)\]\s*\n?/i
@@ -112,7 +112,7 @@ export function MarkdownAlert({ children, type }: { children: ReactNode; type: A
 
   return (
     <div
-      className="my-2 rounded-lg border border-border bg-muted/25 px-3 py-2 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+      className="my-2 rounded-lg border border-(--ui-stroke-tertiary) bg-muted/25 px-3 py-2 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
       data-slot="aui_markdown-alert"
     >
       <div className={cn('mb-1 flex items-center gap-1.5 text-[0.8125rem] font-semibold', style.accent)}>

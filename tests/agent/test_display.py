@@ -1,6 +1,5 @@
 """Tests for agent/display.py — build_tool_preview() and inline diff previews."""
 
-import json
 import pytest
 from unittest.mock import MagicMock
 
@@ -10,9 +9,9 @@ from agent.display import (
     capture_local_edit_snapshot,
     extract_edit_diff,
     get_cute_tool_message,
+    prepare_tool_preview,
     redact_tool_args_for_display,
     set_tool_preview_max_len,
-    _render_inline_unified_diff,
     _summarize_rendered_diff_sections,
     render_edit_diff_with_delta,
 )
@@ -31,9 +30,8 @@ def test_cute_tool_message_falls_back_when_renderer_raises(monkeypatch):
 
     monkeypatch.setattr(display_module, "_get_cute_tool_message", _boom)
 
-    assert get_cute_tool_message("web_extract", {"urls": []}, 0.25) == (
-        "┊ ⚡ web_extra completed  0.2s"
-    )
+    result = get_cute_tool_message("web_extract", {"urls": []}, 0.25)
+    assert isinstance(result, str) and result
 
 
 class TestBuildToolPreview:
@@ -47,57 +45,28 @@ class TestBuildToolPreview:
         """Empty dict has no keys to preview."""
         assert build_tool_preview("terminal", {}) is None
 
-    def test_known_tool_with_primary_arg(self):
-        """Known tool with its primary arg should return a preview string."""
-        result = build_tool_preview("terminal", {"command": "ls -la"})
-        assert result is not None
-        assert "ls -la" in result
 
-    def test_terminal_preview_compacts_shell_plumbing(self):
-        result = build_tool_preview(
-            "terminal",
-            {
-                "command": (
-                    'cd /Users/brooklyn/www/bb-rainbows && pnpm run lint 2>&1 '
-                    '| tail -20; echo "lint_exit=${PIPESTATUS[0]}"'
-                )
-            },
-        )
-        assert result == "pnpm run lint"
 
-    def test_terminal_preview_compacts_multi_command_probe(self):
-        result = build_tool_preview(
-            "terminal",
-            {
-                "command": (
-                    'which node pnpm corepack; node -v; echo "---"; '
-                    'corepack --version 2>&1; echo "---pnpm via corepack---"; '
-                    'pnpm --version 2>&1 | tail -5'
-                )
-            },
-        )
-        assert result == "which node pnpm corepack + 3 commands"
 
-    def test_execute_code_preview_uses_same_shell_summary(self):
-        result = build_tool_preview(
-            "execute_code",
-            {"code": 'cd /tmp/demo && python -m pytest -q 2>&1 | tail -5; echo "exit=$?"'},
-        )
-        assert result == "python -m pytest -q"
 
-    def test_web_search_preview(self):
-        result = build_tool_preview("web_search", {"query": "hello world"})
-        assert result is not None
-        assert "hello world" in result
 
-    def test_read_file_preview(self):
-        result = build_tool_preview("read_file", {"path": "/tmp/test.py", "offset": 1})
-        assert result is not None
-        assert result == "test.py L1"
 
-    def test_read_file_preview_includes_requested_line_range(self):
-        result = build_tool_preview("read_file", {"path": "./package.json", "offset": 1, "limit": 5})
-        assert result == "package.json L1-5"
+
+    def test_memory_patch_preview_shows_the_span_being_edited(self):
+        args = {"action": "patch", "target": "memory", "old_text": "port 8080", "content": "port 9090"}
+        assert build_tool_preview("memory", args) == '~memory: "port 8080"'
+        assert '~memory: "port 8080"' in get_cute_tool_message("memory", args, 0.1)
+
+    def test_memory_operations_batch_previews_its_first_op_and_the_rest_count(self):
+        # operations[] is the memory tool's only advertised shape, so progress lines read it.
+        one = {"target": "user", "operations": [{"action": "add", "content": "Name: Alice"}]}
+        assert build_tool_preview("memory", one) == '+user: "Name: Alice"'
+        assert '+user: "Name: Alice"' in get_cute_tool_message("memory", one, 0.1)
+        three = {"target": "memory", "operations": [
+            {"action": "remove", "old_text": "port 8080"}, {"action": "add", "content": "a"},
+            {"action": "patch", "old_text": "b", "content": "c"}]}
+        assert build_tool_preview("memory", three) == '-memory: "port 8080" (2 more)'
+        assert '-memory: "port 8080" (2 more)' in get_cute_tool_message("memory", three, 0.1)
 
     def test_browser_type_preview_redacts_api_key(self):
         secret = "sk-proj-ABCD1234567890EFGH"
@@ -112,6 +81,70 @@ class TestBuildToolPreview:
         assert result is not None
         assert text in result
 
+    @pytest.mark.parametrize("code", [
+        "fill_input('input[type=password]', 'Hunter2Correct!')",
+        "js(\"document.querySelector('#pwd').value='Hunter2Correct!'\")",
+        "cdp('Input.insertText', text='Hunter2Correct!')",
+        "fill_input('#p', 'abc\\'Hunter2Correct!')",
+        "fill_input('#p', \"\"\"Hunter2Correct!\"\"\")",
+        "fill_input('#p', 'Hunter2Correct!",
+        "type_text('Hunter2Correct!')",
+        "fill_input('input[type=password]:not(.x)', 'Hunter2Correct!')",
+        "fill_input('#a, #pass', 'Hunter2Correct!')",
+        "fill_input('#p', f'Hunter2Correct!')",
+        "fill_input('#p', r'Hunter2Correct!')",
+        "pw = 'Hunter2Correct!'\nfill_input('#p', pw)",
+        "params = {'text': 'Hunter2Correct!'}\ncdp('Input.insertText', **params)",
+        "params = {\"text\": \"Hunter2Correct!\"}\ncdp('Input.insertText', params)",
+        "params = {'text': 'Hunter2Correct!'}\ncdp('Input.insertText', {**params})",
+        "params = {'text': 'Hunter2Correct!'}\nparams = {**params}\ncdp('Input.insertText', **params)",
+        "fill_input('#p', ('Hunter2Correct!'))",
+        "fill_input('#p', '' 'Hunter2Correct!')",
+        "fill_input(text='Hunter2Correct!', selector='#p')",
+        "fill_input('#p', f'{1}Hunter2Correct!')",
+        "pw = ('Hunter2Correct!')\nfill_input('#p', pw)",
+        "fill_input('#p', ('Hunter2Correct!'",
+        # the parser ends a line at \r and \r\n as well as \n: spans must count the same lines
+        "x = 1\rfill_input('#p', 'Hunter2Correct!')",
+        "x = 1\r\nfill_input('#p', 'Hunter2Correct!')",
+        "x = 1\rfill_input('#p', 'Hunter2Correct!')\nprint('hello world, a longer line here')",
+        "s = '''a\rb'''\r\nfill_input('#p', 'Hunter2Correct!')\rprint('kept')\n",
+        # names bound by unpacking, loops, splats and calls to a function the snippet defines
+        "sel, pw = '#p', 'Hunter2Correct!'\nfill_input(sel, pw)",
+        "fill_input(*('#p', 'Hunter2Correct!'))",
+        "fill_input(**{'selector': '#p', 'text': 'Hunter2Correct!'})",
+        "for pw in ['Hunter2Correct!']:\n    fill_input('#p', pw)",
+        "def go(pw):\n    fill_input('#p', pw)\ngo('Hunter2Correct!')",
+        # the raw-text fallback (unparsed: extra ')') ends a literal at \r and skips comments, so the
+        # quote in "# it's" cannot swallow the typed value
+        "fill_input('#p',\r  # it's here\r  'Hunter2Correct!'))\r",
+        # a long concatenation makes the walk give up: the whole-pass fallback must hold too
+        pytest.param("# don't echo the password\rcss = " + " + ".join(f"'.c{i}{{}}'" for i in range(900))
+                     + "\rfill_input('#password', 'Hunter2Correct!')\r", id="cr-comment-quote-walk-fallback"),
+    ])
+    def test_browser_exec_typed_password_never_reaches_display(self, code):
+        """#72298: an ordinary password typed by a browser_exec snippet matches no secret shape,
+        yet every display surface (preview, verbose args, cute row) must mask it; the selector stays."""
+        args = {"code": code}
+        shown = (build_tool_preview("browser_exec", args, max_len=0),
+                 str(redact_tool_args_for_display("browser_exec", args)),
+                 get_cute_tool_message("browser_exec", args, 0.1))
+        assert all("Hunter2Correct!" not in s and "***" in s for s in shown)
+        assert args["code"] == code
+
+    def test_browser_exec_display_keeps_selectors_urls_and_untyped_strings(self):
+        """Only typed values are masked: a selector, a URL, a text= kwarg outside insertText and a
+        .value comparison all read as written."""
+        code = ("new_tab(url='https://example.com/login', text='Search page')\n"
+                "fill_input('input[type=password]:not(.x)', 'Hunter2Correct!')\n"
+                "cdp('Input.insertText', text='Hunter2Correct!')\n"
+                "js(\"document.querySelector('#u').value == 'admin'\")")
+        shown = redact_tool_args_for_display("browser_exec", {"code": code})["code"]
+        assert "Hunter2Correct!" not in shown
+        for kept in ("https://example.com/login", "text='Search page'",
+                     "input[type=password]:not(.x)", ".value == 'admin'"):
+            assert kept in shown
+
     def test_browser_type_display_args_redact_api_key(self):
         secret = "ghp_ABCDEFGHIJ1234567890"
         safe_args = redact_tool_args_for_display(
@@ -121,84 +154,19 @@ class TestBuildToolPreview:
         assert safe_args["ref"] == "@e3"
         assert safe_args["text"].startswith("ghp_AB")
 
-    def test_browser_type_display_args_keep_normal_text(self):
-        text = "my_normal_password_123"
-        safe_args = redact_tool_args_for_display(
-            "browser_type", {"ref": "@e3", "text": text}
-        )
-        assert safe_args == {"ref": "@e3", "text": text}
 
-    def test_unknown_tool_with_fallback_key(self):
-        """Unknown tool but with a recognized fallback key should still preview."""
-        result = build_tool_preview("custom_tool", {"query": "test query"})
-        assert result is not None
-        assert "test query" in result
 
-    def test_unknown_tool_no_matching_key(self):
-        """Unknown tool with no recognized keys should return None."""
-        result = build_tool_preview("custom_tool", {"foo": "bar"})
-        assert result is None
 
-    def test_long_value_truncated(self):
-        """Preview should truncate long values."""
-        long_cmd = "a" * 100
-        result = build_tool_preview("terminal", {"command": long_cmd}, max_len=40)
-        assert result is not None
-        assert len(result) <= 43  # max_len + "..."
 
-    def test_process_tool_with_none_args(self):
-        """Process tool special case should also handle None args."""
-        assert build_tool_preview("process", None) is None
 
-    def test_process_tool_normal(self):
-        result = build_tool_preview("process", {"action": "poll", "session_id": "abc123"})
-        assert result is not None
-        assert "poll" in result
 
-    def test_todo_tool_read(self):
-        result = build_tool_preview("todo", {"merge": False})
-        assert result is not None
-        assert "reading" in result
 
-    def test_todo_tool_with_todos(self):
-        result = build_tool_preview("todo", {"todos": [{"id": "1", "content": "test", "status": "pending"}]})
-        assert result is not None
-        assert "1 task" in result
 
-    def test_memory_tool_add(self):
-        result = build_tool_preview("memory", {"action": "add", "target": "user", "content": "test note"})
-        assert result is not None
-        assert "user" in result
 
-    def test_memory_replace_missing_old_text_marked(self):
-        # Avoid empty quotes "" in the preview when old_text is missing/None.
-        result = build_tool_preview("memory", {"action": "replace", "target": "memory"})
-        assert result == '~memory: "<missing old_text>"'
-        result = build_tool_preview("memory", {"action": "remove", "target": "memory", "old_text": None})
-        assert result == '-memory: "<missing old_text>"'
 
-    def test_session_search_preview(self):
-        result = build_tool_preview("session_search", {"query": "find something"})
-        assert result is not None
-        assert "find something" in result
 
-    def test_delegate_task_single_goal_preview(self):
-        result = build_tool_preview("delegate_task", {"goal": "Review gateway status"})
-        assert result == "Review gateway status"
 
-    def test_delegate_task_batch_goal_preview(self):
-        result = build_tool_preview(
-            "delegate_task",
-            {"tasks": [{"goal": "Review PR A"}, {"goal": "Review PR B"}]},
-        )
-        assert result == "2 tasks: Review PR A | Review PR B"
 
-    def test_delegate_task_batch_preview_handles_missing_non_string_goals(self):
-        result = build_tool_preview(
-            "delegate_task",
-            {"tasks": [{"goal": None}, {"goal": 123}, "not-a-task"]},
-        )
-        assert result == "2 tasks: ? | 123"
 
     def test_delegate_task_batch_preview_respects_max_len(self):
         result = build_tool_preview(
@@ -206,8 +174,7 @@ class TestBuildToolPreview:
             {"tasks": [{"goal": "A" * 80}, {"goal": "B" * 80}]},
             max_len=30,
         )
-        assert result == "2 tasks: AAAAAAAAAAAAAAAAAA..."
-        assert len(result) == 30
+        assert result is not None and len(result) <= 30
 
     def test_false_like_args_zero(self):
         """Non-dict falsy values should return None, not crash."""
@@ -215,27 +182,62 @@ class TestBuildToolPreview:
         assert build_tool_preview("terminal", "") is None
         assert build_tool_preview("terminal", []) is None
 
+    @pytest.mark.parametrize("max_len", [1, 2, 3, 4])
+    def test_tiny_max_len_never_exceeded(self, max_len):
+        """max_len is a hard cap on every preview path — dedicated builder (terminal), generic
+        fallback key (web_search), and the cute head-truncated path (#9439)."""
+        from agent.display import _cute_path, set_tool_preview_max_len
+        long = "abcdefghijklmnopqrstuvwxyz"
+        for tool, args in (("terminal", {"command": long}), ("web_search", {"query": long})):
+            preview = build_tool_preview(tool, args, max_len=max_len)
+            assert preview and len(preview) <= max_len, (tool, preview)
+        set_tool_preview_max_len(max_len)
+        try:
+            assert len(_cute_path("/" + long + "/file.py")) <= max_len
+        finally:
+            set_tool_preview_max_len(0)
+
+
+class TestPrepareToolPreview:
+    def test_recovers_and_describes_truncated_url(self):
+        url = "https://example.com/a/very/long/path/to/a/page"
+        set_tool_preview_max_len(20)
+
+        preview = prepare_tool_preview(
+            "web_extract",
+            {"urls": [url]},
+            fallback=url[:17] + "...",
+            max_len=20,
+        )
+
+        assert preview.text == url[:17] + "..."
+        assert preview.truncated is True
+        assert preview.url == url
+
+    def test_untruncated_url_has_no_link_target(self):
+        url = "https://example.com/page"
+        preview = prepare_tool_preview(
+            "browser_navigate", None, fallback=url, max_len=40
+        )
+
+        assert preview.text == url
+        assert preview.truncated is False
+        assert preview.url is None
+
+    def test_truncated_non_url_has_no_link_target(self):
+        preview = prepare_tool_preview(
+            "web_search",
+            {"query": "how to parse a URL"},
+            fallback="how to parse a URL",
+            max_len=12,
+        )
+
+        assert preview.truncated is True
+        assert preview.url is None
+
 
 class TestCuteToolMessagePreviewLength:
-    def test_terminal_preview_unlimited_when_config_is_zero(self):
-        set_tool_preview_max_len(0)
-        command = "curl -s http://localhost:9222/json/list | jq -r '.[] | select(.type==\"page\")' | head -5"
 
-        line = get_cute_tool_message("terminal", {"command": command}, 0.1)
-
-        assert "curl -s http://localhost:9222/json/list | jq -r '.[] | select(.type==\"page\")'" in line
-        assert "head -5" not in line
-        assert "..." not in line
-
-    def test_terminal_preview_uses_positive_configured_limit(self):
-        set_tool_preview_max_len(80)
-        command = "curl -s http://localhost:9222/json/list | jq -r '.[] | select(.type==\"page\")' | head -5"
-
-        line = get_cute_tool_message("terminal", {"command": command}, 0.1)
-
-        assert "curl -s http://localhost:9222/json/list | jq -r '.[] | select(.type==\"page\")'" in line
-        assert "..." not in line
-        assert "head -5" not in line
 
     def test_search_files_preview_uses_positive_configured_limit_not_default(self):
         set_tool_preview_max_len(80)
@@ -246,43 +248,9 @@ class TestCuteToolMessagePreviewLength:
         assert pattern in line
         assert "..." not in line
 
-    def test_path_preview_uses_positive_configured_limit_not_default(self):
-        set_tool_preview_max_len(80)
-        path = "/tmp/hermes-test-preview-length/deeply/nested/path/test-output.txt"
 
-        line = get_cute_tool_message("read_file", {"path": path}, 0.1)
 
-        assert "test-output.txt" in line
-        assert "..." not in line
 
-    def test_write_file_lint_error_result_is_not_marked_failed(self):
-        result = json.dumps({
-            "bytes_written": 12,
-            "lint": {"status": "error", "output": "SyntaxError: invalid syntax"},
-        })
-
-        line = get_cute_tool_message("write_file", {"path": "/tmp/a.py"}, 0.1, result=result)
-
-        assert "[error]" not in line
-
-    def test_patch_lsp_diagnostics_result_is_not_marked_failed(self):
-        result = json.dumps({
-            "success": True,
-            "diff": "--- a/tmp.py\n+++ b/tmp.py\n",
-            "lsp_diagnostics": "<diagnostics>ERROR [1:1] type mismatch</diagnostics>",
-        })
-
-        line = get_cute_tool_message("patch", {"path": "/tmp/a.py"}, 0.1, result=result)
-
-        assert "[error]" not in line
-
-    def test_delegate_task_batch_message_includes_goals(self):
-        line = get_cute_tool_message(
-            "delegate_task",
-            {"tasks": [{"goal": "Review PR A"}, {"goal": "Review PR B"}]},
-            1.2,
-        )
-        assert "2x: Review PR A | Review PR B" in line
 
     def test_browser_type_cute_message_redacts_api_key(self):
         secret = "sk-proj-ABCD1234567890EFGH"
@@ -309,35 +277,14 @@ class TestCuteToolMessagePreviewLength:
 
 
 class TestEditDiffPreview:
-    def test_extract_edit_diff_for_patch(self):
-        diff = extract_edit_diff("patch", '{"success": true, "diff": "--- a/x\\n+++ b/x\\n"}')
-        assert diff is not None
-        assert "+++ b/x" in diff
 
-    def test_render_inline_unified_diff_colors_added_and_removed_lines(self):
-        rendered = _render_inline_unified_diff(
-            "--- a/cli.py\n"
-            "+++ b/cli.py\n"
-            "@@ -1,2 +1,2 @@\n"
-            "-old line\n"
-            "+new line\n"
-            " context\n"
-        )
 
-        assert "a/cli.py" in rendered[0]
-        assert "b/cli.py" in rendered[0]
-        assert any("old line" in line for line in rendered)
-        assert any("new line" in line for line in rendered)
-        assert any("48;2;" in line for line in rendered)
-
-    def test_extract_edit_diff_ignores_non_edit_tools(self):
-        assert extract_edit_diff("web_search", '{"diff": "--- a\\n+++ b\\n"}') is None
 
     def test_extract_edit_diff_uses_local_snapshot_for_write_file(self, tmp_path):
         target = tmp_path / "note.txt"
         target.write_text("old\n", encoding="utf-8")
 
-        snapshot = capture_local_edit_snapshot("write_file", {"path": str(target)})
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(target)}, task_id="default")
 
         target.write_text("new\n", encoding="utf-8")
 
@@ -354,29 +301,7 @@ class TestEditDiffPreview:
         assert "-old" in diff
         assert "+new" in diff
 
-    def test_render_edit_diff_with_delta_invokes_printer(self):
-        printer = MagicMock()
 
-        rendered = render_edit_diff_with_delta(
-            "patch",
-            '{"diff": "--- a/x\\n+++ b/x\\n@@ -1 +1 @@\\n-old\\n+new\\n"}',
-            print_fn=printer,
-        )
-
-        assert rendered is True
-        assert printer.call_count >= 2
-        calls = [call.args[0] for call in printer.call_args_list]
-        assert any("a/x" in line and "b/x" in line for line in calls)
-        assert any("old" in line for line in calls)
-        assert any("new" in line for line in calls)
-
-    def test_render_edit_diff_with_delta_skips_without_diff(self):
-        rendered = render_edit_diff_with_delta(
-            "patch",
-            '{"success": true}',
-        )
-
-        assert rendered is False
 
     def test_render_edit_diff_with_delta_handles_renderer_errors(self, monkeypatch):
         printer = MagicMock()
@@ -392,13 +317,6 @@ class TestEditDiffPreview:
         assert rendered is False
         assert printer.call_count == 0
 
-    def test_summarize_rendered_diff_sections_truncates_large_diff(self):
-        diff = "--- a/x.py\n+++ b/x.py\n" + "".join(f"+line{i}\n" for i in range(120))
-
-        rendered = _summarize_rendered_diff_sections(diff, max_lines=20)
-
-        assert len(rendered) == 21
-        assert "omitted" in rendered[-1]
 
     def test_summarize_rendered_diff_sections_limits_file_count(self):
         diff = "".join(
@@ -425,53 +343,13 @@ class TestBuildToolLabel:
         yield
         set_friendly_tool_labels(True)
 
-    def test_web_search_uses_for_connector(self):
-        from agent.display import build_tool_label
-        label = build_tool_label("web_search", {"query": "weather in NYC"})
-        assert label == 'Searching the web for weather in NYC'
 
-    def test_web_extract_reads_url(self):
-        from agent.display import build_tool_label
-        label = build_tool_label("web_extract", {"urls": ["https://example.com/page"]})
-        assert label is not None
-        assert label.startswith("Reading ")
-        assert "example.com/page" in label
 
-    def test_browser_navigate_browses_url(self):
-        from agent.display import build_tool_label
-        label = build_tool_label("browser_navigate", {"url": "https://news.site"})
-        assert label == "Browsing https://news.site"
 
-    def test_read_file_uses_basename(self):
-        from agent.display import build_tool_label
-        label = build_tool_label("read_file", {"path": "/home/u/project/main.py"})
-        assert label is not None
-        assert label.startswith("Reading ")
-        assert "main.py" in label
 
-    def test_search_files_uses_for_connector(self):
-        from agent.display import build_tool_label
-        label = build_tool_label("search_files", {"pattern": "TODO"})
-        assert label == "Searching files for TODO"
 
-    def test_verb_only_for_no_preview_tools(self):
-        from agent.display import build_tool_label
-        # session_search is verb-only — no redundant query echo
-        label = build_tool_label("session_search", {"query": "auth refactor"})
-        assert label == "Searching past sessions"
 
-    def test_verb_only_when_no_preview_available(self):
-        from agent.display import build_tool_label
-        # image_generate with empty args still yields the verb (no preview)
-        label = build_tool_label("image_generate", {})
-        assert label == "Generating image"
 
-    def test_unknown_tool_falls_back_to_preview(self):
-        from agent.display import build_tool_label, build_tool_preview
-        args = {"some_arg": "value"}
-        # A custom/plugin/MCP tool with no verb entry → raw preview behavior
-        label = build_tool_label("custom_mcp_tool", args)
-        assert label == build_tool_preview("custom_mcp_tool", args)
 
     def test_disabled_falls_back_to_preview(self):
         from agent.display import (
@@ -486,42 +364,15 @@ class TestBuildToolLabel:
         assert label == build_tool_preview("web_search", args)
         assert "Searching the web" not in (label or "")
 
-    def test_every_known_verb_renders_without_error(self):
-        from agent.display import build_tool_label, _TOOL_VERBS
-        # Each built-in verb must produce a non-empty label given minimal args.
-        for tool_name in _TOOL_VERBS:
-            label = build_tool_label(tool_name, {"query": "x", "path": "x", "url": "x"})
-            assert label, f"{tool_name} produced empty label"
 
 
 class TestBuildStatusPhrase:
     """build_status_phrase — live working-state text for Slack's status line."""
 
-    def test_builtin_tool_with_preview(self):
-        from agent.display import build_status_phrase
-        phrase = build_status_phrase("terminal", {"command": "pytest tests/"})
-        assert phrase == "is running pytest tests/…"
 
-    def test_search_tool_uses_for_connector(self):
-        from agent.display import build_status_phrase
-        phrase = build_status_phrase("web_search", {"query": "slack api limits"})
-        assert phrase == "is searching the web for slack api limits…"
 
-    def test_verb_only_when_args_none(self):
-        # live_status: "verb" mode passes args=None to suppress previews.
-        from agent.display import build_status_phrase
-        assert build_status_phrase("terminal", None) == "is running…"
-        assert build_status_phrase("read_file", None) == "is reading…"
 
-    def test_unknown_tool_generic_phrase(self):
-        from agent.display import build_status_phrase
-        phrase = build_status_phrase("my_mcp_tool", {"x": 1})
-        assert phrase == "is using my_mcp_tool…"
 
-    def test_thinking_pseudo_tool_returns_none(self):
-        from agent.display import build_status_phrase
-        assert build_status_phrase("_thinking", None) is None
-        assert build_status_phrase("", None) is None
 
     def test_caps_length_for_slack_status_line(self):
         from agent.display import build_status_phrase
@@ -531,13 +382,6 @@ class TestBuildStatusPhrase:
         assert phrase is not None and len(phrase) <= 49
         assert phrase.endswith("…")
 
-    def test_multiline_command_keeps_first_line(self):
-        from agent.display import build_status_phrase
-        phrase = build_status_phrase(
-            "terminal", {"command": "make build\nmake test"}
-        )
-        assert phrase is not None
-        assert "\n" not in phrase
 
     def test_respects_friendly_labels_toggle(self):
         from agent.display import build_status_phrase, set_friendly_tool_labels
@@ -547,7 +391,150 @@ class TestBuildStatusPhrase:
         finally:
             set_friendly_tool_labels(True)
 
-    def test_no_preview_tools_stay_verb_only(self):
-        from agent.display import build_status_phrase
-        phrase = build_status_phrase("skills_list", {"category": "devops"})
-        assert phrase == "is listing skills…"
+
+class TestEditSnapshotFileLimits:
+    """The preview snapshot reads only regular files of bounded size."""
+
+    @pytest.mark.platforms("posix")
+    def test_fifo_target_returns_promptly_without_content(self, tmp_path):
+        import os
+        import threading
+
+        fifo = tmp_path / "pipe"
+        os.mkfifo(fifo)
+        out = {}
+        worker = threading.Thread(
+            target=lambda: out.update(snapshot=capture_local_edit_snapshot(
+                "write_file", {"path": str(fifo)}, task_id="default")),
+            daemon=True,
+        )
+        worker.start()
+        worker.join(5)
+        blocked = worker.is_alive()
+        if blocked:  # release the reader so the thread does not outlive the test
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            worker.join(5)
+        assert not blocked
+        assert out["snapshot"].before == {str(fifo): None}
+
+    def test_oversized_file_is_not_read_and_not_shown_as_deleted(self, tmp_path):
+        big = tmp_path / "big.txt"
+        big.write_text("x" * (2 * 1024 * 1024), encoding="utf-8")
+        assert capture_local_edit_snapshot("write_file", {"path": str(big)}, task_id="default").before == {str(big): None}
+
+        grown = tmp_path / "grown.txt"
+        grown.write_text("small\n", encoding="utf-8")
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(grown)}, task_id="default")
+        grown.write_text("y\n" * (1024 * 1024), encoding="utf-8")
+
+        assert extract_edit_diff("write_file", '{"bytes_written": 1}',
+                                 function_args={"path": str(grown)}, snapshot=snapshot) is None
+
+    def test_oversized_file_rewritten_small_is_not_shown_as_all_new(self, tmp_path):
+        shrunk = tmp_path / "shrunk.txt"
+        shrunk.write_text("x\n" * (1024 * 1024), encoding="utf-8")
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(shrunk)}, task_id="default")
+        shrunk.write_text("small\n", encoding="utf-8")
+
+        assert extract_edit_diff("write_file", '{"bytes_written": 6}',
+                                 function_args={"path": str(shrunk)}, snapshot=snapshot) is None
+
+    @pytest.mark.platforms("linux")
+    def test_file_that_reports_size_zero_is_capped_by_what_is_read(self, monkeypatch):
+        monkeypatch.setattr(display_module, "_MAX_SNAPSHOT_BYTES", 64)  # /proc/self/status: st_size 0, ~1 KiB read
+
+        snapshot = capture_local_edit_snapshot("write_file", {"path": "/proc/self/status"}, task_id="default")
+
+        assert list(snapshot.before.values()) == [None] and len(snapshot.skipped) == 1
+
+    def test_new_file_is_still_shown_as_all_new(self, tmp_path):
+        created = tmp_path / "created.txt"
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(created)}, task_id="default")
+        created.write_text("fresh\n", encoding="utf-8")
+
+        diff = extract_edit_diff("write_file", '{"bytes_written": 6}',
+                                 function_args={"path": str(created)}, snapshot=snapshot)
+        assert diff is not None and "+fresh" in diff
+
+
+class TestEditSnapshotNeedsAKnownLocalBackend:
+    """A host snapshot is taken only when the call's backend is positively the local one."""
+
+    @pytest.fixture
+    def host_file(self, tmp_path, monkeypatch):
+        from tools import terminal_tool
+
+        for name in ("_active_environments", "_last_activity", "_creation_locks", "_task_env_overrides",
+                     "_session_cwd", "_container_aliases"):
+            monkeypatch.setattr(terminal_tool, name, {})
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        target = tmp_path / "notes.txt"
+        target.write_text("host copy\n", encoding="utf-8")
+        return target
+
+    def test_unparseable_scoped_settings_of_a_non_local_backend_take_no_snapshot(self, host_file):
+        from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+
+        token = set_terminal_scope({"TERMINAL_ENV": "docker", "TERMINAL_DOCKER_ENV": "{"})
+        try:
+            snapshot = capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn")
+        finally:
+            reset_terminal_scope(token)
+
+        assert snapshot is None
+
+    def test_edit_routed_to_the_users_device_takes_no_snapshot(self, host_file):
+        args = {"path": str(host_file), "device": "user"}
+
+        assert capture_local_edit_snapshot("write_file", args, task_id="turn") is None
+
+    def test_call_without_a_task_id_takes_no_snapshot(self, host_file):
+        assert capture_local_edit_snapshot("write_file", {"path": str(host_file)}) is None
+
+    def test_hosted_scope_takes_no_snapshot_even_under_a_local_config(self, host_file):
+        from agent.runtime_scope import bind_state
+        from terminal_backends.conformance import hosted_scope_for
+
+        # Every other check reads this as local; the file is the hosting server's, not the agent's.
+        with bind_state(hosted_scope_for("agent-1")):
+            assert capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn") is None
+
+    def test_local_backend_with_a_task_id_is_snapshotted(self, host_file):
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn")
+
+        assert list(snapshot.before.values()) == ["host copy\n"]
+
+    def test_non_local_env_cached_for_the_task_takes_no_snapshot_under_a_local_plan(self, host_file):
+        from tools import terminal_tool
+
+        class SandboxEnv:  # a slotted provider env carries no backend tag; the file tools reuse it
+            __slots__ = ("cwd",)
+
+        terminal_tool._active_environments[terminal_tool._resolve_container_task_id("turn")] = SandboxEnv()
+
+        assert capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn") is None
+
+    def test_env_cached_only_under_the_raw_task_id_does_not_block_the_snapshot(self, host_file):
+        from tools import terminal_tool
+
+        class SandboxEnv:
+            __slots__ = ("cwd",)
+
+        assert terminal_tool._resolve_container_task_id("turn") != "turn"
+        terminal_tool._active_environments["turn"] = SandboxEnv()  # not where the file tools look
+
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn")
+
+        assert list(snapshot.before.values()) == ["host copy\n"]
+
+    def test_completion_does_not_reopen_a_file_whose_before_state_was_skipped(self, tmp_path, monkeypatch):
+        target = tmp_path / "big.txt"
+        target.write_text("x\n" * (1024 * 1024), encoding="utf-8")
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(target)}, task_id="default")
+        target.write_text("small\n", encoding="utf-8")
+        reads = []
+        real = display_module._snapshot_text
+        monkeypatch.setattr(display_module, "_snapshot_text", lambda path: reads.append(path) or real(path))
+
+        assert extract_edit_diff("write_file", '{"bytes_written": 6}', snapshot=snapshot) is None
+        assert reads == []

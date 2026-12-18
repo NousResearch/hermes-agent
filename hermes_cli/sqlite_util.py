@@ -1,41 +1,40 @@
 """Shared SQLite primitives for the small per-profile / board stores.
 
-The projects and kanban stores open WAL SQLite files with the same two
-primitives — an idempotent column-add migration and an IMMEDIATE write
-transaction. One definition here keeps the two stores from drifting.
+``open_db`` (from ``sqlite_support``) is the one connect + PRAGMA stack; ``transaction`` is the one
+commit-and-ALWAYS-close shape. Every hand-rolled ``_connect``/``_transaction`` pair used to re-carry
+the #69567 fix (a ``with conn:`` only commits — it never closes, so each call leaked a connection
+and its WAL/SHM fds until GC, exhausting ``RLIMIT_NOFILE`` on long-running gateways) and at least
+one copy missed it.
 """
 
 from __future__ import annotations
 
 import contextlib
 import sqlite3
+from typing import Iterator
+
+from sqlite_support import add_column_if_missing, open_db
+
+__all__ = ["add_column_if_missing", "open_db", "transaction", "write_txn"]
 
 
-def add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> bool:
-    """``ALTER TABLE <table> ADD COLUMN <ddl>``, idempotent across races.
-
-    Returns ``True`` when this call added the column. Swallows the
-    ``duplicate column name`` error a concurrent migrator may have run first
-    (issue #21708). ``column`` is the human-readable name for the call site;
-    ``ddl`` carries the actual definition.
-    """
+@contextlib.contextmanager
+def transaction(conn: sqlite3.Connection, *, immediate: bool = False) -> Iterator[sqlite3.Connection]:
+    """Commit on success, roll back on error, and ALWAYS close ``conn`` (see the module docstring)."""
     try:
-        conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
-        return True
-    except sqlite3.OperationalError as exc:
-        if "duplicate column name" in str(exc).lower():
-            return False
-        raise
+        if immediate:
+            conn.execute("BEGIN IMMEDIATE")
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 @contextlib.contextmanager
 def write_txn(conn: sqlite3.Connection):
-    """An IMMEDIATE write transaction: at most one concurrent writer wins.
-
-    The explicit ROLLBACK is guarded so a SQLite auto-rollback (no active
-    transaction left under EIO / lock contention / corruption) cannot shadow
-    the original exception with a spurious rollback error.
-    """
+    """An IMMEDIATE write transaction on a long-lived connection (stays open). The explicit ROLLBACK is
+    guarded so a SQLite auto-rollback (no transaction left under EIO / contention / corruption) cannot
+    shadow the original error."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn

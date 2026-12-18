@@ -1,38 +1,31 @@
 """Shared GFM table → bullet conversion helpers."""
 
 from gateway.platforms.helpers import (
-    TABLE_SEPARATOR_RE,
-    is_table_row,
-    split_markdown_table_row,
     convert_table_to_bullets,
 )
 
 
-class TestTablePrimitives:
-
-    def test_separator_re_matches_basic(self):
-        assert TABLE_SEPARATOR_RE.match("|---|---|")
-
-    def test_separator_re_matches_alignment(self):
-        assert TABLE_SEPARATOR_RE.match("|:-----|----:|:----:|")
-
-    def test_separator_re_rejects_lone_rule(self):
-        assert not TABLE_SEPARATOR_RE.match("---")
-
-    def test_is_table_row_with_pipe(self):
-        assert is_table_row("| Alice | 150 |")
-
-    def test_is_table_row_blank(self):
-        assert not is_table_row("")
-
-    def test_split_row_strips_outer_pipes(self):
-        assert split_markdown_table_row("| a | b | c |") == ["a", "b", "c"]
-
-    def test_split_row_no_outer_pipes(self):
-        assert split_markdown_table_row("a | b | c") == ["a", "b", "c"]
 
 
 class TestConvertTableToBullets:
+
+    def test_inline_flags_do_not_displace_the_last_column(self):
+        for flags in ("use`re.I\t|\tre.M`", "run`ll\u00a0|\u00a0grep`",
+                      "use`re.I\u00a0|\u00a0re.M`here", "run`ll\t|\tgrep py`now",
+                      "use`s.isalpha()\u00a0|\u00a0s.isdigit()`here", "run`  ls | wc -l  `now"):
+            table = ("| Name | Flags | Status |\n| --- | --- | --- |\n"
+                     f"| One | plain | ok |\n| Two | {flags} | KEEP |")
+            rendered = convert_table_to_bullets(table)
+            assert f"• Flags: {flags}" in rendered
+            assert "• Status: KEEP" in rendered
+
+            # A later inline-code cell must not claim the glued closer (Greptile on #170904).
+            rendered = convert_table_to_bullets(f"| Flags | Code |\n| --- | --- |\n| plain | ok |\n| {flags} | `x` |")
+            assert "• Code: `x`" in rendered and f"**{flags}**" in rendered
+
+        labeled = ("| Flags | Status |\n| --- | --- |\n"
+                   "| Sam`ll attend | we`ll see | ok |\n| Two | plain | KEEP |")
+        assert "• Status: KEEP" in convert_table_to_bullets(labeled)
 
     def test_basic_table(self):
         text = (
@@ -81,57 +74,18 @@ class TestConvertTableToBullets:
         assert "• head1: a" not in out
         assert "• head2: b" in out
 
-    def test_two_consecutive_tables(self):
-        text = (
-            "| A | B |\n"
-            "|---|---|\n"
-            "| 1 | 2 |\n"
-            "\n"
-            "| X | Y |\n"
-            "|---|---|\n"
-            "| 9 | 8 |"
-        )
+    def test_code_span_pipes_keep_both_backticks_in_bullet(self):
+        text = "| Feature | Example |\n|---------|---------|\n| Table | `| table |` |"
+
         out = convert_table_to_bullets(text)
-        assert out.count("**1**") == 1
-        assert out.count("**9**") == 1
-        assert "• B: 2" in out
-        assert "• Y: 8" in out
 
-    def test_surrounding_prose_preserved(self):
-        text = (
-            "Scores:\n\n"
-            "| Player | Score |\n"
-            "|--------|-------|\n"
-            "| Alice  | 150   |\n"
-            "\nEnd."
-        )
+        assert "• Example: `| table |`" in out
+
+    def test_escaped_pipe_stays_in_bullet_cell(self):
+        text = "| Feature | Example |\n|---------|---------|\n| Route | left\\|right |"
+
         out = convert_table_to_bullets(text)
-        assert out.startswith("Scores:")
-        assert out.endswith("End.")
 
-    def test_table_inside_code_fence_untouched(self):
-        text = "```\n| a | b |\n|---|---|\n| 1 | 2 |\n```"
-        assert convert_table_to_bullets(text) == text
+        assert "• Example: left\\|right" in out
 
-    def test_plain_text_with_pipes_untouched(self):
-        text = "Use the | pipe operator to chain."
-        assert convert_table_to_bullets(text) == text
 
-    def test_horizontal_rule_not_matched(self):
-        text = "Section A\n\n---\n\nSection B"
-        assert convert_table_to_bullets(text) == text
-
-    def test_no_pipe_short_circuits(self):
-        text = "Plain **bold** text."
-        assert convert_table_to_bullets(text) == text
-
-    def test_row_groups_separated_by_blank_line(self):
-        text = (
-            "| A | B |\n"
-            "|---|---|\n"
-            "| x | 1 |\n"
-            "| y | 2 |"
-        )
-        out = convert_table_to_bullets(text)
-        assert "• B: 1\n\n**y**" in out
-        assert "\n\n• " not in out

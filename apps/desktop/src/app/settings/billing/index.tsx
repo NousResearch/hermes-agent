@@ -1,32 +1,64 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { Progress } from '@/components/ui/progress'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Tip } from '@/components/ui/tooltip'
-import { BarChart3, ExternalLink, RefreshCw } from '@/lib/icons'
+import { Skeleton } from '@/components/ui/skeleton'
+import { useI18n } from '@/i18n'
+import { BarChart3, CreditCard, ExternalLink, Package, Wrench } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
 
-import { ListRow, Pill, SectionHeading, SettingsContent } from '../primitives'
+import { useRouteEnumParam } from '../../hooks/use-route-enum-param'
+import {
+  ListRow,
+  ListRowSkeleton,
+  SectionHeading,
+  SectionHeadingSkeleton,
+  SettingsContent,
+  SettingsSection
+} from '../primitives'
+import { SettingsCard, SettingsGroup, SettingsOverview, SettingsPageDescription } from '../settings-card'
+import { useSettingsPagesCopy } from '../settings-pages-copy'
 
-import type { BillingRefusal } from './api'
-import { useBillingApi } from './api'
+import { RowValue } from './account-row-value'
+import { BillingApiProvider } from './api'
+import { CurrentPlanCard, CurrentPlanRow } from './current-plan-card'
 import { type BillingDevFixtureName, billingDevFixtures } from './dev-fixtures'
-import { resolveRefusal } from './errors'
-import type { BillingAutoReload, BillingStateResponse } from './types'
+import { KeepGoingOnCreditsRow } from './keep-going-on-credits-row'
+import { externalActionLabel, openExternal } from './open-external'
+import { BillingPlansView } from './plans-view'
+import { createSimulatedBillingApi } from './simulated-api'
+import type { BillingStateResponse } from './types'
 import {
   type BillingAccountRowView,
   type BillingNoticeView,
   type BillingUsageRowView,
+  type BillingView,
   deriveBillingView,
-  EMPTY_BILLING_VALUE,
-  formatUsageUpdatedAgo,
   useBillingState,
   useSubscriptionState
 } from './use-billing-state'
-import { useChargeFlow } from './use-charge-poller'
-import { useStepUpFlow } from './use-step-up'
+
+// `bview` mirrors the settings pview/kview sub-view pattern (deep-linkable, replace
+// navigation). `overview` is the default landing; `plans` is the in-app catalog.
+export const BILLING_VIEWS = ['overview', 'plans'] as const
+export type BillingSubView = (typeof BILLING_VIEWS)[number]
+
+// Tag navigations that step into Plans from Overview so Portal can distinguish
+// Overview → View plans (show the back arrow) from direct menu/deep-link entry.
+const BILLING_PLANS_ORIGIN_STATE = { billingPlansOrigin: 'overview' } as const
+
+function isOpenedFromOverview(state: unknown): boolean {
+  return (
+    typeof state === 'object' &&
+    state !== null &&
+    'billingPlansOrigin' in state &&
+    (state as { billingPlansOrigin?: unknown }).billingPlansOrigin === 'overview'
+  )
+}
 
 const FEATURE_BILLING_INVOICES = false
 
@@ -35,14 +67,6 @@ const BILLING_DEV_FIXTURE_NAMES = import.meta.env.DEV
   : []
 
 type BillingFixtureSelection = 'live' | BillingDevFixtureName
-
-function openExternal(url?: string) {
-  if (!url) {
-    return
-  }
-
-  void window.hermesDesktop?.openExternal?.(url)
-}
 
 function SummaryCard({ label, value, tone }: { label: string; tone?: 'muted' | 'primary'; value: string }) {
   return (
@@ -60,69 +84,50 @@ function SummaryCard({ label, value, tone }: { label: string; tone?: 'muted' | '
   )
 }
 
-function NoticeCard({ notice }: { notice: BillingNoticeView }) {
+/** `inStack`: the redesign's page stack owns the spacing below the notice. */
+function NoticeCard({ inStack = false, notice }: { inStack?: boolean; notice: BillingNoticeView }) {
+  const warn = notice.tone === 'warn'
+
   return (
-    <div className="mb-5 rounded-lg border border-border/70 bg-muted/20 p-4">
-      <div className="text-[length:var(--conversation-text-font-size)] font-medium text-foreground">{notice.title}</div>
+    <div
+      className={cn('rounded-xl p-4', !inStack && 'mb-6', warn ? 'bg-(--ui-yellow)/10' : 'bg-(--ui-bg-quaternary)')}
+      data-slot="billing-notice"
+    >
+      <div
+        className={cn(
+          'text-[length:var(--conversation-text-font-size)] font-medium',
+          warn ? 'text-(--ui-yellow)' : 'text-foreground'
+        )}
+      >
+        {notice.title}
+      </div>
       <div className="mt-1 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
         {notice.message}
       </div>
-      {notice.action && (
-        <Button
-          className="mt-3"
-          onClick={() => openExternal(notice.action?.url)}
-          size="sm"
-          type="button"
-          variant="outline"
-        >
-          {notice.action.label}
-          <ExternalLink className="size-3.5" />
-        </Button>
-      )}
+      {notice.action &&
+        (notice.action.onSelect ? (
+          // In-app action (free-tier sign-in): a plain button, no external-link
+          // glyph — nothing leaves the app.
+          <Button className="mt-3" onClick={notice.action.onSelect} size="sm" type="button" variant="outline">
+            {notice.action.label}
+          </Button>
+        ) : (
+          <Button
+            className="mt-3"
+            onClick={() => openExternal(notice.action?.url)}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            {externalActionLabel(notice.action.label)}
+            <ExternalLink className="size-3.5" />
+          </Button>
+        ))}
     </div>
   )
 }
 
-function RowValue({ onAction, row }: { onAction?: () => void; row: BillingAccountRowView }) {
-  return (
-    <div className="flex min-w-0 flex-wrap items-center justify-start gap-2 @2xl:justify-end">
-      {row.value && (
-        <span className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
-          {row.value}
-        </span>
-      )}
-      {row.pill && <Pill tone={row.pill.tone}>{row.pill.label}</Pill>}
-      {row.secondaryPill && <Pill>{row.secondaryPill}</Pill>}
-      {row.chips?.map(chip => (
-        <Button disabled={chip.disabled} key={chip.label} size="sm" type="button" variant="outline">
-          {chip.label}
-        </Button>
-      ))}
-      {row.action && (
-        <Button
-          disabled={row.action.disabled}
-          onClick={row.action.disabled ? undefined : onAction ? onAction : () => openExternal(row.action?.url)}
-          size="sm"
-          type="button"
-          variant="outline"
-        >
-          {row.action.label}
-          {!row.action.disabled && row.action.url && <ExternalLink className="size-3.5" />}
-        </Button>
-      )}
-    </div>
-  )
-}
-
-function AccountRow({ billing, row }: { billing?: BillingStateResponse; row: BillingAccountRowView }) {
-  if (row.id === 'buy_credits' && row.action && row.chips && billing?.can_charge && billing.cli_billing_enabled) {
-    return <BuyCreditsRow billing={billing} row={row} />
-  }
-
-  if (row.id === 'auto_reload' && billing?.auto_reload) {
-    return <AutoReloadRow autoReload={billing.auto_reload} bounds={billing} row={row} />
-  }
-
+function AccountRow({ row }: { row: BillingAccountRowView }) {
   return (
     <ListRow
       action={<RowValue row={row} />}
@@ -140,488 +145,42 @@ function AccountRow({ billing, row }: { billing?: BillingStateResponse; row: Bil
   )
 }
 
-function AutoReloadRow({
-  autoReload,
-  bounds,
-  row
-}: {
-  autoReload: BillingAutoReload
-  bounds: Pick<BillingStateResponse, 'max_usd' | 'min_usd'>
-  row: BillingAccountRowView
-}) {
-  const api = useBillingApi()
-  const queryClient = useQueryClient()
-  const [confirmDisable, setConfirmDisable] = useState(false)
-  const [editing, setEditing] = useState(false)
-  const [message, setMessage] = useState<null | { kind: 'error' | 'success'; text: string }>(null)
-  const [refusal, setRefusal] = useState<BillingRefusal | null>(null)
-
-  const [reloadTo, setReloadTo] = useState(
-    initialAutoReloadAmount(autoReload.reload_to_usd, autoReload.reload_to_display)
-  )
-
-  const [saving, setSaving] = useState(false)
-
-  const [threshold, setThreshold] = useState(
-    initialAutoReloadAmount(autoReload.threshold_usd, autoReload.threshold_display)
-  )
-
-  const validation = validateAutoReloadInputs(threshold, reloadTo, bounds)
-  const busy = saving
-  const maxBound = bounds.max_usd ?? undefined
-  const minBound = bounds.min_usd ?? undefined
-
-  const resetFeedback = () => {
-    setConfirmDisable(false)
-    setMessage(null)
-    setRefusal(null)
-  }
-
-  const save = async () => {
-    if (!validation.values || busy) {
-      return
-    }
-
-    resetFeedback()
-    setSaving(true)
-
-    const result = await api.updateAutoReload({
-      enabled: true,
-      reload_to_usd: validation.values.reloadTo,
-      threshold_usd: validation.values.threshold
-    })
-
-    setSaving(false)
-
-    if (!result.ok) {
-      setRefusal(result.refusal)
-
-      return
-    }
-
-    await queryClient.invalidateQueries({ queryKey: ['billing', 'state'] })
-    setMessage({ kind: 'success', text: 'Auto-refill updated.' })
-    setEditing(false)
-  }
-
-  const disable = async () => {
-    if (busy) {
-      return
-    }
-
-    resetFeedback()
-    setSaving(true)
-
-    const result = await api.updateAutoReload({ enabled: false })
-
-    setSaving(false)
-
-    if (!result.ok) {
-      setRefusal(result.refusal)
-
-      return
-    }
-
-    await queryClient.invalidateQueries({ queryKey: ['billing', 'state'] })
-    setMessage({ kind: 'success', text: 'Auto-refill turned off.' })
-    setEditing(false)
-  }
-
-  const below = editing ? (
-    <div className="mt-3 space-y-3">
-      <div className="grid gap-2 @2xl:grid-cols-2">
-        <label className="min-w-0 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-          Threshold
-          <Input
-            aria-label="Auto-refill threshold"
-            className="mt-1 h-8"
-            disabled={busy}
-            inputMode="decimal"
-            max={maxBound}
-            min={minBound}
-            onChange={event => {
-              resetFeedback()
-              setThreshold(event.target.value)
-            }}
-            step="0.01"
-            type="number"
-            value={threshold}
-          />
-        </label>
-        <label className="min-w-0 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-          Reload to
-          <Input
-            aria-label="Auto-refill reload-to amount"
-            className="mt-1 h-8"
-            disabled={busy}
-            inputMode="decimal"
-            max={maxBound}
-            min={minBound}
-            onChange={event => {
-              resetFeedback()
-              setReloadTo(event.target.value)
-            }}
-            step="0.01"
-            type="number"
-            value={reloadTo}
-          />
-        </label>
-      </div>
-      {validation.error && (
-        <div className="text-[length:var(--conversation-caption-font-size)] text-destructive">{validation.error}</div>
-      )}
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Button disabled={busy || !validation.values} onClick={() => void save()} size="sm" type="button">
-          {busy ? 'Saving…' : 'Save'}
-        </Button>
-        <Button disabled={busy} onClick={() => setConfirmDisable(true)} size="sm" type="button" variant="outline">
-          Disable
-        </Button>
-        <Button
-          disabled={busy}
-          onClick={() => {
-            resetFeedback()
-            setEditing(false)
-          }}
-          size="sm"
-          type="button"
-          variant="outline"
-        >
-          Cancel
-        </Button>
-      </div>
-      {confirmDisable && (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-          <span>Turn off auto-refill?</span>
-          <Button disabled={busy} onClick={() => void disable()} size="sm" type="button" variant="outline">
-            Turn off
-          </Button>
-          <Button disabled={busy} onClick={() => setConfirmDisable(false)} size="sm" type="button" variant="ghost">
-            Cancel
-          </Button>
-        </div>
-      )}
-      <BillingRefusalInline refusal={refusal} />
-      {message && <InlineMessage kind={message.kind}>{message.text}</InlineMessage>}
-    </div>
-  ) : (
-    <>
-      {row.caption ? (
-        <div className="mt-1 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-          {row.caption}
-        </div>
-      ) : null}
-      <BillingRefusalInline refusal={refusal} />
-      {message && <InlineMessage kind={message.kind}>{message.text}</InlineMessage>}
-    </>
-  )
-
-  return (
-    <ListRow
-      action={
-        <RowValue
-          onAction={
-            row.action?.url
-              ? undefined
-              : () => {
-                  resetFeedback()
-                  setEditing(true)
-                }
-          }
-          row={row}
-        />
-      }
-      below={below}
-      description={row.description}
-      key={row.id}
-      title={row.title}
-    />
-  )
-}
-
-function BuyCreditsRow({ billing, row }: { billing: BillingStateResponse; row: BillingAccountRowView }) {
-  const presets = useMemo(
-    () =>
-      billing.charge_presets.map((amount, index) => ({
-        amount,
-        label: billing.charge_presets_display[index] || formatMoney(amount)
-      })),
-    [billing.charge_presets, billing.charge_presets_display]
-  )
-
-  const initialAmount = presets[0]?.amount ?? billing.min_usd ?? ''
-  const [amount, setAmount] = useState(initialAmount)
-  const flow = useChargeFlow()
-  const busy = flow.phase === 'charging' || flow.phase === 'polling'
-  const controlsDisabled = busy || !billing.card
-  const clampedAmount = clampAmount(amount, billing)
-  const canBuy = !controlsDisabled && clampedAmount !== ''
-
-  const startBuy = () => {
-    if (!canBuy) {
-      return
-    }
-
-    setAmount(clampedAmount)
-    void flow.start(clampedAmount)
-  }
-
-  return (
-    <ListRow
-      action={
-        <div className="flex min-w-0 flex-wrap items-center justify-start gap-2 @2xl:justify-end">
-          {presets.map(preset => (
-            <Button
-              aria-pressed={amount === preset.amount}
-              disabled={controlsDisabled}
-              key={preset.amount}
-              onClick={() => setAmount(preset.amount)}
-              size="sm"
-              type="button"
-              variant={amount === preset.amount ? 'default' : 'outline'}
-            >
-              {preset.label}
-            </Button>
-          ))}
-          <Input
-            aria-label="Custom credit amount"
-            className="h-8 w-24"
-            disabled={controlsDisabled}
-            inputMode="decimal"
-            max={billing.max_usd ?? undefined}
-            min={billing.min_usd ?? undefined}
-            onBlur={() => setAmount(clampedAmount)}
-            onChange={event => {
-              flow.reset()
-              setAmount(event.target.value)
-            }}
-            placeholder={billing.min_usd ? formatMoney(billing.min_usd) : '$'}
-            step="0.01"
-            type="number"
-            value={amount}
-          />
-          <Button disabled={!canBuy} onClick={startBuy} size="sm" type="button" variant="outline">
-            Buy
-          </Button>
-        </div>
-      }
-      below={
-        <BuyCreditsOutcome
-          amount={clampedAmount}
-          busy={busy}
-          onPortal={openExternal}
-          onRetry={() => {
-            if (!clampedAmount) {
-              return
-            }
-
-            void flow.start(clampedAmount)
-          }}
-          outcome={flow.outcome}
-        />
-      }
-      description={row.description}
-      key={row.id}
-      title={row.title}
-    />
-  )
-}
-
-function BuyCreditsOutcome({
-  amount,
-  busy,
-  onPortal,
-  onRetry,
-  outcome
-}: {
-  amount: string
-  busy: boolean
-  onPortal: (url?: string) => void
-  onRetry: () => void
-  outcome: ReturnType<typeof useChargeFlow>['outcome']
-}) {
-  const stepUp = useStepUpFlow()
-
-  if (busy) {
-    return (
-      <div className="mt-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-        Processing… checking settlement
-      </div>
-    )
-  }
-
-  if (!outcome) {
-    return null
-  }
-
-  if (outcome.kind === 'success') {
-    return (
-      <div className="mt-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-        {formatMoney(outcome.amountUsd ?? amount)} added. Balance is refreshing.
-      </div>
-    )
-  }
-
-  if (outcome.kind === 'ambiguous') {
-    return (
-      <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-        <span>
-          {outcome.title}: {outcome.message}
-        </span>
-        {outcome.portalUrl && (
-          <Button onClick={() => onPortal(outcome.portalUrl)} size="sm" type="button" variant="outline">
-            Open portal
-            <ExternalLink className="size-3.5" />
-          </Button>
-        )}
-      </div>
-    )
-  }
-
-  const portalUrl = outcome.action?.type === 'portal' ? outcome.action.url : undefined
-
-  return (
-    <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-      <span>
-        {outcome.title}: {outcome.message}
-      </span>
-      {outcome.action?.type === 'retry' && (
-        <Button onClick={onRetry} size="sm" type="button" variant="outline">
-          Retry
-        </Button>
-      )}
-      {outcome.action?.type === 'step_up' && <StepUpInlineAction flow={stepUp} />}
-      {portalUrl && (
-        <Button onClick={() => onPortal(portalUrl)} size="sm" type="button" variant="outline">
-          Open portal
-          <ExternalLink className="size-3.5" />
-        </Button>
-      )}
-    </div>
-  )
-}
-
-function BillingRefusalInline({ refusal }: { refusal: BillingRefusal | null }) {
-  const stepUp = useStepUpFlow()
-
-  if (!refusal) {
-    return null
-  }
-
-  const resolved = resolveRefusal(refusal)
-  const portalUrl = resolved.action.type === 'portal' ? resolved.action.url : undefined
-
-  return (
-    <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-      <span>
-        <span className="font-medium text-foreground">{resolved.title}:</span> {resolved.message}
-      </span>
-      {resolved.action.type === 'step_up' && <StepUpInlineAction flow={stepUp} />}
-      {portalUrl && (
-        <Button onClick={() => openExternal(portalUrl)} size="sm" type="button" variant="outline">
-          Open portal
-          <ExternalLink className="size-3.5" />
-        </Button>
-      )}
-    </div>
-  )
-}
-
-function StepUpInlineAction({ flow }: { flow: ReturnType<typeof useStepUpFlow> }) {
-  if (flow.verification) {
-    return (
-      <span className="inline-flex min-w-0 flex-wrap items-center gap-2">
-        <span className="font-mono text-[0.72rem] font-semibold text-foreground">{flow.verification.code}</span>
-        <Button onClick={flow.openVerification} size="sm" type="button" variant="outline">
-          Open verification page
-          <ExternalLink className="size-3.5" />
-        </Button>
-      </span>
-    )
-  }
-
-  if (flow.message) {
-    return (
-      <span className="inline-flex min-w-0 flex-wrap items-center gap-2">
-        <span>
-          {flow.message.title}: {flow.message.text}
-        </span>
-        <Button onClick={flow.dismiss} size="sm" type="button" variant="outline">
-          Dismiss
-        </Button>
-      </span>
-    )
-  }
-
-  if (flow.phase === 'waiting') {
-    return <span>Waiting for verification link…</span>
-  }
-
-  return (
-    <Button onClick={() => void flow.start()} size="sm" type="button" variant="outline">
-      Verify to continue
-    </Button>
-  )
-}
-
-function InlineMessage({ children, kind }: { children: string; kind: 'error' | 'success' }) {
-  return (
-    <div
-      className={cn(
-        'mt-2 text-[length:var(--conversation-caption-font-size)]',
-        kind === 'error' ? 'text-destructive' : 'text-(--ui-text-tertiary)'
-      )}
-    >
-      {children}
-    </div>
-  )
-}
-
 function UsageBar({ bar, fallbackLabel }: { bar?: BillingUsageRowView['bar']; fallbackLabel: string }) {
+  const { t } = useI18n()
+
   const resolvedBar = bar ?? {
-    label: `${fallbackLabel} usage`,
+    label: t.settings.billing.usageLabel(fallbackLabel),
     state: 'neutral',
     tone: 'topup',
     value: 0
   }
 
-  const width = Math.round(resolvedBar.value * 100)
-  const isEmpty = resolvedBar.value === 0
-  const showDangerNub = resolvedBar.track === 'danger' && resolvedBar.state === 'danger' && width === 0
+  // Plain shared primitive — no bespoke track chrome. Only the fill tone carries
+  // billing meaning: destructive when over-limit, green for healthy remaining
+  // credits, muted otherwise. Color rides the sanctioned `fillClassName` override.
+  // Window gauges add the picker's middle rung: yellow once more than half is used.
+  const isOk =
+    resolvedBar.state === 'ok' &&
+    (resolvedBar.tone === 'subscription' || resolvedBar.tone === 'topup' || resolvedBar.tone === 'window')
+
+  const fillClassName =
+    resolvedBar.state === 'danger'
+      ? undefined
+      : resolvedBar.state === 'warn'
+        ? 'bg-(--ui-yellow)'
+        : isOk
+          ? 'bg-(--ui-green)'
+          : 'bg-muted-foreground/45'
 
   return (
-    <div
+    <Progress
       aria-label={resolvedBar.label}
-      aria-valuemax={100}
-      aria-valuemin={0}
-      aria-valuenow={width}
-      className={cn(
-        // Radius follows the app-wide rounded-full progress-bar idiom.
-        'relative h-2 w-full overflow-hidden rounded-full',
-        resolvedBar.track === 'danger'
-          ? 'dither text-destructive/60 bg-destructive/10'
-          : isEmpty
-            ? 'dither bg-(--ui-bg-elevated)'
-            : 'bg-muted shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--ui-stroke-secondary)_50%,transparent)]'
-      )}
-      role="progressbar"
-    >
-      {showDangerNub && <div className="absolute inset-y-0 left-0 z-10 w-2 rounded-full bg-destructive" />}
-      <div
-        className={cn(
-          'relative h-full rounded-full transition-[width] duration-300 ease-out',
-          resolvedBar.state === 'danger'
-            ? 'bg-destructive'
-            : resolvedBar.state === 'ok' && (resolvedBar.tone === 'subscription' || resolvedBar.tone === 'topup')
-              ? 'bg-(--ui-green)'
-              : 'bg-muted-foreground/45'
-        )}
-        style={{
-          minWidth: resolvedBar.value > 0 ? 4 : undefined,
-          width: `${width}%`
-        }}
-      />
-    </div>
+      destructive={resolvedBar.state === 'danger'}
+      fillClassName={fillClassName}
+      fillStyle={{ minWidth: resolvedBar.value > 0 ? 4 : undefined }}
+      size="lg"
+      value={resolvedBar.value}
+    />
   )
 }
 
@@ -630,7 +189,7 @@ function UsageRow({ row }: { row: BillingUsageRowView }) {
     <div className="@container">
       <div className="grid min-w-0 gap-2 py-3 @2xl:grid-cols-[minmax(0,180px)_minmax(0,1fr)_220px] @2xl:items-center @2xl:gap-4">
         <div className="min-w-0">
-          <div className="text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
+          <div className="text-[length:var(--conversation-text-font-size)] font-normal text-foreground">
             {row.title}
           </div>
           <div className="mt-1 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
@@ -642,8 +201,12 @@ function UsageRow({ row }: { row: BillingUsageRowView }) {
         </div>
         <div
           className={cn(
-            'min-w-0 whitespace-nowrap text-[length:var(--conversation-text-font-size)] font-medium tabular-nums @2xl:w-[220px] @2xl:flex-none @2xl:text-right',
-            row.bar?.state === 'danger' ? 'text-destructive' : 'text-foreground'
+            'min-w-0 whitespace-nowrap text-[length:var(--conversation-text-font-size)] font-normal tabular-nums @2xl:w-[220px] @2xl:flex-none @2xl:text-right',
+            row.bar?.state === 'danger'
+              ? 'text-destructive'
+              : row.bar?.state === 'warn'
+                ? 'text-(--ui-yellow)'
+                : 'text-foreground'
           )}
         >
           {row.value}
@@ -653,53 +216,10 @@ function UsageRow({ row }: { row: BillingUsageRowView }) {
   )
 }
 
-function UsageRefreshRow({
-  fixtureName,
-  isFetching,
-  onRefresh,
-  updatedAt
-}: {
-  fixtureName?: BillingFixtureSelection
-  isFetching: boolean
-  onRefresh: () => void
-  updatedAt: number
-}) {
-  const [now, setNow] = useState(() => Date.now())
-
-  useEffect(() => {
-    const interval = window.setInterval(() => setNow(Date.now()), 30_000)
-
-    return () => window.clearInterval(interval)
-  }, [])
-
-  if (fixtureName && fixtureName !== 'live') {
-    return (
-      <div className="flex items-center justify-end pt-1 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-        fixture: {fixtureName}
-      </div>
-    )
-  }
-
-  return (
-    <div className="flex min-w-0 items-center justify-end gap-1.5 pt-1 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-      <span>Updated {formatUsageUpdatedAgo(updatedAt, now)}</span>
-      <Tip label="Refresh">
-        <Button
-          aria-label="Refresh"
-          className="size-7 p-0 text-(--ui-text-tertiary)"
-          disabled={isFetching}
-          onClick={onRefresh}
-          size="sm"
-          type="button"
-          variant="ghost"
-        >
-          <RefreshCw className={cn('size-3.5', isFetching && 'animate-spin')} />
-        </Button>
-      </Tip>
-    </div>
-  )
-}
-
+// DEV-only preview switcher: swaps the whole page onto a canned fixture so every
+// billing state can be reviewed without a matching live account. Marked with a
+// wrench + "preview" so it never reads as a shipping control (it's compiled out of
+// production builds entirely).
 function BillingFixtureSelect({
   onValueChange,
   value
@@ -707,24 +227,31 @@ function BillingFixtureSelect({
   onValueChange: (value: BillingFixtureSelection) => void
   value: BillingFixtureSelection
 }) {
+  const { t } = useI18n()
+  const b = t.settings.billing
+
   return (
-    <Select onValueChange={value => onValueChange(value as BillingFixtureSelection)} value={value}>
-      <SelectTrigger
-        aria-label="Billing fixture"
-        className="h-7 w-32 border-transparent bg-transparent px-1.5 text-xs font-normal text-(--ui-text-tertiary) shadow-none hover:bg-muted/40 focus-visible:ring-0 focus-visible:ring-offset-0 data-[state=open]:bg-muted/40"
-        size="sm"
-      >
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent align="end">
-        <SelectItem value="live">live</SelectItem>
-        {BILLING_DEV_FIXTURE_NAMES.map(name => (
-          <SelectItem key={name} value={name}>
-            {name}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <div className="flex items-center gap-1.5 text-(--ui-text-tertiary)">
+      <Wrench className="size-3.5 shrink-0" />
+      <span className="text-xs font-normal">{b.preview}</span>
+      <Select onValueChange={value => onValueChange(value as BillingFixtureSelection)} value={value}>
+        <SelectTrigger
+          aria-label="Billing preview fixture (dev only)"
+          className="h-7 w-36 border-dashed border-(--ui-stroke-secondary) bg-transparent px-2 text-xs font-normal text-(--ui-text-tertiary) shadow-none hover:bg-(--ui-bg-tertiary) focus-visible:ring-0 focus-visible:ring-offset-0 data-[state=open]:bg-(--ui-bg-tertiary)"
+          size="sm"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent align="end">
+          <SelectItem value="live">live</SelectItem>
+          {BILLING_DEV_FIXTURE_NAMES.map(name => (
+            <SelectItem key={name} value={name}>
+              {name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
   )
 }
 
@@ -735,16 +262,47 @@ function BillingHeader({
   fixtureName?: BillingFixtureSelection
   onFixtureChange?: (value: BillingFixtureSelection) => void
 }) {
+  const { t } = useI18n()
+
   return (
-    <div className="mb-2.5 flex items-center justify-between gap-3 pt-2 text-[length:var(--conversation-text-font-size)] font-medium">
-      <div className="flex min-w-0 items-center gap-2">
-        <BarChart3 className="size-4 shrink-0 text-muted-foreground" />
-        <span>Billing</span>
+    <SectionHeading
+      aside={
+        import.meta.env.DEV && fixtureName && onFixtureChange ? (
+          <BillingFixtureSelect onValueChange={onFixtureChange} value={fixtureName} />
+        ) : undefined
+      }
+      icon={BarChart3}
+      page
+      title={t.settings.nav.billing}
+    />
+  )
+}
+
+// Loading shape for the billing overview: three summary cards over the Plan /
+// Payment & credits / Usage sections. Rendered under the real header.
+function BillingSkeleton() {
+  return (
+    <>
+      <div className="@container mb-6">
+        <div className="grid gap-3 @2xl:grid-cols-3">
+          {[0, 1, 2].map(i => (
+            <div className="min-w-0 space-y-2" key={i}>
+              <Skeleton className="h-3 w-24" />
+              <Skeleton className="h-6 w-20" />
+            </div>
+          ))}
+        </div>
       </div>
-      {import.meta.env.DEV && fixtureName && onFixtureChange ? (
-        <BillingFixtureSelect onValueChange={onFixtureChange} value={fixtureName} />
-      ) : null}
-    </div>
+      {[0, 1, 2].map(section => (
+        <section className="mb-6" key={section}>
+          <SectionHeadingSkeleton />
+          <div className="grid gap-1">
+            <ListRowSkeleton />
+            <ListRowSkeleton />
+          </div>
+        </section>
+      ))}
+    </>
   )
 }
 
@@ -755,74 +313,215 @@ function BillingSettingsContent({
   fixtureName?: BillingFixtureSelection
   onFixtureChange?: (value: BillingFixtureSelection) => void
 }) {
-  const fixture =
-    import.meta.env.DEV && fixtureName && fixtureName !== 'live' ? billingDevFixtures[fixtureName] : undefined
+  const { t } = useI18n()
+  const b = t.settings.billing
+  const redesign = usePortalShell()
+  const pages = useSettingsPagesCopy()
+  const { hash, pathname, search, state } = useLocation()
+  const navigate = useNavigate()
+  const [subView, setSubView] = useRouteEnumParam<BillingSubView>('bview', BILLING_VIEWS, 'overview')
 
-  const billingState = useBillingState(!fixture)
-  const subscriptionState = useSubscriptionState(!fixture)
-  const billingResult = fixture?.billing ?? billingState.data
-  const subscriptionResult = fixture?.subscription ?? subscriptionState.data
-  const view = deriveBillingView(billingResult, subscriptionResult)
+  const openPlansFromOverview = () => {
+    const params = new URLSearchParams(search)
+    params.set('bview', 'plans')
+    void navigate({ hash, pathname, search: `?${params}` }, { replace: true, state: BILLING_PLANS_ORIGIN_STATE })
+  }
+
+  const returnToOverview = () => setSubView('overview')
+
+  // Fixture mode flows through the SAME query path — the simulated api (supplied by
+  // BillingApiProvider in the DEV wrapper) backs these fetches — so there is no
+  // fixture short-circuit here.
+  const billingState = useBillingState()
+  const subscriptionState = useSubscriptionState()
+
+  // First load keeps the page's shape via a skeleton instead of flashing "—"
+  // summary cards (background refetches leave `isPending` false, so no flicker).
+  if (billingState.isPending) {
+    return (
+      <SettingsContent>
+        <BillingHeader fixtureName={fixtureName} onFixtureChange={onFixtureChange} />
+        <BillingSkeleton />
+      </SettingsContent>
+    )
+  }
+
+  const billingResult = billingState.data
+  const subscriptionResult = subscriptionState.data
+  const view = deriveBillingView(billingResult, subscriptionResult, b)
   const billing = billingResult?.ok ? billingResult.data : undefined
-  const usageUpdatedAt = oldestUpdatedAt(billingState.dataUpdatedAt, subscriptionState.dataUpdatedAt)
-  const usageIsFetching = billingState.isFetching || subscriptionState.isFetching
 
-  const refreshUsage = () => {
-    void Promise.all([billingState.refetch(), subscriptionState.refetch()])
+  const { refillRow, topupRow } = view
+
+  const accountRows = [topupRow, refillRow, view.paymentRow].filter(
+    (row): row is BillingAccountRowView => row !== undefined
+  )
+
+  // Gate the plans sub-view on the SAME capability that renders the in-app button
+  // (`plan.action`): a team / non-changer deep-linking `bview=plans` must never
+  // reach a grid of live Choose buttons — it falls back to the overview.
+  const showPlans = subView === 'plans' && view.status === 'normal' && Boolean(view.plan?.action)
+
+  if (showPlans) {
+    const showBack = !redesign || isOpenedFromOverview(state)
+
+    return (
+      <SettingsContent>
+        <BillingHeader fixtureName={fixtureName} onFixtureChange={onFixtureChange} />
+        <BillingPlansView
+          onBack={showBack ? returnToOverview : undefined}
+          onScheduled={returnToOverview}
+          tiers={view.tiers}
+        />
+      </SettingsContent>
+    )
+  }
+
+  if (redesign) {
+    return (
+      <SettingsContent>
+        <SettingsPageDescription>{pages.intro.account}</SettingsPageDescription>
+        <BillingHeader fixtureName={fixtureName} onFixtureChange={onFixtureChange} />
+        <RedesignBillingOverview
+          accountRows={accountRows}
+          billing={billing}
+          onViewPlans={openPlansFromOverview}
+          view={view}
+        />
+      </SettingsContent>
+    )
   }
 
   return (
     <SettingsContent>
       <BillingHeader fixtureName={fixtureName} onFixtureChange={onFixtureChange} />
 
-      <div className="@container mb-5">
-        <div className="grid gap-3 rounded-lg border border-border/70 bg-muted/20 p-4 @2xl:grid-cols-3">
+      {view.notice && <NoticeCard notice={view.notice} />}
+
+      <div className="@container mb-6">
+        <div className="grid gap-3 @2xl:grid-cols-3">
           {view.summary.map(item => (
             <SummaryCard key={item.label} label={item.label} tone={item.tone} value={item.value} />
           ))}
         </div>
       </div>
 
-      {view.notice && <NoticeCard notice={view.notice} />}
+      {view.plan && (
+        <SettingsSection icon={Package} title={b.sections.plan}>
+          <CurrentPlanCard onViewPlans={openPlansFromOverview} plan={view.plan} />
+          {view.planFootnote && (
+            <div className="mt-1 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+              {view.planFootnote}
+            </div>
+          )}
+        </SettingsSection>
+      )}
 
-      {view.accountRows.length > 0 && (
-        <>
-          <SectionHeading icon={BarChart3} title="Account" />
-          {view.accountRows.map(row => (
-            <AccountRow billing={billing} key={row.id} row={row} />
+      {(accountRows.length > 0 || billing?.keep_going_on_credits != null) && (
+        <SettingsSection icon={CreditCard} title={b.sections.paymentAndCredits}>
+          {accountRows.map(row => (
+            <AccountRow key={row.id} row={row} />
           ))}
-        </>
+          {/* Window plans only (null for other plans and non-admins). */}
+          {billing?.keep_going_on_credits != null && <KeepGoingOnCreditsRow enabled={billing.keep_going_on_credits} />}
+        </SettingsSection>
       )}
 
       {view.usageRows.length > 0 && (
-        <>
-          <SectionHeading icon={BarChart3} title="Usage" />
-          <div className="@container rounded-lg border border-border/70 bg-muted/20 px-4 py-2">
+        <SettingsSection icon={BarChart3} meta={view.usagePlanName} title={b.sections.usage}>
+          <div className="@container">
             {view.usageRows.map(row => (
               <UsageRow key={row.id} row={row} />
             ))}
-            <UsageRefreshRow
-              fixtureName={fixtureName}
-              isFetching={usageIsFetching}
-              onRefresh={refreshUsage}
-              updatedAt={usageUpdatedAt}
-            />
           </div>
-        </>
+        </SettingsSection>
       )}
 
       {
         // no endpoint yet — NAS capability-board gap
-        FEATURE_BILLING_INVOICES ? <SectionHeading icon={BarChart3} title="Invoices" /> : null
+        FEATURE_BILLING_INVOICES ? (
+          <SectionHeading icon={BarChart3} title={t.settings.billing.sections.invoices} />
+        ) : null
       }
     </SettingsContent>
   )
 }
 
+interface RedesignBillingOverviewProps {
+  accountRows: BillingAccountRowView[]
+  billing?: BillingStateResponse
+  view: BillingView
+  onViewPlans: () => void
+}
+
+/** Account & Plan (856:1835): one "Plan & credits" card — plan, balance, money controls, payment
+ *  method — then usage. Same rows and actions as classic; the summary tiles become rows, minus the
+ *  plan and auto-refill tiles whose own rows already say it. */
+function RedesignBillingOverview({ accountRows, billing, view, onViewPlans }: RedesignBillingOverviewProps) {
+  const { t } = useI18n()
+  const b = t.settings.billing
+  const pages = useSettingsPagesCopy()
+
+  const summary = view.summary.filter(
+    item => !(view.plan && item.id === 'plan') && !(view.refillRow && item.id === 'autoRefill')
+  )
+
+  return (
+    <SettingsOverview>
+      {view.notice && <NoticeCard inStack notice={view.notice} />}
+      <SettingsGroup title={pages.account.planCredits}>
+        <SettingsCard>
+          {view.plan && <CurrentPlanRow onViewPlans={onViewPlans} plan={view.plan} />}
+          {summary.map(item => (
+            <ListRow
+              action={<span className={cn('billing-summary-value', item.tone && `is-${item.tone}`)}>{item.value}</span>}
+              key={item.id}
+              title={item.label}
+            />
+          ))}
+          {accountRows.map(row => (
+            <AccountRow key={row.id} row={row} />
+          ))}
+          {billing?.keep_going_on_credits != null && <KeepGoingOnCreditsRow enabled={billing.keep_going_on_credits} />}
+        </SettingsCard>
+        {view.planFootnote && <p className="billing-footnote">{view.planFootnote}</p>}
+      </SettingsGroup>
+      {view.usageRows.length > 0 && (
+        <SettingsGroup meta={view.usagePlanName} title={b.sections.usage}>
+          <SettingsCard className="billing-usage-card">
+            {view.usageRows.map(row => (
+              <UsageRow key={row.id} row={row} />
+            ))}
+          </SettingsCard>
+        </SettingsGroup>
+      )}
+    </SettingsOverview>
+  )
+}
+
 function BillingSettingsWithDevFixtures() {
   const [fixtureName, setFixtureName] = useState<BillingFixtureSelection>('live')
+  const queryClient = useQueryClient()
 
-  return <BillingSettingsContent fixtureName={fixtureName} onFixtureChange={setFixtureName} />
+  // DEV-only: a picked fixture is served by a simulated api (in-memory, mutable) that
+  // the whole subtree resolves via BillingApiProvider → useBillingApi. `live` → null →
+  // the real gateway api. Rebuilt per fixture so switching starts from a fresh copy.
+  const simulatedApi = useMemo(
+    () => (fixtureName !== 'live' ? createSimulatedBillingApi(billingDevFixtures[fixtureName]) : null),
+    [fixtureName]
+  )
+
+  // Switching fixtures (or its simulated api) must refetch, since the billing queries
+  // are keyed the same across fixtures.
+  useEffect(() => {
+    void queryClient.invalidateQueries({ queryKey: ['billing'] })
+  }, [queryClient, simulatedApi])
+
+  return (
+    <BillingApiProvider value={simulatedApi}>
+      <BillingSettingsContent fixtureName={fixtureName} onFixtureChange={setFixtureName} />
+    </BillingApiProvider>
+  )
 }
 
 export function BillingSettings() {
@@ -831,131 +530,4 @@ export function BillingSettings() {
   }
 
   return <BillingSettingsContent />
-}
-
-function clampAmount(raw: string, billing: Pick<BillingStateResponse, 'max_usd' | 'min_usd'>): string {
-  const amount = parseAmount(raw)
-
-  if (amount == null) {
-    return ''
-  }
-
-  const min = parseAmount(billing.min_usd)
-  const max = parseAmount(billing.max_usd)
-  const clampedMin = min == null ? amount : Math.max(min, amount)
-  const clamped = max == null ? clampedMin : Math.min(max, clampedMin)
-
-  return formatAmountForRequest(clamped)
-}
-
-function parseAmount(value?: null | number | string): null | number {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : null
-  }
-
-  if (typeof value !== 'string') {
-    return null
-  }
-
-  const parsed = Number(value.replace(/[$,\s]/g, ''))
-
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null
-}
-
-function formatAmountForRequest(value: number): string {
-  return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
-}
-
-function oldestUpdatedAt(...timestamps: number[]): number {
-  const populated = timestamps.filter(timestamp => timestamp > 0)
-
-  return populated.length > 0 ? Math.min(...populated) : Date.now()
-}
-
-function initialAutoReloadAmount(...candidates: Array<null | string | undefined>): string {
-  for (const candidate of candidates) {
-    const amount = parseAmount(candidate)
-
-    if (amount != null) {
-      return formatAmountForRequest(amount)
-    }
-  }
-
-  return ''
-}
-
-function validateAutoReloadInputs(
-  thresholdRaw: string,
-  reloadToRaw: string,
-  bounds: Pick<BillingStateResponse, 'max_usd' | 'min_usd'>
-): { error?: string; values?: { reloadTo: string; threshold: string } } {
-  const threshold = validateBillingAmount('Threshold', thresholdRaw, bounds)
-
-  if (threshold.error || threshold.amount == null) {
-    return { error: threshold.error }
-  }
-
-  const reloadTo = validateBillingAmount('Reload-to', reloadToRaw, bounds)
-
-  if (reloadTo.error || reloadTo.amount == null) {
-    return { error: reloadTo.error }
-  }
-
-  if (reloadTo.amount <= threshold.amount) {
-    return { error: 'Reload-to amount must be greater than the threshold.' }
-  }
-
-  return {
-    values: {
-      reloadTo: formatAmountForRequest(reloadTo.amount),
-      threshold: formatAmountForRequest(threshold.amount)
-    }
-  }
-}
-
-function validateBillingAmount(
-  label: string,
-  raw: string,
-  bounds: Pick<BillingStateResponse, 'max_usd' | 'min_usd'>
-): { amount?: number; error?: string } {
-  const cleaned = raw.trim().replace(/^\$/, '').trim()
-
-  if (!cleaned || !/^\d+(\.\d{1,2})?$/.test(cleaned)) {
-    return { error: `${label}: enter a dollar amount with at most 2 decimal places.` }
-  }
-
-  const amount = Number(cleaned)
-
-  if (!(amount > 0)) {
-    return { error: `${label}: amount must be greater than $0.` }
-  }
-
-  const min = parseAmount(bounds.min_usd)
-
-  if (min != null && amount < min) {
-    return { error: `${label}: minimum is ${formatMoney(min)}.` }
-  }
-
-  const max = parseAmount(bounds.max_usd)
-
-  if (max != null && amount > max) {
-    return { error: `${label}: maximum is ${formatMoney(max)}.` }
-  }
-
-  return { amount }
-}
-
-function formatMoney(value?: null | number | string): string {
-  const amount = parseAmount(value)
-
-  if (amount == null) {
-    return EMPTY_BILLING_VALUE
-  }
-
-  return new Intl.NumberFormat(undefined, {
-    currency: 'USD',
-    maximumFractionDigits: amount % 1 === 0 ? 0 : 2,
-    minimumFractionDigits: amount % 1 === 0 ? 0 : 2,
-    style: 'currency'
-  }).format(amount)
 }

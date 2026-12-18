@@ -1902,6 +1902,9 @@ def stop() -> None:
 
     # A user-initiated stop is a planned death: don't later report it as a silent crash.
     _clear_start_attestation()
+    if is_startup_entry_installed():  # its pause after a 75 has no PID to drain (#156780)
+        from hermes_cli.gateway_windows_startup import cancel_pending_relaunches
+        cancel_pending_relaunches(get_task_script_path())
 
     pid = get_running_pid()
     stop_pids = _collect_gateway_stop_pids(pid)

@@ -55,6 +55,7 @@ import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
 
+import { TemporaryChatDialog } from '../../temporary-chat/temporary-chat-dialog'
 import { FocusedSessionList } from '../focused-session-list'
 import type { ChatSidebar } from '../index'
 import { ProjectDialog } from '../project-dialog'
@@ -981,6 +982,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       </SidebarContent>
       <ProjectDialog />
       <PortalCreateProjectDialog />
+      <TemporaryChatDialog />
       {botModeLoaded && <PortalBotAgentDialogs />}
       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}
       <WorktreeDialog />

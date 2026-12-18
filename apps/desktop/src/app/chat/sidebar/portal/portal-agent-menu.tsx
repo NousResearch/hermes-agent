@@ -28,6 +28,8 @@ import { importLegacyPortalProjectMemberships } from '@/store/portal-projects-im
 import { runExportProfileFlow } from '@/store/profile-share'
 import { canOpenNewWindow, openNewWindow } from '@/store/windows'
 
+import { openTemporaryChatDialog } from '../../temporary-chat/modes'
+import { useTemporaryChatCopy } from '../../temporary-chat/temporary-chat-copy'
 import { useHiddenAgentCopy } from '../hidden-agent-copy'
 import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { startSimplifiedAgentSession } from '../simplified-new-session-model'
@@ -100,6 +102,7 @@ function PortalAgentMenuItems({
   const showRetryImport = legacyCount > 0 && Boolean(importDismissed[ownerKey])
   const botMode = useBotModeLoaded()
   const touchPointer = useMediaQuery(TOUCH_POINTER_QUERY)
+  const temporaryCopy = useTemporaryChatCopy()
 
   return (
     <>
@@ -124,6 +127,14 @@ function PortalAgentMenuItems({
           {c.newChat}
         </kit.Item>
       )}
+      <kit.Item
+        onSelect={() =>
+          openTemporaryChatDialog({ agentLabel: agent.label, connectionId: owner.connectionId, profile: owner.profile })
+        }
+      >
+        <EyeOff aria-hidden />
+        {temporaryCopy.menuItem}
+      </kit.Item>
       <kit.Item disabled={pending} onSelect={onOpen}>
         <FigmaAgentIcon className="portal-agent-menu-icon" color="transparent" variant="outline" />
         {c.manageAgent}

@@ -295,6 +295,7 @@ Import the area constants from the SDK; each area has its own `data` payload.
 | Model menu rows | `MODEL_MENU_ROW_AREA` | `data: ModelMenuRowContribution` — a leading icon / trailing badge per model |
 | Kanban card badges | `KANBAN_CARD_AREAS.badges` | `data: KanbanCardBadgeContribution` — short text labels per card, painted by the board |
 | Appearance settings | `APPEARANCE_AREAS.extra` | `render` — controls appended to Settings → Appearance |
+| Temporary chats | `TEMPORARY_CHAT_PROVIDER_AREA` (`'chat.temporaryChatProvider'`) | `data: TemporaryChatProviderContribution` — `{ label, retention, restrictions?, start(route), save?(storedSessionId) }`. Core lists it under each agent's **New temporary chat…**, shows `retention`/`restrictions` verbatim before starting, labels the chat whose stored session id `start` resolves with (`null` = declined), and confirms before calling `save`. Without a registered provider core never labels a chat temporary |
 | Tool media | `TOOL_MEDIA_RENDERER_AREA` (`'transcript.toolMedia'`) | `data: { tools, render }` — draw the `MEDIA:` files your package's own tools produced ([Tool media renderers](#tool-media-renderers)) |
 | Plugin settings page | `SETTINGS_PLUGINS_AREA` (`'settings.plugins'`) | Use `ctx.registerSettingsPage({ id, title, render, icon?, order?, children? })` — your own entry (with sub-pages) under Settings → Plugins |
 

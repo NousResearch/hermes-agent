@@ -4,6 +4,8 @@ import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { $sessionStates } from '@/store/session-states'
 
+import { TemporaryChatLabel } from '../temporary-chat/temporary-chat-label'
+
 import { COMPOSER_AREAS } from './contrib'
 import { ComposerSessionProvider } from './scope'
 
@@ -20,6 +22,7 @@ export function ComposerTopSlot({ sessionId: id }: { sessionId?: null | string }
 
   return (
     <ComposerSessionProvider value={value}>
+      <TemporaryChatLabel storedSessionId={storedSessionId} />
       <ContribSlot area={COMPOSER_AREAS.top} />
     </ComposerSessionProvider>
   )

@@ -59,6 +59,8 @@ export interface StripPane {
   /** Contribution placement — `'main'` marks a docked tile (session, page,
    *  preview) as opposed to standing side chrome. */
   placement?: string
+  /** A tab the user opened. A page veto does not hide these. */
+  tabPeer?: boolean
   /** Panes that never leave the tree (the workspace). */
   uncloseable?: boolean
 }
@@ -112,8 +114,9 @@ export function resolveTabStripVisible(zone: StripZone): boolean {
 
   // A page is not a tab-able surface. Contextual and self-lifting: the strip
   // returns with the chat, so it is resolved ahead of any stored choice and
-  // never written down.
-  if (zone.headerVeto) {
+  // never written down. A tab the user opened (`tabPeer`) is not the page:
+  // the veto must not make that tab unreachable.
+  if (zone.headerVeto && !zone.shown.some(pane => pane.tabPeer)) {
     return false
   }
 
@@ -156,6 +159,7 @@ export function tabStripVisibleForZone(zone: {
       return {
         collapsePane: zone.isCollapsePane(id),
         placement: chrome.placement,
+        tabPeer: chrome.tabPeer,
         uncloseable: chrome.uncloseable
       }
     })

@@ -82,6 +82,7 @@ import {
   taskKey,
   useKanbanScope
 } from './api'
+import { useScopedBoard } from './board-scope'
 import { BoardSwitcher } from './board-switcher'
 import { TaskDrawer } from './drawer'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
@@ -106,6 +107,7 @@ import {
   useKanban,
   useOrchestration
 } from './ui'
+import { workspaceTabsAvailable } from './workspace-tabs-available'
 
 // ── optimistic board edits (reconciled by the follow-up refresh) ─────────────
 
@@ -564,6 +566,7 @@ function NewTaskDialog({
   const k = useKanban()
   const qc = useQueryClient()
   const scope = useKanbanScope()
+  const board = useScopedBoard()
   const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
   // Title-only creates must RUN: "auto" resolves to the orchestration default
   // (ultimately the active profile), applied at create time. Never silently
@@ -574,7 +577,8 @@ function NewTaskDialog({
   // configured project dir (scratch when unset, worktree in a git repo, else
   // dir) unless the operator overrides it below. Set the board default in the
   // board switcher's "Board settings…".
-  const selectedSlug = useValue($boardSlug)
+  const globalSlug = useValue($boardSlug)
+  const selectedSlug = board ?? globalSlug
   const { data: boards } = useQuery({ queryKey: boardsKey(scope), queryFn: fetchBoards, staleTime: 30_000 })
   const currentBoard = boards?.boards.find(b => b.slug === (selectedSlug || boards.current))
   const boardDefaultKind = currentBoard?.default_workspace_kind || 'scratch'
@@ -650,23 +654,26 @@ function NewTaskDialog({
 
       // create() derives status (triage flag → 'triage', else 'ready'); move to
       // the requested column when they differ, so a per-column add lands right.
-      const { task, warning } = await createTask({
-        assignee: assignee === PARKED ? undefined : assignee || resolvedDefault,
-        body: bodyText.trim() || undefined,
-        goal_mode: goalMode,
-        parents: parent ? [parent] : undefined,
-        priority: Number(priority) || 0,
-        skills: skillList.length ? skillList : undefined,
-        title: trimmed,
-        triage: isTriage,
-        workspace_kind: workspaceKind,
-        ...overrideCreateFields(modelOverride),
-        // Empty → backend inherits the board's default project dir.
-        workspace_path: workspaceKind !== 'scratch' && workspacePath.trim() ? workspacePath.trim() : undefined
-      })
+      const { task, warning } = await createTask(
+        {
+          assignee: assignee === PARKED ? undefined : assignee || resolvedDefault,
+          body: bodyText.trim() || undefined,
+          goal_mode: goalMode,
+          parents: parent ? [parent] : undefined,
+          priority: Number(priority) || 0,
+          skills: skillList.length ? skillList : undefined,
+          title: trimmed,
+          triage: isTriage,
+          workspace_kind: workspaceKind,
+          ...overrideCreateFields(modelOverride),
+          // Empty → backend inherits the board's default project dir.
+          workspace_path: workspaceKind !== 'scratch' && workspacePath.trim() ? workspacePath.trim() : undefined
+        },
+        board
+      )
 
       if (task && task.status !== target) {
-        await patchTask(task.id, { status: target })
+        await patchTask(task.id, { status: target }, board)
       }
 
       // Dispatcher-presence warning ("this ready task will sit idle") — not an
@@ -984,6 +991,7 @@ function SelectionBar({
   const k = useKanban()
   const qc = useQueryClient()
   const scope = useKanbanScope()
+  const board = useScopedBoard()
   const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
 
   const finish = (failed: Array<{ error?: string; id: string }>) => {
@@ -1000,7 +1008,7 @@ function SelectionBar({
   }
 
   const bulk = useMutation({
-    mutationFn: (patch: Record<string, unknown>) => bulkTasks([...selected], patch),
+    mutationFn: (patch: Record<string, unknown>) => bulkTasks([...selected], patch, board),
     onError: err => host.notify({ kind: 'error', message: errText(err) }),
     onSuccess: data => finish(data.results.filter(r => !r.ok))
   })
@@ -1009,7 +1017,7 @@ function SelectionBar({
   const bulkDelete = useMutation({
     mutationFn: async () => {
       const ids = [...selected]
-      const settled = await Promise.allSettled(ids.map(id => deleteTask(id)))
+      const settled = await Promise.allSettled(ids.map(id => deleteTask(id, board)))
 
       return ids.flatMap((id, i) => {
         const result = settled[i]
@@ -1103,13 +1111,16 @@ export function KanbanBoardPage() {
   const k = useKanban()
   const qc = useQueryClient()
   const scope = useKanbanScope()
-  const slug = useValue($boardSlug)
+  const pinnedBoard = useScopedBoard()
+  const selectedSlug = useValue($boardSlug)
+  const slug = pinnedBoard ?? selectedSlug
+  const locked = pinnedBoard !== undefined
   const [archived, setArchived] = useState(false)
 
   // Live updates ride the events socket (bindApi); this interval is only the
   // slow heartbeat for socketless paths (OAuth remotes, dropped connections).
   const { data: board, error } = useQuery({
-    queryFn: () => fetchBoard(archived),
+    queryFn: () => fetchBoard(archived, pinnedBoard),
     queryKey: boardKey(scope, slug, archived),
     refetchInterval: 60_000
   })
@@ -1207,7 +1218,7 @@ export function KanbanBoardPage() {
   const total = filtered?.columns.reduce((sum, col) => sum + col.tasks.length, 0) ?? 0
 
   const moveMut = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: string }) => patchTask(id, { status }),
+    mutationFn: ({ id, status }: { id: string; status: string }) => patchTask(id, { status }, pinnedBoard),
     onMutate: async ({ id, status }) => {
       await qc.cancelQueries({ queryKey: boardKey(scope, slug, archived) })
       const previous = qc.getQueryData<KanbanBoard>(boardKey(scope, slug, archived))
@@ -1232,7 +1243,7 @@ export function KanbanBoardPage() {
   })
 
   const deleteMut = useMutation({
-    mutationFn: (id: string) => deleteTask(id),
+    mutationFn: (id: string) => deleteTask(id, pinnedBoard),
     onMutate: async id => {
       await qc.cancelQueries({ queryKey: boardKey(scope, slug, archived) })
       const previous = qc.getQueryData<KanbanBoard>(boardKey(scope, slug, archived))
@@ -1348,11 +1359,17 @@ export function KanbanBoardPage() {
         <span className="rounded-full bg-(--ui-bg-quaternary) px-1.5 py-px text-[0.625rem] tabular-nums text-(--ui-text-tertiary)">
           {total}
         </span>
-        {/* The full page projects this into its page header; a split tile has
-            none, so the switcher stays here in the row. */}
-        <WorkspacePageHeaderControl id="kanban:board-switcher">
-          <BoardSwitcher />
-        </WorkspacePageHeaderControl>
+        {/* Workspace tabs keep the switcher in this row: the page-header slot
+            is one max-w-48 tab, and pins are their own tabs beside it. Older
+            desktops still project the switcher into that slot. */}
+        {!locked &&
+          (workspaceTabsAvailable() ? (
+            <BoardSwitcher />
+          ) : (
+            <WorkspacePageHeaderControl id="kanban:board-switcher">
+              <BoardSwitcher />
+            </WorkspacePageHeaderControl>
+          ))}
         {board && (
           <FilterMenu
             archived={archived}

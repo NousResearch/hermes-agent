@@ -95,6 +95,13 @@ describe('a full-page view', () => {
     expect(resolveTabStripVisible({ headerVeto: true, mode: 'always', shown: [tile()] })).toBe(false)
     expect(resolveTabStripVisible({ headerVeto: true, shown: [workspace(), tile()] })).toBe(false)
   })
+
+  it('keeps the strip when a tab the user opened is in the zone', () => {
+    const opened = (): StripPane => ({ collapsePane: false, placement: 'main', tabPeer: true })
+
+    expect(resolveTabStripVisible({ headerVeto: true, shown: [workspace(), opened()] })).toBe(true)
+    expect(resolveTabStripVisible({ headerVeto: true, mode: 'never', shown: [workspace(), opened()] })).toBe(false)
+  })
 })
 
 // Every launch and client update lands on a lone workspace. Chromeless, that
@@ -162,7 +169,13 @@ describe('tabStripVisibleForZone', () => {
 
 describe('resolveDisplayedGroupPanes', () => {
   const contributions: Record<string, Contribution> = {
-    files: { area: 'panes', data: { collapsible: true, placement: 'right' }, id: 'files', render: () => null, title: 'Files' },
+    files: {
+      area: 'panes',
+      data: { collapsible: true, placement: 'right' },
+      id: 'files',
+      render: () => null,
+      title: 'Files'
+    },
     plugin: { area: 'panes', data: { placement: 'main' }, id: 'plugin', render: () => null, title: 'Plugin' },
     workspace: {
       area: 'panes',

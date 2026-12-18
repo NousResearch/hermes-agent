@@ -25,6 +25,11 @@ import { $boardSlug } from './api'
 import { KanbanBoardPage } from './board'
 import { KANBAN_LOCALES } from './i18n'
 
+// This file locks the fallback: a desktop without workspace tabs still
+// projects the switcher into the page header (#123597). The tab path is
+// covered in pinned-workspace.test.tsx.
+vi.mock('./workspace-tabs-available', () => ({ workspaceTabsAvailable: () => false }))
+
 vi.mock('./api', async importOriginal => ({
   ...(await importOriginal<typeof KanbanApi>()),
   fetchBoards: vi.fn(async () => ({

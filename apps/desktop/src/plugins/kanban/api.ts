@@ -398,10 +398,12 @@ function call<T>(path: string, opts?: PluginRestOptions): Promise<T> {
   return rest ? rest<T>(path, opts) : Promise.reject(new Error('kanban api not ready'))
 }
 
-/** Append the selected board (and other params) to a path. */
-function withBoard(path: string, params: Record<string, string> = {}): string {
+/** Append a board (and other params) to a path. An explicit slug locks the
+ *  request to that board — a pinned workspace tab must not follow `$boardSlug`,
+ *  because two tabs stay mounted at once. Omit it to follow the page selection. */
+function withBoard(path: string, params: Record<string, string> = {}, board?: string): string {
   const search = new URLSearchParams(params)
-  const slug = $boardSlug.get()
+  const slug = board !== undefined ? board : $boardSlug.get()
 
   if (slug) {
     search.set('board', slug)
@@ -428,18 +430,19 @@ export const orchestrationKey = (scope: string) => ['kanban', 'orchestration', s
 
 // ── reads ─────────────────────────────────────────────────────────────────────
 
-export const fetchBoard = (archived: boolean) =>
-  call<KanbanBoard>(withBoard('/board', archived ? { include_archived: 'true' } : {}))
+export const fetchBoard = (archived: boolean, board?: string) =>
+  call<KanbanBoard>(withBoard('/board', archived ? { include_archived: 'true' } : {}, board))
 
-export const fetchTask = async (id: string) => {
+export const fetchTask = async (id: string, board?: string) => {
   const downloadAttachment = captureGatewayFileDownload()
-  const detail = await call<KanbanTaskDetail>(withBoard(`/tasks/${id}`))
+  const detail = await call<KanbanTaskDetail>(withBoard(`/tasks/${id}`, {}, board))
 
   return { ...detail, downloadAttachment }
 }
 
 /** Worker stdout/stderr tail (last 16 KiB — plenty for the drawer). */
-export const fetchLog = (id: string) => call<WorkerLog>(withBoard(`/tasks/${id}/log`, { tail: '16384' }))
+export const fetchLog = (id: string, board?: string) =>
+  call<WorkerLog>(withBoard(`/tasks/${id}/log`, { tail: '16384' }, board))
 
 export const fetchBoards = () => call<BoardsResponse>('/boards')
 
@@ -468,57 +471,69 @@ export const fetchOrchestration = () => call<OrchestrationSettings>('/orchestrat
 // free; failures are non-events (the periodic tick still exists).
 let nudgeTimer: null | ReturnType<typeof setTimeout> = null
 
-function autoNudge(): void {
+function autoNudge(board?: string): void {
   if (nudgeTimer != null) {
     clearTimeout(nudgeTimer)
   }
 
   nudgeTimer = setTimeout(() => {
     nudgeTimer = null
-    nudgeDispatcher().catch(() => undefined)
+    nudgeDispatcher(board).catch(() => undefined)
   }, 400)
 }
 
 /** Resolve the write, then kick the dispatcher. Rejections pass through. */
-function nudged<T>(write: Promise<T>): Promise<T> {
+function nudged<T>(write: Promise<T>, board?: string): Promise<T> {
   return write.then(value => {
-    autoNudge()
+    autoNudge(board)
 
     return value
   })
 }
 
-export const patchTask = (id: string, patch: Record<string, unknown>) =>
-  nudged(call(withBoard(`/tasks/${id}`), { method: 'PATCH', body: patch }))
+export const patchTask = (id: string, patch: Record<string, unknown>, board?: string) =>
+  nudged(call(withBoard(`/tasks/${id}`, {}, board), { method: 'PATCH', body: patch }), board)
 
-export const createTask = (body: Record<string, unknown>) =>
-  nudged(call<{ task: KanbanTask | null; warning?: string }>(withBoard('/tasks'), { method: 'POST', body }))
+export const createTask = (body: Record<string, unknown>, board?: string) =>
+  nudged(
+    call<{ task: KanbanTask | null; warning?: string }>(withBoard('/tasks', {}, board), { method: 'POST', body }),
+    board
+  )
 
 // Deleting can unblock dependants (a gone parent no longer gates), so it
 // nudges too.
-export const deleteTask = (id: string) => nudged(call(withBoard(`/tasks/${id}`), { method: 'DELETE' }))
+export const deleteTask = (id: string, board?: string) =>
+  nudged(call(withBoard(`/tasks/${id}`, {}, board), { method: 'DELETE' }), board)
 
 /** One patch, many ids — independent per-id application; returns per-id
  *  outcomes so the UI can toast partial failures. */
-export const bulkTasks = (ids: string[], patch: Record<string, unknown>) =>
+export const bulkTasks = (ids: string[], patch: Record<string, unknown>, board?: string) =>
   nudged(
-    call<{ results: Array<{ id: string; ok: boolean; error?: string }> }>(withBoard('/tasks/bulk'), {
+    call<{ results: Array<{ id: string; ok: boolean; error?: string }> }>(withBoard('/tasks/bulk', {}, board), {
       method: 'POST',
       body: { ids, ...patch }
-    })
+    }),
+    board
   )
 
 // No `author`: the server names the person (verified login, else the gateway host's account).
-export const addComment = (id: string, body: string) =>
-  call(withBoard(`/tasks/${id}/comments`), { method: 'POST', body: { body } })
+export const addComment = (id: string, body: string, board?: string) =>
+  call(withBoard(`/tasks/${id}/comments`, {}, board), { method: 'POST', body: { body } })
 
-export const reassignTask = (id: string, profile: string) =>
-  nudged(call(withBoard(`/tasks/${id}/reassign`), { method: 'POST', body: { profile, reclaim_first: true } }))
+export const reassignTask = (id: string, profile: string, board?: string) =>
+  nudged(
+    call(withBoard(`/tasks/${id}/reassign`, {}, board), { method: 'POST', body: { profile, reclaim_first: true } }),
+    board
+  )
 
-export const reclaimTask = (id: string) => nudged(call(withBoard(`/tasks/${id}/reclaim`), { method: 'POST', body: {} }))
+export const reclaimTask = (id: string, board?: string) =>
+  nudged(call(withBoard(`/tasks/${id}/reclaim`, {}, board), { method: 'POST', body: {} }), board)
 
-export const uploadAttachment = (id: string, upload: { filename: string; contentType?: string; bytes: ArrayBuffer }) =>
-  call(withBoard(`/tasks/${id}/attachments`), { method: 'POST', upload })
+export const uploadAttachment = (
+  id: string,
+  upload: { filename: string; contentType?: string; bytes: ArrayBuffer },
+  board?: string
+) => call(withBoard(`/tasks/${id}/attachments`, {}, board), { method: 'POST', upload })
 
 /** A board's project and the agent whose store holds it ('' / '' = no project). */
 export interface BoardProjectChoice {
@@ -540,8 +555,8 @@ export const createBoard = (slug: string, name: string, project?: BoardProjectCh
 
 /** Rough auxiliary-model estimate for a task (tokens + complexity). Makes a
  *  model call — gate behind an explicit user action + disclaimer. */
-export const estimateTask = (id: string) =>
-  call<TaskEstimate>(withBoard(`/tasks/${id}/estimate`), { method: 'POST', body: {} })
+export const estimateTask = (id: string, board?: string) =>
+  call<TaskEstimate>(withBoard(`/tasks/${id}/estimate`, {}, board), { method: 'POST', body: {} })
 
 /** Estimate from typed title/body before a task exists (create dialog). */
 export const estimateNew = (title: string, body: string) =>
@@ -568,7 +583,8 @@ export const exportBoard = (slug: string, output: string) =>
 export const importBoard = (archive: string) =>
   call<BoardImportResult>('/boards/import', { method: 'POST', body: { archive } })
 
-export const nudgeDispatcher = () => call<{ spawned?: unknown[] }>(withBoard('/dispatch'), { method: 'POST', body: {} })
+export const nudgeDispatcher = (board?: string) =>
+  call<{ spawned?: unknown[] }>(withBoard('/dispatch', {}, board), { method: 'POST', body: {} })
 
 export const saveOrchestration = (patch: Record<string, unknown>) =>
   call<OrchestrationSettings>('/orchestration', { method: 'PUT', body: patch })

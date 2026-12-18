@@ -1,7 +1,9 @@
+import { gatewayFailureKind } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { clearNotifications, notifyError } from '@/store/notifications'
 import { setResumeExhaustedSessionId, setResumeFailedSessionId, setResumeReattachSessionId } from '@/store/session'
+import type { SessionResumeResult } from '@/types/hermes'
 
 export interface ResumeAttemptOptions {
   authoritativeSnapshot?: boolean
@@ -34,6 +36,37 @@ const RESUME_RETRY_MAX_MS = 8_000
 
 export function resumeRetryDelayMs(attempt: number): number {
   return Math.min(RESUME_RETRY_MAX_MS, RESUME_RETRY_BASE_MS * 2 ** attempt)
+}
+
+// A reply deadline leaves the socket open. Without another open event a
+// mounted chat can keep its partial answer indefinitely. Retry the attachment
+// once so the normal post-activation history read also covers the missed tail.
+export async function activateForResume(
+  runtimeId: string,
+  request: <T>(method: string, params: Record<string, unknown>) => Promise<T>,
+  canRetry: () => boolean
+): Promise<SessionResumeResult> {
+  const activate = () => request<SessionResumeResult>('session.activate', {
+    session_id: runtimeId,
+    cols: 96,
+    omit_messages: true
+  })
+
+  try {
+    return await activate()
+  } catch (error) {
+    if (gatewayFailureKind(error) !== 'no_reply' || !canRetry()) {
+      throw error
+    }
+
+    await new Promise(resolve => setTimeout(resolve, resumeRetryDelayMs(0)))
+
+    if (!canRetry()) {
+      throw error
+    }
+
+    return activate()
+  }
 }
 
 export const resumeFailedToastId = (storedSessionId: string) => `resume-failed:${storedSessionId}`

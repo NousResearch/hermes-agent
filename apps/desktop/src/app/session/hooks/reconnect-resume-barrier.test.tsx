@@ -1,3 +1,4 @@
+import { GatewayTransportError } from '@hermes/shared'
 import { QueryClient } from '@tanstack/react-query'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { useRef } from 'react'
@@ -97,6 +98,7 @@ const resumedIdle = {
 // hook's own view binding (null for the whole of a cold resume).
 function mount(beforeResumeAnswers?: (activeSessionIdRef: { current: null | string }) => void) {
   let viewBinding: { current: null | string } = { current: null }
+  const getRouteToken = vi.fn(() => 'drop')
 
   const requestGateway = vi.fn(async (method: string) => {
     if (method !== 'session.resume') {
@@ -108,7 +110,7 @@ function mount(beforeResumeAnswers?: (activeSessionIdRef: { current: null | stri
     return resumedIdle
   })
 
-  return renderHook(() => {
+  const hook = renderHook(() => {
     const busyRef = useRef(false)
     useRef(new QueryClient())
 
@@ -129,13 +131,15 @@ function mount(beforeResumeAnswers?: (activeSessionIdRef: { current: null | stri
       selectedStoredSessionId: storedId,
       busyRef,
       creatingSessionRef: useRef(false),
-      getRouteToken: () => 'drop',
+      getRouteToken,
       getRoutedStoredSessionId: () => storedId,
       navigate: vi.fn(),
       requestGateway: requestGateway as never,
       routedSessionId: storedId
     })
   })
+
+  return { ...hook, getRouteToken, requestGateway }
 }
 
 // The turn's message.complete as the new socket's event pump hands it over,
@@ -209,6 +213,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   clearAllSessionStates()
   resetInFlightTurnJournalStateForTests()
   localStorage.clear()
@@ -312,14 +317,52 @@ it('paints the resume snapshot over an older prefetch page while the turn still 
   }
 })
 
+it.each([
+  { view: 'same chat', attempts: 2 },
+  { view: 'another chat', attempts: 1 },
+  { view: 'unmounted', attempts: 1 }
+])('limits unanswered activations to $attempts with the view on $view', async ({ view, attempts }) => {
+  vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: committed })
+  const hook = mount()
+
+  await act(async () => {
+    await hook.result.current.resumeSession(storedId, true)
+  })
+
+  vi.useFakeTimers()
+  const calls = hook.requestGateway.mockClear()
+  calls.mockRejectedValue(new GatewayTransportError('no_reply', 'No activation response'))
+
+  await act(async () => {
+    const reconnect = hook.result.current.resumeSession(storedId, true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toHaveBeenCalledWith('session.activate', expect.any(Object))
+
+    if (view === 'another chat') {
+      hook.getRouteToken.mockReturnValue('another-chat')
+    } else if (view === 'unmounted') {
+      hook.unmount()
+    }
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    await reconnect
+  })
+
+  expect(calls).toHaveBeenCalledTimes(attempts)
+})
+
 // #159809: mid-turn WS drop (code 1005) while a mounted session view holds stale
 // pre-disconnect busy state; the turn completes server-side while detached,
 // keeping the same parked runtime id. Both cold `session.resume` and warm
 // `session.activate` returning `running: false` must clear busy/timer and show
 // the committed final reply (while still preserving a new turn started mid-RPC).
-it.each(['warm', 'cold'] as const)(
-  'clears stale pre-drop running state and timer on %s reconnect resume when server reports running:false (#159809)',
-  async mode => {
+it.each([
+  { mode: 'warm', timeout: false },
+  { mode: 'cold', timeout: false },
+  { mode: 'warm', timeout: true }
+])(
+  'shows the committed reply and clears stale running state on $mode reconnect (activation timeout: $timeout)',
+  async ({ mode, timeout }) => {
     vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: committed })
 
     const requestGateway = vi.fn(async (method: string) => {
@@ -333,6 +376,13 @@ it.each(['warm', 'cold'] as const)(
 
       return {}
     })
+
+    if (timeout) {
+      vi.useFakeTimers()
+      // The canonical wire spells session.activate as session.resume. The
+      // socket stays open, so no second reconnect will trigger a refresh.
+      requestGateway.mockRejectedValueOnce(new Error('request timed out after 30s: session.resume'))
+    }
 
     let cacheRef!: ReturnType<typeof useSessionStateCache>
 
@@ -398,13 +448,20 @@ it.each(['warm', 'cold'] as const)(
     })
 
     await act(async () => {
-      await hook.result.current.resumeSession(storedId, true)
+      const resume = hook.result.current.resumeSession(storedId, true)
+
+      if (timeout) {
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
+
+      await resume
     })
 
     expect(requestGateway).toHaveBeenCalledWith(
       mode === 'warm' ? 'session.activate' : 'session.resume',
       expect.any(Object)
     )
+    expect(answers($messages.get())).toEqual(['A1firstanswer', 'A2inarratingA2answeracrossthedrop'])
     expect($busy.get()).toBe(false)
     expect($awaitingResponse.get()).toBe(false)
     expect($turnStartedAt.get()).toBeNull()
@@ -414,6 +471,5 @@ it.each(['warm', 'cold'] as const)(
       turnLive: false,
       turnStartedAt: null
     })
-    expect(answers($messages.get())).toEqual(['A1firstanswer', 'A2inarratingA2answeracrossthedrop'])
   }
 )

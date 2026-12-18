@@ -1037,6 +1037,41 @@ class TestRequeueHealsDeadReconnectWatcher:
             except asyncio.CancelledError:
                 pass
 
+    @pytest.mark.asyncio
+    async def test_spawn_reconnect_watcher_is_idempotent_with_a_live_task(self):
+        """Guardrail: ``_spawn_reconnect_watcher`` itself must not create a second watcher.
+
+        The watcher is spawned from three call sites -- ``run_startup``'s
+        unconditional background spawn, the supervised respawn, and
+        ``_ensure_reconnect_watcher_running``. A fatal landing between the start
+        of startup and the startup spawn previously created TWO watchers; both
+        then dialed the same platform (Discord allows one gateway connection per
+        token), one got kicked, and the loser re-queued the platform while the
+        winner was installed -- Discord stuck in ``retrying`` with a live adapter
+        and stale provenance (``not_found`` / ``send_path_degraded``). The guard
+        lives in ``_spawn_reconnect_watcher`` so every caller is safe.
+        """
+        spawned: list[str] = []
+        runner = self._runner_with_dead_watcher(spawned)
+
+        async def _alive():
+            await asyncio.sleep(5)
+
+        live = asyncio.create_task(_alive())
+        runner._reconnect_watcher_task = live
+        try:
+            spawned_before = len(spawned)
+            assert runner._spawn_reconnect_watcher() is live, (
+                "a live watcher must be returned untouched, not a second task"
+            )
+            assert len(spawned) == spawned_before, "no second watcher may be spawned"
+        finally:
+            live.cancel()
+            try:
+                await live
+            except asyncio.CancelledError:
+                pass
+
 
 class TestSupervisionExhaustionHasAnOwner:
     """The witness @andrexibiza asked for on #90448: recovery with NO new event.

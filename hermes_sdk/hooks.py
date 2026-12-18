@@ -173,6 +173,9 @@ class VerifyStop(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Attempt(Turn):
+    """A model attempt. Only local model routes expose a base URL, without query or fragment."""
+
+    base_url: str | None = None
     api_request_id: ApiRequestId | None = None
     provider: str
     api_mode: str | None = None

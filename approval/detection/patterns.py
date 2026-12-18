@@ -29,7 +29,7 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
-from approval.detection.shell_tokens import _shell_tokens_with_spans
+from approval.detection.shell_tokens import _names_literal_backslash_shell, _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.quoted_args import unquoted_word_variant
@@ -1655,7 +1655,8 @@ def _shell_command_segment(command: str, start: int) -> str:
 
 
 def _command_detection_variants(
-        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False):
+        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False,
+        literal_backslash: bool = False):
     """Variants of the command with provably inert heredoc bodies dropped (#140704).
 
     A quote in a body (`it's`) desynced every quote-aware pass and hid the command after the
@@ -1667,14 +1668,16 @@ def _command_detection_variants(
     """
     seen: set[str] = set()
     for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=floors):
-        for variant in _single_command_detection_variants(source, eval_depth, capped, floors=floors):
+        for variant in _single_command_detection_variants(
+                source, eval_depth, capped, floors=floors, literal_backslash=literal_backslash):
             if variant not in seen:
                 seen.add(variant)
                 yield variant
 
 
 def _single_command_detection_variants(
-        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False):
+        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False,
+        literal_backslash: bool = False):
     from approval.detection.wrappers import literal_heredoc_bodies
     # Run quote-aware passes BEFORE full normalization strips `\"` -> `"` and `''`/`""` (#85922, #171514):
     # flipping quote parity both hides commands after `\"` (`cat "f\"n.txt"; rm -rf /`) and turns quoted
@@ -1721,12 +1724,18 @@ def _single_command_detection_variants(
                     if marked_payload != payload and fresh(marked_payload):
                         yield marked_payload
                     win_pending.append((payload, payload_depth))
+    # cmd and PowerShell read `\` literally, so in `cmd /c "dir \"logs\\\" & shutdown /s /t 0"` the `&`
+    # is unquoted for cmd: keep the escape-stripped starts there, and in that text's payloads.
+    literal_backslash = literal_backslash or _names_literal_backslash_shell(command)
+    if literal_backslash and fresh(stripped := _mark_command_starts(_grep_safe_detection_variant(normalized)[0])):
+        yield stripped
     if capped:  # the caller fails closed; the passes below would only rescan the chain
         return
     # Recurse into program-bearing options and `eval` payloads; each payload is shorter than its source.
     for payload, payload_depth in _nested_payloads(preserved, eval_depth, capped):
         if payload != command and payload != preserved:
-            for variant in _command_detection_variants(payload, payload_depth, capped, floors=floors):
+            for variant in _command_detection_variants(
+                    payload, payload_depth, capped, floors=floors, literal_backslash=literal_backslash):
                 if fresh(variant):
                     yield variant
     # Subshell `(cmd)` / brace-group `{ cmd; }` openers put `cmd` at a real command position the flat `_CMDPOS`

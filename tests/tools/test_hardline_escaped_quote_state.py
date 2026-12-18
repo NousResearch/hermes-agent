@@ -49,6 +49,23 @@ def test_escaped_quote_before_a_hardline_command_does_not_hide_it(command, descr
     assert detect_hardline_command(command) == (True, description)
 
 
+# cmd and PowerShell read `\` literally (ssh may hand the text to either), so `"logs\"` is closed
+# there and the `&` / `;` after it starts a real command.
+@pytest.mark.parametrize(("command", "description"), [
+    (r'cmd /c "dir \"logs\\\" & shutdown /s /t 0"', "system shutdown/reboot"),
+    (r'cmd.exe /c "dir \"logs\\\" & shutdown /s /t 0"', "system shutdown/reboot"),
+    (r'$COMSPEC /c "dir \"logs\\\" & shutdown /s /t 0"', "system shutdown/reboot"),
+    (r'"C:\Windows\System32\cmd.exe" /c "dir \"logs\\\" & shutdown /s /t 0"', "system shutdown/reboot"),
+    (r'ssh win "dir \"logs\\\" & shutdown /s /t 0"', "system shutdown/reboot"),
+    (r'"C:\Windows\System32\OpenSSH\ssh.exe" win "dir \"logs\\\" & shutdown /s /t 0"',
+     "system shutdown/reboot"),
+    (r'''pwsh -c "Write-Host \"it's\"; copy a.txt \"logs\\\"; Stop-Computer; dir \"x\\\""''',
+     "system shutdown/reboot (PowerShell)"),
+])
+def test_backslash_quote_closes_the_string_for_cmd_powershell_and_ssh(command, description):
+    assert detect_hardline_command(command) == (True, description)
+
+
 @pytest.mark.parametrize("command", [
     r'sg dialout -c "grep -aE \"STARTED|SHUTDOWN|COMMAND|AUTH\" /var/log/kea-guard.log"',
     r'bash -c "echo \"a|shutdown|b\""',

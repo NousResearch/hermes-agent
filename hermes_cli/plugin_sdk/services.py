@@ -50,7 +50,10 @@ class HostPolicy:
         from terminal_backends.credential_files import to_agent_visible_cache_path
 
         with _plugin_home_scope(self._home()):
-            return to_agent_visible_cache_path(path)
+            translated = to_agent_visible_cache_path(path)
+            if translated is None:
+                raise ValueError("No agent-visible cache path")
+            return translated
 
     def check_read(self, path: str | Path) -> str | None:
         from agent.file_safety import get_read_block_error

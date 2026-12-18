@@ -260,13 +260,16 @@ class Hook(Generic[_E_co, _R_co]):
 
     def snapshot(self, payload: dict[str, object]) -> _E_co:
         if self.event is ModelOutput:
-            return self.event(
-                payload["response_text"],
-                payload.get("session_id") or "",
-                payload.get("model") or "",
-                payload.get("platform") or "",
-                payload.get("turn_id"),
-            )
+            def text(key: str) -> str:
+                value = payload[key] if key == "response_text" else payload.get(key) or ""
+                if not isinstance(value, str):
+                    raise TypeError(f"Expected text for {key}")
+                return value
+
+            turn = payload.get("turn_id")
+            if turn is not None and not isinstance(turn, str):
+                raise TypeError("Expected a string turn ID")
+            return self.event(text("response_text"), text("session_id"), text("model"), text("platform"), turn)
         event = self._event_type(payload)
         if not issubclass(event, Event):
             raise TypeError("Expected an event snapshot")

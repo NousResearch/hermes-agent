@@ -1,5 +1,6 @@
 """Contract tests for the public plugin subagent lifecycle API."""
 
+import json
 import threading
 import time
 from types import SimpleNamespace
@@ -356,3 +357,41 @@ def test_provider_is_plugin_facing_only():
     props = DELEGATE_TASK_SCHEMA["parameters"]["properties"]
     exposed = set(props) | set(props["tasks"]["items"]["properties"])
     assert not exposed & {"provider", "model", "base_url", "api_key"}
+
+
+def test_exact_toolsets_child_gets_only_the_approved_toolsets(monkeypatch):
+    """A caller that showed the user a toolset list (exact) gets exactly it: no parent MCP toolsets, no
+    role-granted delegation, and an empty list is refused instead of inheriting everything."""
+    from agent.subagents import toolsets as ts
+    monkeypatch.setattr(ts, "_get_inherit_mcp_toolsets", lambda: True)
+    monkeypatch.setattr(ts, "_is_mcp_toolset_name", lambda name: name.startswith("mcp-"))
+    parent = SimpleNamespace(enabled_toolsets=["file", "todo", "mcp-github"], disabled_toolsets=[])
+    loose, _ = ts._resolve_child_toolsets(parent, ["todo"], "orchestrator")
+    assert "mcp-github" in loose and "delegation" in loose  # control: the delegate_task default widens
+    exact, _ = ts._resolve_child_toolsets(parent, ["todo"], "leaf", exact=True)
+    assert exact == ["todo"]
+    with pytest.raises(ValueError):
+        ts._resolve_child_toolsets(parent, [], "leaf", exact=True)
+
+
+def test_resumed_turn_is_tracked_with_working_controls(lifecycle, monkeypatch):
+    """While a resumed turn runs the handle reports RUNNING, cancel interrupts it and wait joins it; the
+    launch's own result object is left as it was."""
+    handle = lifecycle.launch(SubagentLaunchRequest(goal="x"))
+    lifecycle.wait(handle, timeout_seconds=2)
+    first = lifecycle.result(handle)
+    stop = threading.Event()
+
+    def continue_subagent(_sid, _message, _parent, *, background):
+        status = "interrupted" if stop.wait(5) else "completed"
+        return json.dumps({"results": [{"status": status, "summary": None, "api_calls": 1}]})
+
+    monkeypatch.setattr("agent.subagents.continuation.continue_subagent", continue_subagent)
+    monkeypatch.setattr("agent.subagents.registry.interrupt_subagent", lambda _sid: (stop.set(), True)[1])
+    assert lifecycle.resume(handle, "again", wait=False).ready is False
+    assert lifecycle.status(handle).state is SubagentState.RUNNING
+    cancelled = lifecycle.cancel(handle, reason="parent stopped")
+    assert cancelled.accepted and not cancelled.already_terminal
+    assert lifecycle.wait(handle, timeout_seconds=5).state is SubagentState.CANCELLED
+    assert lifecycle.result(handle).terminal_state is SubagentState.CANCELLED
+    assert first.terminal_state is SubagentState.SUCCEEDED

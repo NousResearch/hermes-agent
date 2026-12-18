@@ -1,0 +1,8 @@
+name: agent-workflows
+version: 0.1.0
+description: "Run a declarative graph of subagent stages (toolsets, routes, ordering, selected conversation events, spend ceiling) after the user approves that exact plan once. Opt-in."
+author: NousResearch
+provides_tools:
+  - agent_workflow
+provides_hooks:
+  - pre_tool_call

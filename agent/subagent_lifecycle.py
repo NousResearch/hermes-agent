@@ -14,12 +14,15 @@ import secrets
 import threading
 import time
 import contextlib
+import logging
 import weakref
 from contextlib import contextmanager
 from concurrent.futures import Future, TimeoutError
 from typing import Any, Callable, Mapping, Optional
 
 from agent.interrupt_compat import request_hard_interrupt
+
+logger = logging.getLogger(__name__)
 
 PUBLIC_CONTRACT_VERSION = 1
 _MAX_GOAL_CHARS = 16_000
@@ -59,6 +62,9 @@ class SubagentLaunchRequest:
     correlation_id: Optional[str] = None
     metadata: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     timeout_seconds: Optional[float] = None
+    # True: the child gets exactly ``allowed_toolsets`` (narrowed to the parent's) as a leaf; no inherited set,
+    # no parent MCP toolsets, no ``delegation``. For callers that showed the user that list as the child's scope.
+    exact_toolsets: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -228,6 +234,8 @@ _REQUEST_REJECTIONS: tuple[tuple[Callable[[Any], bool], str], ...] = (
     (lambda r: r.timeout_seconds is not None, "Per-launch timeout is not supported; configure delegation timeout explicitly."),
     (lambda r: r.working_directory is not None,
      "working_directory is not supported because Hermes delegates use isolated task environments."),
+    (lambda r: not isinstance(r.exact_toolsets, bool) or (r.exact_toolsets and not r.allowed_toolsets),
+     "exact_toolsets needs a non-empty allowed_toolsets."),
     (lambda r: bool(r.blocked_tools),
      "Per-tool blocking is not supported; use allowed_toolsets. Hermes always blocks unsafe child tools."),
 )
@@ -301,11 +309,16 @@ class SubagentLifecycleService:
             task_index=0, goal=request.goal, context=request.context,
             toolsets=list(request.allowed_toolsets) if request.allowed_toolsets else None,
             model=request.model or creds["model"], max_iterations=_get_max_iterations(),
-            task_count=1, parent_agent=parent, role=request.role, **_credential_overrides(creds, routing_cfg),
+            task_count=1, parent_agent=parent, role=request.role, exact_toolsets=request.exact_toolsets,
+            **_credential_overrides(creds, routing_cfg),
         )
         subagent_id = str(getattr(child, "_subagent_id", "") or "")
         if not subagent_id:
             raise SubagentLifecycleError("Hermes failed to assign a child identity.")
+        if isinstance(getattr(child, "_delegate_resume", None), dict):
+            # The route ``resume`` rebuilds this child on; no ``request``, so it is not rebuilt after a restart.
+            from agent.subagents.routes import TaskRoute
+            child._delegate_resume["route"] = TaskRoute(creds=creds, routing_cfg=routing_cfg)
         created = time.time()
         handle = SubagentHandle(
             PUBLIC_CONTRACT_VERSION, subagent_id, parent_session_id, request.correlation_id, created,
@@ -357,6 +370,10 @@ class SubagentLifecycleService:
                 accepted = request_hard_interrupt(
                     agent, f"Lifecycle cancellation requested: {reason[:500]}", tool_reason="subagent cancellation requested",
                 )
+        else:  # a resumed turn: the continuation rebuilt the child, which the live registry holds
+            from agent.subagents.registry import interrupt_subagent
+            with contextlib.suppress(Exception):
+                accepted = interrupt_subagent(record.handle.subagent_id)
         return SubagentCancelResult(bool(accepted), unsupported=not accepted, state=SubagentState.CANCEL_REQUESTED)
 
     def result(self, handle: SubagentHandle | Mapping[str, Any]) -> SubagentResult:
@@ -383,6 +400,88 @@ class SubagentLifecycleService:
                 return False
         from agent.subagents.registry import steer_subagent
         return steer_subagent(record.handle.subagent_id, text.strip())
+
+    def interrupt_reason(self) -> Optional[str]:
+        """Why the CALLING tool call was interrupted (/stop, or the tool deadline giving up on it), else None.
+        Call it on the tool handler's own thread (the bit the executor sets) so a supervising tool can cancel
+        and join its children instead of running on after its caller was told it failed."""
+        from tools import context as tool_context
+        if not tool_context.is_interrupted():
+            return None
+        return tool_context.get_interrupt_reason() or "the tool call was interrupted"
+
+    def resume(self, handle: SubagentHandle | Mapping[str, Any], message: str, *, wait: bool = True) -> SubagentResult:
+        """Run *message* as the next turn of a FINISHED child's own conversation.
+
+        The child keeps its id, transcript, toolsets, route and workspace (``delegate_task`` action='continue'
+        does the rebuild). The resumed turn is tracked on the same handle: while it runs, ``status`` reports
+        RUNNING, ``wait`` blocks, ``cancel`` interrupts it and ``steer`` reaches it; ``result`` then returns the
+        new turn's result (the earlier result object is never modified). ``wait=False`` returns at once with a
+        not-ready result. Nothing runs when the child cannot be continued (still running, no longer retained,
+        its route now resolving to a different endpoint, the spawn limits refusing it): that turn's result is
+        FAILED with ``error_classification='RESUME_REFUSED'`` and the reason, so the caller can reassign it."""
+        record = self._record(handle)
+        if record is None:  # same unknown-handle echo as result() (a mapping handle is returned as given)
+            return SubagentResult(handle, SubagentState.UNKNOWN, False,  # ty: ignore[invalid-argument-type]
+                                  error_classification="UNKNOWN_HANDLE")
+        if not isinstance(message, str) or not message.strip() or len(message) > _MAX_GOAL_CHARS:
+            raise SubagentLifecycleError("message must be a non-empty string of at most 16000 characters.")
+        parent = self._parent_agent_resolver()
+        with _REGISTRY.lock:
+            if record.result is None:
+                return SubagentResult(record.handle, record.state, False, error_classification="NOT_READY")
+            record.result, record.state, record.completed_at = None, SubagentState.RUNNING, None
+            record.started_at = record.updated_at = time.time()
+            record.future = _EXECUTOR.submit(contextvars.copy_context().run, self._run_resume, record, message, parent)
+        if not wait:
+            return SubagentResult(record.handle, SubagentState.RUNNING, False, error_classification="NOT_READY")
+        self.wait(record.handle)
+        return self.result(record.handle)
+
+    def _run_resume(self, record: _Record, message: str, parent: Any) -> None:
+        try:
+            from agent.subagents.continuation import continue_subagent
+            raw = json.loads(continue_subagent(record.handle.subagent_id, message, parent, background=False))
+            entries = raw.get("results") if isinstance(raw, dict) else None
+            if entries:
+                interrupted = SubagentState.CANCELLED if record.state == SubagentState.CANCEL_REQUESTED else SubagentState.INTERRUPTED
+                result = self._finish(record.handle, entries[0], record.started_at, interrupted)
+            else:
+                reason = raw.get("error") if isinstance(raw, dict) else None
+                result = self._finish(record.handle, {}, record.started_at, SubagentState.FAILED,
+                                      error_classification="RESUME_REFUSED", usage_metadata={},
+                                      error_message=_clip(reason or "the child could not be continued"))
+        except Exception as exc:  # the turn's terminal result must land or wait() never returns
+            logger.warning("resumed subagent turn %s failed", record.handle.subagent_id, exc_info=True)
+            result = self._finish(record.handle, {}, record.started_at, SubagentState.FAILED,
+                                  error_classification=type(exc).__name__, error_message=_clip(exc),
+                                  usage_metadata={}, tool_execution_summary={})
+        with _REGISTRY.lock:
+            record.result, record.state = result, result.terminal_state
+            record.completed_at = record.updated_at = result.completed_at or time.time()
+
+    @staticmethod
+    def _finish(handle: SubagentHandle, raw: dict[str, Any], started: Optional[float],
+                interrupted_state: SubagentState, **override: Any) -> SubagentResult:
+        """An immutable, hashed terminal result from one child's result entry (*override* replaces fields)."""
+        status = str(raw.get("status", "error"))
+        if status == "interrupted":
+            state = interrupted_state
+        else:
+            state = SubagentState.SUCCEEDED if status == "completed" else SubagentState.FAILED
+        fields: dict[str, Any] = dict(
+            summary=_clip(raw.get("summary")), error_message=_clip(raw.get("error") or None),
+            error_classification=None if state == SubagentState.SUCCEEDED else status.upper(),
+            usage_metadata={"api_calls": raw.get("api_calls", 0), "cost_usd": raw.get("cost_usd"),
+                            "cost_status": raw.get("cost_status")},
+            tool_execution_summary={"duration_seconds": raw.get("duration_seconds", 0)},
+        )
+        result = SubagentResult(handle, state, True, started_at=started, completed_at=time.time(),
+                                **{**fields, **override})
+        payload = dataclasses.asdict(result)
+        payload.pop("result_hash", None)
+        return dataclasses.replace(result, result_hash=hashlib.sha256(
+            json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest())
 
     def _record(self, handle: SubagentHandle | Mapping[str, Any]) -> Optional[_Record]:
         """Registry record for a well-formed, capability-verified handle owned by the active parent."""
@@ -419,26 +518,12 @@ class SubagentLifecycleService:
         try:
             from agent.subagents.spawn import _run_child_lifecycle
             raw = _run_child_lifecycle(0, goal, record.agent, parent)
-            is_dict = isinstance(raw, dict)
-            raw = raw if is_dict else {}
-            status = str(raw.get("status", "error"))
-            if status == "interrupted":
-                state = SubagentState.CANCELLED if record.state == SubagentState.CANCEL_REQUESTED else SubagentState.INTERRUPTED
-            else:
-                state = SubagentState.SUCCEEDED if status == "completed" else SubagentState.FAILED
-            fields: dict[str, Any] = dict(
-                summary=_clip(raw.get("summary")), error_message=_clip(raw.get("error") or None),
-                error_classification=None if state == SubagentState.SUCCEEDED else status.upper(),
-                usage_metadata={"api_calls": raw.get("api_calls", 0)} if is_dict else {},
-                tool_execution_summary={"duration_seconds": raw.get("duration_seconds", 0)} if is_dict else {},
-            )
+            interrupted = SubagentState.CANCELLED if record.state == SubagentState.CANCEL_REQUESTED else SubagentState.INTERRUPTED
+            result = self._finish(record.handle, raw if isinstance(raw, dict) else {}, record.started_at, interrupted)
         except Exception as exc:
-            state = SubagentState.FAILED
-            fields = dict(error_classification=type(exc).__name__, error_message=_clip(exc))
-        result = SubagentResult(record.handle, state, True, started_at=record.started_at, completed_at=time.time(), **fields)
-        payload = dataclasses.asdict(result)
-        payload.pop("result_hash", None)
-        result = dataclasses.replace(result, result_hash=hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest())
+            result = self._finish(record.handle, {}, record.started_at, SubagentState.FAILED,
+                                  error_classification=type(exc).__name__, error_message=_clip(exc),
+                                  usage_metadata={}, tool_execution_summary={})
         with _REGISTRY.lock:
             record.agent, record.result, record.state = None, result, result.terminal_state
             record.completed_at = result.completed_at

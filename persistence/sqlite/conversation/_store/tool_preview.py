@@ -266,9 +266,11 @@ def get_display_message(
     *,
     include_ancestors: bool = True,
 ) -> Optional[dict[str, Any]]:
-    """Load one display-visible stored row of *session_id* (or its resume lineage) with full content."""
+    """Load one display-visible stored row of *session_id* (or its resume lineage) with full content; ``None``
+    when the display read hides its message, e.g. a rewind in a compression child removed the child's copy."""
     from persistence.sqlite.conversation._store.messages import _resume_lineage_ids, _row_to_message_dict
     from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_ACTIVE_CLAUSE, DISPLAY_VISIBLE_SQL
+    from persistence.sqlite.conversation._store.sql_common import _in_one_read
 
     if not session_id or type(message_id) is not int or message_id <= 0:
         return None
@@ -276,12 +278,50 @@ def get_display_message(
     if not session_ids:
         return None
     placeholders = ", ".join("?" for _ in session_ids)
-    row = holder._read_one(
-        f"SELECT * FROM messages WHERE id = ? AND session_id IN ({placeholders})"
-        f"{_DISPLAY_ACTIVE_CLAUSE}{DISPLAY_VISIBLE_SQL}",
-        [message_id, *session_ids],
-    )
+
+    def read(conn):
+        row = conn.execute(
+            f"SELECT * FROM messages WHERE id = ? AND session_id IN ({placeholders})"
+            f"{_DISPLAY_ACTIVE_CLAUSE}{DISPLAY_VISIBLE_SQL}",
+            [message_id, *session_ids],
+        ).fetchone()
+        return None if row is None or _display_hides(holder, conn, row, session_ids) else row
+
+    row = _in_one_read(holder, read)
     if row is None:
         return None
     return _row_to_message_dict(holder, row, warn_context="get_display_message", summary_flag=True)
+
+
+def _display_hides(holder, conn, row, session_ids: list[str]) -> bool:
+    """Whether the lineage display read hides *row*'s message because its newest copy was removed.
+
+    The cheap read is of the removed rows newer than *row* (identities only, no bodies). Only when one shares a
+    copy identity with *row* does the display projection itself (``_dedupe_display_generations``) decide, since
+    a still newer live copy (a compaction replacing the removed one) keeps the message shown."""
+    from persistence.sqlite.conversation._store.identity import _uid_list
+    from persistence.sqlite.conversation._store.messages import (
+        _REMOVED_IDENTITY_COLUMNS, STEER_DISPLAY_KIND, _dedupe_display_generations, _display_dedupe_key,
+        _display_identity, _with_removed_identities,
+    )
+    from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_ACTIVE_CLAUSE, _lineage_rows_sql
+
+    def copies(r, stored=None) -> set[Any]:
+        uids = (r["message_uid"], *_uid_list(r["absorbed_message_uids"]))
+        return {stored or _display_identity(_display_dedupe_key(holder, r)), *(("uid", uid) for uid in uids if uid)}
+
+    removed = conn.execute(_lineage_rows_sql(_REMOVED_IDENTITY_COLUMNS, session_ids,
+                                             " AND active = 0 AND compacted = 0 AND id > ?"),
+                           (*session_ids, row["id"])).fetchall()
+    if not removed:
+        return False
+    mine = copies(row)
+    if not any(mine & copies(r, r["display_identity"] if r["display_kind"] != STEER_DISPLAY_KIND else None)
+               for r in removed):
+        return False
+    shown_rows = conn.execute(_lineage_rows_sql("*", session_ids, _DISPLAY_ACTIVE_CLAUSE), tuple(session_ids)).fetchall()
+    members: dict[Any, list[int]] = {}
+    shown = {r["id"] for r in _dedupe_display_generations(
+        holder, _with_removed_identities(holder, shown_rows, session_ids, conn), drop_removed=True, members=members)}
+    return not any(row["id"] in ids and shown.intersection(ids) for ids in members.values())
 

@@ -1,7 +1,7 @@
 ---
 name: dynamic-workflow
 description: Plan-in-code fan-outs, adversarial verification, waves.
-version: 2.1.0
+version: 2.2.0
 author: Teknium + Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -63,6 +63,12 @@ Two layers, split by a real capability boundary:
 
 Do the deterministic part in Layer A first, fan out only the irreducibly-LLM
 step in Layer B, synthesize on the parent.
+
+When the user must approve the fan-out before it runs (writers, routes or a
+spend ceiling they care about), and the bundled `agent-workflows` plugin is
+enabled, express Layer B as one `agent_workflow` spec instead: the user approves
+that exact plan once, each stage gets only its own toolsets, and any change asks
+again before a child spawns.
 
 ### Background-first: results re-enter as messages
 

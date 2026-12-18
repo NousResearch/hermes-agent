@@ -14,7 +14,10 @@ The facade also works when a plugin runs under `plugins.isolation: host`.
 
 Requests accept `goal`, `context`, `role`, `model`, `provider`, `allowed_toolsets`,
 `blocked_tools`, `working_directory`, `parent_session_id`, `correlation_id`,
-`metadata`, and `timeout_seconds`, subject to the restrictions below.
+`metadata`, `timeout_seconds` and `exact_toolsets`, subject to the restrictions below. With
+`exact_toolsets=True` (it needs a non-empty `allowed_toolsets`) the child gets exactly those toolsets,
+narrowed to the parent's, as a leaf: no inherited set, no parent MCP toolsets, no `delegation`; a list the
+parent cannot grant at all is refused. Use it when you showed that list to the user as the child's scope.
 
 ```python
 from agent.subagent_lifecycle import SubagentLaunchRequest
@@ -52,7 +55,24 @@ The stable states are `PENDING`, `STARTING`, `RUNNING`, `SUCCEEDED`, `FAILED`,
 interrupt at its next safe boundary and returns `CANCEL_REQUESTED`; it never
 claims completion until `wait` or `result` observes a terminal state. Terminal
 results are immutable, idempotent, bounded to 32k characters, omit transcripts
-and hidden reasoning, and include a stable result hash.
+and hidden reasoning, and include a stable result hash. `usage_metadata` carries the child's
+`api_calls`, `cost_usd` and `cost_status` (`cost_usd` is `None` when the route reports no price), so a
+caller can enforce its own spend ceiling between launches.
+
+`interrupt_reason()` returns why the calling tool call was interrupted (`/stop`, or the tool deadline giving
+up on it), else `None`. A tool that supervises children calls it on its handler thread while it waits, then
+cancels and joins them, so no child keeps working after its caller was told the call failed.
+
+`resume(handle, message, *, wait=True)` runs `message` as the next turn of a finished child's own
+conversation. The turn is tracked on the same handle: while it runs `status` reports `RUNNING`, `wait`
+blocks, `cancel` interrupts it and `steer` reaches it; afterwards `result` returns the new turn's result (a
+result object you already hold is never modified). `wait=True` blocks and returns that result; `wait=False`
+returns at once with a not-ready result. The child
+keeps its id, saved transcript, toolsets, route and working directory; it is the same rebuild
+`delegate_task` uses for `action='continue'`. When the child cannot be continued (still running, no longer
+retained, its route now resolving to a different endpoint, a one-shot or managed-worker session, the spawn
+pause or depth limit), nothing runs and that turn's result is `FAILED` with
+`error_classification="RESUME_REFUSED"` and the reason in `error_message`.
 
 This API is lifecycle-managed asynchronous execution. Child construction and
 completion use the same host-owned path as `delegate_task`, including parent

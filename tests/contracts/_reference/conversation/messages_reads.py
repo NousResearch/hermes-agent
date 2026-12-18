@@ -366,10 +366,14 @@ class MessageReadsMixin(MessageBase):
         include_lineage: bool = True,
     ) -> Optional[TranscriptRow]:
         scope = self._backend.scope
-        ids = self._ids(scope, session_id, include_lineage)
-        for sid, row in self._pairs(scope, ids):
+        pairs = self._pairs(scope, self._ids(scope, session_id, include_lineage))
+        for sid, row in pairs:
             if row.id == int(message_id) and row.visibility is not RowVisibility.REWOUND and not _is_model_only_row(row):
-                return row.as_transcript_row(sid)
+                # Its message must still be shown: a rewind of a newer copy (in a compression child) hides it.
+                mine = set(_todo_copies(row))
+                if any(mine & set(_todo_copies(shown)) for _sid, shown in dedupe_display(pairs)):
+                    return row.as_transcript_row(sid)
+                return None
         return None
 
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:

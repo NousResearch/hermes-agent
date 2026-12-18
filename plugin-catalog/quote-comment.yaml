@@ -1,0 +1,27 @@
+name: quote-comment
+title: Quote & Comment
+repo: https://github.com/pwwang/hermes-quote-comment
+sha: 9abd11ec74224be14c6b1afeb71f3446c4f6df93
+description: >-
+  Select any passage of a Hermes Desktop response, right-click, and attach a comment. The quote —
+  each paragraph prefixed with ">" — and the note are appended to the message composer for the next
+  question, and a queued fallback block is appended by a composer middleware at send time when no
+  composer answers. Desktop-only (desktop/plugin.js inside the plugin SDK surface); no agent tools,
+  hooks or env vars.
+maintainer: pwwang
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+version: "1.0.0"
+docs_url: https://github.com/pwwang/hermes-quote-comment#readme
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/pwwang/hermes-quote-comment/9abd11ec74224be14c6b1afeb71f3446c4f6df93/images/1-context-menu.png
+  - https://raw.githubusercontent.com/pwwang/hermes-quote-comment/9abd11ec74224be14c6b1afeb71f3446c4f6df93/images/2-comment-dialog.png
+  - https://raw.githubusercontent.com/pwwang/hermes-quote-comment/9abd11ec74224be14c6b1afeb71f3446c4f6df93/images/3-composer.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

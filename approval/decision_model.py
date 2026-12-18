@@ -263,11 +263,17 @@ def _result_from(payload: dict, policy: list[str], model: str, latency_ms: int) 
     }
 
 
-def _words(command: str) -> list[str]:
-    """Split *command* into quote-stripped words, keeping unquoted operators as their own words."""
+def _split_words(command: str) -> tuple[list[str], bool]:
+    """Split *command* into quote-stripped words, and report an unquoted command substitution.
+
+    Unquoted operators stay their own words. A backtick or ``$(`` outside quotes starts a nested
+    command whose text is not one of the words, so the caller is told about it separately: a word
+    scan alone would read ``cat `git push` `` as a plain ``cat``.
+    """
     words: list[str] = []
     buf: list[str] = []
     quote: str | None = None
+    substitution = False
     i = 0
     n = len(command)
     while i < n:
@@ -285,6 +291,13 @@ def _words(command: str) -> list[str]:
             continue
         if ch in "'\"":
             quote = ch
+        elif ch == "`":
+            substitution = True
+            buf.append(ch)
+        elif ch == "$" and command[i + 1:i + 2] == "(":
+            substitution = True
+            buf.append("$(")
+            i += 1
         elif ch == "\\" and i + 1 < n:
             buf.append(command[i + 1])
             i += 1
@@ -302,14 +315,14 @@ def _words(command: str) -> list[str]:
         i += 1
     if buf:
         words.append("".join(buf))
-    return words
+    return words, substitution
 
 
-def _segments(command: str) -> list[list[str]]:
-    """Simple commands of *command*, split at unquoted control operators and newlines."""
+def _segments(words: list[str]) -> list[list[str]]:
+    """Simple commands of *words*, split at unquoted control operators and newlines."""
     segments: list[list[str]] = []
     current: list[str] = []
-    for word in _words(command):
+    for word in words:
         if word in _CONTROL_TOKENS:
             if current:
                 segments.append(current)
@@ -347,13 +360,18 @@ def read_only_command(command: str, prefixes: list[str]) -> bool:
 
     Leading ``VAR=value`` assignments, a ``cd <dir>`` segment and wrapper prefixes (``env -i make``)
     are skipped before the executable is compared. A later segment is compared too, so
-    ``make && rm -rf build`` is not read-only. An empty command or empty *prefixes* is False.
+    ``make && rm -rf build`` is not read-only. An unquoted backtick or ``$(`` is command
+    substitution: the nested command is never one of the words, so it is not read-only either and
+    the existing gate decides. An empty command or empty *prefixes* is False.
     """
     wanted = {str(prefix) for prefix in (prefixes or []) if str(prefix)}
     if not wanted or not isinstance(command, str) or not command.strip():
         return False
+    words, substitution = _split_words(command)
+    if substitution:
+        return False
     checked = 0
-    for segment in _segments(command):
+    for segment in _segments(words):
         executable = _segment_executable(segment)
         if executable is None or executable == "cd":
             continue

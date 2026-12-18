@@ -411,6 +411,20 @@ def test_read_only_command(command, prefixes, expected):
     assert read_only_command(command, prefixes) is expected
 
 
+@pytest.mark.parametrize(("command", "prefixes", "expected"), [
+    # A nested command is never a word, so the prefix check cannot see it: not read-only.
+    ("cat `git push origin main`", ["cat"], False),
+    ("cat $(git push origin main)", ["cat"], False),
+    ("make $(git --version)", ["make"], False),
+    ("make && cat `rm -rf build`", ["make", "cat"], False),
+    # A quoted backtick is literal text, and the command is read as it is today.
+    ("echo 'a `git push` literal'", ["echo"], True),
+    ("cat 'notes`1`.txt'", ["cat"], True),
+])
+def test_a_command_substitution_is_never_read_only(command, prefixes, expected):
+    assert read_only_command(command, prefixes) is expected
+
+
 @pytest.mark.parametrize("config", [
     {},
     {"timeout_ms": None},

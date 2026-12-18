@@ -172,11 +172,11 @@ def _pause_routines(home: Path) -> int:
 
 
 def _drop_host_env(home: Path) -> None:
-    from hermes_cli.profile_transfer import without_host_env
+    from hermes_cli.profile_transfer import read_env_text, without_host_env
     env = home / ".env"
     if not env.is_file():
         return
-    text = env.read_text(encoding="utf-8-sig")
+    text = read_env_text(env)
     kept = without_host_env(text)  # an older sender's pack may still carry them
     if kept != text:
         fd = os.open(env, os.O_WRONLY | os.O_TRUNC)

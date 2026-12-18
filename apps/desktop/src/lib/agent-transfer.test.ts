@@ -379,6 +379,73 @@ it('keeps the request key of a start whose replies were all lost: Undo knows the
   }
 })
 
+it('keeps resuming an accepted run after lost polls, and takes a first answer that is already the end', async () => {
+  const row = savedGateway()
+  Object.assign(row, { authMode: 'oauth', kind: 'remote' })
+  const current = () => $agentTransfers.get()[transferKey(SOURCE)]
+  const backend = fakeBackends(new Uint8Array(2))
+  const packs: number[] = []
+  let mode: 'lost-start' | 'running-then-lost' | 'finished' = 'lost-start'
+  let statusCalls = 0
+  vi.mocked(transferRequest).mockImplementation(async (owner, req) => {
+    const path = req.path.split('?')[0]
+    if (path === '/api/ops/transfer/pack') {
+      packs.push(1)
+    }
+    if (ADDS(req) && mode === 'lost-start') {
+      throw new Error('502: the reply was lost')
+    }
+    if (path === '/api/ops/transfer/profiles/status') {
+      statusCalls += 1
+      if (mode === 'running-then-lost') {
+        if (statusCalls > 1) {
+          throw new Error('502: gateway restarting')
+        }
+        return { exit_code: null, lines: ['working'], running: true }
+      }
+      if (mode === 'finished') {
+        if (statusCalls > 1) {
+          throw new Error('502: gateway restarting')
+        }
+        return { exit_code: 0, lines: ['done'], result: { created: [{ name: 'coder' }], failed: [] }, running: false }
+      }
+    }
+    return backend.request(owner, req)
+  })
+  vi.useFakeTimers()
+  try {
+    startTransfer(SOURCE, agent, CHOICES)
+    await vi.runAllTimersAsync()
+    expect(current().status.kind).toBe('failed')
+    expect(packs).toHaveLength(1)
+
+    // Retry 1: the machine has the run (still running), then every poll is lost.
+    mode = 'running-then-lost'
+    statusCalls = 0
+    retryTransfer(current())
+    await vi.waitFor(async () => {
+      await vi.runAllTimersAsync()
+      expect(current().status.kind).toBe('failed')
+    })
+
+    // Retry 2: still that run (the key was kept), and its first answer is already the end.
+    mode = 'finished'
+    statusCalls = 0
+    retryTransfer(current())
+    await vi.waitFor(async () => {
+      await vi.runAllTimersAsync()
+      expect(current().status.kind).toBe('done')
+    })
+    expect(packs).toHaveLength(1) // neither Retry packed (or uploaded) again
+    expect(statusCalls).toBe(1) // the terminal first answer was used, never polled past
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    $agentTransfers.set({})
+    vi.mocked(transferRequest).mockReset()
+  }
+})
+
 it.each(['edited', 'label', 'chunk dispatch', 'backup dispatch', 'recovery'])(
   'pins the confirmed source through Retry: %s', async mode => {
     const source = { connectionId: 'remote', profile: 'work' }

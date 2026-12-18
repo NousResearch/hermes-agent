@@ -136,6 +136,29 @@ interface RunStatus {
   running: boolean
 }
 
+/** The run ended (interrupted, or failed as a whole): known for certain, unlike a lost poll. A
+ *  retry then starts a new copy; after a lost poll it resumes this one. */
+export class RunEnded extends Error {}
+
+/** *status*, when the run has ended: returned when it succeeded, thrown as `RunEnded` otherwise;
+ *  undefined while it runs. */
+function ended(status: RunStatus, onLine: (line: string) => void): RunStatus | undefined {
+  const last = status.lines?.at(-1)
+  if (last) {
+    onLine(last)
+  }
+  if (status.interrupted) {
+    throw new RunEnded('The cloud machine stopped before it added every agent.')
+  }
+  if (status.running) {
+    return undefined
+  }
+  if (status.exit_code !== 0) {
+    throw new RunEnded(status.lines?.slice(-3).join('\n') || 'The cloud machine could not add the agents.')
+  }
+  return status
+}
+
 async function waitForRun(
   request: TransferRequestFn,
   target: TransferEndpoint,
@@ -159,18 +182,9 @@ async function waitForRun(
       }
       continue
     }
-    const last = status.lines?.at(-1)
-    if (last) {
-      onLine(last)
-    }
-    if (status.interrupted) {
-      throw new Error('The cloud machine stopped before it added every agent.')
-    }
-    if (!status.running) {
-      if (status.exit_code !== 0) {
-        throw new Error(status.lines?.slice(-3).join('\n') || 'The cloud machine could not add the agents.')
-      }
-      return status
+    const done = ended(status, onLine)
+    if (done) {
+      return done
     }
   }
 }
@@ -313,8 +327,9 @@ async function resumeRun(
   }
 ): Promise<AgentsResult | undefined> {
   const actionId = await runIdFor(requestKey)
+  let first: RunStatus
   try {
-    await request<RunStatus>(target, { path: `/api/ops/transfer/profiles/status?action_id=${encodeURIComponent(actionId)}` })
+    first = await request<RunStatus>(target, { path: `/api/ops/transfer/profiles/status?action_id=${encodeURIComponent(actionId)}` })
   } catch (error) {
     if (/^404:.*unknown_action/s.test(String(error instanceof Error ? error.message : error))) {
       return undefined
@@ -323,7 +338,9 @@ async function resumeRun(
   }
   onAccepted?.(actionId)
   onProgress({ phase: 'restore' })
-  const done = await waitForRun(request, target, actionId, line => onProgress({ line, phase: 'restore' }), timing)
+  const onLine = (line: string) => onProgress({ line, phase: 'restore' })
+  // The first answer may already be the end: use it, never poll past a run that has finished.
+  const done = ended(first, onLine) ?? (await waitForRun(request, target, actionId, onLine, timing))
   // The sign-ins left behind come from the pending start's own pack, kept with its key.
   return agentsResult(actionId, done, choices, packed)
 }

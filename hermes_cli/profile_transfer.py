@@ -54,6 +54,13 @@ class LocalProfile:
         return self.display_name or self.name
 
 
+def read_env_text(path: Path) -> str:
+    """A ``.env``'s text, decoded the way Hermes loads it (``dotenv_text_for_load``: a BOM, UTF-16,
+    a legacy code page), so a file the agent reads fine never aborts its transfer."""
+    from hermes_cli.env_loader import dotenv_text_for_load
+    return dotenv_text_for_load(path.read_bytes())
+
+
 def without_host_env(text: str) -> str:
     """*text* (a ``.env``) without the names the receiving machine provisions itself (the Nous
     sign-in, Tool Gateway, Hermes' own switches: ``backup_keep_host.messaging.host_env_key``). The
@@ -167,7 +174,7 @@ def stage_profile(name: str, staged: Path) -> Path:
     if env.is_file():
         fd = os.open(staged / ".env", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as out:
-            out.write(without_host_env(env.read_text(encoding="utf-8-sig")))
+            out.write(without_host_env(read_env_text(env)))
     for db in _DBS:
         if (profile_dir / db).is_file():
             backup_database(profile_dir / db, staged / db)

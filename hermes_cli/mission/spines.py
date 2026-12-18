@@ -125,6 +125,7 @@ def start_daemon(store: MissionStore, extra: list[str]) -> int:
         stdout=log_fh,
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
+        # detached-spawn: ok — daemon spine: the supervisor must outlive the CLI launcher; lifecycle pinned by run/pid, stopped via `hermes mission stop`
         start_new_session=True,
     )
     pidfile.write_text(str(proc.pid), encoding="utf-8")

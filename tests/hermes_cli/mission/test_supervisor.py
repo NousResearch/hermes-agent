@@ -26,6 +26,7 @@ class FakePopen:
     def __init__(self, rc: int, out: str, alive_ticks: int = 0) -> None:
         self._final_rc = rc
         self._ticks = alive_ticks
+        self.pid = 2147483000  # nonexistent: group-kill suppresses and falls back
         self.returncode: int | None = None if alive_ticks else rc
         self.stdout = io.StringIO(out)
 

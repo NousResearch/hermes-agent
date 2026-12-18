@@ -8,6 +8,7 @@ systemd spine restarts it after crashes and reboots).
 
 from __future__ import annotations
 
+import contextlib
 import re
 import shutil
 import signal
@@ -80,12 +81,17 @@ class CliHermesRunner:
         ]
 
     def spawn(self, argv: list[str]) -> subprocess.Popen:
-        return subprocess.Popen(
+        from hermes_cli.process_identity import spawn_owned
+
+        # owned spawn: the child leads a new session/group AND dies with this
+        # process by any cause (SIGKILL, OOM) — an executor orphaned by a
+        # crashed supervisor would keep writing to the mission dir otherwise.
+        return spawn_owned(
             argv,
+            purpose="hermes-mission",
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
-            start_new_session=True,
         )
 
 
@@ -156,7 +162,7 @@ class Supervisor:
                 self._log(
                     "hard-timeout", f"{role} exceeded {hard_timeout:.0f}s, killing"
                 )
-                proc.kill()
+                self._kill_group(proc)
             if watchdog:
                 current = self.store.status_size()
                 if current != last_status:
@@ -167,7 +173,7 @@ class Supervisor:
                         "stall-kill", f"no status progress for {stall_seconds:.0f}s"
                     )
                     self.killed_by_watchdog = True
-                    proc.kill()
+                    self._kill_group(proc)
             time.sleep(self.poll_interval)
         output = proc.stdout.read() if proc.stdout else ""
         returncode = proc.returncode if proc.returncode is not None else -1
@@ -180,6 +186,29 @@ class Supervisor:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+    @staticmethod
+    def _kill_group(proc: subprocess.Popen) -> None:
+        """Kill the child and its whole process group (watchdog/timeouts).
+
+        Owned children lead their own group (spawn_owned), so a group kill
+        also reaps subagent grandchildren the executor dispatched.
+        """
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            import os
+
+            os.killpg(  # windows-footgun: ok — POSIX-only: unreachable on Windows (fcntl lock raises first)
+                os.getpgid(proc.pid), getattr(signal, "SIGKILL", signal.SIGTERM)
+            )
+        proc.kill()
+
+    @staticmethod
+    def _release_group(proc: subprocess.Popen) -> None:
+        """Hand an exited owned child's group back to the spawn ledger."""
+        with contextlib.suppress(Exception):
+            from hermes_cli.process_identity import release_process_group_once_empty
+
+            release_process_group_once_empty(proc.pid, proc=proc)
 
     def _spawn_and_wait(
         self,
@@ -195,6 +224,8 @@ class Supervisor:
             try:
                 return self._await_process(role, self.child, watchdog, hard_timeout)
             finally:
+                if self.child is not None:
+                    self._release_group(self.child)
                 self.child = None
 
     # --- executor cycle --------------------------------------------------------

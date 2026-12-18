@@ -1,0 +1,111 @@
+---
+sidebar_position: 13
+title: "Mission (Persistent Missions)"
+description: "Run a goal continuously until put to sleep: an executor/evaluator session pair supervised without a scheduler"
+---
+
+# Mission — Persistent Missions [#mission--persistent-missions]
+
+A persistent mission runs a goal continuously until it is put to sleep: an
+**executor** session does the work across headless resume-cycles and can
+swarm subagents; an **evaluator** session on a separate profile owns the
+goal — it decomposes the goal into checkpoints, refines instructions,
+redirects drift, re-verifies evidence with its own terminal, and detects
+done. A **supervisor** state machine keeps both alive.
+
+There is no scheduler involved: the supervisor reacts to process exits, file
+changes and stalls only. Wall-clock appears solely in the stall watchdog and
+per-cycle run budgets.
+
+## Quick start [#quick-start]
+
+```bash
+# 1. create the mission (dated dir under ~/plans/YYYY-MM/, never duplicated)
+hermes mission init ship-the-thing "Ship the thing"
+
+# 2. fill the charter: Goal / Constraints / Acceptance criteria / Done means
+$EDITOR ~/plans/<month>/<...>_ship-the-thing/goal.md
+
+# 3. one-time: the evaluator profile (cloned so providers carry over)
+hermes profile create pmm-evaluator --clone
+
+# 4. start (default spine: systemd — reboot-proof, auto-restart)
+hermes mission start ~/plans/<month>/<...>_ship-the-thing
+
+# 5. steer; read at the next cycle boundary
+hermes mission inbox ~/plans/<month>/<...>_ship-the-thing "prioritize X"
+
+# 6. watch
+hermes mission status  ~/plans/<month>/<...>_ship-the-thing
+tail -f ~/plans/<month>/<...>_ship-the-thing/run/supervisor.log
+
+# 7. put to sleep (clean drain at the cycle boundary)
+hermes mission sleep   ~/plans/<month>/<...>_ship-the-thing
+```
+
+## The file protocol [#the-file-protocol]
+
+Everything durable lives in the mission directory — sessions are disposable,
+files are the state:
+
+| Path | Owner | Content |
+|---|---|---|
+| `goal.md` | human | charter: constraints are hard rules for both roles |
+| `plan.md` | evaluator | checkpoints, each with a verifiable acceptance command |
+| `status.md` | executor | journal + in-cycle heartbeats (keeps the stall watchdog fed) |
+| `log.md` | both | append-only history |
+| `directives/NNNN-*.md` | evaluator | verdicts + instructions, numbered and append-only |
+| `INBOX.md` | human | steering; acknowledged every cycle |
+| `run/` | supervisor | `state.json`, `SLEEP`/`PAUSE` flags, `ESCALATION.md`, locks, `supervisor.log` |
+| `artifacts/` + `INDEX.md` | executor + swarm | worker outputs, indexed |
+
+### Verdicts [#verdicts]
+
+| Verdict | Effect |
+|---|---|
+| `CONTINUE` / `REDIRECT` | next executor cycle (instructions carry the refinement) |
+| `GOAL_MET` | evaluator verified every criterion itself → sleep, clean exit |
+| `ESCALATE` / `BLOCKED` | `run/ESCALATION.md` + pause + desktop notification; answer in `INBOX.md`, then `hermes mission resume <dir>` |
+
+## Failure behavior [#failure-behavior]
+
+| Failure | Response |
+|---|---|
+| executor cycle crash | evaluator crash-review → retry / redirect / escalate |
+| 3 consecutive crashes | pause + escalation + notification |
+| stall (status.md silent past `stall_minutes` while the executor lives) | watchdog kill + STALL evaluation |
+| evaluator failure | 2 attempts, then pause + escalation (a mission halts without instructions — fail-safe) |
+| reboot / supervisor death | the systemd spine restarts everything; state is rebuilt from `run/state.json`; the executor session resumes by id |
+
+## Tunables [#tunables]
+
+`run/state.json` keys — `stall_minutes`, `max_turns`, `run_budget_seconds`,
+`eval_run_budget_seconds`, `yolo` — are live-editable by you or the evaluator;
+the supervisor merges disk edits before every save and re-reads them before
+every cycle. CLI flags on `start` are applied to disk before the supervisor
+loads. The evaluator may retune `stall_minutes` itself when a STALL review
+shows the threshold is wrong for the mission's real cycle length.
+
+## Spines [#spines]
+
+- **systemd** (default): user unit, `Restart=on-failure`; survives reboots
+  when lingering is enabled; sleep leaves the unit inactive.
+- **daemon**: detached process with a pidfile; simplest, no dependencies.
+- **tmux**: supervisor inside an attachable session; live view, no reboot
+  survival.
+
+`hermes mission start <dir> --spine daemon|tmux` picks a different spine;
+`hermes mission supervise <dir>` runs the supervisor in the foreground (what
+the spines wrap).
+
+Supervision requires a POSIX OS (advisory locks); the file verbs
+(`init`, `inbox`, `status`, `sleep`, `pause`, `resume`, `list`) work
+everywhere.
+
+## Safety [#safety]
+
+Executor cycles run with filesystem checkpoints enabled (rollback via
+`/rollback`-style snapshots). Approval bypass (`--yolo`) is off by default;
+enable it only with intent. The executor prompt forbids irreversible
+actions without an explicit authorizing directive, and the evaluator
+escalates to the human rather than deciding outside the goal's envelope.

@@ -15,3 +15,24 @@ def automatic_notices_allowed(source: Any) -> bool:
     """False when the message came from a known bot (``SessionSource.is_bot``, a bool: the platform's
     bot flag or the adapter's ``bot_users`` opt-in). Anything but a real ``True`` is not a known bot."""
     return getattr(source, "is_bot", False) is not True
+
+
+def is_exhausted_empty_terminal(result: dict, text: str) -> bool:
+    """True when the turn exited ``empty_response_exhausted`` and ``text`` is only its runtime terminal:
+    the ``(empty)`` sentinel or the canonical explainer, judged by the cron scheduler's own matcher
+    (``is_turn_explainer_reply``). That matcher ignores outer whitespace and also accepts the generic
+    model label, since the producer falls back to it when the agent has no model name; both are still
+    runtime text, never model words. Any added text (a partial answer) is not a terminal.
+    """
+    from agent.turn_explainers import is_turn_explainer_reply
+
+    model = str(result.get("model") or "")
+    return result.get("turn_exit_reason") == "empty_response_exhausted" and (
+        text == "(empty)" or is_turn_explainer_reply(text, "empty_response_exhausted", model=model))
+
+
+def empty_terminal_withheld(source: Any, result: dict, text: str) -> bool:
+    """True when ``text`` is the ``(empty)`` sentinel or an exhausted empty terminal and ``source`` (the
+    author of the message this text replies to) is a known bot. Every egress that can carry a turn's
+    final text (stream adoption, queued first reply, final shaping) asks this before sending."""
+    return not automatic_notices_allowed(source) and (text == "(empty)" or is_exhausted_empty_terminal(result, text))

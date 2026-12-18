@@ -2708,7 +2708,6 @@ export function useSessionActions({
   // is resolved against the exact message array that rendered the action bar.
   const branchLoadedSession = useCallback(
     async ({
-      busy,
       contextDrift,
       cwd,
       historyRowId,
@@ -2720,12 +2719,6 @@ export function useSessionActions({
     }: BranchLoadedSessionOptions) => {
       if (!runtimeId) {
         notify({ kind: 'warning', title: copy.nothingToBranch, message: copy.branchNeedsChat })
-
-        return false
-      }
-
-      if (busy) {
-        notify({ kind: 'warning', title: copy.sessionBusy, message: copy.branchStopCurrent })
 
         return false
       }
@@ -2814,7 +2807,6 @@ export function useSessionActions({
         const state = sessionStateByRuntimeIdRef.current.get(target.runtimeId)
 
         return branchLoadedSession({
-          busy: state?.busy ?? false,
           cwd: state?.cwd,
           historyRowId,
           messageId,
@@ -2830,7 +2822,6 @@ export function useSessionActions({
       const routeToken = getRouteToken()
 
       return branchLoadedSession({
-        busy: busyRef.current,
         contextDrift: () => {
           const drift = sessionContextDrift({
             startRouteToken: routeToken,
@@ -2856,7 +2847,6 @@ export function useSessionActions({
     [
       activeSessionIdRef,
       branchLoadedSession,
-      busyRef,
       getRouteToken,
       selectedStoredSessionIdRef,
       sessionStateByRuntimeIdRef

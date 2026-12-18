@@ -911,6 +911,31 @@ def test_batch_model_rejection_notice_requires_configured_model_in_text(monkeypa
     assert "SUBAGENT MODEL REJECTED" not in text
 
 
+def test_batch_model_rejection_notice_covers_a_local_server_without_the_model(monkeypatch):
+    """llama-server's router names the id between "model" and "not found"; it is the same
+    config-level rejection as a hosted provider's "not a valid model ID"."""
+    model = "Inkling-2-Mini-UD-IQ3_XXS"
+    _patch_delegation_cfg(monkeypatch, model=model, provider="custom")
+    evt = _make_async_evt(
+        is_batch=True,
+        model=model,
+        goals=["task a"],
+        results=[
+            {
+                "task_index": 0,
+                "status": "completed",
+                "summary": f"HTTP 400: model '{model}' not found",
+                "api_calls": 1,
+                "exit_reason": "max_iterations",
+                "truncated": True,
+            },
+        ],
+    )
+    text = format_process_notification(evt)
+    assert text is not None
+    assert "SUBAGENT MODEL REJECTED" in text
+
+
 # ---------------------------------------------------------------------------
 # Per-group completion units: ungrouped tasks return alone, a `group` returns
 # together, and the units of one call share ONE capacity slot.

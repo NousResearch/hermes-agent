@@ -906,6 +906,8 @@ export const zhOverrides = {
       backdropDesc: '对话后方那张淡淡的雕像图片。',
       edgeHoverRevealTitle: '悬停窗口边缘时展开隐藏侧边栏',
       edgeHoverRevealDesc: '将指针移到窗口边缘时会滑出隐藏的侧边栏或文件面板。关闭后，只有使用切换按钮或快捷键才会打开。',
+      composerAutopredictTitle: '输入框自动预测',
+      composerAutopredictDesc: '输入时以内联幽灵文字显示来自历史提示的补全和下一条消息建议。',
       userBubbleTitle: '消息气泡',
       userBubbleDesc: '你自己的消息有多透明。0 为不透明，100 时只保留边框。',
       textDirectionTitle: '文本方向',

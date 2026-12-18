@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 from gateway.session_envelope import restore_native
+from gateway.session_identity import replace_source
 from gateway.session_producer_lifecycle import (
     close_observed_turn, close_producer_turn, close_settled_turn, producer_turn)
 from hermes_cli.observability.shared_metrics_busy import (
@@ -622,7 +623,7 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
     # the row starts executing, as for a producer's (``producer_turn``), and ``observe`` closes it
     # by its own send's result.
     event._producer_delivery = event._busy_observed = True
-    delivery_event = replace(event, source=replace(event.source))
+    delivery_event = replace(event, source=replace_source(event.source))
     accepted = asyncio.get_running_loop().create_future()
     committed = asyncio.get_running_loop().create_future()
 
@@ -655,7 +656,11 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
 
     token, commit_token = busy_acceptance.set(accepted), busy_commit.set(committed)
     try:
-        task = asyncio.create_task(observe())
+        # A different sender can flush a held burst. The observer delivers the held
+        # input's reply outside the drain, so inherit that input's adapter scope.
+        delivery_event._admission_raw = event.raw_message
+        with _adapter_turn(adapter, delivery_event):
+            task = asyncio.create_task(observe())
     finally:
         busy_acceptance.reset(token)
         busy_commit.reset(commit_token)

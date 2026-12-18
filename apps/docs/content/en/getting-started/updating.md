@@ -252,6 +252,12 @@ that could do it refuses instead of corrupting history:
   batch.
 - **A running gateway** whose checkout is moved back to such a release stops itself
   within about 30 seconds, so the older release can start its own.
+- **A gateway starting on a store a newer release marked as holding work this release
+  cannot read** (a saved-state feature it does not know) refuses to take the store over
+  before it recovers, replays or runs any of that work. For the launch profile the boot
+  fails with `incompatible_saved_state` and names the blocking features; a served secondary
+  profile is parked and the others are served. Go back to the newer release to finish or
+  cancel that work, or restore the pre-update state as below.
 
 To go back anyway, restore the state from before the update instead of running the
 older release on the upgraded database:

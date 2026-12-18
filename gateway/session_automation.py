@@ -16,7 +16,7 @@ from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import GateRefusal
 from persistence.core.errors import AuthorityRefusal
-from session_rules.automation import automation_descriptor as _descriptor
+from session_rules.automation import admits_identity, automation_descriptor as _descriptor, encode_completion_identity
 
 logger = logging.getLogger(__name__)
 
@@ -44,23 +44,22 @@ def producer_identity(runner, event):
     identity = runner._completion_delivery_identity(event)
     if identity is None:
         raise AuthorityRefusal('invalid_params')
-    return json.dumps(identity, separators=(',', ':'))
+    return encode_completion_identity(identity)
 
 
-def completion_admission(runner, event):
+def completion_admission(runner, event, *, route=None):
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
     if authority is None:
         return None
     from gateway.session_detached import route_entry
-    entry = route_entry(authority, str(event.get('session_key') or ''))
+    entry = route_entry(authority, str(route or event.get('session_key') or ''))
     if entry is None:
         return None
     identity = producer_identity(runner, event)
     rows = authority_persistence(authority).admissions.list(session_id=_route_owner(authority, entry), pending_only=False)
     for row in rows:
-        descriptor = row.payload.get('local_automation_v1') or row.payload.get('native_text_v1', {}).get('automation', {})
-        if identity in descriptor.get('identities', [descriptor.get('identity')]):
+        if admits_identity(row.payload, identity):
             from gateway.session_authority import admission_row
             return admission_row(row)
     return None
@@ -288,15 +287,12 @@ def _process_completed(runner, authority, owner, event):
         {'type': 'completion', 'session_id': event.get('session_id'), 'started_at': event.get('started_at')})
     if completion is None:
         return False
-    identity = json.dumps(completion, separators=(',', ':'))
+    identity = encode_completion_identity(completion)
     store = authority_persistence(authority)
     if store.admissions.match(session_id=owner, request_id=identity):
         return True
-    for row in store.admissions.list(session_id=owner, pending_only=False):
-        descriptor = row.payload.get('local_automation_v1') or row.payload.get('native_text_v1', {}).get('automation', {})
-        if identity in (descriptor.get('identities') or ()):
-            return True
-    return False
+    rows = store.admissions.list(session_id=owner, pending_only=False)
+    return any(admits_identity(row.payload, identity) for row in rows)
 
 
 def _identities(raws):

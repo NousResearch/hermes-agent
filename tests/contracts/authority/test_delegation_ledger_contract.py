@@ -9,7 +9,9 @@ import pytest
 
 from persistence import DelegationId, SessionId
 from persistence.authority.coordination import (
+    DELEGATION_CLAIM_STALE_SECONDS,
     DELEGATION_MAX_DELIVERY_ATTEMPTS,
+    DELEGATION_REPLAY_MAX_AGE_SECONDS,
     DelegationRecord,
     DelegationRecovery,
     DeliveryState,
@@ -111,7 +113,7 @@ def test_recover_abandoned_writes_only_unchanged_rows(backend, scope_a, clock):
 
 
 def test_replayable_completions_order_and_age_drop(backend, scope_a, clock):
-    # CONTRACT: the startup read takes rows (state not running, pending, an event) by completion time then id; rows past 48 h are dropped, the rest returned and left pending.
+    # CONTRACT: the startup read takes finished pending rows with an event by completion time then id; past 48 h a row is dropped unless a live delivery claim holds it, the rest returned and left pending.
     coord = backend.open(scope_a).coordination
     old, b, a = dispatch(coord, "d-old"), dispatch(coord, "d-b"), dispatch(coord, "d-a")
     complete(coord, old, at=NOW - 49 * 3600)
@@ -126,7 +128,7 @@ def test_replayable_completions_order_and_age_drop(backend, scope_a, clock):
 
 
 def test_has_replayable_completions_answers_the_startup_select(backend, scope_a, clock):
-    # CONTRACT: true exactly when take_replayable_completions has a row to return or drop (state not running, pending, an event).
+    # CONTRACT: true exactly when take_replayable_completions has a row to return or drop.
     coord = backend.open(scope_a).coordination
     assert coord.has_replayable_completions() is False
     did = dispatch(coord, "d-1")
@@ -135,6 +137,32 @@ def test_has_replayable_completions_answers_the_startup_select(backend, scope_a,
     assert coord.has_replayable_completions() is True
     coord.take_replayable_completions()
     assert coord.has_replayable_completions() is False
+
+
+def test_startup_expiry_respects_a_live_delivery_claim(backend, scope_a, clock):
+    # CONTRACT: past the replay age a live claim is neither offered nor dropped; at 300 s it is live, at 301 s it is dropped with attempts and result kept.
+    coord = backend.open(scope_a).coordination
+    finished = NOW - DELEGATION_REPLAY_MAX_AGE_SECONDS
+    held, lost = (dispatch(coord, name, at=finished - 1) for name in ("held", "lost"))
+    for did in (held, lost):
+        complete(coord, did, at=finished)
+        assert coord.claim_delivery(delegation_id=did, claim_id="owner")
+    assert coord.has_replayable_completions()
+    assert [event.delegation_id for event in coord.take_replayable_completions()] == [held, lost]
+
+    clock[0] += DELEGATION_CLAIM_STALE_SECONDS
+    assert not coord.has_replayable_completions()
+    assert coord.take_replayable_completions() == ()
+    assert coord.complete_delivery(delegation_id=held, claim_id="owner")
+    assert coord.get_delegation(delegation_id=lost).delivery_state is DeliveryState.PENDING
+
+    clock[0] += 1
+    assert coord.has_replayable_completions()
+    assert coord.take_replayable_completions() == ()
+    assert coord.get_delegation(delegation_id=held).delivery_state is DeliveryState.DELIVERED
+    expired = coord.get_delegation(delegation_id=lost)
+    assert (expired.delivery_state, expired.delivery_attempts) == (DeliveryState.DROPPED, 1)
+    assert expired.result == {"status": "completed"}
 
 
 def test_orphan_sweep_takes_dead_owners_idle_rows(backend, scope_a, clock):
@@ -171,16 +199,23 @@ def test_orphan_candidates_name_their_rows_and_a_lost_copy_is_swept_whatever_its
     assert coord.get_delegation(delegation_id=kept).delivery_state is DeliveryState.PENDING
 
 
-def test_orphan_sweep_drops_a_row_whose_owner_died_holding_the_last_attempt(backend, scope_a, clock):
+@pytest.mark.parametrize("recovery", ["orphan_sweep", "startup_claim"])
+def test_recovery_drops_a_row_whose_owner_died_holding_the_last_attempt(backend, scope_a, clock, recovery):
     coord = backend.open(scope_a).coordination
     did = dispatch(coord, "d-last")
     complete(coord, did)
     for attempt in range(DELEGATION_MAX_DELIVERY_ATTEMPTS):
         assert coord.claim_delivery(delegation_id=did, claim_id=f"c{attempt}") is True
-        clock[0] += 301
-    assert coord.get_delegation(delegation_id=did).delivery_attempts == DELEGATION_MAX_DELIVERY_ATTEMPTS
-    assert coord.sweep_orphaned_completions(now=clock[0], dead_owners=DEAD) == ()
-    assert coord.get_delegation(delegation_id=did).delivery_state is DeliveryState.DROPPED
+        clock[0] += DELEGATION_CLAIM_STALE_SECONDS + 1
+    if recovery == "orphan_sweep":
+        assert coord.sweep_orphaned_completions(now=clock[0], dead_owners=DEAD) == ()
+    else:
+        (offer,) = coord.take_replayable_completions()
+        assert coord.claim_delivery(delegation_id=offer.delegation_id, claim_id="restart") is False
+    row = coord.get_delegation(delegation_id=did)
+    assert (row.delivery_state, row.delivery_attempts) == (DeliveryState.DROPPED, DELEGATION_MAX_DELIVERY_ATTEMPTS)
+    assert row.result == {"status": "completed"}
+    assert coord.take_replayable_completions() == ()
 
 
 def test_orphan_offers_read_what_the_sweep_returns_without_its_drops(backend, scope_a, clock):

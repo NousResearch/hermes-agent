@@ -11,6 +11,7 @@ import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from agent.header_merge import merge_headers_ci
 from hermes_cli.route_identity import normalize_route_base_url
 
 # Log-record parity with the origin module.
@@ -536,9 +537,7 @@ def apply_custom_provider_extra_headers_to_client_kwargs(
     extra_headers = get_custom_provider_extra_headers(base_url, custom_providers, config, provider_name)
     if not extra_headers:
         return
-    merged = dict(client_kwargs.get("default_headers") or {})
-    merged.update(extra_headers)
-    client_kwargs["default_headers"] = merged
+    client_kwargs["default_headers"] = merge_headers_ci(client_kwargs.get("default_headers"), extra_headers)
 
 
 def get_custom_provider_session_affinity_header(

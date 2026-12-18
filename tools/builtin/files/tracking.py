@@ -196,13 +196,15 @@ def _dedup_lookup(task_id: str, dedup_key: tuple) -> tuple[dict, object, bool]:
         )
 
 
-def _note_read_served(task_data: dict, dedup_key: tuple, path: str, offset: int, limit: int) -> tuple[int, dict]:
-    """Record that a read's content was served; returns ``(consecutive count, dedup map)``."""
+def _note_read_served(task_data: dict, dedup_key: tuple, path: str, offset: int, limit: int,
+                      content: str | None = None) -> tuple[int, dict]:
+    """Record that a read's content was served; returns ``(consecutive count, dedup map)``.
+    The loop key includes the served text, so a region whose content changed between reads is not a repeat."""
     if _programmatic_read.get():
         return 1, {}
     task_data["dedup_hits"].pop(dedup_key, None)
     task_data["dedup_generation_reads"].add(dedup_key)
-    return _bump_consecutive(task_data, ("read", path, offset, limit)), task_data["dedup"]
+    return _bump_consecutive(task_data, ("read", path, offset, limit, hash(content))), task_data["dedup"]
 
 
 def _bump_consecutive(task_data: dict, key: tuple) -> int:
@@ -239,6 +241,9 @@ def reset_file_dedup(task_id: str | None = None):
         else:
             targets = list(_read_tracker.values())
         for task_data in targets:
+            # Reads and searches may need to recover results removed by compaction.
+            task_data["last_key"] = None
+            task_data["consecutive"] = 0
             if "dedup_hits" in task_data:
                 task_data["dedup_hits"].clear()
             task_data.setdefault("dedup_generation_reads", set()).clear()

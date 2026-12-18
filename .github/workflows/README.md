@@ -171,6 +171,15 @@ No workflow runs on Intel macOS. Jobs that only run `docker buildx imagetools`
 and `driver: docker`, never `useblacksmith/setup-docker-builder`: its no-`cache-key`
 fallback builder marks docker.io plain-HTTP, so the manifest PUT is redirected into a
 GET and the commit 404s.
+Image builds (`docker.yml` build, `sandbox-image.yml` build) pass one `cache-key` per
+variant and architecture for every event. Blacksmith sticky disks are repo-wide per key,
+so this relies on the org's sticky-disk **Branch Protection** (dashboard → Caching):
+only default-branch push, schedule and `workflow_dispatch` jobs commit a disk, and a pull
+request builds on a private clone that Blacksmith discards when the job ends.
+PR checks can use a key before the workflow that names it merges, so a key first used
+while protection was off may hold a PR-written snapshot: give the disk a new key (bump
+the `image-vN` segment) rather than trusting it, unless protection was on from its
+first use.
 
 ---
 
@@ -622,7 +631,9 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
 - **Flow:** the same three calls `stable-release.yml` makes for its `ci`,
   `install-e2e` and `windows-live` lanes, with the same inputs, permissions
   and secrets (none), on the dispatched commit.
-- **Effect:** reporting only; nothing is published.
+- **Effect:** reporting only; nothing is published. Its calls save Actions caches in the
+  dispatched ref's scope, so `commit` must be in that ref's history; test an unmerged
+  commit from its own branch (`--ref <branch>`).
 - **Manual:** `gh workflow run canary-e2e.yml -f commit=<sha>`.
 
 ### Stable releases

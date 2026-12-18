@@ -376,7 +376,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
     [copy, listTileSession, scope.attachments.$attachments, submitPromptText, syncAttachmentsForSubmit]
   )
 
-  const cancelRun = useCallback(async () => {
+  const cancelRun = useCallback(async (intent?: 'advance') => {
     const sessionId = runtimeIdRef.current
 
     // Frontend busy clears immediately; gateway wind-down can lag (#83855).
@@ -392,7 +392,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       await withSessionNotFoundResume(
         sessionId,
         storedSessionId,
-        liveId => requestSessionGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId])),
+        liveId =>
+          requestSessionGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId], intent)),
         {
           requestGateway: requestSessionGateway,
           onRecovered: bindRecoveredRuntime
@@ -418,7 +419,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         const current = runtimeIdRef.current === sessionId ? update(state => state) : undefined
 
         if (claimStopRetry(attempt, current)) {
-          void cancelRunRef.current()
+          void cancelRunRef.current(intent)
         }
       }
 

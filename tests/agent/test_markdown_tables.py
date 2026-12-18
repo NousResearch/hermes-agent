@@ -41,6 +41,9 @@ def test_split_strips_outer_pipes_and_trims():
     assert split_table_row("| a | b | c |") == ["a", "b", "c"]
     assert split_table_row("|配置|状态|") == ["配置", "状态"]
     assert split_table_row("a | b | c") == ["a", "b", "c"]
+    assert split_table_row("| a ||") == ["a", ""]
+    assert split_table_row("|| a |") == ["", "a"]
+    assert split_table_row("|") == [""]
 
 
 def test_split_keeps_pipes_inside_inline_code_spans():

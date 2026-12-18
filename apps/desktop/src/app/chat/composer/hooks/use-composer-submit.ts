@@ -68,6 +68,7 @@ interface UseComposerSubmitArgs {
   attachments: ComposerAttachment[]
   /** The planned transition of the composer's profile, if any (use-composer-connection). */
   backendTransition?: BackendTransitionKind | null
+  blockPendingPaste?: () => boolean
   busy: boolean
   busyInputMode?: BusyInputMode | null
   compacting?: boolean
@@ -126,6 +127,7 @@ export function useComposerSubmit({
   activeQueueSessionKeyRef,
   attachments,
   backendTransition = null,
+  blockPendingPaste,
   busy,
   busyInputMode = 'interrupt',
   compacting = false,
@@ -402,11 +404,11 @@ export function useComposerSubmit({
     })
   }
 
-  // The profile is moving to another backend (it starts or stops: store/backend-transition.ts). A message
-  // stays in the composer until that is done: sent now it would start on the backend about to go away, and
-  // nothing is queued across the change (queueDraft). A slash command still runs.
+  // A pending paste belongs to this draft, even for slash commands. The empty busy form
+  // is Stop, not a submission. During a backend change only a bare slash can still run.
   const staysInComposer = (text: string, payloadPresent: boolean) =>
-    changesBackend(backendTransition) && payloadPresent && (attachments.length > 0 || !isSlashCommandText(text))
+    payloadPresent &&
+    (blockPendingPaste?.() || (changesBackend(backendTransition) && (attachments.length > 0 || !isSlashCommandText(text))))
 
   // The profile's backend restarts (the same backend and sessions come back): a message waits in the
   // chat's LOCAL queue, also with the connection down, and drains once the backend is back
@@ -741,7 +743,7 @@ export function useComposerSubmit({
   // active model request with its displayed context or waits for the current
   // tool boundary. If the turn already ended, queue the words instead.
   const steerDraft = (mode: 'interrupt' | 'steer' = 'interrupt') => {
-    if (sessionLoading) {
+    if (sessionLoading || blockPendingPaste?.()) {
       return
     }
 
@@ -827,7 +829,7 @@ export function useComposerSubmit({
     }
 
     // Nothing is queued across a backend change either (staysInComposer).
-    if (changesBackend(backendTransition)) {
+    if (blockPendingPaste?.() || changesBackend(backendTransition)) {
       return
     }
 

@@ -604,6 +604,7 @@ class ConversationRequest:
 # Replay dict keys after role, content and the born-durable marker, in emission order, with the record field each maps to.
 # The dict is serialised into provider requests, so the order is part of the contract; ``_tool_call_uid`` follows the per-row columns, where a result row's uid resolved at read time goes.
 _CONVERSATION_KEYS: tuple[tuple[str, str], ...] = (
+    ("_projected_orphan", "projected_orphan"),
     ("_db_row_snapshot", "db_row_snapshot"),
     ("_row_id", "row_id"),
     ("message_uid", "message_uid"),
@@ -703,6 +704,7 @@ class ConversationMessage:
     unnamed_durable_rows: Optional[int] = None
     retired_durable_rows: Optional[JsonValue] = None
     db_persisted: bool = True
+    projected_orphan: bool = False
     _tool_call_uid_stored: bool = field(default=False, repr=False, compare=False)
 
     def as_openai_message(self) -> dict[str, JsonValue]:

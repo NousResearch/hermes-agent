@@ -1,8 +1,9 @@
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, render, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as FocusModule from '@/app/chat/composer/focus'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import { $currentCwd } from '@/store/session'
 
 import { InlinePreviewDirective, MAX_FRAME_WIDTH } from './inline-preview-directive'
 
@@ -15,20 +16,23 @@ vi.mock('@/app/chat/composer/focus', async importOriginal => ({
 
 const original = window.hermesDesktop
 
-// The frame reads its file through the desktop bridge, as it does in the app.
+const readFileText = vi.fn(async (path: string) => ({
+  path,
+  text: '<html><body><div style="width:300px">card</div></body></html>'
+}))
+
+// The frame reads its file through the desktop bridge, as it does in the app,
+// from a session whose workspace is /work.
 beforeEach(() => {
   submit.mockClear()
-  window.hermesDesktop = {
-    ...original,
-    readFileText: async (path: string) => ({
-      path,
-      text: '<html><body><div style="width:300px">card</div></body></html>'
-    })
-  }
+  readFileText.mockClear()
+  $currentCwd.set('/work')
+  window.hermesDesktop = { ...original, readFileText }
 })
 
 afterEach(() => {
   cleanup()
+  $currentCwd.set('')
   window.hermesDesktop = original
 })
 
@@ -78,6 +82,66 @@ function expectColumnWide(box: HTMLElement | null) {
   expect(box?.closest('.max-w-160')).toBeNull()
   expect(box?.parentElement?.style.maxWidth).toBe(`${MAX_FRAME_WIDTH}px`)
 }
+
+describe('inline preview file source', () => {
+  async function settle(file: string) {
+    const { container } = render(<InlinePreviewDirective attrs={{ file }} streaming={false} />)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    return container
+  }
+
+  it('renders a workspace file live, by relative or absolute path', async () => {
+    for (const file of ['card.html', '/work/sub/card.html']) {
+      const container = await settle(file)
+
+      await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+      cleanup()
+    }
+
+    expect(readFileText.mock.calls.map(([path]) => path)).toEqual(['/work/card.html', '/work/sub/card.html'])
+  })
+
+  it('never reads or frames a file outside the session workspace', async () => {
+    for (const file of [
+      '/elsewhere/page.html',
+      'file:///elsewhere/page.html',
+      '../elsewhere/page.html',
+      '/work/../elsewhere/page.html',
+      '/workshop/page.html'
+    ]) {
+      const container = await settle(file)
+
+      expect.soft(container.querySelector('iframe'), file).toBeNull()
+      expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
+      cleanup()
+    }
+
+    expect(readFileText).not.toHaveBeenCalled()
+  })
+
+  it('renders live when the session workspace is the filesystem root', async () => {
+    $currentCwd.set('/')
+
+    const container = await settle('card.html')
+
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    expect(readFileText.mock.calls.map(([path]) => path)).toEqual(['/card.html'])
+  })
+
+  it('does not frame anything when the session has no workspace', async () => {
+    $currentCwd.set('')
+
+    const container = await settle('card.html')
+
+    expect(container.querySelector('iframe')).toBeNull()
+    expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
+    expect(readFileText).not.toHaveBeenCalled()
+  })
+})
 
 describe('inline preview widget intents', () => {
   it('ignores intents and size reports from another frame even with the right token', async () => {

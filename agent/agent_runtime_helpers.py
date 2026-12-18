@@ -274,11 +274,10 @@ def sanitize_tool_call_arguments(
                 function["arguments"] = "{}"
                 msg.pop(_DB_PERSISTED_MARKER, None)
                 continue
-            if not isinstance(arguments, str):
-                continue
-            with contextlib.suppress(json.JSONDecodeError):
-                json.loads(arguments)
-                continue
+            # Only an object is valid input on every wire: "[1, 2]" replayed verbatim 400s each later turn.
+            with contextlib.suppress(json.JSONDecodeError, TypeError, ValueError):
+                if isinstance(arguments, dict) or isinstance(json.loads(arguments), dict):
+                    continue
             # Canonical ``call_id || id`` precedence so scan and stub share the id the pipeline
             # uses; bare ``id`` misses Codex call_id results and orphans a stub.
             # Keying on bare ``id`` here would fail to find a result built with ``call_id`` (Codex Responses
@@ -291,7 +290,7 @@ def sanitize_tool_call_arguments(
                 "Corrupted tool_call arguments repaired before request "
                 "(session=%s, message_index=%s, tool_call_id=%s, function=%s, "
                 "original_arguments=%r)", session_id or "-", message_index, tool_call_id or "-",
-                function_name, arguments[:_FULL_ARGS_LOG_BOUND],
+                function_name, str(arguments)[:_FULL_ARGS_LOG_BOUND],
             )
             function["arguments"] = "{}"
             # The persisted row for a stamped dict still holds the corrupted args; pop the

@@ -189,11 +189,19 @@ MERGED = "base: &grant\n  hooks_auto_accept: true\n<<: *grant\nmodel: portable\n
 
 
 def test_a_config_that_cannot_be_reset_is_refused_before_anything_is_written(profile_env, tmp_path):
+    from hermes_constants import mark_named_profile_deleted, named_profile_is_deleted
+
+    target = profiles.get_profile_dir("shared")
+    mark_named_profile_deleted(target)
     src = _dist_source(tmp_path, [])
     (src / "config.yaml").write_text(MERGED, encoding="utf-8")
     with pytest.raises(ValueError, match="approvals"):
         install_distribution(str(src))
-    assert not (profiles.get_profile_dir("shared") / "config.yaml").exists()
+    assert not target.exists()
+    assert named_profile_is_deleted(target)
+    _write_source(src, [])
+    assert install_distribution(str(src)).target_dir == target
+    assert not named_profile_is_deleted(target)
     with pytest.raises(ValueError, match="approvals"):
         _import(tmp_path / "a", [], {"config.yaml": MERGED})
     assert not profiles.get_profile_dir("recipient").exists()

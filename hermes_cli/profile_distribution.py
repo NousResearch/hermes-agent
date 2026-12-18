@@ -559,7 +559,8 @@ def _refuse_symlinked_targets(target: Path, entries) -> None:
             _refuse_store_ancestor_replacement(path / rel_parts[-1], rel_parts)
 
 
-def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifest, preserve_config: bool) -> None:
+def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifest, preserve_config: bool,
+                       *, installing: bool = False) -> None:
     """Copy distribution-owned files (see ``_owned_entries``) from *staged* into *target*.
 
     User-owned paths are never touched. ``config.yaml`` is replaced only when
@@ -571,12 +572,14 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
     shipped definitions merge by job id instead of replacing the file."""
     from hermes_cli.config_backend import drop_other_access, require_file_tooling
     require_file_tooling("Profile distribution install")
-    target.mkdir(parents=True, exist_ok=True)
     entries = list(_owned_entries(staged, manifest))
     _refuse_symlinked_targets(target, entries)
     config = target / "config.yaml"
     shipped = next((src for src, rel in entries if rel == ("config.yaml",)), None)
-    with tempfile.TemporaryDirectory(prefix=".dist-config-", dir=target) as tmp:
+    # Stay on the destination filesystem without reserving a new profile name.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging_root = target if target.is_dir() else target.parent
+    with tempfile.TemporaryDirectory(prefix=".dist-config-", dir=staging_root) as tmp:
         prepared = Path(tmp) / "config.yaml"
         replace = shipped is not None and not (preserve_config and config.exists())  # config-reader: ok — file tooling
         if replace:
@@ -584,6 +587,10 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
             reset_shared_consent(prepared, read_recipient_config(config))
             shutil.copymode(shipped, prepared)
             drop_other_access(prepared)
+        if installing:
+            clear_named_profile_deleted(target)
+            _bootstrap_user_dirs(target)
+        target.mkdir(parents=True, exist_ok=True)
         _copy_non_config_entries(entries, target)
         if replace:
             if config.is_dir() and not config.is_symlink():
@@ -647,9 +654,7 @@ def install_distribution(
 
         # Fresh install (or --force): config.yaml comes from the distribution. Roots the
         # payload does not ship are left alone either way, so --force keeps user skills.
-        clear_named_profile_deleted(plan.target_dir)
-        _bootstrap_user_dirs(plan.target_dir)
-        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=False)
+        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=False, installing=True)
         if create_alias and check_alias_collision(plan.manifest.name) is None:
             create_wrapper_script(plan.manifest.name)
         return plan

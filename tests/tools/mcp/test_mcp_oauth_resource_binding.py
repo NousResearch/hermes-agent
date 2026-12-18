@@ -128,10 +128,33 @@ def test_adopting_an_old_token_file_keeps_its_expiry(home) -> None:
     assert [asyncio.run(bound.get_tokens()).expires_in for _ in range(2)] == [0, 0]
 
 
-def test_legacy_adoption_preserves_concurrent_sign_in(home, monkeypatch):
+@pytest.mark.parametrize("remove", [False, True], ids=["replacement", "removal"])
+def test_legacy_adoption_reads_the_current_record_under_lock(home, monkeypatch, remove):
+    writer = HermesTokenStorage("reports")
+    asyncio.run(writer.set_tokens(OAuthToken(access_token="old", token_type="Bearer")))
+    _, reader = prepare_oauth_config("reports", URL_A, {})
+    lock = reader._binding_lock
+
+    def change_before_lock():
+        if remove:
+            writer.remove()
+        else:
+            with ThreadPoolExecutor() as pool:
+                pool.submit(_sign_in, URL_A, "new").result()
+        return lock()
+
+    monkeypatch.setattr(reader, "_binding_lock", change_before_lock)
+    current = asyncio.run(reader.get_tokens())
+    assert (current.access_token if current else None) == (None if remove else "new")
+
+
+@pytest.mark.parametrize("remove", [False, True], ids=["sign-in", "removal"])
+def test_legacy_adoption_preserves_concurrent_sign_in_or_removal(home, monkeypatch, remove):
     asyncio.run(HermesTokenStorage("reports").set_tokens(OAuthToken(access_token="old", token_type="Bearer")))
     _, reader = prepare_oauth_config("reports", URL_A, {})
     _, writer = prepare_oauth_config("reports", URL_A, {})
+    # With a binding already recorded, removal needs no separate evidence write.
+    writer.bind_configured_client("reports", "https://issuer.example")
     write, lock = storage_module._write_json, writer._binding_lock
     ready = threading.Event()
     started = threading.Event()
@@ -153,11 +176,15 @@ def test_legacy_adoption_preserves_concurrent_sign_in(home, monkeypatch):
         read.add_done_callback(lambda _: ready.set())  # no migration on older versions
         assert ready.wait(5)
         try:
-            asyncio.run(writer.set_tokens(OAuthToken(access_token="new", token_type="Bearer")))
+            if remove:
+                writer.remove()
+            else:
+                asyncio.run(writer.set_tokens(OAuthToken(access_token="new", token_type="Bearer")))
         finally:
             started.set()
         read.result()
-    assert asyncio.run(reader.get_tokens()).access_token == "new"
+    current = asyncio.run(reader.get_tokens())
+    assert (current.access_token if current else None) == (None if remove else "new")
 
 
 def test_portable_oauth_inference_follows_the_server_url(home):

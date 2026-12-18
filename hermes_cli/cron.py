@@ -1046,6 +1046,145 @@ def cron_cancel(args) -> int:
     return 0
 
 
+def _grant_job(ref: str) -> Optional[dict[str, Any]]:
+    from cron.jobs import AmbiguousJobReference, resolve_job_ref
+    try:
+        job = resolve_job_ref(ref)
+    except AmbiguousJobReference as exc:
+        print(color(f"Ambiguous job reference: {exc}", Colors.RED))
+        return None
+    if job is None:
+        print(color(f"Job not found: {ref}", Colors.RED))
+    return job
+
+
+def _print_grant_review(job: dict[str, Any]) -> list[dict[str, Any]]:
+    """Print *job*'s grants and the commands its runs were refused; returns the refused list."""
+    from cron import job_grants
+    review = job_grants.review(job)
+    print(color(f"Commands '{job.get('name', job['id'])}' ({job['id']}) may run unattended:", Colors.CYAN))
+    for grant in review["grants"]:
+        state = "" if grant["active"] else color("  (no longer applies: the job changed after it was allowed)",
+                                                 Colors.YELLOW)
+        print(f"  [{grant['id']}] {grant['command']}{state}")
+    if not review["grants"]:
+        print("  none beyond what approvals.cron_mode and command_allowlist already allow")
+    if review["refused"]:
+        print(color("Refused by the approval policy in its runs (not allowed):", Colors.YELLOW))
+        for entry in review["refused"]:
+            changed = " It now reaches a different file than the one allowed." if entry.get("target_changed") else ""
+            print(f"  [{entry['id']}] {entry['command']}\n     {entry.get('description', '')} "
+                  f"(last refused {entry.get('at', '?')}).{changed}")
+        print(f"  Allow one for this job only:  hermes cron grants {job['id']} --allow <id>")
+    if review["grants"]:
+        print(f"  Revoke:  hermes cron grants {job['id']} --revoke <id|all>")
+    return review["refused"]
+
+
+def cron_grants(args) -> int:
+    """``hermes cron grants <job> [--allow N] [--revoke ID|all]``: per-job unattended command grants."""
+    from cron import job_grants
+    job = _grant_job(args.job_id)
+    if job is None:
+        return 1
+    if args.revoke:
+        removed = job_grants.revoke(job["id"], None if args.revoke == "all" else args.revoke)
+        print(color(f"Revoked {removed} grant(s).", Colors.GREEN if removed else Colors.RED))
+        return 0 if removed else 1
+    if args.allow is None:
+        _print_grant_review(job)
+        return 0
+    # A stable id bound to the job version, profile and exact command: a later refusal cannot shift
+    # which command an id the person reviewed names.
+    selected = [entry for entry in job_grants.review(job)["refused"] if entry["id"] == args.allow]
+    if not selected:
+        print(color(f"No refused command {args.allow} for this version of the job; run "
+                    f"`hermes cron grants {job['id']}`.", Colors.RED))
+        return 1
+    grant = job_grants.allow(job, selected[0])
+    print(color(f"Allowed [{grant['id']}] for this job's unattended runs: {grant['command']}", Colors.GREEN))
+    return 0
+
+
+def _run_trial(job: dict[str, Any]) -> Optional[tuple]:
+    """Run *job* once under a ledger attempt this process owns, then retire it without a result.
+
+    The trial holds the job's fire claim (``job_grants.claim_trial``) so it never overlaps a
+    scheduled or manual run; None when another run holds it. The gateway admits the run under the
+    attempt's id. Only a CONFIRMED result retires the attempt, its admission journal and the claim,
+    so recovery never books a finished trial as a fire on the job. If the result is unknown
+    (Ctrl-C, lost gateway) the trial may still be running: everything is left to the cron
+    lifecycle (``hermes cron runs`` / ``cancel`` see it, the claim expires by its TTL)."""
+    import threading
+    from agent.memory_provider import spawn_context_thread
+    from cron import job_grants
+    from cron.constants import FIRE_CLAIM_TTL_SECONDS
+    from cron.executions import create_execution, discard_execution, mark_execution_running
+    from cron.jobs import heartbeat_fire_claim
+    from cron.scheduler import run_job
+    from cron.scheduler_authority import journal_path
+    owner = job_grants.claim_trial(job["id"])
+    if owner is None:
+        return None
+    stop = threading.Event()
+
+    def _heartbeat() -> None:
+        while not stop.wait(FIRE_CLAIM_TTL_SECONDS / 3):
+            heartbeat_fire_claim(job["id"], expected_owner=owner)
+
+    spawn_context_thread(_heartbeat, name=f"cron-rehearse-claim-{job['id']}")  # keeps the profile scope
+    execution_id = create_execution(job["id"], source="rehearsal")["id"]
+    journal, confirmed = journal_path(job["id"], execution_id), False
+    try:
+        mark_execution_running(execution_id)
+        result = run_job(job, execution_id=execution_id)
+        confirmed = True
+        return result
+    finally:
+        stop.set()
+        if confirmed or not journal.exists():  # finished, or never admitted: nothing still runs
+            journal.unlink(missing_ok=True)
+            discard_execution(execution_id)
+            job_grants.release_trial(job["id"], owner)
+        else:
+            print(color(f"The trial's result is unknown and it may still be running (attempt {execution_id}); "
+                        f"`hermes cron runs {job['id']}` shows it and `hermes cron cancel {job['id']}` stops it.",
+                        Colors.YELLOW))
+
+
+def cron_rehearse(args) -> int:
+    """Run a job once now under its unattended approval policy, then offer each refused command.
+
+    A trial, not a fire: the run goes through ``run_job`` alone, so the job's schedule, paused
+    state, run counters and delivery are untouched (``hermes cron run`` resumes a paused job)."""
+    from cron import job_grants
+    job = _grant_job(args.job_id)
+    if job is None:
+        return 1
+    print(color(f"Rehearsing '{job.get('name', job['id'])}': one trial run now under the same approval policy "
+                "as its scheduled runs. Nothing is approved during the run, nothing is delivered, and its "
+                "schedule and paused state stay as they are.", Colors.CYAN))
+    trial = _run_trial(job)
+    if trial is None:
+        print(color("Another run of this job is in progress; rehearse it once that run has finished.", Colors.RED))
+        return 1
+    success, _doc, final_response, error = trial
+    print(color("Trial run finished." if success else f"Trial run failed: {error}",
+                Colors.GREEN if success else Colors.RED))
+    if final_response:
+        print(f"  Final response: {_short_reason(final_response, 300)}")
+    rc = 0 if success else 1
+    refused = _print_grant_review(job)
+    if not refused or not sys.stdin.isatty():
+        return rc
+    for entry in refused:
+        answer = input(f"Allow this job to run exactly `{entry['command']}` unattended? [y/N] ").strip().lower()
+        if answer in {"y", "yes"}:
+            grant = job_grants.allow(job, entry)
+            print(color(f"  Allowed [{grant['id']}].", Colors.GREEN))
+    return rc
+
+
 # Late-bound lambdas keep module-level monkeypatching working; list/status/runs return None -> 0.
 _CRON_SUBCOMMANDS = {
     "list": lambda a: cron_list(getattr(a, "all", False)) or 0,
@@ -1061,6 +1200,8 @@ _CRON_SUBCOMMANDS = {
     "resume": lambda a: cron_resume(a),
     "run": lambda a: _job_action("run", a.job_id, "Triggered"),
     "cancel": lambda a: cron_cancel(a),
+    "rehearse": lambda a: cron_rehearse(a),
+    "grants": lambda a: cron_grants(a),
     "remove": lambda a: _job_action("remove", a.job_id, "Removed"),
 }
 _CRON_SUBCOMMANDS["history"] = _CRON_SUBCOMMANDS["runs"]
@@ -1075,5 +1216,5 @@ def cron_command(args):
     if handler is not None:
         return handler(args)
     print(f"Unknown cron command: {subcmd}\n"
-          "Usage: hermes cron [list|create|edit|pause|resume|run|cancel|remove|status|runs|doctor|tick]")
+          "Usage: hermes cron [list|create|edit|pause|resume|run|cancel|rehearse|grants|remove|status|runs|doctor|tick]")
     sys.exit(1)

@@ -18,6 +18,8 @@ import logging
 from dataclasses import dataclass
 from typing import Optional
 
+from cron.execution_identity import current_cron_execution
+
 logger = logging.getLogger(__name__)
 
 # Prompt-injection caps: unified diff, and new-output block (mirrors the 8k context_from truncation
@@ -193,8 +195,14 @@ def check_monitor(job: dict) -> MonitorOutcome:
             f"### Diff (previous → current)\n\n```diff\n{diff}\n```\n\n" + current
         )
 
-    _persist_monitor_state(job_id, new_hash, output)
+    if not _in_rehearsal():  # a trial delivers nothing, so the next real fire must still see the change
+        _persist_monitor_state(job_id, new_hash, output)
     return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block)
+
+
+def _in_rehearsal() -> bool:
+    execution = current_cron_execution()
+    return execution is not None and execution.source == "rehearsal"
 
 
 def _persist_monitor_state(job_id: str, new_hash: str, output: str) -> None:

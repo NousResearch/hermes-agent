@@ -330,6 +330,8 @@ hermes cron pause <job_id_or_name>
 hermes cron resume <job_id_or_name>
 hermes cron run <job_id_or_name>
 hermes cron cancel <job_id_or_name>
+hermes cron rehearse <job_id_or_name>
+hermes cron grants <job_id_or_name> [--allow ID | --revoke ID|all]
 hermes cron remove <job_id_or_name>
 hermes cron edit <job_id_or_name> [...flags]
 hermes cron status
@@ -342,6 +344,7 @@ What they do:
 - `resume` — re-enable the job. A recurring job whose slot came due while it was paused keeps that slot due, so the next tick fires one catch-up run (or logs the skip when `cron.catch_up_missed: false`) instead of silently jumping to the next occurrence; otherwise the next future run is computed
 - `run` — request a manual run **now**, not a dry run. A local script can finish before the CLI returns, even without a running gateway. Check the reported outcome before retrying: a request can also be forwarded, queued or skipped. A manual run is an extra fire: the scheduled run still happens and the `repeat` count is not spent, so test-firing an `in 30m` reminder keeps the real one (a run once the slot is already due is that scheduled run)
 - `cancel` — stop the job's **current** run (see [Stopping a run in flight](#stopping-a-run-in-flight-hermes-cron-cancel))
+- `rehearse` / `grants` — try the job once without arming it, then allow exact commands its runs were refused (see [Rehearse a job](#rehearse-a-job-and-allow-what-it-needs-hermes-cron-rehearse--hermes-cron-grants))
 - `remove` — delete it entirely
 - `edit` — modify schedule, prompt, delivery, etc.
 - `tick` — run one scheduler pass and exit (for a system crontab or other external
@@ -433,6 +436,60 @@ draft key, not the routine's name, instructions, or schedule.
 Pausing prevents automatic fires, not operator overrides: existing
 explicit **Run now** / force-run behavior remains available and can resume and run
 the job. It is not a security boundary against an operator who can run jobs.
+
+### Rehearse a job and allow what it needs: `hermes cron rehearse` / `hermes cron grants`
+
+Nobody is there to answer an approval prompt during a scheduled run, so with
+`approvals.cron_mode: deny` (the default) a cron run refuses every command the
+[approval gate](../security.md) would ask about. To find out what a job will actually
+try before you turn it on, rehearse it:
+
+```bash
+hermes cron create "0 9 * * *" "Summarise today's inbox file" --name inbox-digest --paused
+hermes cron rehearse inbox-digest
+```
+
+A rehearsal is one trial run now under the same policy as the job's scheduled runs.
+Nothing is approved during it and nothing is delivered; the job's schedule, run
+counters and paused state stay as they are (`hermes cron run` instead resumes a paused
+job and delivers). Afterwards it lists each command the policy refused and, at a
+terminal, asks whether to allow each one for this job.
+
+```bash
+hermes cron grants inbox-digest              # what it may run, and what its runs were refused
+hermes cron grants inbox-digest --allow 3f9c2a7b1e    # allow the refused command listed as [3f9c2a7b1e], this job only
+hermes cron grants inbox-digest --revoke all # or --revoke <grant id>
+```
+
+A grant is narrower than `command_allowlist` (which applies to every job and every
+chat):
+
+- It is the exact command text, aimed at the files it reached when you allowed it. The
+  same command aimed at another file or host is a different command, and so is the same
+  text once it reaches another file (a symlink pointed elsewhere, a path that appeared or
+  vanished; relative paths resolve against the job's `workdir`): the run refuses it and
+  lists it for review, marked "now reaches a different file". Allowing it again replaces
+  the old grant. Paths are checked on the Hermes host, not inside a container backend.
+- It belongs to one job in one profile, and to that version of the job. A copy of
+  `grants.json` in another profile grants that profile nothing. Editing the
+  job (prompt, skills, model, script, schedule...) voids its grants; `grants` shows
+  them as "no longer applies" until you rehearse and allow again.
+- It is read every time the gate checks a command, so a revoke holds before the next run.
+  A run that started before an edit uses the version it started with, so it gets no grant
+  made for the new version.
+- A rehearsal waits its turn: it is refused while another run of the job is in progress,
+  and a scheduled fire waits until the rehearsal ends. It does not record what a
+  monitor saw, so the next real run still reports the change. If you stop a rehearsal
+  before it reports a result, it may still be running: `hermes cron runs` shows it and
+  `hermes cron cancel` stops it.
+- Stricter rules still win: [`approvals.deny`](../security.md) and the hardline
+  blocklist are checked before any approval and are never waived by a grant.
+
+Each job keeps its last 20 refused commands. Grants and refusals live in
+`~/.hermes/cron/grants.json`, which the agent's file tools may not write, and the
+agent cannot run `hermes cron rehearse` or `hermes cron grants --allow` without your
+approval, so a job cannot grant itself. A grant covers terminal commands only; an
+`execute_code` script in a cron run still follows `cron_mode`.
 
 ## Agent-managed scheduling (cron jobs that manage cron jobs)
 

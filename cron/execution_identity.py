@@ -29,6 +29,7 @@ class CronExecution:
 class _BoundCronExecution:
     execution: CronExecution
     delivery_job: dict[str, Any]
+    definition: Optional[str] = None  # cron.job_grants.definition_hash of the job copy this run executes
 
 
 _CURRENT: ContextVar[Optional[_BoundCronExecution]] = ContextVar(
@@ -50,7 +51,8 @@ def enter_cron_execution(job: Mapping[str, Any], execution_id: str, record: Mapp
         started_at=record.get("started_at"),
         profile=current_profile_name("default") or "default",
     )
-    return _CURRENT.set(_BoundCronExecution(execution, _snapshot_delivery_job(job)))
+    from cron.job_grants import definition_hash
+    return _CURRENT.set(_BoundCronExecution(execution, _snapshot_delivery_job(job), definition_hash(dict(job))))
 
 
 def exit_cron_execution(token: Optional[Token]) -> None:
@@ -67,6 +69,12 @@ def _current_bound() -> Optional[_BoundCronExecution]:
 def current_cron_execution() -> Optional[CronExecution]:
     bound = _current_bound()
     return bound.execution if bound is not None else None
+
+
+def current_cron_definition() -> Optional[str]:
+    """Definition hash of the job copy the current cron run was admitted with (``None`` outside one)."""
+    bound = _current_bound()
+    return bound.definition if bound is not None else None
 
 
 def _current_cron_execution_job() -> Optional[dict[str, Any]]:

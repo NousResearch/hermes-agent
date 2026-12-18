@@ -754,24 +754,56 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
         # needs a Linux hostPlatform.
         workspace-activation-boundary =
           let
-            check = stateDir: workingDirectory: external:
+            common = import ./moduleCommon.nix { inherit lib; };
+            state = "/var/lib/hermes";
+            evaluate = stateDir: workingDirectory: (evalNixosModule {
+              enable = true;
+              container.enable = true;
+              inherit stateDir workingDirectory;
+            }).config;
+            check = stateDir: workingDirectory: external: cwd:
               let
-                cfg = (evalNixosModule {
-                  enable = true;
-                  inherit stateDir workingDirectory;
-                }).config;
+                cfg = evaluate stateDir workingDirectory;
                 script = cfg.system.activationScripts."hermes-agent-setup".text;
-                rootCreates = lib.hasInfix "install -d -o hermes -g hermes -m 2770 ${workingDirectory}\n" script;
+                installs = lib.count (line: lib.hasInfix "install -d -o hermes -g hermes -m 2770 " line) (
+                  lib.splitString "\n" script
+                );
+                # The generated config's store path includes its terminal.cwd setting.
+                expected = common.mkConfigFiles {
+                  inherit pkgs;
+                  cfg = cfg.services.hermes-agent;
+                  workingDirectory = cwd;
+                };
               in
-              lib.optional (rootCreates != external) "${stateDir} -> ${workingDirectory}";
+              lib.optional (installs != (if external then 2 else 1)) "root installs: ${stateDir} -> ${workingDirectory}"
+              ++ lib.optional (
+                !lib.hasInfix (builtins.unsafeDiscardStringContext "${expected.generated}") script
+              ) "terminal.cwd: ${workingDirectory} -> ${cwd}"
+              ++ lib.optional (!lib.all (a: a.assertion) cfg.assertions) "rejected ${stateDir} -> ${workingDirectory}";
+            reject = option: value:
+              let
+                cfg = if option == "stateDir" then evaluate value "${state}/workspace" else evaluate state value;
+                matches = a: !a.assertion && lib.hasInfix "services.hermes-agent.${option}" a.message
+                  && lib.hasInfix value a.message;
+              in
+              lib.optional (!lib.any matches cfg.assertions) "missing assertion for ${option} = ${value}";
             failures =
-              check "/var/lib/hermes" "/var/lib/hermes/workspace" false
-              ++ check "/var/lib/hermes/" "/var/lib/hermes/workspace" false
-              ++ check "/var/lib/hermes//" "/var/lib/hermes/workspace/" false
-              ++ check "/var/lib/hermes" "/var/lib/hermes2/workspace" true;
+              check state "${state}/workspace" false "/data/workspace"
+              ++ check "${state}/" "${state}/workspace" false "/data/workspace"
+              ++ check "${state}//" "${state}/workspace/" false "/data/workspace"
+              ++ check state "/var//lib/hermes//nested/workspace" false "/data/nested/workspace"
+              ++ check state state false "/data"
+              ++ check state "${state}2/workspace" true "${state}2/workspace"
+              ++ reject "workingDirectory" "/var/lib/../lib/hermes/workspace"
+              ++ reject "stateDir" "/var/lib/../lib/hermes"
+              ++ reject "workingDirectory" "${state}/../hermes2/workspace"
+              ++ reject "workingDirectory" "/var//lib/./hermes/workspace"
+              ++ reject "stateDir" "//var/./lib/hermes"
+              ++ reject "workingDirectory" "relative/workspace"
+              ++ reject "stateDir" "relative/state";
           in
           if failures != [ ] then
-            throw "wrong root workspace creation step: ${lib.concatStringsSep ", " failures}"
+            throw "workspace boundary: ${lib.concatStringsSep ", " failures}"
           else
             pkgs.runCommand "hermes-workspace-activation-boundary" { } "touch $out";
 

@@ -455,6 +455,8 @@ The file is only copied if `auth.json` doesn't already exist (unless `authFileFo
 
 Hermes reads files from two directories. Thus there are two options. Use the option for the directory that the file must go into.
 
+On NixOS, set `stateDir` and `workingDirectory` to absolute paths without `.` or `..` segments. Repeated and trailing slashes are allowed. For example, use `/var/lib/hermes/workspace` rather than `/var/lib/./hermes/workspace`.
+
 `documents` installs into the **working directory** of the agent, which is `workingDirectory`. The agent reads its project context from that workspace:
 
 ```nix

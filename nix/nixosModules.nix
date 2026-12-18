@@ -214,7 +214,15 @@
 
       # Compare directory components so a trailing slash cannot change who
       # creates the workspace, and /var/lib/hermes2 stays outside /var/lib/hermes.
-      components = path: lib.filter (part: part != "" && part != ".") (lib.splitString "/" path);
+      components = path: lib.filter (part: part != "") (lib.splitString "/" path);
+      directoryAssertion = option:
+        let
+          path = cfg.${option};
+        in
+        {
+          assertion = lib.hasPrefix "/" path && lib.all (part: part != "." && part != "..") (components path);
+          message = "services.hermes-agent.${option} must be an absolute path without '.' or '..' segments; got '${path}'.";
+        };
       stateParts = components cfg.stateDir;
       workParts = components cfg.workingDirectory;
       workspaceInState = lib.lists.hasPrefix stateParts workParts;
@@ -409,7 +417,8 @@
           # ── Assertions ─────────────────────────────────────────────────────
           {
             assertions =
-              common.pluginNameAssertions {
+              map directoryAssertion [ "stateDir" "workingDirectory" ]
+              ++ common.pluginNameAssertions {
                 inherit cfg;
                 optionPath = "services.hermes-agent";
               }

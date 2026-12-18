@@ -41,6 +41,8 @@ def _bound_claim(tmp_path, monkeypatch):
           for reason in ("rate_limit", "upstream_rate_limit", "billing", "overloaded", "server_error", "timeout")],
         *[({"failed": True, "failure_reason": reason}, kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE)
           for reason in ("auth", "auth_permanent", "model_not_found", "ssl_cert_verification", "upstream_blocked")],
+        *[({"failed": True, "failure_reason": reason}, kb.KANBAN_POLICY_REFUSAL_EXIT_CODE)
+          for reason in ("content_policy_blocked", "data_policy_denied", "guardrail_blocked")],
     ],
 )
 def test_managed_result_persists_exact_worker_exit(tmp_path, monkeypatch, result, expected):
@@ -51,6 +53,48 @@ def test_managed_result_persists_exact_worker_exit(tmp_path, monkeypatch, result
     assert session_kanban.run_worker_turns(SimpleNamespace(), frame, []) is result
     assert session_kanban.worker_exit_code(path, context) == expected
     assert session_kanban.worker_exit_code(path, context | {"claim_lock": "foreign"}) == 1
+
+
+@pytest.mark.parametrize("provider", ["openai-codex", "anthropic"])
+def test_managed_refusal_records_route_and_reason_under_its_claim(tmp_path, monkeypatch, provider):
+    path, context = _bound_claim(tmp_path, monkeypatch)
+    result = {"failed": True, "failure_reason": "content_policy_blocked",
+              "error": "provider declined (content_filter)"}
+    monkeypatch.setattr(session_kanban, "_run_task_turns", lambda *_: result)
+    frame = {"policy": {"kanban_json": json.dumps(context)}}
+    agent = SimpleNamespace(provider=provider, model="fixture-model")
+    session_kanban.run_worker_turns(agent, frame, [])
+    with connect_closing(path) as conn:
+        event = kb._latest_event(conn, context["task_id"], "worker_policy_refusal", context["run_id"])
+        assert event is not None
+        assert json.loads(event[0]) == {
+            "provider": provider, "model": "fixture-model", "reason": "content_policy_blocked",
+            "message": result["error"],
+        }
+
+
+@pytest.mark.parametrize("reason, expected", [
+    ("content_policy_blocked", kb.KANBAN_POLICY_REFUSAL_EXIT_CODE),
+    ("rate_limit", kb.KANBAN_RATE_LIMIT_EXIT_CODE), ("unknown", 1),
+])
+def test_managed_goal_followup_stops_on_failed_turn(tmp_path, monkeypatch, reason, expected):
+    from unittest.mock import Mock
+    from hermes_cli.goals import kanban_loop
+    path, context = _bound_claim(tmp_path, monkeypatch)
+    context.update(skills=[], context="criteria", goal_mode=True, goal_text="finish the task", goal_max_turns=5)
+    failure = {"failed": True, "failure_reason": reason, "error": "provider declined"}
+    agent = SimpleNamespace(provider="anthropic", model="fixture-model", session_id="fixture-session",
+                            run_conversation=Mock(side_effect=[{"completed": True}, failure]))
+    monkeypatch.setattr(session_kanban, "_stored_conversation", lambda _: [])
+    judge = Mock(return_value=("continue", "more work", False, None, False))
+    monkeypatch.setattr(kanban_loop, "judge_goal", judge)
+    frame = {"policy": {"kanban_json": json.dumps(context)}, "text": "task"}
+    assert session_kanban.run_worker_turns(agent, frame, []) is failure
+    assert agent.run_conversation.call_count == 2  # no judge/re-entry after the failure
+    assert judge.call_count == 1
+    assert session_kanban.worker_exit_code(path, context) == expected
+    with connect_closing(path) as conn:
+        assert kb.get_task(conn, context["task_id"]).status == "running"  # dispatcher owns settlement
 
 
 def _credential_failures():

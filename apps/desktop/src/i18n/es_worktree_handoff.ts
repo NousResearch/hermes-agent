@@ -22,6 +22,8 @@ export const esWorktreeHandoff: WorktreeHandoffCopy = {
     `${where} tiene cambios sin confirmar. Confírmalos o guárdalos con stash allí y vuelve a intentarlo. No se cambió nada.`,
   blockOverlap: paths => `Cambiado en ambos sitios: ${paths}`,
   blockOperation: (where, operation) => `Hay un ${operation} en curso en ${where}. Termínalo o cancélalo primero.`,
+  blockHandoffRunning:
+    'Otra ventana de Hermes sigue moviendo trabajo en este repositorio. Espera a que termine y vuelve a intentarlo. No se cambió nada.',
   blockLocked: where => `Git está ocupado en ${where} (index.lock). Espera a que termine y vuelve a intentarlo.`,
   blockDifferentRepo: 'Estas carpetas pertenecen a repositorios distintos.',
   blockSameCheckout: 'Este chat ya trabaja en ese checkout.',

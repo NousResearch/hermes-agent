@@ -19,6 +19,7 @@ export interface WorktreeHandoffCopy {
   blockOverlap: (paths: string) => string
   blockOperation: (where: string, operation: string) => string
   blockLocked: (where: string) => string
+  blockHandoffRunning: string
   blockDifferentRepo: string
   blockSameCheckout: string
   blockNoCommit: string

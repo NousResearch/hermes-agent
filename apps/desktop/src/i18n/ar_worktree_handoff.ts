@@ -21,6 +21,8 @@ export const arWorktreeHandoff: WorktreeHandoffCopy = {
     `توجد تغييرات غير مُودَعة في ${where}. أودِعها أو احفظها بـ stash هناك، ثم أعد النقل. لم يتغيّر شيء.`,
   blockOverlap: paths => `تغيّر في الموضعين: ${paths}`,
   blockOperation: (where, operation) => `توجد عملية ${operation} جارية في ${where}. أكملها أو ألغِها أولًا.`,
+  blockHandoffRunning:
+    'ما زالت نافذة Hermes أخرى تنقل العمل في هذا المستودع. انتظر حتى تنتهي ثم حاول مجددًا. لم يتغير شيء.',
   blockLocked: where => `Git مشغول في ${where} ‏(index.lock). انتظر حتى ينتهي ثم حاول مجددًا.`,
   blockDifferentRepo: 'تنتمي هذه المجلدات إلى مستودعات مختلفة.',
   blockSameCheckout: 'هذه المحادثة تعمل بالفعل في تلك النسخة.',

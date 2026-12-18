@@ -20,6 +20,7 @@ export const zhHantWorktreeHandoff: WorktreeHandoffCopy = {
   blockDestinationDirty: where => `${where} 有未提交的變更。請先在那裡提交或 stash，再重新移動。沒有做任何變更。`,
   blockOverlap: paths => `兩邊都有變更：${paths}`,
   blockOperation: (where, operation) => `${where} 中有進行中的 ${operation}。請先完成或中止它。`,
+  blockHandoffRunning: '另一個 Hermes 視窗仍在此儲存庫中移動工作。請等待完成後再試。未做任何變更。',
   blockLocked: where => `Git 正在 ${where} 中執行（index.lock）。請等待完成後再試。`,
   blockDifferentRepo: '這些資料夾屬於不同的儲存庫。',
   blockSameCheckout: '此對話已在該檢出中工作。',

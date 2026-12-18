@@ -3,9 +3,12 @@
 
 Usage: fake_provider.py <port> <requests.jsonl>. Streams when asked to; logs each request's
 path, message count and last role so a scenario can assert a turn reached the model.
+A user message containing ``[[hold:N]]`` answers after N seconds, so a scenario can show a
+chat that is still working.
 """
 
 import json
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,6 +36,10 @@ class Handler(BaseHTTPRequestHandler):
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(json.dumps({"t": time.time(), "path": self.path, "messages": len(msgs),
                                   "last_role": msgs[-1].get("role")}) + "\n")
+        last = msgs[-1].get("content") if msgs[-1].get("role") == "user" else ""
+        hold = re.search(r"\[\[hold:(\d+)\]\]", last if isinstance(last, str) else json.dumps(last))
+        if hold:
+            time.sleep(min(int(hold.group(1)), 120))
         usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
         if req.get("stream"):
             base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}

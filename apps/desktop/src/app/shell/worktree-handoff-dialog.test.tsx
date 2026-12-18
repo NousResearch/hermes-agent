@@ -17,11 +17,13 @@ const preview = {
   from: { branch: 'feat' }
 } as unknown as HermesHandoffPreview
 
+let previewOverride: HermesHandoffPreview | null = null
+
 const handoff = vi.fn(async () => ({ branch: 'feat', moved: 12, ok: true, recoveryRef: 'r', to: TO }))
 const worktreeList = vi.fn(async () => [{ branch: 'feat', isMain: false, path: FROM }])
 
 vi.mock('@/lib/desktop-git', () => ({
-  desktopGit: () => ({ handoff, handoffPreview: async () => preview, worktreeList })
+  desktopGit: () => ({ handoff, handoffPreview: async () => previewOverride ?? preview, worktreeList })
 }))
 vi.mock('@/store/notifications', () => ({ notify: () => undefined }))
 vi.mock('@/store/projects', () => ({ refreshWorktrees: () => undefined }))
@@ -42,6 +44,7 @@ afterEach(() => {
     $handoffRequest.set(null)
     $sessionStates.set({})
   })
+  previewOverride = null
   handoff.mockClear()
   worktreeList.mockClear()
 })
@@ -63,6 +66,16 @@ describe('WorktreeHandoffDialog', () => {
 
     await waitFor(() => expect(moveButton()).toHaveProperty('disabled', true))
     expect(screen.getByTestId('handoff-blockers').textContent).toContain('still working')
+  })
+
+  it('a hand-off still running in another window is named as such, not as a Git lock', async () => {
+    previewOverride = { ...preview, blockers: [{ code: 'handoff-running' }] } as HermesHandoffPreview
+    await openDialog()
+
+    const text = (await screen.findByTestId('handoff-blockers')).textContent ?? ''
+    expect(text).toContain('Another Hermes window is still moving work in this repository')
+    expect(text).not.toContain('index.lock')
+    expect(moveButton()).toHaveProperty('disabled', true)
   })
 
   it('re-checks for a working chat when Move is confirmed', async () => {

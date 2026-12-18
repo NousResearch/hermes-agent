@@ -38,7 +38,7 @@ const PREFIXES = ['--src-prefix=a/', '--dst-prefix=b/']
 type GitEnv = NodeJS.ProcessEnv | undefined
 
 export type TransferBlocker =
-  | { code: 'same-checkout' | 'different-repo' | 'no-commit' }
+  | { code: 'same-checkout' | 'different-repo' | 'handoff-running' | 'no-commit' }
   | { code: 'operation-in-progress' | 'locked'; side: 'destination' | 'source'; detail: string }
   | { code: 'destination-dirty'; overlapping: string[]; paths: string[] }
 
@@ -750,13 +750,18 @@ async function acquireProcessLock(address: string, waitMs: number): Promise<net.
   }
 }
 
-async function exclusive<T>(key: string, task: () => Promise<T>, onTimeout: () => Promise<never>): Promise<T> {
+async function exclusive<T>(
+  key: string,
+  waitMs: number,
+  task: () => Promise<T>,
+  onTimeout: () => Promise<never>
+): Promise<T> {
   const previous = repoQueues.get(key) ?? Promise.resolve()
 
   const run = previous
     .catch(() => undefined)
     .then(async () => {
-      const lock = await acquireProcessLock(handoffLockAddress(key), LOCK_WAIT_MS)
+      const lock = await acquireProcessLock(handoffLockAddress(key), waitMs)
 
       if (!lock) {
         return onTimeout()
@@ -787,7 +792,12 @@ async function exclusive<T>(key: string, task: () => Promise<T>, onTimeout: () =
  * then clears the source, frees its branch, checks it out at the destination
  * and re-applies the work there. Any failure unwinds every started step.
  */
-export async function handoffWork(fromPath: string, toPath: string, gitBin: null | string): Promise<HandoffResult> {
+export async function handoffWork(
+  fromPath: string,
+  toPath: string,
+  gitBin: null | string,
+  lockWaitMs = LOCK_WAIT_MS
+): Promise<HandoffResult> {
   if (!gitBin) {
     throw new Error('git is not available')
   }
@@ -799,11 +809,12 @@ export async function handoffWork(fromPath: string, toPath: string, gitBin: null
 
   return exclusive(
     commonDir,
+    lockWaitMs,
     () => handoffLocked(gitBin, fromPath, toPath),
     async () => {
       // Another process kept the repository past the wait: refuse untouched.
       const { ahead, blockers, changes, from, to } = await inspect(gitBin, fromPath, toPath)
-      blockers.push({ code: 'locked', detail: 'another Hermes window is moving work here', side: 'source' })
+      blockers.push({ code: 'handoff-running' })
 
       throw new TransferError('blocked', 'Another hand-off in this repository is still running.', {
         preview: { ahead, blockers, changes, from: side(from), to: side(to) }

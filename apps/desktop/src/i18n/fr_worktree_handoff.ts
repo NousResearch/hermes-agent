@@ -23,6 +23,8 @@ export const frWorktreeHandoff: WorktreeHandoffCopy = {
   blockOverlap: paths => `Modifié aux deux endroits : ${paths}`,
   blockOperation: (where, operation) =>
     `Un ${operation} est en cours dans ${where}. Terminez-le ou annulez-le d’abord.`,
+  blockHandoffRunning:
+    'Une autre fenêtre Hermes déplace encore du travail dans ce dépôt. Attendez la fin, puis réessayez. Rien n’a été modifié.',
   blockLocked: where => `Git est occupé dans ${where} (index.lock). Attendez la fin, puis réessayez.`,
   blockDifferentRepo: 'Ces dossiers appartiennent à des dépôts différents.',
   blockSameCheckout: 'Cette conversation travaille déjà dans ce checkout.',

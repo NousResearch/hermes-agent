@@ -21,6 +21,8 @@ export const enWorktreeHandoff: WorktreeHandoffCopy = {
     `${where} has uncommitted changes. Commit or stash them there, then move again. Nothing was changed.`,
   blockOverlap: paths => `Changed in both places: ${paths}`,
   blockOperation: (where, operation) => `A ${operation} is in progress in ${where}. Finish or abort it first.`,
+  blockHandoffRunning:
+    'Another Hermes window is still moving work in this repository. Wait for it to finish, then try again. Nothing was changed.',
   blockLocked: where => `Git is busy in ${where} (index.lock). Wait for it to finish, then try again.`,
   blockDifferentRepo: 'These folders belong to different repositories.',
   blockSameCheckout: 'This chat already works in that checkout.',

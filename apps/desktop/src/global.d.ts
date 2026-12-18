@@ -1946,7 +1946,7 @@ export interface HermesCheckoutSide {
 }
 
 export type HermesHandoffBlocker =
-  | { code: 'different-repo' | 'no-commit' | 'same-checkout' }
+  | { code: 'different-repo' | 'handoff-running' | 'no-commit' | 'same-checkout' }
   | { code: 'locked' | 'operation-in-progress'; detail: string; side: 'destination' | 'source' }
   | { code: 'destination-dirty'; overlapping: string[]; paths: string[] }
 

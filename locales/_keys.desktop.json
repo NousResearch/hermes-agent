@@ -6666,6 +6666,7 @@
     "sidebar.projects.handoff.blockBusyChat",
     "sidebar.projects.handoff.blockDestinationDirty",
     "sidebar.projects.handoff.blockDifferentRepo",
+    "sidebar.projects.handoff.blockHandoffRunning",
     "sidebar.projects.handoff.blockLocked",
     "sidebar.projects.handoff.blockNoCommit",
     "sidebar.projects.handoff.blockOperation",

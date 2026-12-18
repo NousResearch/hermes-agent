@@ -21,6 +21,8 @@ export const ruWorktreeHandoff: WorktreeHandoffCopy = {
     `В ${where} есть незакоммиченные изменения. Закоммитьте их или уберите в stash, затем повторите перенос. Ничего не изменено.`,
   blockOverlap: paths => `Изменено в обоих местах: ${paths}`,
   blockOperation: (where, operation) => `В ${where} выполняется ${operation}. Сначала завершите или прервите его.`,
+  blockHandoffRunning:
+    'Другое окно Hermes ещё переносит работу в этом репозитории. Дождитесь завершения и попробуйте снова. Ничего не изменено.',
   blockLocked: where => `Git занят в ${where} (index.lock). Дождитесь завершения и попробуйте снова.`,
   blockDifferentRepo: 'Эти папки принадлежат разным репозиториям.',
   blockSameCheckout: 'Этот чат уже работает в этом checkout.',

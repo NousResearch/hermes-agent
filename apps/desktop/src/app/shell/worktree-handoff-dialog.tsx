@@ -47,6 +47,7 @@ const BLOCKER_COPY: Record<HermesHandoffBlocker['code'], BlockerCopy> = {
     return overlapping.length ? `${base} ${copy.blockOverlap(overlapping.join(', '))}` : base
   },
   'different-repo': (_blocker, copy) => copy.blockDifferentRepo,
+  'handoff-running': (_blocker, copy) => copy.blockHandoffRunning,
   locked: (blocker, copy, names) => copy.blockLocked('side' in blocker ? where(blocker.side, names) : names.to),
   'no-commit': (_blocker, copy) => copy.blockNoCommit,
   'operation-in-progress': (blocker, copy, names) =>

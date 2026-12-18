@@ -21,6 +21,8 @@ export const jaWorktreeHandoff: WorktreeHandoffCopy = {
     `${where} に未コミットの変更があります。そちらでコミットするか stash してから、もう一度移してください。何も変更していません。`,
   blockOverlap: paths => `両方で変更されています: ${paths}`,
   blockOperation: (where, operation) => `${where} で ${operation} が進行中です。先に完了するか中止してください。`,
+  blockHandoffRunning:
+    '別の Hermes ウィンドウがこのリポジトリで作業を移動中です。終わるのを待ってから、もう一度お試しください。何も変更されていません。',
   blockLocked: where => `${where} で Git が使用中です（index.lock）。終わるのを待ってから、もう一度お試しください。`,
   blockDifferentRepo: 'これらのフォルダーは別々のリポジトリに属しています。',
   blockSameCheckout: 'このチャットはすでにそのチェックアウトで作業しています。',

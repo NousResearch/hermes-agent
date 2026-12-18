@@ -225,6 +225,11 @@ test('a hand-off waits while another process holds the repository and goes ahead
   onTestFinished(() => void holder.kill('SIGKILL'))
   await new Promise(resolve => holder.stdout!.once('data', resolve))
 
+  // A hand-off whose wait runs out is refused with its own reason, not a Git lock.
+  const refused = await handoffWork(wt, main, 'git', 200).catch((err: TransferError) => err)
+  assert.equal((refused as TransferError).code, 'blocked')
+  assert.deepEqual((refused as TransferError).preview?.blockers, [{ code: 'handoff-running' }])
+
   let settled = false
   const moving = handoffWork(wt, main, 'git').finally(() => (settled = true))
   await new Promise(resolve => setTimeout(resolve, 1_500))

@@ -22,6 +22,10 @@ def _fallback_entries(fallback_model) -> list[dict[str, Any]]:
 
 
 def _init_fallback_chain(agent, fallback_model):
+    # Opt-in (auth.require_paid_route_acceptance): the primary or worker route _build_client bound is
+    # refused here, before any request, when it may bill and its payer was not accepted.
+    from agent.route_acceptance import enforce_agent_route
+    enforce_agent_route(agent)
     # Stable pool-entry identity: OAuth refreshes can replace the token before a failed
     # request is recovered, so the key value alone can't attribute the failure.
     from agent.agent_runtime_helpers import sync_credential_pool_entry_id

@@ -89,6 +89,17 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
         elif not api_mode_explicit and api_mode == "chat_completions":
             api_mode = _fallback_api_mode_resolved(agent, provider, model, base_url)
 
+    # Opt-in (auth.require_paid_route_acceptance): refuse an unaccepted paid route before the swap, and
+    # say so. The entry is not marked unavailable, so an acceptance made mid-session applies next switch.
+    from agent.route_acceptance import enforce as enforce_paid_route_acceptance
+    from agent.route_billing import client_url
+    enforce_paid_route_acceptance(
+        role="fallback", provider=provider, model=model, api_mode=api_mode,
+        # An OpenAI-wire client carries the URL's ?key= in default_query (the Anthropic SDK's holds only
+        # the adapter's own api-version, which names no payer).
+        base_url=client_url(base_url, None if api_mode == "anthropic_messages" else getattr(client, "default_query", None)),
+        credential=getattr(client, "api_key", None) or getattr(client, "auth_token", None), agent=agent)
+
     from agent.route_verdicts import reset_route_verdicts, save_primary_route_verdicts
     save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url

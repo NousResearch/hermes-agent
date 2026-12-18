@@ -2230,6 +2230,67 @@ export const deOverrides = {
         approvedRetry: 'Remote Spending ist bestätigt, aber die Änderung wurde nicht gespeichert.',
         tryAgain: 'Erneut versuchen'
       },
+      routePolicies: {
+        title: 'Wer bei einem Limit zahlt',
+        intro: 'Jede Modellroute, die Hermes nutzen kann, aus Ihren Einstellungen gelesen (es wird nichts gesendet): wer ihr Limit setzt, ob Nutzung darüber hinaus berechnet wird, welche Obergrenze Hermes sieht und was ein Reset bewirkt.',
+        roles: { primary: 'Primär', worker: 'Subagenten', fallback: n => `Fallback ${n}` },
+        billing: {
+          included: 'Im Plan enthalten',
+          metered: 'Pro Token',
+          free: 'Nicht berechnet',
+          unknown: 'Abrechnung unbekannt'
+        },
+        unknown: 'Unbekannt',
+        unavailable: 'Nicht bereit',
+        sameAsPrimary: 'Gleiches Konto wie primär',
+        labels: {
+          enforcedBy: 'Limit gesetzt von',
+          extraUsage: 'Über dem Limit',
+          cap: 'Ausgabenobergrenze',
+          atReset: 'Beim Reset',
+          guard: 'Hermes-Prüfung',
+          note: 'Hinweis'
+        },
+        enforcedBy: {
+          nous_account: 'Ihr Nous-Plan',
+          vendor_plan: provider => `Ihr ${provider}-Plan`,
+          provider_account: provider => `Ihr ${provider}-Konto`,
+          none: 'Nichts (läuft lokal)'
+        },
+        extraUsage: {
+          keepGoingOn: 'Credits zahlen (Mit Credits weitermachen ist an)',
+          keepGoingOff: 'Hermes wartet auf den Reset (Mit Credits weitermachen ist aus)',
+          keepGoingUnknown: 'Mit Credits weitermachen entscheidet; die Einstellung ist hier nicht sichtbar',
+          vendor_setting: provider => `${provider} entscheidet; nur dessen Website kann das ändern`,
+          always_billed: 'Kein Kontingent: jedes Token wird berechnet',
+          not_billed: 'Nicht berechnet',
+          unknown: 'Unbekannt'
+        },
+        cap: {
+          nousCap: (limit, spent) => `Monatliche Obergrenze ${limit} (${spent} ausgegeben)`,
+          nousUnknown: 'Ihr Nous-Guthaben und Ihre monatliche Obergrenze (nicht geladen)',
+          nousNone: 'Unbekannt: Das Nous-Konto meldet keine monatliche Obergrenze (im Nous-Portal festlegen)',
+          unknown: 'Unbekannt: eine Obergrenze wird auf jenem Konto gesetzt',
+          not_billed: 'Nicht berechnet'
+        },
+        atReset: {
+          same_model: 'Die enthaltene Nutzung geht mit demselben Modell weiter',
+          fallback_until_cooldown: 'Ein Limit verschiebt Durchläufe zum nächsten bereiten Fallback, bis die Abkühlzeit endet; dann wird die primäre Route erneut versucht',
+          no_allowance: 'Kein Kontingent zum Zurücksetzen',
+          none: 'Nichts zurückzusetzen',
+          unknown: 'Unbekannt'
+        },
+        manageAt: host => `Verwalten auf ${host}`,
+        guard: {
+          off: 'Aus (auth.require_paid_route_acceptance)',
+          accepted: 'Für dieses Konto akzeptiert',
+          refused: command => `Abgelehnt bis zur Annahme: ${command} ausführen`,
+          unavailable: 'Noch kein nutzbares Konto: zuerst anmelden oder den Schlüssel hinzufügen; Annehmen allein macht es nicht nutzbar',
+          notNeeded: 'Nicht nötig'
+        },
+        guardNote: 'Hermes-Prüfungen entscheiden nur, ob Hermes eine Route nutzt. Sie ändern nie, was ein Anbieter berechnet.',
+        crossing: role => `Ein Planlimit auf der primären Route verschiebt Durchläufe zu ${role}, die Kosten verursachen kann.`
+      },
       autoReload: {
         threshold: 'Schwellenwert',
         thresholdAria: 'Schwellenwert für automatisches Aufladen',

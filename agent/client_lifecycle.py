@@ -170,6 +170,10 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
     agent._client_kwargs = {"api_key": credential, "base_url": fb_base_url}
     if fb_headers:
         agent._client_kwargs["default_headers"] = dict(fb_headers)
+    # Likewise the URL's query (a relay's ?key= picks the paying account): per-request clients are built
+    # from these kwargs, and without it they would call the relay as another (or no) account.
+    if fb_query := getattr(fb_client, "_custom_query", None):
+        agent._client_kwargs["default_query"] = dict(fb_query)
     if timeout is not None:
         agent._client_kwargs["timeout"] = timeout
         # Rebuild now so the timeout applies to the very next request, not only after a rotation rebuild.

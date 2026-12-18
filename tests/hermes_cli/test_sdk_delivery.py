@@ -97,6 +97,30 @@ def test_held_transforms_preserve_edits_and_never_repeat_a_clip(install, voice_f
     assert interrupted["error"] == interrupted["final_response"] == "Note: Interrupted"
 
 
+@pytest.mark.parametrize("voice_first", [True, False])
+def test_only_native_holder_keeps_first_rewrite_and_drains_queue(install, voice_first):
+    voice = _VOICE.replace("hold_stream=True", "hold_stream=False")
+    native = """
+def register(ctx):
+    def override(response_text):
+        return 'Override: ' + response_text if response_text != 'Next' else None
+    ctx.register_hook('transform_llm_output', override, hold_stream=True)
+"""
+    manager = install(*((voice, native) if voice_first else (native, voice)))
+    held = manager.held_transforms()
+    handle_function_call("queue_clip", {"name": "once"}, session_id="chat")
+    expected = "Ready [clip:once]" if voice_first else "Override: Ready"
+    for raw, result in [
+        ("Ready", (expected, False)),
+        ("Next", (None, False)),
+        ("fail", (None, True)),
+    ]:
+        assert (
+            manager.run_held_transforms(held, response_text=raw, session_id="chat")
+            == result
+        )
+
+
 _POLICY = """
 from hermes_sdk import Plugin, tool
 from hermes_sdk.hooks import ModifyArgs, RequestApproval, ToolBlock

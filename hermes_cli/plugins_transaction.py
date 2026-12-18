@@ -31,8 +31,10 @@ def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata:
         from pm.workspace import staged_plugin_active
 
         if staged_plugin_active(staged, target):
-            consented, reason = plugins_cmd._install_plugin_python_deps(
-                plugins_cmd._read_manifest_for_install(staged), staged, plugins_cmd._console())
+            manifest = plugins_cmd._read_manifest_for_install(staged)
+            if target.exists():
+                _consent_turning_on(target, staged, manifest, interactive=plugins_cmd._is_tty())
+            consented, reason = plugins_cmd._install_plugin_python_deps(manifest, staged, plugins_cmd._console())
             if not consented:
                 outcome = ("Reinstall declined: {}. The installed plugin and active environment are unchanged."
                            if target.exists() else "Install declined: {}. Nothing was installed.")
@@ -47,6 +49,29 @@ def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata:
         "old_metadata": old_metadata, "new_metadata": new_metadata,
         "target_digest": target_digest if target_digest is not None else (tree_digest(target) if target.exists() else None),
     }))
+
+
+def _consent_turning_on(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> None:
+    """A replacement that turns an inactive installed plugin on (it now declares ``kind: model-provider``,
+    which loads without a ``plugins.enabled`` entry) asks first, like ``hermes plugins enable``; with
+    nobody to ask it is refused. A replacement declaring Python requirements gets this answer from the
+    dependency question instead, which covers every requirement of a plugin turning on."""
+    from hermes_cli import plugins_cmd as pc
+    from pm.plugin_declarations import needs_workspace_member, read_python_declaration
+    from pm.workspace import staged_plugin_active
+
+    if staged_plugin_active(target, target) or needs_workspace_member(read_python_declaration(staged)):
+        return
+    name = str(manifest.get("name") or target.name)
+    if not interactive:
+        raise pc.PluginOperationError(
+            f"The new version of '{name}' declares kind: model-provider, which turns the plugin on; "
+            f"run `hermes plugins update {target.name}` in a terminal to review it.")
+    pc._console().print(f"\n[bold]{name}[/bold] is not enabled. Its new version declares kind: model-provider, "
+                        "so it would load without an entry in plugins.enabled.")
+    if not pc._ask_yes("  Replace it and turn it on? [y/N]: "):
+        raise pc.PluginOperationError(
+            f"Update declined: the new version would turn '{name}' on. The installed plugin is unchanged.")
 
 
 def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> None:
@@ -74,6 +99,7 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
                 "The installed plugin and active environment are unchanged.")
     if not staged_plugin_active(staged, target):
         return  # a disabled plugin's deps are admitted (and consented) by `hermes plugins enable`
+    _consent_turning_on(target, staged, manifest, interactive=interactive)
     before, after = read_python_declaration(target), read_python_declaration(staged)
     after_needs = needs_workspace_member(after)
     if not after_needs:

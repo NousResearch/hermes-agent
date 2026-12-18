@@ -134,6 +134,7 @@ import plugins.platforms.google_chat.adapter as _gc_mod
 _gc_mod.GOOGLE_CHAT_AVAILABLE = True
 
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from gateway.session_envelope import restore_native, snapshot_native
 from plugins.platforms.google_chat.adapter import (
     GoogleChatAdapter,
     _is_google_owned_host,
@@ -1407,7 +1408,8 @@ class TestPerUserAttachmentRouting:
         assert used == ["bob@example.com"]
 
     @pytest.mark.asyncio
-    async def test_each_shared_drain_row_uses_its_own_sender(self, adapter, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("recovered", [False, True])
+    async def test_each_shared_drain_row_uses_its_own_sender(self, adapter, tmp_path, monkeypatch, recovered):
         """One shared-session drain task runs the rows of several senders: each row's files use
         the token of the sender who admitted it, not the drain opener's."""
         from gateway.session_ingress import _adapter_turn
@@ -1415,7 +1417,13 @@ class TestPerUserAttachmentRouting:
             alice = await self._arrives(adapter, "alice@example.com", "spaces/S/messages/A.A")
             bob = await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
             await self._arrives(adapter, "carol@example.com", "spaces/S/messages/C.C")
-            bob._admission_raw = bob.raw_message
+            if recovered:
+                runner = MagicMock(config=types.SimpleNamespace(multiplex_profiles=False))
+                runner._adapter_for_source.return_value = adapter
+                runner.session_store._generate_session_key.return_value = "route"
+                bob = restore_native(snapshot_native(runner, bob))
+            else:
+                bob._admission_raw = bob.raw_message
 
             async def _drain():  # the drain task the opener's turn started
                 with _adapter_turn(adapter, bob):

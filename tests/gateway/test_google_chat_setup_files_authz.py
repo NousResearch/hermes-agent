@@ -3,7 +3,7 @@ check. It must only run for a sender that check accepts; anyone else goes on to
 ``handle_message`` so the runner's normal deny or pairing path answers them."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -38,6 +38,31 @@ def _dm(text, email):
         "space": space,
     }
     return msg, {"space": space}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [None, "relay-123"])
+async def test_restored_relay_reply_keeps_asker(tmp_path, name):
+    from gateway.session_envelope import restore_native, snapshot_native
+    from gateway.session_ingress import _adapter_turn
+
+    adapter = _adapter(_allowlist)
+    adapter._acquire_user_chat_api = AsyncMock(return_value=(None, None))
+    runner = MagicMock()
+    runner.config.multiplex_profiles = False
+    runner._adapter_for_source.return_value = adapter
+    runner.session_store._generate_session_key.return_value = "route"
+    relay = {"space_name": "spaces/S", "sender_email": ALLOWED, "text": "report"}
+    if name is not None:
+        relay["message_name"] = name
+    event = await adapter._build_message_event(*adapter._prepare_inbound(relay))
+    restored = restore_native(snapshot_native(runner, event))
+    await adapter._build_message_event(*_dm("hello", "bob@example.com"))
+    report = tmp_path / "report.pdf"
+    report.write_bytes(b"%PDF")
+    with _adapter_turn(adapter, restored):
+        await adapter.send_document("spaces/S", str(report))
+    adapter._acquire_user_chat_api.assert_awaited_once_with(ALLOWED)
 
 
 @pytest.mark.asyncio

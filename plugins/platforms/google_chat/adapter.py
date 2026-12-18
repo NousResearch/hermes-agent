@@ -401,10 +401,13 @@ def _sender_token_key(msg: dict[str, Any]) -> str:
     return ((msg.get("sender") or {}).get("email") or "").strip().lower()
 
 
-@contextlib.contextmanager
 def _turn_sender_bound(raw: Any) -> Any:
-    """Bind the sender of the Chat message *raw* (no turn sender when it is none) for the block."""
-    token = _TURN_SENDER.set(_sender_token_key(raw) if isinstance(raw, dict) else None)
+    return _sender_key_bound(_sender_token_key(raw) if isinstance(raw, dict) else None)
+
+
+@contextlib.contextmanager
+def _sender_key_bound(key: Optional[str]) -> Any:
+    token = _TURN_SENDER.set(key)
     try:
         yield
     finally:
@@ -972,6 +975,11 @@ class GoogleChatAdapter(BasePlatformAdapter):
             await super()._process_message_background(event, session_key)
 
     def claim_admission_turn(self, event: MessageEvent, raw_message: Any) -> Any:
+        # Relay messages may have no message name. Only a restored native input's
+        # source identifies the asker; viewer submissions reuse the session source.
+        if raw_message is None and event._restored_native_input:
+            user = (event.source.user_id or "").strip().lower()
+            return _sender_key_bound(user if "@" in user and not user.startswith("users/") else "")
         return _turn_sender_bound(raw_message)
 
     @contextlib.contextmanager

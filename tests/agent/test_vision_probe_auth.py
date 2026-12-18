@@ -84,6 +84,22 @@ def test_vision_probe_uses_supplied_snapshot_after_live_edit():
     _assert_vision_requests(saved, url, "example-first")
 
 
+@pytest.mark.parametrize("port,key", [(19134, "current-example"), (19135, None)])
+def test_vision_probe_skips_disabled_legacy_twin(port, key):
+    url = f"http://127.0.0.1:{port}/v1"
+    row = {"name": "studio", "base_url": url}
+    save_config({
+        "model": {"provider": "custom:studio"},
+        "custom_providers": [
+            {**row, "enabled": False, "api_key": "retired-example"},
+            {**row, "api_key": key} if key else row,
+        ],
+    })
+    saved = load_config()
+    _assert_vision_requests(saved, url, key)
+    assert saved["custom_providers"][0]["enabled"] is False
+
+
 def _assert_vision_requests(saved, url, key):
     seen = []
     expected = f"Bearer {key}" if key else None

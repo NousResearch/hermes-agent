@@ -123,7 +123,11 @@ is ever typed as browser input.
 ## Managing what's saved
 
 - **Desktop → Settings → Passwords & Logins**: everything saved, the detected
-  password managers with Unlock/Lock, Add, Remove.
+  password managers with Unlock/Lock, Add, Remove. A manager unlocked here locks
+  again after 30 minutes without a login being used (opening this page does not
+  count), and shortly after you quit Hermes Desktop, even though the gateway keeps
+  running in the background. While another Hermes app or Webapp tab is still
+  connected to the same gateway, only the 30-minute limit applies.
 - **CLI**: `hermes vault list`, `hermes vault add`, `hermes vault rm <handle>`,
   `hermes vault sources`, `hermes vault key`.
 

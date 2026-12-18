@@ -490,4 +490,40 @@ describe('VaultSettings', () => {
     await waitFor(() => expect(screen.getByRole('switch', { name: '1Password' })).toBeTruthy())
     expect(requestGateway.mock.calls.filter(([method]) => method === 'vault.sources')).toHaveLength(2)
   })
+
+  it('shows a manager the backend locked on its own without reopening the page', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      let unlocked = true
+      requestGateway.mockImplementation(async (method: string) =>
+        method === 'vault.sources'
+          ? {
+              sources: [
+                {
+                  name: 'bitwarden',
+                  display_name: 'Bitwarden',
+                  enabled: true,
+                  needs_unlock: true,
+                  unlocked,
+                  installed: true
+                }
+              ]
+            }
+          : { items: unlocked ? [{ ...LOGIN_ITEM, id: 'bw:1', label: 'From Bitwarden', backend: 'bitwarden' }] : [] }
+      )
+      renderVault()
+      await screen.findByText('Unlocked')
+      await screen.findByText('From Bitwarden')
+
+      unlocked = false
+      await act(() => vi.advanceTimersByTimeAsync(31_000))
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Unlock' })).toBeTruthy())
+      // Its logins leave the list too: the vault no longer reads them.
+      await waitFor(() => expect(screen.queryByText('From Bitwarden')).toBeNull())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

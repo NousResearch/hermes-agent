@@ -49,15 +49,18 @@ _profile_scoped = _registry.profile_scoped
 @_profile_scoped
 def _(rid, params: dict) -> dict:
     """Metadata-only listing across every enabled backend (local + unlocked password managers).
-    Each item carries ``backend``; locked managers contribute nothing (see vault.sources)."""
+    Each item carries ``backend``; locked managers contribute nothing (see vault.sources). Showing the
+    list is not a use of the manager: it never postpones the idle lock."""
     try:
         from agent.vault_backends import enabled_backends
+        from agent.vault_backends.unlock import browsing
 
         items = []
-        for backend in enabled_backends():
-            if backend.needs_unlock and not backend.is_unlocked():
-                continue
-            items.extend({**meta.to_dict(), "backend": backend.name} for meta in backend.list_items())
+        with browsing():
+            for backend in enabled_backends():
+                if backend.needs_unlock and not backend.is_unlocked():
+                    continue
+                items.extend({**meta.to_dict(), "backend": backend.name} for meta in backend.list_items())
         return _ok(rid, {"items": items})
     except Exception as e:
         return _err(rid, 5095, str(e))
@@ -110,8 +113,10 @@ def _(rid, params: dict) -> dict:
 @method("vault.unlock")
 @_profile_scoped
 def _(rid, params: dict) -> dict:
-    """Unlock a manager with the master password typed in the Settings dialog (consumed by the CLI on stdin)."""
+    """Unlock a manager with the master password typed in the Settings dialog (consumed by the CLI on stdin).
+    The app owns this unlock: it ends when the last client leaves (``app_vault_lock.py``)."""
     from agent.vault_backends import enabled_backends
+    from agent.vault_backends.unlock import owned_by_app
 
     name = str(params.get("name") or "")
     password = str(params.get("password") or "")
@@ -121,7 +126,8 @@ def _(rid, params: dict) -> dict:
     if not password:
         return _err(rid, 5095, "master password is required")
     try:
-        backend.unlock(password)  # type: ignore[attr-defined]
+        with owned_by_app():
+            backend.unlock(password)  # type: ignore[attr-defined]
     except Exception as e:
         return _err(rid, 5095, str(e).replace(password, "[REDACTED]"))
     finally:

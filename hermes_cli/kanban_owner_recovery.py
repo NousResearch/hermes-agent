@@ -224,6 +224,24 @@ def reclaim_error(conn, task_id, claim_lock) -> str:
     return f"stale_lock={claim_lock}" + (f" [{note}]" if note else "")
 
 
+def _proven_mcp_startup_loss(conn, task_id, lost, claim_lock):
+    from agent.managed_worker import MCP_DISCOVERY_TIMEOUT
+
+    if lost.get("reason") != MCP_DISCOVERY_TIMEOUT or lost.get("bound") is not True:
+        return False
+    bound = _latest_run_event(conn, task_id, "worker_bound")
+    pid = lost.get("pid")
+    if not (type(pid) is int and pid > 0 and type(bound.get("pid")) is int
+            and bound["pid"] == pid and isinstance(claim_lock, str)
+            and bound.get("claim_lock") == lost.get("claim_lock") == claim_lock):
+        return False
+    # A result contradicts a startup-only loss, even if its payload cannot be read.
+    return conn.execute(
+        "SELECT 1 FROM task_events e JOIN tasks t ON t.current_run_id=e.run_id "
+        "WHERE t.id=? AND e.task_id=t.id AND e.kind='worker_result' LIMIT 1", (task_id,),
+    ).fetchone() is None
+
+
 def apply_attempt_note(conn, task_id, pid, dead) -> None:
     """Fold the owner's own record of how the attempt ended into ONE dead worker's booking.
 
@@ -239,6 +257,9 @@ def apply_attempt_note(conn, task_id, pid, dead) -> None:
     dead.event_payload["attempt_note"] = note
     if lost:
         dead.event_payload["worker_lost"] = lost
+        if not (dead.rate_limited or dead.terminal_provider) and _proven_mcp_startup_loss(
+                conn, task_id, lost, dead.event_payload.get("claimer")):
+            dead.event_payload["infrastructure"] = True
         if dead.protocol_violation:
             from hermes_cli.kanban_db_dispatch import _PROTOCOL_VIOLATION_ERROR
             dead.protocol_violation = False

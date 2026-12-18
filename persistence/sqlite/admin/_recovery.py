@@ -1062,10 +1062,10 @@ def _recover_via_lost_and_found(
     sqlite3_bin = find_sqlite3_cli()
     if sqlite3_bin is None:
         refusal = find_sqlite3_cli_refusal()
-        if refusal.get("reason") == "wal_reset_vulnerable":
+        if refusal.get("detail"):
             raise SessionRecoverySourceError(
                 "Partial recovery requires a page-level salvage shell, but "
-                "the only sqlite3 CLI on PATH is not safe to use for it: it "
+                "the only sqlite3 CLI on PATH cannot be used for it: it "
                 + refusal["detail"]
                 + ". The readable table schemas for: "
                 + ", ".join(missing_required)

@@ -35,7 +35,7 @@ import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import { $widthClass } from './breakpoints'
 import { PageStickyBar } from './page-header'
 import { usePortalZoneHeader } from './portal-conversation-header'
-import { classifyPortalZone, isPortalZoneStripless } from './portal-zone-stripless'
+import { $portalConversationZones, classifyPortalZone, isPortalZoneStripless } from './portal-zone-stripless'
 
 // The contrib controller installs this at boot; TreeGroup alone draws only the shared strip.
 beforeAll(() => provideZoneHeader(usePortalZoneHeader))
@@ -1102,6 +1102,142 @@ it('Simple mode: a page or plugin workspace tab keeps the right-sidebar toggle i
     }
   } finally {
     act(() => disposeExtra.forEach(dispose => dispose()))
+    dispose()
+  }
+})
+
+it('Simple mode: one unsplit conversation keeps the floating toggle and draws no bar', () => {
+  const dispose = panes()
+  const main = group(['workspace'], { id: 'grp-main' })
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+  $layoutTree.set(main)
+
+  try {
+    const { container } = renderZone(main)
+
+    expect(header(container)).toBeNull()
+    expect(container.querySelector('[data-zone-tabstrip]')).toBeNull()
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-simple-stacked-tools"]')).toBeNull()
+  } finally {
+    $layoutTree.set(null)
+    dispose()
+  }
+})
+
+it('Simple mode: both panes of a split chat show their closeable tab; the window toggles stay top-right only', () => {
+  const dispose = panes()
+  const disposeTile = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: 'session-tile:split',
+    render: () => null,
+    title: 'Split chat'
+  })
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+
+  const left = group(['workspace'], { active: 'workspace', id: 'grp-left' })
+  const right = group(['session-tile:split'], { active: 'session-tile:split', id: 'grp-right' })
+  $layoutTree.set(split('row', [left, right]))
+
+  try {
+    const leftView = renderZone(left)
+
+    expect(header(leftView.container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(leftView.container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
+    expect(leftView.container.querySelector('[data-slot="pane-tab-close"]')).not.toBeNull()
+    // Window-level controls belong to the top-right chat panel only.
+    expect(leftView.container.querySelector('[data-slot="portal-simple-stacked-tools"]')).toBeNull()
+    expect(leftView.container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
+    leftView.unmount()
+
+    const rightView = renderZone(right)
+
+    expect(header(rightView.container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(rightView.container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /Split chat/ })).toBeTruthy()
+    expect(rightView.container.querySelector('[data-slot="pane-tab-close"]')).not.toBeNull()
+    expect(rightView.container.querySelector('[data-slot="portal-simple-stacked-tools"]')).not.toBeNull()
+  } finally {
+    $layoutTree.set(null)
+    disposeTile()
+    dispose()
+  }
+})
+
+it('Engineer mode: a row of split chats plus a stacked right column renders the top-bar controls only top-right', () => {
+  const dispose = panes()
+  const disposeTiles = registry.registerMany([
+    { area: 'panes', data: { placement: 'main' }, id: 'session-tile:top-right', render: () => null, title: 'Top right' },
+    { area: 'panes', data: { placement: 'main' }, id: 'session-tile:bottom-right', render: () => null, title: 'Bottom right' }
+  ])
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  const left = group(['workspace'], { active: 'workspace', id: 'grp-left' })
+  const topRight = group(['session-tile:top-right'], { active: 'session-tile:top-right', id: 'grp-top-right' })
+  const bottomRight = group(['session-tile:bottom-right'], {
+    active: 'session-tile:bottom-right',
+    id: 'grp-bottom-right'
+  })
+  $layoutTree.set(split('row', [left, split('column', [topRight, bottomRight])]))
+
+  try {
+    const leftView = renderZone(left)
+    expect(leftView.container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
+    expect(leftView.container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    leftView.unmount()
+
+    const topView = renderZone(topRight)
+    expect(topView.container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
+    expect(topView.container.querySelector('[data-slot="portal-chats-toggle"]')).not.toBeNull()
+    topView.unmount()
+
+    const bottomView = renderZone(bottomRight)
+    // The bottom-right zone is not the window's top-right corner even though it
+    // is last in reading order — its header must not duplicate the window controls.
+    expect(bottomView.container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
+    expect(bottomView.container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+  } finally {
+    $layoutTree.set(null)
+    disposeTiles()
+    dispose()
+  }
+})
+
+it('keeps the conversation-zone summary identical across sash-drag weight rewrites (no pane re-render churn)', () => {
+  const dispose = panes()
+  const disposeTile = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: 'session-tile:split',
+    render: () => null,
+    title: 'Split chat'
+  })
+  $shellChoice.set(true)
+
+  const left = group(['workspace'], { active: 'workspace', id: 'grp-left' })
+  const right = group(['session-tile:split'], { active: 'session-tile:split', id: 'grp-right' })
+
+  try {
+    $layoutTree.set(split('row', [left, right], [1, 1], 'root'))
+    const before = $portalConversationZones.get()
+
+    expect(before.count).toBe(2)
+    expect(before.leadingId).toBe('grp-left')
+    expect(before.trailingId).toBe('grp-right')
+
+    // A sash drag rewrites only `weights` (fresh nodes, same ids/panes): the summary
+    // must come back as the very same object or every zone would re-render on each frame.
+    $layoutTree.set(split('row', [left, right], [3, 1], 'root'))
+
+    expect($portalConversationZones.get()).toBe(before)
+  } finally {
+    $layoutTree.set(null)
+    disposeTile()
     dispose()
   }
 })

@@ -49,10 +49,14 @@ def legacy_store(path: Path) -> Path:
 
 
 def damage_legacy_trigram(path: Path) -> None:
-    """Change the index's own copy of one row, so the index no longer matches it."""
+    """Change one message and the trigram index's own copy of it, but not the index: the copy still agrees with
+    the message, and the index no longer matches either, as on the July stores."""
     with sqlite3.connect(path) as conn:
+        conn.executescript("".join(f"DROP TRIGGER IF EXISTS {name};" for name in _FTS_TRIGGERS))
+        conn.execute("UPDATE messages SET content = 'text the index never saw' WHERE id = (SELECT min(id) FROM messages)")
         conn.execute("UPDATE messages_fts_trigram_content SET c0 = 'text the index never saw' "
                      "WHERE id = (SELECT min(id) FROM messages_fts_trigram_content)")
+        conn.executescript(LEGACY_FTS_SQL + LEGACY_FTS_TRIGRAM_SQL)
 
 
 def damage_index_blob(path: Path, table: str = "messages_fts_trigram") -> None:
@@ -98,7 +102,8 @@ def test_rebuilds_an_index_that_keeps_its_own_copy_of_the_text(tmp_path):
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT count(*) FROM messages").fetchone()[0] == 30
         assert conn.execute("SELECT count(*) FROM messages_fts_trigram WHERE messages_fts_trigram MATCH 'zebra'"
-                            ).fetchone()[0] == 29
+                            ).fetchone()[0] == conn.execute(
+            "SELECT count(*) FROM messages WHERE content LIKE '%zebra%'").fetchone()[0] == 29
 
 
 def test_rebuilds_an_external_content_index_from_its_source(tmp_path):
@@ -168,7 +173,7 @@ def test_a_connection_open_across_the_rebuild_searches_and_writes_after_it(tmp_p
 
         SQLiteStoreAdmin(path, read_only=False).rebuild_fts_index("messages_fts_trigram", budget_s=15.0)
 
-        assert other.execute(match).fetchone()[0] == 29  # rebuilt from the index's own copy of the text
+        assert other.execute(match).fetchone()[0] == 29  # the rebuilt index agrees with the messages again
         other.execute("INSERT INTO messages (session_id, role, content, timestamp) "
                       "VALUES ('s1', 'user', 'one more zebra', 99)")
         assert other.execute(match).fetchone()[0] == 30

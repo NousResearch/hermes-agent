@@ -79,8 +79,8 @@ def _newest_mtime_ns(paths) -> int | None:
     return max((m for m in map(_watcher_mtime_ns, paths) if m is not None), default=None)
 
 
-def _rebuild_fts_index_locked(conn: sqlite3.Connection, name: str, budget_s: float) -> float:
-    """The body of :meth:`DoctorAdmin.rebuild_fts_index`; the caller holds the writer's lock and the rebuild authority."""
+def _check_rebuild_target(conn: sqlite3.Connection, name: str) -> None:
+    """Refuse a name that is not one of the store's search indexes, and an index the store's own recovery owns."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? AND sql LIKE 'CREATE VIRTUAL TABLE%fts5%'",
                     (name,)).fetchone() is None:
         raise ValueError(f"{name} is not a search index of this store")
@@ -88,23 +88,32 @@ def _rebuild_fts_index_locked(conn: sqlite3.Connection, name: str, budget_s: flo
     if has_meta and conn.execute("SELECT 1 FROM state_meta WHERE key IN (?, 'fts_rebuild_high_water', 'fts_rebuild_progress')",
                                  (FTS_STALE_KEY,)).fetchone():
         raise StoreContention("the store's own search index recovery is pending")
-    busy_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
-    conn.execute(f"PRAGMA busy_timeout={int(_FTS_INDEX_REBUILD_BUSY_S * 1000)}")
+
+
+def _rebuild_fts_index_locked(conn: sqlite3.Connection, name: str, budget_s: float) -> float:
+    """The body of :meth:`DoctorAdmin.rebuild_fts_index`; the caller holds the writer's lock and the rebuild authority.
+    The budget starts here and covers the wait for the write lock, the rebuild and the commit."""
+    budget_s = max(0.0, budget_s)
     started = time.monotonic()
-    deadline = started + max(0.0, budget_s)
-    # The rebuild holds the write lock until it commits; past the budget it stops and rolls back.
+    deadline = started + budget_s
+    busy_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    conn.execute(f"PRAGMA busy_timeout={int(min(_FTS_INDEX_REBUILD_BUSY_S, budget_s) * 1000)}")
     conn.set_progress_handler(lambda: time.monotonic() >= deadline, _FTS_INDEX_REBUILD_PROGRESS_OPS)
+    too_slow = TimeoutError(f"rebuilding {name} needs more than {budget_s:g}s; rolled back")
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            _check_rebuild_target(conn, name)  # inside the write transaction, so no other writer can change it first
             conn.execute(f"INSERT INTO {name}({name}) VALUES('rebuild')")
+            if time.monotonic() >= deadline:
+                raise too_slow
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
     except sqlite3.OperationalError as exc:
         if time.monotonic() >= deadline and "interrupt" in str(exc).lower():
-            raise TimeoutError(f"rebuilding {name} needs more than {budget_s:g}s; rolled back") from exc
+            raise too_slow from exc
         raise
     finally:
         conn.set_progress_handler(None, 0)
@@ -214,8 +223,9 @@ class DoctorAdmin(AdminFile):
         """
         return self.integrity_findings(deadline_s=deadline_s, limit=1)[0]
 
-    def integrity_findings(self, *, deadline_s: Optional[float] = None, limit: int = 100) -> tuple[str, ...]:
-        """``integrity_check`` with up to ``limit`` complaints, one entry each (``quick_check(limit)``). Never raises."""
+    def integrity_findings(self, *, deadline_s: Optional[float] = None, limit: int = 100, quick: bool = True) -> tuple[str, ...]:
+        """``integrity_check`` with up to ``limit`` complaints, one entry each. ``quick=False`` runs the full
+        ``PRAGMA integrity_check``, which also compares every index with its table. Never raises."""
         path = self.db_path
         if not path.exists():
             return ("absent",)
@@ -230,7 +240,8 @@ class DoctorAdmin(AdminFile):
 
             with closing(connect_tracked(str(path), tracking_path=path)) as conn:
                 _install_integrity_check_lease(conn, phase=_INTEGRITY_CHECK_LEASE_PHASE, deadline_at=deadline_at)
-                rows = conn.execute(f"PRAGMA quick_check({max(1, int(limit))})").fetchall()
+                pragma = "quick_check" if quick else "integrity_check"
+                rows = conn.execute(f"PRAGMA {pragma}({max(1, int(limit))})").fetchall()
         except Exception as exc:  # health: allow BLE001 -- every failure is reported as a string; the check never raises
             if (deadline_at is not None and isinstance(exc, sqlite3.OperationalError)
                     and "interrupt" in str(exc).lower()):
@@ -245,11 +256,11 @@ class DoctorAdmin(AdminFile):
         from its source. Admitted like every full rebuild (``fts_rebuild_admission``), and refused while the store's
         own recovery owns the index: the stale breadcrumb, or the deferred backfill's markers."""
         with self._writer("rebuild_fts_index") as holder:
-            holder._raise_if_db_corrupt()
             with fts_rebuild_admission(holder.db_path) as admitted:
                 if not admitted:
                     raise StoreContention(f"another process holds the search index rebuild authority for {self.db_path}")
                 with holder._lock:
+                    holder._raise_if_db_corrupt(storage=True)
                     holder._raise_if_db_replaced()
                     conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
                     return _rebuild_fts_index_locked(conn, name, budget_s)

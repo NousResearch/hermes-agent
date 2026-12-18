@@ -138,10 +138,13 @@ def is_fts_scoped_corruption_error(exc_or_str) -> bool:
     return any(marker in text for marker in _DB_CORRUPTION_MARKERS)
 
 
-# How an integrity check reports a damaged FTS5 index: the table's own verdict, or the index blob it could not read.
+# How an integrity check reports a damaged FTS5 index: the table's own verdict, the index blob it could not read,
+# or the checksum of its postings.
 _FTS_INDEX_FINDING_RE = re.compile(
-    r'(?:malformed inverted index for FTS5 table \w+\.|fts5: corruption found reading blob -?\d+ from table ")'
-    r'(messages_fts\w*)"?'
+    r'(?:malformed inverted index for FTS5 table \w+\.'
+    r'|fts5: corruption found reading blob -?\d+ from table "'
+    r'|fts5: checksum mismatch for table ")'
+    r'(messages_fts(?:_trigram)?)"?'
 )
 
 

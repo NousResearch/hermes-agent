@@ -328,11 +328,12 @@ def _unclean_exit_evidence(sentinel: Optional[dict[str, Any]], home: Optional[Pa
 # Bound on the deferred post-connect scan: a pathological store cannot pin its thread forever.
 STATE_DB_INTEGRITY_DEADLINE_S = 1800.0
 
-# A search index rebuild holds the store's write lock until it commits, and writers wait 20 s for that lock
-# (StoreHolder._WRITE_PATIENCE_S), so the rebuild stops and rolls back at 15 s.
-FTS_SELF_REPAIR_BUDGET_S = 15.0
+# A search index rebuild holds the store's write lock until it commits. The delivery ledger waits 10 s for that lock
+# (LEDGER_PATIENCE_S), and a send it could not record may be sent again after a restart, so the rebuild stops and
+# rolls back at 8 s.
+FTS_SELF_REPAIR_BUDGET_S = 8.0
 # A larger store cannot rebuild inside that budget (a hosted agent took 6.3 s for 218 MB), so it is not tried.
-FTS_SELF_REPAIR_MAX_BYTES = 512 << 20
+FTS_SELF_REPAIR_MAX_BYTES = 256 << 20
 
 
 def check_state_db_integrity(home: Optional[Path] = None, *, deadline_s: Optional[float] = None) -> str:
@@ -546,13 +547,18 @@ def _search_index_rebuild_refusal(admin, path: Path, deadline_s: Optional[float]
     """Why the damaged search indexes must not be rebuilt in place now, or None; and the indexes the check names."""
     from storage_errors import fts_index_in_finding
 
-    size = path.stat().st_size
+    size = admin.logical_size_bytes()
+    if size is None:
+        return "its size could not be read", []
     if size > FTS_SELF_REPAIR_MAX_BYTES:
         return f"{size >> 20} MB is too large to rebuild while Hermes runs", []
-    stale = admin.deleted_sidecar_holders() + [h for h in admin.foreign_holders() if h[0] <= 0]
-    if stale:
-        return f"a process may hold an older copy of the file ({stale})", []
-    findings = admin.integrity_findings(deadline_s=deadline_s)
+    # Another process may keep the current file open, as the dashboard does; anything else it holds may be an
+    # older copy of the file, and a scan that cannot tell counts as such.
+    current = {os.path.realpath(f"{path}{suffix}") for suffix in ("", "-wal", "-shm")}
+    other = admin.deleted_sidecar_holders() + [h for h in admin.foreign_holders() if h[1] not in current]
+    if other:
+        return f"a process may hold an older copy of the file ({other})", []
+    findings = admin.integrity_findings(deadline_s=deadline_s, quick=False)
     other = next((finding for finding in findings if fts_index_in_finding(finding) is None), None)
     if other is not None:
         return f"the check also finds {other}", []
@@ -577,10 +583,14 @@ def _rebuild_damaged_search_index(verdict: str, *, home: Optional[Path], deadlin
 
         scope = profile_scope(home=_home_path(home))
         path = store_location(scope)
-        admin = open_store_admin(scope, read_only=False)
-        if path is None or isinstance(admin, AdminUnsupported):
+        # Everything before the rebuild reads through a read-only handle, which never opens the store's writer.
+        reader, admin = open_store_admin(scope), open_store_admin(scope, read_only=False)
+        if path is None or isinstance(reader, AdminUnsupported) or isinstance(admin, AdminUnsupported):
             return
-        refusal, indexes = _search_index_rebuild_refusal(admin, path, deadline_s)
+        identity = (path.stat().st_dev, path.stat().st_ino)
+        refusal, indexes = _search_index_rebuild_refusal(reader, path, deadline_s)
+        if refusal is None and (path.stat().st_dev, path.stat().st_ino) != identity:
+            refusal = "the file was replaced while it was checked"
         if refusal is not None:
             record["result"] = f"not rebuilt: {refusal}"
             logger.warning("state.db search index %s not rebuilt: %s", first, refusal)
@@ -588,20 +598,24 @@ def _rebuild_damaged_search_index(verdict: str, *, home: Optional[Path], deadlin
         record["indexes"] = indexes
         names = ", ".join(indexes)
         logger.warning("state.db search index %s is damaged and nothing else is; rebuilding it in place", names)
-        started = time.monotonic()
-        try:
-            for index in indexes:
+        started, rebuilt, failure = time.monotonic(), [], None
+        for index in indexes:
+            try:
                 admin.rebuild_fts_index(index, budget_s=FTS_SELF_REPAIR_BUDGET_S - (time.monotonic() - started))
-        except Exception as exc:  # health: allow BLE001 -- the deferred scan never raises; the refusal is logged
-            record["seconds"] = round(time.monotonic() - started, 1)
-            record["result"] = f"not rebuilt: {exc}"
-            logger.error("state.db search index %s not rebuilt after %.1fs: %s", names, record["seconds"], exc)
-            return
+            except Exception as exc:  # health: allow BLE001 -- the deferred scan never raises; the refusal is logged
+                failure = exc
+                logger.error("state.db search index %s not rebuilt after %.1fs: %s", index,
+                             time.monotonic() - started, exc)
+                break
+            rebuilt.append(index)
         record["seconds"] = round(time.monotonic() - started, 1)
-        record["result"] = "rebuilt"
-        after = record["state_db_integrity"] = check_state_db_integrity(home=home, deadline_s=deadline_s)
-        (logger.warning if after == "ok" else logger.error)(
-            "state.db search index %s rebuilt in %.1fs; integrity check now: %s", names, record["seconds"], after)
+        record["rebuilt"] = rebuilt
+        record["result"] = "rebuilt" if failure is None else f"not rebuilt: {failure}"
+        if rebuilt:
+            after = record["state_db_integrity"] = check_state_db_integrity(home=home, deadline_s=deadline_s)
+            (logger.warning if after == "ok" else logger.error)(
+                "state.db search index %s rebuilt in %.1fs; integrity check now: %s", ", ".join(rebuilt),
+                record["seconds"], after)
     except Exception as exc:  # health: allow BLE001 -- the deferred scan never raises
         record["result"] = f"not rebuilt: {exc}"
         logger.warning("state.db search index %s not rebuilt: %s", first, exc)

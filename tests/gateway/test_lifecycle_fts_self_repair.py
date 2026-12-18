@@ -7,6 +7,7 @@ inside the writers' lock patience, or a rebuild that runs past its budget leaves
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 from pathlib import Path
 
@@ -22,6 +23,9 @@ from tests.persistence_sqlite.admin.test_fts_index_rebuild import (
 )
 
 _LOGGER = "gateway.lifecycle_ledger"
+
+# The deferred check only scans a WAL store.
+pytestmark = pytest.mark.requires_wal
 
 
 @pytest.fixture(autouse=True)
@@ -149,13 +153,26 @@ def test_a_rebuild_past_its_budget_is_rolled_back_and_logged(tmp_path, monkeypat
     assert quick_check(path) == [LEGACY_FINDING]
 
 
-def test_a_holder_scan_that_cannot_rule_out_an_older_copy_keeps_the_store_as_it_was(tmp_path, monkeypatch):
-    monkeypatch.setattr(doctor, "foreign_state_db_holders", lambda path: [(-1, "open-file scan failed")])
+@pytest.mark.parametrize("holder", ["open-file scan failed", "{path} (deleted)", "uninspectable holder: hermes"])
+def test_a_holder_that_may_keep_an_older_copy_keeps_the_store_as_it_was(tmp_path, monkeypatch, holder):
     path = legacy_store(tmp_path / "state.db")
     damage_legacy_trigram(path)
+    monkeypatch.setattr(doctor, "foreign_state_db_holders",
+                        lambda _: [(-1 if "scan" in holder else 4242, holder.format(path=os.path.realpath(path)))])
 
     _run(tmp_path)
 
     [record] = _rebuild_records(tmp_path)
     assert record["result"].startswith("not rebuilt: a process may hold an older copy of the file")
     assert quick_check(path) == [LEGACY_FINDING]
+
+
+def test_another_process_holding_the_current_file_does_not_stop_the_rebuild(tmp_path, monkeypatch):
+    path = legacy_store(tmp_path / "state.db")
+    damage_legacy_trigram(path)
+    monkeypatch.setattr(doctor, "foreign_state_db_holders", lambda _: [(4242, os.path.realpath(path))])
+
+    _run(tmp_path)
+
+    assert [r["result"] for r in _rebuild_records(tmp_path)] == ["rebuilt"]
+    assert quick_check(path) == ["ok"]

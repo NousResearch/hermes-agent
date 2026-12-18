@@ -111,12 +111,12 @@ class StoreAdmin(Protocol):
         """The integrity check's answer, ``"ok"`` for a sound file."""
         ...
 
-    def integrity_findings(self, *, deadline_s: Optional[float] = None, limit: int = 100) -> tuple[str, ...]:
-        """Every problem the integrity check reports, up to ``limit``: ``("ok",)`` for a sound file, else one entry per problem, or the single answer ``integrity_check`` gives when the check could not run or finish."""
+    def integrity_findings(self, *, deadline_s: Optional[float] = None, limit: int = 100, quick: bool = True) -> tuple[str, ...]:
+        """Every problem the integrity check reports, up to ``limit``: ``("ok",)`` for a sound file, else one entry per problem, or the single answer ``integrity_check`` gives when the check could not run or finish. ``quick=False`` also compares every index with its table."""
         ...
 
     def rebuild_fts_index(self, name: str, *, budget_s: float) -> float:
-        """Rebuild the search index ``name`` in place from its stored text in one write transaction; returns the seconds it took. Rolled back with ``TimeoutError`` when it would take longer than ``budget_s``. ``StoreContention`` when another process holds the rebuild authority or the write lock, or when the store's own search index recovery is pending; ``ValueError`` when ``name`` is not a search index of the file."""
+        """Rebuild the search index ``name`` in place from its stored text in one write transaction; returns the seconds it took. Rolled back with ``TimeoutError`` when it would take longer than ``budget_s``. ``StoreContention`` when another process holds the rebuild authority or the write lock, or when the store's own search index recovery is pending; ``CorruptStoreError`` when the store is latched corrupt; ``ValueError`` when ``name`` is not a search index of the file."""
         ...
 
     def journal_mode(self) -> Optional[str]:

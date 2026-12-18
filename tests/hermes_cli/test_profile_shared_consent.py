@@ -211,6 +211,7 @@ def test_failed_force_update_keeps_recipient_choices(profile_env, tmp_path, monk
     src = _dist_source(tmp_path, [])
     target = install_distribution(str(src)).target_dir
     (target / "config.yaml").write_text("command_allowlist: [git push]\n", encoding="utf-8")
+    before = (target / "config.yaml").read_bytes()
     _write_source(src, ["command_allowlist"])
     (src / "SOUL.md").write_text("v2", encoding="utf-8")
     write_manifest(src, DistributionManifest(name="shared", distribution_owned=["config.yaml", "SOUL.md"]))
@@ -225,3 +226,4 @@ def test_failed_force_update_keeps_recipient_choices(profile_env, tmp_path, monk
     with pytest.raises(PermissionError, match="persona locked"):
         update_distribution("shared", force_config=True)
     assert _consent(target)["command_allowlist"] == ["git push"]
+    assert (target / "config.yaml").read_bytes() == before

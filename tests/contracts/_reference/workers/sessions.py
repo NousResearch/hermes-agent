@@ -19,6 +19,7 @@ from persistence.core.fences import AuthorityEpoch, ExecutionGeneration
 from persistence.core.context import ProfileScope
 from persistence.core.identity import JsonValue, MessageId, SessionId
 from persistence.workers.executions import WorkerExecutionId
+from persistence.workers.receipts import WorkerToolDispatch
 from persistence.workers.sessions import (
     RowAnnotation,
     ToolPin,
@@ -33,6 +34,7 @@ from persistence.workers.sessions import (
 from persistence.workers.vocabulary import SIDECAR_KEYS, TRANSCRIPT_BATCH_MAX, WORKER_CONSTRUCTOR_CONFIG_KEYS, WORKER_MESSAGE_FIELDS
 
 from .receipt import Handler, Step, denied, refuse, text
+from .receipts import tool_dispatch_record
 
 __all__ = ["InMemoryWorkerSessionVerbs", "append_rows", "check_rows", "new_message"]
 
@@ -343,6 +345,14 @@ def _append(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     return append_guarded(step, payload["messages"], holder)
 
 
+def _tool_dispatch(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
+    """Writes nothing: the stored receipt is the evidence ``tool_dispatches`` reads."""
+    if not isinstance(payload, dict) or set(payload) != {"tool_call_id", "tool_name"}:
+        refuse("invalid_params")
+    return {"tool_dispatch": {"session_id": step.session_id, "tool_call_id": text(payload["tool_call_id"]),
+                              "tool_name": text(payload["tool_name"]), "dispatched_at": time.time()}}
+
+
 class InMemoryWorkerSessionVerbs:
     """Host: ``InMemoryWorkerExecutionRepository`` (``_apply``)."""
 
@@ -414,3 +424,8 @@ class InMemoryWorkerSessionVerbs:
         result = self._apply("transcript.append", payload, _append, epoch=epoch, execution_id=execution_id,  # type: ignore[attr-defined]
                              session_id=session_id, generation=generation, sequence=sequence)
         return append_result(result)
+
+    def record_tool_dispatch(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, tool_call_id: str, tool_name: str) -> WorkerToolDispatch:
+        result = self._apply("tool.dispatch", {"tool_call_id": tool_call_id, "tool_name": tool_name}, _tool_dispatch, epoch=epoch,  # type: ignore[attr-defined]
+                             execution_id=execution_id, session_id=session_id, generation=generation, sequence=sequence)
+        return tool_dispatch_record(dict(result["tool_dispatch"], execution_id=execution_id, generation=generation, sequence=sequence))

@@ -274,6 +274,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     """
     # The process's async-delegation ledger belongs to the adopted execution, never a reserved child.
     binds_delegation_ledger = True
+    # Set from ``owner_requests_tool_dispatch`` (agent/tool_dispatch_evidence.py).
+    records_tool_dispatch = False
 
     def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=4 * 1024 * 1024):
         self.rpc = rpc
@@ -617,6 +619,11 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         # fresh worker re-probes check_fns and a config flip between turns silently forks the cached prefix.
         self._session(session_id)
         self._apply('session.tools', {'tool_names': pin})
+
+    def record_tool_dispatch(self, session_id, tool_call_id, tool_name):
+        """Commit, through the owner, that this call's handler is about to run; raises unless committed."""
+        self._session(session_id)
+        return self._apply('tool.dispatch', {'tool_call_id': tool_call_id, 'tool_name': tool_name})['tool_dispatch']
 
     def finish(self):
         return self._apply('execution.finish', {})

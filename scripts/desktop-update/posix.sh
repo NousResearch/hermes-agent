@@ -382,7 +382,9 @@ publish_stage() { # a long wait the orchestrator is already gating on. No poll
 publish() { # terminal event -- the page must render it before teardown
   write_status "$1" "$2"
   # Relaunch has already happened. Let the panel render success before teardown.
-  if [ -n "$UI_SERVER_PID" ] || { [ -n "$UI_PANEL_PID" ] && [ "$1" = done ]; }; then
+  if [ -n "$UI_SERVER_PID" ] && [ "$1" = done ]; then
+    sleep 1.5  # 400ms progress poll plus the 900ms exit
+  elif [ -n "$UI_SERVER_PID" ] || { [ -n "$UI_PANEL_PID" ] && [ "$1" = done ]; }; then
     sleep 1
   fi
   [ -z "$UI_SERVER_PID" ] && notify_fallback "$1" "$2"

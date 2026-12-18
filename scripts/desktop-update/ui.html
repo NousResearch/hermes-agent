@@ -104,6 +104,7 @@
     color: var(--foreground);
   }
   body.error #loader, body.disconnected #loader { display: none; }
+  body.error canvas { display: none; }
   body.error #glyph, body.disconnected #glyph { display: flex; }
 </style>
 </head>
@@ -290,6 +291,7 @@
   function settle(state) {
     settled = true
     document.body.className = state
+    document.getElementById('loader').setAttribute('aria-hidden', 'true')
     cancelAnimationFrame(frame)
     if (document.body.hasAttribute('data-relaunch') && dots.length && !reduced?.matches) {
       exitStart = performance.now()
@@ -312,10 +314,17 @@
       const previous = [titleEl, lineEl].map(el => el.textContent)
       titleEl.textContent = 'Update complete'
       lineEl.textContent = 'Opening Hermes…'
+      // A browser page may outlive the close request. Bring the result back
+      // once the exit animation has had its window; the file panel exits.
+      if (location.protocol !== 'file:') setTimeout(() => {
+        document.body.removeAttribute('data-relaunch')
+        lineEl.textContent = 'Opening Hermes…\nYou can close this window.'
+      }, 2000)
       if (!reduced?.matches && titleEl.animate) {
         for (const [i, el] of [titleEl, lineEl].entries()) {
           const old = el.cloneNode(false)
           old.removeAttribute('id')
+          old.setAttribute('aria-hidden', 'true')
           old.textContent = previous[i]
           Object.assign(old.style, { position: 'absolute', top: `${el.offsetTop}px`, whiteSpace: 'pre-line' })
           el.after(old)
@@ -364,6 +373,13 @@
       // that one polling interval was enough. Older/POSIX servers omit this
       // receipt. Apply first so a failed acknowledgement cannot hide a result.
       if (settled && typeof state.receipt === 'string' && state.receipt) {
+        if (state.status === 'done') {
+          const leave = document.body.getAnimations?.().find(a => a.animationName === 'leave')
+          if (leave) await Promise.race([
+            leave.finished.catch(() => {}),
+            new Promise(resolve => setTimeout(resolve, 1000))
+          ])
+        }
         await request(`/ack/${encodeURIComponent(state.receipt)}`, { method: 'POST' })
       }
     } catch {

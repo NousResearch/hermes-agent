@@ -1,4 +1,5 @@
 """Responses store file modes at the SQLite open boundary."""
+import os
 import sqlite3
 import stat
 from pathlib import Path
@@ -9,7 +10,7 @@ from gateway.platforms.api_server_response_store import ResponseStore
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("layout", ["new", "existing"])
+@pytest.mark.parametrize("layout", ["new", "existing", "linked"])
 def test_owner_only_before_sqlite_open(tmp_path, monkeypatch, layout):
     target = tmp_path / "responses.db"
     files = [target]
@@ -19,23 +20,89 @@ def test_owner_only_before_sqlite_open(tmp_path, monkeypatch, layout):
             path.touch()
             path.chmod(0o644)
 
+    database_path = target
+    if layout == "linked":
+        database_path = tmp_path / "profile" / "responses.db"
+        database_path.parent.mkdir()
+        database_path.symlink_to(target)
+
     connect = sqlite3.connect
     modes = []
 
     def observe(database, **kwargs):
-        if Path(database).resolve() == target.resolve():
+        if Path(database) == target.resolve():
             modes.extend(oct(stat.S_IMODE(p.stat().st_mode)) if p.exists() else None for p in files)
+        return connect(database, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", observe)
+    store = ResponseStore(db_path=str(database_path))
+    try:
+        assert store._db_path == str(database_path)
+        assert modes == ["0o600"] * len(files)
+        store.put("resp_1", {"id": "resp_1"})
+    finally:
+        store.close()
+    reopened = ResponseStore(db_path=str(database_path))
+    try:
+        assert reopened.get("resp_1") == {"id": "resp_1"}
+    finally:
+        reopened.close()
+
+
+def _assert_memory_store(target, monkeypatch):
+    connect = sqlite3.connect
+    opened = []
+
+    def observe(database, **kwargs):
+        opened.append(database)
         return connect(database, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", observe)
     store = ResponseStore(db_path=str(target))
     try:
-        assert modes == ["0o600"] * len(files)
+        assert opened == [":memory:"]
         store.put("resp_1", {"id": "resp_1"})
+        assert store.get("resp_1") == {"id": "resp_1"}
     finally:
         store.close()
-    reopened = ResponseStore(db_path=str(target))
-    try:
-        assert reopened.get("resp_1") == {"id": "resp_1"}
-    finally:
-        reopened.close()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("suffix", ["-wal", "-journal", "-shm"])
+def test_nonregular_sidecar_uses_memory(tmp_path, monkeypatch, suffix):
+    sidecar = tmp_path / f"responses.db{suffix}"
+    marker = tmp_path / "marker"
+    marker.touch()
+    mode = 0o600 if suffix == "-journal" else 0o644
+    marker.chmod(mode)
+    if suffix == "-shm":
+        sidecar.mkdir(mode=0o700)
+    else:
+        sidecar.symlink_to(marker)
+    _assert_memory_store(tmp_path / "responses.db", monkeypatch)
+    assert stat.S_IMODE(marker.stat().st_mode) == mode
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("layout", ["unchanged_mode", "missing_main"])
+def test_unconfirmed_main_still_prepares_journal(tmp_path, monkeypatch, layout):
+    target = tmp_path / "responses.db"
+    journal = tmp_path / "responses.db-journal"
+    journal.touch()
+    journal.chmod(0o644)
+    if layout == "unchanged_mode":
+        target.touch()
+        target.chmod(0o644)
+        chmod = os.chmod
+
+        def keep_main_mode(path, mode, **kwargs):
+            if path != target.resolve():
+                chmod(path, mode, **kwargs)
+
+        monkeypatch.setattr(os, "chmod", keep_main_mode)
+    else:
+        monkeypatch.setattr("gateway.platforms.api_server_response_store.secure_db_files",
+                            lambda *args, **kwargs: None)
+
+    _assert_memory_store(target, monkeypatch)
+    assert stat.S_IMODE(journal.stat().st_mode) == 0o600

@@ -65,7 +65,10 @@ class ResponseStore:
                 db_path = str(get_hermes_home() / "response_store.db")
         self._db_path: Optional[str] = db_path if db_path != ":memory:" else None
         try:
-            self._tighten_file_permissions()
+            if self._db_path and os.name != "nt":
+                # Keep the profile path for settlement, but prepare the same files SQLite opens.
+                db_path = str(Path(self._db_path).resolve())
+                self._tighten_file_permissions(Path(db_path))
             self._conn = sqlite3.connect(db_path, check_same_thread=False)
         except Exception:
             self._conn = sqlite3.connect(":memory:", check_same_thread=False)
@@ -114,13 +117,11 @@ class ResponseStore:
         from gateway.platforms.api_server_drain import to_thread  # counted: disconnect closes after it (#165801)
         return await to_thread(self.atomically, fn, *args, **kwargs)
 
-    def _tighten_file_permissions(self) -> None:
+    @staticmethod
+    def _tighten_file_permissions(path: Path) -> None:
         """Force owner-only permissions on the DB and SQLite sidecars."""
-        if not self._db_path or os.name == "nt":
-            return
         # Conversation history lives here: owner-only perms once at init, before
         # SQLite can recover a journal or copy the main file mode to new sidecars.
-        path = Path(self._db_path)
         secure_db_files(path, create_main=True, best_effort_log=logger)
         journal = path.with_name(path.name + "-journal")
         try:
@@ -130,6 +131,18 @@ class ResponseStore:
             pass
         except OSError:
             logger.debug("Failed to restrict response store journal permissions", exc_info=True)
+
+        # Finish all repairs before deciding whether disk storage is usable.
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            candidate = path.with_name(path.name + suffix)
+            try:
+                mode = candidate.lstat().st_mode
+            except FileNotFoundError:
+                if suffix:
+                    continue
+                raise
+            if not stat.S_ISREG(mode) or mode & 0o077:
+                raise PermissionError(f"Expected owner-only response store file: {candidate}")
 
     @_locked
     def get(self, response_id: str) -> Optional[dict[str, Any]]:

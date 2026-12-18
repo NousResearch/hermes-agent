@@ -4843,6 +4843,7 @@
     "rightSidebar.terminalGatewayRemovedBody",
     "rightSidebar.terminalGatewayTooOldBody",
     "rightSidebar.terminalGatewayUnresolvedBody",
+    "rightSidebar.terminalGatewayUnsupportedSurfaceBody",
     "rightSidebar.terminalHide",
     "rightSidebar.terminalNew",
     "rightSidebar.terminalNewOn",

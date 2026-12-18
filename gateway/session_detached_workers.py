@@ -221,6 +221,8 @@ async def _run_unverified_check_loop(authority, hold):
                     row = await asyncio.to_thread(_resume_row, persistence, admission)
                     if _owner_stopping(authority):
                         return
+                    if hold.get('stop_generation') == row['generation']:
+                        row['stop_generation'] = row['generation']
                     authority.detached_resume_slots[row['target_session_id']] = (row, verdict.reservation)
                     start_reserved_resume_slots(authority)
                 return
@@ -285,6 +287,9 @@ def kill_recorded(record):
 
 
 async def _resume(authority, ref, live, row, record):
+    # A Stop accepted before this generation's hold: re-latch it so the adoption path sends it.
+    if row.pop('stop_generation', None) == row['generation']:
+        authority.pending_stops[ref.session_id] = row['generation']
     authority._stamp_claim(ref, live, row)
     if await authority._run_claimed(ref, live, row, resume=record):
         await authority._drain(ref)

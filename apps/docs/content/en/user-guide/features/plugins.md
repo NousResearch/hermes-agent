@@ -450,6 +450,8 @@ hermes plugins adopt my-plugin               # track a self-cloned plugin dir (r
 hermes plugins trust-update-url my-plugin    # confirm a changed update_url after review
 ```
 
+`hermes plugins show <name>` prints the resolved issue tracker, `hermes plugins list --json` includes `issues_url`, and `hermes dump` lists enabled plugins with their issue trackers.
+
 ### Update checks and provenance
 
 Hermes records Git install source and revision in `.install-metadata.json`.

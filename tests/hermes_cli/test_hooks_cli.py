@@ -132,6 +132,24 @@ class TestHooksTest:
         assert '"action": "block"' in out
         assert '"message": "nope"' in out
 
+    def test_when_filter_decides_which_payload_fires(self, tmp_path):
+        """A ``when:`` hook runs only on a payload runtime would fire it for."""
+        log = tmp_path / "fired.log"
+        script = _hook_script(tmp_path, f"#!/usr/bin/env bash\ncat - >> {log}\necho >> {log}\n")
+        cfg = {"hooks": {"on_session_end": [{"command": str(script), "when": {"failure_class": "auth"}}]}}
+        outs = {}
+        for cls in ("rate_limit", "auth"):
+            payload = tmp_path / f"{cls}.json"
+            payload.write_text(json.dumps({"failure_class": cls}))
+            with patch("hermes_cli.config.load_config", return_value=cfg):
+                outs[cls] = _run(SimpleNamespace(
+                    hooks_action="test", event="on_session_end", for_tool=None, payload_file=str(payload),
+                ))
+        fired = [json.loads(line)["extra"]["failure_class"] for line in log.read_text().splitlines() if line]
+        assert fired == ["auth"]
+        assert "Firing 0 of 1" in outs["rate_limit"] and "skipped: when filter" in outs["rate_limit"]
+        assert "Firing 1 of 1" in outs["auth"] and "exit=0" in outs["auth"]
+
 
 # ── revoke ────────────────────────────────────────────────────────────────
 
@@ -200,6 +218,20 @@ class TestHooksDoctor:
         )
         assert "not allowlisted" in out.lower()
         assert "skipped JSON smoke test" in out
+
+    @pytest.mark.platforms("linux")
+    def test_nonmatching_when_filter_is_not_executed(self, tmp_path):
+        """The synthetic payload has no failure_class, so runtime would never spawn this hook on it."""
+        sentinel = tmp_path / "executed"
+        script = _hook_script(tmp_path, f"#!/usr/bin/env bash\ntouch {sentinel}\nprintf '{{}}\\n'\n")
+        when = {"failure_class": "auth"}
+        shell_hooks._record_approval("on_session_end", str(script), when=shell_hooks._when_key(when))
+        cfg = {"hooks": {"on_session_end": [{"command": str(script), "when": when}]}}
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            out = _run(SimpleNamespace(hooks_action="doctor"))
+        assert not sentinel.exists()
+        assert "synthetic payload does not match when: failure_class in [auth]" in out
+        assert "All shell hooks look healthy." in out
 
 
 def test_print_run_result_shows_decision_for_error_and_timeout():

@@ -46,15 +46,14 @@ def _cmd_list(_args) -> None:
         by_event: dict[str, list] = {}
         for spec in specs:
             by_event.setdefault(spec.event, []).append(spec)
-        approved = shell_hooks.allowlisted_pairs()
         print(f"Configured shell hooks ({len(specs)} total):\n")
         for event in sorted(by_event):
             print(f"  [{event}]")
             for spec in by_event[event]:
-                is_approved = (spec.event, spec.command) in approved
-                status = "✓ allowed" if is_approved else "✗ not allowlisted"
-                print(f"    - {spec.command}{_matcher_part(spec)} (timeout={spec.timeout}s, {status})")
-                entry = shell_hooks.allowlist_entry_for(spec.event, spec.command) if is_approved else None
+                entry = shell_hooks.allowlist_entry_for_spec(spec)
+                status = "✓ allowed" if entry is not None else "✗ not allowlisted"
+                print(f"    - {spec.command}{_matcher_part(spec)}{_when_part(shell_hooks, spec)} "
+                      f"(timeout={spec.timeout}s, {status})")
                 if entry and entry.get("approved_at"):
                     print(f"      approved_at: {entry['approved_at']}")
                     drift, mtime_at, mtime_now = _mtime_drift(shell_hooks, spec, entry)
@@ -78,6 +77,10 @@ def _cmd_list(_args) -> None:
 
 def _matcher_part(obj) -> str:
     return f" matcher={obj.matcher!r}" if obj.matcher else ""
+
+
+def _when_part(shell_hooks, spec) -> str:
+    return f" when={shell_hooks._when_text(spec.when)!r}" if spec.when else ""
 
 
 def _mtime_drift(shell_hooks, spec, entry) -> tuple[bool | None, str, str]:
@@ -229,10 +232,15 @@ def _cmd_test(args) -> None:
             print(f"(with matcher filter --for-tool={for_tool})")
         return
 
-    print(f"Firing {len(specs)} hook(s) for event '{event}':\n")
-    for spec in specs:
-        print(f"  → {spec.command}")
-        _print_run_result(shell_hooks.run_once(spec, payload))
+    # Runtime never spawns a hook whose ``when:`` filter rejects the payload, so neither does the test.
+    fires = [s.matches_event(payload) for s in specs]
+    print(f"Firing {sum(fires)} of {len(specs)} hook(s) for event '{event}':\n")
+    for spec, fire in zip(specs, fires):
+        print(f"  → {spec.command}{_when_part(shell_hooks, spec)}")
+        if fire:
+            _print_run_result(shell_hooks.run_once(spec, payload))
+        else:
+            print("      skipped: when filter does not match this payload (it would not fire at runtime)")
         print()
 
 
@@ -307,7 +315,7 @@ def _doctor_one(spec, shell_hooks) -> int:
         print("      ✗ script missing or not executable "
               "(chmod +x the file, or fix the path)")
     # 2. Allowlist status
-    entry = shell_hooks.allowlist_entry_for(spec.event, spec.command)
+    entry = shell_hooks.allowlist_entry_for_spec(spec)
     if entry:
         print(f"      ✓ allowlisted (approved {entry.get('approved_at', '?')})")
     else:
@@ -327,12 +335,18 @@ def _doctor_one(spec, shell_hooks) -> int:
     # 4. JSON smoke test on a synthetic payload — ONLY when already allowlisted. Otherwise doctor
     # would execute every script in a freshly-pulled config before the user reviewed it, which
     # contradicts the documented workflow ("spot newly-added hooks *before they register*").
+    payload = _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}})
     if not entry:
         print("      ℹ skipped JSON smoke test — not allowlisted yet. "
               "Approve the hook first (via TTY prompt or --accept-hooks), "
               "then re-run `hermes hooks doctor`.")
+    elif not spec.matches_event(payload):
+        # Runtime would never spawn it on this payload; test it with a matching --payload-file.
+        print(f"      ℹ skipped JSON smoke test — the synthetic payload does not match "
+              f"when: {shell_hooks._when_text(spec.when)}. Try "
+              f"`hermes hooks test {spec.event} --payload-file <matching.json>`.")
     elif shell_hooks.script_is_executable(spec.command):
-        result = shell_hooks.run_once(spec, _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}}))
+        result = shell_hooks.run_once(spec, payload)
         if result.get("timed_out"):
             problems += 1
             print(f"      ✗ timed out after {result['elapsed_seconds']}s "

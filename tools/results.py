@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
 
 from agent.model_metadata import CHARS_PER_TOKEN
+from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
@@ -765,6 +766,7 @@ class _Pageable(NamedTuple):
     lead: str = ""
     trail: str = ""
     command_output: bool = False
+    preview_lead: str = ""
 
     @property
     def content(self) -> str:
@@ -778,13 +780,20 @@ def _tool_metadata_block(fields: dict) -> str:
 
 def _pageable_tool_json(content: str, payload: dict) -> _Pageable:
     strings = [(key, value) for key, value in payload.items() if isinstance(value, str)]
-    if not strings:
-        return _Pageable(content)
-    key, text = strings[0]
+    key, text = strings[0] if strings else ("", "")
     for name, value in strings[1:]:
         if len(value) > len(text):
             key, text = name, value
-    if "\n" not in text or "\x00" in text or len(text) < len(content) / 2:
+    if not text or "\n" not in text or "\x00" in text or len(text) < len(content) / 2:
+        # No dominant text to unwrap. A clipped search_files array/map hides its
+        # pagination flags after the rows: keep them in the preview only, since
+        # the saved file must remain loadable as JSON.
+        if type(payload.get("total_count")) is int and payload.keys() & {"files", "counts", "matches"}:
+            fields = {"total_count": payload["total_count"]}
+            for flag in ("total_count_is_lower_bound", "truncated"):
+                if isinstance(payload.get(flag), bool):
+                    fields[flag] = payload[flag]
+            return _Pageable(content, preview_lead=f"{_tool_metadata_block(fields)}\n\n")
         return _Pageable(content)
     header, trailer = {"text_field": key}, {}
     for name, value in payload.items():
@@ -906,7 +915,8 @@ def _head_tail_preview(page: _Pageable, max_chars: int):
     hidden = len(output) - len(head) - len(tail)
     # Neutral on purpose: the inline fallback for a failed save reuses this preview.
     marker = f"\n[... {hidden:,} chars elided ...]\n"
-    return f"{lead}{head}{marker}{tail}", True
+    # The marker covers the missing middle; the trailing "..." stays reserved for a missing tail.
+    return f"{lead}{head}{marker}{tail}", False
 
 
 def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
@@ -997,7 +1007,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     persisted_content = page.content
     filename = _safe_result_filename(tool_use_id)
     preview, has_more = _head_tail_preview(page, config.preview_size) or generate_preview(
-        persisted_content, max_chars=config.preview_size)
+        page.preview_lead + persisted_content, max_chars=config.preview_size)
 
     def _persisted(path: str, host_suffix: str = "") -> str:
         logger.info("Persisted large tool result: %s (%s, %d chars -> %s%s)",
@@ -1124,21 +1134,6 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
 # --- Classification ---
 
 FILE_MUTATING_TOOL_NAMES = frozenset({"write_file", "patch"})
-
-
-# Tools whose interrupted/dangling execution is safe to discard because they
-# cannot mutate either external state or Hermes session state. Unknown/plugin/
-# MCP tools stay effect-capable by default.
-NO_EFFECT_TOOL_NAMES = frozenset({
-    "read_file", "search_files", "session_search", "skill_view", "skills_list",
-    "web_extract", "web_search", "vision_analyze", "browser_snapshot",
-    "browser_get_images", "browser_console", "read_terminal", "read_window_below",
-    "kanban_show", "kanban_list", "kanban_attachments",
-})
-
-
-def tool_may_have_side_effect(tool_name: str) -> bool:
-    return tool_name not in NO_EFFECT_TOOL_NAMES
 
 
 # Set by a tool that REFUSED a call the harness judged redundant (repeated identical

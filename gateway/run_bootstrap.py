@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from gateway.action_handoff import bind_restart_record
 from gateway.config import GatewayConfig
 from gateway.run_runtime_listener import exit_on_invalid_api_port
 
@@ -44,11 +45,12 @@ logger = logging.getLogger("gateway.run")
 STOP_PATH_MODULES = (
     "cron.jobs", "cron.scheduler",
     "gateway.config_loader", "gateway.drain_control", "gateway.host_rendezvous", "gateway.lifecycle_ledger",
-    "gateway.restart_loop_guard", "gateway.restart_notice", "gateway.restart_watcher_env",
-    "gateway.restart_when_idle", "gateway.run_api", "gateway.session_acp_lifecycle",
+    "gateway.restart_ack", "gateway.restart_launch", "gateway.restart_loop_guard", "gateway.restart_notice",
+    "gateway.restart_watcher_env", "gateway.restart_when_idle", "gateway.run_api", "gateway.session_acp_lifecycle",
     "gateway.session_hosted_service", "gateway.session_llm_oneshot", "gateway.shutdown_flush", "gateway.status",
     "gateway.stuck_loop_counts",
     "hermes_cli._launchers", "hermes_cli.nous_auth_keepalive", "hermes_cli.observability.shared_metrics_process",
+    "hermes_platform.resolver.windows_package",
     "persistence_assembly",
     "agent.subagents.background", "browser.session_lifecycle", "terminal_backends.environment",
     "terminal_backends.local", "terminal_backends.process_registry", "terminal_backends.lifecycle",
@@ -308,6 +310,7 @@ def _start_gateway_claim_pid_file(force: bool = False) -> bool:
     from hermes_cli.gateway_multiplex_mode import publish_pending_multiplex_decision
     publish_pending_multiplex_decision()
     _claim_host_gateway_role(force=force)
+    bind_restart_record()
     return True
 
 
@@ -966,6 +969,21 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
         return await _start_gateway_runtime(config, replace, verbosity, force, idle_exit, sessions_only)
 
 
+async def _boot_platform_baseline(config: Optional[GatewayConfig]):
+    """The launch home's platform files just before the start reads its config (none for a caller-supplied
+    config, which the platform watcher never reconciles): the runner's watcher compares against these,
+    so an edit landing during the boot that follows (MCP discovery can take minutes) is applied once it
+    runs. A failed read leaves it to the runner's own, at its start."""
+    if config is not None:
+        return None
+    from gateway.run_platform_reconcile import boot_platform_baseline
+    from gateway.run_shutdown import _log_suppressed
+    from hermes_constants import get_process_hermes_home
+    with _log_suppressed(logging.DEBUG, "boot platform baseline failed", exc_info=True):
+        return await asyncio.to_thread(boot_platform_baseline, get_process_hermes_home())
+    return None
+
+
 async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace: bool = False,
                                  verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False,
                                  sessions_only: bool = False) -> bool:
@@ -1004,6 +1022,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
 
     # Config verdicts come before the duplicate-instance guard: `--replace` must not stop a healthy
     # gateway for a launch that cannot start.
+    boot_baseline = await _boot_platform_baseline(config)  # the files as the read below sees them
     resolved_config = config if config is not None else load_gateway_config_for_runner()
     exit_on_invalid_api_port()
     # The first turn's prompt needs the host toolchain probe (five subprocess calls); start it now
@@ -1075,6 +1094,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         # ``--replace`` is explicit startup authority, not a durable reconnect policy: GatewayRunner scopes
         # it to cold adapter connects and clears it before the background reconnect watcher starts.
         runner._platform_lock_takeover_on_start = bool(replace)
+        runner._boot_platform_baseline = boot_baseline
 
         # Unexpected signals exit non-zero so service managers revive us; planned stops write a marker first.
         _signal_initiated_shutdown = [False]

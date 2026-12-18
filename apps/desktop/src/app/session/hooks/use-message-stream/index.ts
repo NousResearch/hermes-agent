@@ -38,7 +38,12 @@ import { anyTtsLeaseActive } from '@/lib/tts-lease'
 import { turnDoneNotificationBody } from '@/lib/turn-done-notification-body'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
-import { isDiskFullErrorMessage, notifyError } from '@/store/notifications'
+import {
+  DISK_FULL_NOTIFICATION_TTL_MS,
+  diskFullNotificationKey,
+  isDiskFullErrorMessage,
+  notifyError
+} from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { runtimeSessionOwner } from '@/store/session-states'
@@ -66,7 +71,7 @@ import { handleServerRequest as dispatchServerRequest } from './gateway-event/se
 import { bindReceiptUserRows } from './receipt-user-rows'
 import { currentResponseParts, mergeCurrentResponseText } from './response-parts'
 import { admitSegmentDelta, admitSegmentSeal, type SegmentCursor, type SegmentStamp } from './segment-identity'
-import { completionErrorText, delegateTaskPayloads, streamFlushFloor } from './utils'
+import { completionErrorText, delegateTaskPayloads, isContentPolicyRefusal, streamFlushFloor } from './utils'
 
 interface MessageStreamOptions {
   activeGatewayProfile?: string
@@ -165,6 +170,82 @@ function hasHighTextOverlap(left: string, right: string): boolean {
   }
 
   return previous[shorter.length] <= maxEdits
+}
+
+/** The (connection, profile) a settled turn belongs to — its own owner when the
+ *  roster knows one, else the window's backend — so its alerts are scoped to
+ *  the disk that actually holds it. */
+function settledTurnBackend(sessionId: string): { connectionId: null | string; profile: null | string } {
+  const owner = runtimeSessionOwner(sessionId)
+  const ownerConnectionId = owner && typeof owner === 'object' ? owner.connectionId : null
+  const ownerProfile = owner && typeof owner === 'object' ? owner.profile : owner
+
+  return {
+    connectionId: ownerConnectionId ?? $connection.get()?.connectionId ?? null,
+    profile: ownerProfile ?? $activeGatewayProfile.get()
+  }
+}
+
+interface SettledTurnAnnouncement {
+  connectionId: null | string
+  failure?: { error: string; partial: boolean; surface?: ErrorSurface | null }
+  failureReason?: string
+  profile: null | string
+  sessionId: string
+  status?: string
+  text: string
+}
+
+/** What a settled turn tells the user outside the window. A failed turn gets
+ *  its error alert — coalesced per backend for a full disk, since 24 failing
+ *  subagents all describe one disk — and never a "Hermes finished". A healthy
+ *  turn keeps the completion alert. A persistence / mid-turn disk-full failure
+ *  lands here as a terminal frame, not a rejected prompt.submit, so its toast
+ *  lives here too: a full disk never looks like a silent no-reply. */
+function announceSettledTurn({
+  connectionId,
+  failure,
+  failureReason,
+  profile,
+  sessionId,
+  status,
+  text
+}: SettledTurnAnnouncement): void {
+  const completionFailure = completionErrorText(renderMediaTags(text).trim(), status)
+  const failureSignal = (failure?.error || (failure ? text : '') || completionFailure || '').trim()
+  // The gateway's structured descriptor names the disk even when the sentence it
+  // carries is localized or opaque (a raw errno from the host's own locale), where
+  // the English text heuristic sees nothing.
+  const diskFull =
+    failure?.surface?.code === 'disk_full' || (Boolean(failureSignal) && isDiskFullErrorMessage(failureSignal))
+  const diskFullKey = diskFullNotificationKey(connectionId, profile)
+
+  if (diskFull) {
+    notifyError(new Error(failureSignal || 'disk_full'), translateNow('notifications.errors.diskFull'), {
+      id: diskFullKey
+    })
+  }
+
+  if (failure || completionFailure || isContentPolicyRefusal(failure, failureReason)) {
+    if (failureSignal) {
+      dispatchNativeNotification({
+        body: diskFull ? translateNow('notifications.errors.diskFull') : failureSignal,
+        ...(diskFull ? { coalesceKey: diskFullKey, coalesceTtlMs: DISK_FULL_NOTIFICATION_TTL_MS } : {}),
+        kind: 'turnError',
+        sessionId,
+        title: translateNow('notifications.native.turnErrorTitle')
+      })
+    }
+
+    return
+  }
+
+  dispatchNativeNotification({
+    body: turnDoneNotificationBody(text, translateNow('notifications.native.turnDoneBody')),
+    kind: 'turnDone',
+    sessionId,
+    title: translateNow('notifications.native.turnDoneTitle')
+  })
 }
 
 export function useMessageStream({
@@ -1205,28 +1286,15 @@ export function useMessageStream({
         }
       })
 
-      // Persistence / mid-turn disk-full failures land as a terminal frame with
-      // an error string, not a rejected prompt.submit. Toast them here so a
-      // full disk never looks like a silent no-reply. Only fire on actual
-      // failure signals — never on a healthy reply that happens to say
-      // "disk full".
-      const diskFullSignal = failure?.error || (failure ? text : '')
-
-      if (diskFullSignal && isDiskFullErrorMessage(diskFullSignal)) {
-        notifyError(new Error(diskFullSignal), translateNow('notifications.errors.diskFull'))
-      }
+      const { connectionId: ownerBackendConnectionId, profile: ownerBackendProfile } = settledTurnBackend(sessionId)
 
       scheduleSessionsRefresh()
 
       if (completedState.storedSessionId) {
-        const owner = runtimeSessionOwner(sessionId)
-        const ownerConnectionId = owner && typeof owner === 'object' ? owner.connectionId : null
-        const ownerProfile = owner && typeof owner === 'object' ? owner.profile : owner
-
         broadcastTranscriptChanged({
-          connectionId: ownerConnectionId ?? $connection.get()?.connectionId ?? null,
+          connectionId: ownerBackendConnectionId,
           messageCount: completedState.messages.length,
-          profile: ownerProfile ?? $activeGatewayProfile.get(),
+          profile: ownerBackendProfile,
           sessionId: completedState.storedSessionId
         })
       }
@@ -1239,11 +1307,14 @@ export function useMessageStream({
         void hydrateFromStoredSession(3, completedState.storedSessionId, sessionId)
       }
 
-      dispatchNativeNotification({
-        body: turnDoneNotificationBody(text, translateNow('notifications.native.turnDoneBody')),
-        kind: 'turnDone',
+      announceSettledTurn({
+        connectionId: ownerBackendConnectionId,
+        failure,
+        failureReason,
+        profile: ownerBackendProfile,
         sessionId,
-        title: translateNow('notifications.native.turnDoneTitle')
+        status,
+        text
       })
     },
     [hydrateFromStoredSession, scheduleSessionsRefresh, updateSessionState]

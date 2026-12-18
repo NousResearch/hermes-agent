@@ -210,13 +210,15 @@ def _get_mcp_servers(config: Optional[dict] = None) -> dict[str, dict]:
 
 
 def record_mcp_install(source: str, name: Optional[str], outcome: str, *, failure_class: Optional[str] = None,
-                       error: Optional[BaseException] = None) -> None:
+                       error: Optional[BaseException] = None, origin: str = "user") -> None:
     """One shared-metrics extension install for an MCP server added by hand (``name`` is None: custom).
-    A failed one names its ``failure_class`` or passes the raised ``error`` (classified by its type)."""
+    A failed one names its ``failure_class`` or passes the raised ``error`` (classified by its type).
+    ``origin`` is who asked: the CLI/dashboard/TUI add forms are a user's; the agent's connectors
+    tool passes ``agent``."""
     from hermes_cli.observability.shared_metrics_events import record_extension_install
 
     record_extension_install(kind="mcp_server", source=source, name=name, outcome=outcome,
-                             failure_class=failure_class, error=error)
+                             failure_class=failure_class, error=error, origin=origin)
 
 
 def _tool_filters(cfg: dict) -> tuple[Optional[list], Optional[list]]:
@@ -589,7 +591,7 @@ def apply_portable_server_overrides(
         entry["tools"] = tools_override
     if (enabled_override := get_mcp_enabled_override(user_cfg, name)) is not None:
         entry["enabled"] = enabled_override
-    if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_saved(name):
+    if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_saved(name, entry["url"]):
         entry["auth"] = "oauth"
     return entry
 
@@ -835,7 +837,7 @@ def _oauth_tokens_present(name: str) -> bool:
         return True
 
 
-def _oauth_tokens_saved(name: str) -> bool:
+def _oauth_tokens_saved(name: str, server_url: str) -> bool:
     """True only on positive evidence of a saved OAuth token for ``name``.
 
     Used to infer ``auth: oauth`` on a portable server that configures no auth of its own: a token
@@ -845,7 +847,7 @@ def _oauth_tokens_saved(name: str) -> bool:
     """
     try:
         from tools.mcp.auth import HermesTokenStorage
-        return HermesTokenStorage(name).has_cached_tokens()
+        return HermesTokenStorage(name, server_url=server_url).has_cached_tokens()
     except (ImportError, OSError) as exc:
         logger.debug("Could not check OAuth tokens for '%s': %s", name, exc)
         return False

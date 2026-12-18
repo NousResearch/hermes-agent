@@ -65,6 +65,23 @@ def test_no_platform_is_true():
     assert messaging_is_relay_only_or_absent([]) is True
 
 
+def test_send_only_push_is_not_messaging_ingress_across_profiles():
+    from types import SimpleNamespace
+
+    from gateway.config import Platform, PlatformConfig
+    from gateway.run_shutdown import GatewayShutdownMixin
+
+    push = _P("push")
+
+    class Runner(GatewayShutdownMixin):
+        config = SimpleNamespace(platforms={push: PlatformConfig(enabled=True)})
+        adapters = {Platform.RELAY: object(), push: object()}
+        _profile_adapters = {"live": {push: object()}}
+        _profile_failed_platforms = {"retrying": {push: object()}}
+
+    assert Runner()._scale_to_zero_active_messaging_platforms() == [Platform.RELAY]
+
+
 def test_scale_to_zero_gate_accounts_for_secondary_profile_direct_adapter(monkeypatch):
     # A direct adapter in a served profile owns an inbound socket too; the process
     # must stay awake even when the launch profile itself is relay-only.

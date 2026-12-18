@@ -119,6 +119,15 @@ class CanonicalPendingPrompt(Result):
     multi_select: bool | None = None
     # Local viewer turns: the seconds the gateway waits before it gives up on this prompt.
     timeout_s: int | None = None
+    # A prompt with a deadline: when it opened and when it ends (epoch seconds), and the seconds left as of
+    # this snapshot, so a reconnecting viewer counts down from the original deadline. Absent from an
+    # owner that predates them.
+    created_at: float | None = None
+    deadline_at: float | None = None
+    remaining_s: float | None = None
+    # A clarify question an earlier owner asked before a restart: answering it queues the answer as the
+    # person's next input. Absent from an owner that predates it.
+    restored: bool | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):
@@ -259,6 +268,8 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     submission_id: str | None = None
     input_id: str | None = None
     queued: bool = False
+    # Stop only this admission, and only after its replacement is safely stored.
+    interrupt_admission_id: str | None = None
     attachments: list[CanonicalAttachment] | None = None
     finite: bool = False
     unattended: bool = False
@@ -309,6 +320,7 @@ class CanonicalReplaceQueuedParams(CanonicalSessionParams):
     admission_id: str
     submission_id: str
     text: str
+    surface: Literal['desktop', 'tui', 'cli'] | None = None
     attachments: list[CanonicalAttachment] | None = None
     display_kind: Literal['hidden'] | None = None
     title_preview: str | None = None
@@ -327,6 +339,9 @@ class CanonicalInterruptParams(CanonicalControlParams):
 class CanonicalCorrectionParams(CanonicalControlParams):
     text: str
     voice_aside: VoiceAside | None = None
+    # ``session.steer`` only (a redirect refuses them): staged media, the ``prompt.submit`` shape. The
+    # owner captures the bytes and the running turn reads them as path notes (text may then be empty).
+    attachments: list[CanonicalAttachment] | None = None
 
 
 class CanonicalCorrectionAck(Result):

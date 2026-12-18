@@ -223,7 +223,11 @@ export function useTranscriptEdgePaging({
 
         // A no-op PageDown at the live bottom must not escape sticky follow: the
         // browser will clamp the write and emit no scroll event to re-lock it.
-        if (direction > 0 && !isHistorical && threadScrollStateFromMetrics(el).kind === 'bottom') {
+        if (direction > 0 && !isHistorical && threadScrollStateFromMetrics(el, 1).kind === 'bottom') {
+          if (!atLiveBottom) {
+            requestToLatest()
+          }
+
           return
         }
 
@@ -279,6 +283,7 @@ export function useTranscriptEdgePaging({
       loadSettledRef,
       newerAvailable,
       olderAvailable,
+      requestToLatest,
       restoreFromBottomRef,
       scrollRef,
       sessionKey,
@@ -339,11 +344,21 @@ export function useTranscriptEdgePaging({
     }
 
     const tryShowNewer = (wheelDeltaY?: number) => {
-      if (!isHistorical || el.hasAttribute('data-timeline-jumping')) {
+      if (el.hasAttribute('data-timeline-jumping')) {
         return
       }
 
       const remaining = el.scrollHeight - el.scrollTop - el.clientHeight
+
+      // A collapse can clamp a reader to the end. A deliberate downward
+      // gesture there emits no scroll event, but should resume follow.
+      if (!isHistorical) {
+        if (!atLiveBottom && wheelDeltaY && wheelDeltaY > 0 && remaining <= 1) {
+          requestToLatest()
+        }
+
+        return
+      }
 
       if (
         shouldAutoShowNewer({
@@ -448,6 +463,7 @@ export function useTranscriptEdgePaging({
     loadSettledRef,
     newerAvailable,
     olderAvailable,
+    requestToLatest,
     restoreFromBottomRef,
     scrollRef,
     showEarlier,

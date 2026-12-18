@@ -253,6 +253,11 @@ def create_live_transcripts(
         # Same id shape as async_delegation's so the dir name matches the handle.
         deleg_id = delegation_id or f"deleg_{uuid.uuid4().hex[:8]}"
         root = live_transcript_root(home)
+        try:
+            (root / deleg_id).mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            # The ID stays for the admission check; the files stay with the call that created them.
+            return deleg_id, [None] * n, []
         made = [LiveTranscriptWriter(deleg_id, i, str(t.get("goal", "")),
                                      context=t.get("context") or context, root=root)
                 for i, t in enumerate(task_list)]

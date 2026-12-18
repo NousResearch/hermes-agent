@@ -1292,6 +1292,81 @@ class TestPerUserAttachmentRouting:
         assert adapter._user_credentials is legacy_creds
 
 
+    @staticmethod
+    def _space_event(email, msg_name):
+        env = _make_chat_envelope(text="hi", sender_email=email, msg_name=msg_name)
+        env["chat"]["messagePayload"]["space"]["spaceType"] = "SPACE"
+        return env["chat"]["messagePayload"]
+
+    async def _accounts_used_for_reply(self, adapter, tmp_path, monkeypatch, alice_email, *, raw_message=True):
+        """Run alice's turn through the real per-event path; bob writes in the same space
+        before the turn returns a file. Returns the accounts whose token uploaded it."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        f = tmp_path / "report.pdf"
+        f.write_bytes(b"%PDF")
+        used = []
+
+        def _api_for(creds):
+            used.append(creds.email)
+            api = MagicMock()
+            api.media.return_value.upload.return_value.execute.return_value = {
+                "attachmentDataRef": {"resourceName": "ref"}}
+            api.spaces.return_value.messages.return_value.create.return_value.execute.return_value = {
+                "name": "spaces/S/messages/OUT"}
+            return api
+
+        async def _handler(event):
+            bob = self._space_event("bob@example.com", "spaces/S/messages/B.B")
+            await adapter._build_message_event(bob["message"], bob)
+            return f"Here is the report.\nMEDIA:{f}"
+
+        del adapter.handle_message  # the real per-event path, not the fixture stub
+        adapter._consume_typing_card_with_text = AsyncMock(return_value=None)
+        adapter.send_typing = AsyncMock()
+        adapter._user_chat_api = MagicMock()  # legacy single-user token
+        adapter._user_credentials = MagicMock(valid=True)
+        adapter._refresh_or_none = AsyncMock(side_effect=lambda creds, *_: creds)
+        adapter.set_message_handler(_handler)
+        from plugins.platforms.google_chat import oauth as helper
+        with patch.object(helper, "load_user_credentials",
+                          side_effect=lambda email: MagicMock(valid=True, email=email)), \
+                patch.object(helper, "build_user_chat_service", side_effect=_api_for):
+            alice = self._space_event(alice_email, "spaces/S/messages/A.A")
+            event = await adapter._build_message_event(alice["message"], alice)
+            if not raw_message:
+                event.raw_message = None  # a turn no Chat message started
+            await adapter.handle_message(event)
+            await asyncio.gather(*list(adapter._session_tasks.values()), return_exceptions=True)
+        if adapter._user_chat_api.media.called:
+            used.append("legacy")
+        return used
+
+    @pytest.mark.asyncio
+    async def test_attachment_reply_keeps_the_askers_token_after_a_later_sender(
+        self, adapter, tmp_path, monkeypatch
+    ):
+        """A file produced for alice's turn is uploaded with alice's token even
+        when bob writes in the same space while that turn is still running."""
+        assert await self._accounts_used_for_reply(
+            adapter, tmp_path, monkeypatch, "alice@example.com") == ["alice@example.com"]
+
+    @pytest.mark.asyncio
+    async def test_asker_without_email_never_gets_another_senders_token(
+        self, adapter, tmp_path, monkeypatch
+    ):
+        """No per-user key for the asker: the legacy token, never bob's."""
+        assert await self._accounts_used_for_reply(adapter, tmp_path, monkeypatch, "") == ["legacy"]
+
+    @pytest.mark.asyncio
+    async def test_turn_without_a_chat_message_keeps_the_latest_sender(
+        self, adapter, tmp_path, monkeypatch
+    ):
+        """A turn no Chat message started has no asker to bind; it keeps the
+        space's latest-sender lookup."""
+        assert await self._accounts_used_for_reply(
+            adapter, tmp_path, monkeypatch, "alice@example.com", raw_message=False) == ["bob@example.com"]
+
+
 # ===========================================================================
 # Persistent thread-count store (restart-safe side-thread heuristic)
 # ===========================================================================

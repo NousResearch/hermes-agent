@@ -158,6 +158,8 @@ _TRANSPORT_ERROR_PHRASES = ("timeout", "timed out", "broken pipe", "remote disco
 # ``_keep_typing`` from creating a fresh card and ``stop_typing`` from deleting
 # (tombstoning) the response we just patched.
 _TYPING_CONSUMED_SENTINEL = "<consumed>"
+# Token key of the sender whose Chat message started the running turn; ``None`` outside such a turn.
+_TURN_SENDER: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("google_chat_turn_sender", default=None)
 # SSRF guard: attachment download URIs must target a Google-owned https host
 # (else the SA bearer token could be sent to e.g. the GCE metadata service).
 _TRUSTED_ATTACHMENT_HOSTS = (
@@ -391,6 +393,11 @@ def _create_kwargs(chat_id: str, body: dict[str, Any]) -> dict[str, Any]:
     if (body.get("thread") or {}).get("name"):
         kwargs["messageReplyOption"] = "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
     return kwargs
+
+
+def _sender_token_key(msg: dict[str, Any]) -> str:
+    """The per-user OAuth token key of a Chat message's sender (lower-cased email, ``""`` without one)."""
+    return ((msg.get("sender") or {}).get("email") or "").strip().lower()
 
 
 class GoogleChatAdapter(BasePlatformAdapter):
@@ -941,6 +948,16 @@ class GoogleChatAdapter(BasePlatformAdapter):
         except Exception:
             logger.exception("[GoogleChat] _dispatch_message failed")
 
+    async def _process_message_background(self, event: MessageEvent, session_key: str) -> None:
+        """Run one turn with its asker bound: another message in the space must not change whose
+        token uploads the files this turn sends (see ``_send_file``)."""
+        raw = event.raw_message if isinstance(event.raw_message, dict) else {}
+        token = _TURN_SENDER.set(_sender_token_key(raw) if "sender" in raw else None)
+        try:
+            await super()._process_message_background(event, session_key)
+        finally:
+            _TURN_SENDER.reset(token)
+
     async def _handle_setup_files_command(self, chat_id: str, thread_id: Optional[str], raw_text: str,
                                           sender_email: Optional[str] = None) -> bool:
         """In-chat OAuth setup flow; see ``setup_files.handle_setup_files_command``."""
@@ -959,7 +976,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # Cache the asker's email per space so _send_file picks the right per-user
         # OAuth token (lower-cased to match the sanitized token-file lookup).
         if sender_email and space_name:
-            self._last_sender_by_chat[space_name] = sender_email.strip().lower()
+            self._last_sender_by_chat[space_name] = _sender_token_key(msg)
         chat_type = "dm" if space_type in {"DIRECT_MESSAGE", "DM"} else "group"
         text = (msg.get("argumentText") or msg.get("text") or "").strip()
         # Slash command: emit MessageType.COMMAND with normalized text.
@@ -1527,15 +1544,19 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self, chat_id: str, path: str, caption: Optional[str], mime_hint: Optional[str],
         thread_id: Optional[str] = None, override_filename: Optional[str] = None,
     ) -> SendResult:
-        """Native attachment: user-authed ``media.upload`` then ``messages.create`` with the
-        latest inbound sender's token (legacy token as fallback; text notice when neither).
+        """Native attachment: user-authed ``media.upload`` then ``messages.create`` with the token
+        of the sender whose turn sends it (the space's latest sender outside a turn; legacy token
+        as fallback; text notice when neither).
         ``messages.patch`` cannot add attachments, so the typing card is patched with the
         caption (or a single space) to retire it without a tombstone."""
         if not os.path.exists(path):
             return SendResult(success=False, error=f"file not found: {path}")
         filename = override_filename or os.path.basename(path) or "upload.bin"
         mime = mime_hint or "application/octet-stream"
-        chat_api, identity = await self._acquire_user_chat_api(self._last_sender_by_chat.get(chat_id))
+        sender = _TURN_SENDER.get()
+        if sender is None:
+            sender = self._last_sender_by_chat.get(chat_id)
+        chat_api, identity = await self._acquire_user_chat_api(sender or None)
         if chat_api is None:
             return await self._post_attachment_fallback(chat_id, path, filename, caption, thread_id)
         try:

@@ -110,11 +110,12 @@ def failed_turn_notice(turn_messages: Any) -> str:
     return FAILED_TURN_NOTICE
 
 
-def provider_label_for(provider: Any) -> str:
-    """Human-friendly provider name for chat copy (``"OpenRouter"``, ``"Nous Portal"``…)."""
+def provider_label_for(provider: Any, base_url: Any = None) -> str:
+    """Human-friendly provider name for chat copy (``"OpenRouter"``, ``"Nous Portal"``…). *base_url* is the
+    failing route's endpoint, so a ``provider: custom`` fallback is not named after the primary."""
     from hermes_cli.models import provider_label
 
-    return provider_label(str(provider or ""))
+    return provider_label(str(provider or ""), str(base_url or "") or None)
 
 
 # ---- turn_exit_reason → failure verdict (finalize_turn stamps these) --------------------------
@@ -632,7 +633,7 @@ def nonretryable_copy(
 
     ``agent`` is the turn's agent: a sign-in it sent (a Claude Code login on Anthropic) gets the
     re-login copy even when the provider sits on the API-keys tab (#158828)."""
-    label = provider_label_for(provider)
+    label = provider_label_for(provider, getattr(agent, "base_url", None))
     display = (getattr(classified, "error_context", None) or {}).get("display_message")
     if isinstance(display, str) and display.strip():
         # The provider worded the refusal and its next step itself (a CLI plugin naming the exact install or

@@ -89,3 +89,65 @@ def test_bare_custom_without_a_named_endpoint_is_unchanged():
     (get_hermes_home() / "config.yaml").write_text(
         "model:\n  provider: custom\n  default: m\n  base_url: http://localhost:8080/v1\n", encoding="utf-8")
     assert provider_label("custom") == "custom"
+
+
+def test_an_entry_keyed_by_a_builtin_name_reads_its_name():
+    """``providers.anthropic`` with its own ``base_url`` routes ``anthropic`` to the user's endpoint
+    (runtime ``provider=custom, requested_provider=anthropic``): the copy names that endpoint."""
+    from agent.auxiliary_client import reset_runtime_main, set_runtime_main
+    from agent.billing_links import build_billing_block
+    from hermes_cli.models import provider_label
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(
+        "model:\n  provider: anthropic\n  default: m\nproviders:\n  anthropic:\n    name: My Anthropic Proxy\n"
+        "    base_url: https://proxy.example/v1\n    api_key: sk-test\n", encoding="utf-8")
+    token = set_runtime_main("custom", "m", requested_provider="anthropic", base_url="https://proxy.example/v1")
+    try:
+        assert provider_label("custom") == "My Anthropic Proxy"
+        assert provider_label("anthropic") == "My Anthropic Proxy"
+        billing = build_billing_block(provider="custom", base_url="https://proxy.example/v1", model="m")
+        assert billing.provider_label == "My Anthropic Proxy"
+    finally:
+        reset_runtime_main(token)
+
+
+def test_a_builtin_settings_block_without_an_endpoint_keeps_the_builtin_label():
+    from hermes_cli.models import provider_label
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(
+        "providers:\n  anthropic:\n    name: Not An Endpoint\n", encoding="utf-8")
+    assert provider_label("anthropic") == "Anthropic"
+
+
+def test_a_custom_fallback_is_named_by_its_own_endpoint_never_the_primarys(named_endpoints):
+    """The runtime is bound once per turn to the primary; a ``provider: custom`` fallback that fails
+    is named from its own ``base_url``: its entry's name, else plain ``custom``."""
+    from agent.auxiliary_client import reset_runtime_main, set_runtime_main
+    from agent.billing_links import build_billing_block
+    from agent.error_classifier import FailoverReason
+    from agent.error_surface import build_error_surface_from_result
+    from agent.turn_failure_copy import nonretryable_copy
+    from hermes_constants import get_hermes_home
+
+    config = get_hermes_home() / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8").replace(
+        "  plain:\n", "  gw2:\n    name: Second Gateway\n    base_url: https://gw2.example/v1\n  plain:\n"),
+        encoding="utf-8")
+    classified = SimpleNamespace(reason=FailoverReason.format_error, is_auth=False, error_context=None, message="")
+    failed = {"failed": True, "failure_reason": "format_error", "error": "bad"}
+    token = set_runtime_main("custom", "m1", requested_provider="custom:gw", base_url="https://gw.example/v1")
+    try:
+        for url, label in (("https://gw2.example/v1", "Second Gateway"), ("http://localhost:8000/v1", None)):
+            agent = SimpleNamespace(provider="custom", base_url=url)
+            copy = nonretryable_copy(classified, provider="custom", model="m", summary="bad", agent=agent)
+            assert copy.startswith(f"{label or 'custom'} rejected")
+            assert build_billing_block(provider="custom", base_url=url, model="m").provider_label == (label or "Custom")
+            surface = build_error_surface_from_result(failed, provider="custom", model="m", base_url=url)
+            assert surface["provider_label"] == (label or "custom")
+        # The primary's own route still reads the primary's name.
+        assert build_billing_block(provider="custom", base_url="https://gw.example/v1/", model="m").provider_label \
+            == "Team Gateway"
+    finally:
+        reset_runtime_main(token)

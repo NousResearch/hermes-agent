@@ -66,7 +66,9 @@ def bind_engine_host(agent: _Agent, build_stock: Callable[[_Agent], ContextEngin
         return owner
 
     try:
-        engine.bind_host(EngineHost(owner=lambda: read_owner(live()), stock_compressor=lambda: build_stock(live())))
+        host = EngineHost(owner=lambda: read_owner(live()), stock_compressor=lambda: build_stock(live()))
+        setattr(agent, "_context_engine_host", host)
+        engine.bind_host(host)
     except Exception:
         logger.warning("context engine %s rejected its host binding", engine.name, exc_info=True)
 
@@ -158,6 +160,7 @@ class CompactionLifecycle:
         self.status_emitted = status_emitted
         self._done_emitted = False
         self.commit_status = "aborted"
+        self.history_kept = False
         self._deferred = deferred
         self.engine_attempt: EngineAttempt | None = None
 
@@ -165,7 +168,7 @@ class CompactionLifecycle:
         started, self.engine_attempt = self.engine_attempt, None
         if started is None:
             return
-        committed = self.commit_status == "committed"
+        committed = self.history_kept or self.commit_status == "committed"
         pending = getattr(self._agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None)
         if committed and self._deferred and isinstance(pending, DeferredEngineNotice):
             pending.attempt = started

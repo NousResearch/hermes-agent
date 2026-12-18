@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.context_compressor import ContextCompressor
-from agent.context_engine_host import EngineOwner, bind_engine_host
+from agent.context_engine.host import EngineOwner, bind_engine_host
 from agent.agent_init_fallback import (
     bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved,
     walk_init_fallback_chain)
@@ -1757,6 +1757,11 @@ def _compressor_max_tokens(agent):
     return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS if is_native_gemini_base_url(agent.base_url) else None
 
 
+def _current_context_length(agent: EngineOwner, fallback: int | None) -> int | None:
+    live = getattr(agent.context_compressor, "context_length", None)
+    return live if isinstance(live, int) and live > 0 else fallback
+
+
 def _stock_compressor(agent: EngineOwner, cs: CompressionSettings, custom_providers: list[dict[str, object]] | None,
                       context_length: int | None) -> ContextCompressor:
     return ContextCompressor(
@@ -1797,7 +1802,12 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
             _ra().logger.info("Using context engine: %s", _selected_engine.name)
     else:
         agent.context_compressor = _stock_compressor(agent, cs, _custom_providers, _effective_context_length)
-    bind_engine_host(agent, lambda owner: _stock_compressor(owner, cs, _custom_providers, _effective_context_length))
+    bind_engine_host(
+        agent,
+        lambda owner: _stock_compressor(
+            owner, cs, _custom_providers, _current_context_length(owner, _effective_context_length)
+        ),
+    )
     _bind_session_state = getattr(agent.context_compressor, "bind_session_state", None)
     if callable(_bind_session_state):
         from agent.conversation_compression import context_engine_persistence, context_engine_session_db

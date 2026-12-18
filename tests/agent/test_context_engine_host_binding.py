@@ -106,6 +106,15 @@ def test_engine_reads_its_owner_and_builds_the_configured_stock_compressor() -> 
     stock = engine.host.stock_compressor()
     assert isinstance(stock, ContextEngine) and stock is not engine
     assert (stock.name, stock.threshold_percent, stock.context_length) == ("compressor", 0.6, 204_800)
+    assert getattr(agent, "_context_engine_host", None) is engine.host
+
+    agent.model = "test/smaller-model"
+    engine.update_model(
+        model=agent.model, context_length=32_768, base_url=agent.base_url,
+        api_key="test-key", provider=agent.provider, api_mode=agent.api_mode,
+    )
+    smaller_stock = engine.host.stock_compressor()
+    assert smaller_stock.context_length == 32_768
 
 
 @pytest.mark.parametrize("compressed", [_SUMMARY, None])
@@ -141,3 +150,21 @@ def test_a_manual_compaction_ends_when_its_hosts_transaction_rolls_back(tmp_path
     started, ended = engine.events
     assert isinstance(started, CompactionStarted) and isinstance(ended, CompactionEnded)
     assert (started.trigger, ended.started, ended.committed) == ("manual", started, False)
+
+
+def test_surviving_history_write_reports_committed_even_when_split_status_aborts() -> None:
+    from agent.context_engine.host import CompactionLifecycle, start_engine_attempt
+
+    engine = _ProbeEngine(_SUMMARY)
+    agent = _agent(engine)
+    lifecycle = CompactionLifecycle(agent, status_emitted=False, deferred=False, emit_done=lambda: None)
+    lifecycle.engine_attempt = start_engine_attempt(
+        agent, _MESSAGES, attempt_id="att-1", trigger="auto", approx_tokens=10_000, focus_topic=None,
+    )
+    lifecycle.commit_status = "aborted"
+    lifecycle.history_kept = True
+    lifecycle.complete()
+
+    started, ended = engine.events
+    assert isinstance(started, CompactionStarted) and isinstance(ended, CompactionEnded)
+    assert ended.committed is True

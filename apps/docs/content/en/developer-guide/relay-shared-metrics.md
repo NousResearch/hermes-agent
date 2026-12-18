@@ -592,13 +592,17 @@ session/agent names, paths and setting values never leave.
 | `hermes.desktop.dislike` | signal (`quick_close`, `cancelled`, `setting_off_default`, `rage_click`, `undo`, `feature_disabled`), target, setting, direction | Signals that a feature is unwanted: a pane closed within 5s of opening, a dialog/flow backed out of, a setting moved to or away from its default (the key only; the backend compares the saved value to the default itself), three clicks on one control within a second, an undo, a shipped feature switched off. Capped per signal per day. |
 | `hermes.desktop.onboarding` | step (first-run steps: provider picker, sign-in, API key, local endpoint, model pick, choose later, free-tier screen, guided setup cards, consent, first message, first message with no earlier first-run step, second task per specialist-offer arm (`second_task_offer`/`second_task_current`), the specialist offer), event (`reached`/`completed`/`abandoned`) | Where first run stops. Each step event once per agent: the agent's metrics store records the row and its once-only claim in one write, and the app keeps resending a step until that write is confirmed, so a backend restart or timeout no longer loses it (a resend is counted once). `abandoned` is a step still open when the app next starts. First run happens before the consent question, so until it is answered the app holds the step events in memory only (never on disk, never sent) and records them if the user opts in during that app session; a "no" or quitting first discards them. `consent` only ever reports a yes, so it is not a rate. A first message counts as `first_message` only when an earlier first-run step is on record; otherwise (a later opt-in, or an agent set up elsewhere) it is `first_message_unattributed`, kept apart so it never inflates the funnel. Steps are separate counters, not a per-install join: compare them only within one cohort. Switching collection off in the Desktop deletes the claims with the app's own copy. Older clients latched in a per-agent file and marked a step sent before delivery; those files are still honoured (never re-counted) and deleted with the claims. |
 
-The specialist-offer comparison only runs for agents whose collection is on when a newcomer's
-first task finishes: the app then picks an arm at random (`offer` sees the specialist offer,
-`current` gets onboarding without it) and keeps it beside the offer's own marks. Per arm,
+The specialist-offer comparison is an internal experiment, off by default. It runs only in a
+renderer built or served with `VITE_HERMES_SPECIALIST_EXPERIMENT=1` (release builds never set it)
+AND for an agent whose collection is on when a newcomer's first task finishes; collection consent
+alone never withholds the offer. Active, the app picks an arm at random (`offer` sees the specialist
+offer, `current` gets onboarding without it) and keeps it beside the offer's own marks. Per arm,
 second-task completion is `second_task_<arm>:completed` over `second_task_<arm>:reached`, and
 abandonment is `second_task_<arm>:abandoned` (still no second finished task when the app next
 started) over the same `reached`. `specialist_offer` gives the offer arm's shown and taken counts.
-With collection off or unanswered no arm is picked, the offer shows, and nothing is held for later.
+Inactive (switch off, or collection off or unanswered) no arm is picked, the offer shows, and
+nothing is recorded or held for a later replay; an arm kept from an earlier active period is
+ignored (the offer shows, nothing is sent).
 
 The signed-in free-plan limit card records `kind=limit_card_shown`, `detail=free_plan_limit`
 under `hermes.desktop.friction`. Its **View plans** button and the matching composer link both

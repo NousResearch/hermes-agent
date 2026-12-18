@@ -3,12 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 
-import { bindDesktopMetrics, captureDesktopMetricsGate, resetDesktopMetricsForTests } from './desktop-metrics'
-import { immediateMetricsLocks, setMetricsGate, settleMetrics } from './desktop-metrics-test-locks'
-import { $guidanceLedger } from './guidance-ledger'
 import {
+  bindDesktopMetrics,
+  captureDesktopMetricsGate,
+  type DesktopMetricsGate,
+  resetDesktopMetricsForTests
+} from './desktop-metrics'
+import { immediateMetricsLocks, setMetricsGate, settleMetrics } from './desktop-metrics-test-locks'
+import { $guidanceLedger, type SpecialistArm } from './guidance-ledger'
+import {
+  $specialistExperimentSwitch,
   $specialistOfferDue,
-  noteSpecialistExperimentTask,
   noteSpecialistOfferShown,
   takeSpecialistOffer
 } from './specialist-offer'
@@ -28,11 +33,49 @@ function onboardingSends() {
   return { request, sends }
 }
 
+/** A fresh profile: no metrics state, a newcomer before (or, with `arm`, after an earlier active
+ *  period at) their first result. */
+async function start(gate: DesktopMetricsGate, experiment: boolean, arm?: SpecialistArm) {
+  window.localStorage.clear()
+  resetDesktopMetricsForTests()
+  $specialistExperimentSwitch.set(experiment)
+  $guidanceLedger.set({ renameSplash: 'not_applicable', ...(arm ? { specialistArm: arm } : {}) })
+
+  const sink = onboardingSends()
+
+  if (gate) {
+    await setMetricsGate(captureDesktopMetricsGate, gate)
+  }
+
+  bindDesktopMetrics(sink.request)
+
+  return sink
+}
+
+/** First result, the offer taken when it shows, then a second finished task. */
+async function firstAndSecondTask(roll = 0.9) {
+  const random = vi.spyOn(Math, 'random').mockReturnValue(roll)
+
+  noteTaskFinished('chat-a')
+  random.mockRestore()
+
+  const offered = $specialistOfferDue.get()
+
+  if (offered) {
+    noteSpecialistOfferShown()
+    takeSpecialistOffer()
+  }
+
+  noteTaskFinished('chat-b')
+  await settleMetrics()
+  await settleMetrics()
+
+  return offered
+}
+
 beforeEach(() => {
   immediateMetricsLocks()
-  window.localStorage.clear()
   $apiRequestScope.set({ connectionId: null, profile: 'default' })
-  resetDesktopMetricsForTests()
   ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
     desktopMetrics: {
       ackRendererCrashes: vi.fn(),
@@ -40,47 +83,25 @@ beforeEach(() => {
       takeRendererCrashes: vi.fn(async () => null)
     }
   }
-  // A newcomer before their first result.
-  $guidanceLedger.set({ renameSplash: 'not_applicable' })
 })
 
 afterEach(() => {
   resetDesktopMetricsForTests()
+  $specialistExperimentSwitch.set(false)
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
 
-describe('the opted-in comparison of the specialist offer with current onboarding', () => {
-  it('opted in: each arm reports its own second task; only the offer arm sees and reports the offer', async () => {
+describe('the specialist-offer comparison: internal switch AND statistics consent', () => {
+  it('active: each arm reports its own second task; only the offer arm sees and reports the offer', async () => {
     for (const [roll, arm] of [
       [0.9, 'offer'],
       [0.1, 'current']
     ] as const) {
-      window.localStorage.clear()
-      resetDesktopMetricsForTests()
-      $guidanceLedger.set({ renameSplash: 'not_applicable' })
-
-      const { request, sends } = onboardingSends()
-
-      await setMetricsGate(captureDesktopMetricsGate, 'on')
-      bindDesktopMetrics(request)
-
-      const random = vi.spyOn(Math, 'random').mockReturnValue(roll)
-
-      noteTaskFinished('chat-a')
-      random.mockRestore()
+      const { sends } = await start('on', true)
+      const offered = await firstAndSecondTask(roll)
 
       expect($guidanceLedger.get().specialistArm).toBe(arm)
-      expect($specialistOfferDue.get()).toBe(arm === 'offer')
-
-      if ($specialistOfferDue.get()) {
-        noteSpecialistOfferShown()
-        takeSpecialistOffer()
-      }
-
-      noteTaskFinished('chat-b')
-      await settleMetrics()
-      await settleMetrics()
-
+      expect(offered).toBe(arm === 'offer')
       expect(sends).toEqual(
         arm === 'offer'
           ? [
@@ -94,23 +115,35 @@ describe('the opted-in comparison of the specialist offer with current onboardin
     }
   })
 
-  it('opted out: no arm, the offer shows, and nothing is sent or kept', async () => {
-    const { request, sends } = onboardingSends()
+  it('inactive: the offer always shows and nothing is assigned, sent or replayed, old arms included', async () => {
+    const cases: [DesktopMetricsGate, boolean, SpecialistArm | undefined][] = [
+      ['on', false, undefined], // statistics on, switch off (the default build)
+      ['off', true, undefined], // switch on, statistics off
+      [null, true, undefined], // switch on, statistics not answered yet
+      ['on', false, 'current'], // an old `current` arm, switch now off
+      ['off', true, 'current'], // an old `current` arm, statistics now off
+      ['on', false, 'offer'], // an old `offer` arm, switch now off
+      ['off', true, 'offer'] // an old `offer` arm, statistics now off
+    ]
 
-    await setMetricsGate(captureDesktopMetricsGate, 'off')
-    bindDesktopMetrics(request)
+    for (const [gate, experiment, arm] of cases) {
+      const { request, sends } = await start(gate, experiment, arm)
+      const label = `gate=${gate} switch=${experiment} arm=${arm}`
 
-    noteTaskFinished('chat-a')
-    expect($specialistOfferDue.get()).toBe(true)
-    noteSpecialistOfferShown()
-    takeSpecialistOffer()
-    noteTaskFinished('chat-b')
-    noteSpecialistExperimentTask(1, () => 0)
-    await settleMetrics()
+      expect(await firstAndSecondTask(0.1), label).toBe(true)
+      expect($guidanceLedger.get().specialistArm, label).toBe(arm)
 
-    expect($guidanceLedger.get().specialistArm).toBeUndefined()
-    expect(sends).toEqual([])
-    expect(request).not.toHaveBeenCalled()
-    expect(Object.keys(window.localStorage).filter(key => key.startsWith('hermes.desktop.metrics'))).toEqual([])
+      // Consent arriving later replays nothing from the inactive period.
+      if (gate !== 'on') {
+        await setMetricsGate(captureDesktopMetricsGate, 'on')
+        await settleMetrics()
+      }
+
+      expect(sends, label).toEqual([])
+      expect(
+        request.mock.calls.filter(([method]) => method === 'shared_metrics.desktop_onboarding'),
+        label
+      ).toEqual([])
+    }
   })
 })

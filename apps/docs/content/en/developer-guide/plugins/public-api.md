@@ -132,6 +132,7 @@ with a name allows that one name only.
 | `agent.tts_provider` | whole module | PluginContext (hermes_cli/plugins_context.py) |
 | `cron.execution_identity` | whole module | PluginContext (hermes_cli/plugins_context.py) |
 | `hermes_cli.dashboard_auth` | whole module | PluginContext (hermes_cli/plugins_context.py) |
+| `hermes_cli.kanban_worker_lanes` | whole module | PluginContext (hermes_cli/plugins_context.py) |
 | `hermes_cli.platform_actions` | whole module | PluginContext (hermes_cli/plugins_context.py) |
 | `hermes_cli.plugins` | `PluginContext` | PluginContext (hermes_cli/plugins_context.py) |
 | `hermes_cli.plugins_ledger` | `PluginRegistration` | PluginContext (hermes_cli/plugins_context.py) |

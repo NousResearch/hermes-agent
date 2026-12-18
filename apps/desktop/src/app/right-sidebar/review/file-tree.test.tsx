@@ -1,10 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { $sidebarWorkspaceNodeOpen } from '@/store/layout'
-import { $reviewFiles, $reviewOpen } from '@/store/review'
+import { $reviewFiles, $reviewOpen, $reviewScope } from '@/store/review'
 
 import { ReviewFileTree } from './file-tree'
 
@@ -72,7 +72,19 @@ describe('ReviewFileTree', () => {
     )
   })
 
+  it('keeps worktree actions out of the pinned file rows', () => {
+    $reviewFiles.set([file('app.py')])
+    const { container } = renderTree()
+    expect(container.querySelector('button[aria-label*="Stage"]')).not.toBeNull()
+    act(() => {
+      $reviewScope.set('range')
+    })
+    expect(screen.getByText('app.py')).toBeTruthy()
+    expect(container.querySelector('button[aria-label*="Stage"]')).toBeNull()
+  })
+
   afterEach(() => {
+    $reviewScope.set('uncommitted')
     cleanup()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()

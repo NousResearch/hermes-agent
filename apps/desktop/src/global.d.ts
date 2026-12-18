@@ -698,6 +698,22 @@ declare global {
           unstage: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>
           revert: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>
           revParse: (repoPath: string, ref?: null | string) => Promise<null | string>
+          // Name the working tree (tracked + untracked) as a tree id without
+          // touching the index, refs or files; null off a repo or past the
+          // snapshot bounds. Two of them bound one turn's read-only range.
+          snapshot: (repoPath: string) => Promise<HermesReviewSnapshot | null>
+          // Resolve a chosen branch / tag / commit to an immutable commit id
+          // (its merge base with HEAD, or itself); a refusal is data.
+          resolveTarget: (
+            repoPath: string,
+            ref: string,
+            mode: HermesReviewTargetMode
+          ) => Promise<HermesReviewTargetResolution>
+          // Only on an explicit "Ask the agent to review": how an agent on the
+          // owning machine reads a pinned range (`<id>..<id>`). `objects` is the
+          // private snapshot store's objects directory, named only when an end
+          // is a snapshot the repository itself does not hold; null otherwise.
+          rangeAccess: (repoPath: string, spec: string) => Promise<HermesReviewRangeAccess>
           commit: (repoPath: string, message: string, push: boolean) => Promise<{ ok: boolean }>
           // Diff (staged-or-all) + recent commit subjects for drafting a
           // commit message. Reads only; empty strings off-repo.
@@ -2011,8 +2027,28 @@ export interface HermesRepoStatus {
 
 // Diff scope for the review pane, mirroring Codex: uncommitted working-tree
 // changes, all changes vs the branch base, or everything since the current
-// turn began.
-export type HermesReviewScope = 'branch' | 'lastTurn' | 'uncommitted'
+// turn began. 'range' is a read-only comparison pinned to object ids
+// (`<id>..<id>` or `<id>..HEAD` as the baseRef): one past turn, or the work
+// since a chosen base.
+export type HermesReviewScope = 'branch' | 'lastTurn' | 'range' | 'uncommitted'
+
+// The working tree named at one instant: its tree id, and HEAD at that time.
+export interface HermesReviewSnapshot {
+  tree: string
+  head: null | string
+}
+
+// 'mergeBase': where HEAD forked from the ref. 'commit': the ref itself.
+export type HermesReviewTargetMode = 'commit' | 'mergeBase'
+
+export type HermesReviewTargetResolution =
+  | { error: 'invalid' | 'unknown' | 'unrelated' }
+  // `head`: the commit HEAD named for this resolution; `sha` (the merge base) is computed against it.
+  | { head: string; mode: HermesReviewTargetMode; ref: string; sha: string; target: string }
+
+export type HermesReviewRangeAccess =
+  | { base: string; head: string; objects: null | string }
+  | { unavailable: 'missing' }
 
 // One changed file in the review pane (status letter, +/- lines, staged flag).
 export interface HermesReviewFile {
@@ -2029,6 +2065,9 @@ export interface HermesReviewList {
   // The resolved base ref the scope diffed against (branch merge-base / turn
   // baseline), or null for the uncommitted scope.
   base: null | string
+  // A pinned range whose objects are gone (a pruned snapshot): nothing is
+  // listed in its place.
+  unavailable?: 'missing'
 }
 
 // The branch's PR (if any) as reported by `gh pr view`.

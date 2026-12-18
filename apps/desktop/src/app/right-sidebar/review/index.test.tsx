@@ -8,11 +8,13 @@ import { I18nProvider } from '@/i18n'
 import { $panesFlipped } from '@/store/layout'
 import {
   $reviewDiff,
+  $reviewDiffFailed,
   $reviewDiffLoading,
   $reviewFiles,
   $reviewIsRepo,
   $reviewLoading,
   $reviewOpen,
+  $reviewRangeReadFailed,
   $reviewScope,
   $reviewScopeTarget,
   $reviewSelectedPath
@@ -70,6 +72,32 @@ describe('ReviewPane header gating', () => {
 
     expect(classes.every(name => diff?.classList.contains(name))).toBe(true)
     $shellChoice.set(null)
+  })
+
+  it('offers retry rather than reporting no diffs after the first pinned read failed', () => {
+    $reviewScope.set('range')
+    $reviewFiles.set([])
+    $reviewRangeReadFailed.set(true)
+    try {
+      renderPane()
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+      expect(screen.queryByText('No diffs')).toBeNull()
+    } finally {
+      $reviewRangeReadFailed.set(false)
+    }
+  })
+
+  it('shows a failed diff read with Retry instead of No diff', () => {
+    $reviewSelectedPath.set('a.ts')
+    $reviewDiffFailed.set(true)
+    try {
+      const { container } = renderPane()
+      const failed = container.querySelector('[data-slot="review-diff-failed"]')
+      expect(failed?.textContent).toContain('Retry')
+      expect(screen.queryByText('No diff to show')).toBeNull()
+    } finally {
+      $reviewDiffFailed.set(false)
+    }
   })
 
   it('enables stage-all / revert-all under the uncommitted scope', () => {

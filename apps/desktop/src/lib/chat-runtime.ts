@@ -503,7 +503,10 @@ function turnRowsMeta(
 function footerGates(message: ChatMessage): { branchRowSessions?: string[]; interim?: true } {
   const sessions = branchRowSessions(message)
 
-  return { ...(message.interim ? { interim: true as const } : {}), ...(sessions ? { branchRowSessions: sessions } : {}) }
+  return {
+    ...(message.interim ? { interim: true as const } : {}),
+    ...(sessions ? { branchRowSessions: sessions } : {})
+  }
 }
 
 // A prompt's send identity, which outlives its live → stored re-key (voice captions anchor on it),
@@ -623,6 +626,19 @@ export function createToolMergeCache(): ToolMergeCache {
 // The model routinely emits a follow-up batch of calls as its own text-less
 // message; on screen it looks like one continuous run, but assistant-ui can't
 // group tool calls across a message boundary.
+/** Match the same surviving assistant row as coalesceToolOnlyAssistants, without rebuilding the transcript. */
+export function renderedReplyId(messages: readonly ChatMessage[]): string | undefined {
+  let index = messages.length - 1
+  while (index > 0 && foldsIntoPrevious(messages[index - 1], messages[index])) {
+    index--
+  }
+  return messages[index]?.role === 'assistant' ? messages[index].id : undefined
+}
+
+function foldsIntoPrevious(prev: ChatMessage, message: ChatMessage): boolean {
+  return prev.role === 'assistant' && !prev.pending && !prev.hidden && isToolOnlyAssistant(message)
+}
+
 function isToolOnlyAssistant(message: ChatMessage): boolean {
   return (
     message.role === 'assistant' &&
@@ -687,7 +703,7 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
   for (const message of messages) {
     const prev = out.at(-1)
 
-    if (prev && prev.role === 'assistant' && !prev.pending && !prev.hidden && isToolOnlyAssistant(message)) {
+    if (prev && foldsIntoPrevious(prev, message)) {
       const cached = cache.get(message)
 
       const merged =

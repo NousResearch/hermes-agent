@@ -17,11 +17,13 @@ import { notifyError } from '@/store/notifications'
 import { $projectTree } from '@/store/project-tree'
 import {
   $reviewDiff,
+  $reviewDiffFailed,
   $reviewDiffLoading,
   $reviewFiles,
   $reviewIsRepo,
   $reviewLoading,
   $reviewPinnedChatId,
+  $reviewRangeReadFailed,
   $reviewRevertTarget,
   $reviewScope,
   $reviewSelectedPath,
@@ -32,6 +34,7 @@ import {
   confirmRevert,
   refreshReview,
   requestRevert,
+  retryReviewDiff,
   stageReviewFile,
   toggleReviewTreeMode,
   unstageReviewFile
@@ -67,6 +70,7 @@ export function ReviewPane() {
   const selectedPath = useStore($reviewSelectedPath)
   const diff = useStore($reviewDiff)
   const diffLoading = useStore($reviewDiffLoading)
+  const diffFailed = useStore($reviewDiffFailed)
   const revertTarget = useStore($reviewRevertTarget)
   const treeMode = useStore($reviewTreeMode)
   const scope = useStore($reviewScope)
@@ -77,13 +81,13 @@ export function ReviewPane() {
   const diffSize = useReviewDiffSize()
   const selectedFile = files.find(file => file.path === selectedPath)
   const hasFiles = files.length > 0
+  const canEditFiles = hasFiles && isUncommitted
   // A repo (or a load that may reveal one) gets the header + scope chrome.
   const showChrome = loading || isRepo
   // `{ path: null }` → revert all; `{ path: '…' }` → revert one file.
   const revertingAll = revertTarget?.path == null
   // Delay the skeletons so fast loads (most project switches) just blank → content
   // instead of flashing a jarring loading state.
-  const showTreeSkeleton = useDelayedTrue(loading && !hasFiles)
   const showDiffSkeleton = useDelayedTrue(diffLoading)
 
   return (
@@ -120,7 +124,7 @@ export function ReviewPane() {
             <Button
               aria-label={c.stageAll}
               className={ACTION_BTN}
-              disabled={!hasFiles || !isUncommitted}
+              disabled={!canEditFiles}
               onClick={() => void stageReviewFile(null).catch(err => notifyError(err, c.stageAll))}
               size="icon-xs"
               variant="ghost"
@@ -132,7 +136,7 @@ export function ReviewPane() {
             <Button
               aria-label={c.revertAll}
               className={ACTION_BTN}
-              disabled={!hasFiles || !isUncommitted}
+              disabled={!canEditFiles}
               onClick={() => requestRevert(null)}
               size="icon-xs"
               variant="ghost"
@@ -157,27 +161,7 @@ export function ReviewPane() {
         </RightSidebarSectionHeader>
       )}
 
-      {showChrome && (
-        <>
-          <ReviewPinnedChat />
-          <ReviewScopeRow />
-        </>
-      )}
-
-      {showChrome ? (
-        hasFiles ? (
-          <ReviewFileTree />
-        ) : showTreeSkeleton ? (
-          <TreeSkeleton />
-        ) : loading ? (
-          <div className="min-h-0 flex-1" />
-        ) : (
-          <PaneEmptyState label={t.rightSidebar.noDiffs} />
-        )
-      ) : (
-        // No repo at all → same terse empty state, just without the chrome.
-        <PaneEmptyState label={t.rightSidebar.noDiffs} />
-      )}
+      <ReviewListArea hasFiles={hasFiles} loading={loading} showChrome={showChrome} />
 
       {/* Selected file's diff — reuses the shiki-highlighted FileDiffPanel. */}
       {selectedFile && (
@@ -225,6 +209,19 @@ export function ReviewPane() {
               showDiffSkeleton ? (
                 <DiffSkeleton />
               ) : null
+            ) : diffFailed ? (
+              // A failed read is not an empty diff: say so and offer a re-read (list + this file).
+              <div
+                className="flex flex-col items-center gap-1.5 py-6 text-center text-[0.66rem] text-muted-foreground/80"
+                data-slot="review-diff-failed"
+                role="alert"
+              >
+                <span>{t.common.failed}</span>
+                <Button onClick={() => void retryReviewDiff()} size="xs" variant="ghost">
+                  <Codicon name="refresh" size="0.75rem" />
+                  {t.common.retry}
+                </Button>
+              </div>
             ) : diff ? (
               <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff} path={selectedFile.path} virtualized />
             ) : (
@@ -303,4 +300,44 @@ function useLoadedSessionTitle(storedSessionId: null | string): null | string {
   const row = storedSessionId ? loadedSessionRow(storedSessionId) : undefined
 
   return row ? sessionTitle(row) : null
+}
+
+function ReviewListArea({ hasFiles, loading, showChrome }: { hasFiles: boolean; loading: boolean; showChrome: boolean }) {
+  const { t } = useI18n()
+  const scope = useStore($reviewScope)
+  const rangeReadFailed = useStore($reviewRangeReadFailed)
+  const failed = scope === 'range' && rangeReadFailed
+  const showTreeSkeleton = useDelayedTrue(loading && !hasFiles)
+
+  return (
+    <>
+      {showChrome && (
+        <>
+          <ReviewPinnedChat />
+          <ReviewScopeRow />
+          {failed && !loading && (
+            <Button className="mx-2 self-start" onClick={() => void refreshReview()} size="xs" variant="ghost">
+              <Codicon name="refresh" size="0.75rem" />
+              {t.common.retry}
+            </Button>
+          )}
+        </>
+      )}
+
+      {showChrome ? (
+        hasFiles ? (
+          <ReviewFileTree />
+        ) : showTreeSkeleton ? (
+          <TreeSkeleton />
+        ) : loading || failed ? (
+          <div className="min-h-0 flex-1" />
+        ) : (
+          <PaneEmptyState label={t.rightSidebar.noDiffs} />
+        )
+      ) : (
+        // No repo at all → same terse empty state, just without the chrome.
+        <PaneEmptyState label={t.rightSidebar.noDiffs} />
+      )}
+    </>
+  )
 }

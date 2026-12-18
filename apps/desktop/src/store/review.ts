@@ -1,9 +1,10 @@
+import type { ReviewReadAccess } from '@hermes/shared/review-read-command'
 import { atom, computed } from 'nanostores'
 
 import { togglePaneReveal } from '@/components/pane-shell'
 import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
-import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo } from '@/global'
-import { desktopGit } from '@/lib/desktop-git'
+import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo, HermesReviewTargetMode } from '@/global'
+import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
 import { Codecs, persistentAtom } from '@/lib/persisted'
@@ -12,8 +13,24 @@ import { modeBound } from '@/store/interface-mode'
 import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
 import { stampSessionPrBranch } from './pull-requests'
-import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import {
+  $reviewPin,
+  $reviewPinDrift,
+  $reviewPinUnavailable,
+  beginReviewTurn,
+  endReviewTurn,
+  reviewGitFor,
+  type ReviewGitOwner,
+  type ReviewPin,
+  reviewPinSpec,
+  reviewRepoKey,
+  runtimeGitOwner,
+  settledReply,
+  turnGitOwner
+} from './review-range'
+import { $activeSessionId, $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $focusedStoredSessionId } from './session-focus'
+import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from './session-runtime-owners'
 import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, storedSessionCwd } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
@@ -25,7 +42,9 @@ import { $workspaceChangeTick } from './workspace-events'
 // Diff scope is selectable: 'uncommitted' (the review-before-commit default),
 // 'branch' (committed work vs the trunk merge-base), and 'lastTurn' (everything
 // since the current turn began, driven by the $reviewTurnBase HEAD capture).
-// Mutations and the commit/PR ship bar are uncommitted-only.
+// 'range' is a read-only comparison pinned to object ids ($reviewPin, see
+// review-range.ts): one past turn, or the work since a chosen base. It is never
+// restored on reload. Mutations and the commit/PR ship bar are uncommitted-only.
 
 // Must match the review <Pane id> in desktop-controller (the forced-reveal
 // event is addressed by pane id).
@@ -119,6 +138,7 @@ function recordTurnBase(cwd: string, sha: string): void {
 
 export const $reviewFiles = atom<HermesReviewFile[]>([])
 export const $reviewLoading = atom(false)
+export const $reviewRangeReadFailed = atom(false)
 // False when the active session isn't in a local git repo (detached/fresh chat,
 // remote backend). Lets the pane say "not a repo" instead of stranding on a
 // skeleton or implying a clean repo with "no changes".
@@ -135,6 +155,9 @@ export const $reviewMaxChurn = computed($reviewFiles, files =>
 export const $reviewSelectedPath = persistentAtom<null | string>(SELECTED_KEY, null, Codecs.nullableText)
 export const $reviewDiff = atom<null | string>(null)
 export const $reviewDiffLoading = atom(false)
+// The selected file's diff read failed (IPC, git or connection error). Distinct from an empty
+// diff: the pane offers Retry instead of saying there is nothing to show, and Refresh re-reads it.
+export const $reviewDiffFailed = atom(false)
 
 // Ship state: gh availability + this branch's PR, and a busy flag for the
 // commit/push/PR action bar (disables buttons + shows progress).
@@ -173,20 +196,68 @@ export const reviewRepoCwd = (): null | string => $reviewScopeCwd.get()?.trim() 
 
 const repoCwd = reviewRepoCwd
 
+/** The machine whose checkout the pane reads: the gateway running the pane's chat (its tile's
+ *  runtime when scoped to a tile, else the main chat's). A same-path checkout on another gateway
+ *  is a different repository. A tile whose runtime binding was dropped (a reconnect stores it
+ *  back to its durable form) still names its machine through its exact owner route. Undefined
+ *  when the pane's tile is gone: no machine is known, so nothing is read or changed rather than
+ *  this window's same-path checkout. */
+export function reviewOwner(): ReviewGitOwner | undefined {
+  const target = $reviewScopeTarget.get()
+
+  if (!target.startsWith('tile:')) {
+    return runtimeGitOwner($activeSessionId.get())
+  }
+
+  const storedSessionId = target.slice('tile:'.length)
+  const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
+
+  if (!tile) {
+    return undefined
+  }
+
+  // The runtime's own events are what turn records are keyed by, so they win while bound.
+  if (tile.runtimeId && runtimeSessionOwner(tile.runtimeId)) {
+    return runtimeGitOwner(tile.runtimeId)
+  }
+
+  const route = tile.ownerRoute
+
+  // An un-routed tile rides this window's own socket, so its checkout is this window's.
+  return route?.connectionId ? { connectionId: route.connectionId, profile: route.profile } : null
+}
+
+/** One key per (machine, checkout path); an unknown machine never matches any real repository. */
+const repoKeyFor = (owner: ReviewGitOwner | undefined, cwd: null | string): string =>
+  owner === undefined ? `?unowned::${cwd ?? ''}` : reviewRepoKey(owner, cwd)
+
+/** The pane's repository identity: machine + path. Async results are kept only while it holds. */
+const paneRepoKey = (): string => repoKeyFor(reviewOwner(), repoCwd())
+
+/** Recomputed whenever anything naming the pane's repository changes (path, chat, owner proof). */
+export const $reviewRepoKey = computed(
+  [$reviewScopeCwd, $currentCwd, $reviewScopeTarget, $activeSessionId, $sessionTiles, $runtimeSessionOwnersVersion],
+  () => paneRepoKey()
+)
+
 type ReviewBridge = NonNullable<NonNullable<NonNullable<Window['hermesDesktop']>['git']>['review']>
 let reviewRefreshSeq = 0
 let reviewRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let reviewSelectionSeq = 0
+// Bumped whenever the pinned comparison changes (pinned, re-pinned, cleared). A read reporting the
+// pin's snapshot missing applies only while the generation it was asked under is still current.
+let reviewPinGeneration = 0
 let shipInfoSeq = 0
 let shipInfoLastCheckedAt = 0
 
-// The two things every review op needs: the repo cwd + the IPC bridge. Null when
-// either is missing (no session, remote backend), so callers bail in one line.
-function reviewCtx(): { cwd: string; review: ReviewBridge } | null {
+// The two things every review op needs: the repo cwd + its owner's git. Null when
+// either is missing (no session, owner unreachable), so callers bail in one line.
+function reviewCtx(): { cwd: string; key: string; owner: ReviewGitOwner; review: ReviewBridge } | null {
   const cwd = repoCwd()
-  const review = desktopGit()?.review
+  const owner = reviewOwner()
+  const review = owner === undefined ? undefined : reviewGitFor(owner)?.review
 
-  return cwd && review ? { cwd, review } : null
+  return cwd && owner !== undefined && review ? { cwd, key: repoKeyFor(owner, cwd), owner, review } : null
 }
 
 // The scope + base ref for the current read. 'lastTurn' diffing is baseRef-
@@ -195,13 +266,19 @@ function reviewCtx(): { cwd: string; review: ReviewBridge } | null {
 function reviewReadParams(): { scope: HermesReviewScope; baseRef: null | string } {
   const scope = $reviewScope.get()
 
+  if (scope === 'range') {
+    const pin = $reviewPin.get()
+
+    return { scope, baseRef: pin ? reviewPinSpec(pin) : null }
+  }
+
   if (scope !== 'lastTurn') {
     return { scope, baseRef: null }
   }
 
   const cwd = repoCwd()
 
-  return { scope, baseRef: cwd ? ($reviewTurnBase.get()[cwd] ?? null) : null }
+  return { scope, baseRef: cwd ? ($reviewTurnBase.get()[repoKeyFor(reviewOwner(), cwd)] ?? null) : null }
 }
 
 // ── Reads ────────────────────────────────────────────────────────────────────
@@ -215,11 +292,11 @@ export async function refreshReview(): Promise<boolean> {
     reviewRefreshTimer = null
   }
 
-  const intentCwd = repoCwd()
+  const intentKey = paneRepoKey()
   const ctx = reviewCtx()
   const seq = (reviewRefreshSeq += 1)
   const selectionSeq = reviewSelectionSeq
-  const ownsList = () => seq === reviewRefreshSeq && repoCwd() === intentCwd
+  const ownsList = () => seq === reviewRefreshSeq && paneRepoKey() === intentKey
 
   if (!$reviewOpen.get() || !ctx) {
     if (ownsList()) {
@@ -242,12 +319,35 @@ export async function refreshReview(): Promise<boolean> {
 
   try {
     const { scope, baseRef } = reviewReadParams()
+    const pinGeneration = reviewPinGeneration
+
+    if (scope === 'range') {
+      void recheckReviewTarget()
+    }
+
     const result = await review.list(cwd, scope, baseRef)
+
+    // A pruned snapshot is a fact about the pin itself, not about this request: while that pin is
+    // still the one on screen, drop the rows and the selection however newer list or selection
+    // work raced it (a persisted path would otherwise strand on a range that can no longer diff).
+    if (
+      scope === 'range' &&
+      result.unavailable === 'missing' &&
+      pinStillCurrent(pinGeneration) &&
+      paneRepoKey() === intentKey
+    ) {
+      markPinnedRangeUnavailable()
+
+      return true
+    }
 
     // Ignore a result that resolved after the cwd moved on.
     if (!ownsList()) {
       return false
     }
+
+    $reviewRangeReadFailed.set(false)
+    $reviewPinUnavailable.set(false)
 
     // Hide dep/build/cache dirs and OS noise even when the repo tracks them —
     // .gitignored paths are already dropped upstream by `git status`.
@@ -255,24 +355,19 @@ export async function refreshReview(): Promise<boolean> {
 
     $reviewFiles.set(files)
 
-    // Drop the selection if the file is gone (staged away, reverted) so the diff
-    // pane doesn't strand on a ghost; otherwise lazily fetch its diff so a
-    // restored (persisted) selection re-renders on boot.
     if (selectionSeq === reviewSelectionSeq) {
-      const selected = $reviewSelectedPath.get()
-      const selectedFile = selected ? files.find(file => file.path === selected) : null
-
-      if (selected && !selectedFile) {
-        clearReviewSelection()
-      } else if (selectedFile && $reviewDiff.get() === null) {
-        void selectReviewFile(selectedFile)
-      }
+      reconcileReviewSelection(files)
     }
 
     return true
   } catch {
     if (ownsList()) {
-      $reviewFiles.set([])
+      // A pinned pair is immutable. A failed refresh says nothing about its contents.
+      if ($reviewScope.get() === 'range' && $reviewPin.get()) {
+        $reviewRangeReadFailed.set(!$reviewPinUnavailable.get())
+      } else {
+        $reviewFiles.set([])
+      }
     }
 
     return ownsList()
@@ -280,6 +375,23 @@ export async function refreshReview(): Promise<boolean> {
     if (ownsList()) {
       $reviewLoading.set(false)
     }
+  }
+}
+
+function reconcileReviewSelection(files: readonly HermesReviewFile[]): void {
+  const selected = $reviewSelectedPath.get()
+
+  if (!selected) {
+    return
+  }
+
+  const file = files.find(row => row.path === selected)
+
+  if (!file) {
+    clearReviewSelection()
+  } else if ($reviewDiff.get() === null || $reviewDiffFailed.get()) {
+    // Reopen a persisted selection, or retry a read that failed while the file was still listed.
+    void selectReviewFile(file)
   }
 }
 
@@ -307,11 +419,14 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   const seq = (reviewSelectionSeq += 1)
   $reviewSelectedPath.set(file.path)
 
-  const intentCwd = repoCwd()
+  const intentKey = paneRepoKey()
   const ctx = reviewCtx()
 
   const ownsSelection = () =>
-    seq === reviewSelectionSeq && $reviewSelectedPath.get() === file.path && repoCwd() === intentCwd
+    seq === reviewSelectionSeq && $reviewSelectedPath.get() === file.path && paneRepoKey() === intentKey
+
+  // A new read supersedes the previous one's failure (the pane shows its loading state instead).
+  $reviewDiffFailed.set(false)
 
   if (!ctx) {
     if (ownsSelection()) {
@@ -323,16 +438,30 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
 
   $reviewDiffLoading.set(true)
 
+  const { scope, baseRef } = reviewReadParams()
+  const pinGeneration = reviewPinGeneration
+
   try {
-    const { scope, baseRef } = reviewReadParams()
     const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged)
 
     if (ownsSelection()) {
       $reviewDiff.set(diff || '')
     }
-  } catch {
+  } catch (error) {
+    // Both Git backends signal a pruned snapshot explicitly. IPC may prefix the message.
+    const missing = String(error).includes('Review range unavailable: missing')
+
+    // Confirmed gone for the pin still on screen: that holds whichever selection asked.
+    if (missing && scope === 'range' && pinStillCurrent(pinGeneration) && paneRepoKey() === intentKey) {
+      markPinnedRangeUnavailable()
+
+      return
+    }
+
+    // Anything else is a failed read, not an empty diff: keep it retryable.
     if (ownsSelection()) {
-      $reviewDiff.set('')
+      $reviewDiff.set(null)
+      $reviewDiffFailed.set(true)
     }
   } finally {
     if (ownsSelection()) {
@@ -341,11 +470,41 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   }
 }
 
+/** The pinned range went missing mid-view: show the unavailable state, and keep an older list
+ *  answer (read before the snapshot went) from restoring its rows. */
+function markPinnedRangeUnavailable(): void {
+  reviewRefreshSeq += 1
+  $reviewRangeReadFailed.set(false)
+  $reviewPinUnavailable.set(true)
+  $reviewFiles.set([])
+  $reviewLoading.set(false)
+  clearReviewSelection()
+}
+
+/** The pin a read was asked under is still the pin the pane shows. */
+function pinStillCurrent(generation: number): boolean {
+  return generation === reviewPinGeneration && $reviewScope.get() === 'range' && $reviewPin.get() !== null
+}
+
 export function clearReviewSelection(): void {
   reviewSelectionSeq += 1
   $reviewSelectedPath.set(null)
   $reviewDiff.set(null)
   $reviewDiffLoading.set(false)
+  $reviewDiffFailed.set(false)
+}
+
+/** Retry a failed diff: refresh the list, then re-read the selected file if it is still listed
+ *  and its read has not already been restarted by the refresh. */
+export async function retryReviewDiff(): Promise<void> {
+  await refreshReview()
+
+  const selected = $reviewSelectedPath.get()
+  const file = selected && $reviewDiffFailed.get() ? $reviewFiles.get().find(f => f.path === selected) : null
+
+  if (file) {
+    await selectReviewFile(file)
+  }
 }
 
 // ── View state ───────────────────────────────────────────────────────────────
@@ -363,7 +522,7 @@ export async function refreshShipInfo(): Promise<void> {
   try {
     const info = await ctx.review.shipInfo(ctx.cwd)
 
-    if (seq === shipInfoSeq && repoCwd() === ctx.cwd) {
+    if (seq === shipInfoSeq && paneRepoKey() === ctx.key) {
       $reviewShipInfo.set(info)
       shipInfoLastCheckedAt = Date.now()
     }
@@ -541,6 +700,17 @@ function matchReviewFile(files: readonly HermesReviewFile[], path: string): Herm
   })
 }
 
+/** A click on the current change card must leave an earlier reply's comparison. */
+export function revealCurrentChanges(scopeCwd: null | string, scopeTarget: string): void {
+  revealReview(scopeCwd, scopeTarget)
+  // A base still resolving belongs to the comparison this click leaves.
+  pinIntentSeq += 1
+  if ($reviewScope.get() === 'range') {
+    scopeBeforePin = 'uncommitted'
+    clearReviewPin()
+  }
+}
+
 /**
  * Open the review pane on one file's diff. The path comes from a tool call, so
  * it may be absolute while git reports repo-relative — match on the tail.
@@ -550,11 +720,11 @@ export async function openReviewForPath(
   scopeCwd: null | string = null,
   scopeTarget = 'main'
 ): Promise<void> {
-  revealReview(scopeCwd, scopeTarget)
-  const cwd = repoCwd()
+  revealCurrentChanges(scopeCwd, scopeTarget)
+  const key = paneRepoKey()
   const refreshed = await refreshReview()
 
-  if (!refreshed || repoCwd() !== cwd) {
+  if (!refreshed || paneRepoKey() !== key) {
     return
   }
 
@@ -563,6 +733,178 @@ export async function openReviewForPath(
   if (file) {
     await selectReviewFile(file)
   }
+}
+
+// ── Pinned comparisons (a past turn, a chosen base) ─────────────────────────
+
+// The scope the pane was on before a pin, so clearing the pin goes back to it.
+let scopeBeforePin: HermesReviewScope = 'uncommitted'
+let targetCheckSeq = 0
+// Bumped by every newer comparison choice (a pin, a reset, a scope switch, a repo move): a base
+// resolution that answers after one of them is stale even in the same repository.
+let pinIntentSeq = 0
+
+/** Show `pin` read-only in the pane ('range' scope). A pin of another repository — another path,
+ *  or the same path on another machine — is refused: the pane never reads it from the wrong git. */
+export function pinReviewRange(pin: ReviewPin): void {
+  if (reviewRepoKey(pin.owner, pin.cwd) !== paneRepoKey()) {
+    return
+  }
+
+  pinIntentSeq += 1
+  const scope = $reviewScope.get()
+
+  if (scope !== 'range') {
+    scopeBeforePin = scope
+  }
+
+  reviewPinGeneration += 1
+  $reviewFiles.set([])
+  $reviewRangeReadFailed.set(false)
+  $reviewPin.set(pin)
+  $reviewPinDrift.set(null)
+  $reviewPinUnavailable.set(false)
+  $reviewScope.set('range')
+  clearReviewSelection()
+  void refreshReview()
+}
+
+/** Drop the pin and return to the scope the pane had before it. */
+export function clearReviewPin(): void {
+  targetCheckSeq += 1
+  pinIntentSeq += 1
+  reviewPinGeneration += 1
+  $reviewRangeReadFailed.set(false)
+  $reviewPin.set(null)
+  $reviewPinDrift.set(null)
+  $reviewPinUnavailable.set(false)
+
+  if ($reviewScope.get() === 'range') {
+    $reviewScope.set(scopeBeforePin)
+    clearReviewSelection()
+    void refreshReview()
+  }
+}
+
+/** Resolve `ref` in the pane's repo and pin the work since it. Returns the refusal (an empty or
+ *  option-shaped name, an unknown ref, unrelated history) instead of falling back to another base.
+ *  An answer overtaken by a newer choice (another pin, a reset, a scope or repo switch) is dropped. */
+export async function pinReviewTarget(
+  ref: string,
+  mode: HermesReviewTargetMode
+): Promise<'invalid' | 'unknown' | 'unrelated' | null> {
+  const ctx = reviewCtx()
+  const intent = (pinIntentSeq += 1)
+
+  if (!ctx) {
+    return 'unknown'
+  }
+
+  const resolved = await ctx.review.resolveTarget(ctx.cwd, ref, mode)
+
+  if (intent !== pinIntentSeq || paneRepoKey() !== ctx.key) {
+    return null
+  }
+
+  if ('error' in resolved) {
+    return resolved.error
+  }
+
+  // The tip is the HEAD this resolution read, never the literal 'HEAD': the list, every diff and
+  // the composer's review request all name the same two commits however HEAD moves later.
+  pinReviewRange({
+    base: resolved.sha,
+    cwd: ctx.cwd,
+    head: resolved.head,
+    kind: 'target',
+    mode: resolved.mode,
+    owner: ctx.owner,
+    ref: resolved.ref,
+    target: resolved.target
+  })
+
+  return null
+}
+
+/** Re-resolve a pinned ref and DISCLOSE any change to the comparison it would now make: the ref
+ *  moved, its merge base moved (HEAD merged or rebased while the ref stayed put), HEAD gained
+ *  commits past the pinned tip, or the ref is gone. The pin itself only changes when the user
+ *  adopts the new resolution. */
+async function recheckReviewTarget(): Promise<void> {
+  const pin = $reviewPin.get()
+  const ctx = reviewCtx()
+  const seq = (targetCheckSeq += 1)
+
+  if (pin?.kind !== 'target' || !ctx || ctx.key !== reviewRepoKey(pin.owner, pin.cwd)) {
+    return
+  }
+
+  const resolved = await ctx.review
+    .resolveTarget(ctx.cwd, pin.ref, pin.mode)
+    .catch(() => ({ error: 'unknown' as const }))
+
+  if (seq !== targetCheckSeq || $reviewPin.get() !== pin) {
+    return
+  }
+
+  if ('error' in resolved) {
+    $reviewPinDrift.set({ gone: true })
+  } else {
+    const same = resolved.target === pin.target && resolved.sha === pin.base && resolved.head === pin.head
+
+    $reviewPinDrift.set(same ? null : { gone: false, head: resolved.head, sha: resolved.sha, target: resolved.target })
+  }
+}
+
+/** The user accepted the current resolution: re-pin at its base, target AND tip together. */
+export function adoptMovedReviewTarget(): void {
+  const pin = $reviewPin.get()
+  const drift = $reviewPinDrift.get()
+
+  if (pin?.kind === 'target' && drift && !drift.gone) {
+    pinReviewRange({ ...pin, base: drift.sha, head: drift.head, target: drift.target })
+  }
+}
+
+/** The pinned range's two immutable ids, exactly as the list and diffs read them: a review
+ *  request never re-reads HEAD, so it names the range on screen even after HEAD moved. */
+export async function pinnedReviewEnds(): Promise<null | {
+  base: string
+  cwd: string
+  head: string
+  owner: ReviewGitOwner
+}> {
+  const pin = $reviewPin.get()
+
+  return pin ? { base: pin.base, cwd: pin.cwd, head: pin.head, owner: pin.owner } : null
+}
+
+/** How an agent on the pin's own machine reads the pinned range, asked of that machine's backend
+ *  only on an explicit "Ask the agent to review". Null when the range is gone or that backend is
+ *  unreachable (the caller then inserts nothing rather than a command that cannot run). */
+export async function pinnedReviewAccess(): Promise<null | ReviewReadAccess> {
+  const ends = $reviewPin.get()
+  const review = ends ? reviewGitFor(ends.owner)?.review : null
+
+  if (!ends || !review?.rangeAccess || paneRepoKey() !== reviewRepoKey(ends.owner, ends.cwd)) {
+    return null
+  }
+
+  const access = await review.rangeAccess(ends.cwd, `${ends.base}..${ends.head}`).catch(() => null)
+
+  // The pin may have been cleared or replaced while the backend answered.
+  if (
+    !access ||
+    'unavailable' in access ||
+    $reviewPin.get() !== ends ||
+    paneRepoKey() !== reviewRepoKey(ends.owner, ends.cwd) ||
+    access.base !== ends.base ||
+    access.head !== ends.head
+  ) {
+    return null
+  }
+
+  return { base: access.base, cwd: ends.cwd, head: access.head, objects: access.objects }
 }
 
 // ── Mutations ────────────────────────────────────────────────────────────────
@@ -587,7 +929,13 @@ export async function stageReviewFile(path: null | string): Promise<void> {
     return
   }
 
-  await desktopGit()?.review?.stage(repoCwd() ?? '', path)
+  const ctx = reviewCtx()
+
+  if (!ctx) {
+    return
+  }
+
+  await ctx.review.stage(ctx.cwd, path)
   await afterMutation()
 }
 
@@ -596,7 +944,13 @@ export async function unstageReviewFile(path: null | string): Promise<void> {
     return
   }
 
-  await desktopGit()?.review?.unstage(repoCwd() ?? '', path)
+  const ctx = reviewCtx()
+
+  if (!ctx) {
+    return
+  }
+
+  await ctx.review.unstage(ctx.cwd, path)
   await afterMutation()
 }
 
@@ -605,34 +959,61 @@ export async function revertReviewFile(path: null | string): Promise<void> {
     return
   }
 
-  await desktopGit()?.review?.revert(repoCwd() ?? '', path)
+  const ctx = reviewCtx()
+
+  if (!ctx) {
+    return
+  }
+
+  await ctx.review.revert(ctx.cwd, path)
   await afterMutation()
 }
 
 // Revert is destructive (discards working-tree edits with no undo), so it always
-// routes through a confirm dialog. The target is `{ path }` where `path === null`
-// means "revert all"; `undefined` means no confirm is open. We wrap the path in
-// an object so the `null` ("all") case is distinguishable from "closed".
-export const $reviewRevertTarget = atom<{ path: null | string } | undefined>(undefined)
+// routes through a confirm dialog. `path === null` means "revert all"; `undefined`
+// means no confirm is open. The request is bound to the repository it was asked in
+// (machine + checkout path): a confirm whose repository is no longer the pane's is
+// refused, never run against whatever the pane reads by then.
+export interface ReviewRevertTarget {
+  path: null | string
+  cwd: string
+  key: string
+  owner: ReviewGitOwner
+}
 
-/** Open the revert confirm for a single file, or `null` for all changes. */
+export const $reviewRevertTarget = atom<ReviewRevertTarget | undefined>(undefined)
+
+/** Open the revert confirm for a single file, or `null` for all changes, in the pane's current
+ *  repository. Nothing opens while that repository's machine is unknown. */
 export function requestRevert(path: null | string): void {
-  $reviewRevertTarget.set({ path })
+  const ctx = reviewCtx()
+
+  $reviewRevertTarget.set(ctx ? { cwd: ctx.cwd, key: ctx.key, owner: ctx.owner, path } : undefined)
 }
 
 export function cancelRevert(): void {
   $reviewRevertTarget.set(undefined)
 }
 
-/** Confirm the pending revert (closes the dialog, then performs it). */
+/** Confirm the pending revert (closes the dialog, then performs it on the repository it was
+ *  requested in, through that repository's own machine). */
 export async function confirmRevert(): Promise<void> {
   const target = $reviewRevertTarget.get()
 
   $reviewRevertTarget.set(undefined)
 
-  if (target) {
-    await revertReviewFile(target.path)
+  if (!target || $reviewScope.get() !== 'uncommitted' || target.key !== paneRepoKey()) {
+    return
   }
+
+  const review = reviewGitFor(target.owner)?.review
+
+  if (!review) {
+    return
+  }
+
+  await review.revert(target.cwd, target.path)
+  await afterMutation()
 }
 
 // ── Ship flow (commit / push / PR) ───────────────────────────────────────────
@@ -793,29 +1174,86 @@ $busy.subscribe(busy => {
 // pinned tile worktree or a background turn would otherwise inherit the wrong
 // (or no) baseline. Best-effort — a non-repo / remote backend resolves null and
 // lastTurn simply shows empty for that cwd.
+/** The newest user prompt in a transcript: a past turn's label in Review's compare menu. */
+function lastPromptText(messages: readonly ChatMessage[]): string {
+  const prompt = [...messages].reverse().find(message => message.role === 'user')
+
+  return prompt ? chatMessageText(prompt) : ''
+}
+
 let prevBusyByRuntime: Record<string, boolean> = Object.fromEntries(
   Object.entries($sessionStates.get()).map(([runtimeId, state]) => [runtimeId, state.busy])
 )
 
+// Busy spans whose turn has not started yet: a new chat's turn goes busy before its runtime state
+// learns its folder (the created view seeds the turn, then applies the runtime's info), so the
+// turn starts on the first update that names the folder, still inside the same busy span.
+const awaitingTurnCwd = new Set<string>()
+const pendingHeads = new Map<string, { runtimeId: string }>()
+
+async function captureTurnHead(runtimeId: string, owner: ReviewGitOwner, cwd: string) {
+  const key = reviewRepoKey(owner, cwd)
+  const capture = { runtimeId }
+  pendingHeads.set(key, capture)
+  const bases = $reviewTurnBase.get()
+
+  if (Object.hasOwn(bases, key)) {
+    const next = { ...bases }
+    delete next[key]
+    $reviewTurnBase.set(next)
+  }
+
+  try {
+    const sha = await reviewGitFor(owner)?.review?.revParse(cwd, 'HEAD')
+
+    if (sha && pendingHeads.get(key) === capture) {
+      recordTurnBase(key, sha)
+    }
+  } catch {
+    // A disconnected machine has no usable baseline. Never reuse a previous turn's HEAD.
+  } finally {
+    if (pendingHeads.get(key) === capture) {
+      pendingHeads.delete(key)
+    }
+  }
+}
+
 $sessionStates.subscribe(states => {
   const nextBusy: Record<string, boolean> = {}
+
+  for (const id of awaitingTurnCwd) {
+    if (!states[id]) {
+      awaitingTurnCwd.delete(id)
+    }
+  }
+
+  for (const [key, capture] of pendingHeads) {
+    if (!states[capture.runtimeId]) {
+      pendingHeads.delete(key)
+    }
+  }
 
   for (const [runtimeId, state] of Object.entries(states)) {
     nextBusy[runtimeId] = state.busy
     const wasBusy = prevBusyByRuntime[runtimeId] ?? false
 
     if (state.busy && !wasBusy) {
+      awaitingTurnCwd.add(runtimeId)
+    }
+
+    if (state.busy && awaitingTurnCwd.has(runtimeId)) {
       const cwd = state.cwd?.trim()
 
       if (cwd) {
-        void desktopGit()
-          ?.review?.revParse(cwd, 'HEAD')
-          .then(sha => {
-            if (sha) {
-              recordTurnBase(cwd, sha)
-            }
-          })
+        const owner = turnGitOwner(runtimeId, state.owner)
+
+        awaitingTurnCwd.delete(runtimeId)
+        void captureTurnHead(runtimeId, owner, cwd)
+        beginReviewTurn(runtimeId, cwd, lastPromptText(state.messages ?? []), owner)
       }
+    } else if (!state.busy && wasBusy) {
+      awaitingTurnCwd.delete(runtimeId)
+      void endReviewTurn(runtimeId, settledReply(state.messages ?? [], state.storedSessionId ?? null))
     }
   }
 
@@ -830,27 +1268,55 @@ $sessionStates.subscribe(states => {
 // straight to its loading skeleton instead of blipping the previous repo's
 // diff into the new one.
 function onReviewRepoMoved(): void {
+  pinIntentSeq += 1
+  // A pin belongs to one repository on one machine; it never follows the pane to another.
+  const pin = $reviewPin.get()
+
+  if (pin && reviewRepoKey(pin.owner, pin.cwd) !== paneRepoKey()) {
+    clearReviewPin()
+  }
+
+  invalidateReviewRows()
+
   if ($reviewOpen.get()) {
-    clearReviewSelection()
-    $reviewFiles.set([])
     $reviewLoading.set(true)
     scheduleReviewRefresh()
     void refreshShipInfo()
   }
 }
 
-$currentCwd.subscribe(() => {
-  if (!$reviewScopeCwd.get()) {
+// One identity for the pane's repository (path + owning machine): a scoped pane ignores the main
+// chat's cwd, and switching between two chats whose checkouts share a path still re-homes it.
+let prevRepoKey = $reviewRepoKey.get()
+
+$reviewRepoKey.subscribe(key => {
+  if (key !== prevRepoKey) {
+    prevRepoKey = key
     onReviewRepoMoved()
   }
 })
 
-let prevScopeCwd = $reviewScopeCwd.get()
+// Rows own actions in Uncommitted. Never let the next scope or checkout inherit them,
+// even if the pane is closed or an earlier read completes after switching back.
+function invalidateReviewRows(): void {
+  reviewRefreshSeq += 1
+  $reviewFiles.set([])
+  clearReviewSelection()
+  cancelRevert()
+  $reviewRangeReadFailed.set(false)
+}
 
-$reviewScopeCwd.subscribe(scope => {
-  if (scope !== prevScopeCwd) {
-    prevScopeCwd = scope
-    onReviewRepoMoved()
+$reviewScope.listen(() => {
+  pinIntentSeq += 1
+  invalidateReviewRows()
+})
+
+$reviewTurnBase.listen((bases, previous) => {
+  const key = paneRepoKey()
+
+  if ($reviewScope.get() === 'lastTurn' && bases[key] !== previous?.[key]) {
+    invalidateReviewRows()
+    scheduleReviewRefresh()
   }
 })
 

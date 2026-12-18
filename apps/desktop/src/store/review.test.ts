@@ -10,6 +10,7 @@ import {
   $reviewCommitDefault,
   $reviewCommitMsgBusy,
   $reviewDiff,
+  $reviewDiffFailed,
   $reviewDiffLoading,
   $reviewFiles,
   $reviewIsRepo,
@@ -35,6 +36,7 @@ import {
   refreshReview,
   refreshShipInfo,
   requestRevert,
+  retryReviewDiff,
   revealReview,
   revertReviewFile,
   selectReviewFile,
@@ -44,7 +46,7 @@ import {
   unstageReviewFile
 } from './review'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
-import { $sessionStates } from './session-states'
+import { $sessionStates, $sessionTiles, type SessionTile } from './session-states'
 
 // requestOneShot is the only cross-module dependency that must be faked (it
 // reaches the gateway); everything else routes through window.hermesDesktop.git,
@@ -111,6 +113,7 @@ beforeEach(() => {
   $reviewIsRepo.set(true)
   $reviewDiff.set(null)
   $reviewDiffLoading.set(false)
+  $reviewDiffFailed.set(false)
   $reviewSelectedPath.set(null)
   $reviewShipInfo.set({ ghReady: false, pr: null })
   $reviewShipBusy.set(false)
@@ -123,6 +126,11 @@ beforeEach(() => {
   $currentCwd.set('/repo')
   $busy.set(false)
   $sessionStates.set({})
+  // Open tiles on this window's own socket (no owner route): a pane scoped to one reads this
+  // window's git. A pane scoped to a tile that is not open names no machine at all.
+  $sessionTiles.set(
+    ['chat-b', 'project-b'].map(id => ({ dir: 'right', storedSessionId: id }) as unknown as SessionTile)
+  )
 })
 
 afterEach(() => {
@@ -349,6 +357,54 @@ describe('selectReviewFile', () => {
     expect($reviewDiffLoading.get()).toBe(false)
   })
 
+  it('marks a failed read as failed (not an empty diff), and Refresh or Retry re-reads the selected file', async () => {
+    const review = stubReview({
+      list: vi.fn(async () => ({ files: [file('a.ts')] })),
+      diff: vi.fn(async () => {
+        throw new Error('Connection lost')
+      })
+    })
+    $reviewOpen.set(true)
+
+    await selectReviewFile(file('a.ts'))
+    expect($reviewSelectedPath.get()).toBe('a.ts')
+    expect($reviewDiff.get()).toBeNull()
+    expect($reviewDiffFailed.get()).toBe(true)
+    expect($reviewDiffLoading.get()).toBe(false)
+
+    // Refresh re-reads the failed selection even though the list is unchanged.
+    review.diff.mockResolvedValueOnce('recovered')
+    await refreshReview()
+    await vi.waitFor(() => expect($reviewDiff.get()).toBe('recovered'))
+    expect($reviewDiffFailed.get()).toBe(false)
+
+    // Retry refreshes the list and re-reads this file.
+    review.diff.mockRejectedValueOnce(new Error('Connection lost'))
+    await selectReviewFile(file('a.ts'))
+    expect($reviewDiffFailed.get()).toBe(true)
+    review.list.mockClear()
+    review.diff.mockResolvedValueOnce('retried')
+    await retryReviewDiff()
+    await vi.waitFor(() => expect($reviewDiff.get()).toBe('retried'))
+    expect($reviewDiffFailed.get()).toBe(false)
+    expect(review.list).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a failed read that answers after a newer selection', async () => {
+    const stale = deferred<string>()
+    let call = 0
+    stubReview({ diff: vi.fn(() => (++call === 1 ? stale.promise : Promise.resolve('b diff'))) })
+
+    const first = selectReviewFile(file('a.ts'))
+    await selectReviewFile(file('b.ts'))
+    stale.reject(new Error('Connection lost'))
+    await first
+
+    expect($reviewSelectedPath.get()).toBe('b.ts')
+    expect($reviewDiff.get()).toBe('b diff')
+    expect($reviewDiffFailed.get()).toBe(false)
+  })
+
   it('clears path, diff and loading', () => {
     $reviewSelectedPath.set('a.ts')
     $reviewDiff.set('x')
@@ -526,8 +582,9 @@ describe('mutations', () => {
 
 describe('revert confirm dialog', () => {
   it('requestRevert(null) encodes the "revert all" target distinctly from closed', () => {
+    stubReview()
     requestRevert(null)
-    expect($reviewRevertTarget.get()).toEqual({ path: null })
+    expect($reviewRevertTarget.get()).toMatchObject({ cwd: '/repo', path: null })
   })
 
   it('confirmRevert closes the dialog then performs the revert', async () => {

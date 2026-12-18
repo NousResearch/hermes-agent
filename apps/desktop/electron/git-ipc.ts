@@ -108,6 +108,17 @@ export function registerGitIpc(deps: GitIpcDeps) {
   ipcMain.handle('hermes:git:review:revParse', async (_event, repoPath, ref) =>
     (await loadReviewOps()).reviewRevParse(repoPath, ref, resolveGitBinary())
   )
+  // Pinned comparisons: a past turn's two snapshots, or a chosen base resolved to an id.
+  ipcMain.handle('hermes:git:review:snapshot', async (_event, repoPath) =>
+    (await loadReviewOps()).reviewSnapshot(repoPath, resolveGitBinary())
+  )
+  ipcMain.handle('hermes:git:review:resolveTarget', async (_event, repoPath, ref, mode) =>
+    (await loadReviewOps()).reviewResolveTarget(repoPath, ref, mode, resolveGitBinary())
+  )
+  // Explicit "Ask the agent to review" only: where an agent on this machine reads a pinned range.
+  ipcMain.handle('hermes:git:review:rangeAccess', async (_event, repoPath, spec) =>
+    (await loadReviewOps()).reviewRangeAccess(repoPath, spec, resolveGitBinary())
+  )
   ipcMain.handle('hermes:git:review:commit', async (_event, repoPath, message, push) =>
     (await loadReviewOps()).reviewCommit(repoPath, message, Boolean(push), resolveGitBinary())
   )

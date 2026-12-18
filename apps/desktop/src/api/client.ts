@@ -1078,6 +1078,15 @@ function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
   const transport = window.hermesDesktop.api
   const method = (resolved.method ?? 'GET').toUpperCase()
 
+  // A missing diff invalidates the pinned list. A subsequent refresh must not
+  // resurrect files by joining a list request that predates the missing diff.
+  if (
+    resolved.path.startsWith('/api/git/review/list?') &&
+    new URLSearchParams(resolved.path.split('?')[1]).get('scope') === 'range'
+  ) {
+    return transport<T>(resolved)
+  }
+
   // A transfer poll must not share an unpinned request for the same mutable connection ID.
   if (
     method !== 'GET' ||

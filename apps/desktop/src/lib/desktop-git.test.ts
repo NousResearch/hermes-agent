@@ -50,6 +50,18 @@ describe('desktop git facade', () => {
     expect(desktopGit()).toBeUndefined()
   })
 
+  it('never reuses an in-flight pinned list after a snapshot disappears', async () => {
+    const review = desktopGitFor({ connectionId: 'gw-east', profile: 'coder' })!.review
+    const read = () => review.list('/srv/work', 'range', 'before..after')
+    const old = { files: [{ path: 'turn.py' }] }
+    const missing = { files: [], unavailable: true }
+    const transport = vi.fn().mockResolvedValueOnce(old).mockResolvedValueOnce(missing)
+    vi.stubGlobal('window', { hermesDesktop: { api: transport, git: localGit } })
+
+    await expect(Promise.all([read(), read()])).resolves.toEqual([old, missing])
+    expect(transport).toHaveBeenCalledTimes(2)
+  })
+
   it('uses Electron git locally', async () => {
     $connection.set({ mode: 'local' } as never)
 
@@ -73,6 +85,7 @@ describe('desktop git facade', () => {
     await expect(desktopGit()?.review.diff('/srv/work', 'a.txt', 'uncommitted', null, false)).resolves.toBe(
       'remote-diff'
     )
+    expect(api).toHaveBeenLastCalledWith({ path: expect.stringContaining('&row=true') })
 
     expect(repoStatus).not.toHaveBeenCalled()
   })

@@ -26,7 +26,7 @@ import { SETTINGS_ROUTE } from '@/app/routes'
 import { useBillingApi } from '@/app/settings/billing/api'
 import { dispatchedTo } from '@/components/assistant-ui/thread/agent-delivery'
 import { useBranchTip } from '@/components/assistant-ui/thread/branch-tip'
-import { ChangedFilesCard } from '@/components/assistant-ui/thread/changed-files-card'
+import { ChangedFilesCard, PastTurnReview } from '@/components/assistant-ui/thread/changed-files-card'
 import {
   contentHasVisibleText,
   messageContentText,
@@ -556,7 +556,11 @@ const SettledChangedFiles: FC = () => {
     return s.message.status?.type === 'running' || !isLastMessage ? EMPTY_PARTS : s.message.parts
   })
 
-  return <ChangedFilesCard parts={settledParts} />
+  const pastReplyId = useAuiState(s =>
+    s.message.status?.type !== 'running' && s.thread.messages.at(-1)?.id !== s.message.id ? s.message.id : null
+  )
+
+  return pastReplyId ? <PastTurnReview messageId={pastReplyId} /> : <ChangedFilesCard parts={settledParts} />
 }
 
 /**

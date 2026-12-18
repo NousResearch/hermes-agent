@@ -6,7 +6,10 @@ import type {
   HermesRepoPullRequests,
   HermesRepoStatus,
   HermesReviewList,
-  HermesReviewShipInfo
+  HermesReviewRangeAccess,
+  HermesReviewShipInfo,
+  HermesReviewSnapshot,
+  HermesReviewTargetResolution
 } from '@/global'
 import { hermesApi } from '@/hermes'
 import { cleanPath, comparisonPath, isUnderPath } from '@/lib/path-compare'
@@ -202,6 +205,7 @@ function remoteGitVia(api: GitApi): GitBridge {
             base: baseRef,
             file: filePath,
             path: repoPath,
+            row: true,
             scope,
             staged
           })
@@ -215,6 +219,15 @@ function remoteGitVia(api: GitApi): GitBridge {
 
       revParse: async (repoPath, ref) =>
         (await gitGet<{ sha: null | string }>('review/rev-parse', { path: repoPath, ref })).sha,
+
+      snapshot: async repoPath =>
+        (await gitPost<{ snapshot: HermesReviewSnapshot | null }>('review/snapshot', { path: repoPath })).snapshot,
+
+      resolveTarget: (repoPath, ref, mode) =>
+        gitGet<HermesReviewTargetResolution>('review/resolve-target', { mode, path: repoPath, ref }),
+
+      rangeAccess: (repoPath, spec) =>
+        gitGet<HermesReviewRangeAccess>('review/range-access', { path: repoPath, range: spec }),
 
       commit: (repoPath, message, push) => gitPost('review/commit', { message, path: repoPath, push }),
 

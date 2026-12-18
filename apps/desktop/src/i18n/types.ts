@@ -44,6 +44,7 @@ import type {
   PluginUpdateTranslations
 } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
+import type { ReviewCompareCopy } from './types_review_compare'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
 import type { SharedMetricsTranslations } from './types_shared_metrics'
@@ -3476,6 +3477,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       scopeUncommitted: string
       scopeBranch: string
       scopeLastTurn: string
+      compare: ReviewCompareCopy
       /** Review header line while the pane belongs to a chat other than the focused one. */
       pinnedTo: (title: string) => string
       pinnedToOtherChat: string

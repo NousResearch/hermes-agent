@@ -33,6 +33,7 @@ import { clearNotifications, diskFullNotificationKey, isDiskFullError, notify, n
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
 import { trackPendingSubmission } from '@/store/pending-submissions'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
+import { type PreSubmitTurnStart, snapshotTurnStartBeforeSubmit, turnGitOwner } from '@/store/review-range'
 import {
   $activeSessionId,
   $sessions,
@@ -54,7 +55,7 @@ import type { SessionInfo } from '@/types/hermes'
 import { cronRunWriteGateApplies, refreshCronRunWriteGate } from '../../../cron/open-cron-run'
 import type { ClientSessionState } from '../../../types'
 import { routeTargetFromToken, sessionContextDrift } from '../session-context-drift'
-import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
+import type { CreateBackendSessionForSend, HeldViewTurn } from '../use-session-actions/create-overrides'
 import { resolveSessionOwner, resolveSessionProfile } from '../use-session-actions/utils'
 
 import {
@@ -534,9 +535,69 @@ function noteAcceptedPromptSubmit(receiptSessionId: string): void {
   noteSentMessage(sentFrom?.workspaceMode ?? 'sessions')
 }
 
+/** Snapshot the start of the turn a send is about to put on `runtimeId`, on the machine and in the
+ *  folder that turn will run in: a held new-chat view's, else the runtime's own. */
+function preSubmitReviewStart(runtimeId: string, held: HeldViewTurn | null): PreSubmitTurnStart {
+  const state = $sessionStates.get()[runtimeId]
+
+  return snapshotTurnStartBeforeSubmit(
+    runtimeId,
+    held ? held.cwd : state?.cwd,
+    turnGitOwner(runtimeId, held ? held.owner : state?.owner)
+  )
+}
+
 /** The first large-paste preview among the attachments (titler input only). */
 function firstTitlePreview(attachments: ComposerAttachment[]): string | undefined {
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
+}
+
+function prepareComposerSend(
+  rawText: string,
+  scope: NonNullable<SubmitPromptDeps['scope']>,
+  options?: SubmitTextOptions
+) {
+  // Drop undefined/null holes a session switch or draft restore can leave in
+  // the attachments array (same bug class as AttachmentList #49624). Without
+  // this, the sibling iterations below (a.kind / a.label / a.refText, and the
+  // sync step) throw "Cannot read properties of undefined (reading 'refText')"
+  // and break the chat surface.
+  const attachments = (options?.attachments ?? scope.readAttachments()).filter((a): a is ComposerAttachment =>
+    Boolean(a)
+  )
+
+  const titlePreview = firstTitlePreview(attachments)
+
+  // Freeze `@terminal:` chips into transport text before send. Queue drains
+  // already carry frozen transport (tokens stripped at enqueue) — never
+  // re-resolve against the live selection map, or a later Cmd+L that reused
+  // the same shell:row label silently injects unrelated output (#77078).
+  let transportRaw = rawText
+  let bubbleOverride = options?.displayText
+
+  if (!options?.fromQueue) {
+    const frozen = freezeComposerTransportPayload(rawText)
+
+    if (frozen.missingLabels.length > 0) {
+      notify({
+        kind: 'warning',
+        title: translateNow('composer.terminalSelectionMissingTitle'),
+        message: translateNow('composer.terminalSelectionMissingBody')
+      })
+
+      return null
+    }
+
+    transportRaw = frozen.transportText
+
+    if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
+      bubbleOverride = frozen.displayText
+    }
+  }
+
+  const visibleText = sanitizeComposerInput(transportRaw).trim()
+
+  return { attachments, bubbleOverride, titlePreview, visibleText }
 }
 
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
@@ -564,45 +625,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const enteredAt = Date.now()
       const usingComposerAttachments = !options?.attachments
 
-      // Drop undefined/null holes a session switch or draft restore can leave in
-      // the attachments array (same bug class as AttachmentList #49624). Without
-      // this, the sibling iterations below (a.kind / a.label / a.refText, and the
-      // sync step) throw "Cannot read properties of undefined (reading 'refText')"
-      // and break the chat surface.
-      const attachments = (options?.attachments ?? scope.readAttachments()).filter((a): a is ComposerAttachment =>
-        Boolean(a)
-      )
+      const input = prepareComposerSend(rawText, scope, options)
 
-      const titlePreview = firstTitlePreview(attachments)
-
-      // Freeze `@terminal:` chips into transport text before send. Queue drains
-      // already carry frozen transport (tokens stripped at enqueue) — never
-      // re-resolve against the live selection map, or a later Cmd+L that reused
-      // the same shell:row label silently injects unrelated output (#77078).
-      let transportRaw = rawText
-      let bubbleOverride = options?.displayText
-
-      if (!options?.fromQueue) {
-        const frozen = freezeComposerTransportPayload(rawText)
-
-        if (frozen.missingLabels.length > 0) {
-          notify({
-            kind: 'warning',
-            title: translateNow('composer.terminalSelectionMissingTitle'),
-            message: translateNow('composer.terminalSelectionMissingBody')
-          })
-
-          return false
-        }
-
-        transportRaw = frozen.transportText
-
-        if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
-          bubbleOverride = frozen.displayText
-        }
+      if (!input) {
+        return false
       }
 
-      const visibleText = sanitizeComposerInput(transportRaw).trim()
+      const { attachments, bubbleOverride, titlePreview, visibleText } = input
 
       // Refs are recomputed after sync (file.attach rewrites @file: refs to
       // workspace-relative paths the remote gateway can resolve). Seed the
@@ -1003,6 +1032,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       // A new chat's view, held until prompt.submit is on the wire; published, or abandoned on a switch.
       let heldCreatedView: { abandon: () => void; publish: () => boolean } | null = null
+      // The held view's runtime folder and owner: its first turn's start is snapshotted before the send.
+      let heldViewTurn: HeldViewTurn | null = null
 
       const settleCreatedView = (how: 'abandon' | 'publish') => {
         const held = heldCreatedView
@@ -1220,8 +1251,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             // Carry the draft's pending turn onto the new runtime before the view moves to it,
             // so the waiting row stays mounted across the handoff instead of blinking out.
             onRuntimeCreated: queueAdmission ? undefined : (sid, stored) => updateSessionState(sid, seedTurn, stored),
-            holdViewPublish: (publish, abandon) => {
+            holdViewPublish: (publish, abandon, turn) => {
               heldCreatedView = { publish, abandon }
+              heldViewTurn = turn ?? null
             }
           })
         } catch (err) {
@@ -1331,6 +1363,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       let acceptedByServer = false
       let releaseStaging: (() => void) | undefined
+      let reviewStart: PreSubmitTurnStart | null = null
       try {
         // Attach may recover a stale runtime before prompt.submit; use the live id it returns.
         let attachResult = attachmentsAlreadyStaged(sessionId, attachments, retained)
@@ -1420,6 +1453,17 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         const journaled = journalPreparedSubmission(retainedKey, retryKeyForTarget, prepared)
         if (!sendSurvivesUnjournaled(prepared, rawText, options, Boolean(retained))) { await journaled }
 
+        // Review's record of this turn starts from the tree as it was before the prompt left: the
+        // turn's first edit can land before a new chat's view learns its folder.
+        if (!queueAdmission) {
+          reviewStart = preSubmitReviewStart(liveSessionId, heldCreatedView ? heldViewTurn : null)
+
+          // Only a snapshot still to take waits (bounded); an open turn's send stays in the Enter task.
+          if (reviewStart.ready) {
+            await reviewStart.ready
+          }
+        }
+
         if (sessionDriftReason()) {
           return abortForSessionSwitch(liveSessionId)
         }
@@ -1501,6 +1545,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
               requestGateway,
               driftReason: sessionDriftReason,
               onRecovered: recoveredId => {
+                reviewStart?.moveTo(recoveredId)
+
                 if (onRuntimeRecovered) {
                   onRuntimeRecovered(recoveredId)
                 } else {
@@ -1701,6 +1747,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         })
       } finally {
         releaseStaging?.()
+
+        // Refused or abandoned: no turn of this send binds the snapshot it took.
+        if (!acceptedByServer) {
+          reviewStart?.discard()
+        }
       }
     },
     [

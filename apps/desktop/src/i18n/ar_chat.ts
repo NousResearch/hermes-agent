@@ -1,3 +1,4 @@
+import { arReviewCompare } from './ar_review_compare'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChat = {
@@ -382,6 +383,7 @@ export const arChat = {
       scopeUncommitted: 'غير مُودَع',
       scopeBranch: 'فرع',
       scopeLastTurn: 'آخر دور',
+      compare: arReviewCompare,
       pinnedTo: title => `مثبّت على ${title}`,
       pinnedToOtherChat: 'مثبّت على محادثة أخرى',
       readOnlyScope: 'عرض للقراءة فقط — التخزين المؤقت والاستعادة والإيداع تنطبق على غير المُودَع',

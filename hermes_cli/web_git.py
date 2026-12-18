@@ -8,15 +8,20 @@ non-repo; mutations raise so the renderer can toast. ``cwd`` is already hardened
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
-from collections.abc import Callable
+import tempfile
+from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 
+from agent.file_safety import HOME_CREDENTIAL_DIRS, is_credential_name
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
     UPLOAD_PACK_ARGS,
@@ -38,7 +43,7 @@ _COMMIT_CONTEXT_UNTRACKED_MAX = 80
 _TRUNK_BRANCHES = ("main", "master")
 
 
-def _run(argv: list[str], cwd: str, timeout: int, env: dict) -> subprocess.CompletedProcess | None:
+def _run(argv: list[str], cwd: str, timeout: int, env: dict, *, input_text: str | None = None) -> subprocess.CompletedProcess | None:
     """Non-interactive subprocess (stdin nulled, prompts disabled): a credential prompt from
     ``fetch``/``push`` could never be answered from a REST request, so fail fast and surface
     the real auth error in the toast. None when the process could not run at all, including a
@@ -48,7 +53,7 @@ def _run(argv: list[str], cwd: str, timeout: int, env: dict) -> subprocess.Compl
     try:
         return subprocess.run(
             argv, cwd=cwd, capture_output=True, text=True, encoding='utf-8',
-            errors='replace', timeout=timeout, stdin=subprocess.DEVNULL, env=env,
+            errors='replace', timeout=timeout, stdin=subprocess.DEVNULL if input_text is None else None, input=input_text, env=env,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -148,10 +153,10 @@ def resolve_rename_path(raw: str) -> str:
     return path.split(" => ")[-1].strip()
 
 
-def _numstat(cwd: str, args: list[str]) -> dict[str, tuple[int, int]]:
+def _numstat(cwd: str, args: list[str], *, run: _GitRunner = _git) -> dict[str, tuple[int, int]]:
     """``git diff --numstat`` → {path: (added, removed)}; binary files (``-``) → 0."""
     counts: dict[str, tuple[int, int]] = {}
-    for line in _git_out(cwd, ["diff", "--numstat", *args]).splitlines():
+    for line in _git_out(cwd, ["diff", "--numstat", *args], run=run).splitlines():
         parts = line.split("\t")
         if len(parts) >= 3:
             added, removed = (0 if p == "-" else int(p or 0) for p in parts[:2])
@@ -159,11 +164,25 @@ def _numstat(cwd: str, args: list[str]) -> dict[str, tuple[int, int]]:
     return counts
 
 
-def _untracked_insertions(cwd: str, rel: str) -> int:
+def _row_file(root: str, rel: str) -> Path | None:
+    """A review row's file on disk: rows are repository-root-relative (git status and diff print
+    them that way from any subfolder), and only a file that really lives under that root is read
+    (an absolute or ``..`` row, or a symlink pointing elsewhere, is not)."""
+    if not rel or "\0" in rel or os.path.isabs(rel) or ".." in re.split(r"[\\/]", rel):
+        return None
+    try:
+        real_root = Path(root).resolve(strict=True)
+        target = (real_root / rel).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    return target if target != real_root and target.is_relative_to(real_root) else None
+
+
+def _untracked_insertions(root: str, rel: str) -> int:
     """Line count of an untracked file (+N for new files in the review tree). Binary/oversized → 0."""
     try:
-        target = Path(cwd) / rel
-        if not os.path.isfile(target) or target.stat().st_size > _UNTRACKED_LINE_MAX_BYTES:
+        target = _row_file(root, rel)
+        if target is None or not os.path.isfile(target) or target.stat().st_size > _UNTRACKED_LINE_MAX_BYTES:
             return 0
         data = target.read_bytes()
         if b"\0" in data:
@@ -285,16 +304,431 @@ def repo_status(cwd: str) -> dict | None:
 def _review_result(cwd: str, files: list[dict], base: str | None) -> dict:
     """Sorted rows; untracked rows with no counts get their insertion count filled in."""
     files.sort(key=lambda f: f["path"])
+    root = repo_root(cwd) if any(f["status"] == "?" for f in files) else None
     for file in files:
-        if file["status"] == "?" and file["added"] == 0 and file["removed"] == 0:
-            file["added"] = _untracked_insertions(cwd, file["path"])
+        if root and file["status"] == "?" and file["added"] == 0 and file["removed"] == 0:
+            file["added"] = _untracked_insertions(root, file["path"])
     return {"files": files, "base": base}
+
+
+# ── pinned ranges (a past turn, a chosen base) ───────────────────────────────
+
+# A full object id: SHA-1 (40) or SHA-256 (64) hex. A range names its ends by id only, so a moved
+# branch or a new commit can never change what a pinned comparison shows.
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+# A snapshot copies untracked files into the object store; past these bounds it is skipped
+# (that turn reads as unavailable) rather than writing a dataset or a dependency tree.
+_SNAPSHOT_UNTRACKED_CAP = 2000
+_SNAPSHOT_FILE_MAX_BYTES = 10 * 1024 * 1024
+_TARGET_MODES = ("mergeBase", "commit")
+# Distinct private index names when two snapshots of one repository overlap in this process.
+_SNAPSHOT_SEQ = itertools.count()
+
+
+def _range_ends(spec: str | None) -> tuple[str, str]:
+    """``<id>..<id>`` or ``<id>..HEAD`` → (base, head); anything else is refused, never guessed."""
+    base, sep, head = (spec or "").partition("..")
+    if not sep or not _OBJECT_ID.fullmatch(base) or not (head == "HEAD" or _OBJECT_ID.fullmatch(head)):
+        raise RuntimeError("Invalid review range")
+    return base, head
+
+
+_RANGE_MISSING = "Review range unavailable: missing"
+# A read that failed while every object is (or may be) still here: retryable, never "gone".
+_RANGE_FAILED = "Review range read failed"
+
+
+def _range_state(cwd: str, base: str, head: str, *, blobs: bool, store: bool = True) -> str:
+    """``present``, ``gone`` or ``unknown``. ``gone`` only when git itself answered that an object
+    of the range is absent: a quiet ``rev-parse --verify`` exit 1 for an end's tree, or (``blobs``)
+    a missing object reported by ``cat-file`` for a changed path, even across a rename.
+    A timeout, a spawn failure, an unreadable store or any other git error is ``unknown``."""
+    env = {}
+    if store:
+        env = _store_env(cwd)
+        if env is None:
+            return "unknown"
+        run = partial(_git_env, extra=env)
+    else:
+        run = _git
+    trees = []
+    for oid in (base, head):
+        code, out, err = run(cwd, ["rev-parse", "--verify", "--quiet", f"{oid}^{{tree}}"])
+        if code == 1 and not out.strip() and not err.strip():
+            return "gone"
+        if code != 0 or not _OBJECT_ID.fullmatch(out.strip()):
+            return "unknown"
+        trees.append(out.strip())
+    if not blobs:
+        return "present"
+    # Only metadata: asking for similarity would itself require the missing blob. With
+    # renames disabled each NUL-delimited raw header has exactly one path after it.
+    code, out, _ = run(cwd, ["diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames", "-z", *trees, "--"])
+    if code:
+        return "unknown"
+    return _changed_blob_state(cwd, out, env)
+
+
+def _changed_blob_state(cwd: str, raw: str, extra: dict) -> str:
+    ids = set()
+    for header in raw.split("\0")[:-1:2]:
+        modes = header.removeprefix(":").split()
+        if len(modes) != 5:
+            return "unknown"
+        for mode, oid in zip(modes[:2], modes[2:4]):
+            if mode not in ("000000", "160000") and _OBJECT_ID.fullmatch(oid):
+                ids.add(oid)
+    if not ids:
+        return "present"
+    guarded = workspace_git(cwd)
+    if guarded is None:
+        return "unknown"
+    proc = _run([guarded[0], *harden_git_argv(["cat-file", "--batch-check"])], cwd, _GIT_TIMEOUT,
+                {**guarded[1], **extra}, input_text="".join(f"{oid}\n" for oid in ids))
+    if proc is None or proc.returncode or proc.stderr:
+        return "unknown"
+    return "gone" if any(line == f"{oid} missing" for line, oid in zip(proc.stdout.splitlines(), ids)) else "present"
+
+
+def review_range_access(cwd: str, spec: str | None) -> dict:
+    """Where an agent on this machine reads a pinned range; asked for only on an explicit "Ask
+    the agent to review". Ends the repository already holds (real commits) need nothing extra:
+    ``objects`` is None. A snapshot tree lives only in the private store, so its objects directory
+    is named for a read-only alternate, never the contents. Absent everywhere → unavailable; a
+    probe git could not answer raises instead."""
+    base, head = _range_ends(spec)
+    plain = _range_state(cwd, base, head, blobs=False, store=False)
+    if plain == "present":
+        return {"base": base, "head": head, "objects": None}
+    env = _store_env(cwd)
+    if plain == "unknown" or env is None:
+        raise RuntimeError(_RANGE_FAILED)
+    if not env:
+        return {"unavailable": "missing"}
+    state = _range_state(cwd, base, head, blobs=False)
+    if state == "unknown":
+        raise RuntimeError(_RANGE_FAILED)
+    if state == "gone":
+        return {"unavailable": "missing"}
+    return {"base": base, "head": head, "objects": env["GIT_ALTERNATE_OBJECT_DIRECTORIES"]}
+
+
+class _RangeUnavailable(RuntimeError):
+    """A pinned range whose objects git confirmed gone (a pruned or evicted snapshot)."""
+
+
+def _range_reader(base: str, head: str) -> _GitRunner:
+    """``_git_review_store`` for a pinned range read. A failure becomes ``_RangeUnavailable`` only
+    once git confirms an object of the range is gone; otherwise it is a retryable failure, never
+    an empty comparison and never a false "missing"."""
+    def read(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
+        code, out, err = _git_review_store(cwd, args, timeout=timeout)
+        if code == 0:
+            return code, out, err
+        if _range_state(cwd, base, head, blobs=True) == "gone":
+            raise _RangeUnavailable(_RANGE_MISSING)
+        raise RuntimeError(_RANGE_FAILED)
+    return read
+
+
+def _range_list(cwd: str, spec: str | None) -> dict:
+    base, head = _range_ends(spec)
+    missing = {"files": [], "base": None, "unavailable": "missing"}
+    state = _range_state(cwd, base, head, blobs=False)
+    if state == "unknown":
+        raise RuntimeError(_RANGE_FAILED)
+    if state == "gone":
+        return missing
+    try:
+        counts = _numstat(cwd, ["--end-of-options", base, head, "--"], run=_range_reader(base, head))
+    except _RangeUnavailable:
+        return missing
+    files = [{"path": path, "added": a, "removed": r, "status": "M", "staged": False} for path, (a, r) in counts.items()]
+    return _review_result(cwd, files, base)
+
+
+# ── private snapshot store ───────────────────────────────────────────────────
+#
+# A snapshot never writes into the repository's own object store: what it stages (an untracked
+# draft, an edit to a tracked file) lands in a per-repository object directory under a 0700
+# per-user root in the temp dir, with the real store as a read-only alternate. Pinned range reads
+# name that directory as an alternate in turn. Same layout as the Desktop app
+# (apps/desktop/electron/git-review-store.ts), so either backend on one host reads the other's.
+_STORE_ROOT_NAME = "hermes-review-objects"
+_STORE_MAX_BYTES = 256 * 1024 * 1024
+_STORE_MAX_REPOS = 16
+# Bytes one snapshot may add; past it the snapshot is skipped (that turn reads as unavailable).
+_SNAPSHOT_MAX_BYTES = 64 * 1024 * 1024
+# check-attr argv batch (bytes of paths per call).
+_ATTR_BATCH_BYTES = 32 * 1024
+
+
+def _store_root() -> Path:
+    uid = getattr(os, "getuid", None)
+    return Path(tempfile.gettempdir()) / (f"{_STORE_ROOT_NAME}-{uid()}" if uid else _STORE_ROOT_NAME)
+
+
+def _private_dir(path: Path, *, create: bool) -> bool:
+    """A real directory (never a symlink) this user owns and nobody else can open; created 0700."""
+    try:
+        if create:
+            path.mkdir(mode=0o700, exist_ok=True)
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        if not create:
+            raise
+        return False
+    getuid = getattr(os, "getuid", None)
+    private = stat.S_ISDIR(info.st_mode) and (getuid is None or (info.st_uid == getuid() and not info.st_mode & 0o077))
+    if not create and not private:
+        raise PermissionError("Snapshot store is not private")
+    return private
+
+
+def _repo_objects(root: str) -> str | None:
+    """The repository's own object directory (a linked worktree's common one)."""
+    objects = _git_line(root, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])
+    # One entry in GIT_ALTERNATE_OBJECT_DIRECTORIES; a separator inside it would split it.
+    return objects if objects and os.pathsep not in objects and os.path.isdir(objects) else None
+
+
+def _review_store(objects: str, *, create: bool) -> Path | None:
+    """This repository's private snapshot store, or None when it is absent or not private."""
+    root = _store_root()
+    key = hashlib.sha256(os.fsencode(os.path.realpath(objects))).hexdigest()[:32]
+    store = root / key
+    if not _private_dir(root, create=create) or not _private_dir(store, create=create):
+        return None
+    if create and not _private_dir(store / "objects", create=True):
+        return None
+    try:
+        info = (store / "objects").lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode):
+        if not create:
+            raise PermissionError("Invalid snapshot object directory")
+        return None
+    if not create and not os.access(store / "objects", os.R_OK | os.X_OK):
+        raise PermissionError("Cannot read snapshot store")
+    return store
+
+
+def _tree_bytes(path: Path) -> int:
+    total = 0
+    for base, _dirs, names in os.walk(path):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(base, name)).st_size
+            except OSError:
+                continue
+    return total
+
+
+def _bound_stores(store: Path) -> bool:
+    """Keep the root to the most recently used repositories and each store under its cap; an
+    evicted snapshot reads as unavailable, exactly like one git pruned."""
+    def used(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    try:
+        os.utime(store)
+        stores = [p for p in store.parent.iterdir() if p.is_dir() and not p.is_symlink() and p != store]
+    except OSError:
+        stores = []
+    stores.sort(key=used, reverse=True)
+    for stale in stores[_STORE_MAX_REPOS - 1:]:
+        shutil.rmtree(stale, ignore_errors=True)
+    if _tree_bytes(store / "objects") > _STORE_MAX_BYTES:
+        shutil.rmtree(store / "objects", ignore_errors=True)
+        (store / "objects").mkdir(mode=0o700, exist_ok=True)
+        return False
+    return True
+
+
+def _store_env(cwd: str) -> dict | None:
+    """Env naming this repository's private snapshot store as a read alternate: ``{}`` when it has
+    none, None when git could not say where its objects live (a failed read, not an absence)."""
+    code, out, _ = _git(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])
+    if code != 0:
+        return None
+    objects = out.strip()
+    # One entry in GIT_ALTERNATE_OBJECT_DIRECTORIES; a separator inside it would split it.
+    if not objects or os.pathsep in objects or not os.path.isdir(objects):
+        return None
+    try:
+        store = _review_store(objects, create=False)
+    except OSError:
+        return None
+    return {"GIT_ALTERNATE_OBJECT_DIRECTORIES": str(store / "objects")} if store else {}
+
+
+def _git_env(cwd: str, args: list[str], *, extra: dict, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
+    """``_git`` with ``extra`` added to its read env."""
+    guarded = workspace_git(cwd)
+    if guarded is None:
+        return 1, "", FILTER_DISCOVERY_FAILED
+    return _git_in(cwd, args, timeout, {**guarded[1], **extra}, guarded[0])
+
+
+def _git_review_store(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
+    """``_git`` that also reads this repository's private snapshot store (never writes it)."""
+    return _git_env(cwd, args, extra=_store_env(cwd) or {}, timeout=timeout)
+
+
+def _is_sensitive_path(rel: str) -> bool:
+    """Credential material by name (agent.file_safety's globs) or under a credential directory."""
+    if is_credential_name(rel.rsplit("/", 1)[-1]):
+        return True
+    folded = f"/{rel.casefold()}/"
+    return any(f"/{d}/" in folded for d in HOME_CREDENTIAL_DIRS)
+
+
+def _path_batches(paths: list[str]) -> Iterator[list[str]]:
+    batch: list[str] = []
+    size = 0
+    for rel in paths:
+        batch.append(rel)
+        size += len(os.fsencode(rel)) + 1
+        if size >= _ATTR_BATCH_BYTES:
+            yield batch
+            batch, size = [], 0
+    if batch:
+        yield batch
+
+
+def _filtered_paths(root: str, paths: list[str]) -> set[str] | None:
+    """Paths whose ``filter`` attribute is set (git-crypt, LFS, any clean/smudge driver). A
+    snapshot runs with drivers neutralised, so staging one would store its raw working copy
+    (plaintext of an encrypted file). None when the attributes cannot be read: fail closed."""
+    filtered: set[str] = set()
+    for batch in _path_batches(paths):
+        code, out, _ = _git(root, ["check-attr", "-z", "filter", "--", *batch])
+        fields = out.split("\0")
+        if code != 0 or len(fields) < 3 * len(batch):
+            return None
+        for i in range(0, 3 * len(batch), 3):
+            if fields[i + 2] not in ("unspecified", "unset"):
+                filtered.add(fields[i])
+    return filtered
+
+
+def _ls(root: str, args: list[str]) -> list[str] | None:
+    code, out, _ = _git(root, ["ls-files", "-z", *args])
+    return [p for p in out.split("\0") if p] if code == 0 else None
+
+
+def _snapshot_paths(root: str) -> list[str] | None:
+    """The changed paths a snapshot stages: modified/deleted tracked files and untracked ones
+    (``.gitignore`` honoured), minus credential files, filter-managed files and oversized ones,
+    which keep their index version. None when the snapshot must be skipped: an enumeration
+    failed, or there is more than the bounds allow."""
+    changed = _ls(root, ["--modified", "--deleted"])
+    untracked = _ls(root, ["--others", "--exclude-standard"])
+    if changed is None or untracked is None or len(untracked) > _SNAPSHOT_UNTRACKED_CAP:
+        return None
+    candidates = list(dict.fromkeys([*changed, *untracked]))
+    filtered = _filtered_paths(root, candidates)
+    if filtered is None:
+        return None
+    keep, total = [], 0
+    for rel in candidates:
+        if rel in filtered or _is_sensitive_path(rel):
+            continue
+        try:
+            info = os.lstat(Path(root) / rel)
+            if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+                return None
+            size = info.st_size
+        except FileNotFoundError:
+            size = 0  # a deletion stores nothing
+        except OSError:
+            continue
+        if size > _SNAPSHOT_FILE_MAX_BYTES:
+            continue
+        total += size
+        keep.append(rel)
+    return keep if total <= _SNAPSHOT_MAX_BYTES else None
+
+
+def review_snapshot(cwd: str) -> dict | None:
+    """Name the working tree as it is now (tracked + untracked, ``.gitignore`` honoured) without
+    touching the user's index, refs, files or object store: a private index copy stages the
+    changed paths into this repository's private store (see above) and ``write-tree`` returns the
+    tree id. Repository filters are neutralised like every automatic read (this runs at turn
+    edges, not on a user action), which is why filter-managed files are never restaged."""
+    root = repo_root(cwd)
+    guarded = workspace_git(root) if root else None
+    if not root or guarded is None:
+        return None
+    index = _git_line(root, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
+    objects = _repo_objects(root)
+    if not index or not objects:
+        return None
+    paths = _snapshot_paths(root)
+    if paths is None:
+        return None
+    store = _review_store(objects, create=True)
+    if store is None:
+        return None
+    git, env = guarded
+    tag = f"{os.getpid()}-{next(_SNAPSHOT_SEQ)}"
+    scratch = store / f"index-{tag}"
+    env = {**env, "GIT_INDEX_FILE": str(scratch), "GIT_OBJECT_DIRECTORY": str(store / "objects"),
+           "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
+    # A split or untracked-cache index would write its side files into the real git dir.
+    pins = ["-c", "core.splitIndex=false", "-c", "core.untrackedCache=false"]
+    try:
+        if os.path.isfile(index):
+            shutil.copyfile(index, scratch)
+        # Unlike git add, update-index never expands a file that turned into a directory.
+        for batch in _path_batches(paths):
+            add = [*pins, "update-index", "--add", "--remove", "--", *batch]
+            if _git_in(root, add, _GIT_TIMEOUT, env, git)[0] != 0:
+                return None
+        code, tree, _ = _git_in(root, [*pins, "write-tree"], _GIT_TIMEOUT, env, git)
+    except OSError:
+        return None
+    finally:
+        scratch.unlink(missing_ok=True)
+        retained = _bound_stores(store)  # also evict partial writes on failure
+    if not retained:
+        return None
+    head = _git_line(root, ["rev-parse", "--verify", "--quiet", "HEAD"]) or None
+    return {"tree": tree.strip(), "head": head} if code == 0 and _OBJECT_ID.fullmatch(tree.strip()) else None
+
+
+def review_resolve_target(cwd: str, ref: str, mode: str) -> dict:
+    """Resolve a user-chosen comparison target to an immutable commit id: ``mergeBase`` is the
+    merge base of HEAD and ``ref`` (a release branch's real fork point), ``commit`` is ``ref``
+    itself. A refusal is data (``{"error": "invalid" | "unknown" | "unrelated"}``) the pane words
+    in the user's language; there is never a fallback to another base."""
+    name = (ref or "").strip()
+    if mode not in _TARGET_MODES or not name or name.startswith("-"):
+        return {"error": "invalid"}
+    target = _git_line(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}"])
+    if not target:
+        return {"error": "unknown"}
+    # One HEAD read names the tip AND feeds the merge base: both ends of the pinned range belong
+    # to the same instant even if HEAD moves meanwhile.
+    head = _git_line(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+    sha = target if mode == "commit" else (head and _git_line(cwd, ["merge-base", head, target]))
+    if not sha or not head:
+        return {"error": "unrelated"}
+    return {"ref": name, "mode": mode, "target": target, "sha": sha, "head": head}
 
 
 def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
     """Changed files for a scope. Mirrors the Electron reviewList shapes."""
     if not _is_dir(cwd):
         return {"files": [], "base": None}
+    if scope == "range":
+        return _range_list(cwd, base_ref)
     if scope in ("branch", "lastTurn"):
         base = _branch_base(cwd) if scope == "branch" else base_ref
         if not base:
@@ -327,24 +761,44 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
     return _review_result(cwd, files, None)
 
 
+def _row_rel(cwd: str, file_path: str) -> tuple[str, str] | None:
+    """(repository root, root-relative row) for ``file_path``: a review row (root-relative, whatever
+    folder is open) or an absolute path under the root. None when it would leave the root."""
+    root = repo_root(cwd)
+    if not root or not file_path or "\0" in file_path:
+        return None
+    rel = os.path.relpath(os.path.join(root, file_path), root).replace(os.sep, "/")
+    return None if rel == "." or rel == ".." or rel.startswith("../") or os.path.isabs(rel) else (root, rel)
+
+
 def _all_add_diff(cwd: str, file_path: str) -> str:
     """Synthesized all-add diff for an untracked file (``--no-index`` exits non-zero by design)."""
-    if not (Path(cwd) / file_path).is_file():
+    row = _row_rel(cwd, file_path)
+    on_disk = _row_file(*row) if row else None
+    if row is None or on_disk is None or not on_disk.is_file():
         return ""
-    return _git(cwd, ["diff", "--no-index", "--", os.devnull, file_path])[1]
+    root, rel = row
+    return _git(root, ["diff", "--no-index", "--", os.devnull, rel])[1]
 
 
-def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
-    """Literal Git pathspecs still expand directories, including deleted ones."""
-    literal = f":(literal){file_path}"
-    names = _git_out(cwd, ["diff", "--no-renames", "--name-only", "-z", *args, "--", literal])
+def _single_file_diff(cwd: str, args: list[str], file_path: str, *, run: _GitRunner = _git) -> str:
+    """One row's diff. The pathspec is root-anchored and literal, so a nested working folder and
+    glob or magic characters in a name select exactly that file; literal pathspecs still expand
+    directories, including deleted ones, which is refused."""
+    row = _row_rel(cwd, file_path)
+    if row is None:
+        if not repo_root(cwd):
+            return ""  # No safe repository environment: never attempt a diff.
+        raise RuntimeError("Path is outside the repository")
+    rel = row[1]
+    literal = f":(top,literal){rel}"
+    names = _git_out(cwd, ["diff", "--no-renames", "--no-relative", "--name-only", "-z", *args, "--", literal],
+                     run=run)
     if not names:
         return ""
-    root = Path(_git_line(cwd, ["rev-parse", "--show-toplevel"]))
-    target = (Path(cwd) / file_path).resolve()
-    if any((root / name).resolve() != target for name in names.split("\0") if name):
+    if any(name != rel for name in names.split("\0") if name):
         raise RuntimeError("Expected a single file, not a directory")
-    return _git_out(cwd, ["diff", "--no-renames", *args, "--", literal])
+    return _git_out(cwd, ["diff", "--no-renames", "--no-relative", *args, "--", literal], run=run)
 
 
 def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, staged: bool) -> str:
@@ -355,6 +809,9 @@ def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, stag
         return _single_file_diff(cwd, ["--end-of-options", f"{base}...HEAD"], file_path) if base else ""
     if scope == "lastTurn":
         return _single_file_diff(cwd, ["--end-of-options", _revision_arg(base_ref)], file_path) if base_ref else ""
+    if scope == "range":
+        base, head = _range_ends(base_ref)
+        return _single_file_diff(cwd, ["--end-of-options", base, head], file_path, run=_range_reader(base, head))
     if staged:
         return _single_file_diff(cwd, ["--cached"], file_path)
     worktree = _single_file_diff(cwd, [], file_path)
@@ -366,11 +823,11 @@ def file_diff_vs_head(cwd: str, file_path: str) -> str:
     review_diff, never all-adds a clean tracked file; only a genuinely untracked one."""
     if not _is_dir(cwd):
         return ""
-    literal = f":(literal){file_path}"
     head = _single_file_diff(cwd, ["HEAD"], file_path)
     if head.strip():
         return head
-    status = _git_out(cwd, ["status", "--porcelain", "--", literal])
+    row = _row_rel(cwd, file_path)
+    status = _git_out(row[0], ["status", "--porcelain", "--", f":(top,literal){row[1]}"]) if row else ""
     return _all_add_diff(cwd, file_path) if status.strip().startswith("??") else ""
 
 

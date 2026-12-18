@@ -1,3 +1,4 @@
+import { useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { type FC, useMemo } from 'react'
 
@@ -12,7 +13,48 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { displayPath } from '@/lib/display-path'
 import { cn } from '@/lib/utils'
-import { openReviewForPath, revealReview } from '@/store/review'
+import { openReviewForPath, pinReviewRange, revealCurrentChanges, revealReview } from '@/store/review'
+import { $reviewTurnRecords, recordedTurnForMessage, runtimeGitOwner, turnPin } from '@/store/review-range'
+import { $runtimeSessionOwnersVersion } from '@/store/session-runtime-owners'
+
+/** Leave just a link on earlier replies, not another expanded list of files. The reply is found by the
+ *  durable rows its turn recorded, in this chat on this machine, so the link survives the live reply
+ *  becoming its stored rows, a remount, and a turn that settled while another chat was on screen. */
+export const PastTurnReview: FC<{ messageId: string }> = ({ messageId }) => {
+  const view = useSessionView()
+  const target = useComposerScope().target
+  const { t } = useI18n()
+  const runtimeId = useStore(view.$runtimeId)
+  const conversation = useStore(view.$transcriptStoredId)
+  const cwd = useStore(view.$cwd)?.trim() || null
+  const records = useStore($reviewTurnRecords)
+  useStore($runtimeSessionOwnersVersion)
+  const scope = { conversation, cwd, owner: runtimeGitOwner(runtimeId), runtimeId }
+  // A primitive per transcript change: the streaming tail never re-renders the links above it.
+  const turnId = useAuiState(
+    s => recordedTurnForMessage(records, scope, s.thread.messages, messageId)?.turnId ?? null
+  )
+  const record = turnId ? records.find(candidate => candidate.id === turnId) : undefined
+  const pin = record ? turnPin(record, records) : null
+
+  if (!pin) {
+    return null
+  }
+
+  return (
+    <button
+      className="mt-1.5 cursor-pointer text-xs text-(--ui-text-secondary) hover:text-(--ui-text-primary) hover:underline"
+      data-slot="review-past-turn"
+      onClick={() => {
+        revealReview(view.kind === 'primary' ? null : cwd, target)
+        pinReviewRange(pin)
+      }}
+      type="button"
+    >
+      {t.assistant.thread.reviewChanges}
+    </button>
+  )
+}
 
 // ~5 rows. A turn that rewrites twenty files should still read as one card in
 // the transcript, not a wall the user has to scroll past to reach the composer.
@@ -50,7 +92,7 @@ export const ChangedFilesCard: FC<{ parts: readonly unknown[] }> = ({ parts }) =
         <span className="min-w-0 flex-1 truncate text-(--ui-text-primary)">{copy.filesChanged(files.length)}</span>
         <button
           className="shrink-0 cursor-pointer text-(--ui-text-tertiary) transition-colors hover:text-(--ui-text-primary)"
-          onClick={() => revealReview(scopeCwd, composerScope.target)}
+          onClick={() => revealCurrentChanges(scopeCwd, composerScope.target)}
           type="button"
         >
           {copy.reviewChanges}

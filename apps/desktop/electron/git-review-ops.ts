@@ -19,6 +19,7 @@ import {
   REPO_PROGRAM_GIT_CONFIG_UNSAFE,
   repoProgramEnv
 } from './git-repo-programs'
+import { boundStores, type GitRun, pathBatches, repoObjects, reviewStore, snapshotPaths, storeReadEnv } from './git-review-store'
 import { resolveRequestedPathForIpc } from './hardening'
 import { execGit, noConsoleGitEnv, simpleGitBinary, windowsGitHost } from './no-console-git'
 
@@ -129,12 +130,14 @@ function gitFor(cwd, gitBin) {
 // Git for an automatic read (status, diff, log of whatever project is open), with the repository's
 // filter drivers, configured hooks and hooks directory pinned off. Null when the repository's program
 // names cannot be discovered: the caller treats that like a folder git cannot read.
-async function readGitFor(cwd, gitBin) {
-  const env = await repoProgramEnv(cwd, gitBin || 'git', simpleGitHostEnv(process.env, gitBin || 'git'), READ_GIT_CONFIG)
+async function readGitFor(cwd, gitBin, extra: NodeJS.ProcessEnv = {}) {
+  const programs = await repoProgramEnv(cwd, gitBin || 'git', simpleGitHostEnv(process.env, gitBin || 'git'), READ_GIT_CONFIG)
 
-  if (!env) {
+  if (!programs) {
     return null
   }
+
+  const env = { ...programs, ...extra }
 
   const pinned = Object.keys(env).filter(isGuardedGitEnvKey)
 
@@ -218,13 +221,63 @@ function countsByPath(summary) {
   return map
 }
 
+// Review rows are repository-root-relative: git status and diff print them that
+// way from any subfolder. A row is only ever addressed inside that root: absolute,
+// drive-qualified, `..` or NUL-bearing names are refused rather than resolved.
+function rowPath(filePath: unknown): string {
+  const rel = String(filePath ?? '')
+
+  if (
+    !rel ||
+    rel.includes('\0') ||
+    path.posix.isAbsolute(rel) ||
+    path.win32.isAbsolute(rel) ||
+    rel.split(/[\\/]/).includes('..')
+  ) {
+    throw new Error('Invalid review path')
+  }
+
+  return rel
+}
+
+// One row as a root-anchored literal pathspec, so a nested working folder and
+// glob or magic characters in the name (`*`, `?`, `[`, a leading `:`) select
+// exactly that file.
+const rowPathspec = (filePath: unknown) => `:(top,literal)${rowPath(filePath)}`
+
+async function repoTop(git): Promise<null | string> {
+  return git.revparse(['--show-toplevel']).then(
+    out => String(out).trim() || null,
+    () => null
+  )
+}
+
+// A row's file on disk, only when it really lives under the repository root (a
+// symlinked row or parent pointing elsewhere is not read). Null otherwise.
+async function rowFile(root: string, relPath: unknown): Promise<null | string> {
+  try {
+    const [realRoot, real] = await Promise.all([fs.realpath(root), fs.realpath(path.join(root, rowPath(relPath)))])
+    const inside = path.relative(realRoot, real)
+
+    return inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? real : null
+  } catch {
+    return null
+  }
+}
+
 // Untracked files don't appear in diffSummary(); count insertions from disk so
 // the review tree can show +N for new files (matches an all-add diff view).
 // Insertions = line count: newline bytes, plus one for a final unterminated
-// line. Binary (NUL byte) → 0, mirroring git numstat's "-".
-async function untrackedInsertions(cwd, relPath) {
+// line. Binary (NUL byte) → 0, mirroring git numstat's "-". `root` is the
+// repository top: row paths are relative to it, not to the working folder.
+async function untrackedInsertions(root, relPath) {
   try {
-    const fullPath = path.join(cwd, relPath)
+    const fullPath = await rowFile(root, relPath)
+
+    if (!fullPath) {
+      return 0
+    }
+
     const stat = await fs.stat(fullPath)
 
     if (!stat.isFile() || stat.size > UNTRACKED_LINE_COUNT_MAX_BYTES) {
@@ -261,13 +314,18 @@ function capText(text, maxChars, label = 'truncated') {
   return `${value.slice(0, maxChars)}\n# ${label}: ${value.length - maxChars} chars omitted\n`
 }
 
-async function fillUntrackedCounts(cwd, files) {
+async function fillUntrackedCounts(git, files) {
   const pending = files.filter(file => file.status === '?' && file.added === 0 && file.removed === 0)
+  const root = pending.length > 0 ? await repoTop(git) : null
+
+  if (!root) {
+    return
+  }
 
   for (let i = 0; i < pending.length; i += UNTRACKED_LINE_COUNT_CONCURRENCY) {
     await Promise.all(
       pending.slice(i, i + UNTRACKED_LINE_COUNT_CONCURRENCY).map(async file => {
-        file.added = await untrackedInsertions(cwd, file.path)
+        file.added = await untrackedInsertions(root, file.path)
       })
     )
   }
@@ -368,7 +426,15 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
     return { files: [], base: null }
   }
 
+  // A pinned range is validated before the read: a malformed one throws rather
+  // than silently listing some other comparison.
+  const ends = scope === 'range' ? rangeEnds(baseRef) : null
   const read = await readGitFor(cwd, gitBin)
+
+  // A pinned range answers missing or throws a retryable failure; never an empty list.
+  if (ends) {
+    return rangeList(await rangeReadGit(cwd, gitBin, read), ends)
+  }
 
   if (!read) {
     return { files: [], base: null }
@@ -417,7 +483,7 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
       }
 
       files.sort((a, b) => a.path.localeCompare(b.path))
-      await fillUntrackedCounts(cwd, files)
+      await fillUntrackedCounts(git, files)
 
       return { files, base }
     }
@@ -450,7 +516,7 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
     })
 
     files.sort((a, b) => a.path.localeCompare(b.path))
-    await fillUntrackedCounts(cwd, files)
+    await fillUntrackedCounts(git, files)
 
     return { files, base: null }
   } catch {
@@ -473,28 +539,39 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
 
   const read = await readGitFor(cwd, gitBin)
 
+  if (scope === 'range') {
+    const ends = rangeEnds(baseRef)
+    const ranged = await rangeReadGit(cwd, gitBin, read)
+
+    // Both trees can survive a pruned snapshot blob: a failed read is the range being gone once
+    // git confirms it, never an empty diff.
+    return rangeGit(ranged, ends, ['diff', ...NO_DRIVER_DIFF_FLAGS, ...ends, '--', rowPathspec(filePath)])
+  }
+
   if (!read) {
     return ''
   }
 
   const { env, git } = read
+  // `filePath` is a review row: repository-root-relative whatever folder is open.
+  const spec = rowPathspec(filePath)
   const safe = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
 
   if (scope === 'branch') {
     const base = await branchBase(git)
 
-    return base ? safe([`${base}...HEAD`, '--', filePath]) : ''
+    return base ? safe([`${base}...HEAD`, '--', spec]) : ''
   }
 
   if (scope === 'lastTurn') {
-    return baseRef ? safe([baseRef, '--', filePath]) : ''
+    return baseRef ? safe([baseRef, '--', spec]) : ''
   }
 
   if (staged) {
-    return safe(['--cached', '--', filePath])
+    return safe(['--cached', '--', spec])
   }
 
-  const worktree = await safe(['--', filePath])
+  const worktree = await safe(['--', spec])
 
   if (worktree.trim()) {
     return worktree
@@ -502,12 +579,24 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
 
   // Untracked file: no worktree diff exists, so synthesize an all-add diff via
   // --no-index (exits non-zero by design when files differ, so go around
-  // simple-git's reject-on-nonzero with a raw execFile).
-  return execGit(gitBin || 'git', readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
-    cwd,
-    env,
-    timeoutMs: 30_000
-  }).then(
+  // simple-git's reject-on-nonzero with a raw execFile). It reads the file from
+  // disk, so only one that really lives under the repository root.
+  const root = await repoTop(git)
+  const file = root ? await rowFile(root, filePath) : null
+
+  if (!root || !file) {
+    return ''
+  }
+
+  return execGit(
+    gitBin || 'git',
+    readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', rowPath(filePath)]),
+    {
+      cwd: root,
+      env,
+      timeoutMs: 30_000
+    }
+  ).then(
     result => result.stdout,
     () => ''
   )
@@ -613,6 +702,418 @@ async function reviewRevParse(repoPath, ref, gitBin) {
   } catch {
     return null
   }
+}
+
+// ── Pinned ranges (a past turn, a chosen base) ──────────────────────────────
+
+// A full object id (SHA-1 or SHA-256). A range names both ends by id, so a moved
+// branch or a later commit can never change what a pinned comparison shows.
+const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+const TARGET_MODES = new Set(['commit', 'mergeBase'])
+let snapshotSeq = 0
+
+/** `<id>..<id>` or `<id>..HEAD` → [base, head]; anything else throws, never guessed. */
+function rangeEnds(spec: unknown): [string, string] {
+  const [base = '', head = '', ...rest] = String(spec ?? '').split('..')
+
+  if (rest.length > 0 || !OBJECT_ID.test(base) || !(head === 'HEAD' || OBJECT_ID.test(head))) {
+    throw new Error('Invalid review range')
+  }
+
+  return [base, head]
+}
+
+type RangeRead = {
+  cwd: string
+  env: NodeJS.ProcessEnv
+  git: ReturnType<typeof simpleGitFor>
+  gitBin: string
+  store: null | string
+}
+
+const RANGE_UNAVAILABLE = 'Review range unavailable: missing'
+// A read that failed while every object is (or may be) still here: retryable, never "gone".
+const RANGE_FAILED = 'Review range read failed'
+
+// A pinned range reads its snapshot trees through the repository's private store (as an
+// alternate: never written). No store → the plain read, where a snapshot id then reads as missing.
+// Git that could not say where its objects live, or whose program names could not be discovered
+// (`read` null), is a failed read (throws), never "no store" or an empty range: a read without the
+// store would have git itself confirm a snapshot it merely could not see.
+async function rangeReadGit(
+  cwd: string,
+  gitBin,
+  read: null | { env: NodeJS.ProcessEnv; git: ReturnType<typeof simpleGitFor> }
+): Promise<RangeRead> {
+  if (!read) {
+    throw new Error(RANGE_FAILED)
+  }
+
+  let located = false
+
+  const run: GitRun = async (args, at) => {
+    const result = await execGit(gitBin || 'git', readGitArgs(args), { cwd: at, env: read.env, timeoutMs: 30_000 })
+    located = result.code === 0
+
+    return result
+  }
+
+  const extra = await storeReadEnv(run, cwd).catch(() => null)
+
+  if (!extra || !located) {
+    throw new Error(RANGE_FAILED)
+  }
+
+  const store = extra.GIT_ALTERNATE_OBJECT_DIRECTORIES ?? null
+  const ranged = store ? await readGitFor(cwd, gitBin, extra) : read
+
+  if (!ranged) {
+    throw new Error(RANGE_FAILED)
+  }
+
+  return { ...ranged, cwd, gitBin: gitBin || 'git', store }
+}
+
+/** `present`, `gone` or `unknown`. `gone` only when git itself answered that an object of the
+ *  range is absent: a quiet `rev-parse --verify` exit 1 for an end's tree, or (`blobs`) a `?`
+ *  line from `rev-list --missing=print` for an object the diff reads. That is every object the
+ *  two trees do not share AND every blob at a changed path: a rename keeps one blob under two
+ *  paths, shared by both trees yet read by the diff. A timeout, a spawn failure or any other git
+ *  error is `unknown`. */
+async function rangeState(
+  read: Pick<RangeRead, 'cwd' | 'env' | 'gitBin'>,
+  [base, head]: [string, string],
+  blobs: boolean
+): Promise<'gone' | 'present' | 'unknown'> {
+  const run = (args: string[]) =>
+    execGit(read.gitBin, readGitArgs(args), { cwd: read.cwd, env: read.env, timeoutMs: 30_000, maxOutputBytes: 32 * 1024 * 1024 }).catch(
+      () => null
+    )
+
+  const trees: string[] = []
+
+  for (const id of [base, head]) {
+    const result = await run(['rev-parse', '--verify', '--quiet', `${id}^{tree}`])
+
+    if (result?.code === 1 && !result.stdout.trim() && !result.stderr.trim()) {
+      return 'gone'
+    }
+
+    const tree = result?.stdout.trim() ?? ''
+
+    if (result?.code !== 0 || !OBJECT_ID.test(tree)) {
+      return 'unknown'
+    }
+
+    trees.push(tree)
+  }
+
+  if (blobs) {
+    for (const [added, other] of [
+      [trees[1], trees[0]],
+      [trees[0], trees[1]]
+    ]) {
+      const result = await run(['rev-list', '--objects', '--missing=print', added, '--not', other])
+
+      if (result?.code !== 0) {
+        return 'unknown'
+      }
+
+      if (result.stdout.split('\n').some(line => line.startsWith('?'))) {
+        return 'gone'
+      }
+    }
+
+    return changedBlobsState(run, trees as [string, string])
+  }
+
+  return 'present'
+}
+
+const GITLINK_MODE = '160000'
+const ZERO_ID = /^0+$/
+
+/** Whether a blob at a changed path (either side, renames included) is missing. `diff-tree` names
+ *  the changed entries without reading a blob; one walk of the base tree then reports each missing
+ *  object, and every changed blob not in the symmetric difference is in both trees. */
+async function changedBlobsState(
+  run: (args: string[]) => Promise<null | { code: null | number; stdout: string }>,
+  [base, head]: [string, string]
+): Promise<'gone' | 'present' | 'unknown'> {
+  const changed = await run(['diff-tree', '-r', '-z', '--raw', '--no-renames', base, head])
+
+  if (changed?.code !== 0) {
+    return 'unknown'
+  }
+
+  const blobs = new Set<string>()
+
+  for (const record of changed.stdout.split('\0')) {
+    const [oldMode, newMode, oldId, newId] = record.startsWith(':') ? record.slice(1).split(' ') : []
+
+    for (const [mode, id] of [
+      [oldMode, oldId],
+      [newMode, newId]
+    ]) {
+      if (mode && mode !== GITLINK_MODE && OBJECT_ID.test(id ?? '') && !ZERO_ID.test(id)) {
+        blobs.add(id)
+      }
+    }
+  }
+
+  if (blobs.size === 0) {
+    return 'present'
+  }
+
+  const walked = await run(['rev-list', '--objects', '--missing=print', base])
+
+  if (walked?.code !== 0) {
+    return 'unknown'
+  }
+
+  const missing = walked.stdout.split('\n').filter(line => line.startsWith('?'))
+
+  return missing.some(line => blobs.has(line.slice(1).trim())) ? 'gone' : 'present'
+}
+
+/** stdout of a pinned range read. A failure (exit code checked here: simple-git resolves a
+ *  signal-killed git as empty output) rejects as missing once git confirms an object of the range
+ *  gone, else as a retryable failure; never an empty comparison. */
+async function rangeGit(read: RangeRead, ends: [string, string], args: string[]): Promise<string> {
+  const result = await execGit(read.gitBin, readGitArgs(args), { cwd: read.cwd, env: read.env, timeoutMs: 30_000 }).catch(
+    () => null
+  )
+
+  if (result?.code === 0) {
+    return result.stdout
+  }
+
+  throw new Error((await rangeState(read, ends, true)) === 'gone' ? RANGE_UNAVAILABLE : RANGE_FAILED)
+}
+
+async function rangeList(read: RangeRead, ends: [string, string]) {
+  const missing = { files: [], base: null, unavailable: 'missing' as const }
+  const state = await rangeState(read, ends, false)
+
+  if (state === 'gone') {
+    return missing
+  }
+
+  if (state === 'unknown') {
+    throw new Error(RANGE_FAILED)
+  }
+
+  // Both trees present yet a blob pruned (a snapshot's staged draft): the read fails, and once git
+  // confirms the blob gone that is the range being gone, not a turn that changed nothing.
+  let numstat: string
+
+  try {
+    numstat = await rangeGit(read, ends, ['diff', ...NO_DRIVER_DIFF_FLAGS, '--numstat', ...ends, '--'])
+  } catch (error) {
+    if (String(error).includes(RANGE_UNAVAILABLE)) {
+      return missing
+    }
+
+    throw error
+  }
+
+  const files = numstat
+    .split('\n')
+    .map(line => line.split('\t'))
+    .filter(parts => parts.length >= 3)
+    .slice(0, REVIEW_FILE_CAP)
+    .map(([added, removed, ...name]) => ({
+      path: resolveRenamePath(name.join('\t')),
+      added: added === '-' ? 0 : Number(added) || 0,
+      removed: removed === '-' ? 0 : Number(removed) || 0,
+      status: 'M',
+      staged: false
+    }))
+
+  files.sort((a, b) => a.path.localeCompare(b.path))
+  await fillUntrackedCounts(read.git, files)
+
+  return { files, base: ends[0] }
+}
+
+// Where an agent on this machine can read a pinned range, asked for only when the user clicks
+// "Ask the agent to review". Ends the repository already holds (real commits) need nothing extra:
+// `objects` stays null. A snapshot tree lives only in the private store, so its objects directory
+// is named for a read-only alternate; never the contents. Absent everywhere → unavailable; a probe
+// git could not answer throws instead.
+async function reviewRangeAccess(
+  repoPath,
+  spec,
+  gitBin
+): Promise<{ base: string; head: string; objects: null | string } | { unavailable: 'missing' }> {
+  const ends = rangeEnds(spec)
+  const [base, head] = ends
+  const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review access' })
+  const read = await readGitFor(cwd, requireGit(gitBin))
+
+  if (!read) {
+    throw new Error(RANGE_FAILED)
+  }
+
+  const plain = await rangeState({ cwd, env: read.env, gitBin: gitBin || 'git' }, ends, false)
+
+  if (plain === 'present') {
+    return { base, head, objects: null }
+  }
+
+  const ranged = await rangeReadGit(cwd, gitBin, read)
+
+  if (plain === 'unknown') {
+    throw new Error(RANGE_FAILED)
+  }
+
+  if (!ranged.store) {
+    return { unavailable: 'missing' }
+  }
+
+  const state = await rangeState(ranged, ends, false)
+
+  if (state === 'unknown') {
+    throw new Error(RANGE_FAILED)
+  }
+
+  return state === 'gone' ? { unavailable: 'missing' } : { base, head, objects: ranged.store }
+}
+
+// Name the working tree as it is now (tracked + untracked, .gitignore honoured)
+// without touching the user's index, refs, files or object store: a private
+// index copy stages the changed paths into this repository's private store
+// (git-review-store.ts) and `write-tree` returns the tree id. Runs at turn edges
+// (not on a user action), so it takes the automatic-read env: the repository's
+// filters and hooks stay off, which is why filter-managed files are never restaged.
+async function reviewSnapshot(repoPath, gitBin): Promise<null | { head: null | string; tree: string }> {
+  if (gitBin === null) {
+    return null
+  }
+
+  let cwd
+
+  try {
+    cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review snapshot' })
+  } catch {
+    return null
+  }
+
+  const read = await readGitFor(cwd, gitBin)
+
+  if (!read) {
+    return null
+  }
+
+  const bin = gitBin || 'git'
+
+  const run: GitRun = (args, at, extra = {}) =>
+    execGit(bin, readGitArgs(args), { cwd: at, env: { ...read.env, ...extra }, timeoutMs: 30_000 })
+
+  try {
+    const root = (await run(['rev-parse', '--show-toplevel'], cwd)).stdout.trim()
+
+    const index = root
+      ? (await run(['rev-parse', '--path-format=absolute', '--git-path', 'index'], root)).stdout.trim()
+      : ''
+
+    const objects = index ? await repoObjects(run, root) : null
+    const paths = objects ? await snapshotPaths(run, root) : null
+    const store = objects && paths ? await reviewStore(objects, true) : null
+
+    if (!objects || !paths || !store) {
+      return null
+    }
+
+    const tag = `${process.pid}-${(snapshotSeq += 1)}`
+    const scratch = path.join(store, `index-${tag}`)
+    let snapshot: null | { head: null | string; tree: string } = null
+    let retained = false
+
+    const env = {
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
+      GIT_INDEX_FILE: scratch,
+      GIT_OBJECT_DIRECTORY: path.join(store, 'objects')
+    }
+
+    // A split or untracked-cache index would write its side files into the real git dir.
+    const pins = ['-c', 'core.splitIndex=false', '-c', 'core.untrackedCache=false']
+
+    try {
+      await fs.copyFile(index, scratch).catch(error => {
+        // An unborn repository has no index yet; the private one starts empty.
+        if (error?.code !== 'ENOENT') {
+          throw error
+        }
+      })
+
+      // update-index takes exact file names, never recursive directory pathspecs.
+      for (const batch of pathBatches(paths)) {
+        const added = await run([...pins, 'update-index', '--add', '--remove', '--', ...batch], root, env)
+
+        if (added.code !== 0) {
+          return null
+        }
+      }
+
+      const written = await run([...pins, 'write-tree'], root, env)
+      const tree = written.stdout.trim()
+
+      if (written.code !== 0 || !OBJECT_ID.test(tree)) {
+        return null
+      }
+
+      const head = await run(['rev-parse', '--verify', '--quiet', 'HEAD'], root)
+
+      snapshot = { head: OBJECT_ID.test(head.stdout.trim()) ? head.stdout.trim() : null, tree }
+    } finally {
+      await fs.rm(scratch, { force: true }).catch(() => undefined)
+
+      retained = await boundStores(store)
+    }
+
+    return retained ? snapshot : null
+  } catch {
+    return null
+  }
+}
+
+// Resolve a user-chosen comparison target to an immutable commit id: 'mergeBase'
+// is the merge base of HEAD and the ref (a release branch's real fork point),
+// 'commit' is the ref itself. A refusal is data the pane words in the user's
+// language; there is never a fallback to another base.
+async function reviewResolveTarget(repoPath, ref, mode, gitBin) {
+  const name = String(ref ?? '').trim()
+
+  if (!TARGET_MODES.has(mode) || !name || name.startsWith('-')) {
+    return { error: 'invalid' as const }
+  }
+
+  const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review target' })
+  const read = await readGitFor(cwd, requireGit(gitBin))
+
+  if (!read) {
+    return { error: 'unknown' as const }
+  }
+
+  const line = (args: string[]) =>
+    read.git.raw(args).then(
+      out => String(out).trim(),
+      () => ''
+    )
+
+  const target = await line(['rev-parse', '--verify', '--quiet', '--end-of-options', `${name}^{commit}`])
+
+  if (!target) {
+    return { error: 'unknown' as const }
+  }
+
+  // One HEAD read names the tip AND feeds the merge base, so the pinned range's two ends belong
+  // to the same instant even if HEAD moves while this runs.
+  const head = await line(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
+  const sha = mode === 'commit' ? target : head && (await line(['merge-base', head, target]))
+
+  return sha && head ? { head, mode, ref: name, sha, target } : { error: 'unrelated' as const }
 }
 
 // Commit the working tree. Mirrors VS Code: if nothing is staged, stage
@@ -977,17 +1478,19 @@ async function repoStatus(repoPath, gitBin) {
     // No commits yet.
   }
 
+  const top = await repoTop(git)
+
   // `git diff HEAD` ignores untracked files, so a turn that only creates new
   // files (the common case — a fresh module) showed +0 in the rail while the
   // review pane counted them. Fold top-level untracked file insertions into
   // `added`; directories reported by the compact `normal` scan intentionally
   // remain at zero rather than recursively walking their contents.
   try {
-    const untracked = status.not_added.slice(0, 500)
+    const untracked = top ? status.not_added.slice(0, 500) : []
 
     for (let i = 0; i < untracked.length; i += UNTRACKED_LINE_COUNT_CONCURRENCY) {
       const batch = await Promise.all(
-        untracked.slice(i, i + UNTRACKED_LINE_COUNT_CONCURRENCY).map(path => untrackedInsertions(cwd, path))
+        untracked.slice(i, i + UNTRACKED_LINE_COUNT_CONCURRENCY).map(path => untrackedInsertions(top, path))
       )
 
       result.added += batch.reduce((sum, n) => sum + n, 0)
@@ -1013,9 +1516,12 @@ export {
   reviewList,
   reviewPrList,
   reviewPush,
+  reviewRangeAccess,
+  reviewResolveTarget,
   reviewRevert,
   reviewRevParse,
   reviewShipInfo,
+  reviewSnapshot,
   reviewStage,
   reviewUnstage
 }

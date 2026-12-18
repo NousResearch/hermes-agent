@@ -19,7 +19,7 @@ from agent.lazy_forward import forward as _forward, forward_static as _forward_s
 from agent.trajectory import save_trajectory as _save_trajectory_to_file
 from agent.message_metadata import (
     ABSORBED_MESSAGE_UIDS, DB_ROW_SNAPSHOT, MERGED_TURN_PREFIX, MESSAGE_UID, REPAIR_BOOKKEEPING_FIELDS,
-    RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, copy_identity_fields, message_identity, tool_call_uid_from_history,
+    RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, TOOL_WRITE_RETRY, copy_identity_fields, message_identity, tool_call_uid_from_history,
 )
 from session_rules.tool_call_uids import tool_call_uid_map
 from session_rules.turns import message_uid_or_none, _durable_content, _is_ephemeral_scaffolding
@@ -158,13 +158,14 @@ def _db_flush_seed_ids(agent) -> set:
     return seed_ids if isinstance(seed_ids, set) else set()
 
 
-def _db_flush_store_uids(agent) -> set:
-    """``message_uid``s seen durable in this session or reserved for a tool batch; a reservation is not proof of commit."""
+def _db_flush_uid_sets(agent) -> tuple[set[str], set[str]]:
+    """``message_uid``s seen durable in this session or reserved for a tool batch (a reservation is not proof of
+    commit), and the reserved ones whose write is not yet acknowledged."""
     session_id = getattr(agent, "session_id", None)
     scope = getattr(agent, "_db_store_uid_scope", None)
     if not (isinstance(scope, tuple) and scope[0] == session_id):
-        scope = agent._db_store_uid_scope = (session_id, set())
-    return scope[1]
+        scope = agent._db_store_uid_scope = (session_id, set(), set())
+    return scope[1], scope[2]
 
 
 def _db_flush_scan_start(agent, messages: list[dict]) -> int:
@@ -292,7 +293,7 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
     tool_uid_owners: dict = {}  # tool_call_uid_from_history memo; the scanned dicts outlive this loop
     # Uids proven ours (durable, or reserved for a tool batch) let the writer skip a re-sent copy; it skips only an
     # ACTIVE row with the same replay payload, checked inside the write transaction.
-    store_uids = _db_flush_store_uids(agent)
+    store_uids, pending = _db_flush_uid_sets(agent)
     for msg_idx in range(_db_flush_scan_start(agent, messages), len(messages)):
         msg = messages[msg_idx]
         # Append-only flush: a mid-turn persist of scaffolding would commit a synthetic turn the end-of-turn
@@ -336,6 +337,8 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
         row = _db_flush_row(agent, msg, ov_idx == msg_idx or msg is pending_cli_message)
         if uid is not None and uid in store_uids:
             row[RESTORED_FROM_STORE] = True
+            if uid in pending:
+                row[TOOL_WRITE_RETRY] = True
         batch_rows.append(row)
         batch_msgs.append(msg)
     return batch_rows, batch_msgs
@@ -353,13 +356,14 @@ def _new_message(row: dict[str, Any]) -> NewMessage:
         db_row_snapshot=row.get(DB_ROW_SNAPSHOT), message_uid=row.get(MESSAGE_UID),
         absorbed_message_uids=tuple(row.get(ABSORBED_MESSAGE_UIDS) or ()), tool_call_uids=row.get(TOOL_CALL_UIDS),
         tool_call_uid=row.get(TOOL_CALL_UID), token_count=row["token_count"],
-        restored_from_store=row.get(RESTORED_FROM_STORE) is True)
+        restored_from_store=row.get(RESTORED_FROM_STORE) is True, tool_write_retry=row.get(TOOL_WRITE_RETRY) is True)
 
 
 def _reserve_tool_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
-    # A projected request and its results can commit together. Retrying just the results by
-    # identity would insert a second, unanswered request after a lost acknowledgement.
-    if not any(row["role"] == "tool" for row in rows):
+    # A commit can outlive its acknowledgement. The request is written alone before its tools run, or
+    # together with its results; a retry that does not carry the IDs of that first write inserts a
+    # second request, and later results pair with only one of the two.
+    if not any(row["role"] == "tool" or (row["role"] == "assistant" and row["tool_calls"]) for row in rows):
         return
     staged_user = getattr(agent, "_issued_turn_user_uid", None)
     for row in rows:
@@ -367,13 +371,15 @@ def _reserve_tool_batch_uids(agent, rows: list[dict], messages: list[dict]) -> N
         if uid and not row.get(RESTORED_FROM_STORE):
             if row["role"] != "user" or staged_user != (agent.session_id, uid):
                 return
-    issued = _db_flush_store_uids(agent)
+    issued, pending = _db_flush_uid_sets(agent)
     for row, msg in zip(rows, messages):
         if "_row_id" not in row and DB_ROW_SNAPSHOT not in row:
             if row["role"] == "assistant" and not row.get(MESSAGE_UID) and row["tool_calls"]:
                 if uids := tool_call_uid_map(msg.get(TOOL_CALL_UIDS), row["tool_calls"]):
                     msg[TOOL_CALL_UIDS] = uids
             row.update(message_identity(msg, with_tool_uids=True))
+            if not row.get(RESTORED_FROM_STORE):
+                pending.add(row[MESSAGE_UID])
             issued.add(row[MESSAGE_UID])
 
 
@@ -403,7 +409,11 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
             session_id=agent.session_id, messages=batch_rows,
             compression_lock_holder=getattr(agent, "_active_compression_lock_holder", None), **guards)
     sync_flushed_message_markers(batch_msgs, batch_rows)
-    _db_flush_store_uids(agent).update(uid for msg in batch_msgs if (uid := message_uid_or_none(msg)) is not None)
+    issued, pending = _db_flush_uid_sets(agent)
+    for msg in batch_msgs:
+        if (uid := message_uid_or_none(msg)) is not None:
+            issued.add(uid)
+            pending.discard(uid)
     if _newest_checkpoint_carrier(batch_msgs, "codex_reasoning_items") >= 0:
         # The insert already rewrote the older rows (SessionDB._drop_shadowed_checkpoint_rows); mirror it on
         # the live transcript so forks/compaction built from memory carry one checkpoint too. Markers stay:

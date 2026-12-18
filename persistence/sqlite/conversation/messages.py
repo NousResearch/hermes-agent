@@ -47,7 +47,7 @@ from ._store.reply_delivery import pending_reply_holds, settle_reply_visibility
 from ._store.messages_sql import _parse_tool_calls
 from ._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
 from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_display, rewind_user_turn
-from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER
+from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER, TOOL_WRITE_RETRY
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
 from ._store.tool_preview import get_display_message
@@ -139,6 +139,8 @@ def _message_dict(message: NewMessage) -> dict[str, Any]:
         msg["_absorbed_row_ids"] = [int(i) for i in message.absorbed_row_ids]
     if message.restored_from_store:
         msg[RESTORED_FROM_STORE] = True
+        if message.tool_write_retry:
+            msg[TOOL_WRITE_RETRY] = True
     return msg
 
 

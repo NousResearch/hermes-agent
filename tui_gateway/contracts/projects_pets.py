@@ -360,6 +360,8 @@ class PetInfoResult(OpenModel):
     loopMs: int | None = None
     scale: float | None = None
     stateRows: list[str] | None = None
+    clickAction: str | None = None
+    terminal: bool | None = None
 
 
 method("pet.info", params=PetInfoParams, result=PetInfoResult,
@@ -372,6 +374,8 @@ class PetInfoMetaResult(Result):
     displayName: str | None = None
     scale: float | None = None
     spritesheetRevision: str | None = None
+    clickAction: str | None = None
+    terminal: bool | None = None
 
 
 method("pet.info.meta", params=ProfileParams, result=PetInfoMetaResult,
@@ -431,6 +435,8 @@ class PetGalleryResult(Result):
     enabled: bool
     active: str = ""
     pets: list[PetGalleryEntry] = Field(default_factory=list)
+    clickAction: str | None = None
+    terminal: bool | None = None
 
 
 method("pet.gallery", params=PetGalleryParams, result=PetGalleryResult,
@@ -501,3 +507,29 @@ class PetScaleResult(Result):
 
 method("pet.scale", params=PetScaleParams, result=PetScaleResult,
        doc="Persist display.pet.scale (clamped to engine bounds) from the desktop slider.")
+
+
+class PetClickActionParams(ProfileParams):
+    action: str  # "app" (open the Hermes Desktop window) | "hud" (mini HUD on the last session)
+
+
+class PetClickActionResult(Result):
+    ok: bool
+    action: str
+
+
+method("pet.click_action", params=PetClickActionParams, result=PetClickActionResult,
+       doc="Persist display.pet.click_action — what a click on the desktop pet does.")
+
+
+class PetTerminalParams(ProfileParams):
+    enabled: JsonValue = None  # bool (or "on"/"off"); a non-boolean answers 4004
+
+
+class PetTerminalResult(Result):
+    ok: bool
+    enabled: bool
+
+
+method("pet.terminal", params=PetTerminalParams, result=PetTerminalResult,
+       doc="Persist display.pet.terminal — whether the CLI and TUI render the pet.")

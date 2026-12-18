@@ -2,8 +2,10 @@ import { atom } from 'nanostores'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { persistBoolean, persistString, storedBoolean, storedString } from '@/lib/storage'
+import { openHud } from '@/store/hud'
 import { $petActivity, $petInfo, $petUnread, clearPetUnread, type PetActivity, type PetInfo } from '@/store/pet'
 import { $petPluginMessages, type PetPluginMessage } from '@/store/pet-plugin-messages'
+import { $selectedStoredSessionId, $sessions } from '@/store/session'
 
 /**
  * Controller for the pop-out pet overlay (main-renderer side).
@@ -13,7 +15,7 @@ import { $petPluginMessages, type PetPluginMessage } from '@/store/pet-plugin-me
  * app's bounds and stays visible while Hermes is minimized. That window carries
  * NO gateway connection — this renderer remains the single source of truth and
  * pushes the live pet state to it over IPC. Control flows back (pop the pet back
- * in, submit a composer message) via `onControl`.
+ * in, the configured click action) via `onControl`.
  *
  * The overlay renders the same `PetSprite` / `PetBubble` as the in-window pet by
  * mirroring the reactive inputs of `$petState` (`$petInfo`, `$petActivity`, the
@@ -56,7 +58,7 @@ export interface PetOverlayStatePayload {
 export type PetOverlayControl =
   | { type: 'pop-in' }
   | { type: 'ready' }
-  | { type: 'submit'; text: string }
+  | { type: 'click' }
   | { type: 'bounds'; bounds: PetOverlayBounds }
   | { type: 'open-app' }
   | { type: 'toggle-app' }
@@ -139,9 +141,29 @@ export function overlayWindowSize(frameW: number, frameH: number, scale: number)
 
 let stateUnsubs: Array<() => void> = []
 let controlUnsub: (() => void) | null = null
-let submitHandler: ((text: string) => void) | null = null
 let openAppHandler: (() => void) | null = null
 let scaleHandler: ((scale: number) => void) | null = null
+
+/** The session the mini HUD should open on: the most recent one we know about. */
+function mostRecentSessionId(): null | string {
+  return $sessions.get()[0]?.id ?? $selectedStoredSessionId.get() ?? null
+}
+
+/**
+ * A click on the pet — in-window or popped out — runs the configured behavior
+ * (`display.pet.click_action`): open/raise the Hermes Desktop window (default),
+ * or open the mini HUD on the most recent session with its recent-session list
+ * showing so another conversation can be picked without surfacing the app.
+ */
+export function performPetClick(): void {
+  if ($petInfo.get().clickAction === 'hud') {
+    openHud(mostRecentSessionId(), { pick: true })
+
+    return
+  }
+
+  window.hermesDesktop?.petOverlay?.focusApp?.()
+}
 
 function currentPayload(): PetOverlayStatePayload {
   return {
@@ -254,11 +276,6 @@ export function popInPet(): void {
   void window.hermesDesktop?.petOverlay?.close()
 }
 
-/** Register the handler that turns an overlay composer submit into a real send. */
-export function setPetOverlaySubmitHandler(fn: ((text: string) => void) | null): void {
-  submitHandler = fn
-}
-
 /** Register the handler that opens the app to the most recent thread (mail icon). */
 export function setPetOverlayOpenAppHandler(fn: (() => void) | null): void {
   openAppHandler = fn
@@ -286,8 +303,9 @@ export function initPetOverlayBridge(): () => void {
     } else if (payload?.type === 'ready') {
       // The overlay just mounted — hand it the current frame.
       pushNow()
-    } else if (payload?.type === 'submit' && typeof payload.text === 'string') {
-      submitHandler?.(payload.text)
+    } else if (payload?.type === 'click') {
+      // A click on the popped-out pet: same behavior as the in-window pet's click.
+      performPetClick()
     } else if (payload?.type === 'bounds' && payload.bounds) {
       // The user dragged the overlay to a new desktop spot — remember it.
       saveBounds(payload.bounds)

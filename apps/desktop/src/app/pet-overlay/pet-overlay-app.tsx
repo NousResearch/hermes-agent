@@ -6,7 +6,6 @@ import { PetBubble } from '@/components/pet/pet-bubble'
 import { PetSprite } from '@/components/pet/pet-sprite'
 import { type PetZoomAnchor, usePetZoomGesture } from '@/components/pet/use-pet-zoom-gesture'
 import { Mail } from '@/lib/icons'
-import { isSubmitEnter } from '@/lib/ime'
 import { $petActivity, $petInfo, setPetInfo } from '@/store/pet'
 import { overlayWindowSize } from '@/store/pet-overlay'
 import { mirrorPetPluginMessages } from '@/store/pet-plugin-messages'
@@ -27,8 +26,7 @@ const PET_PADDING_BOTTOM = 24
 const ALPHA_HIT_THRESHOLD = 16
 
 /**
- * The pop-out overlay's only view: a transparent, draggable mascot with a mini
- * composer.
+ * The pop-out overlay's only view: a transparent, draggable mascot.
  *
  * This runs in a separate, gateway-less BrowserWindow (`?win=overlay`). It is a
  * pure puppet — the main renderer pushes the live pet state over IPC and we
@@ -36,20 +34,21 @@ const ALPHA_HIT_THRESHOLD = 16
  * `PetBubble` render identically with zero extra logic.
  *
  * The window is a full rectangle but mostly transparent; we toggle OS-level
- * mouse click-through so only the sprite (or the open composer) is interactive
- * and the empty margins pass clicks through to whatever is behind.
+ * mouse click-through so only the sprite is interactive and the empty margins
+ * pass clicks through to whatever is behind.
  *
  * Gestures on the pet: drag to move it anywhere on screen (even outside the
- * app), shift-click to pop it back into the window, single-click to open a small
- * composer, double-click to toggle the app window (minimize ↔ restore). A mail
+ * app), shift-click to pop it back into the window, single-click to run the
+ * configured click action (open the app window, or the mini HUD on the last
+ * session), double-click to toggle the app window (minimize ↔ restore). A mail
  * icon (shown only when a turn finished while you were away) raises the app on
  * the most recent thread.
  */
 
 // Below this much pointer travel, a press counts as a click, not a drag.
 const CLICK_SLOP_PX = 3
-// A second click within this window is a double-click (raise app) and cancels
-// the deferred single-click (open composer), so a double never flashes it open.
+// A second click within this window is a double-click (toggle app) and cancels
+// the deferred single-click (click action), so a double never fires both.
 const DOUBLE_CLICK_MS = 250
 
 interface DragState {
@@ -64,8 +63,6 @@ interface DragState {
 
 export function PetOverlayApp() {
   const info = useStore($petInfo)
-  const [composerOpen, setComposerOpen] = useState(false)
-  const [draft, setDraft] = useState('')
   // Mirrored from the main renderer: a finish landed while you were away.
   const [unread, setUnread] = useState(false)
 
@@ -74,11 +71,9 @@ export function PetOverlayApp() {
   // cursor; null means a non-wheel scale change (slider) → anchor bottom-center.
   const zoomAnchorRef = useRef<PetZoomAnchor | null>(null)
   const petRef = useRef<HTMLDivElement | null>(null)
-  const inputRef = useRef<HTMLInputElement | null>(null)
   // Last mirrored reaction id — a bump means the main window fired a reaction.
   const lastReactionRef = useRef<number | null>(null)
   const ignoreRef = useRef(true)
-  const composerOpenRef = useRef(false)
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const setIgnore = (ignore: boolean) => {
@@ -121,10 +116,10 @@ export function PetOverlayApp() {
   }, [])
 
   // Click-through: make only the *solid* sprite pixels (plus the bubble / mail
-  // button / open composer) interactive — clicks on the transparent rectangle
-  // around the art pass through to whatever's behind. With ignore+forward, the
-  // renderer still receives mousemove so we can re-arm the moment the cursor
-  // returns to a solid pixel.
+  // button) interactive — clicks on the transparent rectangle around the art
+  // pass through to whatever's behind. With ignore+forward, the renderer still
+  // receives mousemove so we can re-arm the moment the cursor returns to a solid
+  // pixel.
   useEffect(() => {
     setIgnore(true)
 
@@ -168,7 +163,7 @@ export function PetOverlayApp() {
     }
 
     const onMove = (ev: MouseEvent) => {
-      if (dragRef.current || composerOpenRef.current) {
+      if (dragRef.current) {
         setIgnore(false)
 
         return
@@ -184,24 +179,6 @@ export function PetOverlayApp() {
       clearTimeout(clickTimerRef.current)
     }
   }, [])
-
-  // The whole window must stay interactive while the composer is open (so the
-  // input keeps focus); focus it on open. The overlay is a non-activating panel
-  // (so it never steals the app's cmd/alt-tab anchor) — flip it focusable while
-  // the composer needs the keyboard, then back to non-activating when it closes.
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
-  useEffect(() => {
-    composerOpenRef.current = composerOpen
-
-    window.hermesDesktop?.petOverlay?.setFocusable(composerOpen)
-
-    if (composerOpen) {
-      setIgnore(false)
-      // The OS window has to become key first (setFocusable + focus happen in
-      // the main process), so focus the input on the next frame.
-      requestAnimationFrame(() => inputRef.current?.focus())
-    }
-  }, [composerOpen])
 
   const onPetPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) {
@@ -272,7 +249,7 @@ export function PetOverlayApp() {
     }
 
     // Double-click toggles the app window (minimize ↔ restore); defer the
-    // single-click composer toggle so a double never flashes the composer open.
+    // single-click action so a double never fires both.
     if (clickTimerRef.current) {
       clearTimeout(clickTimerRef.current)
       clickTimerRef.current = undefined
@@ -281,21 +258,12 @@ export function PetOverlayApp() {
       return
     }
 
+    // Single click: the main renderer runs the configured click action
+    // (raise the app window, or open the mini HUD on the most recent session).
     clickTimerRef.current = setTimeout(() => {
       clickTimerRef.current = undefined
-      setComposerOpen(open => !open)
+      window.hermesDesktop?.petOverlay?.control({ type: 'click' })
     }, DOUBLE_CLICK_MS)
-  }
-
-  const send = () => {
-    const text = draft.trim()
-
-    if (text) {
-      window.hermesDesktop?.petOverlay?.control({ text, type: 'submit' })
-    }
-
-    setDraft('')
-    setComposerOpen(false)
   }
 
   const openApp = () => {
@@ -370,13 +338,6 @@ export function PetOverlayApp() {
 
   return (
     <div
-      onPointerDown={e => {
-        // Click on the transparent backdrop (not the pet/composer) dismisses
-        // the composer.
-        if (composerOpen && e.target === e.currentTarget) {
-          setComposerOpen(false)
-        }
-      }}
       style={{
         alignItems: 'center',
         background: 'transparent',
@@ -389,34 +350,6 @@ export function PetOverlayApp() {
         width: '100vw'
       }}
     >
-      {composerOpen && (
-        <input
-          onChange={e => setDraft(e.target.value)}
-          onKeyDown={e => {
-            if (isSubmitEnter(e) && !e.shiftKey) {
-              e.preventDefault()
-              send()
-            } else if (e.key === 'Escape') {
-              setComposerOpen(false)
-            }
-          }}
-          placeholder="Message…"
-          ref={inputRef}
-          style={{
-            background: 'var(--ui-bg-elevated)',
-            border: '1px solid var(--ui-stroke-secondary)',
-            borderRadius: 2,
-            boxShadow: '0 6px 18px rgba(0,0,0,0.28)',
-            color: 'var(--foreground)',
-            fontSize: 12,
-            marginBottom: 8,
-            padding: '4px 8px',
-            width: 184
-          }}
-          value={draft}
-        />
-      )}
-
       <div
         onPointerDown={onPetPointerDown}
         onPointerMove={onPetPointerMove}

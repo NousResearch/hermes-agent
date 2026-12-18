@@ -43,7 +43,12 @@ export const $hudSession = atom<null | string>(null)
 export const canUseHud = (): boolean =>
   typeof window !== 'undefined' && typeof window.hermesDesktop?.hud?.open === 'function'
 
-export function openHud(sessionId?: null | string): void {
+/**
+ * Open the HUD on `sessionId`. `pick` asks the HUD to show its recent-session
+ * list on mount — the pet's click action (`display.pet.click_action: hud`)
+ * opens the most recent session and offers the other recent ones.
+ */
+export function openHud(sessionId?: null | string, options: { pick?: boolean } = {}): void {
   const api = window.hermesDesktop?.hud
 
   if (!api) {
@@ -69,7 +74,7 @@ export function openHud(sessionId?: null | string): void {
 
   $hudActive.set(true)
   $hudSession.set(sessionId ?? null)
-  void api.open({ sessionId: sessionId ?? null, profile })
+  void api.open({ ...(options.pick ? { pick: true } : {}), sessionId: sessionId ?? null, profile })
 }
 
 /** Leave HUD mode. Callable from either window — main closes the child, the

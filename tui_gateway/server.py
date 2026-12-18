@@ -1643,12 +1643,10 @@ _pet_payload_cache: dict[tuple, dict] = {}
 
 
 def _pet_cfg() -> dict:
-    """``display.pet`` from the canonical config ({} on any failure)."""
+    """Effective ``display.pet`` (shared root block + active profile override); {} on any failure."""
     with contextlib.suppress(Exception):
-        from hermes_cli.config import load_config
-        display = load_config().get("display")
-        pet = display.get("pet") if isinstance(display, dict) else None
-        return pet if isinstance(pet, dict) else {}
+        from agent.pet.settings import pet_config
+        return pet_config()
     return {}
 
 
@@ -1966,6 +1964,7 @@ from . import (
     methods_complete as _methods_complete, methods_config as _methods_config,
     methods_config_set as _methods_config_set, methods_images as _methods_images,
     methods_profiles as _methods_profiles, methods_prompt as _methods_prompt, methods_session as _methods_session,
+    methods_pets as _methods_pets,
     methods_tools as _methods_tools, methods_tools_plugin_servers as _methods_tools_plugin_servers,
     methods_tools_processes as _methods_tools_processes,
     methods_projects as _methods_projects, methods_session_foreign as _methods_session_foreign,
@@ -1983,6 +1982,7 @@ for _m in (
     _prompt_attachments, _session_history, _agent_callbacks, _session_auto_continue, _plugin_inject, _rpc_dispatch,
     _methods_complete_helpers, _methods_slash, _methods_voice, _methods_voice_listener, _methods_browser,
     _methods_session, _methods_prompt, _methods_config,
+    _methods_pets,
     _methods_config_set, _methods_complete, _methods_tools, _methods_tools_plugin_servers, _methods_tools_processes,
     _methods_profiles, _methods_images,
     _methods_bot_relay, _prompt_turn, _billing_view, _methods_projects, _methods_session_foreign,

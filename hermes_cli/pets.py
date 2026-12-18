@@ -123,6 +123,31 @@ def _cmd_scale(args) -> int:
     return 0
 
 
+def _cmd_terminal(args) -> int:
+    """Persist ``display.pet.terminal`` — render (or hide) the pet in the CLI and TUI."""
+    enabled, err = set_pet_terminal(args.state)
+    if err:
+        _err(f"✗ {err}")
+        return 1
+    print(f"✓ terminal pet display {'enabled' if enabled else 'disabled'} (display.pet.terminal={str(enabled).lower()})")
+    return 0
+
+
+def _cmd_migrate(args) -> int:
+    """Copy pets from the legacy per-profile ``pets/`` dirs into the shared store."""
+    from agent.pet import store
+
+    copied = store.migrate_profile_pets()
+    if not copied:
+        print(f"No pets to migrate — shared store: {store.pets_dir()}")
+        return 0
+    print(f"✓ migrated {len(copied)} pet(s) into {store.pets_dir()}:")
+    for slug in copied:
+        print(f"  {slug}")
+    print("  Make one active everywhere with: hermes pets select <slug>")
+    return 0
+
+
 def _cmd_show(args) -> int:
     """Animate the active (or named) pet in the terminal via the shared PetRenderer
     (kitty/iTerm2/sixel when supported, else truecolor half-block fallback). Ctrl+C stops."""
@@ -220,12 +245,14 @@ def _cmd_doctor(args) -> int:
     active = store.resolve_active_pet(configured_slug)
 
     print("petdex doctor")
-    print(f"  pets dir:        {store.pets_dir()}")
+    print(f"  pets dir:        {store.pets_dir()} (shared by every profile)")
     print(f"  installed:       {len(pets)} ({', '.join(p.slug for p in pets) or 'none'})")
     print(f"  display.pet.enabled:     {enabled}")
     print(f"  display.pet.slug:        {configured_slug or '(unset)'}")
     print(f"  active (resolved):       {active.slug if active else '(none)'}")
     print(f"  display.pet.render_mode: {mode_cfg}")
+    print(f"  display.pet.terminal:    {is_truthy_value(cfg.get('terminal'), default=True)}")
+    print(f"  display.pet.click_action: {cfg.get('click_action', 'app') or 'app'}")
     print(f"  detected graphics:       {detect_terminal_graphics()}")
     print(f"  effective mode (TTY):    {resolve_mode(mode_cfg)}")
 
@@ -252,12 +279,10 @@ def _cmd_doctor(args) -> int:
 # ── config helpers ────────────────────────────────────────────────────────
 
 def _pet_config() -> dict:
-    from hermes_cli.config import load_config
+    """Effective ``display.pet``: shared root block, overridden per key by the active profile."""
+    from agent.pet.settings import pet_config
 
-    cfg = load_config()
-    display = cfg.get("display", {}) if isinstance(cfg.get("display"), dict) else {}
-    pet = display.get("pet", {})
-    return pet if isinstance(pet, dict) else {}
+    return pet_config()
 
 
 def _has_active_pet() -> bool:
@@ -270,20 +295,18 @@ def _pet_enabled(cfg: dict) -> bool:
 
 
 def _update_pet_config(when_slug: str | None = None, **values) -> bool:
-    """Write ``display.pet.*`` keys and save config; returns whether anything was written.
+    """Write ``display.pet.*`` keys; returns whether anything was written.
 
-    With ``when_slug`` the write only happens when the configured slug equals it (remove/rename
-    must never disturb a different active pet).
+    Each key lands where it already resolves from (a profile override stays in
+    the profile, everything else in the shared root config). With ``when_slug``
+    the write only happens when the effective slug equals it (remove/rename must
+    never disturb a different active pet).
     """
-    from hermes_cli.config import load_config, save_config
+    from agent.pet.settings import update_pet_config
 
-    cfg = load_config()
-    pet = cfg.setdefault("display", {}).setdefault("pet", {})
-    if when_slug is not None and (not isinstance(pet, dict) or str(pet.get("slug", "") or "") != when_slug):
+    if when_slug is not None and str(_pet_config().get("slug", "") or "") != when_slug:
         return False
-    pet.update(values)
-    save_config(cfg)
-    return True
+    return update_pet_config(**values)
 
 
 def _set_active(slug: str) -> None:
@@ -307,6 +330,36 @@ def set_pet_scale(value: float | str) -> tuple[float, str | None]:
 
     _update_pet_config(scale=scale)
     return scale, None
+
+
+def set_pet_terminal(enabled: bool | str) -> tuple[bool, str | None]:
+    """Persist ``display.pet.terminal`` — whether the CLI and TUI render the pet.
+    Returns ``(applied, error)``. Single write path behind ``hermes pets terminal``
+    and the desktop toggle."""
+    if isinstance(enabled, str):
+        lowered = enabled.strip().lower()
+        if lowered in ("on", "true", "1", "yes"):
+            value = True
+        elif lowered in ("off", "false", "0", "no"):
+            value = False
+        else:
+            return False, f"not a boolean: {enabled!r} — try on or off"
+    else:
+        value = bool(enabled)
+    _update_pet_config(terminal=value)
+    return value, None
+
+
+def set_pet_click_action(action: str) -> tuple[str, str | None]:
+    """Persist ``display.pet.click_action`` (``app`` | ``hud``) from the desktop
+    settings. Returns ``(applied, error)``."""
+    from agent.pet.settings import CLICK_ACTIONS
+
+    value = str(action or "").strip().lower()
+    if value not in CLICK_ACTIONS:
+        return "", f"unknown click action: {action!r} — expected one of {', '.join(CLICK_ACTIONS)}"
+    _update_pet_config(click_action=value)
+    return value, None
 
 
 def toggle_pet_display() -> tuple[bool, str | None, str | None]:
@@ -409,6 +462,10 @@ _SUBCOMMANDS = (
     ("scale", "Resize the pet everywhere (display.pet.scale)", _cmd_scale, (
         (("factor",), dict(help="Scale factor, e.g. 0.5 (clamped 0.1–3.0)")),
     )),
+    ("terminal", "Show or hide the pet in the CLI and TUI (display.pet.terminal)", _cmd_terminal, (
+        (("state",), dict(help="on = render in CLI/TUI, off = hide there (desktop unaffected)")),
+    )),
+    ("migrate", "Copy per-profile pets into the shared store", _cmd_migrate, ()),
     ("remove", "Delete an installed pet", _cmd_remove, (
         (("slug",), dict(help="Pet slug")),
     )),

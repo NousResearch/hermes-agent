@@ -134,13 +134,37 @@ export function registerHudIpc({
     // tint the sheet already paints and skips the native frost entirely.
   }
 
+  // Pet click action `hud`: the HUD opens on the most recent session and shows
+  // its recent-session list. A HUD that was already up hears `hermes:hud:pick`
+  // right away; a freshly spawned one consumes the flag on mount (the window
+  // does not exist yet when this handler runs).
+  let hudPickPending = false
+
   ipcMain.handle('hermes:hud:open', async (_event, request) => {
+    const pick = request?.pick === true
+    const existing = pick ? getHudWindow() : null
+    const live = existing && !existing.isDestroyed() ? existing : null
+
     openHudWindow(
       typeof request?.sessionId === 'string' ? request.sessionId : null,
       typeof request?.profile === 'string' ? request.profile : null
     )
+    hudPickPending = pick
+
+    if (pick && live && getHudWindow() === live) {
+      hudPickPending = false
+      live.webContents.send('hermes:hud:pick')
+    }
 
     return { ok: true }
+  })
+
+  // One-shot: the HUD renderer asks on mount whether it was opened for picking.
+  ipcMain.handle('hermes:hud:consume-pick', async () => {
+    const pending = hudPickPending
+    hudPickPending = false
+
+    return pending
   })
 
   ipcMain.handle('hermes:hud:frost', (_event, showing) => {

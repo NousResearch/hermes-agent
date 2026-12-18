@@ -17,11 +17,14 @@ the agent's behavior** — the sprite is a display concern only. The feature is
 
 ## How it works
 
-- Pets are installed into your agent's `pets/` directory
-  (`<HERMES_HOME>/pets/<slug>/`), so each [agent](../profiles.md) keeps its
-  own set.
-- Selecting a pet writes `display.pet.slug` and `display.pet.enabled` to
-  `config.yaml` — nothing is stored as a secret or env var.
+- Pets are installed into ONE shared `pets/` directory at the root of your
+  Hermes home (`<root>/pets/<slug>/`), so every [profile](../profiles.md) sees
+  the same pets. A pet installed once is available in every profile.
+- Selecting a pet writes `display.pet.slug` and `display.pet.enabled` to the
+  root `config.yaml` — nothing is stored as a secret or env var. The pet is
+  global by default; a profile that wants a different pet (or size) can pin its
+  own `display.pet` block in that profile's `config.yaml`, and any key present
+  there overrides the shared value for that profile only.
 - Each surface watches the activity it already tracks and maps it to one of six
   animation states. The mapping lives in one place so every surface behaves the
   same:
@@ -74,6 +77,8 @@ hermes pets doctor
 | Install a pet | `hermes pets install <slug> [--select] [--force]` |
 | Set the active pet | `hermes pets select [slug]` (omit slug for a picker) |
 | Resize the pet everywhere | `hermes pets scale <factor>` (e.g. `0.5`, clamped 0.1–3.0) |
+| Show/hide the pet in the CLI and TUI | `hermes pets terminal on` / `hermes pets terminal off` |
+| Copy pets from per-profile `pets/` dirs | `hermes pets migrate` |
 | Preview/animate | `hermes pets show [slug] [--state <s>] [--cycle] [--once] [--mode <m>] [--scale <f>]` |
 | Disable the pet | `hermes pets off` |
 | Remove an installed pet | `hermes pets remove <slug>` |
@@ -130,10 +135,21 @@ In the desktop app you can manage the pet two ways:
 - **Cmd+K → "Pets…"** — browse, search, adopt, and toggle pets without leaving
   the keyboard (mirrors the theme picker).
 - **Settings → Appearance** — the same gallery plus a **size slider** that
-  resizes the floating mascot live as you drag.
+  resizes the floating mascot live as you drag, an **On click** choice (see
+  [Click behavior](#click-behavior)), and a **Show in CLI & TUI** toggle.
 
 Both adopt/toggle/resize the floating mascot in place — size changes apply
 instantly; adopting a new pet lights it up within a moment.
+
+### Click behavior
+
+A click on the pet (in-window or popped out) does one of two things, picked in
+**Settings → Appearance → On click** (`display.pet.click_action`):
+
+- **Open Hermes Desktop** (default, `app`) — raises the Hermes Desktop window.
+- **Mini HUD** (`hud`) — opens the HUD, the compact always-on-top chat on the
+  most recent session, and offers the recent-session switcher so you can pick a
+  different conversation without surfacing the main window.
 
 ### Roaming
 
@@ -171,7 +187,7 @@ Gestures once it's popped out:
 | Gesture | Action |
 | --- | --- |
 | **Drag** | Move the pet anywhere on screen, even outside the app. Its spot and in/out state persist across restarts. |
-| **Single-click** | Open a mini composer to send a prompt to the most recent session — without surfacing the app. |
+| **Single-click** | Run the configured [click behavior](#click-behavior): raise the Hermes Desktop window, or open the mini HUD on the most recent session. |
 | **Double-click** | Toggle the app window: minimize it if it's up front, restore it if it's hidden. |
 | **Shift-click** | Pop the pet back into the window. |
 | **Mail icon** | Appears only when a turn finished while you were away; click to raise the app on the most recent thread (and mark it read). |
@@ -185,7 +201,8 @@ connection and never appears in the dock or app switcher.
 
 ## Configuration
 
-All settings live under `display.pet` in `config.yaml`:
+All settings live under `display.pet` in `config.yaml` — the ROOT
+`config.yaml` by default, so one configuration drives every profile:
 
 ```yaml
 display:
@@ -195,7 +212,14 @@ display:
     render_mode: auto      # auto | kitty | iterm | sixel | unicode | off
     scale: 0.33           # master size knob (relative to native 192x208 frames)
     unicode_cols: 0       # hard override for terminal width (0 = derive from scale)
+    terminal: true        # render the pet in the CLI and TUI too
+    click_action: app     # desktop click: app (open the Hermes Desktop window) | hud (mini HUD)
 ```
+
+A profile can override any of these keys by declaring its own `display.pet`
+block in that profile's `config.yaml`; keys it does not mention keep following
+the shared value. Writes follow the key: a key the profile overrides is updated
+in the profile, everything else is written to the root config.
 
 - **`scale`** is the single master size knob. One number shrinks every surface:
   the desktop canvas scales its pixels by it, and the CLI/TUI derive their
@@ -208,6 +232,11 @@ display:
   terminal rendering while keeping the pet on the desktop.
 - **`unicode_cols`** pins the terminal column width independently of `scale`;
   leave it at `0` to derive width from `scale`.
+- **`terminal`** turns the pet off for the terminal surfaces (CLI status pane
+  and TUI) without touching the desktop mascot — the same switch as
+  `hermes pets terminal off` and **Settings → Appearance → Show in CLI & TUI**.
+- **`click_action`** picks what a click on the desktop pet does: `app` opens the
+  Hermes Desktop window, `hud` opens the mini HUD on the most recent session.
 
 ## Troubleshooting
 
@@ -225,9 +254,12 @@ available.
 Common gotchas:
 
 - A pet only shows once one is **installed AND selected** (`enabled: true`).
+- Pets installed before the shared store existed sit under your profile's own
+  `pets/` dir — run `hermes pets migrate` once to copy them into the shared
+  store, then `hermes pets select <slug>`.
 - Inside a pipe/redirect (no TTY), terminal rendering is disabled by design.
 - The petdex npm CLI installs to `~/.codex/pets`; Hermes uses its own
-  agent-scoped `<HERMES_HOME>/pets/` instead — install through `hermes pets`.
+  shared `<root>/pets/` instead — install through `hermes pets`.
 
 ## See also
 

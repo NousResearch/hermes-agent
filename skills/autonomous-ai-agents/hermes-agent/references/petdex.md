@@ -33,6 +33,8 @@ Use the `terminal` tool to run `hermes pets <subcommand>`.
 | Install a pet | `hermes pets install <slug>` (add `--select` to make it active) |
 | Set the active pet | `hermes pets select <slug>` (omit slug for a picker) |
 | Resize the pet everywhere | `hermes pets scale <factor>` (e.g. `0.5`, clamped 0.1–3.0) |
+| Show/hide the pet in CLI + TUI | `hermes pets terminal on` / `hermes pets terminal off` |
+| Copy pets from per-profile `pets/` dirs | `hermes pets migrate` |
 | Preview/animate in terminal | `hermes pets show [slug] [--cycle] [--state run]` |
 | Disable the pet | `hermes pets off` |
 | Remove a pet | `hermes pets remove <slug>` |
@@ -46,8 +48,11 @@ Use the `terminal` tool to run `hermes pets <subcommand>`.
 4. Confirm setup: `hermes pets doctor` — shows the resolved pet, configured
    render mode, detected terminal graphics protocol, and effective mode.
 
-Pets install into `<HERMES_HOME>/pets/<slug>/` (profile-aware). Selecting a pet
-writes `display.pet.slug` + `display.pet.enabled` to `config.yaml`.
+Pets install into one shared store, `<root>/pets/<slug>/`, visible to every
+profile. Selecting a pet writes `display.pet.slug` + `display.pet.enabled` to
+the root `config.yaml` (the shared default). A profile can override any key by
+declaring its own `display.pet` block in that profile's `config.yaml`; keys it
+does not mention keep following the shared value.
 
 ## Configuration
 
@@ -61,13 +66,19 @@ Under `display.pet` in `config.yaml`:
   `hermes pets scale <factor>`, the `/pet scale` slash command, or the desktop
   Appearance slider.
 - `unicode_cols` (int) — width in columns for the Unicode fallback.
+- `terminal` (bool) — render the pet in the CLI and TUI (default true);
+  `false` hides it there while the desktop mascot stays.
+- `click_action` (str) — desktop click behavior: `app` (default, opens the
+  Hermes Desktop window) or `hud` (mini HUD on the most recent session).
 
 ## Pitfalls
 
 - A pet only shows once one is installed AND selected (`enabled: true`).
 - Inside a pipe/redirect (no TTY) terminal rendering is disabled by design.
-- The petdex npm CLI installs to `~/.codex/pets`; Hermes uses its own
-  profile-scoped `<HERMES_HOME>/pets/` instead — install through `hermes pets`.
+- The petdex npm CLI installs to `~/.codex/pets`; Hermes uses its own shared
+  `<root>/pets/` instead — install through `hermes pets`.
+- Pets installed under an old per-profile `pets/` dir need
+  `hermes pets migrate` once to appear in the shared store.
 
 ## Verification
 

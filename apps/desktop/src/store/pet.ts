@@ -17,6 +17,8 @@ import { $connection } from '@/store/session'
 
 export type PetState = 'idle' | 'wave' | 'run' | 'failed' | 'review' | 'jump' | 'waiting'
 
+export type PetClickAction = 'app' | 'hud'
+
 export interface PetInfo {
   enabled: boolean
   slug?: string
@@ -39,6 +41,10 @@ export interface PetInfo {
   loopMs?: number
   scale?: number
   stateRows?: string[]
+  /** What a click on the desktop pet does (`display.pet.click_action`). */
+  clickAction?: PetClickAction
+  /** Whether the CLI and TUI render the pet (`display.pet.terminal`). */
+  terminal?: boolean
 }
 
 export interface PetInfoMeta {
@@ -47,6 +53,8 @@ export interface PetInfoMeta {
   displayName?: string
   scale?: number
   spritesheetRevision?: string
+  clickAction?: PetClickAction
+  terminal?: boolean
 }
 
 export function hasPetSpriteForMeta(info: PetInfo, meta: PetInfoMeta): boolean {
@@ -60,9 +68,34 @@ export function hasPetSpriteForMeta(info: PetInfo, meta: PetInfoMeta): boolean {
   )
 }
 
+/** The non-sprite settings a metadata poll carries — kept even when the pet is off. */
+export function petMetaExtras(meta: Pick<PetInfoMeta, 'clickAction' | 'terminal'>): Partial<PetInfo> {
+  return {
+    clickAction: meta.clickAction,
+    terminal: meta.terminal
+  }
+}
+
+/** Whether a freshly pulled `pet.info` payload matches what is already shown (no repaint needed). */
+export function samePetInfo(current: PetInfo, next: PetInfo): boolean {
+  return (
+    next.enabled &&
+    current.enabled &&
+    current.slug === next.slug &&
+    current.displayName === next.displayName &&
+    current.scale === next.scale &&
+    Boolean(current.spritesheetRevision) &&
+    current.spritesheetRevision === next.spritesheetRevision &&
+    current.clickAction === next.clickAction &&
+    current.terminal === next.terminal
+  )
+}
+
 export function mergePetInfoMeta(info: PetInfo, meta: PetInfoMeta): PetInfo {
   if (!meta.enabled) {
-    return info.enabled ? { enabled: false } : info
+    return info.enabled || info.clickAction !== meta.clickAction || info.terminal !== meta.terminal
+      ? { enabled: false, ...petMetaExtras(meta) }
+      : info
   }
 
   // Fast-path: nothing changed — return the same reference so callers can
@@ -73,7 +106,9 @@ export function mergePetInfoMeta(info: PetInfo, meta: PetInfoMeta): PetInfo {
     info.slug === meta.slug &&
     info.displayName === meta.displayName &&
     info.scale === meta.scale &&
-    info.spritesheetRevision === meta.spritesheetRevision
+    info.spritesheetRevision === meta.spritesheetRevision &&
+    info.clickAction === meta.clickAction &&
+    info.terminal === meta.terminal
   ) {
     return info
   }
@@ -84,7 +119,8 @@ export function mergePetInfoMeta(info: PetInfo, meta: PetInfoMeta): PetInfo {
     slug: meta.slug,
     displayName: meta.displayName,
     scale: meta.scale,
-    spritesheetRevision: meta.spritesheetRevision
+    spritesheetRevision: meta.spritesheetRevision,
+    ...petMetaExtras(meta)
   }
 }
 
@@ -145,12 +181,12 @@ export const $petActivity = atom<PetActivity>({})
 export const $petActive = computed($petInfo, info => info.enabled && Boolean(info.spritesheetBase64))
 
 /**
- * Profile the pet RPCs should resolve against. Pets are per-profile — the active
- * pet (`display.pet.*`) and the installed sprites live under each profile's
- * HERMES_HOME — so every pet RPC carries this. The gateway no-ops it for the
- * launch profile (own-profile backends already resolve it) and rebinds for any
- * other profile, which is what makes per-profile pets work in app-global remote
- * mode (one backend serving every profile).
+ * Profile the pet RPCs should resolve against. Settings are shared by default
+ * (root `display.pet` + one shared sprite store) but a profile may still pin its
+ * own pet, so every pet RPC carries this. The gateway no-ops it for the launch
+ * profile (own-profile backends already resolve it) and rebinds for any other
+ * profile, which is what makes per-profile pet overrides work in app-global
+ * remote mode (one backend serving every profile).
  *
  * The pet follows the agent whose chat is on screen (`$focusedAgentProfile`: the
  * focused chat's owner, or for a draft the agent its Send goes to), not the

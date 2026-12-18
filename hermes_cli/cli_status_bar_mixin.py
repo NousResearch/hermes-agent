@@ -716,13 +716,13 @@ class CLIStatusBarMixin:
         without a restart (mirrors the TUI's steady poll). Fail-open: any problem disables."""
         try:
             from agent.pet import constants, store
-            from hermes_cli.config import load_config
+            from agent.pet.settings import pet_config, pet_terminal_enabled
             from utils import is_truthy_value
 
-            cfg = load_config()
-            display = cfg.get("display", {}) if isinstance(cfg.get("display"), dict) else {}
-            pet_cfg = display.get("pet", {}) if isinstance(display.get("pet"), dict) else {}
-            enabled = is_truthy_value(pet_cfg.get("enabled"), default=False)
+            pet_cfg = pet_config()
+            # `terminal: false` hides the pet in the terminal surfaces (CLI + TUI) while
+            # leaving the desktop mascot alone.
+            enabled = is_truthy_value(pet_cfg.get("enabled"), default=False) and pet_terminal_enabled(pet_cfg)
             slug = str(pet_cfg.get("slug", "") or "")
             scale = float(pet_cfg.get("scale", constants.DEFAULT_SCALE) or constants.DEFAULT_SCALE)
             cols = constants.resolve_cols(scale, pet_cfg.get("unicode_cols", 0))

@@ -2983,6 +2983,8 @@ export interface PetInfoResult {
   loopMs?: number | null
   scale?: number | null
   stateRows?: string[] | null
+  clickAction?: string | null
+  terminal?: boolean | null
   [key: string]: unknown
 }
 export interface PetInfoMetaResult {
@@ -2991,6 +2993,8 @@ export interface PetInfoMetaResult {
   displayName?: string | null
   scale?: number | null
   spritesheetRevision?: string | null
+  clickAction?: string | null
+  terminal?: boolean | null
 }
 /** ``graphics`` opts into the kitty payload when the TTY speaks it; ``cols`` overrides the width. */
 export interface PetCellsParams {
@@ -3024,6 +3028,8 @@ export interface PetGalleryResult {
   enabled: boolean
   active?: string
   pets?: PetGalleryEntry[]
+  clickAction?: string | null
+  terminal?: boolean | null
 }
 export interface PetGalleryEntry {
   slug: string
@@ -3070,6 +3076,22 @@ export interface PetScaleParams {
 export interface PetScaleResult {
   ok: boolean
   scale: number
+}
+export interface PetClickActionParams {
+  profile?: string | null
+  action: string
+}
+export interface PetClickActionResult {
+  ok: boolean
+  action: string
+}
+export interface PetTerminalParams {
+  profile?: string | null
+  enabled?: unknown
+}
+export interface PetTerminalResult {
+  ok: boolean
+  enabled: boolean
 }
 /** ``text`` is normally a string; the relay / hosted paths may hand a structured (parts list) payload, and the busy path renders it. Truncation (rewind / edit / regenerate) needs explicit consent: ``confirm_truncate`` plus one durable target (``truncate_before_row_id`` preferred, ``truncate_before_message_id``, or the legacy ``truncate_before_user_ordinal``). */
 export interface PromptSubmitParams {
@@ -7178,6 +7200,8 @@ export interface RpcMethods {
   'pet.cancel': { params: PetCancelParams; result: PetCancelResult }
   /** Half-block cell frames (or a kitty placement) for one pet state. */
   'pet.cells': { params: PetCellsParams; result: PetCellsResult }
+  /** Persist display.pet.click_action — what a click on the desktop pet does. */
+  'pet.click_action': { params: PetClickActionParams; result: PetClickActionResult }
   /** Turn the pet display off from the desktop picker. */
   'pet.disable': { params: ProfileParams; result: OkResult }
   /** Export an installed pet as a re-importable .zip. */
@@ -7202,6 +7226,8 @@ export interface RpcMethods {
   'pet.scale': { params: PetScaleParams; result: PetScaleResult }
   /** Adopt a pet: install (if needed) + activate; writes display.pet.* to config. */
   'pet.select': { params: PetSlugParams; result: PetSlugResult }
+  /** Persist display.pet.terminal — whether the CLI and TUI render the pet. */
+  'pet.terminal': { params: PetTerminalParams; result: PetTerminalResult }
   /** Idle-frame PNG data URI for the picker (desktop CSP breaks CDN <img>). */
   'pet.thumb': { params: PetThumbParams; result: PetThumbResult }
   /** Cheapest liveness probe; answered on the WS reader thread even while every agent is mid-turn. */
@@ -7594,6 +7620,7 @@ export const RPC_METHODS = [
   'pdf.attach',
   'pet.cancel',
   'pet.cells',
+  'pet.click_action',
   'pet.disable',
   'pet.export',
   'pet.gallery',
@@ -7606,6 +7633,7 @@ export const RPC_METHODS = [
   'pet.rename',
   'pet.scale',
   'pet.select',
+  'pet.terminal',
   'pet.thumb',
   'ping',
   'plugins.catalog.lookup',

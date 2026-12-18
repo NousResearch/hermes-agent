@@ -990,6 +990,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         scaleDesc: string
         roamTitle: string
         roamDesc: string
+        clickTitle: string
+        clickDesc: string
+        clickApp: string
+        clickHud: string
+        terminalTitle: string
+        terminalDesc: string
+        behaviorSaveFailed: string
         chooseTitle: string
         chooseDesc: string
         searchPlaceholder: string

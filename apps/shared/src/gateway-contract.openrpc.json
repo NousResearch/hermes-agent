@@ -2329,6 +2329,24 @@
       }
     },
     {
+      "name": "pet.click_action",
+      "summary": "Persist display.pet.click_action \u2014 what a click on the desktop pet does.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PetClickActionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PetClickActionResult"
+        }
+      }
+    },
+    {
       "name": "pet.disable",
       "summary": "Turn the pet display off from the desktop picker.",
       "params": [
@@ -2541,6 +2559,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PetSlugResult"
+        }
+      }
+    },
+    {
+      "name": "pet.terminal",
+      "summary": "Persist display.pet.terminal \u2014 whether the CLI and TUI render the pet.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PetTerminalParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PetTerminalResult"
         }
       }
     },
@@ -29390,6 +29426,51 @@
         "title": "PetChangedPayload",
         "type": "object"
       },
+      "PetClickActionParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "action": {
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "PetClickActionParams",
+        "type": "object"
+      },
+      "PetClickActionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "action": {
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "action"
+        ],
+        "title": "PetClickActionResult",
+        "type": "object"
+      },
       "PetDraft": {
         "additionalProperties": false,
         "properties": {
@@ -29521,6 +29602,30 @@
             },
             "title": "Pets",
             "type": "array"
+          },
+          "clickAction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Clickaction"
+          },
+          "terminal": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal"
           }
         },
         "required": [
@@ -29981,6 +30086,30 @@
             ],
             "default": null,
             "title": "Spritesheetrevision"
+          },
+          "clickAction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Clickaction"
+          },
+          "terminal": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal"
           }
         },
         "required": [
@@ -30205,6 +30334,30 @@
             ],
             "default": null,
             "title": "Staterows"
+          },
+          "clickAction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Clickaction"
+          },
+          "terminal": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal"
           }
         },
         "required": [
@@ -30513,6 +30666,48 @@
           }
         },
         "title": "PetSpritePayload",
+        "type": "object"
+      },
+      "PetTerminalParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "enabled": {
+            "default": null,
+            "title": "Enabled"
+          }
+        },
+        "title": "PetTerminalParams",
+        "type": "object"
+      },
+      "PetTerminalResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "enabled"
+        ],
+        "title": "PetTerminalResult",
         "type": "object"
       },
       "PetThumbParams": {

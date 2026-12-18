@@ -6,7 +6,8 @@ import { useNavigate } from 'react-router'
 
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { $activeSessionAwaitingInput } from '@/store/prompts'
-import { $busy, $messages } from '@/store/session'
+import { $busy, $messages, $sessions } from '@/store/session'
+import { showSwitcherOverlay } from '@/store/session-switcher'
 
 import { RICH_INPUT_SLOT } from '../chat/composer/rich-editor'
 import { WiredPane } from '../contrib/wiring'
@@ -197,7 +198,56 @@ function useHudHeld(gameUnder: boolean): boolean {
  * composer has focus, faded out otherwise (see the `[data-hud-shell]` CSS and
  * `useRecentActivity`).
  */
+/**
+ * Pet click action `hud`: the HUD opens on the most recent session and shows the
+ * recent-session list so another conversation can be picked in place. A freshly
+ * spawned HUD consumes a one-shot flag on mount; one that was already up hears
+ * `hermes:hud:pick`.
+ */
+function useHudSessionPicker(): void {
+  useEffect(() => {
+    let cancelled = false
+    let offSessions: (() => void) | undefined
+
+    // Sessions may still be loading — open the list as soon as there is a choice.
+    const showWhenReady = () => {
+      if ($sessions.get().length > 0) {
+        showSwitcherOverlay()
+
+        return
+      }
+
+      offSessions?.()
+      offSessions = $sessions.listen(() => {
+        if ($sessions.get().length === 0) {
+          return
+        }
+
+        offSessions?.()
+        offSessions = undefined
+        showSwitcherOverlay()
+      })
+    }
+
+    const offPick = window.hermesDesktop?.hud?.onPick?.(showWhenReady)
+
+    void window.hermesDesktop?.hud?.consumePick?.().then(pick => {
+      if (pick && !cancelled) {
+        showWhenReady()
+      }
+    })
+
+    return () => {
+      cancelled = true
+      offPick?.()
+      offSessions?.()
+    }
+  }, [])
+}
+
 export function HudShell() {
+  useHudSessionPicker()
+
   const [recent, holdBand] = useRecentActivity()
   // A fullscreen app (a game) is under the HUD: wear `data-hud-game` so the
   // idle bar steps back to overlay opacity (see styles.css). Detection is

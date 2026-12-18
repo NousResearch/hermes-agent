@@ -12,6 +12,7 @@ import {
   onSwitcherTabDown,
   onSwitcherTabUp,
   openOrAdvanceSwitcher,
+  showSwitcherOverlay,
   slotSessionId,
   SWITCHER_REVEAL_MS
 } from './session-switcher'
@@ -111,5 +112,23 @@ describe('slotSessionId', () => {
     $sessions.set([session('x')])
 
     expect(slotSessionId(2)).toBe('b')
+  })
+})
+
+describe('showSwitcherOverlay (pet click action `hud`)', () => {
+  it('lists the recent sessions with the most recent highlighted', () => {
+    seed(['newest', 'older'], 'newest')
+
+    expect(showSwitcherOverlay()).toBe(true)
+    expect($switcherOpen.get()).toBe(true)
+    expect($switcherSessions.get().map(s => s.id)).toEqual(['newest', 'older'])
+    expect($switcherIndex.get()).toBe(0)
+  })
+
+  it('does nothing when there is nothing to choose between', () => {
+    seed(['only'], 'only')
+
+    expect(showSwitcherOverlay()).toBe(false)
+    expect($switcherOpen.get()).toBe(false)
   })
 })

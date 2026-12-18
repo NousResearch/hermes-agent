@@ -146,7 +146,11 @@ function discoverUnits() {
 function runUnit(unit) {
   return new Promise((resolve) => {
     const started = Date.now()
-    const child = spawn(PNPM, ['--dir', unit.pkg, 'run', unit.script, ...unit.args], {
+    const args = ['--dir', unit.pkg, 'run', unit.script, ...unit.args]
+    if (IS_CI && process.env.RUNNER_TEMP && labelOf(unit) === 'apps/desktop :: check:test:ui') {
+      args.push('--reporter=default', '--reporter=json', '--outputFile=' + join(process.env.RUNNER_TEMP, 'desktop-ui.json'))
+    }
+    const child = spawn(PNPM, args, {
       // Buffer, and do not inherit. Children that share one stdout
       // interleave their lines, and a failure is then hard to read.
       stdio: ['ignore', 'pipe', 'pipe'],

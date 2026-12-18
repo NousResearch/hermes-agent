@@ -25,6 +25,7 @@ import threading
 import time
 from pathlib import Path
 
+from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
 ALPHA, BETA = "Alpha ice notes", "Beta ice notes"
@@ -84,8 +85,8 @@ db.close(); print(json.dumps(out))
 """
     env = {"HOME": str(home), "HERMES_HOME": str(home / ".hermes"), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
            "TMPDIR": str(leg.out_dir)}
-    proc = subprocess.run([row["python"], "-c", code], cwd=row["tree"], env=env, capture_output=True, text=True,
-                          timeout=180, check=False)
+    proc = subprocess.run([row["python"], "-c", code], cwd=row["tree"], env=env, capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", timeout=180, check=False)
     if proc.returncode:
         raise RuntimeError(f"[{leg.name}] seed failed: {proc.stderr[-2000:]}")
     return json.loads(proc.stdout.strip().splitlines()[-1])
@@ -119,7 +120,7 @@ class _Recorder:
                 data = msg.get("result", {}).get("data")
                 if data:
                     (self._dir / f"{time.time():.3f}.jpg").write_bytes(base64.b64decode(data))
-            except Exception:  # a reload or a slow frame: keep recording
+            except (TimeoutError, WebSocketException, ValueError):  # a reload or a slow frame: keep recording
                 time.sleep(0.2)
             time.sleep(max(0.0, self._gap - (time.time() - started)))
 
@@ -214,7 +215,7 @@ def run(leg):
     recorder = _Recorder(leg)
     try:
         _run(leg, ids)
-    except Exception as exc:  # keep this leg's records and the other leg's run
+    except (RuntimeError, TimeoutError) as exc:  # keep this leg's records and the other leg's run
         leg.record("error", f"{type(exc).__name__}: {exc}"[:400])
         leg.shot("error")
     finally:

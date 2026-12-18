@@ -15,6 +15,7 @@ import {
   useState
 } from 'react'
 
+import { agentSettingsFullHref } from '@/app/agent-settings/settings-routes'
 import { useSessionView } from '@/app/chat/session-view'
 import { SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
 import { Button } from '@/components/ui/button'
@@ -51,6 +52,10 @@ import {
   sessionApprovalRequests,
   sessionApprovalStackSize
 } from '@/store/prompts'
+import { requestRoute } from '@/store/recovery-requests'
+import { isSessionOwnerRoute } from '@/store/session-request-router'
+import { knownOwnerForSession } from '@/store/session-states'
+import { usePortalShell } from '@/store/shell-variant'
 import { $showToolActivity } from '@/store/tool-activity'
 import { setToolDisclosureOpen } from '@/store/tool-view'
 
@@ -558,6 +563,41 @@ function DenyReasonForm({
   )
 }
 
+// Which policy asked, with saved rules (`backtick` spans) shown as code and a link to Safety settings.
+const ApprovalWhyLine: FC<{ label: string; request: ApprovalRequest }> = ({ label, request }) => {
+  const { why } = request
+  const portal = usePortalShell()
+  const owner = knownOwnerForSession(request.sessionId)
+  // Only the agent settings page honors an explicit machine and profile. Never
+  // send a restored prompt to whichever settings editor happened to be open.
+  const href =
+    portal && isSessionOwnerRoute(owner)
+      ? agentSettingsFullHref(
+          { connectionId: owner.connectionId, profile: owner.targetProfile || owner.profile },
+          'safety'
+        )
+      : null
+
+  return why ? (
+    <p className="m-0 px-2.5 pb-1 text-xs leading-relaxed text-(--ui-text-secondary)" data-slot="tool-approval-why">
+      {why.split('`').map((part, index) =>
+        index % 2 ? (
+          <code className="font-mono text-[0.95em] text-(--ui-text-primary)" key={index}>
+            {part}
+          </code>
+        ) : (
+          part
+        )
+      )}{' '}
+      {href && (
+        <Button onClick={() => requestRoute(href)} size="inline" variant="link">
+          {label}
+        </Button>
+      )}
+    </p>
+  ) : null
+}
+
 const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }) => {
   const { t } = useI18n()
   const copy = t.assistant.approval
@@ -611,6 +651,7 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
           {details}
         </pre>
       )}
+      <ApprovalWhyLine label={copy.openSafetySettings} request={request} />
       <div className="flex items-center justify-end gap-1.5 px-2 pb-2 pt-1" data-slot="tool-approval-actions">
         <Button data-approval-deny="" disabled={busy} onClick={() => void respond('deny')} size="sm" variant="text">
           {submitting === 'deny' ? <Loader2 className="size-3 animate-spin" /> : copy.reject}

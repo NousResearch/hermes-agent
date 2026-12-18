@@ -5794,6 +5794,18 @@
             ],
             "default": null,
             "title": "Risk"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
           }
         },
         "required": [
@@ -10186,6 +10198,18 @@
             ],
             "default": null,
             "title": "Timeout S"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
           }
         },
         "required": [
@@ -28939,6 +28963,18 @@
             ],
             "default": null,
             "title": "Tool Name"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
           }
         },
         "title": "PendingApproval",

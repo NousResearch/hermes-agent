@@ -3303,6 +3303,7 @@ export interface PendingApproval {
   smart_denied?: boolean | null
   choices?: string[] | null
   tool_name?: string | null
+  why?: string | null
   [key: string]: unknown
 }
 export interface ApprovalReceivedParams {
@@ -5654,6 +5655,7 @@ export interface CanonicalPendingPrompt {
   question?: string | null
   multi_select?: boolean | null
   timeout_s?: number | null
+  why?: string | null
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null
@@ -6168,6 +6170,7 @@ export interface ApprovalRequestParams {
   host?: string | null
   label?: string | null
   risk?: string | null
+  why?: string | null
   [key: string]: unknown
 }
 export type ApprovalKind = 'command' | 'access' | 'network'

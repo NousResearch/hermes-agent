@@ -107,6 +107,8 @@ export interface ApprovalReq {
   /** Server→client request id; the answer is the response frame for it. */
   requestId: string
   smartDenied?: boolean
+  /** Which policy asked and what saved choices already cover (gateway `why`). */
+  why?: string
 }
 
 export interface ConfirmReq {

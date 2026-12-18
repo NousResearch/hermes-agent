@@ -222,6 +222,7 @@ class PendingApproval(OpenModel):
     smart_denied: bool | None = None
     choices: list[str] | None = None
     tool_name: str | None = None
+    why: str | None = None
 
 
 class MessageReaction(OpenModel):

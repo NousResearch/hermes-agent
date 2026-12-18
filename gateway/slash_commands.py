@@ -1168,7 +1168,7 @@ class GatewaySlashCommandsMixin(
             if not policy_for_runner_source(self, event.source).is_admin(event.source.user_id):
                 return t("gateway.gate.admin_only")
         return await asyncio.to_thread(
-            run_gate_command, args, self._session_key_for_source(event.source))
+            run_gate_command, args, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     async def _handle_yolo_command(self, event: MessageEvent) -> str | EphemeralReply:
         """Handle /yolo — toggle dangerous command approval bypass for this session only. The flag is

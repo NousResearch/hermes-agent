@@ -9,9 +9,13 @@ whatever authorization its surface applies (the gateway refuses a non-admin befo
 
 from __future__ import annotations
 
+import logging
+
 from agent.i18n import t
 
 from approval import decision_model, decision_model_feedback
+
+logger = logging.getLogger("approval.gate")
 
 
 def status_text() -> str:
@@ -20,6 +24,7 @@ def status_text() -> str:
         counts = decision_model.status_counts()
         feedback = decision_model_feedback.count_events()
     except Exception as exc:
+        logger.debug("decision gate: status read failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
         return t("gateway.gate.status_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     return t("gateway.gate.status", tail=decision_model.LOG_TAIL_LINES,
              records=counts["records"], passes=counts["passes"],

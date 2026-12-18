@@ -56,5 +56,5 @@ def approval_transport(turn):
     platform = getattr(getattr(ctx.source, "platform", None), "value", "")
     if str(platform or "") not in NON_MESSAGING_SESSION_SURFACES and not local_viewer_turn(turn):
         notify.background_notify = background_notify
-        notify.notice = notice  # read by gateway/run_turn_runner.py when it registers
+        notify.notice = notice  # ty: ignore[missing-attribute]  # function-object attribute, read by gateway/run_turn_runner.py when it registers
     return notify

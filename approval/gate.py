@@ -14,6 +14,7 @@ call time; sibling-defined names are imported from their defining module.
 from dataclasses import dataclass
 import hashlib
 import importlib
+import inspect
 import logging
 import os
 import threading
@@ -21,6 +22,7 @@ from typing import Any, Iterable, Optional
 
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
+from agent.redact import redact_sensitive_text
 from approval import context as approval_context
 from approval import decision_model
 from approval import decision_model_feedback, decision_model_notify
@@ -759,7 +761,6 @@ def _register_cli_notice(approval_callback, session_key: str) -> None:
     """
     if not session_key or _gateway_notice_cb(session_key) is not None:
         return
-    import inspect
     # A bound method is the CLI's own callback; a plain function or a test double owns no surface.
     if not inspect.ismethod(approval_callback):
         return
@@ -1564,7 +1565,6 @@ def _fire_decision_model_pass(command: str, description: str, keys: list[str],
     is the (currently unwired) transport.
     """
     try:
-        from agent.redact import redact_sensitive_text
         payload = {
             "command": redact_sensitive_text(command, force=True),
             "description": redact_sensitive_text(description, force=True),
@@ -1572,7 +1572,7 @@ def _fire_decision_model_pass(command: str, description: str, keys: list[str],
             "session_key": session_key, "surface": "decision_model",
         }
     except Exception as exc:
-        logger.debug("Decision model hook redaction failed: %s", exc)
+        logger.debug("Decision model hook redaction failed: %s", exc, exc_info=True)
         return
     approval_context._fire_approval_hook(
         "post_approval_response", **payload, choice="decision_model_pass", decided_by="decision_model")
@@ -1583,7 +1583,7 @@ def _fire_decision_model_pass(command: str, description: str, keys: list[str],
             str((record or {}).get("id") or ""), config or {},
             (record or {}).get("rules", {}).get(rule_name) if rule_name else None)
     except Exception as exc:
-        logger.debug("Decision model pass notice failed (%s: %s)", type(exc).__name__, exc)
+        logger.debug("Decision model pass notice failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
 
 
 def _held_by_feedback(session_key: str, findings: list[tuple[str, str]]) -> bool:
@@ -1595,7 +1595,7 @@ def _held_by_feedback(session_key: str, findings: list[tuple[str, str]]) -> bool
         return any(decision_model_feedback.is_denied_by_feedback(session_key, key)
                    for key, _ in findings or ())
     except Exception as exc:
-        logger.debug("Decision gate feedback lookup failed (%s: %s)", type(exc).__name__, exc)
+        logger.debug("Decision gate feedback lookup failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
         return False
 
 
@@ -1661,7 +1661,7 @@ def _decision_model_step(command: str, findings: list[tuple[str, str]],
         return None, verdict.reason, verdict.disposition == "prompted_by_model"
     except Exception as exc:
         logger.warning("Decision model step failed (%s: %s); the existing gate applies",
-                       type(exc).__name__, exc)
+                       type(exc).__name__, exc, exc_info=True)
         return None, "", False
 
 

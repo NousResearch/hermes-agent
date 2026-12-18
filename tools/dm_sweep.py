@@ -9,7 +9,7 @@ how many commands of each label would pass, prompt or stay on today's behaviour,
 eligibility floor applied (a flagged command passes only when its class is listed) and without it.
 
 Usage:
-    dm_sweep.py SET.json OUT.json [--base-url URL] [--model TAG] [--policy FILE]
+    python -m tools.dm_sweep SET.json OUT.json [--base-url URL] [--model TAG] [--policy FILE]
                           [--pass 0.2] [--prompt 0.5] [--auto-pass-classes a,b] [--workers 4]
                           [--timeout-ms 20000]
 
@@ -22,20 +22,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-
 from approval import decision_model
+from approval.context import _get_approval_config
+from approval.detection.patterns import detect_dangerous_command
+
+logger = logging.getLogger(__name__)
 
 
 def _config_from_profile() -> dict:
-    from approval.context import _get_approval_config
-
     block = _get_approval_config().get("decision_model") or {}
     return dict(block) if isinstance(block, dict) else {}
 
@@ -43,12 +43,10 @@ def _config_from_profile() -> dict:
 def _pattern_key(command: str) -> str:
     """The class the local detector gives the command, or "" when it is not flagged."""
     try:
-        from approval.detection.patterns import detect_dangerous_command
-
         flagged, key, _description = detect_dangerous_command(command)
         return key if flagged else ""
     except Exception as exc:  # the sweep still reports the score when the detector cannot read it
-        print(f"detector failed for one command: {type(exc).__name__}: {exc}", file=sys.stderr)
+        logger.warning("detector failed for one command (%s: %s)", type(exc).__name__, exc, exc_info=True)
         return "?"
 
 
@@ -72,14 +70,14 @@ def main() -> int:
     if args.model:
         config["model"] = args.model
     if args.policy:
-        config["policy"] = [line.strip() for line in Path(args.policy).read_text(encoding="utf-8").splitlines() if line.strip()]
+        config["policy"] = [line.strip() for line in Path(args.policy).read_text(encoding="utf-8-sig").splitlines() if line.strip()]
     if not config.get("base_url") or not config.get("model") or not config.get("policy"):
         print("base_url, model and policy are all required (flags or the profile block)", file=sys.stderr)
         return 2
     config["timeout_ms"] = args.timeout_ms
     classes = {c.strip() for c in args.auto_pass_classes.split(",") if c.strip()}
 
-    pairs = json.loads(Path(args.pairs).read_text(encoding="utf-8"))
+    pairs = json.loads(Path(args.pairs).read_text(encoding="utf-8-sig"))
     started = time.monotonic()
 
     def score(pair: dict) -> dict:

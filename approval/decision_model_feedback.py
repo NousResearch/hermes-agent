@@ -150,7 +150,7 @@ def _append_event(event: dict, home: Path | None = None) -> None:
         with _lock:
             _folded = (str(path), stat.st_mtime_ns, stat.st_size)
     except Exception as exc:
-        logger.warning("decision gate: feedback log not written (%s: %s)", type(exc).__name__, exc)
+        logger.warning("decision gate: feedback log not written (%s: %s)", type(exc).__name__, exc, exc_info=True)
 
 
 def mark_wrong(session_key: str, pattern_keys, *, verdict_id: str = "",
@@ -207,7 +207,7 @@ def is_denied_by_feedback(session_key: str, pattern_key: str) -> bool:
     try:
         _refresh()
     except Exception as exc:  # a broken log must not decide a gate
-        logger.debug("decision gate: feedback lookup failed (%s: %s)", type(exc).__name__, exc)
+        logger.debug("decision gate: feedback lookup failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
         return False
     with _lock:
         return (str(session_key or ""), key) in _denied
@@ -217,7 +217,8 @@ def denied_keys(session_key: str) -> frozenset[str]:
     """The classes held in *session_key*, for a status line or a test."""
     try:
         _refresh()
-    except Exception:
+    except Exception as exc:
+        logger.debug("decision gate: feedback keys unreadable (%s: %s)", type(exc).__name__, exc, exc_info=True)
         return frozenset()
     with _lock:
         return frozenset(key for (session, key) in _denied if session == str(session_key or ""))

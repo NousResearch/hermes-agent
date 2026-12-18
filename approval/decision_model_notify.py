@@ -111,7 +111,7 @@ def deliver_calibration(session_key: str, record: dict, config: dict) -> bool:
     try:
         return deliver(session_key, notice_calibration(record, config))
     except Exception as exc:
-        logger.debug("decision gate: calibration notice failed (%s: %s)", type(exc).__name__, exc)
+        logger.debug("decision gate: calibration notice failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
         return False
 
 
@@ -169,7 +169,7 @@ def deliver(session_key: str, text: str) -> bool:
         from approval.gate import _gateway_notice_cb
         callback = _gateway_notice_cb(session_key)
     except Exception as exc:
-        logger.debug("decision gate: notice transport lookup failed (%s: %s)", type(exc).__name__, exc)
+        logger.debug("decision gate: notice transport lookup failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
         return False
     if callback is None:
         logger.debug("decision gate: no notice transport for session %s", session_key)
@@ -177,7 +177,7 @@ def deliver(session_key: str, text: str) -> bool:
     try:
         callback(text)
     except Exception as exc:
-        logger.debug("decision gate: notice transport failed (%s: %s)", type(exc).__name__, exc)
+        logger.debug("decision gate: notice transport failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
         return False
     return True
 
@@ -190,7 +190,7 @@ def deliver_pass(session_key: str, command: str, score: float | None, rule_name:
         return deliver(session_key, notice_model_pass(command, score, rule_name, policy_line, verdict_id,
                                                      config, rule_score))
     except Exception as exc:
-        logger.debug("decision gate: pass notice failed (%s: %s)", type(exc).__name__, exc)
+        logger.debug("decision gate: pass notice failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
         return False
 
 
@@ -199,5 +199,5 @@ def deliver_down(session_key: str) -> bool:
     try:
         return deliver(session_key, notice_model_down(session_key))
     except Exception as exc:
-        logger.debug("decision gate: down notice failed (%s: %s)", type(exc).__name__, exc)
+        logger.debug("decision gate: down notice failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
         return False

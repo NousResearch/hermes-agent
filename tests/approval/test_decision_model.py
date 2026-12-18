@@ -175,14 +175,21 @@ def test_bearer_header_is_omitted_for_a_private_host(monkeypatch):
 
 
 def test_a_timed_out_call_scores_none():
+    release = threading.Event()
+
     def slow(body):
-        time.sleep(0.5)
+        # Hangs past the client's 50 ms budget; the test releases it once the call has returned, so no
+        # wall-clock sleep decides the timing.
+        release.wait(timeout=10)
         return 200, _answer(body)
 
     with _server(slow) as server:
-        started = time.monotonic()
-        result = score_command("make", _config(server, timeout_ms=50))
-        elapsed = time.monotonic() - started
+        try:
+            started = time.monotonic()
+            result = score_command("make", _config(server, timeout_ms=50))
+            elapsed = time.monotonic() - started
+        finally:
+            release.set()
 
     assert result is None
     assert elapsed < 0.4

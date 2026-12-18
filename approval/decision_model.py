@@ -210,7 +210,7 @@ def score_command(command: str, config: dict, *, on_error=None) -> dict | None:
     except Exception as exc:
         # The key is in a request header, never in the URL or the body: logging the failure type and
         # message cannot expose it, and a failed score must not raise into the gate.
-        logger.debug("decision model call failed: %s: %s", type(exc).__name__, exc)
+        logger.debug("decision model call failed: %s: %s", type(exc).__name__, exc, exc_info=True)
         _report_error(on_error, type(exc).__name__, str(exc)[:300])
         return None
 
@@ -220,8 +220,8 @@ def _report_error(on_error, error_type: str, message: str) -> None:
     try:
         if on_error is not None:
             on_error(error_type, message)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("decision model error collector failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
 
 
 def _result_from(payload: dict, policy: list[str], model: str, latency_ms: int) -> dict | None:
@@ -484,7 +484,8 @@ def _current_session_key() -> str:
     try:
         from approval.context import get_current_session_key
         return get_current_session_key()
-    except Exception:
+    except Exception as exc:
+        logger.debug("decision model: session key unreadable (%s: %s)", type(exc).__name__, exc, exc_info=True)
         return "default"
 
 
@@ -533,7 +534,7 @@ def append_log(record: dict, home: Path | None = None) -> Path:
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
     except Exception as exc:
-        logger.warning("decision gate: decision log not written (%s: %s)", type(exc).__name__, exc)
+        logger.warning("decision gate: decision log not written (%s: %s)", type(exc).__name__, exc, exc_info=True)
     return path if path is not None else Path("decision_gate.jsonl")
 
 

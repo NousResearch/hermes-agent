@@ -243,7 +243,8 @@ oauth._store_tokens('hand', '${url}', ${JSON.stringify({ ...tokenSet(name), logi
   reply.resolve({ revoked: true })
   await writer
   const result = await one
-  assert.deepEqual(post.mock.calls.map(call => call[1]), [{ token: 'rt-A', access_token: 'A', login_id: 'native:A' }])
+  const access = mode === 'rotation' ? 'rotated' : 'A'
+  assert.deepEqual(post.mock.calls.map(call => call[1]), [{ token: `rt-${access}`, access_token: access, login_id: 'native:A' }])
   assert.deepEqual(events, [first])
   assert.equal(result.remoteConfirmed, true)
   const expected = mode.startsWith('failed save') ? 'older' : mode === 'rotation' ? undefined : 'B'

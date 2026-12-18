@@ -854,7 +854,7 @@ def test_profile_named_main_keeps_its_own_namespace_and_store(multiplex_homes):
     profile literally named ``main`` produced byte-identical keys to the default and, once default
     keys were pinned to the launch store, its scoped sessions were written into the ROOT
     ``state.db``. Its namespace must differ from the default's and resolve back to ``profiles/main``."""
-    from gateway.run import _parse_session_key
+    from gateway.session import parse_session_key
     from gateway.session import build_session_key
 
     root, _profile = multiplex_homes
@@ -869,8 +869,8 @@ def test_profile_named_main_keeps_its_own_namespace_and_store(multiplex_homes):
     assert main_key != default_key
     assert store._profile_from_session_key(main_key) == "main"
     assert store._profile_from_session_key(default_key) == "default"
-    assert _parse_session_key(main_key)["profile"] == "main"
-    assert "profile" not in _parse_session_key(default_key)
+    assert parse_session_key(main_key)["profile"] == "main"
+    assert "profile" not in parse_session_key(default_key)
 
     scope = set_hermes_home_override(str(main_home))
     try:

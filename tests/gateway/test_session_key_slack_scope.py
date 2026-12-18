@@ -11,8 +11,8 @@ from typing import Any
 import pytest
 
 from gateway.config import Platform
-from gateway.run import GatewayRunner, _parse_session_key
-from gateway.session import SessionSource, build_session_key
+from gateway.run import GatewayRunner
+from gateway.session import SessionSource, build_session_key, parse_session_key
 
 WORKSPACE = "T0123ABCD"
 CHANNEL = "C0456EFGH"
@@ -42,7 +42,7 @@ THREAD = "1700000000.000100"
     ],
 )
 def test_parse_is_the_inverse_of_build(source):
-    parsed = _parse_session_key(build_session_key(source))
+    parsed = parse_session_key(build_session_key(source))
     assert parsed is not None
     assert parsed["platform"] == source.platform.value
     assert parsed["chat_id"] == source.chat_id

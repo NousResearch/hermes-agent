@@ -168,6 +168,12 @@ class _TooLarge(ExecuteResult):
     """A byte-exact read refused for exceeding its cap (a read failure, never "not found")."""
 
 
+def _past_eof_note(offset: int, total_lines: int) -> str:
+    """Recovery hint for an ``offset`` past the last line, shared by every read path."""
+    return (f"Note: offset {offset} is beyond the end of the file "
+            f"({total_lines} lines total). Retry with offset <= {total_lines}.")
+
+
 def _new_sentinel(prefix: str) -> str:
     """Per-call separator line for a compound shell probe. 128 random bits make a
     collision with file content negligible; the underscores keep the token outside
@@ -706,6 +712,10 @@ class ShellFileOperations(FileOperations):
             return False
         if b"\x00" in sample:
             return True
+        # 0xFF/0xFE never occur in UTF-8, so a UTF-16 BOM is never a boundary cut
+        # (a BOM-only file would otherwise read as one line of U+FFFD).
+        if sample[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            return True
         try:
             sample.decode("utf-8")
             return False
@@ -982,7 +992,7 @@ class ShellFileOperations(FileOperations):
             "    if text[:1] == '\\ufeff':\n"
             "        text = text[1:]\n"
             "    text = text.replace('\\r\\n', '\\n')\n"
-            "    lines = text.split('\\n')\n"
+            "    lines = text.split('\\n') if text else []\n"
             "    if len(lines) > 1 and lines[-1] == '':\n"
             "        lines.pop()  # a final newline terminates the last line, it is not one\n"
             "    total = len(lines)\n"
@@ -1010,10 +1020,15 @@ class ShellFileOperations(FileOperations):
             encoding = str(data.get("encoding", "utf-16"))
         except (ValueError, KeyError, TypeError):
             return None
+        if total_lines == 0:  # only a BOM: report it like the UTF-8 empty file
+            return ReadResult(content="", total_lines=0, file_size=file_size,
+                              hint=f"File is empty (only a {encoding.upper()} byte-order mark).")
         end_line = offset + limit - 1
         truncated = total_lines > end_line
         hint_parts = [f"Transcoded from {encoding.upper()} to UTF-8 for display. "
                       "Text edits via patch/write_file would re-encode as UTF-8."]
+        if offset > total_lines:
+            hint_parts.insert(0, _past_eof_note(offset, total_lines))
         if truncated:
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
@@ -1358,10 +1373,7 @@ class ShellFileOperations(FileOperations):
         if offset > total_lines > 0:
             return ReadResult(
                 content="", total_lines=total_lines, file_size=file_size,
-                hint=(
-                    f"Note: offset {offset} is beyond the end of the file "
-                    f"({total_lines} lines total). Retry with offset <= "
-                    f"{total_lines}."))
+                hint=_past_eof_note(offset, total_lines))
         numbered, truncated_lines = self._numbered_page(read_output, offset)
         return ReadResult(
             content=numbered, total_lines=total_lines,

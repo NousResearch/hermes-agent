@@ -425,11 +425,11 @@ def goal_states(edition: dict, fetched: dict) -> dict[str, tuple[str, str]]:
     """Stable goal id -> (status, source name) from every goal source that answered."""
     states: dict[str, tuple[str, str]] = {}
     for src in _goal_sources(edition):
-        got = fetched.get(src["name"]) or {"ok": False}
-        if not got["ok"]:
+        got = fetched.get(src["name"])
+        if not got or not got["ok"]:
             continue
         try:
-            rows = _json_list(got["raw"])
+            rows = _json_list(str(got["raw"]))
         except ValueError:
             continue
         for r in rows:
@@ -1037,25 +1037,38 @@ COMMANDS = {"approve": cmd_approve, "preview": cmd_preview, "snapshot": cmd_snap
             "issue": cmd_issue, "screen": cmd_screen, "steer": cmd_steer, "vote": cmd_vote, "feedback": cmd_feedback}
 
 
+def _steer_args(p: argparse.ArgumentParser) -> None:
+    what = p.add_mutually_exclusive_group()
+    what.add_argument("--once", help="topic instruction for the next edition only")
+    what.add_argument("--keep", help="topic instruction until removed")
+    what.add_argument("--remove", help="instruction id to remove")
+    what.add_argument("--list", action="store_true", help="show the instructions (default)")
+
+
+def _screen_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--goal", action="append", required=True, help="stable goal id (repeat)")
+    p.add_argument("--review", action="store_true", help="a look back the user asked for")
+
+
+def _vote_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--item", required=True, help="number in the last issued edition, or source:id")
+    way = p.add_mutually_exclusive_group(required=True)
+    way.add_argument("--up", action="store_true")
+    way.add_argument("--down", action="store_true")
+
+
+def _feedback_args(p: argparse.ArgumentParser) -> None:
+    way = p.add_mutually_exclusive_group()
+    way.add_argument("--undo", action="store_true", help="remove the latest vote")
+    way.add_argument("--clear", action="store_true", help="remove every vote")
+
+
+LEAN_ARGS = {"steer": _steer_args, "screen": _screen_args, "vote": _vote_args, "feedback": _feedback_args}
+
+
 def _add_lean_args(name: str, p: argparse.ArgumentParser) -> None:
-    if name == "steer":
-        what = p.add_mutually_exclusive_group()
-        what.add_argument("--once", help="topic instruction for the next edition only")
-        what.add_argument("--keep", help="topic instruction until removed")
-        what.add_argument("--remove", help="instruction id to remove")
-        what.add_argument("--list", action="store_true", help="show the instructions (default)")
-    elif name == "screen":
-        p.add_argument("--goal", action="append", required=True, help="stable goal id (repeat)")
-        p.add_argument("--review", action="store_true", help="a look back the user asked for")
-    elif name == "vote":
-        p.add_argument("--item", required=True, help="number in the last issued edition, or source:id")
-        way = p.add_mutually_exclusive_group(required=True)
-        way.add_argument("--up", action="store_true")
-        way.add_argument("--down", action="store_true")
-    elif name == "feedback":
-        way = p.add_mutually_exclusive_group()
-        way.add_argument("--undo", action="store_true", help="remove the latest vote")
-        way.add_argument("--clear", action="store_true", help="remove every vote")
+    if name in LEAN_ARGS:
+        LEAN_ARGS[name](p)
 
 
 def build_parser() -> argparse.ArgumentParser:

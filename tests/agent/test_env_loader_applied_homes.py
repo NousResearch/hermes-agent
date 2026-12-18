@@ -180,3 +180,31 @@ def test_hydration_locks_per_home_and_still_fetches_once(tmp_path, monkeypatch):
         first.join(timeout=10)
         second.join(timeout=10)
     assert calls == ["c", "a"]
+
+
+def test_a_reset_during_a_pull_discards_that_pull_and_re_pulls(tmp_path, monkeypatch):
+    """Review of #152902's fix: a reset that lands while a pull is in flight (a cron fire after a config
+    edit) must win. The in-flight result is discarded and the home re-pulled, never recorded as loaded
+    with the pre-reset value (or with no value at all)."""
+    from types import SimpleNamespace
+
+    from agent.secret_sources import registry
+
+    home = tmp_path / "x"
+    home.mkdir()
+    (home / "config.yaml").write_text("secrets:\n  command:\n    enabled: true\n    command: \"true\"\n")
+    served = iter(["before", "after"])
+
+    def _apply_all(cfg, h, environ=None):
+        value = next(served)
+        if value == "before":  # the operator rotates the value and resets the home mid-pull
+            env_loader.reset_secret_source_cache(h)
+        environ["W2_KEY"] = value
+        ok = SimpleNamespace(name="fake", result=SimpleNamespace(ok=True), skipped_existing=())
+        return SimpleNamespace(sources=[ok], provenance={"W2_KEY": SimpleNamespace(source="fake", authoritative=True)})
+
+    monkeypatch.setattr(registry, "apply_all", _apply_all)
+    assert env_loader.hydrate_profile_secret_sources(home) == {"W2_KEY": "after"}
+    assert hermes_home_key(home) in env_loader._APPLIED_HOMES
+    assert env_loader.get_secret_source_values(home) == {"W2_KEY": "after"}
+    assert env_loader.hydrate_profile_secret_sources(home) == {"W2_KEY": "after"}

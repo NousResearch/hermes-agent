@@ -10,9 +10,53 @@ from pathlib import Path
 from typing import Any
 
 from gateway.platforms.event import MessageEvent
+from hermes_constants import get_hermes_dir, get_hermes_home, get_routing_process_hermes_home, hermes_home_key
+from terminal_backends.credential_files import to_agent_visible_cache_path
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+
+_OBSERVED_DIRS = {"document": "documents", "image": "images", "audio": "audio", "video": "videos"}
+
+
+def observed_media_text(content: str, metadata: dict | None) -> str:
+    """Render the observation in this turn, without changing the saved transcript or its caption."""
+    media = (metadata or {}).get("observed_media")
+    if isinstance(media, dict) and isinstance(media.get("length"), int):
+        kind = media.get("kind")
+        prefix = content[:-media["length"]] + f"[{kind} '{media.get('name')}'"
+    else:
+        # Older rows have only the generated final line. Never resolve a path from chat text.
+        prefix, _, location = content.rpartition(" saved at: ")
+        if "] (not attached inline; to look at it use " not in location:
+            return content
+        kind = prefix.rpartition("\n")[2].partition(" '")[0].removeprefix("[")
+    if not isinstance(kind, str) or kind not in _OBSERVED_DIRS:
+        return content
+    root = get_hermes_dir(f"cache/{_OBSERVED_DIRS[kind]}", f"{kind}_cache")
+    return content if to_agent_visible_cache_path(str(root)) else f"{prefix} unavailable in this sandbox]"
+
+
+def _render_attachment(event: MessageEvent, raw: str, dest: str) -> None:
+    # Queued voice turns consume the prepared transcript instead of event.text.
+    pending = getattr(event, "_gateway_pending_stt_text", None)
+    if not pending and (not event.text or raw not in event.text):
+        return
+    visible = to_agent_visible_cache_path(dest)
+    def render(text: str) -> str:
+        if not visible:
+            text = text.replace(f"saved at: {raw}]", "unavailable in this sandbox]")
+        return text.replace(raw, visible or "unavailable in this sandbox") if dest != raw or not visible else text
+
+    if event.text:
+        event.text = render(event.text)
+    if pending:
+        old = to_agent_visible_cache_path(raw)
+        pending = render(pending)
+        if old and old != raw and dest != raw:
+            pending = pending.replace(old, visible or "unavailable in this sandbox")
+        event.__dict__["_gateway_pending_stt_text"] = pending
 
 
 def rehome_inbound_media(event: MessageEvent) -> None:
@@ -22,16 +66,16 @@ def rehome_inbound_media(event: MessageEvent) -> None:
     on a multiplexed gateway the file lands under the launch home while the routed turn's sandbox
     mounts (``get_cache_directory_mounts``) and vision's ``_media_cache_roots`` resolve the routed
     profile's ``cache/`` — the agent is handed a mounted, empty directory (#101134). Runs inside the
-    routed scope at the shared preprocessing choke point (every adapter, every media kind); a no-op
-    when the active home is the launch home, and idempotent (a moved entry is no longer under it).
+    routed scope at the shared preprocessing choke point (every adapter, every media kind).
+    Even when no move is needed, the receiving terminal decides which notes may name the file.
     """
     if not event.media_urls:
         return
-    from hermes_constants import get_hermes_home, get_routing_process_hermes_home, hermes_home_key
     active, launch = Path(get_hermes_home()), Path(get_routing_process_hermes_home())
     if hermes_home_key(active) == hermes_home_key(launch):
+        for raw in event.media_urls:
+            _render_attachment(event, raw, raw)
         return
-    from terminal_backends.credential_files import to_agent_visible_cache_path
     rewritten = list(event.media_urls)
     for i, raw in enumerate(event.media_urls):
         src = Path(raw)
@@ -49,15 +93,7 @@ def rehome_inbound_media(event: MessageEvent) -> None:
             logger.warning("Could not move inbound attachment %s into the routed profile's cache", raw, exc_info=True)
             continue
         rewritten[i] = str(dest)
-        agent_path = to_agent_visible_cache_path(str(dest)) or "unavailable in this sandbox"
-        if event.text and raw in event.text:  # note an adapter already baked in (observed/replied media)
-            event.text = event.text.replace(raw, agent_path)
-        # A queued voice note's transcript (``_gateway_pending_stt_text``) was built before this move
-        # and carries the audio marker's old path; it replaces ``event.text`` for the turn.
-        pending = getattr(event, "_gateway_pending_stt_text", None)
-        old_agent_path = to_agent_visible_cache_path(raw)
-        if pending and old_agent_path and old_agent_path in pending:
-            event._gateway_pending_stt_text = pending.replace(old_agent_path, agent_path)
+        _render_attachment(event, raw, str(dest))
     event.media_urls = rewritten
 
 

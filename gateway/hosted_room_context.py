@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from gateway import hosted_rooms
@@ -25,6 +26,7 @@ from session_rules.hosted_rooms import (
     CONTEXT_EVENT_KIND, MAX_NOTES_BYTES, MAX_PURPOSE_CHARS, ROUTING_MODES, context_from_payload, validate_context)
 
 if TYPE_CHECKING:
+    from gateway.hosted_room_discussion import DiscussionMember
     from persistence_assembly import Persistence
 
 # Actor id prefixes for posts the scheduler makes. A result post can start a round when it @mentions a
@@ -47,6 +49,62 @@ def room_context(
     room_id = hosted_rooms._room_id(room_id)
     return context_from_payload(store.hosted_rooms.latest_event_payload(
         placement=placement, room_id=room_id, kind=CONTEXT_EVENT_KIND, before_seq=before_seq))
+
+
+def _live_profile_display_name(home: Path) -> str:
+    """Live Bot title (``ui_meta['hermes-bots'].title``) or profile ``display_name`` from ``profile.yaml``."""
+    from hermes_cli.profiles import read_profile_meta
+
+    meta = read_profile_meta(home)
+    live = str(meta.get("bot_title") or meta.get("display_name") or "").strip()
+    return live[: hosted_rooms.MAX_ACTOR_LABEL_CHARS]
+
+
+def _is_local_member(member: Any) -> bool:
+    return isinstance(member, Mapping) and (member.get("target") or {}).get("kind") != "peer"
+
+
+def _installed_profile_homes(room: Mapping[str, Any], *, store_home: Path | None = None) -> dict[str, Path]:
+    """Installed homes for local seats when cron resolves a result post's mentions."""
+    from hermes_cli.profiles import get_profile_dir, normalize_profile_name
+    from hermes_constants import get_default_hermes_root
+
+    root = get_default_hermes_root(home=store_home) if store_home is not None else None
+    homes: dict[str, Path] = {}
+    for member in filter(_is_local_member, room.get("members") or ()):
+        name = str(member["profile"])
+        try:
+            default_dir = get_profile_dir(name)
+        except ValueError:  # a roster profile id that is no valid profile name has no home here
+            continue
+        if root is None:
+            homes[name] = default_dir
+        else:
+            canon = normalize_profile_name(name)
+            homes[name] = root if canon == "default" else root / "profiles" / canon
+    return homes
+
+
+def live_roster_members(
+    room: Mapping[str, Any], profile_homes: Mapping[str, Path]
+) -> tuple[DiscussionMember, ...]:
+    """The roster as members with each local Bot's current title (``ui_meta['hermes-bots'].title``, else the
+    profile ``display_name``). A peer keeps its stored name: this gateway does not own its ``profile.yaml``;
+    an untitled Bot keeps its stored name too. Only new messages resolve mentions against these names.
+    Room responses, membership edits and replay use the stored roster."""
+    from gateway.hosted_room_discussion import validate_roster
+
+    raw_members = room.get("members")
+    if not isinstance(raw_members, list) or not raw_members:
+        return ()
+
+    def live(member: Any) -> Any:
+        home = profile_homes.get(str(member.get("profile") or "")) if _is_local_member(member) else None
+        name = _live_profile_display_name(home) if home is not None else ""
+        return {**member, "display_name": name} if name else member
+
+    profiles = {raw["profile"] for raw in raw_members if isinstance(raw, Mapping) and isinstance(raw.get("profile"), str)}
+    return validate_roster([live(member) for member in raw_members], local_profiles=profiles)
 
 
 def groups_state_result(
@@ -93,11 +151,13 @@ def scheduled_post_kind(actor: Mapping[str, Any] | None) -> str | None:
 
 def post_scheduled_message(
     store: Persistence, *, placement: HostedPlacement, room_id: Any, job_id: str, job_name: str, run_key: str,
-    text: str, notice: bool = False, now: float | None = None,
+    text: str, notice: bool = False, now: float | None = None, profile_homes: Mapping[str, Path] | None = None,
 ) -> dict[str, Any]:
     """Append one cron output to a room. Idempotent per ``run_key``: a retried delivery of the same run
-    returns the original event instead of posting twice."""
-    from gateway.hosted_room_discussion import MAX_USER_TEXT_BYTES, validate_user_payload
+    returns the original event instead of posting twice. ``profile_homes`` are the configured homes from
+    ``hosted_rooms.profiles`` over each member's installed home (a cron writer has no live authority, so a
+    gateway's served-sibling override cannot be queried here)."""
+    from gateway.hosted_room_discussion import MAX_USER_TEXT_BYTES, mention_fields, validate_user_payload
 
     state = _local_authority(store, placement, room_id)
     digest = hashlib.sha256("\0".join((str(state["room_id"]), job_id, run_key, str(notice))).encode()).hexdigest()
@@ -105,6 +165,12 @@ def post_scheduled_message(
     if len(text.encode("utf-8")) > MAX_USER_TEXT_BYTES:
         text = text.encode("utf-8")[:MAX_USER_TEXT_BYTES - len(suffix.encode())].decode("utf-8", "ignore") + suffix
     payload = validate_user_payload({"text": text, "thread_id": f"cron-{digest[:24]}"})
+    if not notice:
+        # Only a result post admits mentioned members. Keep notices in the original log format.
+        store_home = getattr(getattr(store, "scope", None), "profile_dir", None)
+        members = live_roster_members(
+            state, {**_installed_profile_homes(state, store_home=store_home), **(profile_homes or {})})
+        payload.update(mention_fields(payload["text"], members))
     prefix = SCHEDULED_NOTICE_PREFIX if notice else SCHEDULED_POST_PREFIX
     job_label = re.sub(r"[^A-Za-z0-9._:-]", "-", job_id)[: hosted_rooms.MAX_ACTOR_ID_CHARS - len(prefix)] or "job"
     actor = {"kind": "user", "id": f"{prefix}{job_label}",

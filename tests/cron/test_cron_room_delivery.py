@@ -60,6 +60,8 @@ def test_room_target_resolves_and_posts_job_output(room_store, monkeypatch):
     posts = _posts(room_store)
     assert len(posts) == 1
     assert posts[0]["payload"]["text"] == "Three new issues today"
+    # No title mention: the post is written exactly as a gateway without display-name mentions reads it.
+    assert set(posts[0]["payload"]) == {"text", "thread_id"}
     assert posts[0]["actor"] == {"kind": "user", "id": "cron:j1", "display_name": "Digest"}
 
 
@@ -131,3 +133,47 @@ def test_unknown_profile_target_says_so(room_store):
 
     assert error and "no profile named 'nosuch'" in error
     assert _posts(room_store) == []
+
+
+@pytest.mark.parametrize("for_failure", [False, True])
+def test_only_a_result_post_records_mentions_from_the_hosting_gateways_bot_titles(
+    room_store, tmp_path, for_failure,
+):
+    import hermes_yaml as yaml
+
+    owned = _create(get_hermes_home() / "state.db")
+    with closing(sqlite3.connect(owned)) as conn, conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS state_meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO state_meta(key, value) VALUES (?, 'owner')", (hosted_owner_key(ROOM_ID),))
+    # beta is served from a home outside the install (``hosted_rooms.profiles``) and was renamed there;
+    # the installed profiles/beta carries another title, which the room's gateway does not read.
+    custom = (tmp_path / "beta-home").resolve()
+    custom.mkdir()
+    (custom / "profile.yaml").write_text(
+        yaml.safe_dump({"ui_meta": {"hermes-bots": {"title": "Builder"}}}), encoding="utf-8")
+    installed = get_hermes_home() / "profiles" / "beta"
+    installed.mkdir(parents=True)
+    (installed / "profile.yaml").write_text(
+        yaml.safe_dump({"ui_meta": {"hermes-bots": {"title": "Stale"}}}), encoding="utf-8")
+    (get_hermes_home() / "config.yaml").write_text(
+        yaml.safe_dump({"hosted_rooms": {"profiles": {"beta": str(custom)}}}), encoding="utf-8")
+
+    text = "@builder @alpha 오늘 보고서 확인" if for_failure else "@builder 오늘 보고서 확인"
+    assert delivery._deliver_result(_job(), text, for_failure=for_failure) is None
+    assert delivery._deliver_result(_job(), text, for_failure=for_failure) is None
+
+    [post] = _posts(owned)
+    assert post["payload"]["text"] == text
+    if for_failure:
+        from gateway.hosted_room_discussion import plan_next_task
+
+        assert post["actor"]["id"] == "cron-notice:j1"
+        assert set(post["payload"]) == {"text", "thread_id"}
+        with _handle(owned) as store:
+            room = hosted_rooms.room_state(store, placement="profile", room_id=ROOM_ID)
+        decision = plan_next_task(room, [post], local_profiles=("alpha", "beta"))
+        assert decision.status == "settled"
+        assert decision.task is None
+    else:
+        assert post["payload"]["mentioned_member_ids"] == ["m-beta"]
+        assert post["payload"]["mention_spans"] == [[0, 8, "m-beta"]]

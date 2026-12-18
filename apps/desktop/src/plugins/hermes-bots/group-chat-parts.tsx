@@ -13,7 +13,7 @@ import type { ClipboardEvent, Ref, RefObject } from 'react'
 import { useImperativeHandle, useRef, useState } from 'react'
 
 import { $imagenAvailable, normalizeAvatarImage, pickImageFromDevice, probeImagen } from './avatar-image'
-import { $botMeta, botHandle, botMentionTag } from './data'
+import { $botMeta, botHandle, botMentionTag, mentionNameForms } from './data'
 import { appendGroupChatEntry } from './group-chat'
 import { groupMemberKey } from './group-membership'
 import { answerGroupClarify } from './group-turns'
@@ -160,7 +160,8 @@ interface GroupMentionInputProps {
   autoFocus?: boolean
   className?: string
   disabled?: boolean
-  /** The exact token a member's mention inserts, for rooms that resolve only frozen handles. */
+  displayFor?: (member: GroupMember) => string
+  /** The exact handle token a member's mention inserts. */
   handleFor?: (member: GroupMember) => string | undefined
   members: GroupMember[]
   onChange: (value: string) => void
@@ -192,7 +193,7 @@ export function focusComposerEnd(input: RefObject<HTMLTextAreaElement | null>) {
  *  the strings parseGroupChatMentions resolves. Keyboard: Up/Down navigate,
  *  Enter/Tab insert (Enter falls through to submit when the popover is
  *  closed), Escape dismisses. */
-export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft, ref, value, ...inputProps }: GroupMentionInputProps) {
+export function GroupMentionInput({ displayFor, handleFor, members, onChange, onSubmitDraft, ref, value, ...inputProps }: GroupMentionInputProps) {
   const b = useBots()
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
@@ -213,7 +214,7 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
 
     for (const member of members) {
       const handle = String(botHandle(member.name, member) || '').trim()
-      const display = displayName(member, botRosterMeta(member, allMeta))
+      const display = displayFor?.(member) ?? displayName(member, botRosterMeta(member, allMeta))
       // Renamed members complete on their friendly tag; parser resolves both.
       const tag = String(handleFor?.(member) ?? (botMentionTag(member) || handle)).trim()
 
@@ -225,7 +226,8 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
         token.query &&
         !tag.toLowerCase().startsWith(token.query) &&
         !(handle && handle.toLowerCase().startsWith(token.query)) &&
-        !display.toLowerCase().startsWith(token.query)
+        !display.toLowerCase().startsWith(token.query) &&
+        !(displayFor && mentionNameForms(display).some(alias => alias.startsWith(token.query)))
       ) {
         continue
       }

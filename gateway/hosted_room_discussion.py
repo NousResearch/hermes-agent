@@ -48,7 +48,19 @@ Payload = Mapping[str, Any]
 DecisionStatus = Literal["idle", "task", "settled", "bounded", "route"]
 TerminalKind = Literal["settled", "failed", "cancelled", "deferred"]
 
+_EVERYONE_MENTIONS = frozenset({"all", "everyone"})
+# No display name may take a word every client already reads (Desktop's ``mentionNameForms``).
+_RESERVED_MENTIONS = _EVERYONE_MENTIONS | {"user", "default", "hermes"}
+# main's exact mention grammar, including the few non-ASCII letters re.IGNORECASE matches. A title is
+# only ever read through one of these tokens: a Unicode-only title is mentioned by its @handle.
 _MENTION_RE = re.compile(r"@([A-Za-z0-9][A-Za-z0-9._:-]*)", re.IGNORECASE)
+# Who a message addressed, resolved once against the live roster when it is written (``mention_fields``):
+# replay reads these, so a Bot renamed mid-discussion never changes who a past message addressed.
+MENTIONED_MEMBER_IDS = "mentioned_member_ids"
+# Where each title mention sits in the text, so a transcript shows what was routed after a rename.
+MENTION_SPANS = "mention_spans"
+MAX_MENTION_SPANS = 32
+RECORDED_MENTION_FIELDS = frozenset({MENTIONED_MEMBER_IDS, MENTION_SPANS})
 # Openers of Hermes' own control frames (agent.prompt_builder.CONTROL_FRAME_OPENERS: the steer marker, the
 # compaction handoff, runtime/system notes, background-process and prior-context frames). A member reply is
 # republished to every peer inside a role=user prompt, so a reply reproducing one of these reads as harness
@@ -355,23 +367,138 @@ def is_pass_text(value: Any) -> bool:
     return not text or re.fullmatch(r"\(?\s*pass\s*\)?\.?", text, re.IGNORECASE) is not None
 
 
-def resolve_mentions(
-    texts: Iterable[str], members: Sequence[DiscussionMember], *, default_all: bool = True
-) -> tuple[DiscussionMember, ...]:
-    """Resolve member handles deterministically against the frozen roster."""
-    by_handle = {member.handle.casefold(): member for member in members}
+def mention_display_aliases(display_name: str) -> tuple[str, ...]:
+    """The ASCII ``@`` aliases of a display name, as Desktop's ``mentionNameForms`` derives them:
+    ``Research Buddy`` answers to ``@research-buddy`` and ``@researchbuddy``; a name with no ASCII
+    letters or digits has none."""
+    name = str(display_name or "").strip().lower()
+    slug = re.sub(r"[^a-z0-9_-]+", "-", name).strip("-")
+    collapsed = re.sub(r"[^a-z0-9_-]+", "", name)
+    return tuple(dict.fromkeys(
+        form for form in (slug, collapsed)
+        if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", form) and form not in _RESERVED_MENTIONS))
+
+
+@dataclass(frozen=True)
+class _MentionIndex:
+    """Existing handles, and each display-name alias with every member it could mean (two members
+    titled alike share one)."""
+    handles: Mapping[str, DiscussionMember]
+    aliases: Mapping[str, tuple[DiscussionMember, ...]]
+
+
+def _mention_index(members: Sequence[DiscussionMember]) -> _MentionIndex:
+    aliases: dict[str, tuple[DiscussionMember, ...]] = {}
+    for member in members:
+        for alias in mention_display_aliases(member.display_name):
+            if member not in aliases.get(alias, ()):
+                aliases[alias] = (*aliases.get(alias, ()), member)
+    return _MentionIndex({member.handle.casefold(): member for member in members}, aliases)
+
+
+@dataclass(frozen=True)
+class _MentionScan:
+    """Who ``text`` addresses, and where each display-name mention it was read from sits in it."""
+    mentioned: frozenset[str]
+    everyone: bool
+    # ``(start, end, member_id)`` code-point offsets of each title mention, ``@`` included.
+    title_spans: tuple[tuple[int, int, str], ...]
+
+
+def _scan_text(text: str, index: _MentionIndex) -> _MentionScan:
+    """Read each of main's mention tokens as main does (a handle, ``@all``/``@everyone``), and only a
+    token that is neither as an unambiguous display-name alias."""
     mentioned: set[str] = set()
     everyone = False
-    for text in texts:
-        for match in _MENTION_RE.finditer(str(text or "")):
-            handle = match.group(1).casefold()
-            if handle in {"all", "everyone"}:
-                everyone = True
-            elif handle in by_handle:
-                mentioned.add(handle)
-    if everyone or (default_all and not mentioned):
-        return tuple(members)
-    return tuple(member for member in members if member.handle.casefold() in mentioned)
+    spans: list[tuple[int, int, str]] = []
+    for match in _MENTION_RE.finditer(text):
+        token = match[1].casefold()
+        if token in _EVERYONE_MENTIONS:
+            everyone = True
+        elif (member := index.handles.get(token)) is not None:
+            mentioned.add(member.member_id)
+        elif len(owners := index.aliases.get(token, ())) == 1:
+            mentioned.add(owners[0].member_id)
+            spans.append((match.start(), match.end(), owners[0].member_id))
+    return _MentionScan(frozenset(mentioned), everyone, tuple(spans))
+
+
+def _legacy_mentions(text: str, members: Sequence[DiscussionMember]) -> tuple[set[str], bool]:
+    """Handles only, as gateways read a message before its mentions were recorded with it."""
+    handles = {member.handle.casefold(): member.member_id for member in members}
+    tokens = {match[1].casefold() for match in _MENTION_RE.finditer(text)}
+    return {handles[token] for token in tokens if token in handles}, bool(tokens & _EVERYONE_MENTIONS)
+
+
+def _addressed(
+    members: Sequence[DiscussionMember], mentioned: set[str], everyone: bool, default_all: bool,
+) -> tuple[DiscussionMember, ...]:
+    picked = tuple(member for member in members if member.member_id in mentioned)
+    return tuple(members) if everyone or (default_all and not picked) else picked
+
+
+def mention_fields(
+    text: str, members: Sequence[DiscussionMember], *, ignore_member_id: str | None = None,
+) -> dict[str, Any]:
+    """The mention fields a message is written with, resolved once against the live roster.
+
+    Empty unless a display name changes who the message addresses: a message whose @handles and
+    @all already say who it addresses is logged exactly as a gateway without display-name mentions
+    writes and reads it, so rolling back, or promoting such a gateway's replica, keeps every room that
+    never used a title mention running. A message that does carry these fields stops such a gateway's
+    planner for its room (``unknown fields``) instead of reaching the wrong Bot."""
+    scan = _scan_text(text, _mention_index(members))
+    legacy, everyone = _legacy_mentions(text, members)
+    ignored = {ignore_member_id} if ignore_member_id else set()
+    if everyone or (scan.mentioned - ignored) <= (legacy - ignored):
+        return {}
+    return {MENTIONED_MEMBER_IDS: [member.member_id for member in members if member.member_id in scan.mentioned],
+            MENTION_SPANS: [list(span) for span in scan.title_spans[:MAX_MENTION_SPANS]]}
+
+
+def addressed_members(
+    payload: Payload, members: Sequence[DiscussionMember], *, default_all: bool,
+) -> tuple[DiscussionMember, ...]:
+    """Who a logged message addressed: its recorded mentions, else (written before they were recorded) its
+    @handles. Never re-reads display names, so replay does not move when a Bot is renamed."""
+    if MENTIONED_MEMBER_IDS in payload:
+        mentioned, everyone = set(payload[MENTIONED_MEMBER_IDS]), False
+    else:
+        mentioned, everyone = _legacy_mentions(str(payload.get("text") or ""), members)
+    return _addressed(members, mentioned, everyone, default_all)
+
+
+def _recorded_spans(value: Any, text: str, ids: Sequence[str]) -> list[list[Any]]:
+    if not isinstance(value, list) or len(value) > MAX_MENTION_SPANS:
+        raise DiscussionValidationError("mention_spans must be a bounded list")
+    spans, previous_end = [], 0
+    for span in value:
+        if not (isinstance(span, list) and len(span) == 3 and all(type(at) is int for at in span[:2])
+                and previous_end <= span[0] < span[1] <= len(text) and span[2] in ids):
+            raise DiscussionValidationError("mention_spans must be ordered spans of mentioned members")
+        previous_end = span[1]
+        spans.append([span[0], span[1], span[2]])
+    return spans
+
+
+def _recorded_mentions(payload: Payload, *, text: str | None = None) -> dict[str, Any]:
+    """Validate the mention fields a gateway recorded on a logged message (ids, and optionally title spans)."""
+    present = RECORDED_MENTION_FIELDS & set(payload)
+    if not present:
+        return {}
+    if MENTIONED_MEMBER_IDS not in present:
+        raise DiscussionValidationError("recorded mentions require mentioned_member_ids")
+    ids = payload[MENTIONED_MEMBER_IDS]
+    if not isinstance(ids, list) or len(ids) > MAX_DISCUSSION_MEMBERS:
+        raise DiscussionValidationError("recorded mentions are malformed")
+    ids = [_identifier(member_id, label="mentioned member id") for member_id in ids]
+    if len(set(ids)) != len(ids):
+        raise DiscussionValidationError("mentioned_member_ids must be unique")
+    recorded: dict[str, Any] = {MENTIONED_MEMBER_IDS: ids}
+    if MENTION_SPANS in payload:
+        target_text = str(payload.get("text") or "") if text is None else text
+        recorded[MENTION_SPANS] = _recorded_spans(payload[MENTION_SPANS], target_text, ids)
+    return recorded
 
 
 def _unaddressed_member_mentions(
@@ -384,7 +511,7 @@ def _unaddressed_member_mentions(
             continue
         speaker_id = str(event.payload["member_id"])
         last_post_at[speaker_id] = event.seq
-        for member in resolve_mentions((str(event.payload["text"]),), room.members, default_all=False):
+        for member in addressed_members(event.payload, room.members, default_all=False):
             if member.member_id != speaker_id:
                 cited_at[member.member_id] = event.seq
     return tuple(
@@ -416,7 +543,9 @@ def _validate_turn_coordinates(payload: Mapping[str, Any], room: DiscussionRoom)
 # -- per-kind event payload validators (dispatched by _validate_event) ---------
 # Each takes (kind, payload, actor, room) and returns the payload to record.
 def _validate_user_event(kind: str, payload: Payload, actor: Payload, room: DiscussionRoom) -> Payload:
-    payload = validate_user_payload(payload)
+    # A client's payload never carries mentions (``validate_user_payload``); the gateway records them on append.
+    base = validate_user_payload({key: value for key, value in payload.items() if key not in RECORDED_MENTION_FIELDS})
+    payload = {**base, **_recorded_mentions(payload, text=base["text"])}
     if actor.get("kind") != "user":
         raise DiscussionValidationError("message.user requires a user actor")
     return payload
@@ -424,8 +553,8 @@ def _validate_user_event(kind: str, payload: Payload, actor: Payload, room: Disc
 
 def _validate_member_message(kind: str, payload: Payload, actor: Payload, room: DiscussionRoom) -> Payload:
     _exact_fields(payload, label="message.member payload", required=_MEMBER_MESSAGE_FIELDS,
-                  optional={"attachments", "recipient_member_ids"})
-    payload = dict(payload)
+                  optional={"attachments", "recipient_member_ids", *RECORDED_MENTION_FIELDS})
+    payload = {**payload, **_recorded_mentions(payload)}
     if "attachments" in payload:
         payload["attachments"] = _message_manifest(payload["attachments"])
     if "recipient_member_ids" in payload:
@@ -667,7 +796,7 @@ def _requires_direct_reply(
     # Only the user's initial address requires a reply. A later peer handoff may
     # legitimately pass after this member has already answered that user.
     return (round_index == 0 and source is not None and source.kind == "message.user"
-            and member in resolve_mentions((str(source.payload["text"]),), room.members, default_all=False))
+            and member in addressed_members(source.payload, room.members, default_all=False))
 
 
 def _make_task_plan(
@@ -790,7 +919,7 @@ def _first_round_responders(discussion: _ValidatedEvent, room: DiscussionRoom) -
     scheduled = scheduled_post_kind(discussion.actor)
     if scheduled == "notice":
         return ()
-    return resolve_mentions((str(discussion.payload["text"]),), room.members, default_all=scheduled is None)
+    return addressed_members(discussion.payload, room.members, default_all=scheduled is None)
 
 
 @dataclass(frozen=True)
@@ -990,15 +1119,18 @@ Effects = tuple[dict[str, Any], list[EventPlan]]
 
 
 def _settled_effects(
-    result: Any, *, task: DiscussionTaskPlan, room: DiscussionRoom, message_event_id: str, **_: Any) -> Effects:
+    result: Any, *, task: DiscussionTaskPlan, room: DiscussionRoom, message_event_id: str,
+    mention_members: Sequence[DiscussionMember], recorded_mentions: Mapping[str, Any] | None, **_: Any) -> Effects:
     text = _truncate_utf8_text(
         _terminal_text(result, field="text", fallback=""), max_bytes=MAX_MEMBER_TEXT_BYTES,
         suffix=_TRUNCATED_REPLY_NOTICE)
     if is_pass_text(text):
         return {"message_event_id": None, "passed": True}, []
+    mentions = recorded_mentions if recorded_mentions is not None else mention_fields(
+        text, mention_members, ignore_member_id=task.member.member_id)
     return {"message_event_id": message_event_id, "passed": False}, [EventPlan(
         event_id=message_event_id, kind="message.member", actor=_member_actor(task.member),
-        payload={**_turn_coordinates(task), "text": text}, authority_gateway_id=room.gateway_id,
+        payload={**_turn_coordinates(task), "text": text, **mentions}, authority_gateway_id=room.gateway_id,
         authority_epoch=room.authority_epoch)]
 
 
@@ -1064,11 +1196,14 @@ _TERMINAL_EFFECTS = {
 
 def plan_publication(
     room_value: Any, events: Sequence[Mapping[str, Any]], task: DiscussionTaskPlan, *, status: TerminalKind,
-    result: Any = None, execution_generation: int | None = None, local_profiles: Iterable[str]) -> PublicationPlan:
+    result: Any = None, execution_generation: int | None = None, local_profiles: Iterable[str],
+    mention_members: Sequence[DiscussionMember] | None = None) -> PublicationPlan:
     """Plan idempotent room effects for one terminal driver task.
 
     A newer user event in the same thread supersedes a late result: the task stays terminal in driver state,
     but only a deterministic cancellation is published so stale prose and its watermark cannot hide it.
+    ``mention_members`` is the live roster (current display names) a new reply's mentions are recorded
+    against; the stored roster when omitted.
     """
     room = validate_room(room_value, local_profiles=local_profiles)
     validated = _validated_events(events, room=room)
@@ -1095,10 +1230,18 @@ def plan_publication(
     terminal_event_id = (
         f"ddeferred:{digest}:g{execution_generation}" if effective_status == "deferred" else f"dterminal:{digest}")
     routing = lead_routing.is_routing_task(task)
+    message_event_id = f"dmessage:{digest}"
+    # A reply already in the log keeps the mentions it was written with, so a retried publication repeats it.
+    written = next((event for event in validated
+                    if event.event_id == message_event_id and event.kind == "message.member"), None)
     # A routing answer is never published as a reply: it becomes the room.assignment ahead of the receipt.
     extra, effects = _TERMINAL_EFFECTS[effective_status](
-        "(pass)" if routing and effective_status == "settled" else result, task=task, room=room, message_event_id=f"dmessage:{digest}",
-        newer_same_thread=newer_same_thread, execution_generation=execution_generation)
+        "(pass)" if routing and effective_status == "settled" else result, task=task, room=room,
+        message_event_id=message_event_id, newer_same_thread=newer_same_thread,
+        execution_generation=execution_generation,
+        mention_members=room.members if mention_members is None else mention_members,
+        recorded_mentions=None if written is None else {
+            key: value for key, value in written.payload.items() if key in RECORDED_MENTION_FIELDS})
     if routing:
         effects = lead_routing.assignment_effect(result, task=task, room=room, status=effective_status) + effects
     terminal_kind = f"turn.{effective_status}"

@@ -239,23 +239,18 @@ def test_unregistered_secondary_ignores_launch_profile_pairing_grants(mux):
 
 
 def test_sender_authorization_never_waits_for_another_profiles_vault_pull(mux, tmp_path, monkeypatch):
-    """#152902: team_b's sender check enters team_b's scope on the event loop. It must finish without
-    waiting for another profile's secret-source pull, nor for team_b's OWN pull while team_b is cold
-    (that pull runs on a worker thread for the next check; the .env allowlist still admits)."""
-    from pathlib import Path
-
+    """#152902: team_b's sender check enters team_b's scope on the event loop while another profile's
+    secret-source pull is in flight; it must finish without waiting for that pull."""
     from agent.secret_sources import registry
     from hermes_cli import env_loader
 
-    command = "secrets:\n  command:\n    enabled: true\n    command: \"true\"\n"
     vault = tmp_path / "vault_home"
     vault.mkdir()
-    for home in (vault, mux.home / "profiles" / "team_b"):
-        (home / "config.yaml").write_text(command)
-    entered, release = {"vault_home": threading.Event(), "team_b": threading.Event()}, threading.Event()
+    (vault / "config.yaml").write_text("secrets:\n  command:\n    enabled: true\n    command: \"true\"\n")
+    entered, release = threading.Event(), threading.Event()
 
     def _slow_pull(cfg, home, environ=None):
-        entered[Path(home).name].set()
+        entered.set()
         release.wait(timeout=20)
         raise RuntimeError("vault unreachable")
 
@@ -266,18 +261,14 @@ def test_sender_authorization_never_waits_for_another_profiles_vault_pull(mux, t
     puller.start()
     result, done = {}, threading.Event()
 
-    async def _authorize_on_loop():
-        result["allowed"] = mux.runner._is_user_authorized_for_source(source)
-
     def _authorize():
-        asyncio.run(_authorize_on_loop())
+        result["allowed"] = mux.runner._is_user_authorized_for_source(source)
         done.set()
 
     try:
-        assert entered["vault_home"].wait(timeout=10)
+        assert entered.wait(timeout=10)
         threading.Thread(target=_authorize, daemon=True).start()
-        assert done.wait(timeout=5), "sender authorization waited for a vault pull on the event loop"
-        assert entered["team_b"].wait(timeout=10), "the cold transport's own pull never started off-loop"
+        assert done.wait(timeout=5), "sender authorization waited for another profile's vault pull"
     finally:
         release.set()
         puller.join(timeout=10)

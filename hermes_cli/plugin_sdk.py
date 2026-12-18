@@ -58,6 +58,20 @@ class HostPolicy:
         with _plugin_home_scope(self._home()):
             return to_agent_visible_cache_path(path)
 
+    def check_read(self, path: str | Path) -> str | None:
+        from agent.file_safety import get_read_block_error
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        with _plugin_home_scope(self._home()):
+            return get_read_block_error(str(path))
+
+    def check_write(self, path: str | Path) -> str | None:
+        from agent.file_safety import get_write_denied_error
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        with _plugin_home_scope(self._home()):
+            return get_write_denied_error(str(path))
+
     def check_navigation(self, url: str) -> "NavigationDecision":
         from agent.redact import contains_secret_prefix
         from hermes_cli.plugins_loader import _plugin_home_scope
@@ -504,6 +518,19 @@ class _Activation:
         self.bind_extensions(declaration)
         for provider in declaration.providers:
             self.bind_provider(provider)
+        if declaration.speech_factories:
+            from hermes_sdk.providers import TTSProvider, TranscriptionProvider, identity
+
+            seen = {identity(provider) for provider in declaration.providers}
+            for factory in declaration.speech_factories:
+                speech = factory(self.services)
+                if not isinstance(speech, (TTSProvider, TranscriptionProvider)):
+                    raise TypeError("Expected a TTSProvider or TranscriptionProvider")
+                key = identity(speech)
+                if key in seen:
+                    raise ValueError(f"Duplicate provider: {key[1]}")
+                seen.add(key)
+                self.bind_provider(speech)
         for tool in declaration.tools:
             self.ctx.register_tool(
                 name=tool.name,
@@ -610,6 +637,7 @@ def publish_profiles(
         or declaration.extensions
         or declaration.initializer
         or declaration.memory_factory
+        or declaration.speech_factories
     ):
         raise ValueError("A model-provider package may declare only model profiles")
     for profile in declaration.providers:

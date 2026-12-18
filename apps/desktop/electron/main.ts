@@ -7299,8 +7299,8 @@ async function readGatewayFileDataUrl(connection: GatewayFileConnection, request
 // (oauth-rest-request.mintGatewayWsTicketWithRetries). Hermes Cloud agents
 // never take a cookie-session recovery: their only credential is the bearer
 // exchanged from the desktop's portal session.
-async function mintGatewayWsTicket(baseUrl: string, headers: Record<string, string> = {}, wake = false): Promise<string> {
-  return mintGatewayWsTicketWithRetries(baseUrl, { ensureNativeAccessToken, fetchJson, fetchJsonViaOauthSession, isCloudAgentUrl: url => isHermesCloudAgentRequestUrl(url) || hermesCloud.tokenRoute.isCloudAgentUrl(url) }, headers, {}, wake)
+async function mintGatewayWsTicket(baseUrl: string, headers: Record<string, string> = {}, wake = false, onCookieTicket?: () => void): Promise<string> {
+  return mintGatewayWsTicketWithRetries(baseUrl, { ensureNativeAccessToken, fetchJson, fetchJsonViaOauthSession, onCookieTicket, isCloudAgentUrl: url => isHermesCloudAgentRequestUrl(url) || hermesCloud.tokenRoute.isCloudAgentUrl(url) }, headers, {}, wake)
 }
 
 // Build a fresh WS URL for the *current* connection. Critical for reconnects:
@@ -7325,7 +7325,7 @@ async function freshGatewayWsUrl(profile: string, sender: Electron.WebContents) 
 
   if (connection.authMode === 'oauth') {
     const logins = loginsFor(sender)
-    const ticket = await logins.mint(connection.baseUrl, () => mintGatewayWsTicket(connection.baseUrl, connection.headers))
+    const ticket = await logins.mint(connection.baseUrl, onCookie => mintGatewayWsTicket(connection.baseUrl, connection.headers, false, onCookie))
     const wsUrl = logins.dial(connection.baseUrl, ticket)
 
     rememberRemoteWsHeaders(wsUrl, connection.headers)
@@ -14162,7 +14162,7 @@ ipcMain.handle('hermes:gateway:ws-url-for', async (_event, payload) => {
     const logins = loginsFor(_event.sender)
     const registryGatewayWsUrlHandler = createRegistryGatewayWsUrlHandler({
       ensureBackend: ensureRegistryBackend,
-      mintTicket: (url, headers, wake) => logins.mint(url, () => mintGatewayWsTicket(url, headers, wake)),
+      mintTicket: (url, headers, wake) => logins.mint(url, onCookie => mintGatewayWsTicket(url, headers, wake, onCookie)),
       buildTicketUrl: logins.dial,
       rememberHeaders: rememberRemoteWsHeaders
     })

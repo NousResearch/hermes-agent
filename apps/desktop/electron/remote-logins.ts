@@ -6,12 +6,12 @@ import { nativeLoginKey, nativeRefreshUrl, type NativeTokenSet } from './native-
 
 // One instance per WebContents. A cache reload is not a sign-in in this window.
 export class RemoteLogins {
-  private readonly slots = new Map<string, { id: string; tokens: NativeTokenSet | null; ended: boolean }>()
+  private readonly slots = new Map<string, { id: string; tokens: NativeTokenSet | null; ended: boolean; usedCookie: boolean }>()
 
   constructor(private readonly closeChats: (id: string) => void, private readonly cache: LoginCache) {}
 
   signIn(url: string, tokens = this.cache.load(url)) {
-    const slot = { id: randomUUID(), tokens, ended: false }
+    const slot = { id: randomUUID(), tokens, ended: false, usedCookie: false }
     this.slots.set(normalizeRemoteBaseUrl(url), slot)
     return slot
   }
@@ -37,10 +37,14 @@ export class RemoteLogins {
     return slot.id
   }
 
-  async mint(url: string, issue: () => Promise<string>) {
+  async mint(url: string, issue: (onCookie: () => void) => Promise<string>) {
     const id = this.current(url)
-    const ticket = await issue()
+    let usedCookie = false
+    const ticket = await issue(() => { usedCookie = true })
     this.current(url, id)
+    if (usedCookie) {
+      this.capture(url).usedCookie = true
+    }
     return ticket
   }
 
@@ -58,6 +62,7 @@ export class RemoteLogins {
     const cloud = deps.cloud(key)
     const slot = this.slots.get(key)
     const tokens = slot?.tokens
+    const fallback = slot?.usedCookie && tokens && nativeLoginKey(this.cache.load(key)) === nativeLoginKey(tokens)
     if (!cloud && slot) {
       slot.ended = true
       this.closeChats(slot.id)
@@ -73,7 +78,7 @@ export class RemoteLogins {
     if (cloud || tokens) {
       deps.clear(key, cloud ? undefined : nativeLoginKey(tokens))
     }
-    if (cloud || (slot && !tokens)) {
+    if (cloud || (slot && !tokens) || fallback) {
       await deps.clearCookies(key)
     }
     const remoteConfirmed = await confirmed

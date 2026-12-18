@@ -440,7 +440,7 @@ function goalBriefingSections(storedSessionId: null | string, briefings: ReturnT
   }
 
   return briefings.goals.map(goal => ({
-    key: `goal-briefings:${goal.id}`,
+    key: `goal-briefings:${storedSessionId}:${goal.id}`,
     node: <GoalBriefingsSection goal={goal} onOpened={briefings.reload} storedSessionId={storedSessionId} />
   }))
 }

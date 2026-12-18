@@ -17,6 +17,7 @@ export const enRelatedChats: RelatedChatsCopy = {
     unread: 'Not read yet',
     unavailable: 'Unavailable',
     openFailed: "Couldn't open the briefing",
+    confirmFailed: "Shown, but couldn't record it as read.",
     notMarked: reason => `${reason} Nothing was marked as read.`,
     fellThrough: goalTitle => `The briefing you asked for is gone, so the next one for ${goalTitle} opened.`,
     viewerHint: goalTitle => `Briefing for ${goalTitle}`

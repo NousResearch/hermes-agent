@@ -17,6 +17,7 @@ export const ruRelatedChats: RelatedChatsCopy = {
     unread: 'Не прочитано',
     unavailable: 'Недоступно',
     openFailed: 'Не удалось открыть сводку',
+    confirmFailed: 'Показано, но не удалось отметить как прочитанное.',
     notMarked: reason => `${reason} Ничего не отмечено как прочитанное.`,
     fellThrough: goalTitle => `Запрошенной сводки больше нет, поэтому открыта следующая для ${goalTitle}.`,
     viewerHint: goalTitle => `Сводка для ${goalTitle}`

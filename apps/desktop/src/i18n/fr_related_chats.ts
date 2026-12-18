@@ -18,6 +18,7 @@ export const frRelatedChats: RelatedChatsCopy = {
     unread: 'Pas encore lu',
     unavailable: 'Indisponible',
     openFailed: "Impossible d'ouvrir le compte rendu",
+    confirmFailed: 'Affiché, mais impossible de le marquer comme lu.',
     notMarked: reason => `${reason} Rien n'a été marqué comme lu.`,
     fellThrough: goalTitle => `Le compte rendu demandé a disparu ; le suivant pour ${goalTitle} a été ouvert.`,
     viewerHint: goalTitle => `Compte rendu pour ${goalTitle}`

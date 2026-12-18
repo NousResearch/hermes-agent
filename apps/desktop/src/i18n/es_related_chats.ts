@@ -17,6 +17,7 @@ export const esRelatedChats: RelatedChatsCopy = {
     unread: 'Sin leer',
     unavailable: 'No disponible',
     openFailed: 'No se pudo abrir el informe',
+    confirmFailed: 'Se mostró, pero no se pudo marcar como leído.',
     notMarked: reason => `${reason} No se marcó nada como leído.`,
     fellThrough: goalTitle => `El informe solicitado ya no existe, así que se abrió el siguiente de ${goalTitle}.`,
     viewerHint: goalTitle => `Informe de ${goalTitle}`

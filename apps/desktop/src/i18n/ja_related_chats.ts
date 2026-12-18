@@ -17,6 +17,7 @@ export const jaRelatedChats: RelatedChatsCopy = {
     unread: '未読',
     unavailable: '利用できません',
     openFailed: 'ブリーフィングを開けませんでした',
+    confirmFailed: '表示しましたが、既読として記録できませんでした。',
     notMarked: reason => `${reason} 既読にはしていません。`,
     fellThrough: goalTitle =>
       `指定したブリーフィングが見つからないため、${goalTitle} の次のブリーフィングを開きました。`,

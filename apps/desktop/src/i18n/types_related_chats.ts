@@ -29,6 +29,8 @@ export interface GoalBriefingsCopy {
   unread: string
   unavailable: string
   openFailed: string
+  /** The briefing was shown but recording it as read failed; it stays unread. */
+  confirmFailed: string
   /** An open failed; the reason, and that nothing was marked as read. */
   notMarked: (reason: string) => string
   /** The requested report was missing, so the next readable one opened. */

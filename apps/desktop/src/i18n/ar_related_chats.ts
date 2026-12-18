@@ -17,6 +17,7 @@ export const arRelatedChats: RelatedChatsCopy = {
     unread: 'غير مقروءة بعد',
     unavailable: 'غير متاحة',
     openFailed: 'تعذّر فتح الإحاطة',
+    confirmFailed: 'عُرضت، لكن تعذّر تسجيلها كمقروءة.',
     notMarked: reason => `${reason} لم يُعلَّم أي شيء كمقروء.`,
     fellThrough: goalTitle => `الإحاطة المطلوبة لم تعد موجودة، لذا فُتحت الإحاطة التالية لـ ${goalTitle}.`,
     viewerHint: goalTitle => `إحاطة ${goalTitle}`

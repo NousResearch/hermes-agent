@@ -1,4 +1,9 @@
-import type { GoalBriefingsRow, GoalsBriefingsResult, GoalsBriefOpenResult } from '@hermes/shared'
+import type {
+  GoalBriefingsRow,
+  GoalsBriefConfirmResult,
+  GoalsBriefingsResult,
+  GoalsBriefOpenResult
+} from '@hermes/shared'
 
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { $gateway } from '@/store/gateway'
@@ -36,8 +41,9 @@ export async function fetchGoalBriefings(storedSessionId: string): Promise<GoalB
   }
 }
 
-/** Open one briefing: `preferred` first, else the backend's next readable report. The backend marks
- *  only the report it actually read, after the read; a failure (no access) rejects and marks none. */
+/** Read one briefing: `preferred` first, else the backend's next readable report. Nothing is marked:
+ *  the viewer calls `confirmGoalBriefing` with the receipt once the text is on screen. A failure (no
+ *  access) rejects. */
 export async function openGoalBriefing(
   storedSessionId: string,
   goalId: string,
@@ -54,4 +60,24 @@ export async function openGoalBriefing(
     session_id: storedSessionId,
     ...(preferred ? { preferred } : {})
   })
+}
+
+/** The viewer showed the briefing: mark the report that open read (one use, same chat and goal). */
+export async function confirmGoalBriefing(
+  storedSessionId: string,
+  goalId: string,
+  receipt: string
+): Promise<GoalsBriefConfirmResult> {
+  const gateway = $gateway.get()
+
+  if (!gateway) {
+    throw new Error('offline')
+  }
+
+  return requestForOwnedSession<GoalsBriefConfirmResult>(
+    storedSessionId,
+    ambientRequestFor(gateway),
+    'goals.brief.confirm',
+    { goal_id: goalId, receipt, session_id: storedSessionId }
+  )
 }

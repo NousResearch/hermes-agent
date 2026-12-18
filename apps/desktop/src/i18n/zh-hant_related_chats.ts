@@ -17,6 +17,7 @@ export const zhHantRelatedChats: RelatedChatsCopy = {
     unread: '未讀',
     unavailable: '無法使用',
     openFailed: '無法開啟簡報',
+    confirmFailed: '已顯示，但無法記錄為已讀。',
     notMarked: reason => `${reason} 未將任何簡報標記為已讀。`,
     fellThrough: goalTitle => `所要求的簡報已不存在，已開啟 ${goalTitle} 的下一份簡報。`,
     viewerHint: goalTitle => `${goalTitle} 的簡報`

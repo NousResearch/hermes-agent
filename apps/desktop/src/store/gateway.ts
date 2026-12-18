@@ -2,6 +2,7 @@ import {
   type ConnectionState,
   decideLivenessForceClose,
   type GatewayEvent,
+  GatewayReauthRequiredError,
   isGatewayReauthRequired,
   LIVENESS_REPROBE_DELAY_MS,
   probeGatewayLiveness,
@@ -491,8 +492,7 @@ function activateSharedPrimary(
 
 async function openSecondary(entry: Secondary, wake = false): Promise<void> {
   const desktop = window.hermesDesktop
-
-  const reauthError = g.reauthFailures.get(entry.scope)?.error
+  const reauthError = entry.gateway.signedOut ? new GatewayReauthRequiredError('Remote sign-in required') : g.reauthFailures.get(entry.scope)?.error
 
   if (reauthError) {
     throw reauthError
@@ -698,7 +698,7 @@ async function openSecondaryForRequest(entry: Secondary, spawnPriority: SpawnPri
 }
 
 function scheduleReconnect(entry: Secondary): void {
-  if (entry.reconnecting || entry.reconnectTimer !== null || !entry.wantOpen) {
+  if (entry.gateway.signedOut || entry.reconnecting || entry.reconnectTimer !== null || !entry.wantOpen) {
     return
   }
 
@@ -715,7 +715,7 @@ function scheduleReconnect(entry: Secondary): void {
 /** *wake*: the user's Reconnect, which joins (and redoes with wake) a ladder dial in flight; the ladder never wakes. */
 async function reconnectSecondary(entry: Secondary, wake = false): Promise<void> {
   if (
-    (entry.reconnecting && !wake) ||
+    entry.gateway.signedOut || (entry.reconnecting && !wake) ||
     !entry.wantOpen ||
     isOpen(entry.gateway) ||
     (g.activeKey !== entry.scope && cloudMachineAsleep(entry.connectionId))

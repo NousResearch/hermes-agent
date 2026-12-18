@@ -14,6 +14,7 @@ import {
   disposeSecondariesForConnection,
   openGatewayForAgent,
   pruneSecondaryGateways,
+  reconnectSecondaryGateways,
   SECONDARY_MIN_LIFETIME_MS,
   setPrimaryGateway,
   setPrimaryGatewayConnectionId
@@ -180,6 +181,25 @@ afterEach(() => {
 })
 
 describe('background remote turn reconnect', () => {
+  it('keeps a retained secondary closed after sign-out without disturbing the primary', async () => {
+    let end!: (id: string, paused: boolean) => void
+    const getGatewayWsUrlFor = vi.fn(async () => `${remoteUrl}&desktop_login=secondary`)
+    Object.assign(window.hermesDesktop, {
+      getGatewayWsUrlFor,
+      onRemoteLogout: (callback: typeof end) => { end = callback }
+    })
+    const opened = openGatewayForAgent(owner.connectionId, owner.profile)
+    await vi.advanceTimersByTimeAsync(10)
+    await opened
+    expect(sockets[1].readyState).toBe(NetworkSocket.OPEN)
+    end('secondary', true)
+    reconnectSecondaryGateways()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sockets.map(socket => socket.readyState)).toEqual([NetworkSocket.OPEN, NetworkSocket.CLOSED])
+    await expect(openGatewayForAgent(owner.connectionId, owner.profile, { spawnPriority: 'foreground' })).rejects.toMatchObject({ needsOauthLogin: true })
+    expect(getGatewayWsUrlFor).toHaveBeenCalledOnce()
+  })
+
   it.each([
     { name: 'turn lease only, network close', retained: false, drop: true, error: false },
     { name: 'turn lease only, network error and close', retained: false, drop: true, error: true },

@@ -43,7 +43,8 @@ export interface UserDeviceBadgeCopy {
   badge: string
   badgeHint: string
   /** The card a remote agent's first reach for this computer raises (it has not been asked yet). */
-  askTitle: (agent: string) => string
+  /** *agent* is its name, *machine* the saved connection it runs on. */
+  askTitle: (agent: string, machine: string) => string
   askBody: string
   allow: string
   deny: string

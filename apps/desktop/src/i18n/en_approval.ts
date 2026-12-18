@@ -43,7 +43,7 @@ export const enApproval: ApprovalCopy = {
   device: {
     badge: 'Your computer',
     badgeHint: 'This ran on your computer, not where the agent runs.',
-    askTitle: agent => `Let ${agent} use this computer?`,
+    askTitle: (agent, machine) => `Let ${agent} on ${machine} use this computer?`,
     askBody:
       'It can run commands, edit files and use apps here, through your usual command approvals. Don’t allow turns this off for that agent; you can turn it back on from its page.',
     allow: 'Allow',

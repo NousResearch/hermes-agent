@@ -9,7 +9,10 @@ import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { Loader2 } from '@/lib/icons'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
+import { profileLabel } from '@/store/profile'
 import { $deviceConsents, answerDeviceConsent, type DeviceConsentRequest } from '@/store/user-device'
 
 /**
@@ -34,9 +37,30 @@ export const DeviceConsentStack: FC = () => {
   )
 }
 
+/** The agent's name as the sidebar shows it, and the saved connection it runs on. */
+function useAgentNames({ agent }: DeviceConsentRequest): { machine: string; name: string } {
+  const roster = useStore($fleetRoster)
+  const registry = useStore($connectionsRegistry)
+  const profile = agent.profile || 'default'
+
+  const row = roster?.agents.find(
+    entry => entry.connectionId === agent.connectionId && (entry.targetProfile || entry.profile) === profile
+  )
+
+  const machine =
+    registry?.connections.find(entry => entry.id === agent.connectionId)?.label || row?.connectionLabel || ''
+
+  return {
+    machine,
+    name:
+      row?.profileMetadata?.title || profileLabel({ display_name: row?.profileMetadata?.display_name, name: profile })
+  }
+}
+
 function DeviceConsentCard({ request }: { request: DeviceConsentRequest }) {
   const { t } = useI18n()
   const copy = t.assistant.approval.device
+  const { machine, name } = useAgentNames(request)
   const [submitting, setSubmitting] = useState<'allow' | 'deny' | null>(null)
   const summary = request.summary.trim()
 
@@ -60,7 +84,7 @@ function DeviceConsentCard({ request }: { request: DeviceConsentRequest }) {
     >
       <div className="flex items-center gap-2 px-2.5 pt-2 text-xs font-medium text-(--ui-text-primary)">
         <Codicon name="device-desktop" size="0.875rem" />
-        <span>{copy.askTitle(request.agent.profile || copy.badge)}</span>
+        <span>{copy.askTitle(name, machine || copy.badge)}</span>
       </div>
       <div className="grid gap-1.5 px-2.5 py-2 text-xs leading-relaxed">
         {summary && (

@@ -100,3 +100,64 @@ def test_capped_tasks_dispatched_on_subsequent_tick(isolated_kanban_home_with_pr
     assert res2.spawned[0][0] != spawned_id  # different task this time
 
 
+def test_capped_task_writes_diagnostic_event(isolated_kanban_home_with_profiles):
+    """A ready card deferred by the per-profile cap must leave a board event so
+    ``kanban show``/``tail`` can say "profile busy" instead of the card silently
+    sitting in ready (issue #172347)."""
+    kb = isolated_kanban_home_with_profiles
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_dispatch as kbd
+    import json
+
+    with kbc.connect_closing() as conn:
+        kb.create_board(slug="default", name="Test")
+        for i in range(2):
+            kb.create_task(conn, title=f"a{i}", assignee="alpha")
+
+    with kbc.connect_closing() as conn:
+        res = kbd.dispatch_once(
+            conn, spawn_fn=_fake_spawn, dry_run=False,
+            max_in_progress_per_profile=1,
+        )
+    assert len(res.spawned) == 1
+    capped_id = res.skipped_per_profile_capped[0][0]
+
+    with kbc.connect_closing() as conn:
+        rows = list(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? "
+            "AND kind = 'skipped_per_profile_capped' ORDER BY id DESC",
+            (capped_id,),
+        ))
+    assert rows, "capped task should record a skipped_per_profile_capped event"
+    payload = json.loads(rows[0]["payload"])
+    assert payload["assignee"] == "alpha"
+    assert payload["running"] == 1
+    assert payload["cap"] == 1
+
+
+def test_capped_event_not_duplicated_on_repeat_ticks(isolated_kanban_home_with_profiles):
+    """Repeated ticks at the same cap state must not append the same event over
+    and over — one row per state change (mirrors skipped_nonspawnable)."""
+    kb = isolated_kanban_home_with_profiles
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    with kbc.connect_closing() as conn:
+        kb.create_board(slug="default", name="Test")
+        for i in range(2):
+            kb.create_task(conn, title=f"a{i}", assignee="alpha")
+
+    for _ in range(3):
+        with kbc.connect_closing() as conn:
+            kbd.dispatch_once(
+                conn, spawn_fn=_fake_spawn, dry_run=False,
+                max_in_progress_per_profile=1,
+            )
+
+    with kbc.connect_closing() as conn:
+        rows = list(conn.execute(
+            "SELECT COUNT(*) AS n FROM task_events WHERE kind = 'skipped_per_profile_capped'"
+        ))
+    assert rows[0]["n"] == 1
+
+

@@ -1913,6 +1913,23 @@ def _dispatch_lane_task(
         current = per_profile_running.get(assignee, 0)
         if current >= per_profile_cap:
             result.skipped_per_profile_capped.append((task_id, assignee, current))
+            # Per-task diagnostic so ``show``/``tail`` name why a ready card is
+            # sitting still instead of looking hung. Written once per state change
+            # (same dedup as skipped_nonspawnable): only when the last event on
+            # the card is not already the same capped payload.
+            if not dry_run:
+                payload = {
+                    "assignee": assignee,
+                    "running": current,
+                    "cap": per_profile_cap,
+                }
+                with _kb.write_txn(conn):
+                    last = conn.execute(
+                        "SELECT kind, payload FROM task_events WHERE task_id = ? "
+                        "ORDER BY created_at DESC, id DESC LIMIT 1", (task_id,)).fetchone()
+                    if (last is None or last["kind"] != "skipped_per_profile_capped"
+                            or last["payload"] != _kb._json_or_null(payload)):
+                        _kb._append_event(conn, task_id, "skipped_per_profile_capped", payload)
             return False
     guard_reason = check_respawn_guard(conn, task_id, lane=lane)
     if guard_reason is not None:

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { DEVICE_NOT_THIS, userDeviceAgentKey } from '@hermes/shared'
+import { DEVICE_NOT_THIS, requestUserDeviceAgent, userDeviceAgentKey } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { hasBlockingPromptRequest } from '@/store/prompts'
+import { clearAllPrompts, hasBlockingPromptRequest } from '@/store/prompts'
 import { forgetServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import {
   $deviceConsents,
@@ -277,7 +277,18 @@ describe('device.* server requests', () => {
     it('Allow on a chat stopped while main mints the grant never hands it over, and gives it back', async () => {
       const { bridge } = installBridge({})
       const { asked, release } = slowAuthorize(bridge)
-      const released = vi.spyOn(bridge, 'release')
+      const released = vi.fn()
+      const release0 = bridge.release
+
+      // Judged as main's IPC does: the owner is the profile named on the params, not the agent argument.
+      bridge.release = async (params, agent) => {
+        const answer = await release0(params, requestUserDeviceAgent(agent.connectionId, params))
+
+        released(answer)
+
+        return answer
+      }
+
       const { settled } = ask()
 
       await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
@@ -292,7 +303,19 @@ describe('device.* server requests', () => {
 
       expect(answer.result).toBeUndefined()
       expect(answer.error).toBeDefined()
-      await vi.waitFor(() => expect(released).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(released).toHaveBeenCalledWith({ ok: true, result: { released: true } }))
+    })
+
+    it("a chat's prompts cleared (gateway restart, stop) take its card away too, saving nothing", async () => {
+      installBridge({})
+      ask()
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      clearAllPrompts('s1')
+
+      expect($deviceConsents.get()).toEqual([])
+      expect(hasBlockingPromptRequest('s1')).toBe(false)
+      expect($userDevice.get()!.agents).toEqual({})
     })
 
     it('a withdrawn request takes its card away and saves nothing', async () => {

@@ -177,9 +177,10 @@ async function answer(card: DeviceConsentRequest, allowed: boolean): Promise<voi
 
     if (card.gone()) {
       if (granted.ok && granted.result.grant) {
-        const { device_id, session_id } = card.params
+        // `profile` names the agent the grant was minted for: main releases only that agent's grant.
+        const { device_id, profile, session_id } = card.params
 
-        void bridge.release({ device_id, grant: granted.result.grant, session_id }, card.agent)
+        void bridge.release({ device_id, grant: granted.result.grant, profile, session_id }, card.agent)
       }
 
       return

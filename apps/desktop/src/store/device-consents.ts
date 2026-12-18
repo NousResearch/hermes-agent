@@ -23,3 +23,17 @@ export interface DeviceConsentRequest {
 }
 
 export const $deviceConsents = atom<DeviceConsentRequest[]>([])
+
+/**
+ * Drop the cards of *sessionId* (every card when undefined) whose requests can no longer be answered: the
+ * chat was stopped or closed, or its gateway restarted and lost them. Nothing is saved.
+ */
+export function dropDeviceConsents(sessionId?: null | string): void {
+  const current = $deviceConsents.get()
+  const dropped = current.filter(card => sessionId === undefined || card.sessionId === (sessionId ?? ''))
+
+  if (dropped.length) {
+    $deviceConsents.set(current.filter(card => !dropped.includes(card)))
+    dropped.forEach(card => card.settled())
+  }
+}

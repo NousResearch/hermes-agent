@@ -118,6 +118,25 @@ def test_description_changes_reach_the_model_once(tmp_path, monkeypatch, fresh, 
     assert turn() == ""
 
 
+def test_existing_addition_note_survives_upgrade_and_then_an_edit(tmp_path, monkeypatch):
+    skills = _home(tmp_path, monkeypatch)
+    _write_skill(skills, "docker-ops", "Run containers.")
+    prompt = pb.build_skills_system_prompt()
+    _write_skill(skills, "terraform-ops", "Plan infra.")
+    history = [{"role": "user", "content": "hi", "api_content": (
+        "hi\n\n[System: The skills available in this conversation changed after its system prompt was built.\n"
+        "Now available (load with skill_view(name) when relevant, like the skills listed in the system prompt):\n"
+        "    - terraform-ops: Plan infra.]"
+    )}]
+    assert _turn(_agent(tmp_path), prompt, history) == ""
+    _write_skill(skills, "terraform-ops", "Preview changes [dry run]")
+    _write_skill(skills, "docker-ops", "Inspect images [local]")
+    note = _turn(_agent(tmp_path), prompt, history)
+    assert "docker-ops: Inspect images [local]" in note
+    assert "terraform-ops: Preview changes [dry run]" in note
+    assert _turn(_agent(tmp_path), prompt, history) == ""
+
+
 @pytest.mark.platforms("posix")
 def test_unchanged_skill_files_are_not_reread_each_turn_but_an_edit_is_seen(tmp_path, monkeypatch):
     """Every turn re-checks the index; a skill file whose signature settled and did not change
@@ -194,22 +213,3 @@ def test_skill_digest_memory_is_bounded_across_many_roots(tmp_path, monkeypatch)
         pb._build_skills_manifest(tmp_path / f"absent-{i}")
     assert len(pb._MANIFEST_DIGESTS) == pb._SKILLS_PROMPT_CACHE_MAX
     assert not any("absent-" in root for root in pb._MANIFEST_DIGESTS)
-
-
-def test_existing_addition_note_survives_upgrade_and_then_an_edit(tmp_path, monkeypatch):
-    skills = _home(tmp_path, monkeypatch)
-    _write_skill(skills, "docker-ops", "Run containers.")
-    prompt = pb.build_skills_system_prompt()
-    _write_skill(skills, "terraform-ops", "Plan infra.")
-    history = [{"role": "user", "content": "hi", "api_content": (
-        "hi\n\n[System: The skills available in this conversation changed after its system prompt was built.\n"
-        "Now available (load with skill_view(name) when relevant, like the skills listed in the system prompt):\n"
-        "    - terraform-ops: Plan infra.]"
-    )}]
-    assert _turn(_agent(tmp_path), prompt, history) == ""
-    _write_skill(skills, "terraform-ops", "Preview changes [dry run]")
-    _write_skill(skills, "docker-ops", "Inspect images [local]")
-    note = _turn(_agent(tmp_path), prompt, history)
-    assert "docker-ops: Inspect images [local]" in note
-    assert "terraform-ops: Preview changes [dry run]" in note
-    assert _turn(_agent(tmp_path), prompt, history) == ""

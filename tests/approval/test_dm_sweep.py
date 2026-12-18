@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
-
-import dm_sweep
+# Imported as the package path the repository root offers; putting ``tools/`` on sys.path would make
+# the generated shim ``tools/approval.py`` shadow the real ``approval/`` package.
+from tools import dm_sweep
 
 
 def _run(monkeypatch, tmp_path, scores, argv_extra=()):

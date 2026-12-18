@@ -28,6 +28,16 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+if __name__ == "__main__":
+    # Run as a path (``python tools/dm_sweep.py``) the script's own folder is ``sys.path[0]``, where
+    # the generated shim ``tools/approval.py`` shadows the real ``approval`` package. The repository
+    # root is the import root: the script folder goes, and the root takes its place. Under
+    # ``python -m tools.dm_sweep`` the first entry is the working directory, not this folder.
+    _script_dir = Path(__file__).resolve().parent
+    if sys.path and Path(sys.path[0]).resolve() == _script_dir:
+        del sys.path[0]
+    sys.path.insert(0, str(_script_dir.parent))
+
 from approval import decision_model
 from approval.context import _get_approval_config
 from approval.detection.patterns import detect_dangerous_command

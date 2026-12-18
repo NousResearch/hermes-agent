@@ -67,7 +67,7 @@ afterEach(() => {
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
 
-const OFF_BY_DEFAULT = 'export default { id: "accent", defaultEnabled: false, register() {} }'
+const OFF_BY_DEFAULT = 'export default { id: "accent-picker", defaultEnabled: false, register() {} }'
 
 describe('a standalone plugin installed from the catalog', () => {
   it('carries its catalog entry on its record and stays standalone', async () => {
@@ -75,7 +75,7 @@ describe('a standalone plugin installed from the catalog', () => {
 
     await discoverRuntimePlugins()
 
-    const record = $pluginRecords.get().accent
+    const record = $pluginRecords.get()['accent-picker']
     expect(record).toMatchObject({ kind: 'disk', packageOrigin: ORIGIN })
     expect(record.packageName).toBeUndefined()
   })
@@ -96,28 +96,28 @@ describe('a standalone plugin installed from the catalog', () => {
     const files: Record<string, string> = { 'plugin.js': OFF_BY_DEFAULT }
     stubDisk([folder('accent-picker', files)])
     await discoverRuntimePlugins()
-    expect($pluginRecords.get().accent.packageOrigin).toBeUndefined()
+    expect($pluginRecords.get()['accent-picker'].packageOrigin).toBeUndefined()
 
     files['.hermes-origin.json'] = JSON.stringify(ORIGIN)
     await discoverRuntimePlugins()
 
-    expect($pluginRecords.get().accent.packageOrigin).toEqual(ORIGIN)
+    expect($pluginRecords.get()['accent-picker'].packageOrigin).toEqual(ORIGIN)
   })
 
   it('a reload reads again what a folder is (a Force reinstall made it a package half)', async () => {
     const files: Record<string, string> = { 'plugin.js': OFF_BY_DEFAULT, '.hermes-origin.json': JSON.stringify(ORIGIN) }
     stubDisk([folder('accent-picker', files)])
     await discoverRuntimePlugins()
-    expect($pluginRecords.get().accent.packageName).toBeUndefined()
+    expect($pluginRecords.get()['accent-picker'].packageName).toBeUndefined()
 
     files['.hermes-package.json'] = JSON.stringify({ package: 'accent-pkg', repo: ORIGIN.repo })
     await discoverRuntimePlugins()
 
-    expect($pluginRecords.get().accent).toMatchObject({
+    expect($pluginRecords.get()['accent-picker']).toMatchObject({
       packageName: 'accent-pkg',
       packageOrigin: { repo: ORIGIN.repo }
     })
-    expect($pluginRecords.get().accent.packageOrigin?.catalogName).toBeUndefined()
+    expect($pluginRecords.get()['accent-picker'].packageOrigin?.catalogName).toBeUndefined()
   })
 
   it('a reload that finds a linked package half watches its source, as a fresh load does', async () => {
@@ -188,18 +188,18 @@ describe('a standalone plugin installed from the catalog', () => {
     release()
     await Promise.all([first, second])
 
-    expect($pluginRecords.get().accent.packageOrigin).toEqual(ORIGIN)
+    expect($pluginRecords.get()['accent-picker'].packageOrigin).toEqual(ORIGIN)
   })
 
   it('enableCatalogDesktopPlugin turns on the plugin that entry installed, and only that one', async () => {
     stubDisk([folder('accent-picker', { 'plugin.js': OFF_BY_DEFAULT, '.hermes-origin.json': JSON.stringify(ORIGIN) })])
     await discoverRuntimePlugins()
     publishPlugin({ id: 'other', kind: 'disk', name: 'Other', status: 'disabled' })
-    expect($pluginRecords.get().accent.status).toBe('disabled')
+    expect($pluginRecords.get()['accent-picker'].status).toBe('disabled')
 
     await enableCatalogDesktopPlugin('accent-picker')
 
-    expect($pluginRecords.get().accent.status).toBe('loaded')
+    expect($pluginRecords.get()['accent-picker'].status).toBe('loaded')
     expect($pluginRecords.get().other.status).toBe('disabled')
   })
 })

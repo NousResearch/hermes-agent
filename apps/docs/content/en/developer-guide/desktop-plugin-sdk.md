@@ -2735,6 +2735,14 @@ choice is remembered:
 - Explicit choice → persisted and honored across restarts. A disabled plugin
   stays disabled — don't fight it; the user turned you off.
 
+A disk plugin that is off — a package's desktop half nobody turned on, or a
+plugin the user switched off — is not imported at all, so none of its code runs
+(module top level included). Until it is turned on, its row shows the folder
+name but not the name, description or capabilities the module exports; turning
+it on loads the file as it is then. The plugin's own `defaultEnabled: false` is
+only known once the module is imported, so it keeps a plugin from registering,
+not from being imported.
+
 Persist your own state with `ctx.storage`, namespaced to your plugin
 (`hermes.plugin.<id>.*`) so plugins can't read or clobber each other:
 
@@ -2821,9 +2829,10 @@ pipeline as a trust boundary.
 - **Module evaluation has a 10 s deadline.** A top-level `await` that never
   settles (waiting for a gateway that isn't up) fails the load as `import timed
   out` instead of stalling the plugin scan; do the waiting inside `register()`.
-- **One id, one file.** Two folders exporting the same `id` (a standalone install
-  beside a unified-package copy) load first-wins in folder-name order; the later
-  one shows `duplicate id` on its own row in Capabilities ▸ Plugins.
+- **The folder name is the id.** A module whose `id` differs from its folder
+  fails to load and shows `exports id "…" but its folder is "…"` on the folder's
+  row in Capabilities ▸ Plugins; rename the folder or the id. The on/off choice
+  is kept under the folder name, so two folders can never share an id.
 - **`ctx.socket` is a no-op on OAuth remotes.** Always have a polling fallback.
 
 ## Reference

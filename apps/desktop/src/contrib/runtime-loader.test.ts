@@ -423,17 +423,17 @@ describe('uninstallDiskPlugin (Plugins hub trash button)', () => {
     }
   }
 
-  /** One standalone folder `gone-soon` at the root, loaded as plugin id `gone`. */
+  /** One standalone folder `gone` at the root. */
   const seedStandalone = async () => {
     const root = '/local/.hermes/desktop-plugins'
     desktopPluginsRoot.mockResolvedValue(root)
     readDir.mockImplementation(async dir => {
       if (dir === root) {
-        return { entries: [{ isDirectory: true, name: 'gone-soon', path: `${root}/gone-soon` }] }
+        return { entries: [{ isDirectory: true, name: 'gone', path: `${root}/gone` }] }
       }
 
-      if (dir === `${root}/gone-soon`) {
-        return { entries: [{ isDirectory: false, name: 'plugin.js', path: `${root}/gone-soon/plugin.js` }] }
+      if (dir === `${root}/gone`) {
+        return { entries: [{ isDirectory: false, name: 'plugin.js', path: `${root}/gone/plugin.js` }] }
       }
 
       return { entries: [] }
@@ -460,7 +460,7 @@ describe('uninstallDiskPlugin (Plugins hub trash button)', () => {
       expect($previewScriptGrants.get().gone).toBeUndefined()
 
       // The folder name, never a path — Electron resolves it under the root.
-      expect(removeDesktopPlugin).toHaveBeenCalledWith({ name: 'gone-soon' })
+      expect(removeDesktopPlugin).toHaveBeenCalledWith({ name: 'gone' })
       expect($pluginRecords.get().gone).toBeUndefined()
       expect(stopPreviewFileWatch).toHaveBeenCalledWith('w-gone')
     } finally {
@@ -474,11 +474,11 @@ describe('uninstallDiskPlugin (Plugins hub trash button)', () => {
 
     try {
       await seedStandalone()
-      removeDesktopPlugin.mockResolvedValue({ ok: false, error: 'gone-soon is not inside the desktop-plugins folder' })
+      removeDesktopPlugin.mockResolvedValue({ ok: false, error: 'gone is not inside the desktop-plugins folder' })
 
       expect(await uninstallDiskPlugin('gone')).toEqual({
         ok: false,
-        error: 'gone-soon is not inside the desktop-plugins folder'
+        error: 'gone is not inside the desktop-plugins folder'
       })
       expect($pluginRecords.get().gone).toMatchObject({ kind: 'disk', status: 'loaded' })
 
@@ -1004,7 +1004,7 @@ describe('loader hardening: hangs, leaks, duplicate ids, stale incarnations', ()
     try {
       rootWith({
         'aaa-hang': () => 'await new Promise(() => {})\nexport default { id: "hang", register() {} }',
-        'bbb-ok': () => 'export default { id: "after-hang", register() { globalThis.__afterHangRegister++ } }'
+        'after-hang': () => 'export default { id: "after-hang", register() { globalThis.__afterHangRegister++ } }'
       })
 
       const scan = discoverRuntimePlugins()
@@ -1060,17 +1060,16 @@ describe('loader hardening: hangs, leaks, duplicate ids, stale incarnations', ()
     }
   })
 
-  it('two folders claiming one id: the first (sorted) owns it, the later one errors on its own row', async () => {
+  it('a folder whose module exports another id errors on its own row and leaves that id alone', async () => {
     const restore = withBlobReroute()
     counters.__dupAlpha = 0
     counters.__dupBeta = 0
 
     try {
-      // Listed beta-first: the loader sorts, so alpha still wins deterministically.
       rootWith(
         {
-          alpha: () => 'export default { id: "dup", register() { globalThis.__dupAlpha++ } }',
-          beta: () => 'export default { id: "dup", register() { globalThis.__dupBeta++ } }'
+          alpha: () => 'export default { id: "alpha", register() { globalThis.__dupAlpha++ } }',
+          beta: () => 'export default { id: "alpha", register() { globalThis.__dupBeta++ } }'
         },
         ['beta', 'alpha']
       )
@@ -1079,11 +1078,11 @@ describe('loader hardening: hangs, leaks, duplicate ids, stale incarnations', ()
 
       expect(counters.__dupAlpha).toBe(1)
       expect(counters.__dupBeta).toBe(0)
-      expect($pluginRecords.get().dup).toMatchObject({ status: 'loaded', file: `${root}/alpha/plugin.js` })
+      expect($pluginRecords.get().alpha).toMatchObject({ status: 'loaded', file: `${root}/alpha/plugin.js` })
       expect($pluginRecords.get().beta).toMatchObject({ status: 'error', file: `${root}/beta/plugin.js` })
-      expect($pluginRecords.get().beta?.error).toMatch(/duplicate id "dup", already loaded from .*alpha\/plugin\.js/)
+      expect($pluginRecords.get().beta?.error).toMatch(/exports id "alpha" but its folder is "beta"/)
     } finally {
-      unloadRuntimePlugin('dup')
+      unloadRuntimePlugin('alpha')
       delete counters.__dupAlpha
       delete counters.__dupBeta
       restore()
@@ -1103,7 +1102,7 @@ describe('loader hardening: hangs, leaks, duplicate ids, stale incarnations', ()
     `
 
     try {
-      rootWith({ 'stale-folder': () => source })
+      rootWith({ stale: () => source })
 
       await discoverRuntimePlugins()
       emitGatewayEvent({ type: 'bot_relay.outbox.pending' } as never)
@@ -1116,8 +1115,13 @@ describe('loader hardening: hangs, leaks, duplicate ids, stale incarnations', ()
 
       emitGatewayEvent({ type: 'bot_relay.outbox.pending' } as never)
       expect(counters.__staleHits).toBe(1)
-      expect($pluginRecords.get().stale).toBeUndefined()
-      expect($pluginRecords.get()['stale-folder']).toMatchObject({ status: 'error' })
+      expect($pluginRecords.get().stale).toMatchObject({ status: 'error' })
+
+      // Its toggle retries the file, never the module that was retired.
+      await setPluginEnabled('stale', true)
+      emitGatewayEvent({ type: 'bot_relay.outbox.pending' } as never)
+      expect(counters.__staleHits).toBe(1)
+      expect($pluginRecords.get().stale).toMatchObject({ status: 'error' })
     } finally {
       unloadRuntimePlugin('stale')
       delete counters.__staleHits

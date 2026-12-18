@@ -60,6 +60,9 @@ interface LoadOptions {
    *  unified agent-plugin root sets this so `~/.hermes/plugins` keeps its
    *  installed-but-inert posture (GHSA-mcfc-hp25-cjv7) on the desktop side too. */
   defaultEnabled?: boolean
+  /** The id the module must export (disk plugins: their folder name, which their on/off choice is
+   *  checked under before the module is imported). */
+  expectedId?: string
   /** Absolute plugin.js path (disk plugins) — recorded for reveal/inventory. */
   file?: string
   /** Inventory bucket; the disk door is the default runtime source. */
@@ -390,6 +393,12 @@ export function unloadRuntimePlugin(id: string): void {
   })
 }
 
+function assertExpectedId(id: string, expectedId?: string): void {
+  if (expectedId && id !== expectedId) {
+    throw new Error(`exports id "${id}" but its folder is "${expectedId}" — rename the folder or the id to match`)
+  }
+}
+
 /** Evaluate + register one runtime plugin. Returns its id, or null on failure. */
 export async function loadRuntimePlugin(
   source: string,
@@ -458,6 +467,8 @@ export async function loadRuntimePlugin(
 
       return null
     }
+
+    assertExpectedId(plugin.id, options.expectedId)
 
     // Two files claiming one id (a standalone install beside a unified-package
     // copy): the FIRST loaded owns the id. Silently letting the second win
@@ -762,6 +773,52 @@ async function readPluginSourceText(file: string): Promise<string> {
   return result.text
 }
 
+/** The toggle of a disk plugin row with no live module (off, or its last load failed): turning it on
+ *  loads the file as it is then. */
+const diskReloadHandle = (entry: DiskPlugin) => ({
+  activate: () => loadDiskPlugin(entry).then(() => undefined),
+  deactivate: () => undefined
+})
+
+/** The inventory row of a disk plugin that is off, built without importing its module. */
+function publishInertDiskPlugin(entry: DiskPlugin): void {
+  const id = entry.origin
+
+  if (entry.id) {
+    unloadRuntimePlugin(entry.id)
+  }
+
+  // Same visible skip as an imported copy of a plugin that ships bundled.
+  if ($pluginRecords.get()[id]?.kind === 'bundled') {
+    entry.id = null
+    publishPlugin({
+      id: `${id}:disk-shadowed`,
+      name: `${id} (stale disk copy)`,
+      description: `Shadowed by the bundled "${id}" plugin — this folder is no longer used and can be deleted.`,
+      kind: 'disk',
+      file: entry.file,
+      status: 'disabled'
+    })
+
+    return
+  }
+
+  entry.id = id
+  publishPlugin(
+    {
+      id,
+      name: id,
+      kind: 'disk',
+      file: entry.file,
+      packageName: entry.packageName,
+      packageOrigin: entry.packageOrigin,
+      packageVersion: entry.packageVersion,
+      status: 'disabled'
+    },
+    diskReloadHandle(entry)
+  )
+}
+
 /** Returns false when the entry file could not be read (vanished mid-read) so
  *  the caller can reconcile/unload the registration instead of retaining a
  *  live ghost for a missing entry. */
@@ -771,8 +828,19 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
   try {
     const text = await readPluginSourceText(entry.file)
 
+    // Importing a module runs its top-level code, so a folder that is off (a package half nobody
+    // turned on, a plugin the user switched off) is never imported. Its folder name is its id: the
+    // row and the choice live under it, and its toggle loads the file as it is then. Checked after
+    // the read, which a switch-off can overtake.
+    if (!pluginActive(entry.origin, entry.defaultEnabled ?? true)) {
+      publishInertDiskPlugin(entry)
+
+      return true
+    }
+
     const id = await loadRuntimePlugin(text, entry.origin, {
       defaultEnabled: entry.defaultEnabled,
+      expectedId: entry.origin,
       file: entry.file,
       packageName: entry.packageName,
       packageOrigin: entry.packageOrigin,
@@ -787,16 +855,18 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
     // would show a broken file as "loaded" and re-enable stale code.
     if (prevId && prevId !== id) {
       unloadRuntimePlugin(prevId)
-      dropPlugin(prevId)
+
+      // The failed load published its error row under the folder name, which is the plugin's id.
+      const row = $pluginRecords.get()[prevId]
+
+      if (row?.status === 'error') {
+        publishPlugin(row, diskReloadHandle(entry))
+      } else {
+        dropPlugin(prevId)
+      }
     }
 
     entry.id = id
-
-    // A fixing save under a different plugin id — drop the folder-named
-    // error record so the inventory shows one row, not a ghost.
-    if (id && id !== entry.origin) {
-      dropOriginRecord(entry.origin, entry)
-    }
 
     return true
   } catch (error) {

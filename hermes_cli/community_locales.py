@@ -7,8 +7,14 @@ installing the plugin: :func:`install_locale_data` downloads exactly ``locales/<
 fetched, nothing is executed, and no plugin is installed, enabled or loaded.
 
 Each file is size-capped, decoded as UTF-8, parsed with ``safe_load``, required to be a text-only
-mapping and bounded in key count and text length. All surfaces of one language are then written
-atomically as one JSON object, ``<HERMES_HOME>/cache/community-locales/<lang>.json`` keyed by surface.
+mapping and bounded in key count and text length. A surface sharing no key with this Hermes's English
+catalog (``en.yaml`` for core, the TS packages' ``locales/_keys.<surface>.json`` for tui/desktop) is
+refused. Every message is then kept only when English fills each of its placeholders at that key:
+core's ``str.format`` fields; for tui/desktop (``locales/_placeholders.<surface>.json``), positional
+``{0}`` on a function-valued key, or a string key's own English ``{name}`` tokens. Unknown keys are
+discarded. A dropped message falls back to English instead of showing a raw ``{count}``. All surfaces
+of one language are then written atomically as one JSON object,
+``<HERMES_HOME>/cache/community-locales/<lang>.json`` keyed by surface.
 There is no process-wide registration and no startup hook: ``agent.i18n_layers.overlay_layer`` and
 ``overlay_surfaces`` read that file as the bottom of the same home's overlay, beneath the user's own
 ``<HERMES_HOME>/locales/`` files (never written here), and never look at another home's cache.
@@ -21,16 +27,17 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from string import Formatter
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from agent.i18n_layers import (
     CORE_SURFACE, SURFACES, community_cache_dir, flatten, is_language_id, non_text_leaves, normalize_language_id,
 )
+from hermes_cli.github_raw import github_repository, raw_file_url
+from hermes_cli.plugin_validate_locales import reference_key, reference_keys, reference_placeholders
 from hermes_cli.urllib_security import NoRedirectHandler
 from hermes_constants import get_hermes_home
 from utils.files import atomic_json_write, read_json_or_empty
 
-_GITHUB_REPO = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _NAME = re.compile(r"^[a-z0-9_-]{1,64}$")
 _SUBDIR_SEGMENT = re.compile(r"^[A-Za-z0-9._@+-]+$")
@@ -39,6 +46,8 @@ _MAX_BYTES = 1024 * 1024       # Czech Desktop exceeds 512 KiB
 _MAX_KEYS = 20_000
 _MAX_TEXT = 8_192              # per message
 _MAX_KEY = 256
+_BRACE_TOKEN = re.compile(r"\{([A-Za-z0-9_]+)\}")
+_CACHE_VERSION = 3              # 3: tui/desktop placeholders filtered too; a v2 file is refetched on next pick
 
 
 class CommunityLocaleError(ValueError):
@@ -48,8 +57,7 @@ class CommunityLocaleError(ValueError):
 @dataclass(frozen=True)
 class _Source:
     name: str
-    owner: str
-    repo: str
+    repository: str  # owner/repo
     sha: str
     subdir: str
 
@@ -61,13 +69,13 @@ def _source(entry: Any) -> _Source:
     if getattr(entry, "tier", "") != "community":
         raise CommunityLocaleError(f"{getattr(entry, 'name', '?')!r} is not a community catalog entry")
     name, sha = str(entry.name), str(entry.sha).lower()
-    match = _GITHUB_REPO.match(str(entry.repo).strip())
-    if not _NAME.match(name) or not _SHA.match(sha) or match is None:
+    repository = github_repository(str(entry.repo))
+    if not _NAME.match(name) or not _SHA.match(sha) or repository is None:
         raise CommunityLocaleError(f"{name!r}: needs a catalog name, a GitHub https repo and a 40-hex sha")
     segments = [s for s in str(entry.subdir or "").strip("/").split("/") if s]
     if any(s in (".", "..") or not _SUBDIR_SEGMENT.match(s) for s in segments):
         raise CommunityLocaleError(f"{name!r}: unsafe subdir {entry.subdir!r}")
-    return _Source(name, match.group(1), match.group(2), sha, "/".join(segments))
+    return _Source(name, repository, sha, "/".join(segments))
 
 
 def _surfaces(entry: Any) -> tuple[str, ...]:
@@ -124,11 +132,6 @@ def _fetch(url: str, label: str) -> bytes:
     return body
 
 
-def _raw_url(src: _Source, file_name: str) -> str:
-    path = "/".join(p for p in (src.subdir, "locales", file_name) if p)
-    return f"https://raw.githubusercontent.com/{src.owner}/{src.repo}/{src.sha}/{path}"
-
-
 def _matching_fields(text: str, english: str) -> bool:
     """Keep the same format arguments, conversions and widths, in any order."""
     def fields(template: str) -> set[tuple[str, str | None, str | None]]:
@@ -140,22 +143,60 @@ def _matching_fields(text: str, english: str) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class _English:
+    """This Hermes's English catalog for one surface, as the two questions a translation must answer."""
+
+    knows: Callable[[str], bool]       # key -> English has it
+    fills: Callable[[str, str], bool]  # (key, text) -> English fills every placeholder of text there
+
+
+def _core_english() -> _English:
+    from agent.i18n import DEFAULT_LANGUAGE, _load_bundled
+    english = _load_bundled(DEFAULT_LANGUAGE)
+    return _English(english.__contains__, lambda key, text: key in english and _matching_fields(text, english[key]))
+
+
+def _client_english(surface: str) -> _English:
+    keys, placeholders = reference_keys(surface), reference_placeholders(surface)
+    if keys is None or placeholders is None:
+        raise CommunityLocaleError(f"Cannot validate translations: missing English {surface} references")
+
+    def english_key(key: str) -> str | None:
+        return reference_key(surface, key, keys)
+
+    def fills(key: str, text: str) -> bool:
+        target = english_key(key)
+        return target is not None and placeholders.allows(target, _BRACE_TOKEN.findall(text))
+
+    return _English(lambda key: english_key(key) is not None, fills)
+
+
+def _renderable(surface: str, messages: dict[str, str], label: str) -> dict[str, str]:
+    """Reject unrelated surfaces and discard unknown or incompatible translations."""
+    english = _core_english() if surface == CORE_SURFACE else _client_english(surface)
+    if not any(map(english.knows, messages)):
+        raise CommunityLocaleError(f"{label}: no key matches this Hermes's English {surface} catalog")
+    return {key: text for key, text in messages.items() if english.fills(key, text)}
+
+
 def locale_data_current(entry: Any, lang: str) -> bool:
     """An overlay is not proof that we fetched this pin's data."""
     if not is_language_id(lang):
         return False
     data = read_json_or_empty(community_cache_dir(get_hermes_home()) / f"{lang}.json")
     source, surfaces = data.get("source"), data.get("surfaces")
-    return (data.get("version") == 2 and data.get("lang") == lang
+    return (data.get("version") == _CACHE_VERSION and data.get("lang") == lang
             and isinstance(source, dict) and source.get("sha") == entry.sha and source.get("name") == entry.name
             and isinstance(surfaces, dict) and all(isinstance(surfaces.get(s), dict) for s in _surfaces(entry)))
 
 
 def install_locale_data(entry: Any, lang: str, *, home: Path | str | None = None) -> None:
-    """Fetch and validate every declared surface of *lang* from a community catalog *entry*, then write
-    them atomically as ONE JSON object, ``<home>/cache/community-locales/<lang>.json`` (default: the
-    current profile home), and reset the language caches so the next lookup sees it. Raises
-    :class:`CommunityLocaleError` on any refusal, leaving the previous cache file untouched."""
+    """Fetch, validate and filter (module docstring) every declared surface of *lang* from a community
+    catalog *entry*, then write them atomically as ONE JSON object,
+    ``<home>/cache/community-locales/<lang>.json`` (default: the current profile home), and reset the
+    language caches so the next lookup sees it. Raises :class:`CommunityLocaleError` on any refusal,
+    leaving the previous cache file untouched."""
     lang_id = normalize_language_id(lang)
     src = _source(entry)
     declared = {normalize_language_id(x) for x in getattr(entry, "provides_locales", []) or []}
@@ -165,14 +206,10 @@ def install_locale_data(entry: Any, lang: str, *, home: Path | str | None = None
     for surface in _surfaces(entry):
         name = _file_name(lang_id, surface)
         label = f"{src.name}@{src.sha[:12]}:locales/{name}"
-        surfaces[surface] = _validate(_fetch(_raw_url(src, name), label), label)
-    if CORE_SURFACE in surfaces:
-        from agent.i18n import DEFAULT_LANGUAGE, _load_bundled
-        english = _load_bundled(DEFAULT_LANGUAGE)
-        surfaces[CORE_SURFACE] = {key: value for key, value in surfaces[CORE_SURFACE].items()
-                                  if _matching_fields(value, english.get(key, ""))}
+        url = raw_file_url(src.repository, src.sha, src.subdir, "locales", name)
+        surfaces[surface] = _renderable(surface, _validate(_fetch(url, label), label), label)
     document = {
-        "version": 2, "lang": lang_id, "surfaces": surfaces,
+        "version": _CACHE_VERSION, "lang": lang_id, "surfaces": surfaces,
         "source": {"name": src.name, "repo": str(entry.repo), "sha": src.sha, "subdir": src.subdir},
     }
     target = community_cache_dir(home or get_hermes_home()) / f"{lang_id}.json"

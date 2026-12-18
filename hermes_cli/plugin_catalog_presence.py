@@ -12,11 +12,12 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Optional
+
+from hermes_cli.github_raw import github_repository, raw_file_url
 
 logger = logging.getLogger(__name__)
 
-_GITHUB = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 _TIMEOUT = 5.0
 _MAX_BYTES = 256 * 1024
 _DISCLOSURE = re.compile(r"\bDisclosure\s*[:\u2014]\s*(.+)")
@@ -37,11 +38,8 @@ UNKNOWN = Presence("unknown")
 
 
 def _raw_manifest_url(repo: str, sha: str, subdir: str) -> Optional[str]:
-    match = _GITHUB.match(repo.strip())
-    if not match:
-        return None
-    path = "/".join(p for p in (subdir.strip("/"), "plugin.json") if p)
-    return f"https://raw.githubusercontent.com/{match.group(1)}/{match.group(2)}/{sha}/{path}"
+    repository = github_repository(repo)
+    return raw_file_url(repository, sha, subdir, "plugin.json") if repository else None
 
 
 def _pinned_manifest(repo: str, sha: str, subdir: str) -> Optional[dict[str, Any]]:

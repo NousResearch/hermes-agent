@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Iterable, Mapping, Optional
 
 from agent.i18n_layers import CORE_SURFACE, flatten, non_text_leaves, scan_locale_dir
 
 logger = logging.getLogger(__name__)
 
 _KEY_EXPORTS = {"tui": "_keys.tui.json", "desktop": "_keys.desktop.json"}
+_PLACEHOLDER_EXPORTS = {"tui": "_placeholders.tui.json", "desktop": "_placeholders.desktop.json"}
+_DESKTOP_SHELL_PREFIX = "redesign.catalog."
 
 
 def _bundled_locales_dir() -> Path:
@@ -44,6 +47,49 @@ def reference_keys(surface: str) -> Optional[set[str]]:
     except Exception as exc:  # a broken reference is a Hermes bug, not the pack's
         logger.debug("i18n reference keys for %s unavailable: %s", surface, exc)
         return None
+
+
+@dataclass(frozen=True)
+class PlaceholderReference:
+    """What a tui/desktop translation may interpolate, from the TS packages'
+    ``_placeholders.<surface>.json`` export: a function-valued key's override is filled with
+    positional ``{0}``/``{1}`` call arguments; a string key renders ``{token}`` verbatim unless its
+    English text carries that token for the call site to replace."""
+
+    positional: frozenset[str]
+    named: Mapping[str, frozenset[str]]
+
+    def allows(self, key: str, tokens: Iterable[str]) -> bool:
+        """Whether every ``{token}`` of a translation of English *key* gets filled."""
+        if key in self.positional:
+            return all(token.isdigit() for token in tokens)
+        return set(tokens) <= self.named.get(key, frozenset())
+
+
+def reference_placeholders(surface: str) -> Optional[PlaceholderReference]:
+    """The :class:`PlaceholderReference` for *surface*; ``None`` when the export is unavailable."""
+    try:
+        data = json.loads((_bundled_locales_dir() / _PLACEHOLDER_EXPORTS[surface]).read_text(encoding="utf-8-sig"))
+        positional, named = data["positional"], data["named"]
+        if not isinstance(positional, list) or not isinstance(named, dict):
+            raise ValueError("expected a 'positional' list and a 'named' mapping")
+        return PlaceholderReference(frozenset(map(str, positional)),
+                                    {str(key): frozenset(map(str, names)) for key, names in named.items()})
+    except Exception as exc:  # a broken reference is a Hermes bug, not the pack's
+        logger.debug("i18n reference placeholders for %s unavailable: %s", surface, exc)
+        return None
+
+
+def reference_key(surface: str, key: str, reference: set[str]) -> Optional[str]:
+    """The English key *key* translates on *surface*, or ``None`` when the catalog has none. The
+    Desktop shell may re-word a base key under ``redesign.catalog.<key>`` even where English uses
+    the same text in both."""
+    if key in reference:
+        return key
+    if surface == "desktop" and key.startswith(_DESKTOP_SHELL_PREFIX):
+        base = key.removeprefix(_DESKTOP_SHELL_PREFIX)
+        return base if base in reference else None
+    return None
 
 
 def _load_document(path: Path) -> Any:
@@ -102,15 +148,11 @@ def _check_locale_file(report, lang_id: str, surface: str, path: Path) -> None:
     if reference is None:
         report.add(label, True, f"{path.name}: {len(flat)} key(s); no {surface} key reference available, key check skipped")
         return
-    unknown = sorted(set(flat) - reference)
-    if surface == "desktop":
-        # A locale can use shell-specific wording even where English uses the same text in both.
-        unknown = [key for key in unknown if not (key.startswith("redesign.catalog.")
-                   and key.removeprefix("redesign.catalog.") in reference)]
+    unknown = sorted(key for key in flat if reference_key(surface, key, reference) is None)
     if unknown:
         report.warn(f"{path.name}: {len(unknown)} key(s) not in the English {surface} catalog (ignored at runtime): "
                     + ", ".join(unknown))
     report.add(label, True, f"{path.name}: {len(flat)} key(s), {len(flat) - len(unknown)} match the English {surface} catalog")
 
 
-__all__ = ["check_language_packs", "reference_keys"]
+__all__ = ["PlaceholderReference", "check_language_packs", "reference_key", "reference_keys", "reference_placeholders"]

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { en, EN_SIBLINGS } from '../i18n/en.js'
-import { flattenKeys } from '../i18n/keys.js'
+import { flattenKeys, placeholderIndex } from '../i18n/keys.js'
 import { fetchCatalogPack, normalizeLanguageId, resetTuiLocaleSync, syncTuiLocale } from '../i18n/loader.js'
 import { $catalog, $locale, applyLocale, catalogFromPack, formatPositional, resetLocale, t } from '../i18n/runtime.js'
 
@@ -43,6 +43,15 @@ describe('TUI i18n catalog', () => {
 
     expect(keys).toEqual(['a', 'b.x', 'b.y'])
     expect(flattenKeys(en)).toContain('status.ready')
+  })
+
+  it('placeholderIndex lists function keys as positional and only the {name} tokens strings carry', () => {
+    const index = placeholderIndex({
+      b: { count: (n: number) => `${n}`, plain: 'Save', hint: 'Open {name}' },
+      odd: '{ x }'
+    })
+
+    expect(index).toEqual({ positional: ['b.count'], named: { 'b.hint': ['name'] } })
   })
 })
 

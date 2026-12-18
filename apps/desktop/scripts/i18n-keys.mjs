@@ -6,7 +6,11 @@
 // file from `src/i18n/en.ts` plus the redesigned shell's copy modules (under
 // `redesign.<namespace>.*`, from `src/i18n/redesign-copy-keys.ts`) — every
 // leaf's dotted path, sorted; function-valued entries are keys too (a pack
-// overrides them with a positional `{0}`/`{1}` string). Run via `pnpm run i18n:keys` and commit the result (`--check` verifies);
+// overrides them with a positional `{0}`/`{1}` string). Beside it,
+// `locales/_placeholders.desktop.json` lists the function-valued keys and the
+// string keys whose English text carries `{name}` tokens (`placeholderIndex`).
+// Community language data is filtered against both before it is cached. Run via
+// `pnpm run i18n:keys` and commit the result (`--check` verifies);
 // the build never writes it — a dirty checkout would break `hermes update`.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -31,6 +35,34 @@ export function flattenKeys(tree, prefix = '') {
 
 export function renderKeysFile(keys) {
   return `${JSON.stringify({ surface: SURFACE, keys }, null, 2)}\n`
+}
+
+const BRACE_TOKEN = /\{([A-Za-z0-9_]+)\}/g
+
+/** What a pack string may interpolate per key. `positional`: function leaves,
+ *  whose override is filled with positional `{0}`/`{1}` call arguments (the
+ *  arity lives in the call site's type, not the value, so it is not bounded
+ *  here). `named`: string leaves whose English text carries `{name}` tokens a
+ *  call site replaces; any other string leaf renders a `{token}` verbatim.
+ *  Mirrors `placeholderIndex` in ui-tui/src/i18n/keys.ts. */
+export function placeholderIndex(tree, prefix = '', index = { positional: [], named: {} }) {
+  for (const [key, value] of Object.entries(tree)) {
+    const path = prefix ? `${prefix}.${key}` : key
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      placeholderIndex(value, path, index)
+    } else if (typeof value === 'function') {
+      index.positional.push(path)
+    } else if (typeof value === 'string') {
+      const names = [...new Set(Array.from(value.matchAll(BRACE_TOKEN), match => match[1]))].sort()
+      if (names.length) index.named[path] = names
+    }
+  }
+  return index
+}
+
+export function renderPlaceholdersFile({ positional, named }) {
+  const sortedNamed = Object.fromEntries(Object.keys(named).sort().map(key => [key, named[key]]))
+  return `${JSON.stringify({ surface: SURFACE, positional: [...positional].sort(), named: sortedNamed }, null, 2)}\n`
 }
 
 /** Bundle one i18n entry (it imports app modules through the `@/` alias) into
@@ -77,27 +109,35 @@ async function loadI18nModule(source, entry) {
   }
 }
 
+/** Write (or with `check`, verify) the key list at `out` and the placeholder map
+ *  beside it, `_placeholders.desktop.json`. Returns `out`. */
 export async function emitDesktopKeys({ source = repoRoot, out, check = false } = {}) {
   source = resolve(source)
   out = resolve(out ?? join(source, 'locales', `_keys.${SURFACE}.json`))
   const { en } = await loadI18nModule(source, 'en.ts')
   const { redesignCopyEnglish } = await loadI18nModule(source, 'redesign-copy-keys.ts')
   const { enRedesign } = await loadI18nModule(source, 'redesign/en.ts')
-  const rendered = renderKeysFile(flattenKeys({ ...en, redesign: { ...redesignCopyEnglish(), catalog: enRedesign } }))
-  if (check) {
-    let current = ''
-    try {
-      current = readFileSync(out, 'utf8')
-    } catch {
-      // A missing file is drift too.
+  const tree = { ...en, redesign: { ...redesignCopyEnglish(), catalog: enRedesign } }
+  const files = [
+    [out, renderKeysFile(flattenKeys(tree))],
+    [join(dirname(out), `_placeholders.${SURFACE}.json`), renderPlaceholdersFile(placeholderIndex(tree))]
+  ]
+  for (const [file, rendered] of files) {
+    if (check) {
+      let current = ''
+      try {
+        current = readFileSync(file, 'utf8')
+      } catch {
+        // A missing file is drift too.
+      }
+      if (current !== rendered) {
+        throw new Error(`${file} is out of date with src/i18n/en.ts or the redesign copy modules — run \`pnpm run i18n:keys\` in apps/desktop and commit it`)
+      }
+    } else {
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, rendered)
     }
-    if (current !== rendered) {
-      throw new Error(`${out} is out of date with src/i18n/en.ts or the redesign copy modules — run \`pnpm run i18n:keys\` in apps/desktop and commit it`)
-    }
-    return out
   }
-  mkdirSync(dirname(out), { recursive: true })
-  writeFileSync(out, rendered)
   return out
 }
 

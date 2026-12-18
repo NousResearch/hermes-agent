@@ -6,11 +6,13 @@ import logging
 import re
 import shutil
 import sys
+from copy import copy
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from rich.console import Console
+from rich.markup import render
 from rich.panel import Panel
 from rich.table import Table
 
@@ -173,15 +175,45 @@ def _skill_md_preview(bundle) -> Optional[str]:
     return "\n".join(lines[:50]) + more
 
 
+def _literal_console(console: Optional[Console]) -> Console:
+    """Nested panels and tables read the console default, not print(emoji=False)."""
+    console = console or _console
+    # Keep the caller's recording buffer, theme and output destination without
+    # changing emoji handling for subsequent commands on the same console.
+    inner = getattr(console, "_inner", console)  # slash ChatConsole wraps Rich
+    if not isinstance(inner, Console) or not inner._emoji:
+        return console
+    literal = copy(inner)
+    literal._emoji = False
+    if inner is console:
+        return literal
+    wrapper: Any = copy(console)
+    wrapper._inner = literal
+    return wrapper
+
+
+def _display_value(value: object, *, before_tag: bool = False) -> str:
+    """Quote a single field for Rich markup."""
+    # Escape backslashes too, so a literal backslash-n differs from a newline.
+    text = "".join(ch if ch.isprintable() and ch != "\\" else ch.encode("unicode_escape").decode("ascii")
+                   for ch in str(value))
+    if before_tag:
+        text += text[len(text.rstrip("\\")):]
+    # Rich consumes one backslash even before a non-tag bracket. End the
+    # fragment after each literal '[' so it cannot start a tag.
+    return text.replace("[", r"\[[none][/]")
+
+
 def _format_extra_metadata_lines(extra: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     for key, label in _EXTRA_META_LABELS:
         value = extra.get(key)
         if value is not None and (value or key == "installs"):  # installs: 0 is still shown
-            lines.append(f"[bold]{label}:[/] {value}")
+            lines.append(f"[bold]{label}:[/] {_display_value(value)}")
     security = extra.get("security_audits")
     if isinstance(security, dict) and security:
-        ordered = ", ".join(f"{name}={status}" for name, status in sorted(security.items()))
+        ordered = ", ".join(f"{_display_value(name)}={_display_value(status)}"
+                            for name, status in sorted(security.items(), key=lambda item: str(item[0])))
         lines.append(f"[bold]Security:[/] {ordered}")
     return lines
 
@@ -490,7 +522,7 @@ def browse_skills(page: int = 1, page_size: int = 20, source: str = "all") -> di
 
 def do_inspect(identifier: str, console: Optional[Console] = None) -> None:
     """Preview a skill's SKILL.md content without installing."""
-    c = console or _console
+    c = _literal_console(console)
     identifier, meta, bundle, _src = _resolve_identifier(identifier, _sources(), c)
     if not identifier:
         return
@@ -498,17 +530,28 @@ def do_inspect(identifier: str, console: Optional[Console] = None) -> None:
         _print_error(c, f"Could not find '{identifier}' in any source.")
         return
     c.print()
-    info_lines = [f"[bold]Name:[/] {meta.name}", f"[bold]Description:[/] {meta.description}",
-                  f"[bold]Source:[/] {meta.source}",
-                  f"[bold]Trust:[/] {_trust_cell(meta.trust_level, meta.source)}",
-                  f"[bold]Identifier:[/] {meta.identifier}"]
+    info_lines = [f"[bold]Name:[/] {_display_value(meta.name)}",
+                  f"[bold]Description:[/] {_display_value(meta.description)}",
+                  f"[bold]Source:[/] {_display_value(meta.source)}",
+                  f"[bold]Trust:[/] {_trust_cell(_display_value(meta.trust_level, before_tag=True), meta.source)}",
+                  f"[bold]Identifier:[/] {_display_value(meta.identifier)}"]
     if meta.tags:
-        info_lines.append(f"[bold]Tags:[/] {', '.join(meta.tags)}")
+        info_lines.append(f"[bold]Tags:[/] {', '.join(map(_display_value, meta.tags))}")
     info_lines.extend(_format_extra_metadata_lines(meta.extra))
-    c.print(Panel("\n".join(info_lines), title=f"Skill: {meta.name}"))
+    # Panel parses string titles independently of its console.
+    title = render(f"Skill: {_display_value(meta.name)}", emoji=False)
+    c.print(Panel("\n".join(info_lines), title=title), emoji=False)
     preview = _skill_md_preview(bundle)
     if preview is not None:
-        c.print(Panel(preview, title="SKILL.md Preview", subtitle="hermes skills install <id> to install"))
+        lines = preview.replace("\r\n", "\n").split("\n")
+        preview = "\n".join(map(_display_value, lines))
+        c.print(Panel(preview, title="SKILL.md (first 50 lines)",
+                      subtitle="hermes skills install <id> to install"), emoji=False)
+    other_files = sorted(bundle.files.keys() - {"SKILL.md"}) if bundle else []
+    if other_files:
+        c.print("[bold]Other files in this bundle:[/]")
+        for name in other_files:
+            c.print(f"  {_display_value(name)}", emoji=False)
     c.print()
 
 

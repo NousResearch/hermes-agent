@@ -174,6 +174,7 @@ async def _fire(owner, authority, db, job, *, script=None, agent=False, suppress
     session = db.sessions.get(row['target_session_id'])
     assert session.ended_at is not None
     messages = [r.as_wire_row() for r in db.messages.read_transcript(row['target_session_id'])]
+    assert session.hidden is suppressed
     if suppressed:
         assert session.end_reason == 'cron_suppressed'
         assert messages == []
@@ -237,6 +238,46 @@ def test_gated_ticks_end_rows_retain_receipts_and_never_replay(owner):
                 await _retry(owner, authority, db, job, row)
             await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)
             await _fire(owner, authority, db, jobs['no_agent'], script='report')
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+
+
+def _visible_cron(db):
+    from persistence.conversation.sessions import SessionQuery, SessionWindow
+    return len(db.sessions.list_sessions(SessionQuery(sources=('cron',)), SessionWindow(limit=100)))
+
+
+def test_gate_suppressed_fire_leaves_no_visible_session(owner):
+    jobs = _jobs(owner.home)
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            visible = _visible_cron(db)
+            row = await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)
+            assert _visible_cron(db) == visible
+            session = db.sessions.get(row['target_session_id'])
+            assert session.hidden and session.end_reason == 'cron_suppressed'
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+
+
+def test_unchanged_monitor_fire_leaves_no_visible_session(owner):
+    jobs = _jobs(owner.home)
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            await _fire(owner, authority, db, jobs['monitor'], script='monitor', agent=True)
+            visible = _visible_cron(db)
+            row = await _fire(owner, authority, db, jobs['monitor'], script='monitor', suppressed=True)
+            assert _visible_cron(db) == visible
+            session = db.sessions.get(row['target_session_id'])
+            assert session.hidden and session.end_reason == 'cron_suppressed'
         finally:
             _stop(authority, db)
 

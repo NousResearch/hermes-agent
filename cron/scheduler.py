@@ -2444,9 +2444,11 @@ def run_job(
     _audit: Optional[_FireAudit] = None
     result, _worker_state = {}, {}  # result outlives the try: a turn failed after it returned keeps its usage
     scope = None
+    gate_silent = False
     try:
         early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event)
         if early is not None:
+            gate_silent = early[2] == SILENT_MARKER
             return early
         prompt_text = prompt or ""
         from run_agent import AIAgent
@@ -2532,7 +2534,7 @@ def run_job(
     finally:
         from cron.scheduler_session_cleanup import finish_cron_run
         finish_cron_run(job, job_name, _cron_session_id, owner_execution, scope, _session_db,
-                        agent, _worker_state.get("future"), defer_agent_teardown)
+                        agent, _worker_state.get("future"), defer_agent_teardown, hide_session=gate_silent)
 
 
 def _teardown_cron_agent(

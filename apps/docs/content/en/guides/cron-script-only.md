@@ -147,6 +147,8 @@ That's the whole thing. No prompt, no skill, no model.
 | Non-zero exit code | Error alert is delivered (so a broken watchdog doesn't fail silently) |
 | Script timeout | Error alert is delivered |
 
+A suppressed tick (and an unchanged `monitor_script`) records its run as a hidden session, so it does not appear in session lists.
+
 The "silent when empty" behavior is the key to the classic watchdog pattern: the script is free to run every minute, but the channel only sees a message when something actually needs attention.
 
 ## Script Rules

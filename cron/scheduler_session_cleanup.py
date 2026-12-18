@@ -4,12 +4,15 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-def _end_suppressed_cron_session(db, job: dict, job_id: str, job_name: str, cron_session_id: str) -> None:
+def _end_suppressed_cron_session(db, job: dict, job_id: str, job_name: str, cron_session_id: str,
+                                  hide: bool = False) -> None:
     """End the admission's row without acquiring, releasing or closing its lent store.
 
     End BEFORE cosmetic writes: a timeout disables the shared bounded proxy, so a stalled
     title must not prevent the lifecycle write. At most one abandoned worker uses this handle.
     Receipts and terminal admissions remain available for exact retry and lazy resume.
+    ``hide``: a gate-suppressed tick would otherwise flood session lists; the row is kept (not
+    retired) because receipts/admissions need it for exact retry.
     """
     from cron.scheduler import (
         _BoundedCronSessionDB, _set_cron_session_title, _hermes_now, safe_strftime,
@@ -20,6 +23,8 @@ def _end_suppressed_cron_session(db, job: dict, job_id: str, job_name: str, cron
     bounded = _BoundedCronSessionDB(db.sessions, job_id)
     try:
         bounded.end(cron_session_id, "cron_suppressed")
+        if hide:
+            bounded.set_hidden(cron_session_id, True)
         title = " ".join(job_name.split())[:60].strip() or f"cron {job_id}"
         _set_cron_session_title(bounded, cron_session_id,
                                f"{title} · {safe_strftime(_hermes_now(), '%b %d %H:%M')}")
@@ -33,7 +38,7 @@ def _end_suppressed_cron_session(db, job: dict, job_id: str, job_name: str, cron
 
 
 def finish_cron_run(job, job_name, session_id, owner_execution, scope, session_db,
-                    agent, worker_future, defer_agent_teardown):
+                    agent, worker_future, defer_agent_teardown, hide_session=False):
     """One cleanup decision: a live worker owns teardown, otherwise finalize this fire now."""
     from cron.scheduler import _finalize_cron_session, _teardown_cron_agent
     from cron.scheduler_detached_worker import defer_teardown_to_running_worker
@@ -50,7 +55,8 @@ def finish_cron_run(job, job_name, session_id, owner_execution, scope, session_d
             if session_db is not None:
                 _finalize_cron_session(session_db, agent, job_id, job_name, session_id, workdir=workdir)
             elif owner_execution is not None:
-                _end_suppressed_cron_session(owner_execution[0].persistence, job, job_id, job_name, session_id)
+                _end_suppressed_cron_session(owner_execution[0].persistence, job, job_id, job_name, session_id,
+                                              hide=hide_session)
             if scope is not None:
                 if defer_agent_teardown is None:
                     _teardown_cron_agent(agent, job_id)

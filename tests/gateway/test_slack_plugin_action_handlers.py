@@ -346,11 +346,12 @@ class TestPluginActionClickerAuthorization:
         calls: list = []
 
         async def cb(ack, body, action):
-            calls.append(body["user"]["id"])
+            calls.append((body.get("user") or {}).get("id"))
 
         wrapped = _wired_plugin_wrapper(adapter, cb)
         refused_ack = AsyncMock()
         asyncio.run(wrapped(refused_ack, {"user": None}, {"action_id": "plugin_btn"}))
+        assert calls == []
         refused_ack.assert_awaited_once_with()
         asyncio.run(wrapped(AsyncMock(), {"user": {"id": "U_OK"}, "message": None, "channel": None},
                             {"action_id": "plugin_btn"}))

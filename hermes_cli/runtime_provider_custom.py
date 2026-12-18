@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
@@ -664,6 +665,31 @@ def session_provider_identity(provider: Any, requested_provider: Any, base_url: 
     if url:
         return _endpoint_identity(_clean(base_url)) or adapter
     return canonical_custom_identity(model=_clean(model) or None) or adapter
+
+
+def configured_provider_name(provider: Any) -> Optional[str]:
+    """The ``name:`` of the configured endpoint *provider* means, for display; None when it means none.
+
+    Every ``providers:`` / ``custom_providers:`` entry runs on the ``custom`` adapter, so user-facing copy
+    built from the runtime's provider id read "custom rejected the request". Accepts the entry's key, its
+    ``custom:<key>`` slug, or bare ``custom`` (the live turn's endpoint, else the configured one). A
+    built-in's own name and an entry without a ``name:`` keep their labels. Display only: never raises.
+    """
+    raw = _clean(provider).lower()
+    try:
+        if raw == "custom":
+            aux = sys.modules.get("agent.auxiliary_client")
+            live = aux._runtime_main_value if aux is not None else (lambda _field: "")
+            raw = session_provider_identity("custom", live("requested_provider"), live("base_url")).lower()
+        if raw in ("", "custom", "auto") or (not raw.startswith("custom:") and _shadowed_by_builtin(raw)):
+            return None
+        entry = _get_named_custom_provider(raw, resolve_credentials=False)
+    except Exception:  # health: allow BLE001 -- a label lookup must never break the error copy it feeds
+        logger.debug("configured provider name lookup failed for %r", raw, exc_info=True)
+        return None
+    name, key = _clean((entry or {}).get("name")), _clean((entry or {}).get("provider_key"))
+    # An unnamed ``providers:`` entry reports its config key as its name: no better label than its id.
+    return name if name and name != key else None
 
 
 def is_routable_provider(provider: Optional[str]) -> bool:

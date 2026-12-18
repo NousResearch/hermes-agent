@@ -286,10 +286,11 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
         # Window style 0, bWaitOnReturn True: the launcher quits with the gateway's (mapped) code.
         f"  code = sh.Run({quote(command)}, 0, True)",
         f"  If code <> {GATEWAY_SERVICE_RESTART_EXIT_CODE} Then Exit Do",
-        "  If Not GrantRelaunch() Then Exit Do",
         f"  WScript.Sleep {RESTART_DELAY_MS}",
         # A stop since this launch, an update (it relaunches after the swap), a removed install.
         "  If Generation() <> gen Or UpdateRunning() Or Not fso.FileExists(target) Then Exit Do",
+        # Only a relaunch that will happen spends the budget (a cancelled one must not).
+        "  If Not GrantRelaunch() Then Exit Do",
         "Loop",
         "WScript.Quit code",
     ]

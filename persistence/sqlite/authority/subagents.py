@@ -205,7 +205,8 @@ def recover_subagents(conn, recoveries: Sequence[SubagentRecovery], limits: Opti
 
 
 class _RouteMoved(Exception):
-    """Rolls a give-up back when its unit row changed since the caller built the completion."""
+    """Rolls a give-up back when the unit row is not as the caller observed it: changed or gone since the
+    completion was built, or present when the caller saw none."""
 
 
 def _at(now: Optional[float]) -> float:

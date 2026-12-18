@@ -140,7 +140,7 @@ class AutoRefusal(StrEnum):
 class GiveUpOutcome(StrEnum):
     """``not_owed`` means this decision no longer applies, not that the parent has no outstanding promise.
     Neither it nor ``route_moved`` changes the record. ``no_route`` marks the give-up without a report;
-    ``recorded`` also queues the failed completion."""
+    ``recorded`` also inserts the failed completion as a pending ledger row."""
 
     NOT_OWED = "not_owed"
     NO_ROUTE = "no_route"
@@ -287,9 +287,13 @@ class SubagentLedger(Protocol):
     def give_up_auto_resume(self, *, subagent_id: str, reason: str, unit_id: Optional[DelegationId],
                             completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
         """Settle only the promise for ``unit_id``, the unit the caller observed on the record (None for a child
-        without a unit). With a completion built from that unit's row, mark the child and insert its pending failure
-        atomically; an occupied report ID raises ``AuthorityRefusal("admission_conflict")``. Without one, mark only
-        if the unit row is still absent."""
+        without a unit), in one write: an owed ``resumable`` or ``expired`` row whose ``unit_id`` matches takes
+        ``auto_gave_up``, ``auto_off`` and ``auto_note`` ``reason`` and ``updated_at``. With a completion built from
+        that unit's row, the same write inserts its failed completion (state ``failed``, delivery ``pending``), so a
+        crash leaves the report replayable and never doubled; an occupied report ID raises
+        ``AuthorityRefusal("admission_conflict")`` and writes nothing. ``route_moved`` when the unit row is not as
+        observed: with a completion, gone or a different ``updated_at``; without one, present. See
+        :class:`GiveUpOutcome`."""
         ...
 
     def supersede_subagents_for_session(self, *, note: str, session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "", promised_only: bool = False) -> int:

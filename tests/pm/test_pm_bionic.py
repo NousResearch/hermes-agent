@@ -54,10 +54,45 @@ def _assert_pinned_bionic_row(lock, pkg, url_suffix_re):
 def test_python_bionic_row_matches_supplier(lock):
     """The Python package definition and lock must agree on the termux-main artifact."""
     _assert_pinned_bionic_row(lock, "python", r"/p/python/python_(?P<ver>[0-9.]+(?:-[0-9]+)?)_aarch64\.deb$")
-def test_node_bionic_row_matches_supplier(lock):
-    """The node bionic row is an explicit pin of the termux-main nodejs .deb;
-    the row and Nodejs.fetch_url(bionic arm) must agree."""
-    _assert_pinned_bionic_row(lock, "node", r"nodejs_(?P<ver>[0-9.]+)-1_aarch64\.deb$")
+
+
+def test_node_bionic_row_matches_supplier():
+    """Re-pinning Node must retain the libraries absent from the shared Termux runtime."""
+    import re
+
+    from pm.lock import Lockfile
+    from pm.registry import get_package
+    from pm.termux_libs import package_of
+
+    target = "linux-arm64-bionic"
+    rows = Lockfile(REPO_ROOT / "pm" / "lock.json").artifacts("node", target)
+    urls = [row["url"] for row in rows]
+    assert all(re.fullmatch(r"[0-9a-f]{64}", row["sha256"]) for row in rows)
+    match = re.search(r"/n/nodejs/nodejs_([0-9.]+(?:-[0-9]+)?)_aarch64\.deb$", urls[0])
+    assert match
+    assert get_package("node").fetch_urls(match[1], target) == urls
+    assert {"nodejs", "openssl", "libicu"} <= {package_of(url) for url in urls}
+
+
+@pytest.mark.platforms("posix")
+def test_node_bionic_stage_keeps_versioned_libraries_without_shadowing_shared_names(tmp_path):
+    from pm.registry import get_package
+    from pm.store import Store
+
+    node = get_package("node")
+    staged = tmp_path / "staged"
+    lib = staged / node.prefix_rel / "lib"
+    lib.mkdir(parents=True)
+    (lib / "libicuuc.so.79.1").write_bytes(b"node dependency")
+    (lib / "libicuuc.so.79").symlink_to("libicuuc.so.79.1")
+    (lib / "libicuuc.so").symlink_to("libicuuc.so.79.1")
+
+    node.stage(Store(tmp_path / "store"), staged, "1.0", "linux-arm64-bionic")
+
+    assert (lib / "libicuuc.so.79").read_bytes() == b"node dependency"
+    assert not (lib / "libicuuc.so").exists()
+
+
 def test_termux_docker_row_pins_digest(lock):
     row = lock["packages"]["termux-docker"]["artifacts"]["linux-arm64-bionic"]
     version = lock["packages"]["termux-docker"]["version"]

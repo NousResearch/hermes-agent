@@ -510,8 +510,7 @@ class Nodejs(_BionicDebArm, BinaryPackage, DebPackage):
 
     def fetch_url(self, version: str, target: str) -> str:
         if target == "linux-arm64-bionic":
-            # termux's deb carries a -1 revision after the upstream version
-            return f"https://packages.termux.dev/apt/termux-main/pool/main/n/nodejs/nodejs_{version}-1_aarch64.deb"
+            return f"https://packages.termux.dev/apt/termux-main/pool/main/n/nodejs/nodejs_{version}_aarch64.deb"
         plat = _NODE_PLAT[target]
         ext = "zip" if target.startswith("win32") else "tar.xz"
         base = (
@@ -520,6 +519,25 @@ class Nodejs(_BionicDebArm, BinaryPackage, DebPackage):
             else "https://nodejs.org/dist"
         )
         return f"{base}/v{version}/node-v{version}-{plat}.{ext}"
+
+    def fetch_urls(self, version: str, target: str) -> list[str]:
+        urls = [self.fetch_url(version, target)]
+        if target == "linux-arm64-bionic":
+            # Node needs newer sonames than the shared OpenSSL 3 and ICU 78.
+            urls.extend([
+                "https://packages.termux.dev/apt/termux-main/pool/main/o/openssl/openssl_1:4.1.1_aarch64.deb",
+                "https://packages.termux.dev/apt/termux-main/pool/main/libi/libicu/libicu_79.1_aarch64.deb",
+            ])
+        return urls
+
+    def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
+        super().stage(store, staged, version, target)
+        if target == "linux-arm64-bionic":
+            # Node's lib/ precedes the shared runtime for every Termux tool.
+            # Only the versioned names should resolve to Node's private copies.
+            for alias in (staged / self.prefix_rel / "lib").glob("*.so"):
+                if alias.is_symlink():
+                    alias.unlink()
 
     def latest_versions(self, target: str, locked=None) -> list[str]:
         # Keep one Node version across targets. If unofficial musl publication

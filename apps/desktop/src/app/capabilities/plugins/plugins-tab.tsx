@@ -46,6 +46,7 @@ import {
 } from '@/store/agent-plugins'
 import { notify, notifyError } from '@/store/notifications'
 import { openCatalogPluginInstall } from '@/store/plugin-catalog-install'
+import { scanPluginFleet } from '@/store/plugin-fleet-updates'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import {
   $pluginAutoUpdate,
@@ -70,6 +71,7 @@ import { CatalogSwitch } from '../catalog/catalog-switch'
 
 import { DesktopHalfMismatchNotice, DesktopHalfRefusalNotice } from './desktop-half-mismatch'
 import { useDesktopPluginToggle } from './desktop-toggle'
+import { FleetUpdateAllButton, FleetUpdateHost } from './fleet-update-dialog'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
 import { PluginPageAccess } from './plugin-page-access'
@@ -81,6 +83,7 @@ import {
 } from './plugin-uninstall'
 import { runPluginUpdate, updateTargetLabel } from './plugin-update'
 import { checkPluginUpdates, PluginUpdateAllActions, updateAllPlugins } from './plugin-update-all'
+import { UpdateButton } from './plugin-update-button'
 
 /** Deep-link anchor for a package row (`/capabilities?tab=plugins&plugin=<key>`).
  *  Accepts the agent key, the agent name, or the desktop record id. */
@@ -562,15 +565,13 @@ function PackageRow({
           {agent ? (
             <>
               {agent.update_available && (
-                <Button
-                  className="h-5 px-1.5 text-[0.65rem]"
-                  disabled={busy}
-                  onClick={() => onAgentUpdate(agent)}
-                  size="xs"
-                  variant="outline"
-                >
-                  {p.updateToPin(updateTargetLabel(agent))}
-                </Button>
+                <UpdateButton
+                  agent={agent}
+                  busy={busy}
+                  label={p.updateToPin(updateTargetLabel(agent))}
+                  onUpdate={() => onAgentUpdate(agent)}
+                  scopeLabel={scopeLabel}
+                />
               )}
               {busy && <Loader2 className="size-3.5 animate-spin text-(--ui-text-tertiary)" />}
               {agentControls &&
@@ -945,6 +946,11 @@ export const PluginsTab = memo(function PluginsTab({
       void loadAgentPlugins(requestGateway, scope)
     }
   }, [requestGateway, scope, gatewayState])
+
+  // Fleet-wide view of the same update signal: every gateway, every profile.
+  useEffect(() => {
+    void scanPluginFleet()
+  }, [])
 
   // An agent's Plugins page splits the app's desktop plugins into their own
   // "Runs in the app" section (agent-catalog-sections.ts): they are app-wide,
@@ -1346,12 +1352,15 @@ export const PluginsTab = memo(function PluginsTab({
 
   const headerActions = useMemo(
     () => (
-      <PluginActions
-        checkForUpdates={installedOnly}
-        install={!installedOnly || settingsOwnerElsewhere(owner)}
-        pendingUpdates={pendingUpdateCount}
-        profile={profile}
-      />
+      <>
+        <FleetUpdateAllButton />
+        <PluginActions
+          checkForUpdates={installedOnly}
+          install={!installedOnly || settingsOwnerElsewhere(owner)}
+          pendingUpdates={pendingUpdateCount}
+          profile={profile}
+        />
+      </>
     ),
     [installedOnly, owner, pendingUpdateCount, profile]
   )
@@ -1405,33 +1414,42 @@ export const PluginsTab = memo(function PluginsTab({
   }, [agentLayout, error, p.loadFailed, pendingRestartNames, requestGateway, restarting, scope, status, t.catalog.retry, triggerRestart])
 
   return (
-    <CatalogBrowser
-      agentLayout={agentLayout}
-      drilldownActive={drilldownActive}
-      // Installing is the Capabilities page's, which reaches only the open machine's agents: an agent
-      // on another machine keeps its one way in here.
-      headerActions={headerActions}
-      installedEntries={installedEntries}
-      installedFailed={status === 'error'}
-      // An agent's own Plugins page is its installed plugins and nothing else, like a phone's list
-      // of installed apps: switch one, or uninstall it. Installing is the Capabilities page's.
-      installedOnly={installedOnly}
-      installedPending={status !== 'ready' || !ownsList}
-      isInstalled={isInstalled}
-      kind="plugins"
-      matchInstalled={matchInstalled}
-      notice={notice}
-      onDrilldownChange={onDrilldownChange}
-      // A plugin row's `source` IS its catalog tier (catalog-data.ts::catalogEntry);
-      // CatalogEntry has no `tier` field, so don't "fix" this to entry.tier.
-      onInstall={handleInstall}
-      onQueryChange={onQueryChange}
-      onUpdateAll={onUpdateAll}
-      query={query}
-      renderInstalledAction={renderInstalledAction}
-      renderInstalledDetail={renderInstalledDetail}
-      selectedEntryId={selectedEntryId}
-      updateAllRunning={updateAllRunning}
-    />
+    <>
+      <CatalogBrowser
+        agentLayout={agentLayout}
+        drilldownActive={drilldownActive}
+        // Installing is the Capabilities page's, which reaches only the open machine's agents: an agent
+        // on another machine keeps its one way in here.
+        headerActions={headerActions}
+        installedEntries={installedEntries}
+        installedFailed={status === 'error'}
+        // An agent's own Plugins page is its installed plugins and nothing else, like a phone's list
+        // of installed apps: switch one, or uninstall it. Installing is the Capabilities page's.
+        installedOnly={installedOnly}
+        installedPending={status !== 'ready' || !ownsList}
+        isInstalled={isInstalled}
+        kind="plugins"
+        matchInstalled={matchInstalled}
+        notice={notice}
+        onDrilldownChange={onDrilldownChange}
+        // A plugin row's `source` IS its catalog tier (catalog-data.ts::catalogEntry);
+        // CatalogEntry has no `tier` field, so don't "fix" this to entry.tier.
+        onInstall={handleInstall}
+        onQueryChange={onQueryChange}
+        onUpdateAll={onUpdateAll}
+        query={query}
+        renderInstalledAction={renderInstalledAction}
+        renderInstalledDetail={renderInstalledDetail}
+        selectedEntryId={selectedEntryId}
+        updateAllRunning={updateAllRunning}
+      />
+
+      <FleetUpdateHost
+        onApplied={applied => {
+          notify({ kind: 'success', message: p.fleet.finished(applied) })
+          void rescanAll(requestGateway, scope, owner)
+        }}
+      />
+    </>
   )
 })

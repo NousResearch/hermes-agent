@@ -18,6 +18,46 @@ const caution = {
 
 afterEach(() => settleConfirm(false))
 
+it('sends the full reviewed pin and dependency delta only after confirmation', async () => {
+  const sha = 'a'.repeat(40)
+  const delta = { python_dependencies: ['sdk>=1,<3'] }
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({
+      consent_required: true,
+      sha,
+      delta,
+      delta_lines: ['Python dependencies: sdk>=1,<3']
+    })
+    .mockResolvedValueOnce({ ok: true })
+    .mockResolvedValue({ plugins: [] })
+  const done = runPluginUpdate(request, { name: 'sample', catalog_name: 'sample' }, null, p)
+
+  await vi.waitFor(() => expect($confirmRequest.get()?.description).toContain('sdk>=1,<3'))
+  expect(request.mock.calls[0][1]).not.toHaveProperty('approved_delta')
+  settleConfirm(true)
+  await expect(done).resolves.toEqual({ kind: 'applied' })
+  expect(request.mock.calls[1][1]).toMatchObject({
+    accept_capabilities: true,
+    inspected_sha: sha,
+    approved_delta: delta
+  })
+})
+
+it('never approves a requirement the gateway omitted from the review', async () => {
+  const request = vi.fn().mockResolvedValueOnce({
+    consent_required: true,
+    sha: 'b'.repeat(40),
+    delta: { python_dependencies: ['hidden-sdk'] },
+    delta_lines: ['tools: weather']
+  })
+  const done = runPluginUpdate(request, { name: 'sample', catalog_name: 'sample' }, null, p)
+
+  await expect(done).resolves.toEqual({ kind: 'failed' })
+  expect(request).toHaveBeenCalledTimes(1)
+  expect($confirmRequest.get()).toBeNull()
+})
+
 describe('runPluginUpdate scan override', () => {
   it('shows a caution finding, and only "Update anyway" retries the update with force', async () => {
     const request = vi.fn().mockResolvedValueOnce(caution).mockResolvedValueOnce({ ok: true, unchanged: false })

@@ -16,6 +16,7 @@ import {
 } from '@/store/agent-plugins'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
+import { scanPluginFleet } from '@/store/plugin-fleet-updates'
 
 type PluginsCopy = Translations['skills']['plugins']
 
@@ -44,6 +45,8 @@ export async function rescanAll(requestGateway: GatewayRequest, scope: null | st
   if (isCurrentAgentPluginRequest(requestGateway)) {
     await loadAgentPlugins(requestGateway, scope)
   }
+
+  void scanPluginFleet({ force: true })
 }
 
 /** Uninstall an agent plugin from one profile after the user confirms. The rescan prunes the

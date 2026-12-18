@@ -49,7 +49,8 @@ def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata:
     }))
 
 
-def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> None:
+def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *, interactive: bool,
+                                   approved_dependencies: tuple[str, ...] = ()) -> None:
     """Dependency changes carried by an update clear the same gates as an install.
 
     New Python requirements install packages into the shared environment: install and
@@ -86,6 +87,10 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
     added = tuple(spec for spec in unsatisfied_requirements(after) if spec not in admitted)
     if not added and before_needs:
         return
+    # Only the manifest requirements shown for this staged pin. A packaging project or
+    # an undisclosed requirement (e.g. another dependency alias) still needs CLI review.
+    if added and after.pyproject is None and set(added).issubset(approved_dependencies):
+        return
     if not interactive:
         raise pc.PluginOperationError(
             f"The update declares new Python dependencies ({', '.join(added) or 'in its pyproject.toml'}); "
@@ -105,13 +110,13 @@ def update_plugin(
     force: bool = False,
     scan_decision_cb: Callable[[Any], bool] | None = None,
     carry_user_files: Callable[[Path], list[str]] | None = None,
-    surface_gate: Callable[[dict, Path], None] = lambda _manifest, _staged: None,
+    surface_gate: Callable[[dict, Path], tuple[str, ...] | None] = lambda _manifest, _staged: None,
     scan_notes: list[str] | None = None,
 ) -> str:
     """Prepare a catalog re-pin or custom Git pull without changing the live tree.
 
     *interactive*: a terminal user is present to consent to newly declared dependencies;
-    the dashboard and the gateway's auto-apply pass False and get a refusal instead.
+    otherwise only the catalog gate may return explicitly reviewed requirement strings.
     Every update is scanned: *force* accepts a caution verdict (the user already saw it), and
     *scan_decision_cb(result)* may accept one by asking; a dangerous verdict always blocks.
     *carry_user_files(staged)* may merge user-owned state into the staged tree before
@@ -196,7 +201,7 @@ def update_plugin(
                 revision = pc._git_head_revision(staged, pc._resolve_git_executable())
             merged = carry_user_files(staged) if carry_user_files is not None else None
             manifest = pc._read_manifest_for_install(staged)
-            surface_gate(manifest, staged)
+            approved = surface_gate(manifest, staged)
             installed_name = str(manifest.get("name") or target.name)
             if catalog_entry is None and installed_name != target.name:
                 raise pc.PluginOperationError("The updated plugin changed its installed name; reinstall it explicitly.")
@@ -215,7 +220,8 @@ def update_plugin(
                                  reviewed=catalog_entry.reviewed_scan_findings if catalog_entry else (),
                                  notes=scan_notes)
             pc._copy_example_files(staged, pc._console())
-            _refresh_declared_dependencies(target, staged, manifest, interactive=interactive)
+            _refresh_declared_dependencies(target, staged, manifest, interactive=interactive,
+                                           approved_dependencies=approved if catalog_entry and approved else ())
             if tree_digest(target) != before:
                 raise pc.PluginOperationError("Plugin files changed while preparing the update; retry.")
             record["revision"] = revision

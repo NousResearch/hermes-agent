@@ -1,12 +1,11 @@
 import type { Translations } from '@/i18n/types'
 import {
-  type AgentPluginRow,
   type AgentPluginScanFinding,
   type AgentPluginUpdateOptions,
   type AgentPluginUpdateOutcome,
-  type GatewayRequest,
-  updateAgentPlugin
-} from '@/store/agent-plugins'
+  approvedUpdate
+} from '@/store/agent-plugin-update'
+import { type AgentPluginRow, type GatewayRequest, updateAgentPlugin } from '@/store/agent-plugins'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
 
@@ -53,7 +52,7 @@ export async function runPluginUpdate(
   // the name is for the user.
   const id = row.key ?? name
   const gitInstall = !row.catalog_name
-  const options: AgentPluginUpdateOptions = {}
+  let options: AgentPluginUpdateOptions = {}
 
   for (;;) {
     const outcome = await updateAgentPlugin(request, id, p.updateFailed(name), scope, options)
@@ -63,7 +62,7 @@ export async function runPluginUpdate(
       // changed nothing until the user confirms the delta.
       const ok = await confirm({
         confirmLabel: p.updateConsentConfirm,
-        description: [p.updateConsentBody(name, outcome.sha), ...outcome.deltaLines].join('\n'),
+        description: [p.updateConsentBody(name, outcome.sha.slice(0, 8)), ...outcome.deltaLines].join('\n'),
         title: p.updateConsentTitle(name)
       })
 
@@ -71,7 +70,7 @@ export async function runPluginUpdate(
         return outcome
       }
 
-      options.acceptCapabilities = true
+      options = { ...options, ...approvedUpdate(outcome) }
 
       continue
     }
@@ -79,9 +78,10 @@ export async function runPluginUpdate(
     if (outcome.kind === 'scan' && outcome.verdict === 'caution' && !options.force) {
       const ok = await confirm({
         confirmLabel: p.updateScanConfirm,
-        description: [p.updateScanBody(name, outcome.findings.length), ...scanFindingLines(outcome.findings, p.updateScanMore)].join(
-          '\n'
-        ),
+        description: [
+          p.updateScanBody(name, outcome.findings.length),
+          ...scanFindingLines(outcome.findings, p.updateScanMore)
+        ].join('\n'),
         destructive: true,
         title: p.updateScanTitle(name)
       })

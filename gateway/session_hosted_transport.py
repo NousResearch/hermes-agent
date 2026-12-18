@@ -74,7 +74,8 @@ def owner_request(home, verb, params, *, timeout=30):
     if response.get('ok') is not True:
         reason = str(response.get('error', '')).split(': ')[-1]
         if reason not in {'permission_denied', 'profile_mismatch', 'invalid_params', 'unknown_execution',
-                          'stale_generation', 'admission_conflict', 'response_too_large', 'request_too_large'}:
+                          'stale_generation', 'admission_conflict', 'stale_hosted_task', 'response_too_large',
+                          'request_too_large'}:
             reason = 'runtime_draining'
         raise AuthorityRefusal(reason)
     if response.get('protocol') != 1 or response.get('id') != 1:

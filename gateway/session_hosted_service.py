@@ -10,7 +10,7 @@ from gateway.session_hosted_controls import HostedControls
 from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.core.errors import AuthorityRefusal
-from persistence.gateway.hosted_rooms import HostedOwnerClaim, HostedTaskIdentity
+from persistence.gateway.hosted_rooms import HostedOwnerClaim, HostedTaskIdentity, RoomNotFoundError
 from tui_gateway.hosted_room_service import HostedRoomService
 
 # What the Stop of an attempt asks its admitting home after the profile moved: never create, submit or approve.
@@ -93,8 +93,14 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             raise AuthorityRefusal('invalid_params')
         room_id, member, profile = (selector[k] for k in ('room_id', 'member_id', 'profile'))
         owner = self._owner(room_id)
-        self._owned_authority(room_id)
-        room = self._room(room_id)
+        try:
+            self._owned_authority(room_id)
+            room = self._room(room_id)
+        except RoomNotFoundError:
+            if operation != 'execute':
+                raise
+            # A disbanded room is tombstoned for good: a queued turn it dispatched can never run.
+            raise stale_hosted_task('the room was disbanded') from None
         if not any(m['member_id'] == member and m['profile'] == profile
                    and m.get('target', {}).get('kind', 'local') == 'local' for m in room['members']):
             raise AuthorityRefusal('permission_denied')
@@ -295,7 +301,10 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             owner = self._owner(identity.room_id)
             if not same_owner(owner, row['principal_id']):
                 raise ValueError('foreign owner')
-            room = self._room(identity.room_id)
+            try:
+                room = self._room(identity.room_id)
+            except RoomNotFoundError:  # disbanded (tombstoned for good): nothing can run this turn
+                raise stale_hosted_task('the room was disbanded') from None
             task = next((t for t in list_tasks(self.store, placement=self.placement, room_id=identity.room_id)
                          if t['identity'] == identity), None)
             if task is None:

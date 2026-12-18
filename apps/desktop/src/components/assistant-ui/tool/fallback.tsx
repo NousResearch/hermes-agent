@@ -89,6 +89,7 @@ import {
   type ToolTitleAction,
   type ToolView
 } from './fallback-model'
+import { McpAppSlot } from './mcp-app-card'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 import {
   ToolOutputPreviewBar,
@@ -818,6 +819,7 @@ function ToolEntry({ part }: ToolEntryProps) {
           view={view}
         />
       </ToolDrawerBody>
+      <McpAppSlot mcpApp={toolResultMetadata?.mcp_app} pending={isPending} />
     </div>
   )
 }

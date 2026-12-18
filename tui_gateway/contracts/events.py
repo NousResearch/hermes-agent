@@ -465,6 +465,13 @@ class ToolStartPayload(Payload):
 event("tool.start", ToolStartPayload, doc="A tool call began (stable id + full args).")
 
 
+class McpAppViewRef(Payload):
+    """An MCP App view of this call: its unguessable per-view token (``mcp.app.*`` requests) and UI resource."""
+
+    view_token: str
+    resource_uri: str
+
+
 class ToolCompletePayload(Payload):
     """``tool_progress._on_tool_complete``; ``todos``/``revision`` merged in for the todo tools."""
 
@@ -480,6 +487,7 @@ class ToolCompletePayload(Payload):
     revision: int | None = None
     labels: list[ToolLabel] | None = None
     image_path: str | None = None  # local image the call produced or looked at (agent.terminal_image.tool_image_path)
+    mcp_app: McpAppViewRef | None = None  # tools/mcp/app_host.py: the call's MCP App view
 
 
 event("tool.complete", ToolCompletePayload, doc="A tool call finished: parsed result, summary, optional diff / todo snapshot.")

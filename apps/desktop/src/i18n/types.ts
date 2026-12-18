@@ -4563,6 +4563,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       statusDone: string
       /** Over-budget / rejected memory write title — not "Saved to memory". */
       resultUnavailable: string
+      mcpAppUnavailable: string
       resultInterrupted: string
       memoryWriteNoted: string
       previewSummary: (size: string) => string

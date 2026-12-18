@@ -180,6 +180,11 @@ def reset_current_observability_context(tokens: _Tokens) -> None:
     _approval_turn_id.reset(turn_token)
 
 
+def current_tool_call_id() -> str:
+    """The tool-call id the executor bound for the running tool call, or ""."""
+    return _approval_tool_call_id.get() or ""
+
+
 def get_current_session_key(default: str = "default") -> str:
     """Return the active session key: approval contextvar → session_context → os.environ."""
     if session_key := _approval_session_key.get():

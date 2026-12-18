@@ -5727,6 +5727,7 @@ export const deOverrides = {
       statusRecovered: 'Wiederhergestellt',
       statusDone: 'Fertig',
       resultUnavailable: 'Ergebnis nicht verfügbar',
+      mcpAppUnavailable: 'Diese App-Ansicht kann hier nicht angezeigt werden; das Textergebnis oben ist das, was das Modell gesehen hat.',
       resultInterrupted: 'Unterbrochen',
       memoryWriteNoted: 'Speicher-Schreiben notiert',
       previewSummary: size => `Vorschau (${size} gesamt)`,

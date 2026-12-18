@@ -953,8 +953,7 @@ class Venv(StatePackage):
         is left out (the caller reports it) instead of refusing the whole graph.
         """
         import uuid
-        from hermes_cli.runtime_state import INCOMPLETE_GENERATION_MARKER
-        from pm.environments import install_state_dir, runtime_facts_path
+        from pm.environments import install_state_dir, mark_generation, runtime_facts_path
         from pm.environment import managed_environment  # noqa: TID251
         from pm.lock import Facts
         from pm.native_build import source_build_environment
@@ -973,11 +972,9 @@ class Venv(StatePackage):
             enabled_plugins_ordered(skip_invalid_secondary=skip_invalid_secondary)
         members = [] if repair else (build_member_dirs(extras, environment.python) if plugin_dirs is None
                                      else plugin_dirs)
-        generation.mkdir(parents=True)
-        incomplete = generation / INCOMPLETE_GENERATION_MARKER
         try:
-            (generation / ".lease-managed").touch()
-            incomplete.touch()
+            generation.mkdir(parents=True)
+            mark_generation(generation, complete=False)
             environment.create()
             prior = Facts(runtime_facts_path(project), strict=repair).get("venv") or {}
             replay = None
@@ -1008,8 +1005,7 @@ class Venv(StatePackage):
                 from pm.recovery import validate_environment
                 validate_environment(venv_command(project, candidate, ("-I",)),
                                      env=dict(environment.env), cwd=resolved_lock.parent)
-            (generation / ".lease-managed").touch()
-            incomplete.unlink()
+            mark_generation(generation, complete=True)
         except BaseException:
             shutil.rmtree(long_root(generation), ignore_errors=True)
             raise

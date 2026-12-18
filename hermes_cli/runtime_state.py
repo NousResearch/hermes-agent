@@ -14,7 +14,12 @@ import shutil
 import time
 import uuid
 
-from pm.environments import dependency_home_root, install_state_dir, runtime_facts_path
+from pm.environments import (
+    INCOMPLETE_GENERATION_MARKER,
+    dependency_home_root,
+    install_state_dir,
+    runtime_facts_path,
+)
 # Private aliases: this module calls them through its globals (tests patch ``_atomic_bytes``
 # here) and updaters shipped before PM import them by these names mid-swap
 # (tests/compat/old_updater_surface.json). New code imports the pm.filesystem names.
@@ -36,7 +41,6 @@ LOG = logging.getLogger(__name__)
 # binds its port is worse than one that binds against the previous generation. Losers skip — the
 # same rule boot_bootstrap._RecordLock states for home maintenance.
 INSTALL_LOCK_TIMEOUT_SECONDS = 10.0
-INCOMPLETE_GENERATION_MARKER = ".build-incomplete"
 
 # Generation directories this process holds a lease on, with how many leases each. A long-lived
 # service reads it to learn whether it pins a generation the install has since replaced.

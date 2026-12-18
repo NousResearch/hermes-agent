@@ -147,6 +147,7 @@ def test_every_probe_launch_and_poll_share_one_15s_budget(mac, monkeypatch, tmp_
         now[0] += min(codesign_seconds, timeout)
 
     mac(run)
+    monkeypatch.setattr(cua_backend_daemon.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
     monkeypatch.setattr(cua_backend_daemon, "_validate_cua_driver_app_signature", codesign)
 
     assert cua_backend_daemon.ensure_standard_daemon_from_pinned_app(driver) is False

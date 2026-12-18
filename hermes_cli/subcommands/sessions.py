@@ -138,8 +138,8 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
         "sessions, so they back up everything a matching prune could delete")
     _flag(sessions_export, "--redact",
         help="Redact secrets (API keys, tokens, credentials) from exported content")
-    sessions_export.add_argument("--lineage", choices=["single", "logical"], default="single",
-        help="md/qmd only: export one row or its compression lineage")
+    sessions_export.add_argument("--lineage", choices=["single", "logical"], default="single", help="md/qmd only: export one row or its compression lineage")
+    sessions_export.add_argument("--publish", metavar="ADAPTER:DEST", help="With --reply: publish it after a preview showing who can read it and a y/N (e.g. folder:/srv/team-share)")
     _flag(sessions_export, "--delete-after-verified",
         help="md/qmd only: after verified single-session export, delete that session (needs --yes)")
     _flag(sessions_export, "--force", help="md/qmd only: overwrite an existing export file")

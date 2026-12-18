@@ -491,6 +491,8 @@ def _cmd_export(args, *, persistence=None):
         if _too_large():
             return 1
         return [_redact(to_legacy_export_dict(s)) for s in persistence.maintenance.export_all(None, **projection)]
+    if getattr(args, "publish", None):  # publishes one reply only, never a whole export
+        return _publish_reply(args, _collect_sessions)
     if reply:
         return _export_flat("reply", args, _collect_sessions)
     if getattr(args, "only", None):
@@ -517,6 +519,35 @@ def _render_reply(args, sessions):
     omitted = f"; {reply.attachments_omitted} attachment(s) left out" if reply.attachments_omitted else ""
     return render_reply(reply, args.format), (
         f"Exported reply {reply.number} of {reply.total} (redacted{omitted}) to {args.output}")
+
+
+def _publish_reply(args, collect):
+    """--reply N --publish ADAPTER:DEST: resolve the destination and its audience, preview the exact redacted
+    text, and deliver only after confirmation (--yes skips the question, never the preview)."""
+    from dataclasses import replace
+    from hermes_cli.session_export import render_reply, select_reply
+    from hermes_cli.session_export_publish import preview, resolve_destination, scrub_local_paths
+    if args.reply is None or not args.session_id or args.format not in ("jsonl", "md") or args.output:
+        print("--publish needs --reply N with --session-id, --format jsonl or md, and no OUTPUT.")
+        return 1
+    sessions = collect()
+    if isinstance(sessions, int):
+        return sessions
+    try:
+        reply = select_reply(sessions[0], args.reply)
+        destination = resolve_destination(args.publish, number=reply.number, suffix=args.format)
+    except ValueError as exc:
+        print(f"Error: {exc}")
+        return 1
+    text, paths = scrub_local_paths(reply.text)  # published text names no local path; preview == delivery
+    rendered = render_reply(replace(reply, text=text), args.format)
+    print(preview(destination, rendered, number=reply.number, total=reply.total,
+                  attachments=reply.attachments_omitted, paths=paths))
+    if not args.yes and (refused := _confirm_or_exit_code(
+            f"Publish this reply to {destination.location}? [y/N] ",
+            declined="Cancelled: nothing was published.")) is not None:
+        return refused
+    print(f"Published reply {reply.number} via {destination.adapter} to {destination.deliver(rendered)}")
 
 
 def _render_html(args, sessions):

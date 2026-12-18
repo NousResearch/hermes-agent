@@ -139,7 +139,8 @@ def _seed_three_turns(tmp_path, home_dir):
                 "name": "HIDDEN_TOOL", "arguments": json.dumps({"path": f"{home_dir}/notes.md"})}}]},
             {"role": "tool", "content": "HIDDEN_RESULT", "tool_call_id": "c1"},
             {"role": "assistant", "content": [
-                {"type": "text", "text": f"Summary of {home_dir}/notes.md: use {key}"},
+                {"type": "text", "text": f"Summary of {home_dir}/notes.md: use {key}. "
+                                         f'Also "{home_dir}/My Docs/plan v2.md", src/app and deploy.md.'},
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]},
             {"role": "user", "content": "NEIGHBOUR_Q3"}, {"role": "assistant", "content": "NEIGHBOUR_A3"})
     return key
@@ -173,3 +174,64 @@ def test_sessions_export_reply_shares_only_the_chosen_answer(monkeypatch, capsys
     assert exited.value.code == 1
     assert "this session has 3 turns" in capsys.readouterr().out
     assert not missing.exists()
+
+
+def test_sessions_export_publish_reply_previews_scope_and_cancel_sends_nothing(monkeypatch, capsys, tmp_path):
+    """--publish previews the destination, an estimated audience that honours a restrictive umask, and
+    exactly the text it then writes; a "no" leaves the recipient folder empty, a "yes" delivers only the
+    middle reply with no local path left in it."""
+    import builtins
+    import os
+    import hermes_cli.main as main_mod
+    home_dir = str(tmp_path / "userhome")
+    monkeypatch.setenv("HOME", home_dir)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    key = _seed_three_turns(tmp_path, home_dir)
+    recipient = tmp_path / "recipient-share"
+    recipient.mkdir(mode=0o755)
+    argv = ["hermes", "sessions", "export", "--session-id", "share-1", "--reply", "2", "--format", "md",
+            "--publish", f"folder:{recipient}"]
+    umask_readable = os.path.exists("/proc/self/status")
+    old_umask = os.umask(0o077)  # the test's own setup: the CLI under test only reads it
+    try:
+        for answer, published in (("n", False), ("y", True)):
+            monkeypatch.setattr(builtins, "input", lambda _prompt, a=answer: a)
+            monkeypatch.setattr(sys, "argv", argv)
+            try:
+                main_mod.main()
+            except SystemExit as exited:
+                assert exited.value.code in (0, None)
+            out = capsys.readouterr().out
+            assert "Estimate limits:" in out and "not exhaustive" in out
+            if umask_readable:  # read from /proc, never by setting the process umask
+                assert "Estimated reader: only account" in out and "file mode 0600" in out
+            else:
+                assert "Estimated reader: unknown" in out
+            files = list(recipient.iterdir())
+            assert len(files) == (1 if published else 0), out
+    finally:
+        os.umask(old_umask)
+    shared = files[0].read_text(encoding="utf-8")
+    assert files[0].stat().st_mode & 0o077 == 0  # the umask narrowed the file; nothing widened it
+    assert shared.rstrip("\n") in out  # the preview showed exactly what was written
+    assert shared.startswith("# Reply from Hermes") and "Summary of «path»: use " in shared
+    assert 'Also "«path»", «path» and «path».' in shared
+    for leaked in ("NEIGHBOUR", "HIDDEN", key, home_dir, "notes.md", "~/", "My Docs", "plan v2", "src/app",
+                   "deploy.md", "base64", "share-1"):
+        assert leaked not in shared
+
+
+def test_publish_scrubs_every_local_path_but_keeps_urls_and_prose():
+    from hermes_cli.session_export_publish import scrub_local_paths
+    text = ("See ~/notes/deploy.md, /etc/app/config.yaml, C:\\Users\\demo\\app.py, D:/data/x.csv, "
+            "\\\\server\\team\\plan.docx, file:///srv/x.txt, ./run.sh, ../lib/util.py and src/app/main.py. "
+            "Quoted: \"C:\\Program Files\\Demo App\\config.ini\", '~/My Docs/plan v2.md', `src/my module/x.py`. "
+            "Bare: src/app, lib/core, deploy.md. "
+            "Docs: https://example.com/a/b/c.html and/or TCP/IP, A/B, 24/7, $5/month, w/o, read/write, "
+            "Node.js, example.com, e.g. a@b.com, v1.2.3, it's 'quoted prose'.")
+    scrubbed, count = scrub_local_paths(text)
+    assert count == 15, scrubbed
+    assert scrubbed == ("See «path», «path», «path», «path», «path», «path», «path», «path» and «path». "
+                        "Quoted: \"«path»\", '«path»', `«path»`. Bare: «path», «path», «path». "
+                        "Docs: https://example.com/a/b/c.html and/or TCP/IP, A/B, 24/7, $5/month, w/o, read/write, "
+                        "Node.js, example.com, e.g. a@b.com, v1.2.3, it's 'quoted prose'.")

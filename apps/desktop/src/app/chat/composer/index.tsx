@@ -767,13 +767,15 @@ export function ChatBar({
   const exitQueuedEdit = (action: 'cancel' | 'save') => (action === 'cancel' || !blockPendingPaste()) && exitEdit(action)
 
   const blockEnter = (hasLivePayload: boolean) => {
-    if (sessionLoading || enterLocked(disabled, replyPaused)) {
-      // A draft hides the connection placeholder. Explain the refusal without queuing across a chat change.
+    const blockedByConnection = enterLocked(disabled, replyPaused)
+
+    if (blockedByConnection || sessionLoading) {
+      // A draft hides the connection placeholder, even when the chat is also loading.
       if (hasLivePayload) {
         notify({
           id: 'composer-send-blocked',
           title: t.settings.quickEntry.sendFailed,
-          message: sessionLoading ? t.assistant.thread.loadingSession : placeholder
+          message: blockedByConnection ? placeholder : t.assistant.thread.loadingSession
         })
       }
 

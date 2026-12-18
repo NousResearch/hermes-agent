@@ -37,6 +37,7 @@ export function useGoalPriority(storedSessionId: string, goalId: null | string) 
     }
 
     let live = true
+    const generations = generation
 
     const load = () => {
       if (pending.current) {
@@ -62,7 +63,7 @@ export function useGoalPriority(storedSessionId: string, goalId: null | string) 
 
     return () => {
       live = false
-      generation.current++
+      generations.current++
       window.removeEventListener('focus', load)
       unlisten()
     }

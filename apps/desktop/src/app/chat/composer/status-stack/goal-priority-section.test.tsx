@@ -34,7 +34,9 @@ const loaded: RankView = {
 }
 
 const titles = () =>
-  [...document.querySelectorAll('[data-goal-rank]')].map(el => el.querySelector('[data-goal-title]')?.textContent)
+  [...window.document.querySelectorAll('[data-goal-rank]')].map(
+    el => el.querySelector('[data-goal-title]')?.textContent
+  )
 
 async function mount() {
   render(
@@ -69,7 +71,7 @@ describe('GoalPrioritySection', () => {
     )
     await mount()
 
-    const taxes = document.querySelector<HTMLElement>('[data-goal-rank="g-tax"]')!
+    const taxes = window.document.querySelector<HTMLElement>('[data-goal-rank="g-tax"]')!
     taxes.focus()
     await act(async () => {
       fireEvent.keyDown(taxes, { altKey: true, key: 'Home' })
@@ -83,7 +85,7 @@ describe('GoalPrioritySection', () => {
     })
     await act(async () => move.resolve({ ...loaded, goals: [loaded.goals[3], ...loaded.goals.slice(0, 3)] }))
     expect(titles()).toEqual(['File taxes', 'Ship v2', 'Write docs'])
-    expect(document.activeElement?.getAttribute('data-goal-rank')).toBe('g-tax')
+    expect(window.document.activeElement?.getAttribute('data-goal-rank')).toBe('g-tax')
   })
 
   it('on a refused move paints the fresh group, keeping a title renamed in another process', async () => {
@@ -99,11 +101,11 @@ describe('GoalPrioritySection', () => {
     await mount()
 
     await act(async () => {
-      fireEvent.keyDown(document.querySelector('[data-goal-rank="g-tax"]')!, { altKey: true, key: 'ArrowUp' })
+      fireEvent.keyDown(window.document.querySelector('[data-goal-rank="g-tax"]')!, { altKey: true, key: 'ArrowUp' })
     })
 
     await waitFor(() => expect(titles()).toEqual(['Ship v2', 'Write the v2 docs', 'File taxes']))
-    expect(document.querySelector('[data-goal-priority-notice="reloaded"]')).not.toBeNull()
+    expect(window.document.querySelector('[data-goal-priority-notice="reloaded"]')).not.toBeNull()
   })
 
   it('when the write and the reload both fail, puts the old order back over the rows held now', async () => {
@@ -111,10 +113,10 @@ describe('GoalPrioritySection', () => {
     await mount()
 
     await act(async () => {
-      fireEvent.keyDown(document.querySelector('[data-goal-rank="g-docs"]')!, { altKey: true, key: 'ArrowDown' })
+      fireEvent.keyDown(window.document.querySelector('[data-goal-rank="g-docs"]')!, { altKey: true, key: 'ArrowDown' })
     })
 
-    await waitFor(() => expect(document.querySelector('[data-goal-priority-notice="failed"]')).not.toBeNull())
+    await waitFor(() => expect(window.document.querySelector('[data-goal-priority-notice="failed"]')).not.toBeNull())
     expect(titles()).toEqual(['Ship v2', 'Write docs', 'File taxes'])
   })
 })

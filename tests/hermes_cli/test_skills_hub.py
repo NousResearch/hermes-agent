@@ -493,7 +493,7 @@ def test_do_search_json_flag_emits_full_identifiers(capsys):
 # ---------------------------------------------------------------------------
 
 
-def _update_env(monkeypatch, tmp_path, *, edit_after_install: bool):
+def _update_env(monkeypatch, tmp_path, *, edit_after_install: bool, legacy_hash: bool = False):
     """Install a fake hub skill on disk, optionally edit it, and wire mocks.
 
     Returns (console_sink, installs_list).
@@ -501,14 +501,14 @@ def _update_env(monkeypatch, tmp_path, *, edit_after_install: bool):
     import hermes_cli.skills_hub as cli_hub
     import tools.skills_hub as hub
     import tools.skills_hub_install as hub_install
-    from tools.skills_guard import content_hash
+    from tools.skills_guard import content_hash, legacy_content_hash
 
     skills_dir = tmp_path / "skills"
     skill_dir = skills_dir / "category" / "hub-skill"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("# hub-skill\noriginal\n")
 
-    recorded = content_hash(skill_dir)
+    recorded = legacy_content_hash(skill_dir) if legacy_hash else content_hash(skill_dir)
     if edit_after_install:
         (skill_dir / "SKILL.md").write_text("# hub-skill\nuser edited\n")
 
@@ -568,6 +568,18 @@ def test_do_update_unmodified_skill_updates_normally(monkeypatch, tmp_path):
 
     assert installs == ["someone/hub-skill"]
     assert "Updated 1 skill(s)" in sink.getvalue()
+
+
+def test_do_update_accepts_a_lock_hash_from_before_the_framing_fix(monkeypatch, tmp_path):
+    """A pre-#172151 digest of an unchanged tree is not a local edit: the one-time reinstall
+    proceeds (and records the framed hash) instead of demanding --force."""
+    console, sink, installs = _update_env(
+        monkeypatch, tmp_path, edit_after_install=False, legacy_hash=True)
+
+    do_update(console=console)
+
+    assert installs == ["someone/hub-skill"]
+    assert "local edits" not in sink.getvalue()
 
 
 # ---------------------------------------------------------------------------

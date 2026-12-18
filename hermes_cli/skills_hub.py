@@ -1107,12 +1107,17 @@ def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> N
 def _has_local_edits(installed: dict) -> bool:
     """True when the on-disk content no longer matches the install-time hash."""
     from tools.skills_hub import SKILLS_DIR
-    from tools.skills_guard import content_hash
+    from tools.skills_guard import content_hash, legacy_content_hash
     recorded_hash = installed.get("content_hash", "")
     skill_path = SKILLS_DIR / installed.get("install_path", "")
     try:
-        return (bool(recorded_hash) and skill_path.is_dir()
-                and content_hash(skill_path) != recorded_hash)
+        if not recorded_hash or not skill_path.is_dir():
+            return False
+        if content_hash(skill_path) == recorded_hash:
+            return False
+        # A lock entry written before the digest framing fix (#172151) carries the legacy
+        # hash; an unchanged tree must still update (once) instead of reading as an edit.
+        return legacy_content_hash(skill_path) != recorded_hash
     except OSError:
         return False
 

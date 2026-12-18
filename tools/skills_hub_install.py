@@ -273,16 +273,22 @@ def bundle_content_hash(bundle: SkillBundle) -> str:
     carry backslashes, which changed both bytes and sort order and made every
     skill report ``update_available`` forever — normalize before hashing. The
     path is hashed too so swapping contents between two files changes the hash.
+    Path and content are length-prefixed, as on the disk side: the old
+    path + NUL + bytes records let a path prefix move into the previous file's
+    bytes without changing the digest (#172151).
 
     That function keys files by ``relative_to(...).as_posix()`` — forward slashes on every OS. See #62310.
     """
     h = hashlib.sha256()
     normalized = {rel_path.replace("\\", "/"): content for rel_path, content in bundle.files.items()}
     for rel_path in sorted(normalized):
-        h.update(rel_path.encode("utf-8"))
-        h.update(b"\x00")
+        rel_bytes = rel_path.encode("utf-8")
         content = normalized[rel_path]
-        h.update(content if isinstance(content, bytes) else content.encode("utf-8"))
+        content_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
+        h.update(len(rel_bytes).to_bytes(8, "big"))
+        h.update(rel_bytes)
+        h.update(len(content_bytes).to_bytes(8, "big"))
+        h.update(content_bytes)
     return f"sha256:{h.hexdigest()[:16]}"
 
 

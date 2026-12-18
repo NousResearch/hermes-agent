@@ -66,6 +66,8 @@ async def test_resume_bypasses_inprocess_and_note_routes(reserved, automation, m
 
     async def lose(authority, claimed, scope, recording):
         assert authority is owner and claimed is row and scope['execution_id'] == record['execution_id']
+        # No worker handle: the best-effort kill proves nothing, so the loss must see the worker exit.
+        assert scope['require_exit'] is True
         events.append('native unknown')
 
     monkeypatch.setattr('gateway.session_completion_notes.note_if_unviewed', note)

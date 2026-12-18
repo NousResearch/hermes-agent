@@ -259,6 +259,69 @@ def test_a_loss_with_a_readable_worker_still_settles_unheld(reserved):
     assert store.admissions.get(admission_id=claimed.admission_id).status == 'unknown'
 
 
+@pytest.mark.platforms('linux')
+def test_a_loss_with_no_worker_handle_holds_a_live_worker_until_it_exits(reserved):
+    """A failed reattach left the owner no handle, so its kill was best-effort (inspection may have
+    failed just then): a worker that inspection now reads as alive is held, not lost, and the turn
+    becomes discardable only once that worker has exited."""
+    store, epoch, claimed, child = reserved
+    scope = _reserve(store, epoch, claimed, child)
+    store.worker_executions.lose_reservation(epoch=epoch, admission_id=claimed.admission_id,
+                                             execution_id=scope.execution_id, generation=scope.generation,
+                                             require_exit=True)
+    (hold,) = store.worker_executions.detached_holds(epoch=epoch)
+    assert hold['execution_id'] == scope.execution_id
+    with pytest.raises(AuthorityRefusal, match='unknown_execution'):
+        store.admissions.resolve_unknown(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation)
+    child.stdin.close()
+    child.wait(timeout=5)
+    assert store.worker_executions.recheck_detached_hold(epoch=epoch, execution_id=scope.execution_id).status == 'dead'
+    assert store.worker_executions.detached_holds(epoch=epoch) == ()
+    store.admissions.resolve_unknown(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation)
+
+
+@pytest.mark.platforms('linux')
+def test_a_loss_with_no_worker_handle_and_an_exited_worker_settles_unheld(reserved):
+    store, epoch, claimed, child = reserved
+    scope = _reserve(store, epoch, claimed, child)
+    child.stdin.close()
+    child.wait(timeout=5)
+    store.worker_executions.lose_reservation(epoch=epoch, admission_id=claimed.admission_id,
+                                             execution_id=scope.execution_id, generation=scope.generation,
+                                             require_exit=True)
+    assert store.worker_executions.detached_holds(epoch=epoch) == ()
+    store.admissions.resolve_unknown(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation)
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.parametrize('unreadable', ['at-reservation', 'at-recovery', 'both', 'both-exited'])
+def test_an_unreadable_boot_id_holds_a_matching_worker(reserved, monkeypatch, unreadable):
+    """An unreadable boot ID proves neither a reboot nor the same boot: a matching live worker is held
+    (Discard refused) rather than treated as gone or as verified, and an exited one is still released."""
+    store, old, claimed, child = reserved
+    with monkeypatch.context() as boot:
+        if unreadable != 'at-recovery':
+            boot.setattr('hermes_cli.process_identity._live_boot_id', lambda: None)
+        _reserve(store, old, claimed, child)
+    if unreadable != 'at-reservation':
+        monkeypatch.setattr('hermes_cli.process_identity._live_boot_id', lambda: None)
+    if unreadable == 'both-exited':
+        child.stdin.close()
+        child.wait(timeout=5)
+    new = store.runtime.begin_epoch(instance_id='new')
+    store.admissions.recover(epoch=new)
+    assert store.worker_executions.detached_reservations(epoch=new) == ()
+    holds = store.worker_executions.detached_holds(epoch=new)
+    if unreadable == 'both-exited':
+        assert holds == ()
+        store.admissions.resolve_unknown(epoch=new, admission_id=claimed.admission_id, generation=claimed.generation)
+    else:
+        assert len(holds) == 1
+        with pytest.raises(AuthorityRefusal, match='unknown_execution'):
+            store.admissions.resolve_unknown(epoch=new, admission_id=claimed.admission_id,
+                                             generation=claimed.generation)
+
+
 def _grouped_claim(store, old, *payloads):
     admitted = [store.admissions.admit(epoch=old, principal_id='fixture', session_id='s', request_id=f'r{i}',
                                        payload=payload)[0] for i, payload in enumerate(payloads)]

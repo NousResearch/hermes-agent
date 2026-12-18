@@ -239,8 +239,11 @@ class WorkerExecutionRepository(WorkerSessionVerbs, WorkerCompressionRepository,
         """
         ...
 
-    def lose_reservation(self, *, epoch: AuthorityEpoch, admission_id: AdmissionId, execution_id: WorkerExecutionId, generation: ExecutionGeneration) -> None:
-        """Revoke a reserved worker whose process was lost (gateway/session_worker_reservation.py:296-317); ``epoch`` is the reservation's. In one write: epoch fence; the admission (``not_found``); not ``started`` under ``epoch`` at ``generation`` is ``stale_generation``; a missing worker or one at another generation or epoch is ``stale_generation``. The worker becomes terminal (read receipts compacted, children retired), the admission and every other started member of its execution (a grouped claim's head and siblings) ``unknown``, and the target's runtime revision moves by one."""
+    def lose_reservation(self, *, epoch: AuthorityEpoch, admission_id: AdmissionId, execution_id: WorkerExecutionId,
+                         generation: ExecutionGeneration, require_exit: bool = False) -> None:
+        """Revoke a reserved worker whose process was lost (gateway/session_worker_reservation.py:296-317); ``epoch`` is the reservation's. In one write: epoch fence; the admission (``not_found``); not ``started`` under ``epoch`` at ``generation`` is ``stale_generation``; a missing worker or one at another generation or epoch is ``stale_generation``. The worker becomes terminal (read receipts compacted, children retired), the admission and every other started member of its execution (a grouped claim's head and siblings) ``unknown``, and the target's runtime revision moves by one.
+
+        A detached worker's declaration is held instead of retired when its liveness cannot be verified, or, with ``require_exit`` (the owner has no handle on it, so a signal it sent proves nothing), while it is still verifiably alive: the hold's re-checks then reattach it or release it once it has exited."""
         ...
 
     def reserve_child(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, secret: str | WorkerDelegationPayload, profile_id: str, pid: int, birth: float, principal: str, max_concurrent_children: int, max_spawn_depth: int, refused: str | None = None) -> ChildReservation:

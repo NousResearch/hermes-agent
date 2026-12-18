@@ -155,7 +155,8 @@ class ReservationVerbs:
                     generation=generation, pid=pid, birth=birth, socket=detach_socket)
             return AdmissionWorkerScope(**scope, epoch=epoch)
 
-    def lose_reservation(self, *, epoch: AuthorityEpoch, admission_id: Any, execution_id: WorkerExecutionId, generation: ExecutionGeneration) -> None:
+    def lose_reservation(self, *, epoch: AuthorityEpoch, admission_id: Any, execution_id: WorkerExecutionId,
+                         generation: ExecutionGeneration, require_exit: bool = False) -> None:
         state = authority_state(self._backend, self._backend.scope)
         with state.transaction() as staged:
             authority = staged.authority

@@ -120,6 +120,9 @@ export function registerGitIpc(deps: GitIpcDeps) {
   ipcMain.handle('hermes:git:review:shipInfo', async (_event, repoPath) =>
     (await loadReviewOps()).reviewShipInfo(repoPath, resolveGhBinary(), resolveGitBinary())
   )
+  ipcMain.handle('hermes:git:review:inbox', async (_event, repoPath) =>
+    (await loadReviewOps()).reviewInbox(repoPath, resolveGhBinary(), resolveGitBinary())
+  )
   ipcMain.handle('hermes:git:review:prList', async (_event, repoPath, branches, numbers) =>
     (await loadReviewOps()).reviewPrList(repoPath, resolveGhBinary(), branches, numbers, resolveGitBinary())
   )

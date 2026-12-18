@@ -44,6 +44,7 @@ import { SidebarPanelLabel } from '../../shell/sidebar-label'
 import { PaneEmptyState, RightSidebarSectionHeader } from '../index'
 
 import { ReviewFileTree } from './file-tree'
+import { ReviewInbox } from './inbox'
 import { ReviewScopeRow } from './scope-row'
 import { ReviewShipBar } from './ship-bar'
 
@@ -160,6 +161,7 @@ export function ReviewPane() {
       {showChrome && (
         <>
           <ReviewPinnedChat />
+          <ReviewInbox />
           <ReviewScopeRow />
         </>
       )}

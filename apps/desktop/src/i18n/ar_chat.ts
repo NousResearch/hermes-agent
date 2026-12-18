@@ -1,3 +1,4 @@
+import { arReviewInbox } from './ar_review_inbox'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChat = {
@@ -384,6 +385,7 @@ export const arChat = {
       scopeLastTurn: 'آخر دور',
       pinnedTo: title => `مثبّت على ${title}`,
       pinnedToOtherChat: 'مثبّت على محادثة أخرى',
+      reviewInbox: arReviewInbox,
       readOnlyScope: 'عرض للقراءة فقط — التخزين المؤقت والاستعادة والإيداع تنطبق على غير المُودَع',
       commit: 'إيداع',
       commitAndPush: 'إيداع ودفع',

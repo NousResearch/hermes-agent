@@ -28,6 +28,9 @@ import { setSessionPinnedRemote } from '@/hermes'
 import { onConnectionScopeChange } from '@/lib/connection-scoped'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
+import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
+import { $portalCarriedSessions, $portalNoProjectPreviewSessions } from '@/store/portal-projects-carried'
+import { patchPortalSessionRows, portalSessionRows } from '@/store/portal-session-rows'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import {
   $connection,
@@ -166,7 +169,12 @@ function ownedByPinScope(row: SessionInfo): boolean {
 }
 
 function loadedSessionRows(): SessionInfo[] {
-  return [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get()].filter(ownedByPinScope)
+  return [
+    ...$sessions.get(),
+    ...$cronSessions.get(),
+    ...$messagingSessions.get(),
+    ...portalSessionRows()
+  ].filter(ownedByPinScope)
 }
 
 /**
@@ -257,6 +265,7 @@ function applyRowPinned(pinId: string, pinned: boolean, profile?: null | string,
   setSessions(patchRows)
   setCronSessions(patchRows)
   setMessagingSessions(patchRows)
+  patchPortalSessionRows(patchRows)
 }
 
 /** PATCH the flag, guarding reads against pages that predate the write. */
@@ -464,6 +473,13 @@ export function watchSessionPins(): void {
   $sessions.listen(reconcile)
   $cronSessions.listen(reconcile)
   $messagingSessions.listen(reconcile)
+  // The Portal sidebar renders these next to `$sessions`, and a chat past the
+  // page limit may live only here. A cache load is what makes its row resolvable,
+  // so it must re-run the push/pull passes.
+  $portalProjectSessions.listen(reconcile)
+  $portalNonExplicitShelfSessions.listen(reconcile)
+  $portalCarriedSessions.listen(reconcile)
+  $portalNoProjectPreviewSessions.listen(reconcile)
 }
 
 /**

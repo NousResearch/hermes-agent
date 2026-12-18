@@ -216,6 +216,27 @@ it('lets a newer header intent supersede a sidebar guard only for the same owner
   expect(result.current.rows).toEqual([])
 })
 
+it('supersedes a bare local write with an intent stamped for the ambient local owner', async () => {
+  vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  const bare = makeSessionInfo({ id: 'older-local', profile: 'default', title: 'Older local' })
+  const { result } = renderHook(() => useSimplifiedPinWrites('local', vi.fn()))
+
+  await act(async () => {
+    await result.current.setPinned(bare, true)
+  })
+  expect($simplifiedPinnedRows.get().size).toBe(1)
+
+  // A tab menu / tile header / Command Center unpin stamps the ambient tag
+  // (`local`) while the sidebar's untagged row keyed itself with `""`. The
+  // newer intent must supersede the retained row and its optimistic value.
+  act(() => $sessionPinWriteIntent.set({ connectionId: 'local', id: bare.id, profile: 'default', value: false }))
+
+  expect(result.current.value(bare)).toBeUndefined()
+  expect(result.current.rows).toEqual([])
+  expect($simplifiedPinnedRows.get().size).toBe(0)
+})
+
 it('keeps retained pins out of removed rows while allowing a failed removal to roll back', async () => {
   vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
   const remote = { ...row, id: 'removed-remote-pin', connection_id: 'gateway-b' }

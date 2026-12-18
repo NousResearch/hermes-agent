@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { HermesConnection } from '@/global'
 import type { SessionInfo } from '@/types/hermes'
 
-const patch = vi.fn<(id: string, pinned: boolean, profile?: null | string) => Promise<{ ok: boolean }>>(() =>
+const patch = vi.fn<(id: string, pinned: boolean, scope?: unknown) => Promise<{ ok: boolean }>>(() =>
   Promise.resolve({ ok: true })
 )
 
@@ -10,12 +11,22 @@ vi.mock('@/hermes', () => ({
   // The layout store reaches the profile store, which sets the request profile
   // at import time; this suite only cares about the pin call.
   setApiRequestProfile: () => {},
-  setSessionPinnedRemote: (id: string, pinned: boolean, profile?: null | string) => patch(id, pinned, profile)
+  setSessionPinnedRemote: (id: string, pinned: boolean, scope?: unknown) => patch(id, pinned, scope)
 }))
 
-import { $pinnedSessionIds } from '@/store/layout'
+import { simplifiedPins } from '@/app/chat/sidebar/simplified-session-model'
+import { $pinnedSessionIds, unpinSession } from '@/store/layout'
+import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
+import { $portalCarriedSessions, $portalNoProjectPreviewSessions } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $cronSessions, $messagingSessions, $sessions, applySessionTitle, touchSessionActivity } from '@/store/session'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessions,
+  applySessionTitle,
+  setConnection,
+  touchSessionActivity
+} from '@/store/session'
 
 import {
   $unconfirmedPinWrites,
@@ -43,6 +54,11 @@ beforeEach(() => {
   $cronSessions.set([])
   $messagingSessions.set([])
   $pinnedSessionIds.set([])
+  $portalProjectSessions.set({})
+  $portalNonExplicitShelfSessions.set({})
+  $portalCarriedSessions.set({})
+  $portalNoProjectPreviewSessions.set({})
+  setConnection(null)
   // The mirror/pending/unconfirmed maps are module-global, so one test's
   // bookkeeping would otherwise suppress the next test's PATCH (or fence out
   // its page). Same reset the gateway switch uses.
@@ -55,6 +71,11 @@ afterEach(() => {
   $cronSessions.set([])
   $messagingSessions.set([])
   $pinnedSessionIds.set([])
+  $portalProjectSessions.set({})
+  $portalNonExplicitShelfSessions.set({})
+  $portalCarriedSessions.set({})
+  $portalNoProjectPreviewSessions.set({})
+  setConnection(null)
 })
 
 describe('watchSessionPins', () => {
@@ -783,5 +804,90 @@ describe('watchSessionPins remote pull', () => {
     // The active profile's row is authoritative, so the pin is dropped.
     expect($pinnedSessionIds.get()).toEqual([])
     $activeGatewayProfile.set('default')
+  })
+})
+
+describe('Portal session caches', () => {
+  // A pinned chat that fell past the `$sessions` page limit: the Portal sidebar
+  // keeps rendering it from its own caches, which no `$sessions` page replaces.
+  const portalRow = () => row('portal-only', { pinned: true, profile: 'research' })
+
+  it('repaints every Portal cache on unpin so the chat never returns to Pinned', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const cached = portalRow()
+      $portalProjectSessions.set({
+        'owner::project': {
+          failed: false,
+          loading: false,
+          sessionCount: 1,
+          sessionIds: [cached.id],
+          sessions: [cached],
+          shelfSessions: [cached]
+        }
+      })
+      $portalNonExplicitShelfSessions.set({ owner: [cached] })
+      $portalCarriedSessions.set({
+        'owner\u0000portal-only': { agent: 'owner', carriedAt: 1, row: cached, tombstones: new Map() }
+      })
+      $portalNoProjectPreviewSessions.set({ owner: [cached] })
+      await flush()
+
+      // The pull adopts the cache's pin; now unpin it outside the sidebar.
+      expect($pinnedSessionIds.get()).toEqual(['portal-only'])
+      unpinSession('portal-only')
+      await flush()
+      expect(patch).toHaveBeenCalledWith('portal-only', false, 'research')
+
+      expect($portalProjectSessions.get()['owner::project'].sessions?.[0].pinned).toBe(false)
+      expect($portalProjectSessions.get()['owner::project'].shelfSessions?.[0].pinned).toBe(false)
+      expect($portalNonExplicitShelfSessions.get().owner[0].pinned).toBe(false)
+      expect(Object.values($portalCarriedSessions.get())[0].row.pinned).toBe(false)
+      expect($portalNoProjectPreviewSessions.get().owner[0].pinned).toBe(false)
+
+      // The 10 s guard lapses and an unrelated refresh reconciles the caches.
+      vi.advanceTimersByTime(11_000)
+      $sessions.set([row('unrelated')])
+      await flush()
+
+      expect($pinnedSessionIds.get()).toEqual([])
+      expect(
+        simplifiedPins($portalNoProjectPreviewSessions.get().owner, $pinnedSessionIds.get(), $unconfirmedPinWrites.get())
+      ).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resolves a Portal-only row owner for a non-sidebar unpin', async () => {
+    setConnection({
+      baseUrl: 'https://gw-b.example',
+      connectionId: 'gateway-b',
+      mode: 'remote',
+      profile: 'default',
+      token: 't',
+      wsUrl: 'ws://x'
+    } as unknown as HermesConnection)
+    $portalProjectSessions.set({
+      'owner::project': {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: ['older-portal'],
+        sessions: [row('older-portal', { connection_id: 'gateway-b', pinned: true, profile: 'research' })]
+      }
+    })
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['older-portal'])
+
+    unpinSession('older-portal')
+    await flush()
+
+    // Not the ambient active profile: the portal row names the owner to PATCH.
+    expect(patch).toHaveBeenCalledWith('older-portal', false, {
+      connectionId: 'gateway-b',
+      profile: 'research'
+    })
   })
 })

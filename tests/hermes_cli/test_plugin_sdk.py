@@ -241,11 +241,17 @@ def test_services_follow_the_profile_even_when_session_ids_match(
         )
 
     monkeypatch.setattr(auxiliary_client, "call_llm", complete)
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text("tts:\n  provider: example\n")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
     for owner, root in profiles.items():
         folder = root / "plugins" / "labels"
         folder.mkdir(parents=True)
         (root / "workspace").mkdir()
         (root / "config.yaml").write_text(
+            f"security:\n  website_blocklist:\n    enabled: true\n    domains: [{owner}.invalid]\n"
             f"plugins:\n  enabled: [labels]\n  isolation: {mode}\n  entries:\n    labels:\n      settings:\n        owner: {owner}\n"
         )
         (folder / "plugin.yaml").write_text(
@@ -273,6 +279,15 @@ def print_label(ctx: ToolCall, text: str) -> dict:
         pass
     else:
         raise AssertionError('undeclared secret read must raise ValueError')
+    assert services.policy.version(), 'release'
+    assert services.policy.is_managed('tts.provider'), 'leaf'
+    assert services.policy.is_managed('tts') and not services.policy.is_managed('tts.voice'), 'subtree'
+    block = services.policy.check_navigation('https://' + owner + '.invalid/')
+    assert block['error'] and block['rule'] == owner + '.invalid', block
+    assert services.policy.check_navigation('https://example.invalid/é')['url'].endswith('/%C3%A9')
+    assert services.redaction.redact_registered('plain') == 'plain'
+    path = services.media_dir('audio') / 'preview.wav'
+    assert services.policy.cache_path(str(path)) == '/root/.hermes/cache/generated/audio/preview.wav'
     clean = services.redaction.redact('https://example.invalid/?token=example-marker')
     assert 'example.invalid' in clean and 'example-marker' not in clean
     reply = services.llm.complete(

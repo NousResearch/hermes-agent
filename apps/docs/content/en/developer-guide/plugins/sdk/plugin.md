@@ -56,6 +56,21 @@ class LlmService(Protocol): ...
 LlmService.complete(messages: Sequence[Mapping[str, object]], *, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> str
 ```
 
+## NavigationDecision [#navigation-decision]
+
+A normalized navigation target or a refusal. Rule details accompany blocklist hits.
+
+`from hermes_sdk import NavigationDecision`
+
+```python
+class NavigationDecision(TypedDict):
+    url: str | None
+    error: str | None
+    host: str | None
+    rule: str | None
+    source: str | None
+```
+
 ## Plugin [#plugin]
 
 Export a module-level `plugin` to declare tools and event handlers.
@@ -325,6 +340,52 @@ Names to publish with the package, independent of current availability.
 Plugin.declarations() -> dict[str, list[str]]
 ```
 
+## PolicyService [#policy-service]
+
+Ask the owning host about policy without reading its configuration.
+
+`from hermes_sdk import PolicyService`
+
+```python
+class PolicyService(Protocol): ...
+```
+
+### PolicyService.version [#policy-service-version]
+
+The host release used for plugin compatibility checks.
+
+```python
+PolicyService.version() -> str
+```
+
+### PolicyService.is_managed [#policy-service-is-managed]
+
+Would replacing this dotted setting affect an operator pin?
+
+```python
+PolicyService.is_managed(key: str) -> bool
+```
+
+### PolicyService.check_navigation [#policy-service-check-navigation]
+
+Check token patterns, metadata endpoints and site rules for local browsing.
+
+This does not authorize server-side fetching or check redirect targets.
+
+```python
+PolicyService.check_navigation(url: str) -> NavigationDecision
+```
+
+See [`NavigationDecision`](./plugin.md#navigation-decision).
+
+### PolicyService.cache_path [#policy-service-cache-path]
+
+Translate an existing host cache path for the active terminal backend.
+
+```python
+PolicyService.cache_path(path: str) -> str
+```
+
 ## RedactionService [#redaction-service]
 
 Mask sensitive values before displaying or exporting text.
@@ -339,6 +400,14 @@ class RedactionService(Protocol): ...
 
 ```python
 RedactionService.redact(text: str) -> str
+```
+
+### RedactionService.redact_registered [#redaction-service-redact-registered]
+
+Mask only exact values registered for redaction in this profile.
+
+```python
+RedactionService.redact_registered(text: str) -> str
 ```
 
 ## SecretsService [#secrets-service]
@@ -370,9 +439,10 @@ class Services:
     secrets: SecretsService
     llm: LlmService
     redaction: RedactionService
+    policy: PolicyService
 ```
 
-See [`SettingsService`](./plugin.md#settings-service), [`SecretsService`](./plugin.md#secrets-service), [`LlmService`](./plugin.md#llm-service), [`RedactionService`](./plugin.md#redaction-service).
+See [`SettingsService`](./plugin.md#settings-service), [`SecretsService`](./plugin.md#secrets-service), [`LlmService`](./plugin.md#llm-service), [`RedactionService`](./plugin.md#redaction-service), [`PolicyService`](./plugin.md#policy-service).
 
 ### Services.has_provider [#services-has-provider]
 

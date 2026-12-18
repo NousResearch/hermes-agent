@@ -433,15 +433,20 @@ def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
             result = await asyncio.to_thread(scheduler.run_job, jobs['wake'],
                                              execution_id=admitted['request_id'].rsplit(':', 1)[-1])
             assert result[2] == 'agent done' and (owner.home / 'scripts' / 'wake.count').read_text() == ran
-            # Over a connection: an owner that does not affirm it reads forwarded output gets an
-            # ungated submission (it gates and ends the row itself); one that affirms gets none.
+            # Over a connection: an owner that does not affirm it reads forwarded output (an older
+            # owner, or a remote one that cannot see this firer's journal) gets an ungated submission
+            # (it gates and ends the row itself); one that affirms gets none.
             loop, legacy = asyncio.get_running_loop(), []
 
             class Connection:
                 async def rpc(self, method, **params):
+                    hidden = [m.rename(m.with_suffix('.hidden')) for m in
+                              (owner.home / 'cron' / 'admissions').glob('*.pregate')] if legacy == ['remote'] else []
                     answer = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
                         session_cron.operation(authority, method.split('.', 1)[1], params), loop))
-                    return {k: v for k, v in answer.items() if not (legacy and k == 'consumes_prepared')}
+                    for m in hidden:
+                        m.rename(m.with_suffix('.pregate'))
+                    return {k: v for k, v in answer.items() if not (legacy == [True] and k == 'consumes_prepared')}
 
             @asynccontextmanager
             async def connect(*_a, **_k):
@@ -449,6 +454,8 @@ def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
             monkeypatch.setattr(session_cron, 'owner_for_home', lambda home: None)
             monkeypatch.setattr(gateway_client, 'connect_gateway', connect)
             legacy.append(True)
+            await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
+            legacy[0] = 'remote'  # a current owner on another machine: it never sees our journal
             await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
             legacy.clear()
             await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)

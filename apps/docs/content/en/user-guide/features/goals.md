@@ -72,6 +72,10 @@ When the chat on screen is linked to a tracked goal that links other chats too, 
 
 Each link points at one chat by its exact id in the goal's own agent. If that chat was deleted, its row reads **Unavailable** and cannot be opened; Desktop never opens a different chat in its place, even one with the same title. `hermes goals show` marks it `unavailable (chat removed)` the same way.
 
+### Ranking goals in Desktop
+
+A chat linked to a tracked goal also shows **Priority · _parent goal_** (or **Top-level goals**) above the composer: that goal and its siblings in your order, with the linked goal marked **This chat**. Drag a row, or focus it and press Alt+↑ / Alt+↓ (Alt+Home / Alt+End for first / last), to rank it. The new order shows at once and is saved with the order you saw as its version, the same check as `hermes goals move --expect-order`. If another window or terminal reordered those goals first, nothing is saved: the list reloads the stored order with any titles renamed meanwhile, and says so, so you can make the move again. Retired siblings keep their place and stay hidden.
+
 ## Quick start
 
 ```

@@ -36,7 +36,7 @@ from agent.subagents.config import (
     _resolve_child_runtime,
     _subagent_auto_approve, _subagent_auto_deny,
 )
-from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
+from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch, _settle_refused_transcripts
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
     _build_child_system_prompt, _clean_error_text, _emit_parent_console, _quiet, _resolve_workspace_hint,
@@ -586,17 +586,6 @@ def _routes_for(task_list: list[dict[str, Any]], cfg: dict[str, Any], credential
     except ValueError as exc:
         return [], str(exc)
     return [route] * len(task_list), None
-
-
-def _settle_refused_transcripts(refused: list[dict[str, Any]], live_deleg_id: Optional[str], live_writers: list,
-                                live_home: Any) -> None:
-    from agent.subagents.live_log import update_manifest_statuses
-    for entry in refused:
-        _writer = live_writers[entry["task_index"]] if entry["task_index"] < len(live_writers) else None
-        if _writer is not None:
-            with _quiet("Live transcript finalize failed", exc_info=True):
-                _writer.finalize(entry)
-    update_manifest_statuses(live_deleg_id, refused, home=live_home, completed=False)
 
 
 def _oneshot_spawn_budget(parent_agent: Any, requested: int) -> Optional[str]:

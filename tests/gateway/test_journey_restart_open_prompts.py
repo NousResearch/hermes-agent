@@ -166,14 +166,25 @@ def test_restart_fences_open_prompts_and_never_reruns_work(tmp_path, restart):
             fenced = {}
             for kind, sid in before['sessions'].items():
                 snapshot = await call(ws, 'session.resume', session_id=sid)
-                assert snapshot['prompts'] == [], snapshot['prompts']
+                if restart == 'crash' and kind == 'clarify':
+                    assert len(snapshot['prompts']) == 1, snapshot['prompts']
+                    restored = snapshot['prompts'][0]
+                    assert restored['prompt_id'] == before['prompts'][kind]['prompt_id']
+                    assert restored['restored'] is True
+                    assert restored['choices'] == before['prompts'][kind]['choices']
+                else:
+                    assert snapshot['prompts'] == [], snapshot['prompts']
                 fenced[kind] = await answer(ws, sid, before['prompts'][kind])
                 if restart == 'crash':
                     lost = [r for r in snapshot['pending'] if r['status'] == 'unknown']
                     assert [r['input_id'] for r in lost] == [ASK[kind]], snapshot['pending']
                     queued = [r['input_id'] for r in snapshot['pending'] if r['status'] == 'queued']
                     assert queued == list(FOLLOWERS[kind]), snapshot['pending']
-            assert fenced == {'approval': 'stale_generation', 'clarify': 'stale_generation'}, fenced
+            if restart == 'graceful':
+                assert fenced == {'approval': 'stale_generation', 'clarify': 'stale_generation'}, fenced
+            else:
+                assert fenced['approval'] == 'stale_epoch', fenced
+                assert fenced['clarify'] == {'status': 'resolved', 'prompt_id': before['prompts']['clarify']['prompt_id']}, fenced
             if restart == 'crash':
                 # Unknown work holds the FIFO: nothing ran behind it before the operator decides.
                 assert not any(mentioned(name) for names in FOLLOWERS.values() for name in names)
@@ -184,7 +195,11 @@ def test_restart_fences_open_prompts_and_never_reruns_work(tmp_path, restart):
                                execution_generation=lost['execution_generation'])
             await until(lambda: all(r['status'] == 'terminal' for r in admissions().values()))
             late = {kind: await answer(ws, sid, before['prompts'][kind]) for kind, sid in before['sessions'].items()}
-            assert late == {'approval': 'stale_generation', 'clarify': 'stale_generation'}, late
+            if restart == 'graceful':
+                assert late == {'approval': 'stale_generation', 'clarify': 'stale_generation'}, late
+            else:
+                assert late['approval'] == 'stale_epoch', late
+                assert late['clarify'] == {'status': 'already_resolved', 'prompt_id': before['prompts']['clarify']['prompt_id']}, late
             # Receipt identity survives the restart and the grouped settlement: a retry of each
             # follower returns its original admission, never a new turn.
             for kind, sid in before['sessions'].items():
@@ -212,13 +227,17 @@ def test_restart_fences_open_prompts_and_never_reruns_work(tmp_path, restart):
             assert reached(ASK[kind]) == 1, [r['text'] for r in peer.requests]
             # One recovery pop: both followers reach the model once, together, in FIFO order, and
             # never also as turns of their own.
+            expected_batch = (
+                f"{BATCH[kind]}\n\n(Reply to your question: Pick a color)\nBLUE"
+                if restart == 'crash' and kind == 'clarify' else BATCH[kind]
+            )
             carrying = [r for r in peer.requests if any(name in r['text'] for name in names)]
-            assert [r['text'] for r in carrying] == [BATCH[kind]], [r['text'] for r in peer.requests]
-            assert carrying[0]['users'] == [ASK[kind], BATCH[kind]], carrying[0]['users']
+            assert [r['text'] for r in carrying] == [expected_batch], [r['text'] for r in peer.requests]
+            assert carrying[0]['users'] == [ASK[kind], expected_batch], carrying[0]['users']
             assert not carrying[0]['after_tool']
             assert not any(r['after_tool'] and r['text'] == ASK[kind] for r in peer.requests), 'gated tool resumed'
             history = json.dumps(final[kind]['messages'])
-            assert json.dumps('ACK_' + BATCH[kind])[1:-1] in history, history[-2000:]
+            assert json.dumps('ACK_' + expected_batch)[1:-1] in history, history[-2000:]
             assert final[kind]['prompts'] == []
             # Each follower keeps its own row and settles on it; together they were one execution,
             # never the lost turn's.

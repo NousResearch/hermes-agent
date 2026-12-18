@@ -1461,6 +1461,12 @@ gateway:
   # its stack; "raise" fails the call (CI / development). Off by default.
   # sessiondb_loop_guard: off
 
+  # Linux only: let a managed-worker turn (a Kanban task, a gateway.managed_workers
+  # session) keep running through a gateway stop or restart; the next gateway of
+  # this profile reattaches it. Under systemd it needs the user's session bus
+  # (`loginctl enable-linger <user>` for a system-level unit). Off by default.
+  # detached_workers: false
+
   # Platforms whose messages to the default profile's bot must match one of
   # gateway.profile_routes: no match, no multiplexing or a routing error refuses
   # the message instead of running it in the default profile. Off by default.

@@ -431,7 +431,8 @@ function seedSubmitTurn(
     // and the settle paths clear it as before. `??` on our side too:
     // a queued send that loses the settle race against a still-live
     // turn must not restart that turn's clock.
-    turnStartedAt: state.turnStartedAt ?? enteredAt
+    turnStartedAt: state.turnStartedAt ?? enteredAt,
+    submittedTurnAt: enteredAt
   }
 }
 

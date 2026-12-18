@@ -152,9 +152,11 @@ def test_dispatch_then_prune(backend, scope_a, monkeypatch):
            for i in range(60)]
     task = {k: record[k] for k in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch",
                                    "task_indexes", "task_transcripts", "scope_id", "user_id", "user_name") if k in record}
-    task["owner_cwd"] = os.getcwd()
 
     def verb(c):
+        assert record["_registration_id"]
+        task["registration_id"] = record["_registration_id"]
+        task["owner_cwd"] = os.getcwd()
         c.record_delegation_dispatch(
             delegation_id="d-new", origin_session="agent:main:cli", origin_ui_session_id="ui-9", parent_session_id="p-9",
             dispatched_at=NOW - 1, owner=OwnerStamp(pid=LIVE_PID, started_at=LIVE_STARTED), task=task,
@@ -402,8 +404,9 @@ def test_orphan_sweep_takes_owners_as_data_and_skips_rows_changed_since_the_read
     dead = frozenset(o for o in coord.list_orphan_completion_owners(now=NOW) if o.pid == DEAD_PID)
     assert dead == {RecordedOwner(pid=DEAD_PID, started_at=11)}
     assert coord.claim_delivery(delegation_id="b", claim_id="consumer") is True  # claimed after the owner read
-    coord.record_delegation_dispatch(delegation_id="c", origin_session="k", origin_ui_session_id="", parent_session_id=None,
-                                     dispatched_at=NOW, owner=OwnerStamp(pid=LIVE_PID, started_at=1), task={})
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        conn.execute("UPDATE async_delegations SET owner_pid=?, owner_started_at=? WHERE delegation_id='c'",
+                     (LIVE_PID, LIVE_STARTED))
     _forbid_probes_and_connections(monkeypatch)
     offered = coord.sweep_orphaned_completions(now=NOW, dead_owners=dead)
     monkeypatch.undo()
@@ -445,7 +448,7 @@ LEDGER_WRITES: dict[str, Callable[[Any], Any]] = {
     "drop_delivery": lambda c: c.drop_delivery(delegation_id="a", claim_id="x"),
     "complete_delivery": lambda c: c.complete_delivery(delegation_id="a", claim_id="x"),
     "reopen_admitted_completion": lambda c: c.reopen_admitted_completion(delegation_id="a"),
-    "delete_unscheduled_delegation": lambda c: c.delete_unscheduled_delegation(delegation_id="a"),
+    "delete_unscheduled_delegation": lambda c: c.delete_unscheduled_delegation(delegation_id="a", registration_id="r"),
 }
 LEDGER_READS: dict[str, Callable[[Any], Any]] = {
     "get_delegation": lambda c: c.get_delegation(delegation_id="a"),

@@ -39,7 +39,7 @@ from hermes_constants import get_default_hermes_root, get_hermes_home, profile_n
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin
 from sqlite_support import read_only_db_uri
-from hermes_cli.config_backend import drop_other_access
+from hermes_cli.config_backend import drop_other_access, nixos_manages_config_mode
 from utils import (
     atomic_replace, mkstemp_beside, preserve_file_mode, preserve_file_owner, restore_file_mode,
     restore_file_owner,
@@ -408,6 +408,9 @@ def _restore_snapshot_entry(rel: str, src: Path, dst: Path) -> bool:
             if not _restore_auth_json(src, dst):
                 logger.error("Failed to restore %s safely", rel)
                 return False
+        elif nixos_manages_config_mode(dst) and dst.is_file():
+            # Activation owns the live mode; the snapshot may predate sharing.
+            shutil.copyfile(src, dst)
         else:
             shutil.copy2(src, dst)
             if dst.name == "config.yaml":  # the snapshot copy carries the mode it was taken with

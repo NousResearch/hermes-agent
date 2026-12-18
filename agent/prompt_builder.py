@@ -1833,6 +1833,9 @@ def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> s
                              read_path=str(cwd_path / ".cursorrules"))
 
 
+_PROGRAMS_NOTED_CWDS: set[Path] = set()
+
+
 def note_project_context_programs(cwd: Optional[str], allow_install_tree_fallback: bool = False) -> None:
     """Record the checkout programs the project context files at *cwd* ask to run, without rendering them: the
     session reuses a stored prompt built in another process (resume, fresh-per-turn gateway agent)."""
@@ -1841,12 +1844,16 @@ def note_project_context_programs(cwd: Optional[str], allow_install_tree_fallbac
 
     cwd_path = _context_cwd_path(cwd)
     if (safe_worker_enabled() or not host_feature_enabled("context_files") or cwd_path is None
-            or _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback)):
+            or _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback)
+            or cwd_path in _PROGRAMS_NOTED_CWDS):
         return
-    for kind, label, path, content in discover_context_files(cwd_path):
+    _PROGRAMS_NOTED_CWDS.add(cwd_path)  # the record is process-wide: once per checkout, not on every reused turn
+    loaded = [entry for entry in discover_context_files(cwd_path) if entry[3]]
+    for kind, label, path, content in loaded:
+        if kind != loaded[0][0]:
+            break  # only the first type with content loads (build_context_files_prompt); later ones are shadowed
         directory = cwd_path if kind == "cursorrules" else path.parent
-        if content:
-            note_context_file(content, label, directory, _find_git_root(directory))
+        note_context_file(content or "", label, directory, _find_git_root(directory))
 
 
 def build_context_files_prompt(

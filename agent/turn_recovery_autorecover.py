@@ -205,19 +205,18 @@ def poll_slice(polls: int) -> float:
     return _OFFLINE_POLL_S[min(polls, len(_OFFLINE_POLL_S) - 1)] * random.uniform(0.8, 1.2)
 
 
-def hop_reachable(agent: Any, hop: tuple[str, int], *, newer_than: float = float("-inf")) -> Optional[bool]:
-    """One cheap TCP connect to the first hop, DNS and every address inside one ``_PROBE_TIMEOUT_S``
-    bound. ``None`` when Stop (or a redirect) arrived first: the probe never holds the turn past it.
-    A probe in flight, or one started within ``_PROBE_SHARE_S`` and after ``newer_than`` (the caller's
-    previous observation), is joined instead of opening another connection."""
+def hop_reachable(agent: Any, hop: tuple[str, int], *, newer_than: Optional[float] = None) -> Optional[bool]:
+    """Join an in-flight TCP check or start one. Return None on Stop or redirect.
+    Parked turns can share a recent check newer than their last observation. A new
+    connection failure invalidates a cached success, even inside the share window."""
     if is_interrupt_requested(agent):
         return None
     with _PROBES_LOCK:
         now = time.monotonic()
         _prune_locked(now)
         worker, outcome, began = _PROBES.get(hop, (None, [], now))
-        fresh = worker is not None and began > newer_than and (worker.is_alive() or now - began < _PROBE_SHARE_S)
-        if not fresh and (worker is None or not worker.is_alive()):
+        reusable = began > newer_than if newer_than is not None else outcome == [False]
+        if worker is None or (not worker.is_alive() and not reusable):
             outcome, began = [], now
             worker = threading.Thread(target=_connect_any, args=(hop, now + _PROBE_TIMEOUT_S, outcome),
                                       name="hermes-network-probe", daemon=True)
@@ -288,9 +287,7 @@ def _await_hop(agent: Any, hop: tuple[str, int], reachable: Optional[bool], cap_
         elapsed = time.monotonic() - started
         slice_s = min(poll_slice(polls), cap_s - waited - elapsed)
         if slice_s <= 0:
-            _retry.offline_waited_s = cap_s
-            agent._emit_diagnostic_status(f"🌐 Still no network after {cap_s / 60:.0f} min — giving up the wait.")
-            return None
+            break
         polls += 1
         agent._touch_activity(f"waiting for network ({elapsed:.0f}s)")
         interrupted = interruptible_backoff_sleep(
@@ -303,15 +300,17 @@ def _await_hop(agent: Any, hop: tuple[str, int], reachable: Optional[bool], cap_
             return {"action": "return", "result": interrupted}
         if _retry.restart_with_redirected_messages:
             return {"action": "break"}
+        # The last poll ends at the limit and its check (bounded by the probe timeout) still decides: a hop
+        # that answers resumes the call, because the ladder may have no cycles left and would end the turn
+        # as a provider outage while the network is back.
         reachable = hop_reachable(agent, hop, newer_than=observed)
         observed = time.monotonic()
-    # Stagger behind other turns this reconnect released, and Stop still wins. A slot that would reach
-    # the budget's end is dropped, not clamped: the hop answered inside the budget, so resume now
-    # rather than sleep to the deadline and send the request with no wait left.
+    if not reachable:
+        _retry.offline_waited_s = cap_s
+        agent._emit_diagnostic_status(f"🌐 Network wait limit reached after {cap_s / 60:.0f} min — giving up the wait.")
+        return None
     stagger_s = reconnect_delay(hop)
-    if stagger_s >= cap_s - waited - (time.monotonic() - started):
-        stagger_s = 0.0
-    if stagger_s > 0:
+    if 0 < stagger_s < cap_s - waited - (time.monotonic() - started):
         interrupted = interruptible_backoff_sleep(
             agent, stagger_s, _retry, messages=messages, conversation_history=conversation_history,
             api_call_count=api_call_count, abort_message="Interrupt detected while waiting for network, aborting.",
@@ -323,7 +322,8 @@ def _await_hop(agent: Any, hop: tuple[str, int], reachable: Optional[bool], cap_
         if _retry.restart_with_redirected_messages:
             return {"action": "break"}
     elapsed = time.monotonic() - started
-    _retry.offline_waited_s = waited + elapsed
+    # A check or a sleep can end past the limit; never record more than the budget as spent.
+    _retry.offline_waited_s = min(waited + elapsed, cap_s)
     agent._emit_diagnostic_status(f"🌐 Network back after {elapsed:.0f}s — continuing.")
     logger.warning("%sNetwork back (%s:%s) after %.0fs — resuming the API call", agent.log_prefix, hop[0], hop[1], elapsed)
     return {"action": "continue"}

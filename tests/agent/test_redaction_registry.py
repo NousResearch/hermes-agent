@@ -48,7 +48,9 @@ def test_unregistered_format_passes_through():
 
 
 def test_registered_pattern_masks_token():
+    assert not redact_mod.contains_secret_prefix(NVAPI_KEY)
     assert register_redaction_patterns([NVAPI_PATTERN], source="test") == 1
+    assert redact_mod.contains_secret_prefix(f"key={NVAPI_KEY}")
     out = redact_sensitive_text(f"connect failed: {NVAPI_KEY}", force=True)
     assert NVAPI_KEY not in out
     # Head/tail mask preserved for debuggability (same rule as built-ins).

@@ -165,9 +165,8 @@ class DelegationRoute:
 
 @dataclass(frozen=True, slots=True)
 class GaveUpCompletion:
-    """The one failed completion a give-up records, built outside the store from the unit's :class:`DelegationRoute`: inserted (never replacing a row) only while the unit row still has ``unit_updated_at``. ``event`` and ``result`` are caller-redacted; the row's id is ``event["delegation_id"]``."""
+    """The one failed completion a give-up records, built outside the store from the :class:`DelegationRoute` of the ``unit_id`` passed to ``give_up_auto_resume``: inserted only while that unit row still has ``unit_updated_at``, and never replacing a row (an occupied report ID raises ``AuthorityRefusal("admission_conflict")`` and writes nothing). ``event`` and ``result`` are caller-redacted; the row's id is ``event["delegation_id"]``."""
 
-    unit_id: DelegationId
     unit_updated_at: float
     event: Mapping[str, JsonValue]
     result: Mapping[str, JsonValue]
@@ -285,11 +284,12 @@ class SubagentLedger(Protocol):
         """Only the automatic claim by ``owner_pid`` at ``claimed_at`` may settle; cancelled and transient refusals refund only the attempt count on stopped or superseded rows. For a continue refused before anything ran: ``cancelled`` and ``transient`` store ``auto_attempts`` ``attempts`` (``transient`` also ``auto_note``), ``permanent`` stores ``auto_off`` and ``auto_note``; ``auto_claim`` removed; a row ``claimed`` by ``owner_pid`` returns to ``resumable``. ``updated_at`` does not move."""
         ...
 
-    def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion],
-                            missing_unit_id: Optional[DelegationId] = None, now: Optional[float] = None) -> GiveUpOutcome:
-        """Settle only the promise for the observed unit. With a completion, mark the child and insert its
-        pending failure atomically; an occupied report ID raises ``AuthorityRefusal("admission_conflict")``.
-        Without one, mark only if ``missing_unit_id`` is still absent (None for a child without a unit)."""
+    def give_up_auto_resume(self, *, subagent_id: str, reason: str, unit_id: Optional[DelegationId],
+                            completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
+        """Settle only the promise for ``unit_id``, the unit the caller observed on the record (None for a child
+        without a unit). With a completion built from that unit's row, mark the child and insert its pending failure
+        atomically; an occupied report ID raises ``AuthorityRefusal("admission_conflict")``. Without one, mark only
+        if the unit row is still absent."""
         ...
 
     def supersede_subagents_for_session(self, *, note: str, session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "", promised_only: bool = False) -> int:

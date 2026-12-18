@@ -359,13 +359,12 @@ class SubagentRecords:
         document.pop("auto_claim", None)
         row["state"] = S.RESUMABLE.value
 
-    def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion],
-                            missing_unit_id: Optional[DelegationId] = None, now: Optional[float] = None) -> GiveUpOutcome:
+    def give_up_auto_resume(self, *, subagent_id: str, reason: str, unit_id: Optional[DelegationId],
+                            completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
         at = time.time() if now is None else now
         row = self._row(subagent_id)
         if row is None or row["state"] not in (S.RESUMABLE, S.EXPIRED) or not _owed(row):
             return GiveUpOutcome.NOT_OWED
-        unit_id = completion.unit_id if completion else missing_unit_id
         if row["document"].get("unit_id") != unit_id:
             return GiveUpOutcome.NOT_OWED
         unit = self._table("async_delegations").get(unit_id) if unit_id is not None else None

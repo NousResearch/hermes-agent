@@ -477,20 +477,21 @@ def _give_up(record: dict[str, Any], reason: str) -> bool:
     from persistence.authority.subagents import GaveUpCompletion, GiveUpOutcome
     from agent.subagents.background import redact_child_result, redact_completion_event
     sid, unit_id = record["subagent_id"], record.get("unit_id")
+    observed = DelegationId(str(unit_id)) if unit_id else None
 
     def do(ledger):
         for _ in range(_ROUTE_TRIES):  # the completion is built from the unit row the write finds unchanged
-            row = _route_row(ledger.get_delegation_route(delegation_id=str(unit_id))) if unit_id else None
+            row = _route_row(ledger.get_delegation_route(delegation_id=observed)) if observed else None
             evt, completion = None, None
             if row is not None:
                 evt, result = _gave_up_completion(record, reason, row)
                 completion = GaveUpCompletion(
-                    unit_id=DelegationId(str(unit_id)), unit_updated_at=row["updated_at"],
-                    event=redact_completion_event(evt), result=redact_child_result(result), owner_pid=os.getpid(),
+                    unit_updated_at=row["updated_at"], event=redact_completion_event(evt),
+                    result=redact_child_result(result), owner_pid=os.getpid(),
                     owner_started_at=get_process_start_time(os.getpid()))
             outcome = ledger.give_up_auto_resume(
                 subagent_id=sid, reason=reason if completion else f"{reason}; no completion route",
-                completion=completion, missing_unit_id=unit_id if row is None else None)
+                unit_id=observed, completion=completion)
             if outcome == GiveUpOutcome.RECORDED:
                 return evt
             if outcome == GiveUpOutcome.NO_ROUTE:

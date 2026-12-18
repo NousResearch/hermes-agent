@@ -46,6 +46,28 @@ class MemoPins(list):
     __slots__ = ("owner_id", "touched")
 
 
+# Exact ordered fingerprints: immutable strings compare by value so rebuilding the same
+# wire-only prompt or stripped row hits the memo. Python caches each string's hash.
+# Pins reference the same strings as the key for retained-byte accounting and release.
+# Floats use repr; containers preserve order because str(shadow) depends on it.
+
+
+def message_fingerprint(value: Any, pins: list) -> Any:
+    if value is None or value is True or value is False:
+        return value
+    t = type(value)
+    if t is str:
+        pins.append(value)
+        return ("s", value)
+    if t is int or t is float:  # floats by repr: 0.0 == -0.0 (same hash) yet they render apart
+        return ("n", t.__name__, repr(value) if t is float else value)
+    if t is dict:
+        return ("d", tuple((message_fingerprint(k, pins), message_fingerprint(v, pins)) for k, v in value.items()))
+    if t is list or t is tuple:
+        return ("l" if t is list else "t", tuple(message_fingerprint(v, pins) for v in value))
+    raise ValueError("unfingerprintable message value")
+
+
 def lookup_message_tokens(key: Any) -> tuple[list, int, int] | None:
     """Return the entry for ``key`` (or None), marking it most recently used.
 
@@ -74,8 +96,11 @@ def remember_message_tokens(key: Any, entry: tuple[MemoPins, int, int]) -> None:
         return  # one message larger than the whole budget is recomputed, never allowed to flush the memo
     # Request-only strings (e.g. an ephemeral prompt) never enter session history.
     # Don't keep the agent alive. ID reuse could only cause an extra cache miss.
-    from agent.subagent_lifecycle import get_active_subagent_parent
-    owner = get_active_subagent_parent()
+    # A bound turn always has lifecycle loaded. Avoid starting its machinery
+    # just to estimate a transcript in a fresh process.
+    lifecycle = sys.modules.get("agent.subagent_lifecycle")
+    current = getattr(lifecycle, "get_active_subagent_parent", None)
+    owner = current() if current else None
     entry[0].owner_id = id(owner) if owner is not None else None
     cache = _MSG_TOKENS_CACHE
     now = _clock()
@@ -100,8 +125,8 @@ def retained_bytes() -> int:
     return _retained_bytes
 
 
-def _long_string_ids(messages: Any) -> set[int]:
-    ids: set[int] = set()
+def _long_strings(messages: Any) -> set[str]:
+    strings: set[str] = set()
     stack = [messages]
     while stack:
         value = stack.pop()
@@ -110,8 +135,8 @@ def _long_string_ids(messages: Any) -> set[int]:
         elif type(value) is list or type(value) is tuple:
             stack.extend(value)
         elif type(value) is str and len(value) > 64:  # short values ("assistant", tool names) are shared
-            ids.add(id(value))
-    return ids
+            strings.add(value)
+    return strings
 
 
 def forget_message_token_memo(messages: Any, *, keep: Any = None, owner: Any = None) -> int:
@@ -121,16 +146,16 @@ def forget_message_token_memo(messages: Any, *, keep: Any = None, owner: Any = N
     Eviction never changes an estimate: a later lookup recomputes the same value.
     """
     global _retained_bytes
-    owned = _long_string_ids(messages)
+    owned = _long_strings(messages)
     if owned and keep is not None:
-        owned -= _long_string_ids(keep)
+        owned -= _long_strings(keep)
     owner_id = id(owner) if owner is not None else None
     if not owned and owner_id is None:
         return 0
     with _lock:
         stale = [key for key, (pins, _text, _images) in list(_MSG_TOKENS_CACHE.items())
                  if (owner_id is not None and pins.owner_id == owner_id)
-                 or (owned and any(id(pin) in owned for pin in pins))]
+                 or (owned and (owner_id is None or pins.owner_id is None) and any(pin in owned for pin in pins))]
         for key in stale:
             _retained_bytes -= _entry_bytes(_MSG_TOKENS_CACHE.pop(key))
     return len(stale)

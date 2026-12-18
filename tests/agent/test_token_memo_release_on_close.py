@@ -128,13 +128,14 @@ def test_equal_request_only_prompts_share_one_entry_until_their_agent_retires():
     for retire in (AIAgent.release_clients, AIAgent.close):
         history = [{"role": "user", "content": "restored before the turn " * 100}]
         estimate_messages_tokens_rough(history)
-        agent = _closing_agent(history)
+        agent = _closing_agent([{"role": "user", "content": history[0]["content"].encode().decode()}])
         other = _closing_agent([])
         prefix = "system prompt " * 500
         with bind_subagent_parent(other):
             unrelated = prefix + "other"
             estimate_messages_tokens_rough([{"role": "system", "content": unrelated}])
         with bind_subagent_parent(agent):
+            estimate_messages_tokens_rough(agent._session_messages)
             copies = [prefix + "ephemeral" for _ in range(5)]
             costs = {estimate_messages_tokens_rough([{"role": "system", "content": s}]) for s in copies}
         assert len(costs) == 1
@@ -145,3 +146,25 @@ def test_equal_request_only_prompts_share_one_entry_until_their_agent_retires():
         assert id(history[0]["content"]) not in _pinned_ids()
         assert id(unrelated) in _pinned_ids()
         other.close()
+
+
+def test_estimate_tracks_new_provider_carrier_declarations(monkeypatch):
+    import json
+
+    import providers
+    from providers.base import ProviderProfile
+
+    rows = [{"role": "assistant", "content": "ok", "test_memo_blob": "x" * 10000}]
+    before = estimate_messages_tokens_rough(rows)
+    # Isolate registration in this test's home layer, not the global provider list.
+    layer = providers._home_layer()
+    monkeypatch.setattr(layer, "registry", dict(layer.registry))
+    token = providers._REGISTRATION_TARGET.set(layer)
+    try:
+        providers.register_provider(ProviderProfile(name="memo-test", base_url="https://example.invalid",
+                                                    message_carrier_opaque="test_memo_blob"))
+    finally:
+        providers._REGISTRATION_TARGET.reset(token)
+    warm = estimate_messages_tokens_rough(json.loads(json.dumps(rows)))
+    _MSG_TOKENS_CACHE.clear()
+    assert warm == estimate_messages_tokens_rough(rows) < before

@@ -14,6 +14,11 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from tools.connectors.gateway.client import ConnectorClient
+from tools.connectors.gateway.errors import ToolGatewayError
+from tools.connectors.gateway.merge import PlannedCall
+from tools.connectors.managed import portal_accounts
+
 DRIVE = "googledrive"
 OBJECT_KINDS = ("file", "folder")
 # Drive ids are URL-safe base64-ish tokens; anything else could escape the folder query below.
@@ -47,19 +52,12 @@ def check_object_ref(connector: str, kind: str, object_id: str) -> None:
 
 
 def _connector_client(client: Any) -> Any:
-    if client is not None:
-        return client
-    from tools.connectors.gateway.client import ConnectorClient
-
-    return ConnectorClient()
+    return client if client is not None else ConnectorClient()
 
 
 def resolve_account(connector: str, account: Optional[str], *, accounts: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
     """The viewer's connected account to attach with: named by alias, label or id, or the only one there is."""
     if accounts is None:
-        from tools.connectors.gateway.errors import ToolGatewayError
-        from tools.connectors.managed import portal_accounts
-
         try:
             accounts = portal_accounts()
         except ToolGatewayError as exc:
@@ -79,8 +77,6 @@ def resolve_account(connector: str, account: Optional[str], *, accounts: Optiona
 
 
 def _account_for_viewer(client: Any, connection_id: str) -> dict[str, Any]:
-    from tools.connectors.gateway.errors import ToolGatewayError
-
     try:
         row = client.account_status(connection_id)
     except ToolGatewayError as exc:
@@ -128,9 +124,6 @@ def _render(kind: str, data: Any) -> str:
 
 def read_source(connector: str, connection_id: str, kind: str, object_id: str, *, client: Any = None) -> SourceRead:
     """Read the named object now, as the viewer, through the attaching account only."""
-    from tools.connectors.gateway.errors import ToolGatewayError
-    from tools.connectors.gateway.merge import PlannedCall
-
     check_object_ref(connector, kind, object_id)
     client = _connector_client(client)
     row = _account_for_viewer(client, connection_id)

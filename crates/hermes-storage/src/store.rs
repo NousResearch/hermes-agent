@@ -45,6 +45,8 @@ const COMPRESSION_COLUMNS: &str =
 
 const RESPONSE_COLUMNS: &str = "id, session_id, model, status, payload_json, created_at";
 
+const SQLITE_SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
 const MAX_RESPONSE_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RESPONSE_FIELD_BYTES: usize = 256;
 const MAX_FORK_TITLE_CHARS: usize = 200;
@@ -167,10 +169,11 @@ impl StateStore {
     /// Open or create a SQLite state store at `path`.
     ///
     /// Missing parent directories are created with owner-only (`0700`) permissions
-    /// via [`ensure_private_dir`]. The database path (and any `-wal`/`-shm` sidecars)
-    /// must not be symbolic links. Newly created database files are pre-created with
-    /// `0600` permissions on Unix and existing regular files are tightened via their
-    /// opened file descriptor (`O_NOFOLLOW | O_NONBLOCK`).
+    /// via [`ensure_private_dir`]. Before SQLite opens the database, existing
+    /// `-wal`/`-shm`/`-journal` sidecars must be regular files rather than symbolic
+    /// links and are tightened to `0600` on Unix through file descriptors opened with
+    /// `O_NOFOLLOW | O_NONBLOCK`. Database files receive the same owner-only treatment,
+    /// and sidecars newly created during schema initialization are tightened afterward.
     pub fn open(path: &Path) -> HermesResult<Self> {
         if let Some(parent) = path
             .parent()
@@ -179,11 +182,11 @@ impl StateStore {
             ensure_private_dir(parent)?;
         }
 
-        reject_symlink_sidecar(path, "-wal")?;
-        reject_symlink_sidecar(path, "-shm")?;
-        prepare_private_database_file(path)?;
-        reject_symlink_sidecar(path, "-wal")?;
-        reject_symlink_sidecar(path, "-shm")?;
+        harden_sqlite_sidecars(path)?;
+        let database_result = prepare_private_database_file(path);
+        let sidecar_result = harden_sqlite_sidecars(path);
+        database_result?;
+        sidecar_result?;
 
         let mut connection = Connection::open_with_flags(
             path,
@@ -191,8 +194,9 @@ impl StateStore {
         )
         .storage()?;
         schema::initialize(&mut connection)?;
-        tighten_sidecar_if_regular(path, "-wal");
-        tighten_sidecar_if_regular(path, "-shm");
+        for suffix in SQLITE_SIDECARS {
+            tighten_sidecar_if_regular(path, suffix);
+        }
         debug!(path = %path.display(), "opened Hermes state store");
         Ok(Self {
             connection: Mutex::new(connection),
@@ -2624,6 +2628,14 @@ fn reject_symlink_sidecar(db_path: &Path, suffix: &str) -> HermesResult<()> {
     }
 }
 
+fn harden_sqlite_sidecars(db_path: &Path) -> HermesResult<()> {
+    for suffix in SQLITE_SIDECARS {
+        reject_symlink_sidecar(db_path, suffix)?;
+        tighten_existing_file_mode(&sidecar_path(db_path, suffix), false)?;
+    }
+    Ok(())
+}
+
 fn tighten_sidecar_if_regular(db_path: &Path, suffix: &str) {
     let path = sidecar_path(db_path, suffix);
     if let Err(error) = tighten_existing_file_mode(&path, false) {
@@ -3256,7 +3268,7 @@ mod hs18_19_tests {
             fs::metadata(&db_path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        for suffix in ["-wal", "-shm"] {
+        for suffix in SQLITE_SIDECARS {
             let sidecar = sidecar_path(&db_path, suffix);
             if sidecar.exists() {
                 assert_eq!(
@@ -3320,6 +3332,65 @@ mod hs18_19_tests {
             Err(HermesError::Security(_))
         ));
         assert!(!wal_db.exists());
+    }
+
+    #[cfg(unix)]
+    fn create_permissive_sidecars(db_path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+
+        for suffix in SQLITE_SIDECARS {
+            let sidecar = sidecar_path(db_path, suffix);
+            fs::write(&sidecar, b"").unwrap();
+            fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn assert_owner_only_sidecars(db_path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+
+        for suffix in SQLITE_SIDECARS {
+            let sidecar = sidecar_path(db_path, suffix);
+            assert_eq!(
+                fs::metadata(&sidecar).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "sidecar mode for {suffix}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_rejects_journal_symlink_before_database_creation() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("journal-check.db");
+        let target = dir.path().join("journal-target");
+        fs::write(&target, b"keep-me").unwrap();
+        symlink(&target, sidecar_path(&db_path, "-journal")).unwrap();
+
+        assert!(matches!(
+            StateStore::open(&db_path),
+            Err(HermesError::Security(_))
+        ));
+        assert!(!db_path.exists());
+        assert_eq!(fs::read(&target).unwrap(), b"keep-me");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_tightens_sidecars_when_main_database_preparation_fails() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("directory.db");
+        fs::create_dir(&db_path).unwrap();
+        create_permissive_sidecars(&db_path);
+
+        assert!(matches!(
+            StateStore::open(&db_path),
+            Err(HermesError::Security(_))
+        ));
+        assert_owner_only_sidecars(&db_path);
     }
 
     #[test]

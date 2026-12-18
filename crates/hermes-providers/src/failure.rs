@@ -39,6 +39,9 @@ pub enum ProviderFailureClass {
     Timeout,
     /// The request exceeded the model's usable context.
     ContextOverflow,
+    /// The provider does not serve the requested model.
+    #[serde(rename = "model_not_found")]
+    ModelNotFound,
     /// The provider returned an HTTP 200 safety or content-policy refusal.
     #[serde(rename = "content_policy_blocked")]
     ContentPolicy,
@@ -66,6 +69,7 @@ impl ProviderFailureClass {
             Self::Overloaded => "overloaded",
             Self::Timeout => "timeout",
             Self::ContextOverflow => "context_overflow",
+            Self::ModelNotFound => "model_not_found",
             Self::ContentPolicy => "content_policy_blocked",
             Self::Format => "format_error",
             Self::Transport => "transport",
@@ -425,6 +429,78 @@ fn classify_transport(message: &str, transport_fallback: bool) -> ProviderFailur
     }
 }
 
+const MODEL_NOT_FOUND_PATTERNS: [&str; 11] = [
+    "is not a valid model",
+    "invalid model",
+    "model not found",
+    "model_not_found",
+    "does not exist",
+    "no such model",
+    "unknown model",
+    "unsupported model",
+    "no endpoints found that support tool use",
+    "openrouter catalog",
+    "is no longer free",
+];
+
+/// Return whether a provider message says that the requested model is unavailable.
+#[must_use]
+pub fn names_missing_model(message: &str) -> bool {
+    names_missing_model_lower(&message.to_ascii_lowercase())
+}
+
+fn names_missing_model_lower(message: &str) -> bool {
+    contains_any(message, &MODEL_NOT_FOUND_PATTERNS) || names_quoted_missing_model(message)
+}
+
+fn names_quoted_missing_model(message: &str) -> bool {
+    message.match_indices("model").any(|(offset, _)| {
+        let preceded_by_word = message[..offset]
+            .chars()
+            .next_back()
+            .is_some_and(|character| character == '_' || character.is_alphanumeric());
+        !preceded_by_word && quoted_missing_model_suffix(&message[offset + "model".len()..])
+    })
+}
+
+fn quoted_missing_model_suffix(text: &str) -> bool {
+    let Some(text) = skip_required_ascii_whitespace(text) else {
+        return false;
+    };
+    let Some(quote) = text.chars().next() else {
+        return false;
+    };
+    if !matches!(quote, '\'' | '"' | '`') {
+        return false;
+    }
+    let text = &text[quote.len_utf8()..];
+    let Some(closing_quote) = text.find(['\'', '"', '`']) else {
+        return false;
+    };
+    if closing_quote == 0 {
+        return false;
+    }
+    let Some(mut text) = skip_required_ascii_whitespace(&text[closing_quote + 1..]) else {
+        return false;
+    };
+    if let Some(after_was) = text.strip_prefix("was")
+        && let Some(after_space) = skip_required_ascii_whitespace(after_was)
+    {
+        text = after_space;
+    }
+    let Some(text) = text.strip_prefix("not") else {
+        return false;
+    };
+    skip_required_ascii_whitespace(text).is_some_and(|text| text.starts_with("found"))
+}
+
+fn skip_required_ascii_whitespace(text: &str) -> Option<&str> {
+    let trimmed = text.trim_start_matches(|character: char| {
+        matches!(character, ' ' | '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r')
+    });
+    (trimmed.len() != text.len()).then_some(trimmed)
+}
+
 fn classify_status(status: u16, message: &str) -> ProviderFailureClass {
     let message = message.to_ascii_lowercase();
     if contains_any(
@@ -480,6 +556,7 @@ fn classify_status(status: u16, message: &str) -> ProviderFailureClass {
         401 | 403 => ProviderFailureClass::Auth,
         408 => ProviderFailureClass::Timeout,
         400 if is_hosted_byte_cap(&message) => ProviderFailureClass::ContextOverflow,
+        400 | 404 if names_missing_model_lower(&message) => ProviderFailureClass::ModelNotFound,
         413 => classify_413(&message),
         429 if contains_any(&message, &["overloaded", "at capacity", "over capacity"]) => {
             ProviderFailureClass::Overloaded
@@ -723,6 +800,11 @@ mod tests {
                 true,
             ),
             (
+                ProviderFailureClass::ModelNotFound,
+                "model_not_found",
+                false,
+            ),
+            (
                 ProviderFailureClass::ContentPolicy,
                 "content_policy_blocked",
                 false,
@@ -742,6 +824,91 @@ mod tests {
             assert_eq!(
                 serde_json::from_str::<ProviderFailureClass>(&format!("\"{reason}\"")).unwrap(),
                 class
+            );
+        }
+    }
+
+    #[test]
+    fn missing_model_matcher_covers_upstream_phrases_case_insensitively() {
+        for phrase in MODEL_NOT_FOUND_PATTERNS {
+            let message = format!("provider: {}", phrase.to_ascii_uppercase());
+            assert!(names_missing_model(&message), "{message}");
+        }
+        assert!(crate::diagnostics::names_missing_model(
+            "MODEL `foo` WAS NOT FOUND"
+        ));
+    }
+
+    #[test]
+    fn quoted_missing_models_classify_as_model_not_found() {
+        assert_eq!(
+            ProviderFailureClass::ModelNotFound.as_str(),
+            "model_not_found"
+        );
+        assert!(!ProviderFailureClass::ModelNotFound.is_retryable());
+
+        let cases = [
+            (400, "model 'Big-33B-Q4_K_M' not found"),
+            (400, "model 'Inkling-2-Mini-UD-IQ3_XXS' not found"),
+            (404, "model \"llama3.1-8b\" not found, try pulling it first"),
+            (400, "model `foo` was not found"),
+            (400, "model\t'foo'\r\nwas\nnot\tfound"),
+        ];
+        for (status, message) in cases {
+            assert!(names_missing_model(message), "{message}");
+            let wire = format!("HTTP {status}: {message}");
+            assert_eq!(
+                ProviderFailureClass::from_provider_error(&ProviderError::Http(wire)),
+                ProviderFailureClass::ModelNotFound,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn quoted_non_models_and_malformed_ids_stay_format_errors() {
+        let cases = [
+            (400, "tool 'browser_click' not found"),
+            (400, "remodel 'x' not found"),
+            (400, "model '' not found"),
+            (404, "not found"),
+            (400, "_model 'x' not found"),
+            (400, "model 'x'not found"),
+            (400, "model\u{a0}'x' not found"),
+        ];
+        for (status, message) in cases {
+            let wire = format!("HTTP {status}: {message}");
+            assert!(!names_missing_model(&wire), "{wire}");
+            assert_eq!(
+                ProviderFailureClass::from_provider_error(&ProviderError::Http(wire)),
+                ProviderFailureClass::Format,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_model_does_not_override_more_specific_classes() {
+        let cases = [
+            (
+                "insufficient_quota: model 'x' not found",
+                ProviderFailureClass::Billing,
+            ),
+            (
+                "content_filter: model 'x' not found",
+                ProviderFailureClass::ContentPolicy,
+            ),
+            (
+                "context length exceeded: model 'x' not found",
+                ProviderFailureClass::ContextOverflow,
+            ),
+        ];
+        for (message, expected) in cases {
+            let wire = format!("HTTP 400: {message}");
+            assert_eq!(
+                ProviderFailureClass::from_provider_error(&ProviderError::Http(wire)),
+                expected,
+                "{message}"
             );
         }
     }

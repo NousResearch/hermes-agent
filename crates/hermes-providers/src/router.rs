@@ -48,7 +48,7 @@ impl FallbackEntry {
     }
 }
 
-/// Ordered provider chain that fails over only after transient provider errors.
+/// Ordered provider chain that fails over after transient provider errors or missing models.
 ///
 /// Retryable failures put the affected route into cooldown. Cooldown timestamps are
 /// protected by a synchronous mutex that is always released before an await. If every
@@ -116,11 +116,16 @@ impl FallbackProvider {
                 }
                 Err(error) => {
                     check_not_cancelled(cancel.as_ref(), "during fallback attempt")?;
+                    let missing_model = !emitted
+                        && matches!(
+                            ProviderFailureClass::from_agent_error(&error),
+                            Some(ProviderFailureClass::ModelNotFound)
+                        );
                     let retryable = is_retryable_failure(&error, emitted);
                     if retryable {
                         self.record_failure(index);
                     }
-                    if !retryable
+                    if (!retryable && !missing_model)
                         || emitted
                         || stream_tx.as_ref().is_some_and(mpsc::Sender::is_closed)
                     {
@@ -933,6 +938,55 @@ mod tests {
         assert_eq!(primary.calls(), 1);
         assert_eq!(fallback.calls(), 2);
         assert_eq!(fallback.models(), vec!["fallback-model".to_owned(); 2]);
+    }
+
+    #[tokio::test]
+    async fn missing_model_failure_uses_fallback_without_transient_cooldown() {
+        let primary = Arc::new(ScriptedProvider::new(
+            "primary",
+            vec![Err(HermesError::Provider(
+                "HTTP 400: model 'Big-33B-Q4_K_M' not found".to_owned(),
+            ))],
+        ));
+        let fallback = Arc::new(ScriptedProvider::new(
+            "fallback",
+            vec![Ok(response("recovered"))],
+        ));
+        let chain = FallbackProvider::new(
+            primary.clone(),
+            vec![FallbackEntry::new(fallback.clone(), None)],
+        );
+
+        assert_eq!(
+            chain
+                .complete(&request(), None)
+                .await
+                .unwrap()
+                .message
+                .content,
+            "recovered"
+        );
+        assert_eq!(primary.calls(), 1);
+        assert_eq!(fallback.calls(), 1);
+        assert!(chain.cooldowns()[0].is_none());
+    }
+
+    #[tokio::test]
+    async fn generic_http_404_does_not_try_fallbacks() {
+        let primary = Arc::new(ScriptedProvider::new(
+            "primary",
+            vec![Err(HermesError::Provider("HTTP 404: not found".to_owned()))],
+        ));
+        let fallback = Arc::new(ScriptedProvider::new("fallback", Vec::new()));
+        let chain = FallbackProvider::new(
+            primary.clone(),
+            vec![FallbackEntry::new(fallback.clone(), None)],
+        );
+
+        let error = chain.complete(&request(), None).await.unwrap_err();
+        assert!(matches!(error, HermesError::Provider(_)), "{error}");
+        assert_eq!(primary.calls(), 1);
+        assert_eq!(fallback.calls(), 0);
     }
 
     #[tokio::test]

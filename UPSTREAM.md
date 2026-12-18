@@ -2,9 +2,21 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `aadeec779fde9872168c59ed0df921b88401ba93`
+Pinned commit: `22bf939a42c3444729927bdddb2919bfdd9898ff`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `22bf939a42c3`
+
+`mad-hermes` is **0 commits behind `upstream/main`**. The table below accounts for all **2 non-merge commits** (**3 total** including **1 merge commit**: `22bf939a42c3`, PR #171870) in `aadeec779fde9872168c59ed0df921b88401ba93..22bf939a42c3444729927bdddb2919bfdd9898ff`, bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..22bf939a42c3444729927bdddb2919bfdd9898ff` to **1103 non-merge commits** (**1232 total** including **129 merge commits**).
+
+`git diff aadeec779fde..22bf939a42c3 -- skills/ optional-skills/ locales/` is empty.
+
+| Upstream commit | Disposition | Exact upstream files | Rust accounting |
+|---|---|---|---|
+| `da0c599ee1ce` | Ported | `agent/error_classifier.py`<br>`tests/agent/test_error_classifier_observed.py`<br>`tests/agent/test_error_classifier_quoted_model_not_found.py`<br>`tests/agent/test_error_classifier_wordings.py` | `ProviderFailureClass::ModelNotFound` uses the stable `model_not_found` wire value and is non-retryable on the same route (`crates/hermes-providers/src/failure.rs`). HTTP 400/404 classification recognizes llama.cpp, Ollama, backtick-quoted, and optional-`was` wording while retaining billing, content-policy, and context-overflow precedence and leaving unrelated 400/404 responses as `Format`. `FallbackProvider` advances to another route for this class before output without applying transient cooldown; focused tests cover both failover and generic `HTTP 404: not found` remaining terminal (`crates/hermes-providers/src/router.rs`). |
+| `759c3ff9b6e3` | Partially ported | `agent/completion_notices/rendering.py`<br>`agent/error_classifier.py`<br>`agent/error_classifier_missing_model.py`<br>`tests/tools/test_async_delegation.py` | The shared matcher is available as `hermes_providers::failure::names_missing_model` and re-exported as `hermes_providers::diagnostics::names_missing_model`, so future delegation batch notices can consume exactly the failover classifier's matching logic without drifting (`crates/hermes-providers/src/failure.rs`, `diagnostics.rs`). The inspected `crates/hermes-agent/src/delegate.rs` has no batch model-rejection notice or `SUBAGENT MODEL REJECTED` rendering feature; no unrelated notice UI was invented, and the upstream rendering-only change has no Rust target. |
+| `22bf939a42c3` | Accounted | `agent/completion_notices/rendering.py`<br>`agent/error_classifier.py`<br>`agent/error_classifier_missing_model.py`<br>`tests/agent/test_error_classifier_observed.py`<br>`tests/agent/test_error_classifier_quoted_model_not_found.py`<br>`tests/agent/test_error_classifier_wordings.py`<br>`tests/tools/test_async_delegation.py` | Merge commit for PR #171870. It introduces no third implementation delta beyond the two commits above; the combined applicable Rust result is the shared missing-model matcher, non-retryable typed classification, fallback routing, and regression coverage described in their rows. |
 
 ## Synchronization through `aadeec779fde`
 

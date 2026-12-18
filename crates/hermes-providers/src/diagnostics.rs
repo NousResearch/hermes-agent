@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use crate::failure::advertised_reset_at;
 pub use crate::failure::{
     ProviderFailureClass, ProviderFailureVerdict, ProviderTurnTracker, RouteAttemptTally,
-    TurnFailureFields, current_provider_turn, scope_provider_turn, scope_without_provider_turn,
+    TurnFailureFields, current_provider_turn, names_missing_model, scope_provider_turn,
+    scope_without_provider_turn,
 };
 use crate::router::ProviderRoute;
 use crate::types::{ChatResponse, ProviderError};

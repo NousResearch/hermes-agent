@@ -254,7 +254,8 @@ def test_direct_delegation_checks_the_effective_model(tmp_path, monkeypatch, con
     _isolated_home(tmp_path, monkeypatch)
     monkeypatch.setenv("ANTHROPIC_API_KEY", SPENT)
     _bench(SPENT, "seven_day_opus", 1)
-    parent = SimpleNamespace(model=OPUS, base_url="https://parent.example", api_key="parent")
+    parent_model = FABLE if configured and not requested else OPUS
+    parent = SimpleNamespace(model=parent_model, base_url="https://parent.example", api_key="parent")
     config = {"base_url": "https://api.anthropic.com", "model": configured}
     monkeypatch.setattr("agent.subagents.config._load_config", lambda: config)
     build = MagicMock(side_effect=RuntimeError("reached construction"))

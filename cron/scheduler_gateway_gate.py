@@ -1,4 +1,4 @@
-"""Headless tick gate: agent jobs need a live gateway; a headless tick never starts one.
+"""Hold agent jobs during an update. A headless tick also needs a live gateway.
 
 ``run_canonical_job`` reaches the owner through ``connect_gateway`` → ``ensure_gateway_runtime``,
 which spawns an unmanaged daemon when nothing owns the profile. That is right for an interactive
@@ -6,7 +6,7 @@ caller (``hermes cron run``) and wrong for ``hermes cron tick`` from a system cr
 would leave a stray gateway behind. Headless surfaces refuse rather than spawn (same policy as
 approvals), so a headless tick skips its agent jobs while the gateway is down and lets them fire
 on the next tick once it is up — no run is recorded and the due instant does not move. The
-in-process ticker never reaches this gate: it runs inside the gateway by definition.
+in-process ticker needs no discovery probe, but its workers still dial through the update fence.
 
 "Down" is every outcome but ``ready``: a gateway still ``starting`` (or draining, or one whose
 control socket does not answer) would otherwise send the tick into ``ensure_gateway_runtime``'s
@@ -24,6 +24,50 @@ GATEWAY_DOWN_HINT = (
 )
 # A crontab tick has a minute; a gateway still starting answers within a few seconds or not at all.
 _HEADLESS_PROBE_TIMEOUT_S = 5.0
+
+
+def update_holds_agent_jobs() -> bool:
+    """An update can fence new connections before the running gateway starts draining."""
+    from cron.dispatch_hold import note_held
+    from hermes_cli.gateway_runtime import gateway_profile_home, gateway_update_fenced
+    from hermes_constants import get_hermes_home
+
+    if os.environ.get("HERMES_TUI_GATEWAY_URL", "").strip():
+        return False  # an explicit remote connection bypasses local ensure
+    if not gateway_update_fenced(gateway_profile_home(get_hermes_home())):
+        return False
+    note_held()  # one-shots due during the hold keep their grace window
+    return True
+
+
+def defer_refused_slot(job: dict, execution_id: str, *, recovered: bool = False) -> bool:
+    """A drain raced the scan and refused admission. Restore only the occurrence we still own."""
+    from cron.executions import finish_missed_execution
+    from cron.jobs import _under_fire_fence, _with_job, is_job_runnable, save_jobs
+    from cron.occurrences import scheduled_instant
+    from cron.scheduler_authority import journal_path
+
+    owner = job["fire_claim"]["by"]
+    slot = job["_drain_refused_slot"]
+
+    def release(jobs, _index, stored):
+        if (stored.get("fire_claim") or {}).get("by") != owner:
+            return
+        # An edit, pause or run-now while the worker was connecting owns its new schedule.
+        if (is_job_runnable(stored) and not stored.get("pending_slot")
+                and all(stored.get(k) == job.get(k) for k in ("next_run_at", "schedule", "timezone"))):
+            original = (job.get("last_dispatch") or {}).get("scheduled_at")
+            stored["next_run_at"] = original if scheduled_instant(original) == slot else slot
+        stored["fire_claim"] = None
+        save_jobs(jobs)
+
+    def settle():
+        _with_job(job["id"], release)
+        if finish_missed_execution(execution_id, job["id"], recovered=recovered):
+            journal_path(job["id"], execution_id).unlink(missing_ok=True)
+        return True
+
+    return _under_fire_fence(job["id"], settle)
 
 
 def _gateway_unavailable(home) -> str | None:

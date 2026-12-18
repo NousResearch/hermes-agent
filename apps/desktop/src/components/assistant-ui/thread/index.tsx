@@ -183,11 +183,15 @@ export const Thread = memo(function Thread({
             hasBranchInNewChat
               ? (messageId, worktree) => {
                   const { historyPage, onBranchInNewChat: branch } = callbacksRef.current
+                  const rowId = historyPage ? historyBranchRowId(historyPage, messageId) : undefined
 
-                  if (historyPage) {
-                    branch?.(messageId, historyBranchRowId(historyPage, messageId), worktree)
+                  // A plain branch keeps its original call shape; only the worktree fork adds the flag.
+                  if (worktree) {
+                    branch?.(messageId, rowId, true)
+                  } else if (historyPage) {
+                    branch?.(messageId, rowId)
                   } else {
-                    branch?.(messageId, undefined, worktree)
+                    branch?.(messageId)
                   }
                 }
               : undefined

@@ -13,7 +13,7 @@ import { TranscriptWindowProvider } from './transcript-window'
  * chat, so it stays live-only.
  */
 let components: Record<string, FC> = {}
-let assistantProps: { onBranchInNewChat?: (messageId: string) => void } = {}
+let assistantProps: { onBranchInNewChat?: (messageId: string, worktree?: boolean) => void } = {}
 let userProps: { onRequestRestoreConfirm?: unknown } = {}
 
 vi.mock('@/components/assistant-ui/thread/list', () => ({
@@ -101,6 +101,18 @@ describe('Thread actions on a history page', () => {
       ['page-reply', 42],
       ['not-on-page', null]
     ])
+  })
+
+  it('forwards the worktree fork flag with the durable row on a history page and alone on a live one', () => {
+    const paged = mount(true)
+
+    assistantProps.onBranchInNewChat?.('page-reply', true)
+    expect(paged.mock.calls).toEqual([['page-reply', 42, true]])
+
+    const live = mount(false)
+
+    assistantProps.onBranchInNewChat?.('live-reply', true)
+    expect(live.mock.calls).toEqual([['live-reply', undefined, true]])
   })
 
   it('branches a live bubble by its id alone and keeps Restore', () => {

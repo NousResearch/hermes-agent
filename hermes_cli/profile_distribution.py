@@ -652,7 +652,7 @@ def _preflight_distribution(target: Path, entries, manifest: DistributionManifes
     for name in required:
         path = target / name
         if os.path.lexists(path) and not path.is_dir():
-            raise FileExistsError(f"Expected a profile directory at {path}")
+            raise DistributionError(f"Expected a profile directory at {path}. Move the file aside and retry.")
     if cron_store is not None:
         # Exercise the scheduler's schedule checks without opening a live lock or
         # claiming a new profile. Never publish this snapshot: the scheduler must

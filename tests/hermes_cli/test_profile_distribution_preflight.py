@@ -115,6 +115,25 @@ def test_update_failure_preserves_files_and_retries(profile_env, tmp_path, monke
     assert (target / "shell-hooks-allowlist.json").read_bytes() == before[Path("shell-hooks-allowlist.json")]
 
 
+@pytest.mark.parametrize("route", ["normal", "force", "reinstall"])
+def test_cli_directory_conflict_names_file_and_retry(profile_env, tmp_path, capsys, route):
+    from types import SimpleNamespace
+    from hermes_cli.profile_cmd import _profile_install, _profile_update
+
+    src = _dist_source(tmp_path, [])
+    cron = dist.install_distribution(str(src)).target_dir / "cron"
+    cron.rmdir()
+    cron.write_text("keep", encoding="utf-8")
+    _jobs(src)
+    args = SimpleNamespace(profile_name="shared", source=str(src), yes=True, force=True, force_config=route == "force")
+    with pytest.raises(SystemExit) as exc:
+        (_profile_install if route == "reinstall" else _profile_update)(args)
+    assert exc.value.code == 1
+    error = capsys.readouterr().out.split("Error:")[-1]
+    assert str(cron) in error and "retry" in error
+    assert cron.read_text(encoding="utf-8") == "keep"
+
+
 def test_long_regular_filename_updates(profile_env, tmp_path):
     src = _dist_source(tmp_path, [])
     item = src / ("a" * 230)

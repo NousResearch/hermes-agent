@@ -989,7 +989,7 @@ def test_flush_archived_same_session_row_id_fills_active_clone(tmp_path):
 
 
 @pytest.mark.parametrize("committed", [False, True])
-@pytest.mark.parametrize("batch", ["result", "projected", "pending_user"])
+@pytest.mark.parametrize("batch", ["result", "projected", "pending_user", "pre_exec"])
 def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeypatch, committed, batch):
     agent = _make_agent()
     sid = "result-retry"
@@ -1004,14 +1004,18 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
     def result():
         return make_tool_result_message("read_file", "same bytes", "call")
 
-    messages = [result()]
-    if batch != "result":
-        call = {"id": "call", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
-        messages.insert(0, {"role": "assistant", "content": None, "tool_calls": [call]})
-        messages.append({"role": "assistant", "content": "done"})
-    if batch == "pending_user":
-        from agent.turn_context import _stage_turn_user_message
+    from agent.turn_context import _stage_turn_user_message
 
+    call = {"id": "call", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+    request = {"role": "assistant", "content": None, "tool_calls": [call]}
+    messages = [result()]
+    if batch in ("projected", "pending_user"):
+        messages = [request, result(), {"role": "assistant", "content": "done"}]
+    if batch == "pre_exec":
+        # The request is written before its tool runs; the result follows in a later flush.
+        user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+        messages = [user, request]
+    if batch == "pending_user":
         user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
         with monkeypatch.context() as scoped:
             scoped.setattr(type(db.messages), "append_batch", MagicMock(side_effect=sqlite3.OperationalError("busy")))
@@ -1021,11 +1025,15 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
         scoped.setattr(type(db.messages), "append_batch", lose_ack)
         assert agent._flush_messages_to_session_db(messages) is False
     assert len(transcript_rows(db, sid)) == (len(messages) if committed else 0)
+    if batch == "pre_exec":
+        messages.append(result())
     assert agent._flush_messages_to_session_db(messages)
     assert [row["role"] for row in transcript_rows(db, sid)] == [msg["role"] for msg in messages]
     if batch != "result":
         saved = _durable_messages(tmp_path / "state.db", sid)
-        assert saved[-3]["_tool_call_uids"]["call"] == saved[-2]["_tool_call_uid"]
+        saved_request = next(msg for msg in saved if msg.get("tool_calls"))
+        saved_result = next(msg for msg in saved if msg["role"] == "tool")
+        assert saved_request["_tool_call_uids"]["call"] == saved_result["_tool_call_uid"]
     messages.append(result())
     assert agent._flush_messages_to_session_db(messages)
     rows = [row for row in transcript_rows(db, sid) if row["role"] == "tool"]
@@ -1060,6 +1068,103 @@ def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypa
     assert ids["a"] != ids["b"]
     assert first["tool_call_uid"] == messages[1]["_tool_call_uid"] == ids["a"]
     assert second["tool_call_uid"] == messages[2]["_tool_call_uid"] == ids["b"]
+
+
+@pytest.mark.parametrize("answer_on_retry", [False, True])
+def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeypatch, answer_on_retry):
+    # The commit prunes the request's checkpoint A once answer B lands; the retry still carries A.
+    from agent.turn_context import _stage_turn_user_message
+
+    agent = _make_agent()
+    sid = "checkpoint-retry"
+    db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
+    append = type(db.messages).append_batch
+
+    def lose_ack(repo, *args, **kwargs):
+        append(repo, *args, **kwargs)
+        raise sqlite3.OperationalError("database is locked")
+
+    def checkpoint(tag):
+        return {"type": "compaction", "id": f"cmp_{tag}", "encrypted_content": tag}
+
+    reasoning = {"type": "reasoning", "id": "rs_keep", "encrypted_content": "r", "summary": []}
+    user, _ = _stage_turn_user_message(agent, "go", None, None, None, None, None)
+    call = {"id": "c1", "type": "function", "function": {"name": "nope", "arguments": "{}"}}
+    messages = [user, {"role": "assistant", "content": None, "tool_calls": [call],
+                       "codex_reasoning_items": [reasoning, checkpoint("A")]},
+                make_tool_result_message("nope", "Unknown tool", "c1")]
+    answer = {"role": "assistant", "content": "done", "codex_reasoning_items": [checkpoint("B")]}
+    if not answer_on_retry:
+        messages.append(answer)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_ack)
+        assert agent._flush_messages_to_session_db(messages) is False
+    if answer_on_retry:
+        messages.append(answer)
+    assert agent._flush_messages_to_session_db(messages)
+    assert [row["role"] for row in transcript_rows(db, sid)] == ["user", "assistant", "tool", "assistant"]
+    saved = _durable_messages(tmp_path / "state.db", sid)
+    assert [msg.get("codex_reasoning_items") for msg in saved if msg["role"] == "assistant"] == [
+        [reasoning], [checkpoint("B")]]
+
+
+def _checkpoint(tag):
+    return {"type": "compaction", "id": f"cmp_{tag}", "encrypted_content": tag}
+
+
+def _saved_checkpoints(db_path: Path, session_id: str) -> list[str]:
+    return [item["encrypted_content"] for msg in _durable_messages(db_path, session_id)
+            for item in msg.get("codex_reasoning_items") or () if item.get("type") == "compaction"]
+
+
+def _wire_copies(db_path: Path, session_id: str) -> list[dict]:
+    """Fresh copies of the stored transcript as a wire handoff gives them back: underscore fields stripped."""
+    return [{k: v for k, v in msg.items() if not k.startswith("_")} for msg in _durable_messages(db_path, session_id)]
+
+
+@pytest.mark.parametrize("writer", ["store", "agent"])
+def test_restoring_single_appended_replies_keeps_both_checkpoints(tmp_path, writer):
+    # Single appends do not prune: both checkpoints stay, and an unchanged restore must match each exactly.
+    agent = _make_agent()
+    sid = "single-appends"
+    db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
+    for msg in ({"role": "user", "content": "q1"},
+                {"role": "assistant", "content": "A", "codex_reasoning_items": [_checkpoint("A")]},
+                {"role": "user", "content": "q2"},
+                {"role": "assistant", "content": "B", "codex_reasoning_items": [_checkpoint("B")]}):
+        db.messages.append(sid, NewMessage.from_live(msg))
+    before = [row["message_uid"] for row in transcript_rows(db, sid)]
+    copies = _wire_copies(tmp_path / "state.db", sid)
+    if writer == "store":
+        db.messages.append_batch(sid, [NewMessage.from_live({**m, "_restored_from_store": True}) for m in copies])
+    else:
+        history = _durable_messages(tmp_path / "state.db", sid)
+        assert agent._flush_messages_to_session_db(history, history)
+        assert agent._flush_messages_to_session_db(copies)
+    assert [row["message_uid"] for row in transcript_rows(db, sid)] == before
+    assert _saved_checkpoints(tmp_path / "state.db", sid) == ["A", "B"]
+
+
+@pytest.mark.parametrize("writer", ["store", "agent"])
+def test_restore_that_moves_a_checkpoint_appends_both_edits(tmp_path, writer):
+    agent = _make_agent()
+    sid = "moved-checkpoint"
+    db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
+    turns = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "A"}, {"role": "user", "content": "q2"},
+             {"role": "assistant", "content": "B", "codex_reasoning_items": [_checkpoint("B")]}]
+    if writer == "store":
+        db.messages.append_batch(sid, [NewMessage.from_live(m) for m in turns])
+    else:
+        assert agent._flush_messages_to_session_db(turns)
+    copies = _wire_copies(tmp_path / "state.db", sid)
+    copies[1]["codex_reasoning_items"] = [_checkpoint("A")]
+    del copies[3]["codex_reasoning_items"]
+    if writer == "store":
+        db.messages.append_batch(sid, [NewMessage.from_live({**m, "_restored_from_store": True}) for m in copies])
+    else:
+        assert agent._flush_messages_to_session_db(copies)
+    assert [row["content"] for row in transcript_rows(db, sid)][4:] == ["A", "B"]
+    assert _saved_checkpoints(tmp_path / "state.db", sid) == ["A"]
 
 
 def test_tool_batch_does_not_reserve_only_part_of_a_caller_identified_exchange(tmp_path, monkeypatch):

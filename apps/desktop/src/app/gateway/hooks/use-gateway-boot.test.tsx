@@ -1437,26 +1437,40 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     render(<Harness />)
     await flushAsync()
 
-    // Initial boot connected.
     expect($gatewayState.get()).toBe('open')
     expect($desktopBoot.get().error).toBeNull()
     expect(FakeWebSocket.instances).toHaveLength(1)
 
-    // The remote VPS goes away: drop the live socket, and make every reopen
-    // fail from here on.
     FakeWebSocket.mode = 'fail'
     act(() => FakeWebSocket.instances[0].drop())
     await flushAsync()
-
-    // Burn a couple backoff cycles BEFORE the escalation threshold. Socket
-    // down, hook retrying, gatewayState non-open, boot.error still null so
-    // chat stays usable (no CONNECTING / no couldn't-start overlay).
     await advanceBackoff()
 
     expect($gatewayState.get()).not.toBe('open')
     expect($desktopBoot.get().error).toBeNull()
-    // It is actively retrying, not idle — more sockets were minted.
     expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
+  })
+
+  it('focus and visibility noise preserve a pending reconnect backoff', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    render(<Harness />)
+    await flushAsync()
+    FakeWebSocket.mode = 'fail'
+    act(() => FakeWebSocket.instances[0].drop())
+    await flushAsync()
+    const socketsBeforeLifecycleBurst = FakeWebSocket.instances.length
+    act(() => {
+      for (let index = 0; index < 20; index += 1) {
+        window.dispatchEvent(new Event('focus'))
+        window.document.dispatchEvent(new Event('visibilitychange'))
+      }
+    })
+    await flushAsync()
+    expect(FakeWebSocket.instances).toHaveLength(socketsBeforeLifecycleBurst)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200)
+    })
+    expect(FakeWebSocket.instances.length).toBeGreaterThan(socketsBeforeLifecycleBurst)
   })
 
   it('FIX: after a prolonged drop the chat stays unlocked (toast, not boot.error)', async () => {
@@ -1468,17 +1482,12 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     act(() => FakeWebSocket.instances[0].drop())
     await flushAsync()
 
-    // Walk the backoff well past the historical 45s threshold and into the
-    // current multi-minute escalate window. Chat must stay unlocked either way.
     for (let i = 0; i < 24; i += 1) {
       await advanceBackoff()
     }
 
-    // Transport blips must NOT take the full-screen "couldn't start" overlay —
-    // users were locked out of reading/drafting for the whole reconnect window.
     expect($desktopBoot.get().error).toBeNull()
     expect($gatewayState.get()).not.toBe('open')
-    // Still retrying.
     expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
   })
 
@@ -1488,12 +1497,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect($gatewayState.get()).toBe('open')
     expect(FakeWebSocket.instances).toHaveLength(1)
 
-    // Deterministic full jitter: every delay is exactly half its ceiling, so
-    // attempt 0 costs 150ms and the ladder is 150, 300, 600, 1200, 2400, ...
     vi.spyOn(Math, 'random').mockReturnValue(0.5)
 
-    // 12s of a proxy that ACCEPTS the upgrade and closes on the first frame:
-    // every socket opens and is dropped ~100ms later, never a stable 5s open.
     for (let elapsed = 0; elapsed < 12_000; elapsed += 100) {
       const latest = FakeWebSocket.instances.at(-1)
 
@@ -1506,8 +1511,6 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
       })
     }
 
-    // Attempt 0 forever redials every 150ms (~80 sockets / 12s — the reporter's
-    // 55 opens / 12s). A climbing ladder reaches the 15s cap in ~7 dials.
     expect(FakeWebSocket.instances.length).toBeGreaterThanOrEqual(5)
     expect(FakeWebSocket.instances.length).toBeLessThanOrEqual(10)
   })
@@ -1525,11 +1528,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     }
 
     expect($desktopBoot.get().error).toBeNull()
-
-    // The remote comes back: next reconnect attempt opens.
     FakeWebSocket.mode = 'open'
     await advanceBackoff()
-
     expect($gatewayState.get()).toBe('open')
     expect($desktopBoot.get().error).toBeNull()
   })

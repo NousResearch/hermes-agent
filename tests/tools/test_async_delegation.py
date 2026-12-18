@@ -911,6 +911,31 @@ def test_batch_model_rejection_notice_requires_configured_model_in_text(monkeypa
     assert "SUBAGENT MODEL REJECTED" not in text
 
 
+def test_batch_model_rejection_notice_covers_a_local_server_without_the_model(monkeypatch):
+    """llama-server's router names the id between "model" and "not found"; it is the same
+    config-level rejection as a hosted provider's "not a valid model ID"."""
+    model = "Inkling-2-Mini-UD-IQ3_XXS"
+    _patch_delegation_cfg(monkeypatch, model=model, provider="custom")
+    evt = _make_async_evt(
+        is_batch=True,
+        model=model,
+        goals=["task a"],
+        results=[
+            {
+                "task_index": 0,
+                "status": "completed",
+                "summary": f"HTTP 400: model '{model}' not found",
+                "api_calls": 1,
+                "exit_reason": "max_iterations",
+                "truncated": True,
+            },
+        ],
+    )
+    text = format_process_notification(evt)
+    assert text is not None
+    assert "SUBAGENT MODEL REJECTED" in text
+
+
 # ---------------------------------------------------------------------------
 # Per-group completion units: ungrouped tasks return alone, a `group` returns
 # together, and the units of one call share ONE capacity slot.
@@ -1214,3 +1239,34 @@ def test_prune_never_evicts_live_records():
 
     assert {"live-stalling", "live-finalizing", "live-running"} <= survivors
     assert "done-0" not in survivors and len(survivors - {"live-stalling", "live-finalizing", "live-running"}) == ad._MAX_RETAINED_COMPLETED
+
+
+def test_disk_full_dispatch_rolls_back_the_capacity_slot(monkeypatch):
+    """A storage failure after the capacity insert (a full disk on the dispatch write) must drop
+    the record: leaving it behind would pin a slot of ``max_concurrent_children`` for the life of
+    the process, so the very next delegation would be refused as if a child were still running."""
+    from persistence.core.errors import DiskFull
+
+    original = ad._persist_dispatch
+
+    def full_disk(record):
+        raise DiskFull("database or disk is full")
+
+    monkeypatch.setattr(ad, "_persist_dispatch", full_disk)
+    refused = ad.dispatch_async_delegation(
+        goal="g", context=None, toolsets=None, role="leaf", model="m", session_key="",
+        runner=lambda: {"status": "completed", "summary": "done"}, max_async_children=1,
+    )
+
+    assert refused["status"] == "rejected"
+    assert "Failed to schedule async delegation" in refused["error"]
+    assert not ad._records, "the failed dispatch leaked its capacity slot"
+
+    monkeypatch.setattr(ad, "_persist_dispatch", original)
+    admitted = ad.dispatch_async_delegation(
+        goal="g", context=None, toolsets=None, role="leaf", model="m", session_key="",
+        runner=lambda: {"status": "completed", "summary": "done"}, max_async_children=1,
+    )
+
+    assert admitted["status"] == "dispatched", admitted
+    assert _drain_for(admitted["delegation_id"]) is not None

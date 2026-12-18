@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
 from agent.codex_headers import is_official_codex_base_url
+from agent.delegation_context import is_delegated_child_context
 from session_rules.turns import is_compaction_summary_message, flatten_message_text
 from utils import is_truthy_value
 
@@ -195,21 +196,23 @@ def _approx_tokens(text: str) -> int:
     return max(1, estimate_tokens_rough(text))
 
 
-def _head_within_budget(text: str, budget: int) -> str:
-    """Longest prefix of ``text`` whose ``_approx_tokens`` fits ``budget``. A plain ``budget * CHARS_PER_TOKEN``
-    char slice would keep ~2x the budget of Cyrillic and ~4x of CJK; ASCII still gets that many chars."""
+def _text_within_budget(text: str, budget: int, *, tail: bool) -> str:
+    """Longest prefix (or child brief suffix) fitting the same multilingual cost as retention."""
     from agent.model_metadata import CHARS_PER_TOKEN
-    head = text[:max(0, budget) * CHARS_PER_TOKEN]  # every char costs >= 1/CHARS_PER_TOKEN token
-    if head.isascii():  # ASCII costs exactly ceil(len / CHARS_PER_TOKEN): the cap already fits
-        return head
-    lo, hi = 0, len(head)
+
+    def take(size: int) -> str:
+        return text[len(text) - size:] if tail else text[:size]
+
+    lo, hi = 0, min(len(text), max(0, budget) * CHARS_PER_TOKEN)
+    if text.isascii():
+        return take(hi)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if _approx_tokens(text[:mid]) <= budget:
+        if _approx_tokens(take(mid)) <= budget:
             lo = mid
         else:
             hi = mid - 1
-    return text[:lo]
+    return take(lo)
 
 
 def _extract_item_text(item: Any) -> Optional[str]:
@@ -245,20 +248,20 @@ def _input_text_parts_cost(content: Any) -> Optional[int]:
     return sum(_approx_tokens(part["text"]) for part in content)
 
 
-def _truncate_input_text_parts(content: list[dict[str, Any]], budget: int) -> list[dict[str, Any]]:
-    """Copy the head of validated input_text parts without flattening their metadata."""
+def _truncate_input_text_parts(content: list[dict[str, Any]], budget: int, *, tail: bool) -> list[dict[str, Any]]:
+    """Keep part order and metadata even when allocating the budget from the end."""
     head = []
-    for part in content:
+    for part in reversed(content) if tail else content:
         text = part["text"]
         cost = _approx_tokens(text)
         if cost > budget:
-            kept = _head_within_budget(text, budget)
+            kept = _text_within_budget(text, budget, tail=tail)
             if kept:
                 head.append({**part, "text": kept})
             break
         head.append(part)
         budget -= cost
-    return head
+    return head[::-1] if tail else head
 
 
 def _has_retainable_image_content(item: Any) -> bool:
@@ -280,6 +283,21 @@ def _is_compaction_item(item: Any) -> bool:
     return isinstance(item, dict) and item.get("type") == "compaction"
 
 
+def _delegated_brief(rows: list[dict[str, Any]], sources: list[Any]) -> Optional[dict[str, Any]]:
+    """The contract and goal end the brief. Prefill examples can precede it."""
+    if not is_delegated_child_context():
+        return None
+    first = None
+    for row, source in zip(rows, sources):
+        if not isinstance(row, dict) or row.get("role") != "user":
+            continue
+        if isinstance(source, dict) and source.get("_delegated_brief"):
+            return row
+        if first is None:
+            first = row
+    return first  # Unprefilled history starts with the brief.
+
+
 def prune_pre_checkpoint_items(
     items: list[dict[str, Any]],
     retained_user_token_budget: int = RETAINED_USER_MESSAGE_TOKEN_BUDGET,
@@ -295,7 +313,7 @@ def prune_pre_checkpoint_items(
 
     - The NEWEST contiguous run of checkpoints wins; relative order is preserved.
     - User messages are kept verbatim within ``retained_user_token_budget``; the boundary
-      message is head-truncated when it only partially fits (strings or text-only typed
+      message keeps its head (delegated brief: tail) when it only partially fits (strings or text-only typed
       ``input_text`` parts, preserving part metadata). An oversized unsupported/mixed-content
       boundary stops older user retention rather than substituting an older ask. A recognized
       image-only user message is retained whole at one-token cost.
@@ -332,6 +350,7 @@ def prune_pre_checkpoint_items(
     pre = items[:first_cp]
     has_sources = isinstance(item_sources, list) and len(item_sources) == len(items)
     pre_sources: list[Any] = item_sources[:first_cp] if has_sources else [None] * len(pre)
+    brief = _delegated_brief(pre, pre_sources)
 
     retained_reversed: list[dict[str, Any]] = []
     user_remaining = max(0, int(retained_user_token_budget))
@@ -387,10 +406,10 @@ def prune_pre_checkpoint_items(
                 user_remaining -= cost
             else:
                 if isinstance(content, str):
-                    head = _head_within_budget(content, user_remaining)
+                    head = _text_within_budget(content, user_remaining, tail=item is brief)
                     keep = bool(head.strip())
                 elif parts_cost is not None:
-                    head = _truncate_input_text_parts(content, user_remaining)
+                    head = _truncate_input_text_parts(content, user_remaining, tail=item is brief)
                     keep = any(part["text"].strip() for part in head)
                 else:
                     keep = False
@@ -455,10 +474,15 @@ def merge_interim_reasoning_items(prior_items: Any, new_items: Any) -> list[dict
     A checkpoint on the EARLIER response is not re-emitted by the continuation, so a blind
     overwrite drops the only copy: newer items win, prior checkpoints are prepended unless
     the newer payload has its own.
+    Persistent timing items (``reasoning_deadline`` …) of the earlier response are kept too, ids intact:
+    the continuation does not re-emit them, and without them replay loses the turn's absolute deadline.
     """
+    from agent.codex_responses_adapter import _TIMING_ITEM_TYPES
     prior = prior_items if isinstance(prior_items, list) else []
-    kept_checkpoints = [item for item in prior if _is_compaction_item(item)]
     new_list = list(new_items) if isinstance(new_items, list) else []
-    if has_compaction_checkpoint(new_list) or not kept_checkpoints:
-        return new_list
-    return kept_checkpoints + new_list
+    keep_checkpoints = not has_compaction_checkpoint(new_list)
+    new_ids = {item.get("id") for item in new_list if isinstance(item, dict) and item.get("id")}
+    kept = [item for item in prior if (keep_checkpoints and _is_compaction_item(item)) or (
+        isinstance(item, dict) and item.get("type") in _TIMING_ITEM_TYPES
+        and not (item.get("id") in new_ids or item in new_list))]
+    return kept + new_list

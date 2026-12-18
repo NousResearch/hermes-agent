@@ -100,6 +100,8 @@ def _installed_location(package: Package, lockfile: Lockfile, target: str, *,
     for root in search_roots:
         store = Store(root)
         if root_facts is not None:
+            if root not in root_facts:
+                root_facts[root] = Facts(root / "facts.json")
             facts = root_facts[root]
         else:
             facts = _facts() if root == primary else Facts(root / "facts.json")
@@ -712,6 +714,14 @@ def ensure(
     return Runner(name, env_for(name, base_env=base_env))
 
 
+def _store_snapshot() -> tuple[tuple[Path, ...], dict[Path, Facts]]:
+    """Share installed facts within a single lookup, never across commands."""
+    primary = paths.store_root()
+    roots = tuple(dict.fromkeys((primary, paths.writable_store_root())))
+    # Only consult the writable fallback when a package misses the primary.
+    return roots, {primary: _facts()}
+
+
 def env_for(*names: str, base_env: Optional[dict] = None) -> dict[str, str]:
     """Composed env of already-installed packages only. Never installs,
     never raises on missing packages — they contribute nothing."""
@@ -728,10 +738,12 @@ def env_for(*names: str, base_env: Optional[dict] = None) -> dict[str, str]:
     # One deps-first walk over every name: walking each name alone repeats a shared
     # dependency after an earlier dependent (node after npm, again for pnpm), and the
     # repeat would put node's bundled npm ahead of the pinned one on PATH.
-    for package in walk(known):
-        if package.internal:
-            continue
-        location = _installed_location(package, lockfile, target)
+    packages = [package for package in walk(known) if not package.internal]
+    if not packages:
+        return compose_env(diffs, base=base_env)
+    roots, root_facts = _store_snapshot()
+    for package in packages:
+        location = _installed_location(package, lockfile, target, roots=roots, root_facts=root_facts)
         if location:
             facts, store = location
             diffs.append(facts.env_for(package.name, store.root))
@@ -1260,9 +1272,7 @@ def _store_path_dirs() -> list[str]:
     # Resolved once per call, not once per package: each resolution walks the install stamp and
     # payload manifest from disk and re-reads facts.json, and every terminal command composes this
     # PATH (~11 ms -> <1 ms).
-    primary = paths.store_root()
-    roots = tuple(dict.fromkeys((primary, paths.writable_store_root())))
-    root_facts = {root: _facts() if root == primary else Facts(root / "facts.json") for root in roots}
+    roots, root_facts = _store_snapshot()
     locations: dict[str, object] = {}
 
     def located(package):

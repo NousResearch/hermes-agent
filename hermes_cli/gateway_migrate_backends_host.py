@@ -1487,6 +1487,25 @@ class SystemHost:
             return None
         return data if isinstance(data, dict) else None
 
+    def nous_redirect(self, host: str, port: int, callback: str) -> tuple[str, str]:
+        """Read only the local login redirect. Never follow the authorization URL or persist its state."""
+        from urllib.parse import parse_qs, urlsplit
+        from hermes_cli.url_utils import format_url_host
+        url = f"http://{format_url_host(host)}:{port}/auth/login?provider=nous"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        try:
+            request = urllib.request.Request(url, headers={"Host": urlsplit(callback).netloc})
+            with opener.open(request, timeout=5):
+                pass  # only a redirect proves the callback
+        except urllib.error.HTTPError as exc:
+            with exc:
+                if exc.code == 302:
+                    query = parse_qs(urlsplit(exc.headers.get("Location", "")).query)
+                    return query.get("redirect_uri", [""])[0], query.get("client_id", [""])[0]
+        except (OSError, ValueError):
+            pass
+        return "", ""
+
     def pid_listens_on(self, pid: int, port: int) -> bool:
         import psutil
         with contextlib.suppress(Exception):

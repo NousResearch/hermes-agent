@@ -310,3 +310,26 @@ async def test_resume_runs_the_held_message_wherever_the_drain_is(tmp_path, monk
     with db:
         assert turn.ran == ['running', 'next'], f'Resume ({resume_at}) succeeded but the held message never ran'
         assert not authority.sessions['s'].held_requests
+
+
+@pytest.mark.asyncio
+async def test_attachment_interrupt_runs_before_existing_queue_without_replacing_it(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    with db:
+        current = await _submit(authority, 'A')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        waiting = [await _submit(authority, name) for name in ('B', 'C')]
+        params = dict(submission_id='D', text='@file:layout.txt', interrupt_admission_id=current.admission_id)
+        try:
+            refused = await _call(conn, 'prompt.submit', **params, attachments=[{'path': 'missing', 'mime': 'image/png'}])
+            assert 'error' in refused and not turn.release.is_set()
+            reply = await _call(conn, 'prompt.submit', **params)
+            assert 'error' not in reply, reply
+            assert turn.release.is_set()
+        finally:
+            turn.release.set()
+            await asyncio.wait_for(authority.sessions['s'].task, 30)
+        assert turn.ran == ['A', '@file:layout.txt', 'B', 'C']
+        assert [db.admissions.get(admission_id=r.admission_id).request_id for r in waiting] == ['B', 'C']

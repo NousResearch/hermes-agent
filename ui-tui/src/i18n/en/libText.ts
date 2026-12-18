@@ -6,10 +6,7 @@ import { gatewayTextEn } from '@hermes/shared/gateway-text'
 
 export const libTextEn = {
   libText: {
-    // @hermes/shared/gateway-client (given Ink's `t`) — transport-drop reasons that reject in-flight RPCs and
-    // therefore surface in the transcript. `gateway not connected` /
-    // `gateway not running` are deliberately NOT here: app/userMessages.ts
-    // parses them (NOT_CONNECTED_RE) and rewrites them into plain words.
+    // @hermes/shared/gateway-client (given Ink's `t`) — transport-drop reasons that reject in-flight RPCs.
     gateway: {
       ...gatewayTextEn.libText.gateway,
       /** {0} = child process error message */

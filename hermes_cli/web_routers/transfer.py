@@ -171,7 +171,9 @@ async def restore_transfer(request: Request, profile: Optional[str] = None):
     if not await asyncio.to_thread(zipfile.is_zipfile, path):
         path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="The upload is not a valid zip file")
-    started = _spawn_import(str(path), True, profile, keep_host=True, messaging_off=True, routines_paused=True)
+    request_key = body.get("request_key")
+    started = _spawn_import(str(path), True, profile, keep_host=True, messaging_off=True, routines_paused=True,
+                            request_key=request_key if isinstance(request_key, str) else None)
     await asyncio.to_thread(_prune_uploads, path)
     return {**started, "archive": str(path), "keep_host": True}
 

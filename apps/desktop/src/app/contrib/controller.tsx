@@ -6,6 +6,7 @@ import type { CSSProperties, ReactElement, PointerEvent as ReactPointerEvent } f
 
 import { SessionDraftTitle } from '@/app/chat/session-draft-title'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
+import { PortalChatTabMark, PortalChatTabStatus } from '@/app/chat/sidebar/portal/portal-live-mark'
 import { PALETTE_AREA, type PaletteContribution, paletteToggle } from '@/app/command-palette/contrib'
 import { closeFilesPane } from '@/app/contrib/close-files-pane'
 import { bindChatToolPanels, bindChatToolRouteCollapse } from '@/app/redesign/chat-tool-panel'
@@ -97,7 +98,6 @@ import {
 } from '@/store/session'
 import { watchSessionPins } from '@/store/session-pin-sync'
 import { $botChatScopes } from '@/store/session-states'
-import { watchUnreadWriteGuard } from '@/store/session-unread-remote'
 import { $portalShell } from '@/store/shell-variant'
 import { $statusbarShown, $statusbarVisible } from '@/store/statusbar-prefs'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
@@ -526,9 +526,6 @@ if (!isBrowserWindow() && !isHudWindow()) {
 // never hides a pinned chat (and pre-existing pins migrate transparently).
 watchSessionPins()
 
-// Release unread-write guards once a list page confirms the value we wrote.
-watchUnreadWriteGuard()
-
 // Scheduled-job results (sidebar Inbox row + new-result alerts). Session
 // windows/HUD/Browser render no sidebar; only the main window raises alerts.
 if (!isAuxiliaryWindow()) {
@@ -567,9 +564,11 @@ const syncWorkspaceTitle = () => {
       selected ? $botChatScopes.get()[selected] : undefined
     ),
     data: {
-      // Per Figma 00 · Global: Portal chat tabs carry no leading icon/dot; classic keeps the status dot.
-      // A bot-mode agent chat's tab is the one exception: its face replaces
-      // the floating identity pill so Advanced mode names the agent once.
+      // Per Figma 00 · Global: Portal chat tabs stay quiet unless the chat has
+      // something to say — the sidebar row's working/needs-input/unread mark
+      // leads the tab then, and idle tabs keep their icon-less width. A
+      // bot-mode agent chat's tab is the exception: its face replaces the
+      // floating identity pill so Advanced mode names the agent once.
       tabLead: $portalShell.get()
         ? botChatTab && selected
           ? () => (
@@ -582,8 +581,16 @@ const syncWorkspaceTitle = () => {
                 }
               />
             )
-          : undefined
+          : selected
+            ? () => <PortalChatTabMark storedSessionId={selected} />
+            : undefined
         : () => <SessionStatusDot session={stored} storedSessionId={selected} />,
+      // The spoken twin of that mark: a screen reader hears working /
+      // needs-input / unread from the tab itself, not just the sidebar row.
+      tabDescription:
+        $portalShell.get() && !botChatTab && selected
+          ? () => <PortalChatTabStatus storedSessionId={selected} />
+          : undefined,
       // A draft's name lives in its composer, not in any session row, so the
       tabTitle: stored ? undefined : () => <SessionDraftTitle scope={selected} />,
       // Pages aren't tab-able: the main zone's bar stands down while one shows.

@@ -2,7 +2,7 @@
 """Tests for execute_code's session kernel.
 
 Session kernels are always on (the ``code_execution.kernel_mode`` key is
-retired): each (task, mode, interpreter, cwd, tool-set) owner keeps one
+retired): each (task, mode, interpreter, tool-set) owner keeps one
 Python child alive so state survives across calls. These tests pin the
 contract:
 
@@ -76,6 +76,132 @@ class TestSessionStatePersistence(unittest.TestCase):
         self.assertIn("42", second["output"])
         self.assertEqual(second["kernel"]["reused"], True)
         self.assertEqual(second["kernel"]["execution_count"], 2)
+
+    def test_terminal_cwd_changes_preserve_state_and_update_relative_paths(self):
+        from tools.terminal_tool import clear_session_cwd, record_session_cwd
+
+        with tempfile.TemporaryDirectory() as root:
+            first_dir = Path(root, "first")
+            second_dir = Path(root, "second")
+            first_dir.mkdir()
+            second_dir.mkdir()
+            (first_dir / "value.txt").write_text("first", encoding="utf-8")
+            (second_dir / "value.txt").write_text("second", encoding="utf-8")
+            for directory in (first_dir, second_dir):  # a relative PYTHONPATH entry follows the cd
+                (directory / "lib").mkdir()
+                (directory / "lib" / "where.py").write_text(f"VALUE = {directory.name!r}\n", encoding="utf-8")
+            # A fixed entry naming the launch dir's lib (deduplicated into the relative one at
+            # startup) must stay importable after the relative entry moves away.
+            (first_dir / "lib" / "only_first.py").write_text("VALUE = 11\n", encoding="utf-8")
+            # A project module named like the generated helper must not shadow it.
+            (first_dir / "lib" / "hermes_tools.py").write_text("SHADOW = True\n", encoding="utf-8")
+            for directory in (first_dir, second_dir):  # the empty component is the cwd itself
+                (directory / "atroot.py").write_text(f"VALUE = {directory.name!r}\n", encoding="utf-8")
+            (first_dir / "lib" / "sitecustomize.py").write_text(
+                "import sys\nsys.path.insert(0, '/startup/added')\n", encoding="utf-8")
+            (second_dir / "other").mkdir()
+            (second_dir / "other" / "precedence.py").write_text("VALUE = 2\n", encoding="utf-8")
+            (first_dir / "lib" / "precedence.py").write_text("VALUE = 1\n", encoding="utf-8")
+            pythonpath = os.pathsep.join(["lib", "other", str(first_dir / "lib"), ""])
+            try:
+                with _kernel_config(mode="project"), patch.dict(os.environ, {"PYTHONPATH": pythonpath}):
+                    record_session_cwd("kernel-test", str(first_dir))
+                    first = _run("import os, sys, hermes_tools\nx = 41\nsys.path.append('/cell/added')\n"
+                                 "assert not hasattr(hermes_tools, 'SHADOW')\nprint(os.getpid())")
+                    self.assertEqual(first["status"], "success", first)
+                    record_session_cwd("kernel-test", str(second_dir))
+                    imported = _run("import where, only_first, atroot, precedence\nassert precedence.VALUE == 2 and '/startup/added' in sys.path\n"
+                                    "print(where.VALUE, only_first.VALUE, atroot.VALUE, '/cell/added' in sys.path)")
+                    self.assertEqual(imported["output"].strip(), "second 11 second True", imported)
+                    for directory, expected in ((second_dir, "second"), (first_dir, "first")):
+                        record_session_cwd("kernel-test", str(directory))
+                        result = _run("print(x + 1, os.getpid(), open('value.txt').read())")
+                        self.assertEqual(result["status"], "success", result)
+                        self.assertEqual(result["output"].strip(),
+                                         f"42 {first['output'].strip()} {expected}")
+                        self.assertTrue(result["kernel"]["reused"])
+                        self.assertFalse(result["kernel"]["state_reset"])
+                        self.assertEqual(len(_KERNELS), 1)
+            finally:
+                # Windows cannot remove a directory used as a live child process cwd.
+                shutdown_all_kernels()
+                clear_session_cwd("kernel-test")
+
+    def test_python_cwd_persists_until_terminal_cwd_changes(self):
+        """Python chdir persists across cells; a terminal cd overrides it without state loss."""
+        from tools.terminal_tool import clear_session_cwd, record_session_cwd
+
+        with tempfile.TemporaryDirectory() as root:
+            first_dir = Path(root, "first")
+            nested_dir = first_dir / "nested"
+            second_dir = Path(root, "second")
+            nested_dir.mkdir(parents=True)
+            second_dir.mkdir()
+            (nested_dir / "value.txt").write_text("nested", encoding="utf-8")
+            (second_dir / "value.txt").write_text("second", encoding="utf-8")
+            try:
+                with _kernel_config(mode="project"):
+                    record_session_cwd("kernel-test", str(first_dir))
+                    first = _run("import os\nx = 41\nos.chdir('nested')")
+                    self.assertEqual(first["status"], "success", first)
+
+                    # Without a terminal cd, Python's os.chdir is persistent cell state.
+                    still_nested = _run("print(x + 1, open('value.txt').read())")
+                    self.assertEqual(still_nested["status"], "success", still_nested)
+                    self.assertEqual(still_nested["output"].strip(), "42 nested")
+                    self.assertTrue(still_nested["kernel"]["reused"])
+
+                    # A real terminal cd must take effect without discarding Python globals.
+                    record_session_cwd("kernel-test", str(second_dir))
+                    moved = _run("print(x + 1, open('value.txt').read())")
+                    self.assertEqual(moved["status"], "success", moved)
+                    self.assertEqual(moved["output"].strip(), "42 second")
+                    self.assertTrue(moved["kernel"]["reused"])
+                    self.assertFalse(moved["kernel"]["state_reset"])
+            finally:
+                # Windows cannot remove a directory used as a live child process cwd.
+                shutdown_all_kernels()
+                clear_session_cwd("kernel-test")
+
+    @pytest.mark.platforms("posix")
+    def test_cwd_and_relative_interpreter_resolve_where_the_kernel_launches(self):
+        """``link/..`` after a symlink is the link target's parent (as the OS resolves it), and a
+        relative VIRTUAL_ENV names each directory's own venv, so switching directories never
+        keeps running the other directory's interpreter."""
+        import venv
+        from tools.terminal_tool import clear_session_cwd, record_session_cwd
+
+        with tempfile.TemporaryDirectory() as root:
+            first_dir, second_dir = Path(root, "first").resolve(), Path(root, "second").resolve()
+            (second_dir / "nested").mkdir(parents=True)
+            first_dir.mkdir()
+            (first_dir / "link").symlink_to(second_dir / "nested")
+            for directory in (first_dir, second_dir):
+                (directory / "marker").write_text(directory.name, encoding="utf-8")
+                venv.EnvBuilder(with_pip=False, symlinks=True).create(directory / "venv")
+            previous = os.getcwd()
+            os.chdir(first_dir)  # the relative venv must exist where the tool checks it
+            try:
+                with _kernel_config(mode="project"):
+                    record_session_cwd("kernel-test", os.path.join(first_dir, "link", ".."))
+                    through_link = _run("print(open('marker').read())")
+                    self.assertEqual(through_link["output"].strip(), "second", through_link)
+                    shutdown_all_kernels()
+                    with patch.dict(os.environ, {"VIRTUAL_ENV": "venv", "CONDA_PREFIX": ""}):
+                        for directory in (first_dir, second_dir, first_dir):
+                            record_session_cwd("kernel-test", str(directory))
+                            ran = _run("import sys\nprint(sys.prefix)")
+                            self.assertEqual(ran["status"], "success", ran)
+                            self.assertEqual(ran["output"].strip(), str(directory / "venv"))
+                        # A folder with no relative environment uses the normal fallback.
+                        record_session_cwd("kernel-test", str(second_dir / "nested"))
+                        fallback = _run("import sys; print(sys.prefix)")
+                        self.assertEqual(fallback["status"], "success", fallback)
+                        self.assertEqual(Path(fallback["output"].strip()).resolve(), Path(sys.prefix).resolve())
+            finally:
+                os.chdir(previous)
+                shutdown_all_kernels()
+                clear_session_cwd("kernel-test")
 
     def test_reset_discards_state(self):
         with _kernel_config():
@@ -398,6 +524,38 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
                 still = self._run_as("conv", "print(v)", task_id="child-live")
         self.assertIn("2", still["output"])
 
+    def test_child_kernel_survives_compression_rotation_and_dies_with_the_child(self):
+        """Compression rotates a child's session id mid-run (``agent.session_id = new`` then
+        ``_rebind_session_context``). The child kept its state only until then: the next call got a
+        fresh kernel (NameError), and teardown by the final id left the first kernel pinned until idle expiry."""
+        from types import SimpleNamespace
+
+        from agent.conversation_compression import _rebind_session_context
+        from agent.delegation_context import delegated_child_context
+        from agent.subagents.child_run import _ChildRun, _kernel_owner_session_id
+
+        child = SimpleNamespace(session_id="child-r", _delegation_id="batch", close=lambda: None)
+        sibling = SimpleNamespace(session_id="child-s", _delegation_id="batch", close=lambda: None)
+        with _kernel_config():
+            with delegated_child_context(child.session_id, delegation_id=_kernel_owner_session_id(child)):
+                self._run_as("conv", "v = 41", task_id="child-r")
+                child.session_id = "child-r-rotated"
+                _rebind_session_context(child.session_id)
+                after = self._run_as("conv", "print(v + 1)", task_id="child-r")
+            with delegated_child_context(sibling.session_id, delegation_id=_kernel_owner_session_id(sibling)):
+                isolated = self._run_as("conv", "print('v' in globals()); v = 17", task_id="child-s")
+            _ChildRun.close_resources(SimpleNamespace(child=child))
+            with delegated_child_context(sibling.session_id, delegation_id=_kernel_owner_session_id(sibling)):
+                survived = self._run_as("conv", "print(v)", task_id="child-s")
+            _ChildRun.close_resources(SimpleNamespace(child=sibling))
+            self.assertEqual(isolated["output"].strip(), "False")
+            self.assertEqual(survived["output"].strip(), "17")
+            self.assertEqual((child._delegation_id, sibling._delegation_id), ("batch", "batch"))
+            leftover = [k.owner for k in _KERNELS.values() if "::child::" in k.owner]
+        self.assertEqual(after["status"], "success", after)
+        self.assertIn("42", after["output"])
+        self.assertEqual(leftover, [])
+
     def test_session_clear_disposes_the_owners_kernels(self):
         from approval.gate import clear_session
 
@@ -448,6 +606,40 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
             self.assertNotIn(stale.key, _KERNELS)
             stale.proc.wait(timeout=10)
             self.assertFalse(stale.alive())
+
+    def _assert_lost(self, result, note_fragment):
+        self.assertEqual(result["status"], "success", result)
+        self.assertIn("False", result["output"])  # earlier state really is gone
+        self.assertFalse(result["kernel"]["reused"])
+        self.assertFalse(result["kernel"]["state_reset"])
+        self.assertTrue(result["kernel"].get("state_lost"), result["kernel"])
+        self.assertIn(note_fragment, result["kernel"].get("note", ""))
+
+    def test_an_evicted_owner_is_told_its_state_was_lost(self):
+        with _kernel_config(max_session_kernels=2):
+            for index in range(3):
+                self._run_as(f"conv-{index}", "x = 1", task_id=f"turn-{index}")
+            after = self._run_as("conv-0", "print('x' in dir())", task_id="turn-3")
+            self._assert_lost(after, "max_session_kernels")
+            # Reported once: the next call reuses the new kernel without a loss note.
+            again = self._run_as("conv-0", "print(1)", task_id="turn-4")
+        self.assertTrue(again["kernel"]["reused"])
+        self.assertNotIn("state_lost", again["kernel"])
+
+    def test_deliberate_disposal_reports_no_loss(self):
+        from approval.gate import clear_session
+
+        with _kernel_config(max_session_kernels=1):
+            self._run_as("conv-a", "x = 1", task_id="turn-1")
+            self._run_as("conv-b", "x = 1", task_id="turn-2")  # evicts conv-a
+            reset = self._run_as("conv-a", "print(1)", task_id="turn-3", reset=True)
+            follow_up = self._run_as("conv-a", "print(1)", task_id="turn-4")
+            self._run_as("conv-b", "x = 1", task_id="turn-5")  # evicts conv-a again
+            clear_session("conv-a")  # /new: the user asked for a fresh start
+            after_clear = self._run_as("conv-a", "print(1)", task_id="turn-6")
+        for result in (reset, follow_up, after_clear):
+            self.assertEqual(result["status"], "success", result)
+            self.assertNotIn("state_lost", result["kernel"])
 
     def test_parallel_cells_share_one_kernel_process(self):
         """Parallel cells for one owner race the first spawn. Each racer

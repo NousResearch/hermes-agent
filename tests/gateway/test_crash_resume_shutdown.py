@@ -7,6 +7,7 @@ import pytest
 from gateway.run import _INTERRUPT_REASON_GATEWAY_RESTART, _INTERRUPT_REASON_GATEWAY_SHUTDOWN
 from gateway.session_crash_resume import left_for_boot_resume
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+from tests.gateway.restart_test_helpers import make_restart_runner
 
 
 @pytest.mark.parametrize('cause, principal, config, expected', [
@@ -38,3 +39,34 @@ def test_a_resumed_turn_never_stores_its_note_as_a_user_message(stored_before):
         model, stored, kind = crash_resume_message(None, 'fix the build', interactive=True, history=history)
     assert model.startswith('[System note: The previous turn was interrupted')
     assert (stored, kind) == ((model, 'auto_continue') if stored_before else ('fix the build', None))
+
+
+def test_a_crash_resumed_turn_names_the_calls_its_replay_drops(tmp_path):
+    """Boot resume of a ledger turn reads the same unrepaired evidence as a resume_pending turn."""
+    from gateway.config import GatewayConfig, Platform
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.session import SessionSource, SessionStore
+    from gateway.session_crash_resume import crash_resume_scope
+    from gateway.turn_context import TurnContext
+
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id='123', user_id='u1')
+    store = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+    entry = store.get_or_create_session(source)
+    sid = entry.session_id
+    store.append_to_transcript(sid, {'role': 'user', 'content': 'write it', 'message_id': 'adm-1'})
+    store.append_to_transcript(sid, {'role': 'assistant', 'content': '', 'tool_calls': [
+        {'id': 'call_write', 'type': 'function', 'function': {'name': 'write_file', 'arguments': '{"path":"t.txt"}'}},
+    ]})
+    runner, _ = make_restart_runner()
+    runner.session_store = store
+    try:
+        ctx = TurnContext(source=source, session_id=sid, session_key=entry.session_key, message='write it',
+                          history=store.load_transcript(sid), user_config={})
+        turn = TurnRunner(runner, ctx)
+        history, _, _ = turn._load_turn_history(None, False)
+        with crash_resume_scope({'text': 'write it', 'crash_resume_v1': {'attempt': 1}}, 'adm-1'):
+            turn._prepare_turn_message(history)
+        assert ctx.message.startswith('[System note: The previous turn was interrupted')
+        assert 'call id call_write)' in ctx.message and 't.txt' in ctx.message
+    finally:
+        store.close_all_db_handles()

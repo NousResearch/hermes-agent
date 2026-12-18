@@ -1150,8 +1150,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # A turn a process death cut short, requeued at boot: a recovery turn, never the request again.
             # Whether its request was stored is read by turn identity from the durable transcript.
             ctx.message, persist_override, resumed_kind = crash_resume_message(
-                resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=agent_history,
-                stored=resumed_request_stored(ctx.history), template=self._resume_note_template())
+                resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=evidence(),
+                shown=agent_history, stored=resumed_request_stored(ctx.history), template=self._resume_note_template())
             ctx.persist_user_display_kind = ctx.persist_user_display_kind or resumed_kind
         elif resume_pending and (interruption_is_fresh or mark_is_fresh):
             # Empty message = the startup auto-resume turn; there is no NEW user message.

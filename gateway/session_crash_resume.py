@@ -270,17 +270,18 @@ RESUMED_DISPLAY_KIND = 'auto_continue'
 
 
 def crash_resume_message(reason, original, *, interactive, history, stored=None,
-                         template=None) -> tuple[str, str, str | None]:
+                         template=None, shown=None) -> tuple[str, str, str | None]:
     """``(model message, persisted user row, its display kind)`` for a resumed turn: main's recovery
     note (the one the messaging auto-resume sends). The lost request already sits in the transcript
     when the dead turn got that far: the stored row is the note, typed as a resume notice. Otherwise
     the note quotes the request so the resume never answers nothing, and the stored row is the
     request the person typed (a normal user row, shown once). ``stored``: whether that row is in
     ``history`` (by turn identity, ``resumed_request_stored``); defaults to the in-process binding.
-    ``template``: the owning profile's ``gateway.resume_recovery_note`` (None: the built-in note)."""
+    ``template``: the owning profile's ``gateway.resume_recovery_note`` (None: the built-in note). ``shown``: the
+    replay the model gets when ``history`` is the unrepaired transcript (``build_resume_recovery_note``)."""
     from gateway.run import build_resume_recovery_note
     note = build_resume_recovery_note(reason or 'restart_interrupted', '', interactive=interactive, history=history,
-                                      template=template)
+                                      shown=shown, template=template)
     text = original.strip() if isinstance(original, str) else ''
     if stored is None:
         stored = resumed_request_stored(history)

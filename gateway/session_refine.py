@@ -45,7 +45,8 @@ async def refine_local_session(runner, source, focus):
     target, history = await asyncio.to_thread(load)
     if not history:
         return t('gateway.refine.nothing_yet')
-    from agent.background_review import finish_background_review_run, prepare_background_review_run
+    from agent.background_review import (finish_background_review_run, prepare_background_review_run,
+                                         review_summary_payload)
     from gateway.session_tui_side import _side_agent, _side_scope, _spawn
     # The guard is the session's (its side agent is per call): a /refine while one runs joins it, as
     # the resident agent's does, and the session's next turn cancels it (``_execute_claimed``).
@@ -60,7 +61,7 @@ async def refine_local_session(runner, source, focus):
     def publish(message):
         current = authority.sessions.get(ref.session_id)
         if current is not None:
-            current.event_stream.publish(ref.session_id, {'text': str(message)}, event_type='review.summary')
+            current.event_stream.publish(ref.session_id, review_summary_payload(message), event_type='review.summary')
 
     def body():
         try:

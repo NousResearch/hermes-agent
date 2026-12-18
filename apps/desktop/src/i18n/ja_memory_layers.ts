@@ -28,5 +28,34 @@ export const jaMemoryLayers: MemoryLayersTranslations = {
   off: 'オフ',
   onlyFile: file => `${file} のみ`,
   builtinDesc:
-    'MEMORY.md と USER.md は外部プロバイダーとは別の Hermes 自身のメモリです。どちらも既定でセッションに読み込まれ、設定 › メモリとコンテキストのメモリとユーザープロファイルの切り替えでそれぞれオフにできます。プロバイダーはこのレイヤーに追加されるもので、置き換えることはありません。'
+    'MEMORY.md と USER.md は外部プロバイダーとは別の Hermes 自身のメモリです。どちらも既定でセッションに読み込まれ、設定 › メモリとコンテキストのメモリとユーザープロファイルの切り替えでそれぞれオフにできます。プロバイダーはこのレイヤーに追加されるもので、置き換えることはありません。',
+  reviewChat: {
+    title: 'このチャットを見直す',
+    action: 'このチャットを見直す',
+    running: '見直し中…',
+    untitled: '無題のチャット',
+    noChatDesc: '先にチャットを開いてください。見直しは1つのチャットだけを読み、他のチャットから記憶を再構築しません。',
+    scopeDesc: title => `設定済みのレビューモデルで「${title}」だけを読みます。他のチャットは読みません。`,
+    lastReview: '前回の見直し',
+    readMessages: count => `このチャットの ${count} 件のメッセージを読みました`,
+    pendingDesc: 'バックグラウンドで実行中です。完了するまで何も保存されません。',
+    notStartedDesc: '見直しは開始されませんでした。',
+    failedDesc: error => `失敗: ${error}。何も変更されていません。`,
+    unknownError: 'レビューモデルがエラーを返しました',
+    stoppedDesc: '新しいターンが始まったため停止しました。それ以上の変更はありません。',
+    unchangedDesc: '完了: このチャットに保存すべき内容はありませんでした。記憶は変わっていません。',
+    savedDesc: count =>
+      `${count} 件の変更を保存しました。新しいチャットで読み込まれます。開いているチャットは開始時の記憶のままです。`,
+    stagedDesc: count =>
+      `${count} 件の変更が承認待ちです (/memory pending または /skills pending)。承認されるまで有効になりません。`,
+    state: {
+      pending: '実行中',
+      not_started: '未開始',
+      failed: '失敗',
+      stopped: '停止',
+      unchanged: '変更なし',
+      saved: '保存済み',
+      staged: '承認待ち'
+    }
+  }
 }

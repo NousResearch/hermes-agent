@@ -84,6 +84,25 @@ def test_refine_ends_with_one_scoped_outcome_report(monkeypatch, fork, notificat
         assert word not in report.replace(says, ""), (word, report)
 
 
+@pytest.mark.parametrize(("fork", "outcome", "saved", "staged"), [
+    (_fork([]), "unchanged", 0, 0),
+    (_fork(_STAGED), "staged", 0, 1),
+    (_fork(_SAVED + _STAGED), "staged", 1, 1),
+    (_fork(_SAVED), "saved", 1, 0),
+    (_fork(error=RuntimeError("provider down")), "failed", 0, 0),
+    (_fork([], failed_run="HTTP 400: bad request"), "failed", 0, 0),
+    (_fork([], cancel=True), "stopped", 0, 0),
+])
+def test_refine_report_carries_its_outcome_on_the_wire(monkeypatch, fork, outcome, saved, staged):
+    """A client tells "no changes" from "failed" or "waiting for approval" by a field, not by prose."""
+    delivered, _ = _run(monkeypatch, fork)
+    payload = bg.review_summary_payload(delivered[0])
+    assert payload["text"] == str(delivered[0])
+    assert payload["refine"] == {**payload["refine"], "outcome": outcome, "messages": 3,
+                                 "saved": saved, "staged": staged}
+    assert bool(payload["refine"].get("error")) is (outcome == "failed")
+
+
 def test_automatic_review_keeps_its_quiet_contract(monkeypatch):
     """No report for an automatic review that wrote nothing; its summary when it did."""
     assert _run(monkeypatch, _fork([]), explicit=False)[0] == []

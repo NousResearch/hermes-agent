@@ -28,5 +28,34 @@ export const enMemoryLayers: MemoryLayersTranslations = {
   off: 'Off',
   onlyFile: file => `${file} only`,
   builtinDesc:
-    'MEMORY.md and USER.md are Hermes’s own memory, separate from any external provider. Both load into sessions by default; the memory and user profile toggles in Settings › Memory & Context turn each off. A provider adds to this layer; it never replaces it.'
+    'MEMORY.md and USER.md are Hermes’s own memory, separate from any external provider. Both load into sessions by default; the memory and user profile toggles in Settings › Memory & Context turn each off. A provider adds to this layer; it never replaces it.',
+  reviewChat: {
+    title: 'Review this chat',
+    action: 'Review this chat',
+    running: 'Reviewing…',
+    untitled: 'Untitled chat',
+    noChatDesc: 'Open a chat first. A review reads one chat; it does not rebuild memory from other chats.',
+    scopeDesc: title => `Reads only “${title}” with the configured review model. Other chats are not read.`,
+    lastReview: 'Last review',
+    readMessages: count => `Read ${count} messages of this chat`,
+    pendingDesc: 'Running in the background. Nothing is saved until it finishes.',
+    notStartedDesc: 'The review did not start.',
+    failedDesc: error => `Failed: ${error}. Nothing was changed.`,
+    unknownError: 'the review model returned an error',
+    stoppedDesc: 'Stopped because a new turn started. Nothing more was changed.',
+    unchangedDesc: 'Finished: nothing in this chat was worth saving. Memory is unchanged.',
+    savedDesc: count =>
+      `${count === 1 ? '1 change' : `${count} changes`} saved. New chats load them; open chats keep the memory they started with.`,
+    stagedDesc: count =>
+      `${count === 1 ? '1 change waits' : `${count} changes wait`} for your approval (/memory pending or /skills pending). Not active until approved.`,
+    state: {
+      pending: 'Running',
+      not_started: 'Not started',
+      failed: 'Failed',
+      stopped: 'Stopped',
+      unchanged: 'No changes',
+      saved: 'Saved',
+      staged: 'Needs approval'
+    }
+  }
 }

@@ -406,10 +406,21 @@ class ReactionPayload(Payload):
 event("reaction", ReactionPayload, doc="Affection reaction detected in the user's message (hearts etc.).")
 
 
+class RefineOutcome(Payload):
+    """How a user-requested ``/refine`` of one chat ended; it never reads another chat."""
+
+    outcome: Literal["saved", "staged", "unchanged", "failed", "stopped"]
+    messages: int = Field(description="Messages of this chat the review read.")
+    saved: int = 0
+    staged: int = Field(0, description="Changes waiting for approval (/memory pending, /skills pending).")
+    error: str | None = None
+
+
 class ReviewSummaryPayload(Payload):
     """``server`` background_review_callback."""
 
     text: str
+    refine: RefineOutcome | None = None
 
 
 event("review.summary", ReviewSummaryPayload, doc="Background review of the last turn finished.")

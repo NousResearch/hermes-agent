@@ -461,6 +461,13 @@ and the number of messages it reviewed, then states one outcome:
 
 Automatic post-turn reviews stay quiet: they report only when they changed something.
 
+In the Desktop app, **Settings › Memory & Context › Persistent memory** has a
+**Review this chat** row that runs the same `/refine` on the chat you have open,
+including a chat restored after a restart. It names that chat as the only one
+read, then shows the outcome as a state: Running, Saved, Needs approval, No
+changes, Failed, Stopped, or Not started (for example when the chat has no
+messages yet). It never reads or rebuilds memory from your other chats.
+
 ### Capping review cost (`max_input_tokens`)
 
 The review loop replays the conversation on every provider request it makes,

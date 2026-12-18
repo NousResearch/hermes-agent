@@ -3,6 +3,7 @@ import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { claimReviewEntrance, resetReviewEntrancesForTests } from '@/lib/review-entrance'
+import { $chatReviews, markChatReviewPending, resetChatReviewsForTests } from '@/store/chat-review'
 
 import { type MessageStreamHarness, renderMessageStream } from './test-harness'
 
@@ -28,6 +29,26 @@ describe('review.summary event', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+  })
+
+  it("records a /refine outcome for its own chat only, so no changes, failure and approval stay distinct", () => {
+    resetChatReviewsForTests()
+    markChatReviewPending(SID, 'Deploy notes')
+    markChatReviewPending('other-chat', 'Other')
+
+    emit('review.summary', { refine: { messages: 3, outcome: 'unchanged', saved: 0, staged: 0 }, text: 'x' })
+    expect($chatReviews.get()[SID]).toMatchObject({ messages: 3, state: 'unchanged', title: 'Deploy notes' })
+    expect($chatReviews.get()['other-chat']?.state).toBe('pending')
+
+    emit('review.summary', { refine: { error: 'HTTP 400', messages: 3, outcome: 'failed' }, text: 'y' })
+    expect($chatReviews.get()[SID]).toMatchObject({ error: 'HTTP 400', state: 'failed' })
+
+    emit('review.summary', { refine: { messages: 3, outcome: 'staged', saved: 0, staged: 2 }, text: 'z' })
+    expect($chatReviews.get()[SID]).toMatchObject({ staged: 2, state: 'staged' })
+
+    // The automatic post-turn review carries no outcome and leaves the chat's review alone.
+    emit('review.summary', { text: '💾 Self-improvement review: Memory updated' })
+    expect($chatReviews.get()[SID]?.state).toBe('staged')
   })
 
   it('appends a review row and marks it as newly arriving, so it plays its entrance once', () => {

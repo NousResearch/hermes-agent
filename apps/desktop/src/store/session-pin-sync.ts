@@ -25,7 +25,7 @@ import { atom, batch } from 'nanostores'
 
 import { ambientOwnerConnectionId } from '@/api/client'
 import { setSessionPinnedRemote } from '@/hermes'
-import { onConnectionScopeChange } from '@/lib/connection-scoped'
+import { activeConnectionScopeSuffix, connectionScopeSuffix, onConnectionScopeChange } from '@/lib/connection-scoped'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
@@ -511,6 +511,18 @@ function reconcileInner(): void {
     return
   }
 
+  // The pin set has to be the scope of the published connection. setConnection
+  // publishes $connection BEFORE it rescopes the connection-scoped stores, so
+  // a reconcile that runs in that gap sees $pinnedSessionIds still holding the
+  // previous (bare/local) list and pushes it to the remote gateway, re-pinning
+  // chats the user unpinned there. Wait for the rescope — it repaints the pin
+  // set from the new scope, whose listener runs reconcile again.
+  const connection = $connection.get()
+
+  if (!connection || activeConnectionScopeSuffix() !== connectionScopeSuffix(connection)) {
+    return
+  }
+
   // Push before pull. The pin listener fires synchronously on a local toggle,
   // so this reconcile runs before the PATCH for that toggle exists anywhere.
   // The push pass below records the intent (`pending`, then `unconfirmed` via
@@ -570,6 +582,10 @@ export function watchSessionPins(): void {
   // the PREVIOUS backend and must reset before that reload reconciles.
   onConnectionScopeChange(resetSessionPinMirror)
   reconcile()
+  // A connection published before the scope repaint (the local connection
+  // never rescopes) still has to be reconciled once the publish lands: the
+  // reconcile that ran at module init found no connection yet.
+  $connection.listen(reconcile)
   $pinnedSessionIds.listen(reconcile)
   $sessions.listen(reconcile)
   $cronSessions.listen(reconcile)

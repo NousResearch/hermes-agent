@@ -279,7 +279,9 @@ class _Activation:
         for tool in declaration.tools:
             self.ctx.register_tool(
                 name=tool.name,
-                toolset=self.ctx.plugin_id,
+                toolset=tool.toolset or self.ctx.plugin_id,
+                emoji=tool.emoji,
+                requires_env=list(tool.requires_env),
                 schema=tool.schema,
                 handler=self.tool_handler(tool),
                 check_fn=tool.available,

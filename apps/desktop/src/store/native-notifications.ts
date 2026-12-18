@@ -9,6 +9,7 @@ import { persistString, storedString } from '@/lib/storage'
 import { recordFeatureToggle } from './desktop-metrics'
 import { $gateway } from './gateway'
 import { $hapticsMuted } from './haptics'
+import { notificationPolicyAllows, sessionNotificationPolicy } from './native-notification-policy'
 import { withinNativeNotifyBaseline } from './notify-baseline'
 import {
   answerApproval,
@@ -19,7 +20,7 @@ import {
 } from './prompts'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 import { $activeSessionId, ownerLookupSessionRows, sessionMatchesStoredId } from './session'
-import { storedSessionIdForRuntimeId } from './session-states'
+import { knownOwnerForSession, storedSessionIdForRuntimeId } from './session-states'
 
 export type { HermesOpenTarget }
 
@@ -294,12 +295,24 @@ export interface NativeNotificationInput {
   notifyId?: string
 }
 
+/** The owning agent's Notifications level (its sidebar menu), keyed by machine + profile. */
+function ownerPolicyAllows(kind: NativeNotificationKind, runtimeSessionId: string): boolean {
+  return notificationPolicyAllows(sessionNotificationPolicy(knownOwnerForSession(runtimeSessionId)), kind)
+}
+
 /** Every guard dispatch applies before its throttle: the preference and kind, the post-connect quiet
- *  interval and the focus/active-session condition. Reads only, so it can be asked ahead of time. */
+ *  interval, the focus/active-session condition and the owning agent's level. Reads only, so it can
+ *  be asked ahead of time. */
 function nativeNotificationPasses({ global, kind, sessionId }: Pick<NativeNotificationInput, 'global' | 'kind' | 'sessionId'>) {
   const prefs = $nativeNotifyPrefs.get()
 
-  return prefs.enabled && prefs.kinds[kind] && !withinNativeNotifyBaseline() && shouldFire(kind, sessionId, global)
+  return (
+    prefs.enabled &&
+    prefs.kinds[kind] &&
+    !withinNativeNotifyBaseline() &&
+    shouldFire(kind, sessionId, global) &&
+    (!sessionId || ownerPolicyAllows(kind, sessionId))
+  )
 }
 
 // Main's answer to whether it can show an OS notification, asked once per window (bridge); false

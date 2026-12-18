@@ -2,6 +2,7 @@ import type { WritableAtom } from 'nanostores'
 
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
+import type { NotificationLevel, NotificationPolicy } from './native-notification-policy'
 import { dropPortalAgentAvatar, rekeyPortalAgentAvatar } from './portal-agent-avatar'
 import { dropPortalProjectOrder, rekeyPortalProjectOrder } from './portal-agent-order'
 export interface AgentSidebarOwner {
@@ -115,6 +116,37 @@ export function setAgentShowAll(owner: AgentSidebarOwner, showAll: boolean): voi
   $portalAgentShowAll.set({ ...$portalAgentShowAll.get(), [agentSidebarKey(owner)]: showAll })
 }
 
+const LEVELS = new Set<unknown>(['all', 'needs-you', 'off'] satisfies NotificationLevel[])
+
+/** Each agent's OS-notification level on this Desktop, keyed by `agentSidebarKey` (machine +
+ *  profile); an agent without an entry notifies as before ('all'). */
+export const $agentNotificationPolicies = persistentAtom<Record<string, NotificationPolicy>>(
+  'hermes.desktop.agentNotificationPolicy.v1',
+  {},
+  Codecs.json(value =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value as Record<string, NotificationPolicy>).filter(
+            ([, policy]) => Boolean(policy) && LEVELS.has(policy.level)
+          )
+        )
+      : {}
+  )
+)
+
+export function agentNotificationPolicy(key: string): NotificationPolicy | null {
+  return $agentNotificationPolicies.get()[key] ?? null
+}
+
+/** Change one agent's level and/or its blocker mute; back to plain 'all' drops the entry. */
+export function setAgentNotificationPolicy(owner: AgentSidebarOwner, patch: Partial<NotificationPolicy>): void {
+  const key = agentSidebarKey(owner)
+  const { [key]: current, ...rest } = $agentNotificationPolicies.get()
+  const next: NotificationPolicy = { ...(current ?? { level: 'all' }), ...patch }
+
+  $agentNotificationPolicies.set(next.level === 'all' && !next.muteBlockers ? rest : { ...rest, [key]: next })
+}
+
 /** Move one agent's entry of a keyed preference to `to`, or drop it when `to` is absent. */
 function rekeyAgentEntry<T>($record: WritableAtom<Record<string, T>>, from: string, to?: string): void {
   const record = $record.get()
@@ -132,6 +164,7 @@ function rekeyAgentEntries(from: string, to?: string): void {
   rekeyAgentEntry($sidebarAgentExpanded, from, to)
   rekeyAgentEntry($portalAgentChatOrder, from, to)
   rekeyAgentEntry($portalAgentShowAll, from, to)
+  rekeyAgentEntry($agentNotificationPolicies, from, to)
 
   if (to === undefined) {
     dropPortalProjectOrder(from)

@@ -1050,6 +1050,7 @@ describe('Portal sidebar', () => {
       'View and manage agent',
       'New project',
       'Export profile…',
+      'Notifications',
       'Move up',
       'Move down',
       'Hide from chat list'
@@ -1864,7 +1865,6 @@ describe('Portal sidebar', () => {
     expect(screen.queryByRole('button', { name: 'Agents' })).toBeNull()
     expect(screen.getByRole('group', { name: /^Research ·/ })).toBeTruthy()
   })
-
 
   it('collapses the Pinned section on its own preference, leaving classic Pinned untouched', () => {
     const view = mount()

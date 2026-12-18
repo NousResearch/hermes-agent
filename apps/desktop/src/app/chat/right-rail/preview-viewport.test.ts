@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $sessionStates, checkLiveTurn, reconcileBusyStatesOnReconnect } from '@/store/session-states'
 
@@ -21,6 +21,8 @@ vi.mock('./preview-script-runner', () => ({
 afterEach(() => {
   $previewViewports.set({})
   $sessionStates.set({})
+  vi.mocked(checkLiveTurn).mockReset()
+  vi.mocked(checkLiveTurn).mockResolvedValue('unknown')
 })
 
 describe('drive_preview viewport answers only with what the page measured', () => {
@@ -76,7 +78,11 @@ describe('a viewport lease belongs to the check (and chat) that set it', () => {
 })
 
 describe('temporary preview viewport', () => {
-  const lease = { height: 844, label: 'mobile', runtimeId: 'rt-1', turnId: 't-1', width: 390 }
+  // A fresh object per test: a lease is identified by reference.
+  let lease = { height: 844, label: 'mobile', runtimeId: 'rt-1', turnId: 't-1', width: 390 }
+  beforeEach(() => {
+    lease = { ...lease }
+  })
 
   it('ends when the turn that set it ends (Stop, a finished reply, or a newer turn), and only then', async () => {
     const other = { height: 768, label: '1024x768', runtimeId: 'rt-other-window', turnId: 't-9', width: 1024 }
@@ -92,7 +98,8 @@ describe('temporary preview viewport', () => {
     $sessionStates.set({ 'rt-1': { busy: true, streamTurnId: 't-2' } } as never)
     expect($previewViewports.get()['tab-1']).toBeUndefined()
 
-    // A finished reply: idle on the same turn, and no backend reports it running.
+    // A finished reply: idle on the same turn, and the backend says it ended.
+    vi.mocked(checkLiveTurn).mockResolvedValueOnce('ended')
     setPreviewViewport('tab-1', lease)
     $sessionStates.set({ 'rt-1': { busy: false, streamTurnId: 't-1' } } as never)
     await vi.waitFor(() => expect($previewViewports.get()['tab-1']).toBeUndefined())
@@ -109,10 +116,51 @@ describe('temporary preview viewport', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
     expect($previewViewports.get()['tab-1']).toEqual(lease)
 
-    // The turn re-asserts busy, then really ends.
+    // The turn re-asserts busy, then really ends: the backend no longer runs it.
+    vi.mocked(checkLiveTurn).mockResolvedValue('ended')
     $sessionStates.set({ 'rt-1': { busy: true, streamTurnId: 't-1' } } as never)
     $sessionStates.set({ 'rt-1': { busy: false, streamTurnId: 't-1' } } as never)
     await vi.waitFor(() => expect($previewViewports.get()['tab-1']).toBeUndefined())
+  })
+
+  it('keeps a live check through a reconnect whose backend cannot answer yet', async () => {
+    vi.useFakeTimers()
+
+    try {
+      vi.mocked(checkLiveTurn).mockResolvedValueOnce('unknown').mockResolvedValueOnce('running')
+      $sessionStates.set({ 'rt-1': { busy: true, streamTurnId: 't-1' } } as never)
+      setPreviewViewport('tab-1', lease)
+      reconcileBusyStatesOnReconnect()
+      await vi.advanceTimersByTimeAsync(0)
+      expect($previewViewports.get()['tab-1']).toEqual(lease)
+
+      // Asked again once the backend is back: still running, so the size stays.
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(checkLiveTurn).toHaveBeenCalledTimes(2)
+      expect($previewViewports.get()['tab-1']).toEqual(lease)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores a backend answer asked before a later reconnect', async () => {
+    let answerFirst: (verdict: 'ended') => void = () => {}
+    vi.mocked(checkLiveTurn)
+      .mockReturnValueOnce(new Promise(resolve => (answerFirst = resolve)))
+      .mockResolvedValueOnce('running')
+    $sessionStates.set({ 'rt-1': { busy: true, streamTurnId: 't-1' } } as never)
+    setPreviewViewport('tab-1', lease)
+    reconcileBusyStatesOnReconnect()
+    await vi.waitFor(() => expect(checkLiveTurn).toHaveBeenCalledTimes(1))
+
+    // The turn resumes, then a second reconnect clears busy again; only now
+    // does the first (pre-resume) answer land.
+    $sessionStates.set({ 'rt-1': { busy: true, streamTurnId: 't-1' } } as never)
+    reconcileBusyStatesOnReconnect()
+    answerFirst('ended')
+    await vi.waitFor(() => expect(checkLiveTurn).toHaveBeenCalledTimes(2))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect($previewViewports.get()['tab-1']).toEqual(lease)
   })
 
   it('fits the page into the pane without enlarging it', () => {

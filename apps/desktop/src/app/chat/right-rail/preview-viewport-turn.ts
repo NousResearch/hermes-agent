@@ -5,6 +5,11 @@
  * (`reconcileBusyStatesOnReconnect`) and keeps their turn id, so an idle flag
  * alone is not proof: an idle turn that was neither stopped nor replaced is
  * checked against the backend before its viewport is given back.
+ *
+ * Only a backend answer of `ended` gives the viewport back at once. A backend
+ * that cannot answer yet (mid-reconnect) is asked again a few times first, and
+ * an answer asked before the chat's state moved again (another reconnect, the
+ * turn resuming) describes an older moment: it is asked again too.
  */
 
 import { $sessionStates, checkLiveTurn } from '@/store/session-states'
@@ -50,10 +55,50 @@ export function turnVerdict(bound: TurnBound, states: TurnStates): 'idle' | 'liv
   return state.interrupted ? 'over' : 'idle'
 }
 
+/** Waits before asking again when the backend gave no usable answer (about
+ *  15 s in all); after the last one the viewport is given back. */
+const RETRY_MS = [1_000, 2_000, 4_000, 8_000] as const
+
 const confirming = new Set<TurnBound>()
 
+/** Ask the backend whether `bound`'s idle turn still runs; `end` it only on
+ *  a current `ended`, or once the retries run out. */
+function confirmIdle<B extends TurnBound>(
+  key: string,
+  bound: B,
+  end: (key: string, bound: B) => void,
+  attempt: number
+): void {
+  const runtimeId = bound.runtimeId!
+  const asked = $sessionStates.get()[runtimeId]
+  confirming.add(bound)
+
+  void checkLiveTurn(runtimeId).then(answer => {
+    // Judge from the state now: `busy` may have come back meanwhile.
+    const states = $sessionStates.get()
+    const now = turnVerdict(bound, states)
+    const current = states[runtimeId] === asked
+
+    if (now === 'live' || (now === 'idle' && current && answer === 'running')) {
+      // Still running: the next state change judges it again.
+      confirming.delete(bound)
+
+      return
+    }
+
+    if (now === 'over' || (current && answer === 'ended') || attempt >= RETRY_MS.length) {
+      confirming.delete(bound)
+      end(key, bound)
+
+      return
+    }
+
+    setTimeout(() => confirmIdle(key, bound, end, attempt + 1), current ? RETRY_MS[attempt] : 0)
+  })
+}
+
 /** Call `end` for each bound whose turn is over. An `idle` one ends only once
- *  the backend does not report its turn running; `end` must check that the
+ *  the backend says its turn ended (`confirmIdle`); `end` must check that the
  *  bound is still the current one (a newer check may have replaced it). */
 export function endFinishedTurns<B extends TurnBound>(
   bounds: Readonly<Record<string, B>>,
@@ -66,16 +111,7 @@ export function endFinishedTurns<B extends TurnBound>(
     if (verdict === 'over') {
       end(key, bound)
     } else if (verdict === 'idle' && bound.runtimeId && !confirming.has(bound)) {
-      confirming.add(bound)
-      void checkLiveTurn(bound.runtimeId).then(answer => {
-        confirming.delete(bound)
-        // Judge from the state now: `busy` may have come back meanwhile.
-        const now = turnVerdict(bound, $sessionStates.get())
-
-        if (now === 'over' || (now === 'idle' && answer !== 'running')) {
-          end(key, bound)
-        }
-      })
+      confirmIdle(key, bound, end, 0)
     }
   }
 }

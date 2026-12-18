@@ -29,6 +29,13 @@ import { clearTypeTransitions } from './portal/portal-type-label'
 import { SimplifiedSessionList } from './simplified-session-list'
 
 const noop = () => {}
+const platform = vi.hoisted(() => ({ browserHosted: false }))
+
+vi.mock('@/lib/platform', async (importOriginal): Promise<object> => ({
+  ...(await importOriginal<object>()),
+  isBrowserHostedDesktop: (): boolean => platform.browserHosted
+}))
+
 const hoverIn = (target: Element) => fireEvent.pointerOver(target, { pointerType: 'mouse' })
 const hoverOut = (target: Element) => fireEvent.pointerOut(target, { pointerType: 'mouse' })
 
@@ -619,6 +626,7 @@ describe('active running indicators (HADESK-284)', () => {
 
     it('shows details on keyboard focus or a touch tap on the running label without resuming the chat', () => {
       vi.useFakeTimers()
+      platform.browserHosted = true
       try {
         const { onResumeSession, rowOf } = mountDelegatedRows(['touch-status'], false)
         const { row, rowButton } = rowOf('touch-status')
@@ -659,7 +667,30 @@ describe('active running indicators (HADESK-284)', () => {
         fireEvent.click(label, { detail: 1 })
         expect(onResumeSession).toHaveBeenCalledTimes(1)
       } finally {
+        platform.browserHosted = false
         vi.useRealTimers()
+      }
+    })
+
+    it('treats a touch tap on the running label that arrives without a pointer type as a touch tap', () => {
+      platform.browserHosted = true
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        addEventListener: noop,
+        matches: query.includes('pointer: coarse'),
+        media: query,
+        removeEventListener: noop
+      }))
+
+      try {
+        const { onResumeSession, rowOf } = mountDelegatedRows(['touch-click'], false)
+        const { row } = rowOf('touch-click')
+
+        fireEvent.click(within(row).getByText('1 running'), { detail: 1 })
+        expect($subagentPopoverTarget.get()?.sessionId).toBe('touch-click')
+        expect(onResumeSession).not.toHaveBeenCalled()
+      } finally {
+        platform.browserHosted = false
+        vi.unstubAllGlobals()
       }
     })
 

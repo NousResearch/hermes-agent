@@ -4,6 +4,7 @@ import { test } from 'vitest'
 
 import { isReauthRequiredError, makeUnsignedOauthError } from './backend-health'
 import {
+  cloudBootFailureMetadata,
   isHostKeyChangedBootFailure,
   isRetryableRemoteBootFailure,
   isSshAuthFailedBootFailure,
@@ -285,4 +286,12 @@ test('FIX #103288: the desktop.ssh_path hint is Windows-only', () => {
 
   assert.equal(isSshClientFailedBootFailure(error), true)
   assert.doesNotMatch(error.message, /ssh_path/)
+})
+
+test('boot progress passes only structured cloud status, not hints in a message', () => {
+  const down = { isCloudBackendDown: true, statusCode: 503 }
+  assert.deepEqual(cloudBootFailureMetadata(down), down)
+  for (const failure of [null, new Error('503'), { isCloudBackendDown: 1, statusCode: '503' }]) {
+    assert.deepEqual(cloudBootFailureMetadata(failure), { isCloudBackendDown: undefined, statusCode: undefined })
+  }
 })

@@ -1,8 +1,10 @@
 import { type ReactNode, useCallback, useMemo, useState } from 'react'
 
+import { LightPortalConnect } from '@/components/remote-setup/light-portal-connect'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { DesktopRegistryConnection } from '@/global'
+import { hostHas } from '@/lib/host-capabilities'
 import { Loader2 } from '@/lib/icons'
 import { notifyError } from '@/store/notifications'
 
@@ -69,6 +71,7 @@ export function CloudModePanel({ activeConnectionId, connectingId, connections, 
   const [disconnectTarget, setDisconnectTarget] = useState<CloudDisconnectTarget | null>(null)
   const [disconnectingId, setDisconnectingId] = useState<null | string>(null)
   const canRemove = Boolean(window.hermesDesktop?.connections?.remove)
+  const light = hostHas('gatewayManagement') && window.hermesDesktop?.remoteOnlyBackend
 
   const load = useMemo(
     () =>
@@ -116,6 +119,7 @@ export function CloudModePanel({ activeConnectionId, connectingId, connections, 
   }, [activeConnectionId, bridge, copy.disconnectFailed, disconnectTarget])
 
   const canDisconnectDiscovered = canRemove && Boolean(snapshot?.canDisconnect)
+  const returnsToLocal = !light && activeConnectionId === disconnectTarget?.connectionId
 
   const use: CloudUseMachine = {
     activeConnectionId,
@@ -128,6 +132,7 @@ export function CloudModePanel({ activeConnectionId, connectingId, connections, 
   return (
     <div className="grid gap-4" data-slot="cloud-mode-panel">
       {pending}
+      {light && !pending && <LightPortalConnect />}
       {handSaved.length > 0 && (
         <SettingsCard classicClassName="mt-5 grid gap-1" className="portal-connection-panel">
           <div className="grid gap-1">
@@ -137,7 +142,8 @@ export function CloudModePanel({ activeConnectionId, connectingId, connections, 
             <p className="mb-2 text-xs text-muted-foreground">{copy.page.savedDesc}</p>
             {handSaved.map(connection => {
               const linked = Boolean(cloudMachineLink(connection))
-              const canDisconnectRow = linked ? canDisconnectDiscovered : canRemove
+              // Light removes saved links through native registry IPC; it has no local Cloud snapshot.
+              const canDisconnectRow = linked && !light ? canDisconnectDiscovered : canRemove
 
               return (
                 <div data-slot="saved-cloud-gateway" key={connection.id}>
@@ -181,14 +187,8 @@ export function CloudModePanel({ activeConnectionId, connectingId, connections, 
         description={
           disconnectTarget
             ? disconnectTarget.handSaved
-              ? copy.disconnectHandSavedDesc(
-                  disconnectTarget.label,
-                  activeConnectionId === disconnectTarget.connectionId
-                )
-              : copy.disconnectConfirmDesc(
-                  disconnectTarget.label,
-                  activeConnectionId === disconnectTarget.connectionId
-                )
+              ? copy.disconnectHandSavedDesc(disconnectTarget.label, returnsToLocal)
+              : copy.disconnectConfirmDesc(disconnectTarget.label, returnsToLocal)
             : ''
         }
         destructive

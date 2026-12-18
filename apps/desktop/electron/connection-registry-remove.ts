@@ -8,6 +8,8 @@ import {
   uniqueLabel,
   upsertConnection
 } from './connection-registry'
+import { availableConnections } from './desktop-remote-route'
+import { isLightVariant } from './install-stamp'
 
 interface ConnectionRemovalWriters {
   writeConfig: (config: Record<string, any>) => void
@@ -142,6 +144,26 @@ export function forgetRemovedGlobalRoute(registry: ConnectionRegistry, io: Globa
   return true
 }
 
+function registryAfterRemoval(registry: ConnectionRegistry, id: string): ConnectionRegistry {
+  const next = removeConnection(registry, id)
+
+  if (next === registry || !isLightVariant() || availableConnections(registry).primary !== id) {
+    return next
+  }
+
+  // Light cannot use the shared store's local fallback. Persist the replacement
+  // in the same write so the window and the next launch see the same agent.
+  const remaining = availableConnections(next)
+  const fallback = remaining.lastUsed || remaining.connections[0]?.id
+
+  if (!fallback) {
+    return next
+  }
+
+  // A last-used launch can have a local primary belonging to full Desktop.
+  return { ...next, primary: registry.primary === id ? fallback : next.primary, lastUsed: fallback }
+}
+
 /** Persist the saved-connection removal before tearing down its live resources. */
 export async function removeSavedConnection(
   id: string,
@@ -149,7 +171,7 @@ export async function removeSavedConnection(
   config: Record<string, any>,
   writers: ConnectionRemovalWriters
 ): Promise<ConnectionRegistry> {
-  const nextRegistry = removeConnection(registry, id)
+  const nextRegistry = registryAfterRemoval(registry, id)
 
   // Use the reader's identity policy: clear only a global legacy route that
   // this deletion would cause it to re-import. An unrelated removal, a route

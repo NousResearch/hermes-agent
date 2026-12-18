@@ -2,6 +2,7 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import { closeMachineTerminals } from '@/app/right-sidebar/terminal/terminals'
 import type { DesktopConnectionsRegistry } from '@/global'
+import { triggerInPlaceBootRetry } from '@/store/boot'
 import { selectConnection, setConnectionsRegistry } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { $newChatConnectionId, $newChatProfile, $newChatRoute, captureNewChatSource } from '@/store/profile'
@@ -30,10 +31,23 @@ function clearRemovedDraftBinding(connectionId: string): void {
   $newChatProfile.set(null)
 }
 
-/**
- * Remove one saved connection and cleanly re-home the current window back to `local`
- * when the removed connection was active, keeping the current Settings route open.
- */
+async function resumeAfterRemoval(registry: DesktopConnectionsRegistry): Promise<void> {
+  if (!window.hermesDesktop.remoteOnlyBackend) {
+    return selectConnection(LOCAL_CONNECTION_ID, { preserveRoute: true })
+  }
+
+  if (registry.primary && registry.connections.some(row => row.id === registry.primary && row.kind !== 'local')) {
+    return selectConnection(registry.primary, { preserveRoute: true })
+  }
+
+  // No primary to dial. Drop the old descriptor before asking startup to
+  // present the same choice as a fresh install, not a non-existent local agent.
+  const { ok } = await window.hermesDesktop.resetBootstrap()
+  if (!ok || !triggerInPlaceBootRetry()) {
+    window.location.reload()
+  }
+}
+
 export async function disconnectSavedConnection(
   connectionId: string,
   options: DisconnectConnectionOptions
@@ -52,11 +66,11 @@ export async function disconnectSavedConnection(
   setConnectionsRegistry(result.registry)
   options.onRegistry?.(result.registry)
 
+  clearRemovedDraftBinding(connectionId)
   if (wasActive && connectionId !== LOCAL_CONNECTION_ID) {
-    await selectConnection(LOCAL_CONNECTION_ID, { preserveRoute: true })
+    await resumeAfterRemoval(result.registry)
   }
 
-  clearRemovedDraftBinding(connectionId)
   void refreshFleetRoster({ force: true }).catch(() => undefined)
 
   return result.registry

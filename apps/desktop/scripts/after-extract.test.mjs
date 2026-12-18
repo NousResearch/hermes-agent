@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -41,4 +43,30 @@ test('stamps the stock electron.exe on win32 only, before it is renamed to Herme
     packager: { appInfo: { productFilename: 'Hermes' } }
   })
   assert.equal(stampExeIdentity.mock.calls.length, 0)
+})
+
+test('only macOS Light carries both stock notices inside the app after builder removes the originals', async () => {
+  const appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-notices-'))
+  const distMacOsAppName = 'Electron.app'
+  const resources = path.join(appOutDir, distMacOsAppName, 'Contents', 'Resources')
+  const context = { appOutDir, electronPlatformName: 'darwin', packager: { framework: { distMacOsAppName } } }
+  try {
+    fs.mkdirSync(resources, { recursive: true })
+    vi.stubEnv('HERMES_DESKTOP_VARIANT', 'bundled')
+    await afterExtract(context)
+    assert.deepEqual(fs.readdirSync(resources), [])
+
+    vi.stubEnv('HERMES_DESKTOP_VARIANT', 'light')
+    await assert.rejects(afterExtract(context), /LICENSE/)
+    const notices = ['LICENSE', 'LICENSES.chromium.html']
+    for (const name of notices) fs.writeFileSync(path.join(appOutDir, name), `${name}\r\n`)
+    await afterExtract(context)
+    for (const name of notices) {
+      fs.unlinkSync(path.join(appOutDir, name))
+      assert.equal(fs.readFileSync(path.join(resources, name), 'utf8'), `${name}\r\n`)
+    }
+  } finally {
+    vi.unstubAllEnvs()
+    fs.rmSync(appOutDir, { recursive: true, force: true })
+  }
 })

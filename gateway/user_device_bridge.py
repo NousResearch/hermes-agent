@@ -20,8 +20,8 @@ it. Every ``device.*`` request goes to the declaring transport ALONE and only it
 (``gateway.session_server_requests.ask_transport``): a Webapp viewer of the same chat never sees one.
 
 Routes are keyed by ``(profile id, session id)``: one process serves many profiles. The setting is
-per agent: a declaration's ``off_profiles`` names the profiles it is Off for, and for their sessions the
-declaration counts as Off (the Desktop still refuses every request for them on its own). That Off is the
+per agent: a profile in ``off_profiles`` or omitted from an explicit ``on_profiles`` takes the
+declaration as Off (the Desktop still refuses every request for it on its own). That Off is the
 declaring saved connection's alone (``connection_id``): two saved connections to this backend share the
 device id but each keeps its own per-agent settings. Every request names the session's profile
 (``profile``), which is the agent the app judges.
@@ -103,7 +103,7 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
     transport.user_device = dict(device) if device else None
     device_id = device.get("device_id") if device else None
     connection_id = device.get("connection_id", "") if device else None
-    device_off = not device or device.get("mode") == "off"
+    device_off = not device or _whole_device_off(device)
     with _lock:
         for key, route in list(_routes.items()):
             mine = route.transport is transport
@@ -135,10 +135,15 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
                 _routes[key] = type(route)(route.authority, route.session_id, device, transport)
 
 
+def _whole_device_off(device: Mapping[str, Any]) -> bool:
+    return device.get("mode") == "off" and not device.get("connection_id")
+
+
 def _is_off(device: Mapping[str, Any], authority) -> bool:
-    """The declaration is Off for *authority*'s agent (``mode: "off"``, or its profile is in
-    ``off_profiles``): it withdraws, never grants."""
-    return device.get("mode") == "off" or _profile_label(authority.profile_id) in (device.get("off_profiles") or ())
+    profile = _profile_label(authority.profile_id)
+    allowed = device.get("on_profiles")
+    return (device.get("mode") == "off" or profile in (device.get("off_profiles") or ())
+            or (allowed is not None and profile not in allowed))
 
 
 def note_connection(authority, session_id, transport, *, route_type: type[SessionDeviceRoute] = SessionDeviceRoute) -> None:
@@ -157,7 +162,7 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
                 # Off declaration carries none.
                 route.transport = transport
                 route.descriptor = {**route.descriptor, "connection_id": device.get("connection_id", "")}
-                route.withdraw(device_off=device.get("mode") == "off")
+                route.withdraw(device_off=_whole_device_off(device))
             else:
                 route.redeclare(device, transport)  # a reconnect keeps the chat's grants (unless it was Off)
             return

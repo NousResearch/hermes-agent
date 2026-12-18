@@ -6,12 +6,15 @@ import sqlite3
 import time
 from contextlib import closing
 
+import pytest
+
 from persistence import SessionId
 from persistence.conversation.sessions import NewSession
 from persistence.sqlite.housekeeping import maintenance as sqlite_maintenance
 from persistence_assembly import open_persistence, profile_scope
 
 
+@pytest.mark.requires_wal
 def test_a_commit_between_the_reads_is_not_seen(tmp_path, monkeypatch):
     with open_persistence(profile_scope(home=tmp_path), eager=True) as store:
         now = time.time()
@@ -27,6 +30,8 @@ def test_a_commit_between_the_reads_is_not_seen(tmp_path, monkeypatch):
 
         def revision_then_commit(conn):
             revision = real_revision(conn)
+            if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                pytest.skip("Committing during an active read requires WAL")
             with closing(sqlite3.connect(tmp_path / "state.db")) as other:
                 other.execute("UPDATE sessions SET title = 'late new' WHERE id = 'new2'")
                 other.execute("UPDATE sessions SET title = 'late old' WHERE id = 'old2'")

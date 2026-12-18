@@ -217,6 +217,10 @@ describe('CanonicalGroupHeader (Portal Figma 3170:10891)', () => {
     fireEvent.click(renameItem)
     const input = screen.getByRole('textbox', { name: 'New name' })
     fireEvent.change(input, { target: { value: '  Platform team  ' } })
+    expect(
+      screen.getByRole('button', { name: 'Cancel' }).compareDocumentPosition(screen.getByRole('button', { name: 'Save' })) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(props.onRename).toHaveBeenCalledWith('Platform team')
 

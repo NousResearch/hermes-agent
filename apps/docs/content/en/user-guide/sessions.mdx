@@ -489,11 +489,21 @@ Add `--publish ADAPTER:DEST` to send the reply somewhere other people read. You 
 hermes sessions export --session-id 20250305_091523_a1b2c3d4 --reply 2 --format md --publish folder:/srv/team-share
 ```
 
-Before anything is written, Hermes prints a preview: the adapter, the exact file it will create, **who can read it** (read from the folder's own permissions: any account that can reach it, one group, or only you, plus anything that syncs or serves that folder), what is included (that one redacted answer) and what is left out (the other turns, prompts, tool calls, session details, attachments), followed by the exact text. It then asks `Publish this reply to …? [y/N]`. Answering anything but `y` prints `Cancelled: nothing was published.` and writes nothing. A run with no terminal to answer writes nothing and exits 1 unless you pass `--yes`, which skips the question but still prints the preview.
+A published reply also names no local path. On top of the `--reply` redaction, every local path reference is replaced by `«path»`: home-relative (`~/notes/x.md`), absolute Unix (`/etc/app.yaml`), Windows (`C:\Users\…`, `\\server\share\…`), `file://` URLs and relative project paths (`./run.sh`, `src/app/main.py`). Network URLs (`https://…`) and prose such as `and/or` stay as written. Plain `--reply` exports to a file or stdout keep their existing output.
 
-| Adapter | Destination | Who can read it |
+Before anything is written, Hermes prints a preview:
+
+- the adapter and the exact file it will create
+- an **estimated reader** scope, worked out from the folder's and the new file's permission bits: any account that can reach the folder, one group, or only you, plus the file mode after your umask
+- the **limits** of that estimate: parent folders, ACLs, mounts, backups and sync or sharing services can narrow or widen it (on Windows the scope is reported as unknown)
+- what is included (that one redacted answer) and what is left out (the other turns, prompts, tool calls, session details, attachments, and how many paths were replaced)
+- exactly the text that will be written
+
+It then asks `Publish this reply to …? [y/N]`. Answering anything but `y` prints `Cancelled: nothing was published.` and writes nothing. A run with no terminal to answer writes nothing and exits 1 unless you pass `--yes`, which skips the question but still prints the preview.
+
+| Adapter | Destination | Estimated reader |
 |---|---|---|
-| `folder` | an existing folder you can write to; a new `hermes-reply-N-<random>.md` (or `.jsonl`) file is created, never overwriting one | whoever the folder's permissions let in (Windows: its sharing settings, which Hermes does not inspect) |
+| `folder` | an existing folder you can write to; a new `hermes-reply-N-<random>.md` (or `.jsonl`) file is created, never overwriting one, with mode 0644 narrowed by your umask (never widened) | from the folder's and file's permission bits (Windows: unknown, check its sharing settings) |
 
 To share through a link instead, the community [Session Share](https://github.com/Sahil-SS9/hermes-share) plugin publishes secret gists from the same `hermes sessions export` output.
 

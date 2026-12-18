@@ -524,8 +524,9 @@ def _render_reply(args, sessions):
 def _publish_reply(args, collect):
     """--reply N --publish ADAPTER:DEST: resolve the destination and its audience, preview the exact redacted
     text, and deliver only after confirmation (--yes skips the question, never the preview)."""
+    from dataclasses import replace
     from hermes_cli.session_export import render_reply, select_reply
-    from hermes_cli.session_export_publish import preview, resolve_destination
+    from hermes_cli.session_export_publish import preview, resolve_destination, scrub_local_paths
     if args.reply is None or not args.session_id or args.format not in ("jsonl", "md") or args.output:
         print("--publish needs --reply N with --session-id, --format jsonl or md, and no OUTPUT.")
         return 1
@@ -538,9 +539,10 @@ def _publish_reply(args, collect):
     except ValueError as exc:
         print(f"Error: {exc}")
         return 1
-    rendered = render_reply(reply, args.format)
+    text, paths = scrub_local_paths(reply.text)  # published text names no local path; preview == delivery
+    rendered = render_reply(replace(reply, text=text), args.format)
     print(preview(destination, rendered, number=reply.number, total=reply.total,
-                  attachments=reply.attachments_omitted))
+                  attachments=reply.attachments_omitted, paths=paths))
     if not args.yes and (refused := _confirm_or_exit_code(
             f"Publish this reply to {destination.location}? [y/N] ",
             declined="Cancelled: nothing was published.")) is not None:

@@ -34,11 +34,12 @@ import json
 import logging
 import threading
 import time
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Optional
 
 from gateway.run_shutdown import _log_suppressed
+from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -61,15 +62,29 @@ _RECOVERY_HEAD_START_SECS = 5.0
 @dataclass(frozen=True)
 class BuildPrint:
     """Log-safe hashes of what one adapter build read: ``config`` = the platform's typed settings and
-    ``extra`` plus whether a plugin registers it; ``env`` = the profile ``.env`` values the platform owns
-    (its env prefixes), which adapters read directly at connect (Slack's app token never reaches the
-    config). ``env`` None = not taken (a reconnect-queued entry rereads env at its next attempt)."""
+    ``extra`` plus whether a plugin registers it and which plugin that is, by its plugin key (two plugins
+    can share a manifest name; it used to be the registration alone, so a platform another plugin took
+    over kept its old adapter) and that plugin's code revision (an updated plugin's adapter is rebuilt
+    from the new code; one a reload merely re-imported keeps running); ``env`` = the profile ``.env``
+    values the platform owns (its env prefixes), which adapters read directly at connect (Slack's app
+    token never reaches the config). ``env`` None = not taken (a reconnect-queued entry rereads env at its next attempt).
+    ``ready``: the registered entry's requirements probe (``check_fn``) as this read saw it, None when not
+    taken or once an adapter was built. Requirements can turn met through state no config or ``.env`` holds
+    (a pairing file a plugin writes): an attempt that built nothing because they were unmet is retried
+    once they are met, never while they stay unmet, and a built adapter never restarts over its probe."""
     config: str
     env: Optional[str] = None
+    ready: Optional[bool] = None
+    plugin: str = ""  # owner + revision alone, for explicit configs that do not track file edits
 
     def differs(self, other: BuildPrint) -> bool:
         return self.config != other.config or (
-            self.env is not None and other.env is not None and self.env != other.env)
+            self.env is not None and other.env is not None and self.env != other.env) or (
+            self.ready is False and other.ready is True)
+
+    def built(self) -> BuildPrint:
+        """This print once an adapter was built from it: its requirements no longer decide anything."""
+        return replace(self, ready=None) if self.ready is not None else self
 
 
 def _digest(material: Any) -> str:
@@ -85,9 +100,54 @@ def _runner_read_env(entry: Any) -> frozenset:
     return frozenset(n for n in names if n)
 
 
-def platform_build_print(platform: Any, platform_config: Any, home: Optional[Path]) -> BuildPrint:
+def _platform_owner(name: str) -> str:
+    """The plugin that owns platform ``name``'s registration: the plugin key (path-derived, so two plugins
+    with one manifest name differ) of the newest active platform registration this scope's plugin manager
+    holds for the name, the same record before and after a not-yet-imported platform loads. When that
+    manager holds none (a platform core registers itself, or a registration made outside this scope), the
+    registered entry's ``plugin_name``, "" without one. Never loads or resolves the entry. Call inside
+    ``settled_plugin_registrations()``."""
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.plugins import get_plugin_manager
+    held = next((r for r in reversed(get_plugin_manager()._registration_order)
+                 if r.active and r.kind == "platform" and r.key == name), None)
+    if held is not None and held.plugin_key:
+        return held.plugin_key
+    entry, loader = platform_registry.snapshot_registration(name, scope=platform_registry.current_scope_key())
+    if entry is None and loader is not None and name in platform_registry.pending_names():
+        return ""
+    entry = entry or platform_registry.snapshot_registration(name)[0]
+    return str(getattr(entry, "plugin_name", "") or "")
+
+
+def _owner_revision(owner: str) -> str:
+    """The code revision of the plugin ``owner`` (a plugin key) as its current load read it, "" when
+    this scope's manager holds no such plugin (a platform core registers). It is a digest of the
+    plugin's source, never a load count: a forced re-discovery re-imports every plugin, and only the
+    one whose code changed may read as changed. Call inside ``settled_plugin_registrations()``."""
+    if not owner:
+        return ""
+    from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugins_revision import plugin_revision
+    return plugin_revision(get_plugin_manager()._plugins.get(owner))
+
+
+def _requirements_met(entry: Any) -> Optional[bool]:
+    """The registered entry's passive requirements probe (no install); None without an entry."""
+    check = getattr(entry, "check_fn", None) if entry is not None else None
+    if check is None:
+        return None
+    with _log_suppressed(logging.DEBUG, "check_fn for %s raised", getattr(entry, "name", "?"), exc_info=True):
+        return bool(check())
+    return False
+
+
+def platform_build_print(platform: Any, platform_config: Any, home: Optional[Path], *,
+                         dotenv: Optional[dict] = None) -> BuildPrint:
     """The :class:`BuildPrint` of building ``platform`` from ``platform_config`` with ``home``'s ``.env``
-    (None: config only). Blocking (reads ``.env``, may resolve a deferred plugin entry): run off-loop."""
+    (None: config only), or with ``dotenv``, the ``.env`` values already in the environment adapters
+    read. Blocking (reads ``.env``, may resolve a deferred plugin entry, runs the entry's requirements
+    probe): run off-loop."""
     from gateway.platform_registry import platform_registry
     from hermes_cli.plugins import settled_plugin_registrations
     # Read between sweeps: mid force-reload (another plugin installed or enabled) every plugin platform is
@@ -95,19 +155,23 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
     with settled_plugin_registrations():
         registered = platform.value in platform_registry.registered_names()  # no load, no probe side effects
         entry = platform_registry.get(platform.value) if registered and home is not None else None
+        owner = _platform_owner(platform.value) if registered else ""
+        revision = _owner_revision(owner)
     settings = {f.name: getattr(platform_config, f.name) for f in fields(platform_config)
                 if f.compare and f.name not in _RUNNER_OWNED_FIELDS}
     settings["extra"] = {k: v for k, v in (settings.get("extra") or {}).items() if k not in _RUNNER_STAMPED_EXTRA}
-    config = _digest([settings, registered])
+    config = _digest([settings, registered, owner, revision])
+    plugin = _digest([owner, revision]) if revision else ""
     if home is None:
-        return BuildPrint(config)
-    from agent.secret_scope import load_env_file
+        return BuildPrint(config, plugin=plugin)
     from hermes_cli.profile_channels import platform_env_prefixes
     skip = _runner_read_env(entry)
     prefixes = platform_env_prefixes(platform.value)
-    owned = {k: v for k, v in load_env_file(Path(home) / ".env").items()
+    if dotenv is None:
+        dotenv = load_env_file(Path(home) / ".env")
+    owned = {k: v for k, v in dotenv.items()
              if k.startswith(prefixes) and k not in skip and not k.startswith(tuple(f"{n}_" for n in skip))}
-    return BuildPrint(config, _digest(owned))
+    return BuildPrint(config, _digest(owned), _requirements_met(entry), plugin)
 
 
 @dataclass(frozen=True)
@@ -203,7 +267,6 @@ def publish_runner_owned_settings(live_platforms: dict, fresh_platforms: dict) -
 
 
 def _read_dotenv(home: Path) -> dict:
-    from agent.secret_scope import load_env_file
     return load_env_file(home / ".env")
 
 
@@ -215,6 +278,24 @@ def _credential_print(home: Path) -> str:
         return hashlib.sha256((home / ".env").read_bytes()).hexdigest()
     except OSError:
         return ""
+
+
+@dataclass(frozen=True)
+class BootPlatformBaseline:
+    """The launch profile's files as the gateway start's config read saw them: what the platform watcher
+    compares against once the runner runs. Taken just before that read, so an edit landing anywhere in
+    the boot after it (the plugin-recovery head start, MCP discovery) reads as a change."""
+    home: Path
+    credential_print: str
+    dotenv: dict
+    signature: tuple
+
+
+def boot_platform_baseline(home: Path) -> BootPlatformBaseline:
+    """Blocking."""
+    from gateway.run_profile_reconcile import profile_serve_signature
+    home = Path(home)
+    return BootPlatformBaseline(home, _credential_print(home), _read_dotenv(home), profile_serve_signature(home))
 
 
 def _dependency_blocked(config: Any) -> dict:
@@ -303,6 +384,7 @@ class GatewayPlatformReconcileMixin:
     """Per-profile platform adapter reconcile (primary and multiplexed secondaries)."""
 
     _primary_platform_signature: Optional[tuple] = None
+    _boot_platform_baseline: Optional[BootPlatformBaseline] = None  # the gateway start's, before its config read
     _primary_platform_plan: Optional[PlatformPlan] = None
     _primary_credential_print: Optional[str] = None
     _primary_dotenv: Optional[dict] = None  # the .env values the last read put into os.environ (standalone)
@@ -326,14 +408,18 @@ class GatewayPlatformReconcileMixin:
     # ── triggers ─────────────────────────────────────────────────────────────────────────────────
 
     async def _note_boot_platform_signature(self) -> None:
-        """Startup, before any adapter is built: the files the boot config was just read from are the
-        baseline, so an edit landing during a slow startup reads as a change at the watcher's start."""
-        from gateway.run_profile_reconcile import profile_serve_signature
+        """Startup, before any adapter is built: the files the boot config was read from are the baseline,
+        so an edit landing during a slow startup reads as a change at the watcher's start. The gateway
+        start took them just before its read; a runner started some other way reads them now."""
+        from hermes_constants import hermes_home_key
         home = self._primary_platform_home()
         with _log_suppressed(logging.DEBUG, "primary platform baseline failed", exc_info=True):
-            self._primary_credential_print = await asyncio.to_thread(_credential_print, home)
-            self._primary_dotenv = await asyncio.to_thread(_read_dotenv, home)
-            self._primary_platform_signature = await asyncio.to_thread(profile_serve_signature, home)
+            baseline = self._boot_platform_baseline
+            if baseline is None or hermes_home_key(baseline.home) != hermes_home_key(home):
+                baseline = await asyncio.to_thread(boot_platform_baseline, home)
+            self._primary_credential_print = baseline.credential_print
+            self._primary_dotenv = baseline.dotenv
+            self._primary_platform_signature = baseline.signature
 
     def _primary_config_is_file_backed(self) -> bool:
         """Only a config ``load_gateway_config()`` produced belongs to this home's config.yaml/.env.
@@ -415,6 +501,9 @@ class GatewayPlatformReconcileMixin:
         primary = getattr(self, "_primary_profile_name", None) or "default"
         if not getattr(self, "_running", False):
             return {"applied": False, "pending": True, "error": "gateway is not running yet"}
+        from gateway.run_sessions_only import SESSIONS_ONLY_RECONCILE_ERROR, runner_sessions_only
+        if runner_sessions_only(self):
+            return {"applied": False, "error": SESSIONS_ONLY_RECONCILE_ERROR}
         if profile_name not in (None, primary):
             if (self._served_profile_homes or {}).get(profile_name) is None:
                 return {"applied": False, "error": f"profile '{profile_name}' is not served by this gateway"}
@@ -426,12 +515,12 @@ class GatewayPlatformReconcileMixin:
             return await self._reconcile_primary_locked(primary, signature, reason)
 
     async def _reconcile_primary_locked(self, primary: str, signature, reason: str) -> dict:
-        if not self._primary_config_is_file_backed():
-            self._primary_platform_signature = signature
-            return self._recorded(_receipt(primary, [], [], [], self._primary_platform_states(),
-                                           dict(getattr(self, "_primary_blocked_platforms", None) or {}), []))
         try:
-            plan, installed, own_write = await self._apply_primary_platform_plan(reason)
+            if self._primary_config_is_file_backed():
+                plan, installed, own_write = await self._apply_primary_platform_plan(reason)
+            else:
+                plan = await self._refresh_explicit_plugins(reason)
+                installed, own_write = [], None
         except PlatformConfigUnreadable as exc:
             # Not acknowledged: the edit that makes it readable again is applied as usual.
             self._note_unreadable_platform_config(primary, signature, exc)
@@ -516,14 +605,24 @@ class GatewayPlatformReconcileMixin:
     def _primary_platform_wanted(self, platform, platform_config) -> bool:
         """Boot's and the reconcile's one filter: enabled, and under multiplex only with a credential in
         the default profile's own secrets (a secondary may own the token instead)."""
+        from gateway.config import Platform
         from gateway.run import _platform_has_bot_credential
-        if not platform_config.enabled:
-            return False
+        from hermes_cli.pool_claim import is_pool_unclaimed
+        if not platform_config.enabled or (platform is Platform.RELAY and is_pool_unclaimed()):
+            return False  # an unclaimed warm-pool slot has no login to provision the relay with
         return not self._multiplex_on() or _platform_has_bot_credential(platform, platform_config)
 
     def _primary_build_print(self, platform, platform_config) -> BuildPrint:
-        """Blocking. Always taken unscoped (boot and reconcile alike), so equal inputs hash equal."""
-        return platform_build_print(platform, platform_config, self._primary_platform_home())
+        """Blocking. Under multiplex, runs inside the primary profile's runtime scope so ``check_fn``
+        sees that profile's ``get_hermes_home()`` and secrets at boot and on reconcile alike."""
+        home = self._primary_platform_home()
+        if self._multiplex_on():  # ty: ignore[missing-attribute]
+            from gateway.run import _profile_runtime_scope
+            with _profile_runtime_scope(home):
+                return platform_build_print(platform, platform_config, home)
+        # Standalone adapters read os.environ: hash the .env values the last read put there (boot's are
+        # the baseline's), not the file now, or an edit since that read is in the print and no adapter.
+        return platform_build_print(platform, platform_config, home, dotenv=self._primary_dotenv)
 
     async def _prepare_primary_adapter(self, platform, platform_config, build_print: BuildPrint):
         """Create + wire one primary adapter (no connect): boot's per-platform step, shared with a
@@ -536,6 +635,7 @@ class GatewayPlatformReconcileMixin:
         prints[platform] = build_print
         adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
         if adapter:
+            prints[platform] = build_print.built()
             # Under multiplexing the default profile needs the same whole-handler runtime scope as a
             # secondary (authorization and prompt rendering run before the agent-turn scope).
             self._wire_adapter_handlers(adapter)
@@ -598,11 +698,11 @@ class GatewayPlatformReconcileMixin:
     def _read_primary_platforms(self, home: Path, installed: list) -> tuple:
         from gateway.run import _profile_runtime_scope
         if self._multiplex_on():
-            from agent.secret_scope import invalidate_env_file_cache
             invalidate_env_file_cache(home / ".env")
             with _profile_runtime_scope(home):
                 fresh = load_platform_config_strict()
                 wanted = [(p, c) for p, c in fresh.platforms.items() if self._primary_platform_wanted(p, c)]
+                prints = {p: (c, platform_build_print(p, c, home)) for p, c in wanted}
         else:
             undo = self._apply_dotenv_changes(home)
             try:
@@ -611,7 +711,7 @@ class GatewayPlatformReconcileMixin:
                 undo()  # the running adapters keep reading the environment they were built from
                 raise
             wanted = [(p, c) for p, c in fresh.platforms.items() if self._primary_platform_wanted(p, c)]
-        prints = {p: (c, self._primary_build_print(p, c)) for p, c in wanted}
+            prints = {p: (c, self._primary_build_print(p, c)) for p, c in wanted}
         return fresh, prints, _dependency_blocked(fresh), installed
 
     def _apply_dotenv_changes(self, home: Path):
@@ -643,6 +743,29 @@ class GatewayPlatformReconcileMixin:
                     os.environ[key] = value
             self._primary_dotenv = previous
         return _undo
+
+    async def _refresh_explicit_plugins(self, reason: str) -> PlatformPlan:
+        """Only plugin code is reloadable for --config and caller-supplied settings.
+        Never apply home config or dotenv edits, or adopt unmanaged adapters."""
+        config = getattr(self, "config", None)
+        if config is None or reason not in ("plugin-reloaded", "reload-plugins"):
+            return PlatformPlan((), (), ())
+        items = []
+        built = getattr(self, "_primary_build_prints", None) or {}
+        for platform, previous in list(built.items()):
+            settings = config.platforms.get(platform)
+            if not previous.plugin or settings is None:
+                continue
+            current = await asyncio.to_thread(self._primary_build_print, platform, settings)
+            if current.plugin and previous.plugin != current.plugin:
+                items.append((platform, settings, current))
+        plan = PlatformPlan((), tuple(p for p, _, _ in items), ())
+        if plan:
+            self._primary_platform_plan = plan
+            for platform in plan.restart:
+                await self._retire_primary_platform(platform)
+            await self._hot_start_primary_platforms(items)
+        return plan
 
     async def _apply_primary_platform_plan(self, reason: str) -> tuple:
         """``(plan applied, plugins installed first, config signature after their install marker or None)``."""
@@ -726,7 +849,7 @@ class GatewayPlatformReconcileMixin:
         prints = getattr(self, "_profile_build_prints", None)
         if prints is None:
             prints = self._profile_build_prints = {}
-        prints.setdefault(profile_name, {})[platform] = build_print
+        prints.setdefault(profile_name, {})[platform] = build_print.built()
 
     def _secondary_build_print(self, profile_home: Path, platform, platform_config) -> BuildPrint:
         """Blocking; call inside the profile's scope (its plugin registry decides ``registered``)."""
@@ -760,6 +883,22 @@ class GatewayPlatformReconcileMixin:
             built.pop(platform, None)
             logger.info("Platform reconcile: %s %s (profile: %s)", platform.value,
                         "restarting" if platform in plan.restart else "stopped", profile_name)
+        self._disown_removed_secondary_bots(profile_name, wanted)
+
+    def _disown_removed_secondary_bots(self, profile_name: str, wanted: dict) -> None:
+        """The profile's bot ownership outlives a disconnect (cron and delivery keep its routed homes off
+        the primary's bot meanwhile), not the bot's removal from its config: drop the record for a bot the
+        config no longer wants once nothing runs, is queued or still holds its claim. A held one (a fatal
+        teardown, a cancelled reconnect still settling) gets a rescan when its hold is released."""
+        held = {*(getattr(self, "_secondary_held_claims", None) or {}),
+                *(key for _owner, key, _claims in (getattr(self, "_teardown_held_claims", None) or {}).values())}
+        running = self._secondary_running_platforms(profile_name)
+        owned = (getattr(self, "_profile_bot_platforms", None) or {}).get(profile_name) or set()
+        for platform in owned - wanted.keys() - running:
+            if (profile_name, platform) in held:
+                self._rescan_on_release.add((profile_name, platform))  # ty: ignore[missing-attribute]
+            else:
+                self._disown_secondary_platform(profile_name, platform)  # ty: ignore[missing-attribute]
 
     async def _retire_secondary_platform(self, profile_name, profile_home, platform, queued, claimed) -> None:
         from gateway.run import _profile_runtime_scope
@@ -768,11 +907,17 @@ class GatewayPlatformReconcileMixin:
             task.cancel()  # awaited: its claim hold must be gone before the rebuild below
             _done, unsettled = await asyncio.wait([task], timeout=self._adapter_disconnect_timeout_secs())
             if unsettled:
-                # Still releasing (its hold blocks the rebuild below): rebuild once it settles.
+                # Still releasing (its hold blocks the rebuild below): rebuild once it settles. When the
+                # task holds the claim its release is that moment, and it already brings a rescan.
                 logger.info("Platform reconcile: %s reconnect still settling; rebuilding when it does "
                             "(profile: %s)", platform.value, profile_name)
-                task.add_done_callback(
-                    lambda _t: self._schedule_platform_reconcile(profile_name, "reconnect-settled"))
+                key = (profile_name, platform)
+                hold = (getattr(self, "_secondary_held_claims", None) or {}).get(key)
+                if hold is not None and hold[0] is task:
+                    self._rescan_on_release.add(key)  # ty: ignore[missing-attribute]
+                else:
+                    task.add_done_callback(
+                        lambda _t: self._schedule_platform_reconcile(profile_name, "reconnect-settled"))
         profile_map = self._profile_adapters.get(profile_name) or {}
         adapter = profile_map.get(platform)
         if adapter is None:
@@ -920,12 +1065,15 @@ def _recover_beside_start() -> asyncio.Future:
     return future
 
 
-async def recover_plugins_for_start() -> tuple:
+async def recover_plugins_for_start(*, skip: bool = False) -> tuple:
     """Gateway start: run the plugin recovery beside the start instead of ahead of it, so an install (or a
     wait on another installer's lock) never holds back the platforms that are ready. ``(installed, rest)``:
     ``installed`` True when it finished within :data:`_RECOVERY_HEAD_START_SECS` and installed a platform
     plugin (the runner's config must be re-read); ``rest`` the recovery still running, else None (hand it
-    to :func:`start_recovered_platforms`)."""
+    to :func:`start_recovered_platforms`). ``skip``: a ``--sessions-only`` boot connects no platform, so it
+    installs no platform plugin either."""
+    if skip:
+        return False, None
     recovery = _recover_beside_start()
     done, _pending = await asyncio.wait({recovery}, timeout=_RECOVERY_HEAD_START_SECS)
     if done:

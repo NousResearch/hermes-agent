@@ -4,7 +4,8 @@
 import json
 import time
 from persistence.core.errors import AuthorityRefusal
-from persistence.sqlite._state.keys import admission_fingerprint
+from persistence.conversation.sessions import PROVIDER_OUTAGE_PREFIX
+from persistence.sqlite._state.keys import admission_fingerprint, prefix_range
 from persistence.core.canonical import canonical_json as _json
 
 
@@ -173,7 +174,7 @@ def _derived_api_sessions(conn, session_ids):
         (json.dumps(list(session_ids)),))}
 
 
-def retire_prunable(conn, session_ids, *, media_root):
+def retire_prunable(conn, session_ids, *, media_root, filter_quiet=None):
     """Sweep variant of :func:`retire_sessions`: fence the idle sessions and return only those ids.
     A session with live or unknown work is skipped, so one busy row cannot abort a whole
     prune/empty-session sweep (explicit deletes still refuse with ``session_busy``). A local
@@ -193,6 +194,17 @@ def retire_prunable(conn, session_ids, *, media_root):
         whole = conversations.get(sid, (sid,))
         return swept.issuperset(whole) and not any(conn.execute(_LIVE_LEDGER_SQL, (x, x)).fetchone() for x in whole)
     quiet = [sid for sid in session_ids if removable(sid)]
+    if filter_quiet is not None and quiet:
+        # Iterate to fixed point so compression-parent retention and whole-conversation
+        # retention both hold before retire_sessions mutates tombstones/routes.
+        while quiet:
+            filtered = filter_quiet(conn, quiet)
+            kept_set = set(filtered)
+            whole_ok = [sid for sid in filtered if kept_set.issuperset(conversations.get(sid, (sid,)))]
+            if len(whole_ok) == len(quiet):
+                quiet = whole_ok
+                break
+            quiet = whole_ok
     derived |= _derived_api_sessions(conn, quiet)
     retire_sessions(conn, quiet, expiring=[sid for sid in quiet if sid not in derived], media_root=media_root)
     return quiet
@@ -235,9 +247,18 @@ def retire_routes(conn, session_ids, *, expiring=()):
     for sid in session_ids:
         _mark_retired(conn, RETIRED_PREFIX + sid, expires=sid in expiring, own=True)
         conn.execute('DELETE FROM state_meta WHERE key=?', ('gateway.api.settings.v1.' + sid,))
+        conn.execute('DELETE FROM state_meta WHERE key=?', ('codex.persistent_turn.v1.' + sid,))
         conn.execute('DELETE FROM state_meta WHERE key=?', (VIEWER_CLOSE_PREFIX + sid,))
-    targets = set(session_ids)
-    for row in conn.execute('SELECT scope,session_key,entry_json FROM gateway_routing').fetchall():
-        if entry_session_id(row['entry_json']) in targets:
-            conn.execute('DELETE FROM gateway_routing WHERE scope=? AND session_key=?',
-                         (row['scope'], row['session_key']))
+        conn.execute('DELETE FROM state_meta WHERE key=?', ('gateway.prompts.v1.' + sid,))
+        # The chat's provider-outage records, one per route, on the key index. The route digest holds no ':', so a
+        # key with one after the prefix belongs to another chat whose id starts with '<sid>:'.
+        outage_prefix = PROVIDER_OUTAGE_PREFIX + sid + ':'
+        conn.execute("DELETE FROM state_meta WHERE key >= ? AND key < ? AND instr(substr(key, ?), ':') = 0",
+                     (*prefix_range(outage_prefix), len(outage_prefix) + 1))
+    if not session_ids:
+        return
+    conn.execute(
+        "DELETE FROM gateway_routing WHERE json_valid(entry_json) "
+        "AND json_extract(entry_json, '$.session_id') IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(session_ids)),),
+    )

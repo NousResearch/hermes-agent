@@ -26,6 +26,37 @@ from gateway.config import (
 )
 
 
+@pytest.mark.parametrize("legacy_extra", [None, "bad", [1], {}])
+def test_a_malformed_legacy_extra_does_not_discard_yaml_switches(tmp_path, monkeypatch, legacy_extra):
+    """A non-mapping ``extra`` in legacy gateway.json is coerced, as ``PlatformConfig.from_dict``
+    does, so config.yaml's off switches survive. A malformed ``extra`` in config.yaml itself still
+    drops the YAML layer (``test_malformed_platform_extra_drops_the_yaml_layer_for_both_readers``)."""
+    import json
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "discord-token")
+    telegram = {"enabled": True, "token": "legacy", "extra": legacy_extra}
+    (tmp_path / "gateway.json").write_text(json.dumps({"platforms": {"telegram": telegram}}))
+    (tmp_path / "config.yaml").write_text(json.dumps({"platforms": {
+        "telegram": {"enabled": False, "extra": {}}, "discord": {"enabled": False},
+    }}))
+    bots = load_gateway_config().platforms
+    assert not bots[Platform.TELEGRAM].enabled
+    assert not bots[Platform.DISCORD].enabled
+
+
+@pytest.mark.parametrize("thread,echo", [("[true]", "[]"), ("{x: true}", "{}")])
+def test_gateway_collection_flags_keep_yaml_truthiness(tmp_path, monkeypatch, thread, echo):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        f"gateway:\n  thread_sessions_per_user: {thread}\n  stt_echo_transcripts: {echo}\n",
+        encoding="utf-8",
+    )
+    cfg = load_gateway_config(strict=True)
+    assert cfg.thread_sessions_per_user is True
+    assert cfg.stt_echo_transcripts is False
+
+
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 def test_gateway_file_layers_preserve_unicode_and_fallback(tmp_path, monkeypatch, encoding):
     import json
@@ -50,6 +81,18 @@ def test_gateway_file_layers_preserve_unicode_and_fallback(tmp_path, monkeypatch
     assert load_gateway_config().quick_commands["salut"]["prompt"] == "héritage 世界"
     legacy.write_bytes("{broken".encode(encoding))
     assert load_gateway_config().quick_commands == {}
+
+
+@pytest.mark.parametrize("yaml_text", ["session_store_max_age_days: 3\n",
+                                       "gateway:\n  session_store_max_age_days: 3\n"])
+def test_session_store_max_age_days_is_read_from_config_yaml(tmp_path, monkeypatch, yaml_text):
+    """Only the legacy gateway.json could set it, so a busy install's routing index kept every
+    ended local route for the 90-day default (#156978)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert load_gateway_config().session_store_max_age_days == 90
+    (tmp_path / "config.yaml").write_text(yaml_text, encoding="utf-8")
+    assert load_gateway_config().session_store_max_age_days == 3
 
 
 class TestHomeChannelRoundtrip:

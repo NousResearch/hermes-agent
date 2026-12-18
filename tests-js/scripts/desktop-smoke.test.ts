@@ -11,7 +11,15 @@ import { candidateSmokeHermesHomes, predictSmokeHermesHome, resolveSmokeLaunch, 
 import { sourceRuntimeSettleCommand } from '../../tests/install/e2e-assets/source-runtime-settle.mjs'
 import { assertUpdateWindowBackendOrigin, assertUpdateWindowProcess } from '../../tests/install/e2e-assets/update-window-chat.mjs'
 
-import { assertChatCommit, newCompletedPair, readMockPrompts, type TranscriptMessage } from './desktop-chat-smoke.ts'
+import {
+  assertChatCommit,
+  classifyDiscoveryState,
+  isDiscoveryLedgerSettled,
+  newCompletedPair,
+  readMockPrompts,
+  type TranscriptMessage,
+  typeComposerPrompt,
+} from './desktop-chat-smoke.ts'
 import { assertBackendOrigin, localBackendProcess, readBundledBundleEnv, readInstallationCommit } from './desktop-smoke-process.ts'
 import { writeEnvFile, writeMockProviderConfig } from './mock-provider-config.ts'
 import { MOCK_REPLY, startMockServer } from './mock-server.ts'
@@ -431,7 +439,6 @@ test('source launch restores only an explicitly captured exact editable root', (
     'expect-commit': 'a'.repeat(40), 'launch-spec': specPath }
 
   const writeSpec = (sourceRoot: string): void => {
-    // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- This is the existing launch-capture wire field.
     fs.writeFileSync(specPath, JSON.stringify({ argv: [process.execPath], cwd: home, matchedShape: 'packaged',
       env: { HERMES_DESKTOP_PYTHON: process.execPath, HERMES_PYTHON_SRC_ROOT: sourceRoot } }))
   }
@@ -874,4 +881,91 @@ test('shared mountTypeFor handles escaped mountinfo paths and relaunch reuses on
       }, refuseLaunch)).rejects.toThrow('launch refused by test')
     }
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('discovery splash state classification guards boot.html, portal settle race, SignInRecovery, and relaunch', (): void => {
+  expect(isDiscoveryLedgerSettled(null)).toBe(false)
+  expect(isDiscoveryLedgerSettled('not-json')).toBe(false)
+  expect(isDiscoveryLedgerSettled(JSON.stringify({ firstTimeSplash: 'seen' }))).toBe(false)
+  expect(isDiscoveryLedgerSettled(JSON.stringify({ firstTimeSplash: 'seen', renameSplash: 'not_applicable' }))).toBe(true)
+  expect(isDiscoveryLedgerSettled(JSON.stringify({ firstTimeSplash: 'not_applicable', renameSplash: 'seen' }))).toBe(true)
+
+  // Blank / boot.html page with no rendered witness must NEVER be classified as classic.
+  expect(classifyDiscoveryState({
+    composerAttached: false, splashLayerAttached: false, shell: null,
+    discoverySplashAttr: false, splashKind: null, guidanceRaw: null,
+  }, 'dismiss')).toEqual({ kind: 'wait-render' })
+
+  // Once composer is attached without data-shell="portal", classic / legacy takes the direct path.
+  expect(classifyDiscoveryState({
+    composerAttached: true, splashLayerAttached: false, shell: null,
+    discoverySplashAttr: false, splashKind: null, guidanceRaw: null,
+  }, 'dismiss')).toEqual({ kind: 'ready-classic' })
+
+  // Portal composer attached before $sessions settles must keep waiting instead of returning early.
+  expect(classifyDiscoveryState({
+    composerAttached: true, splashLayerAttached: false, shell: 'portal',
+    discoverySplashAttr: false, splashKind: null, guidanceRaw: null,
+  }, 'dismiss')).toEqual({ kind: 'wait-portal-settle' })
+
+  // First-time and rename splashes gate Escape on the data-discovery-splash attribute under 'dismiss', and fail immediately under 'forbid'.
+  for (const splashKind of ['first-time', 'rename'] as const) {
+    expect(classifyDiscoveryState({
+      composerAttached: true, splashLayerAttached: true, shell: 'portal',
+      discoverySplashAttr: false, splashKind, guidanceRaw: null,
+    }, 'dismiss')).toEqual({ kind: 'dismiss-splash', splash: splashKind, readyForEscape: false })
+
+    expect(classifyDiscoveryState({
+      composerAttached: true, splashLayerAttached: true, shell: 'portal',
+      discoverySplashAttr: true, splashKind, guidanceRaw: null,
+    }, 'dismiss')).toEqual({ kind: 'dismiss-splash', splash: splashKind, readyForEscape: true })
+
+    expect(classifyDiscoveryState({
+      composerAttached: true, splashLayerAttached: true, shell: 'portal',
+      discoverySplashAttr: true, splashKind, guidanceRaw: null,
+    }, 'forbid')).toMatchObject({ kind: 'fail' })
+  }
+
+  // SignInRecovery must never be dismissed under any policy.
+  for (const policy of ['dismiss', 'forbid'] as const) {
+    expect(classifyDiscoveryState({
+      composerAttached: true, splashLayerAttached: true, shell: 'portal',
+      discoverySplashAttr: true, splashKind: 'recovery', guidanceRaw: null,
+    }, policy)).toMatchObject({ kind: 'fail' })
+  }
+
+  // Portal is ready only when no splash layer is attached and both marks are terminal.
+  expect(classifyDiscoveryState({
+    composerAttached: true, splashLayerAttached: false, shell: 'portal',
+    discoverySplashAttr: false, splashKind: null,
+    guidanceRaw: JSON.stringify({ firstTimeSplash: 'seen', renameSplash: 'not_applicable' }),
+  }, 'forbid')).toEqual({ kind: 'ready-portal' })
+})
+
+test('typeComposerPrompt holds Shift around shifted US punctuation while batching plain runs', async (): Promise<void> => {
+  const ops: string[] = []
+  const keyboard = {
+    down: async (key: string): Promise<void> => { ops.push(`down:${key}`) },
+    press: async (key: string): Promise<void> => { ops.push(`press:${key}`) },
+    type: async (text: string): Promise<void> => { ops.push(`type:${text}`) },
+    up: async (key: string): Promise<void> => { ops.push(`up:${key}`) },
+  }
+
+  await typeComposerPrompt(keyboard, 'Hello, can you hear me? Desktop smoke new abc-123')
+  expect(ops).toEqual([
+    'type:Hello, can you hear me',
+    'down:Shift',
+    'press:?',
+    'up:Shift',
+    'type: Desktop smoke new abc-123',
+  ])
+
+  const failOps: string[] = []
+  await expect(typeComposerPrompt({
+    down: async (key: string): Promise<void> => { failOps.push(`down:${key}`) },
+    press: async (): Promise<void> => { throw new Error('boom') },
+    type: async (text: string): Promise<void> => { failOps.push(`type:${text}`) },
+    up: async (key: string): Promise<void> => { failOps.push(`up:${key}`) },
+  }, 'a?b')).rejects.toThrow('boom')
+  expect(failOps).toEqual(['type:a', 'down:Shift', 'up:Shift'])
 })

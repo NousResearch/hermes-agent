@@ -126,7 +126,7 @@ def schema(tree, mode):
         "import json, os, sys\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "from tools.registry import registry\n"
-        "import tools.delegate_tool\n"
+        "import model_tools\n"
         "print(json.dumps(registry.get_definitions({'delegate_task'})[0]))\n"
     )
     with tempfile.TemporaryDirectory(prefix="dg-schema-") as home:

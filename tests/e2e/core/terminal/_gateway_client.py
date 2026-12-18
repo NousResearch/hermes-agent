@@ -109,7 +109,10 @@ class Backend:
         assert operator_root not in (self.hermes_home.resolve(), *self.hermes_home.resolve().parents), (
             f"sandbox {self.hermes_home} sits inside the operator's Hermes home {operator_root}")
         self.llm.start()
-        write_hermes_home(self.hermes_home, self.llm.base_url, extra_config=self.extra_config)
+        # These suites drive serve's own session path (its events, leases, reaper and approvals). Under the
+        # default (``dashboard.sessions: gateway``) a standalone serve hands ``/api/ws`` to the home's gateway.
+        write_hermes_home(self.hermes_home, self.llm.base_url,
+                          extra_config="dashboard:\n  sessions: legacy\n" + self.extra_config)
         self._stdout = open(self.root / "serve.stdout.log", "wb")
         self._stderr = open(self.root / "serve.stderr.log", "wb")
         # Own process group: stop() signals exactly the tree this fixture spawned, never a pattern match.

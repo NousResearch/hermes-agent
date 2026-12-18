@@ -1,8 +1,9 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { rememberDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
 
-import { insertInlineRefsIntoEditor } from './inline-refs'
+import { droppedFileInlineRefs, insertInlineRefsIntoEditor } from './inline-refs'
 import {
   caretOffsetInEditor,
   caretRevealScrollTop,
@@ -240,6 +241,14 @@ describe('normalizeComposerEditorDom', () => {
 })
 
 describe('insertInlineRefsIntoEditor', () => {
+  it('preserves literal punctuation on dropped paths through chip insertion and draft serialization', () => {
+    const editor = document.createElement('div')
+    editor.dataset.slot = RICH_INPUT_SLOT
+    const refs = droppedFileInlineRefs([{ path: '/w/notes?' }, { path: '/w/v1.2!', isDirectory: true }], '/w')
+    insertInlineRefsIntoEditor(editor, refs)
+    expect(composerPlainText(editor)).toBe('@file:`notes?` @folder:`v1.2!` ')
+  })
+
   it('inserts chips without wrapper divs or spurious newlines', () => {
     const editor = document.createElement('div')
     editor.dataset.slot = RICH_INPUT_SLOT

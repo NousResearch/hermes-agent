@@ -21,7 +21,8 @@ from hermes_cli.left_core_migration.feature_use import (
     teams_pipeline_in_use,
 )
 from hermes_cli.left_core_migration.provider_use import (
-    _COPILOT_ACP, _COPILOT_API, copilot_in_use, copilot_relogin_notice, routes_at_hosts,
+    _COPILOT_ACP, _COPILOT_API, _GOOGLE_PROVIDERS, copilot_in_use, copilot_relogin_notice, google_in_use,
+    routes_at_hosts,
 )
 
 
@@ -43,7 +44,7 @@ class LeftCoreFeature:
     in_use: Callable[..., bool]               # (home, *, process_env=False) -> bool, read-only
     unchanged: str                            # what migrated users keep, shown on success
     # Credentials core stripped from every child process while it shipped the feature. Core keeps
-    # stripping them (tools/environments/local_env_policy.py): with the plugin absent (migration
+    # stripping them (terminal_backends/local_env_policy.py): with the plugin absent (migration
     # pending, declined or failed) no manifest declares them, and they would reach every child.
     secret_env: tuple[str, ...] = ()
     # Non-secret settings core kept out of children by default (provider blocklist, Tier 2).
@@ -219,6 +220,22 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
                      "COPILOT_ACP_BASE_URL"),
         launch_env=("HERMES_COPILOT_ACP_COMMAND", "HERMES_COPILOT_ACP_ARGS", "COPILOT_CLI_PATH"),
         notice=copilot_relogin_notice,
+    ),
+    LeftCoreFeature(
+        # Core keeps GOOGLE_API_KEY / GEMINI_API_KEY / GEMINI_BASE_URL in the Tier 2 provider blocklist;
+        # Google AI Ultra OAuth tokens and DPoP key material stay stripped at Tier 1 even before the plugin loads.
+        # ``hosts`` is intentionally omitted because ``google_in_use`` distinguishes native Gemini/Vertex Express
+        # routes from OpenAI-compat ``/openai`` endpoints.
+        plugin="google", label="Google (Gemini & Google AI Ultra)", in_use=google_in_use,
+        plugin_key="model-providers/google",
+        unchanged="your GOOGLE_API_KEY / GEMINI_API_KEY, Google AI Ultra sign-in and Gemini model settings are unchanged",
+        secret_env=(
+            "HERMES_GOOGLE_OAUTH_ACCESS_TOKEN",
+            "HERMES_GOOGLE_OAUTH_REFRESH_TOKEN",
+            "HERMES_GOOGLE_DPOP_PRIVATE_JWK",
+        ),
+        private_env=("GOOGLE_API_KEY", "GEMINI_API_KEY", "GEMINI_BASE_URL"),
+        providers=_GOOGLE_PROVIDERS,
     ),
     LeftCoreFeature(
         # YUANBAO_APP_KEY (the legacy App ID name) stays on local_env_policy's own short list, as core had it.

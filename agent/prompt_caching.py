@@ -83,7 +83,9 @@ def _scaffold_parts(msg: dict, cache_marker: dict | None = None) -> list | None:
     """``[scaffold, tail]`` parts of a string user message with a registered scaffold, the
     marker (if any) on the scaffold; ``find_stable_prefix`` keeps the tail non-blank."""
     content = msg.get("content")
-    prefix = find_stable_prefix(content) if msg.get("role") == "user" and isinstance(content, str) else None
+    if msg.get("role") != "user" or not isinstance(content, str):
+        return None
+    prefix = find_stable_prefix(content)
     return None if prefix is None else [_text_part(prefix, cache_marker), _text_part(content[len(prefix):])]
 
 
@@ -231,6 +233,8 @@ def effective_cache_ttl(ttl: str | None, *, model: str = "", provider: str = "",
 # Seconds per tier name: Anthropic markers (5m/1h), OpenAI GPT-5.6+ ``prompt_cache_options.ttl`` (30m/12h).
 TTL_SECONDS = {"5m": 300, "30m": 1800, "1h": 3600, "12h": 43200}
 _CEILING_TIERS = ("5m", "1h")
+#: The prompt-cache clock's specs a provider profile may declare (``prompt_cache_spec``).
+_CACHE_SPECS = ("anthropic_spec", "openai_spec")
 
 
 def _route_names(provider: str, base_url: str) -> list[str]:
@@ -308,6 +312,22 @@ def route_ttl_ceiling(provider: str, base_url: str = "") -> str | None:
         ceiling = getattr(get_provider_profile(name), "prompt_cache_max_ttl", None)
         if ceiling in _CEILING_TIERS:
             return ceiling
+    return None
+
+
+def declared_cache_spec(provider: str, base_url: str = "") -> str | None:
+    """The prompt-cache spec the route's provider profile declares (``prompt_cache_spec``), or None.
+
+    A runtime that places its own cache markers (Claude Code behind an external-process provider)
+    sends Hermes' payload without any, so the payload cannot tell the clock which spec governs it.
+    Read per call: a plugin that must also load on older cores assigns the field after construction.
+    """
+    from providers import get_provider_profile
+
+    for name in _route_names(provider, base_url):
+        spec = getattr(get_provider_profile(name), "prompt_cache_spec", None)
+        if spec in _CACHE_SPECS:
+            return spec
     return None
 
 

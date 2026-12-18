@@ -6,11 +6,12 @@ Each state class carries its fields and its JSON codec up to ``from_json`` (``Go
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Optional
 
 
-DEFAULT_MAX_TURNS = 20
+DEFAULT_MAX_TURNS = 250
 
 
 # Quality gates: deterministic shell commands that must pass before the judge may declare DONE. A
@@ -61,6 +62,9 @@ class GoalGate:
     attempts: int = 0
     last_exit_code: Optional[int] = None
     last_output_tail: str = ""
+    # Add-time digests of ``/goal gate add --freeze`` paths; compression must carry them or the
+    # child session's gate would silently stop guarding its tests.
+    frozen: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -69,7 +73,9 @@ class GoalGate:
     def from_dict(cls, data: Optional[dict[str, Any]]) -> GoalGate:
         if not isinstance(data, dict):
             return cls(command="")
+        frozen = data.get("frozen")
         return cls(
+            frozen={str(k): str(v) for k, v in frozen.items()} if isinstance(frozen, dict) else {},
             command=str(data.get("command") or ""),
             timeout_seconds=int(data.get("timeout_seconds") or DEFAULT_GATE_TIMEOUT_SECONDS),
             max_retries=int(data.get("max_retries") or DEFAULT_GATE_MAX_RETRIES),
@@ -234,9 +240,35 @@ class LoopState:
 FOLDED_COMPLETION_TEXT = '[folded into a later completion batch]'
 
 
-def automation_descriptor(payload: dict) -> dict:
-    """The automation descriptor an admission payload carries (local or native-text), ``{}`` for none."""
-    return payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation') or {}
+def automation_descriptor(payload: Mapping[str, Any]) -> dict:
+    """The automation descriptor an admission payload carries (local or native-text), ``{}`` for none.
+
+    Rows are stored JSON, so a malformed envelope (one row of many on a route) must read as no descriptor."""
+    if not isinstance(payload, Mapping):
+        return {}
+    native = payload.get('native_text_v1')
+    return payload.get('local_automation_v1') or (native.get('automation') if isinstance(native, Mapping) else None) or {}
+
+
+def process_completion_identity(process_id: str, started_at: object) -> tuple[str, str, object] | None:
+    if process_id and started_at is not None:
+        return ('completion', process_id, started_at)
+    return None
+
+
+def encode_completion_identity(identity: tuple) -> str:
+    """The ``request_id`` and batch-member form of a completion identity; readers compare it byte for byte."""
+    return json.dumps(identity, separators=(',', ':'))
+
+
+def admits_identity(payload: Mapping[str, Any], identity: str) -> bool:
+    descriptor = automation_descriptor(payload)
+    if not isinstance(descriptor, Mapping):
+        return False
+    if 'identities' not in descriptor:
+        return descriptor.get('identity') == identity
+    identities = descriptor['identities']
+    return isinstance(identities, list) and identity in identities
 
 
 def folded_payload(payload: dict) -> dict:

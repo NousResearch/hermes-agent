@@ -59,8 +59,12 @@ def _archive_dir() -> Path:
 def _flock(fd, lock: bool) -> None:
     if fcntl:
         return fcntl.flock(fd, fcntl.LOCK_EX if lock else fcntl.LOCK_UN)
-    fd.seek(0)
-    msvcrt.locking(fd.fileno(), msvcrt.LK_LOCK if lock else msvcrt.LK_UNLCK, 1)
+    if msvcrt is not None:
+        fd.seek(0)
+        locking = getattr(msvcrt, "locking", None)
+        if callable(locking):
+            mode = getattr(msvcrt, "LK_LOCK" if lock else "LK_UNLCK", 0)
+            locking(fd.fileno(), mode, 1)
 
 
 _held_locks = threading.local()  # per thread: flock is NOT re-entrant across separate fds

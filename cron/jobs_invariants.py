@@ -42,6 +42,15 @@ def _validate_job_mode_invariants(
             scripts_dir=display_hermes_home() + "/scripts/", script=script))
 
 
+def validate_pause_options(paused: bool, paused_reason: Optional[str]) -> None:
+    if not isinstance(paused, bool):
+        raise ValueError("paused must be a boolean.")
+    if paused_reason is not None and not isinstance(paused_reason, str):
+        raise ValueError("paused_reason must be a string.")
+    if paused_reason is not None and not paused:
+        raise ValueError("paused_reason requires paused=True.")
+
+
 def validate_schedule_knobs(
     schedule: dict, timezone: Optional[str], grace_minutes: Optional[int],
 ) -> None:

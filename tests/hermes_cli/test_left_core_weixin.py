@@ -449,42 +449,43 @@ def test_update_skips_a_profile_whose_default_weixin_was_removed_and_still_migra
 # on main, Weixin plugin or not: the bundle carried core tools only. It stays out of every listing.
 def test_a_mixed_list_naming_hermes_weixin_keeps_its_core_tools_and_an_unchecked_one_stays_off():
     from hermes_cli import tools_config
+    from tools import toolsets
     config = {"platform_toolsets": {"telegram": ["hermes-weixin", "file"]}}
-    enabled = tools_config._get_platform_tools(config, "telegram")
+    enabled = toolsets._get_platform_tools(config, "telegram")
     assert enabled >= {"file", "terminal", "web"}
     tools_config._save_platform_tools(config, "telegram", enabled - {"terminal"})
     assert "hermes-weixin" not in config["platform_toolsets"]["telegram"]
-    assert "terminal" not in tools_config._get_platform_tools(config, "telegram")
+    assert "terminal" not in toolsets._get_platform_tools(config, "telegram")
 
 
 def test_a_bare_hermes_weixin_row_reads_as_its_core_tools_without_the_plugin():
     from hermes_cli import tools_config
-    from toolsets import TOOLSETS, get_toolset_names
+    from tools import toolsets
+    from tools.toolsets import TOOLSETS, get_toolset_names
     config = {"platform_toolsets": {"telegram": ["hermes-weixin"]}}
-    enabled = tools_config._get_platform_tools(config, "telegram")
+    enabled = toolsets._get_platform_tools(config, "telegram")
     assert enabled >= {"file", "terminal", "web"}
     tools_config._save_platform_tools(config, "telegram", enabled)
-    assert tools_config._get_platform_tools(config, "telegram") >= {"file", "terminal", "web"}
+    assert toolsets._get_platform_tools(config, "telegram") >= {"file", "terminal", "web"}
     assert "hermes-weixin" not in get_toolset_names()
     assert "hermes-weixin" not in TOOLSETS["hermes-gateway"]["includes"]
 
 
 def test_an_mcp_server_named_hermes_weixin_does_not_shadow_the_old_preset(monkeypatch):
-    import toolsets
-    from hermes_cli import tools_config
+    from tools import toolsets
     real = toolsets.resolve_toolset
     monkeypatch.setattr(toolsets, "resolve_toolset",
                         lambda name, *a, **k: ["mcp_tool"] if name == "hermes-weixin" else real(name, *a, **k))
     config = {"platform_toolsets": {"telegram": ["hermes-weixin", "file"]}}
-    assert tools_config._get_platform_tools(config, "telegram") >= {"file", "terminal", "web"}
+    assert toolsets._get_platform_tools(config, "telegram") >= {"file", "terminal", "web"}
 
 
 @pytest.mark.parametrize("collision", [False, True])
 def test_saved_weixin_preset_still_selects_core_tools_at_runtime(monkeypatch, collision):
     from cron.scheduler import _resolve_cron_enabled_toolsets
-    from model_tools import _select_tool_names
+    from tools.toolsets import _select_tool_names
     from tools.registry import ToolRegistry
-    from toolsets import _resolve_toolset_memo
+    from tools.toolsets import _resolve_toolset_memo
 
     registry = ToolRegistry()
     monkeypatch.setattr("tools.registry.registry", registry)
@@ -504,7 +505,7 @@ def test_a_hermes_cli_parent_still_passes_an_explicit_hermes_weixin_request_to_a
     ``hermes-cli`` (the same core tools) could hand a child an explicit ``hermes-weixin`` request. The retired
     bundle still counts as one the parent holds."""
     from types import SimpleNamespace
-    from tools.delegate_tool_toolsets import _resolve_child_toolsets
+    from agent.subagents.toolsets import _resolve_child_toolsets
     parent = SimpleNamespace(enabled_toolsets=["hermes-cli"], disabled_toolsets=[])
     child, _disabled = _resolve_child_toolsets(parent, ["hermes-weixin"], "leaf")
     assert child == ["hermes-weixin"]
@@ -512,7 +513,7 @@ def test_a_hermes_cli_parent_still_passes_an_explicit_hermes_weixin_request_to_a
 
 def test_a_retired_hermes_weixin_parent_still_grants_its_core_toolsets_to_a_child():
     from types import SimpleNamespace
-    from tools.delegate_tool_toolsets import _resolve_child_toolsets
+    from agent.subagents.toolsets import _resolve_child_toolsets
     parent = SimpleNamespace(enabled_toolsets=["hermes-weixin"], disabled_toolsets=[])
     child, _disabled = _resolve_child_toolsets(parent, ["terminal", "web"], "leaf")
     assert child == ["terminal", "web"]

@@ -2,7 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from tools.bot_live_delivery import _locked, _read, _write
+from bots.live_delivery import _locked, _read, _write
 
 
 @asynccontextmanager
@@ -127,7 +127,7 @@ async def requeue_pin(home, key):
 
 
 def _refuse_pin(home, key):
-    from tools.bot_failure_reasons import AGENT_BLOCKED
+    from bots.failure_reasons import AGENT_BLOCKED
     with _locked(home) as root:
         path = root / f'{key}.json'
         current = _read(path)
@@ -175,6 +175,18 @@ def track_receipt_task(authority, task):
 
 def wake_bot_receipts(authority, session_id):
     """Re-arm paused receipts from owner publication, without making external pollers dial RPC."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        loop = getattr(authority, '_loop', None)
+        if loop is not None and not loop.is_closed() and not getattr(authority, '_stopping', False):
+            try:
+                loop.call_soon_threadsafe(wake_bot_receipts, authority, session_id)
+            except RuntimeError:
+                pass
+        return
+    if getattr(authority, '_stopping', False):
+        return
     pending = getattr(authority, '_bot_receipt_refreshes', None)
     if pending is None:
         pending = authority._bot_receipt_refreshes = {}

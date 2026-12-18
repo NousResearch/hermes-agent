@@ -2,6 +2,9 @@
 inbound webhooks (text, media attachments, typing indicators, read receipts)."""
 
 import asyncio
+import hashlib
+import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -9,10 +12,10 @@ import re
 import uuid
 from collections import OrderedDict
 from contextlib import suppress
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -92,6 +95,29 @@ def check_bluebubbles_requirements() -> bool:
     return True
 
 
+def _webhook_token_for(password: str) -> str:
+    """Callback credential registered with BlueBubbles instead of the server password: the callback
+    URL travels with every event (often plain HTTP), while the server password grants full REST access."""
+    return hmac.new(password.encode("utf-8", "surrogatepass"), b"bluebubbles-webhook", hashlib.sha256).hexdigest()
+
+
+def _is_plain_http_remote(url: str) -> bool:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme.lower() != "http" or host == "localhost":
+        return False
+    with suppress(ValueError):
+        return not ipaddress.ip_address(host).is_loopback
+    return True
+
+
+def _advertised_callback(raw: str) -> str:
+    """Operator-given callback URL minus any ``password`` field (the token is appended to it) and fragment."""
+    parts = urlsplit(raw.strip())
+    query = urlencode([(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "password"])
+    return urlunsplit(parts._replace(query=query, fragment="")) if raw.strip() else ""
+
+
 def _normalize_server_url(raw: str) -> str:
     value = (raw or "").strip()
     if value and not re.match(r"^https?://", value, flags=re.IGNORECASE):
@@ -106,7 +132,7 @@ def _closed_ext(mime: str, overrides: dict[str, str], fallback: str) -> str:
 
 
 def _temp_guid() -> str:
-    return f"temp-{datetime.utcnow().timestamp()}"
+    return f"temp-{datetime.now(UTC).timestamp()}"
 
 
 def _ok():
@@ -137,6 +163,9 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         self.password = str(extra.get("password") or _get_scoped_secret("BLUEBUBBLES_PASSWORD", "") or "")
         if not self.password.strip():
             self.password = ""
+        self._webhook_secret = _webhook_token_for(self.password) if self.password else ""
+        # Advertised callback URL (e.g. https via a TLS proxy or tunnel) when it differs from the listener.
+        self.advertised_webhook_url = _advertised_callback(str(_extra_or_secret(extra, "webhook_url", "BLUEBUBBLES_WEBHOOK_URL", "") or ""))
         self.webhook_host = _extra_or_secret(extra, "webhook_host", "BLUEBUBBLES_WEBHOOK_HOST", DEFAULT_WEBHOOK_HOST)
         self.webhook_port = int(_extra_or_secret(extra, "webhook_port", "BLUEBUBBLES_WEBHOOK_PORT", str(DEFAULT_WEBHOOK_PORT)))
         path = str(_extra_or_secret(extra, "webhook_path", "BLUEBUBBLES_WEBHOOK_PATH", DEFAULT_WEBHOOK_PATH))
@@ -275,6 +304,8 @@ class BlueBubblesAdapter(BasePlatformAdapter):
     def _webhook_url(self) -> str:
         """External webhook URL for BlueBubbles registration (local binds → localhost). In
         shared-listener mode it is the default listener's ``/p/<profile>/`` URL."""
+        if self.advertised_webhook_url:
+            return self.advertised_webhook_url
         shared = getattr(self, "_shared_ingress_url", None)
         if shared:
             return shared
@@ -282,34 +313,65 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         return f"http://{host}:{self.webhook_port}{self.webhook_path}"
 
     def _webhook_register_url_with(self, password_param: str) -> str:
-        return f"{self._webhook_url}?password={password_param}" if self.password else self._webhook_url
+        url = self._webhook_url
+        return f"{url}{'&' if '?' in url else '?'}password={password_param}" if self.password else url
 
     @property
     def _webhook_register_url(self) -> str:
-        """Registered webhook URL with the password as a query param: BlueBubbles posts to the exact
-        registered URL and cannot set custom headers, so this is the only way to authenticate inbound
-        webhooks without disabling auth."""
-        return self._webhook_register_url_with(quote(self.password, safe=""))
+        """Registered webhook URL with the callback token as a query param: BlueBubbles posts to the
+        exact registered URL and cannot set custom headers, so this is the only way to authenticate
+        inbound webhooks without disabling auth."""
+        return self._webhook_register_url_with(self._webhook_secret)
 
     @property
     def _webhook_register_url_for_log(self) -> str:
         return self._webhook_register_url_with("***")
 
-    async def _find_registered_webhooks(self, url: str) -> list:
-        """Return list of BB webhook entries matching *url*."""
-        with suppress(Exception):
-            data = (await self._api_get("/api/v1/webhook")).get("data")
+    async def _find_registered_webhooks(self, url: Optional[str], *, attempts: int = 1) -> list:
+        """Return list of BB webhook entries matching *url* (every entry when None)."""
+        for _ in range(attempts):
+            try:
+                listing = await self._api_get("/api/v1/webhook")
+            except (httpx.HTTPError, ValueError):
+                continue
+            data = listing.get("data") if isinstance(listing, dict) else None
             if isinstance(data, list):
-                return [wh for wh in data if wh.get("url") == url]
+                return [wh for wh in data if isinstance(wh, dict) and url in (None, wh.get("url"))]
+        logger.warning("[bluebubbles] could not list webhook registrations; check for stale callbacks")
         return []
+
+    def _carries_server_password(self, url: Any) -> bool:
+        with suppress(ValueError):  # urlsplit rejects e.g. a malformed IPv6 netloc
+            query = parse_qs(urlsplit(url).query) if isinstance(url, str) else {}
+            return any(secrets_match(value, self.password) for value in query.get("password", ()))
+        return False
+
+    async def _remove_password_webhooks(self, registrations: list) -> None:
+        """Drop registrations whose URL still carries the server password (older releases put it
+        there); BlueBubbles would keep sending it with every event."""
+        assert self.client is not None
+        stale = [wh["id"] for wh in registrations
+                 if wh.get("id") and self._carries_server_password(wh.get("url"))]
+        for wh_id in stale:  # one at a time: another profile may already have removed some of them
+            try:
+                (await self.client.delete(self._api_url(f"/api/v1/webhook/{wh_id}"))).raise_for_status()
+                logger.info("[bluebubbles] removed webhook registration carrying the server password")
+            except httpx.HTTPError as exc:
+                logger.warning("[bluebubbles] could not remove old webhook registration: %s", _safe_error(exc, self.server_url))
 
     async def _register_webhook(self) -> bool:
         """Register this webhook URL, reusing an existing registration if present (crash resilience —
         avoids duplicates after an unclean shutdown)."""
         if not self.client:
             return False
+        registrations = await self._find_registered_webhooks(None, attempts=2)
+        await self._remove_password_webhooks(registrations)
+        if _is_plain_http_remote(self._webhook_url):
+            logger.warning("[bluebubbles] webhook callback %s is plain http to a non-loopback host: events and the "
+                           "callback token travel unencrypted; set webhook_url to an https address (TLS proxy or "
+                           "tunnel) or keep the link private", self._webhook_url)
         webhook_url, log_url = self._webhook_register_url, self._webhook_register_url_for_log
-        if await self._find_registered_webhooks(webhook_url):
+        if any(wh.get("url") == webhook_url for wh in registrations):
             logger.info("[bluebubbles] webhook already registered: %s", log_url)
             return True
         try:
@@ -497,7 +559,9 @@ class BlueBubblesAdapter(BasePlatformAdapter):
 
     async def _download_attachment(self, att_guid: str, att_meta: dict[str, Any]) -> Optional[str]:
         """Download an attachment and cache it locally; local path or None on failure."""
-        if not self.client:
+        # quote() keeps "." and "..", which httpx resolves as dot segments: the request
+        # would leave /api/v1/attachment/ and hit another endpoint with the password.
+        if not self.client or att_guid in {".", ".."}:
             return None
         try:
             resp = await self.client.get(self._api_url(f"/api/v1/attachment/{quote(att_guid, safe='')}/download"),
@@ -591,7 +655,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
     async def _handle_webhook(self, request):
         from aiohttp import web
 
-        if not secrets_match(self._webhook_token(request), self.password):
+        if not secrets_match(self._webhook_token(request), self._webhook_secret):
             return web.json_response({"error": "unauthorized"}, status=401)
         try:
             payload = self._parse_webhook_body(await request.read())

@@ -1,6 +1,9 @@
+import { computed } from 'nanostores'
+
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { readKey } from '@/lib/storage'
 import { modeBound } from '@/store/interface-mode'
+import { $statusbarStripAvailable } from '@/store/statusbar-strip'
 
 // v1 (`hermes.desktop.statusbarHidden`) was seeded with the approval pill
 // hidden, so every existing store carries an `approval-mode` the user never
@@ -13,6 +16,7 @@ const LEGACY_HIDDEN_STORAGE_KEY = 'hermes.desktop.statusbarHidden'
 // and the v1 key is deliberately NOT seeded from: every existing install comes
 // back to "on" once, and hiding it again persists here.
 const STATUSBAR_VISIBLE_STORAGE_KEY = 'hermes.desktop.statusbarVisible.v2'
+const STATUSBAR_ORDER_STORAGE_KEY = 'hermes.desktop.statusbarOrder.v1'
 
 // Whole-bar visibility, VS Code's `workbench.statusBar.visible`. On by default.
 // Hiding it unmounts the bar (its 15s status poll goes with it), so the way back
@@ -24,8 +28,16 @@ export const $statusbarVisible = modeBound('statusbarVisible', $statusbarVisible
   $statusbarVisiblePref.set(value)
 )
 
+/** The strip is on screen: the shell has one and the (mode-resolved) preference shows it. */
+export const $statusbarShown = computed(
+  [$statusbarStripAvailable, $statusbarVisible],
+  (available, visible) => available && visible
+)
+
 export function toggleStatusbarVisible() {
-  $statusbarVisible.set(!$statusbarVisible.get())
+  if ($statusbarStripAvailable.get()) {
+    $statusbarVisible.set(!$statusbarVisible.get())
+  }
 }
 
 // Items the bar hides until the user turns them on from its context menu. The
@@ -103,4 +115,70 @@ export function isStatusbarLayoutDefault(hidden: readonly string[]) {
  *  shouldn't make the bar the user is right-clicking disappear. */
 export function resetStatusbarLayout() {
   $statusbarHiddenIds.set([...STATUSBAR_HIDDEN_BY_DEFAULT])
+}
+
+// The order the user dragged the redesign's bar chips into. Stored as a rank
+// list, not the bar's full layout: an empty list is the shipped order, and an id
+// that isn't on the bar right now (hidden, a plugin not loaded this launch) just
+// keeps its rank for when it comes back. Deduped so one id can't hold two slots.
+const sanitizeOrder = (value: unknown): string[] =>
+  Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0))] : []
+
+export const $statusbarOrder = persistentAtom<string[]>(
+  STATUSBAR_ORDER_STORAGE_KEY,
+  [],
+  Codecs.json<string[]>(sanitizeOrder)
+)
+
+/** `ids` (in shipped order) laid out by the saved `order`. An id the order has
+ *  never seen — an item added in a later version, a newly installed plugin —
+ *  keeps its shipped slot; the ids the order knows fill the other slots in
+ *  saved order. So a new item lands where it ships instead of at an arbitrary end. */
+export function orderStatusbarIds(ids: readonly string[], order: readonly string[]): string[] {
+  const rank = new Map<string, number>()
+
+  for (const id of order) {
+    if (!rank.has(id)) {
+      rank.set(id, rank.size)
+    }
+  }
+
+  const known = ids.filter(id => rank.has(id)).sort((a, b) => rank.get(a)! - rank.get(b)!)
+  let next = 0
+
+  return ids.map(id => (rank.has(id) ? known[next++] : id))
+}
+
+/** Record a move on the bar. `candidates` is everything that can sit on the bar,
+ *  in shipped order (hidden ones too); `shown` is the new order of the chips on
+ *  screen. Hidden candidates keep their slots, and ids from the old order that
+ *  aren't candidates now are kept at the end so an unloaded plugin's place
+ *  survives. Back in the shipped order, nothing is stored. */
+export function moveStatusbarItems(candidates: readonly string[], shown: readonly string[]) {
+  const saved = $statusbarOrder.get()
+  const current = orderStatusbarIds(candidates, saved)
+  const moved = new Set(shown)
+  let next = 0
+  const layout = current.map(id => (moved.has(id) ? (shown[next++] ?? id) : id))
+
+  if (layout.every((id, index) => id === candidates[index])) {
+    $statusbarOrder.set([])
+
+    return
+  }
+
+  const present = new Set(candidates)
+
+  $statusbarOrder.set([...layout, ...saved.filter(id => !present.has(id))])
+}
+
+/** Whether the bar is in its shipped order (the reset row's disabled state). */
+export function isStatusbarOrderDefault(order: readonly string[]) {
+  return order.length === 0
+}
+
+/** Put the chips back in their shipped order. Separate from
+ *  `resetStatusbarLayout`, which the classic bar shares and which only owns show/hide. */
+export function resetStatusbarOrder() {
+  $statusbarOrder.set([])
 }

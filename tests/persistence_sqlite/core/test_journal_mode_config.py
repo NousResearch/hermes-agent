@@ -289,7 +289,7 @@ def test_real_db_openers_honor_configured_delete(monkeypatch, tmp_path):
     from persistence_assembly import open_persistence_reader
     from plugins.platforms.discord.recovery import DiscordRecoveryStore
     from tests.fixtures.storage_holder import raw_holder
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     observed: dict[str, str] = {}
 

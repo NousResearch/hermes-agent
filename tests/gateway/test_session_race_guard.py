@@ -18,6 +18,7 @@ from gateway.platforms.base import merge_pending_message_event
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner, _AGENT_PENDING_SENTINEL
 from gateway.session import SessionSource, build_session_key
+from tests.waiting import async_wait_until
 
 
 class _FakeAdapter:
@@ -251,10 +252,10 @@ async def test_stop_during_sentinel_force_cleans_session():
 
     with patch.object(GatewayRunner, "_handle_message_with_agent", slow_inner):
         task1 = asyncio.create_task(runner._handle_message(event1))
-        for _ in range(50):
-            await asyncio.sleep(0)
-            if runner._running_agents.get(session_key) is _AGENT_PENDING_SENTINEL:
-                break
+        # The turn reaches the sentinel after executor hops; a cold one starts its worker on
+        # another thread, so wait on the clock, not a fixed number of loop ticks.
+        await async_wait_until(lambda: runner._running_agents.get(session_key) is _AGENT_PENDING_SENTINEL,
+                               timeout=5, what="the pending sentinel")
 
         # Sentinel should be set
         assert runner._running_agents.get(session_key) is _AGENT_PENDING_SENTINEL

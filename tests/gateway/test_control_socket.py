@@ -14,6 +14,7 @@ from gateway.control_socket import (
     GatewayControlServer,
     identify_gateway,
     query_gateway_control,
+    query_gateway_control_checked,
     resolve_client_socket_path,
     resolve_server_socket_path,
     windows_pipe_name,
@@ -81,9 +82,9 @@ def test_client_resolution_prefers_direct_then_pointer(home: Path, tmp_path: Pat
     target.touch()
     (home / "gateway.sock.path").write_text(str(target), encoding="utf-8")
     assert resolve_client_socket_path(home) == target
-    # direct file wins over pointer
+    # A private direct file wins over the pointer.
     direct = home / "gateway.sock"
-    direct.touch()
+    direct.touch(mode=0o600)
     assert resolve_client_socket_path(home) == direct
 
 
@@ -377,18 +378,47 @@ def test_home_refusing_sockets_listens_on_private_fallback_both_clients_reach(sh
     assert not (home / "gateway.sock.path").exists()
 
 
-def test_bind_refused_for_other_reasons_still_fails(short_home: Path, monkeypatch):
-    # A live sibling (EADDRINUSE) must keep failing loudly — no silent fallback
-    # that would let two gateways for one home both look healthy.
+@pytest.mark.parametrize("live", [True, False])
+def test_unstatable_socket_in_home_is_replaced_only_when_stale(short_home: Path, monkeypatch, live):
+    """Docker Desktop bind mount (#167097): a socket left by a killed container cannot be stat'ed,
+    yet bind() hits EADDRINUSE and unlink() removes it. A live sibling must keep failing loudly."""
+    import os
+
     home = short_home.resolve()  # match the server's resolved home (macOS /tmp -> /private/tmp)
-    attempts = _refusing_start_unix_server(monkeypatch, refuse_under=home, err=errno.EADDRINUSE)
+    path = str(home / "gateway.sock")
+    left = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    left.bind(path)
+    if live:
+        left.listen()
+    else:
+        left.close()
+    hidden = [True]
+    for name in ("lstat", "stat"):
+        def unstatable(p, *a, _real=getattr(os, name), **k):
+            if hidden[0] and os.fspath(p) == path:
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory", path)
+            return _real(p, *a, **k)
+        monkeypatch.setattr(os, name, unstatable)
+
+    def unlink(p, *a, _real=os.unlink, **k):
+        hidden[0] = hidden[0] and os.fspath(p) != path
+        return _real(p, *a, **k)
+    monkeypatch.setattr(os, "unlink", unlink)
 
     async def scenario():
-        server = GatewayControlServer(home)
-        return await server.start()
+        server = GatewayControlServer(home, verb_handlers={"identify": lambda: {"pid": 13}})
+        if not await server.start():
+            return None
+        try:
+            return await asyncio.get_running_loop().run_in_executor(None, lambda: identify_gateway(home))
+        finally:
+            await server.stop()
 
-    assert _run(scenario()) is False
-    assert attempts == [str(home / "gateway.sock")]
+    try:
+        assert _run(scenario()) == (None if live else {"pid": 13})
+        assert hidden[0] is live  # the live listener's socket is never unlinked
+    finally:
+        left.close()
     assert not (home / "gateway.sock.path").exists()
 
 
@@ -636,3 +666,95 @@ def test_windows_pipe_query_is_bounded_when_the_peer_never_answers(home: Path, m
         assert time.monotonic() - start < 2.0
     finally:
         released.set()
+
+
+def test_query_gateway_control_checked_distinguishes_absent_stale_from_post_connect_timeout(home: Path):
+    """Absent or stale sockets report ``reached=False`` (safe to start/retry); a live server that
+    times out or replies ``ok: false`` reports ``reached=True`` (do not retry non-idempotent verbs)."""
+    import threading
+
+    # 1. Absent socket -> (None, False)
+    assert query_gateway_control_checked(home, "identify", timeout=0.5) == (None, False)
+
+    # 2. Stale (unlistening) Unix socket -> ConnectionRefusedError on connect -> (None, False)
+    bind, pointer = resolve_server_socket_path(home)
+    bind.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stale:
+        stale.bind(str(bind))
+    if pointer is not None:
+        pointer.write_text(str(bind), encoding="utf-8")
+    assert resolve_client_socket_path(home) == bind
+    assert query_gateway_control_checked(home, "identify", timeout=0.5) == (None, False)
+
+    release = threading.Event()
+    calls = []
+
+    def slow_handler():
+        calls.append(1)
+        release.wait(5)
+        return {"done": True}
+
+    async def scenario():
+        server = GatewayControlServer(home, verb_handlers={"slow": slow_handler, "fast": lambda: {"ok": 1}})
+        assert await server.start()
+        try:
+            loop = asyncio.get_running_loop()
+            timed_out = await loop.run_in_executor(
+                None, lambda: query_gateway_control_checked(home, "slow", timeout=0.2)
+            )
+            unknown = await loop.run_in_executor(
+                None, lambda: query_gateway_control_checked(home, "no-such-verb", timeout=0.5)
+            )
+            ok = await loop.run_in_executor(
+                None, lambda: query_gateway_control_checked(home, "fast", timeout=0.5)
+            )
+            return timed_out, unknown, ok
+        finally:
+            release.set()
+            await server.stop()
+
+    timed_out, unknown, ok = _run(scenario())
+    assert len(calls) == 1
+    assert timed_out == (None, True)
+    assert unknown == (None, True)
+    assert ok == ({"ok": 1}, True)
+
+
+def test_query_windows_pipe_with_status_classifies_absent_vs_timeout(home: Path, monkeypatch):
+    """Windows pipe helper treats absent/inaccessible pipe as ``reached=False`` and timeout/hang
+    as ``reached=True``."""
+    import threading
+
+    from gateway import control_socket
+
+    monkeypatch.setattr(
+        "gateway.runtime_bootstrap_windows.query_runtime_control",
+        lambda *_a: (_ for _ in ()).throw(FileNotFoundError("runtime control pipe absent")),
+    )
+    assert control_socket._query_windows_pipe_with_status(home, b"{}\n", 0.5) == (None, False)
+
+    monkeypatch.setattr(
+        "gateway.runtime_bootstrap_windows.query_runtime_control",
+        lambda *_a: (_ for _ in ()).throw(PermissionError("runtime control pipe inaccessible")),
+    )
+    assert control_socket._query_windows_pipe_with_status(home, b"{}\n", 0.5) == (None, False)
+
+    monkeypatch.setattr(
+        "gateway.runtime_bootstrap_windows.query_runtime_control",
+        lambda *_a: (_ for _ in ()).throw(TimeoutError("runtime control deadline exceeded")),
+    )
+    assert control_socket._query_windows_pipe_with_status(home, b"{}\n", 0.5) == (None, True)
+
+    released = threading.Event()
+    monkeypatch.setattr(
+        "gateway.runtime_bootstrap_windows.query_runtime_control",
+        lambda *_a: (released.wait(10), b"")[1],
+    )
+    try:
+        assert control_socket._query_windows_pipe_with_status(home, b"{}\n", 0.2) == (None, True)
+    finally:
+        released.set()
+
+    raw = b'{"ok":true,"result":{"pid":1}}\n'
+    monkeypatch.setattr("gateway.runtime_bootstrap_windows.query_runtime_control", lambda *_a: raw)
+    assert control_socket._query_windows_pipe_with_status(home, b"{}\n", 0.5) == (raw, True)

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $composerAttachments, addComposerAttachment, type ComposerAttachment, mainComposerScope } from './composer'
@@ -14,7 +15,9 @@ import {
   parkQueuedPrompts,
   promoteQueuedPrompt,
   queuedSubmissionId,
+  reconcileOwnerQueueHold,
   removeQueuedPrompt,
+  removeSentQueuedPrompt,
   resetFrozenQueuedTransportsForTests,
   resolveQueuedPromptTransport,
   shouldAutoDrain,
@@ -44,6 +47,15 @@ function stubRevokeObjectURL() {
 }
 
 describe('composer queue store', () => {
+  it('keeps edits and new arrivals while acknowledging the popped snapshot', () => {
+    const enqueue = (text: string) => enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text })!
+    const sent = [enqueue('one'), enqueue('two')]
+    updateQueuedPrompt(SESSION_KEY, sent[1]!.id, { text: 'edited' })
+    enqueue('late')
+    removeSentQueuedPrompt(SESSION_KEY, sent)
+    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['edited', 'late'])
+  })
+
   beforeEach(() => {
     window.localStorage.removeItem(QUEUE_STORAGE_KEY)
     $queuedPromptsBySession.set({})
@@ -280,6 +292,34 @@ describe('parked queue sessions', () => {
 
     expect(parkQueuedPrompts(SESSION_KEY)).toBe(true)
     expect(isQueueParked(SESSION_KEY)).toBe(true)
+  })
+
+  // HADESK-57: the owner runs its own queued rows. Unless it holds them on a Stop (its snapshots
+  // carry `queue_held`), the panel must not say "paused" while the next one runs.
+  it('never parks a queue of owner rows the owner will run anyway', () => {
+    const owned = { attachments: [], id: 'adm-1', queuedAt: 0, serverStatus: 'queued', text: 'next' }
+    $queuedPromptsBySession.set({ 'owner-legacy': [owned] })
+
+    expect(parkQueuedPrompts('owner-legacy')).toBe(false)
+    expect(isQueueParked('owner-legacy')).toBe(false)
+  })
+
+  it("mirrors the owner's queue hold, and lifts only the park it made", () => {
+    const owned = { attachments: [], id: 'adm-1', queuedAt: 0, serverStatus: 'queued', text: 'next' }
+    $queuedPromptsBySession.set({ 'owner-holds': [owned] })
+
+    reconcileOwnerQueueHold('owner-holds', true)
+    expect(isQueueParked('owner-holds')).toBe(true)
+
+    // Resumed on the owner (another window's Resume, or new input): every window flows again.
+    reconcileOwnerQueueHold('owner-holds', false)
+    expect(isQueueParked('owner-holds')).toBe(false)
+
+    // A park this window made for its own entries is not the owner's to lift.
+    enqueueQueuedPrompt('owner-holds', { attachments: [], text: 'local' })
+    parkQueuedPrompts('owner-holds')
+    reconcileOwnerQueueHold('owner-holds', false)
+    expect(isQueueParked('owner-holds')).toBe(true)
   })
 
   it('unparks explicitly', () => {

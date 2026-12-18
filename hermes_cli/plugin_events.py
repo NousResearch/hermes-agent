@@ -73,15 +73,24 @@ class DashboardServices:
         """List visible sessions under the request's profile, not the profile that imported the router."""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("Session limit must be between 1 and 100")
-        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+        from persistence.conversation.sessions import (
+            INTERNAL_LISTING_SOURCES,
+            SessionOrder,
+            SessionQuery,
+            SessionWindow,
+        )
         from persistence_assembly import open_persistence_reader, profile_scope, store_exists
 
         scope = profile_scope()
         if not store_exists(scope):
             return ()
         with open_persistence_reader(scope.profile_dir) as reader:
-            entries = reader.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE),
-                                                    SessionWindow(limit), compact_rows=True, include_preview=False)
+            entries = reader.sessions.list_sessions(
+                SessionQuery(exclude_sources=INTERNAL_LISTING_SOURCES, order=SessionOrder.LAST_ACTIVE),
+                SessionWindow(limit),
+                compact_rows=True,
+                include_preview=False,
+            )
             return tuple(SessionSummary(str(e.session.session_id), e.session.title, e.session.source,
                                         e.session.message_count) for e in entries)
 

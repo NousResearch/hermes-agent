@@ -63,6 +63,8 @@ def _history(home: Path) -> None:
             store.sessions.create(NewSession(session_id=SessionId(sid), source="cli"))
             for role, text in (("user", "older"), ("user", sid), ("tool", "not conversation text")):
                 store.messages.append(sid, NewMessage(role=role, content=text))
+        store.sessions.create(NewSession(session_id=SessionId("internal-worker"), source="tool"))
+        store.messages.append("internal-worker", NewMessage(role="user", content="hidden"))
 
 
 @pytest.mark.parametrize("mode", ["in_process", "host"])
@@ -84,6 +86,14 @@ def test_memory_follows_the_bound_session_and_expires(tmp_path: Path, monkeypatc
             _history(sibling)
             scoped.setenv("HERMES_HOME", str(sibling))
             assert provider.prefetch("") == f"{pid}:"
+            if mode == "in_process":
+                from agent.secret_scope import reset_secret_scope, set_secret_scope
+
+                token = set_secret_scope({}, profile_home=str(home))
+                try:
+                    assert provider.prefetch("") == f"{pid}:first"
+                finally:
+                    reset_secret_scope(token)
         manager.on_session_switch("second")
         assert provider.prefetch("") == f"{pid}:second"
         manager.shutdown_all()

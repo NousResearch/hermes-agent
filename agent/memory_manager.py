@@ -233,12 +233,14 @@ class _History:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("Memory history limit must be between 1 and 100")
         session_id = self.session_id
-        if not session_id or caller_scope(self._scope, "memory history") is None:
+        verified = caller_scope(self._scope, "memory history") if session_id else None
+        if verified is None:
             return ()
+        from pathlib import Path
         from persistence.conversation.messages import TranscriptRead
         from persistence_assembly import open_persistence_reader, profile_scope, store_exists
 
-        scope = profile_scope()
+        scope = profile_scope(home=Path(verified["hermes_home"]))
         if not store_exists(scope):
             return ()
         with open_persistence_reader(scope.profile_dir) as reader:
@@ -1025,8 +1027,7 @@ class MemoryManager:
         self._history = _History(session_id, kwargs["hermes_home"]) if self._agent_context == "primary" else None
         if self._history is not None:
             store = SessionMemory(self._history.read)
-            observers = [p for p in self._providers if issubclass(type(p), MemoryProvider)
-                         and type(p).bind_store is not MemoryProvider.bind_store]
+            observers = [p for p in self._providers if type(p).bind_store is not MemoryProvider.bind_store]
             self._each_provider("history binding failed", lambda p: p.bind_store(store), providers=observers)
         self._each_provider("initialize failed", lambda p: p.initialize(session_id=session_id, **kwargs),
                             level=logging.WARNING)

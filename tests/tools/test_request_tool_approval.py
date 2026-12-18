@@ -126,8 +126,7 @@ class TestRequestToolApproval:
 
     def test_approvals_mode_off_does_not_waive_cron_deny(self, monkeypatch):
         """``approvals.mode: off`` is the person's own YOLO for turns they drive: a cron turn on the same
-        profile still resolves from ``cron_mode`` (Highwind t_df1898d2: off on Tifa's profile ran every
-        cron, Kanban and -q flagged action unguarded)."""
+        profile still resolves from ``cron_mode``, so ``off`` never runs a flagged cron action unguarded."""
         monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
         monkeypatch.setattr(approval, "_is_interactive_cli", lambda: False)
         monkeypatch.setattr(approval, "_is_gateway_approval_context", lambda: False)

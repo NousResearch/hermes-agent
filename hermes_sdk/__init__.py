@@ -1,5 +1,6 @@
 """Public Python declarations for Hermes plugins."""
 
+from .commands import CliArgument, CliContext
 from .events import CommandContext, HookContext, ModelOutput, ToolCall
 from .hooks import (
     approval,
@@ -31,6 +32,8 @@ from .services import (
 )
 
 __all__ = [
+    "CliArgument",
+    "CliContext",
     "CommandContext",
     "HookContext",
     "LlmService",

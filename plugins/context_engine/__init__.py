@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from hermes_cli.plugin_sdk import declared_engine
 from plugins import plugin_loader as _loader
 
 logger = logging.getLogger(__name__)
@@ -121,6 +122,8 @@ def _load_engine_from_dir(engine_dir: Path) -> Optional[ContextEngine]:
     mod = _loader.load_plugin_module(
         module_name, engine_dir, parents=(__package__.rpartition(".")[0], __package__), logger=logger,
         synthetic_namespace=namespace)
+    if mod is not None and (engine := declared_engine(mod)) is not None:
+        return engine
     return mod and _loader.instance_from_module(
         mod, collector=_EngineCollector(engine_name=name), collected_attr="engine",
         base_cls=ContextEngine, name=name, logger=logger)

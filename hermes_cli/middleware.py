@@ -10,7 +10,12 @@ import json
 import logging
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List
+from threading import get_ident
+from typing import TYPE_CHECKING, Any, Callable, Dict, List
+
+if TYPE_CHECKING:
+    from hermes_cli.plugin_sdk import _Activation
+    from hermes_sdk.plugin import Wrapper
 
 logger = logging.getLogger(__name__)
 
@@ -159,9 +164,12 @@ def run_checked_tool_execution(
     from tools.registry import tool_error
 
     manager = _delivery_manager()
-    if not manager._middleware.get(TOOL_EXECUTION_MIDDLEWARE):
+    wrappers = manager._middleware.get(TOOL_EXECUTION_MIDDLEWARE)
+    if not wrappers:
         return next_call(args)
-    if not manager.has_hook("pre_tool_call") and tool_name not in {"write_file", "patch"}:
+    # SDK tool edits belong before validation, even when no pre-call hook is installed.
+    if (not manager.has_hook("pre_tool_call") and tool_name not in {"write_file", "patch"}
+            and not any(isinstance(cb, SdkMiddleware) for cb in wrappers)):
         return run_tool_execution_middleware(tool_name, args, next_call, **context)
     checked = deepcopy(args)
     # Python equality considers True, 1 and 1.0 equal; the tool's schema does not.
@@ -239,3 +247,160 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwarg
             return call_at(index + 1, payload)
 
     return call_at(0, kwargs[payload_key])
+
+
+_MODEL_INPUTS = frozenset({
+    "model", "messages", "input", "instructions", "system", "tools", "tool_choice", "parallel_tool_calls",
+    "temperature", "top_p", "top_k", "stop", "stop_sequences", "max_tokens", "max_completion_tokens",
+    "max_output_tokens", "stream", "stream_options", "response_format", "text", "reasoning", "reasoning_effort",
+    "thinking", "seed", "frequency_penalty", "presence_penalty", "logit_bias", "logprobs", "top_logprobs", "n",
+})
+_MODEL_OUTPUTS = frozenset({"id", "model", "choices", "output", "usage", "content", "stop_reason"})
+
+
+def _replace_input(key: str, current: dict, replacement: Any) -> dict:
+    from hermes_sdk._projection import thaw
+
+    edits = thaw(replacement)
+    if not isinstance(edits, dict):
+        raise TypeError("Middleware expects an object")
+    if key == "args":
+        return edits
+    if edits.keys() - _MODEL_INPUTS:
+        raise ValueError("Unsupported model request field")
+    return {k: v for k, v in current.items() if k not in _MODEL_INPUTS} | edits
+
+
+def _result_view(key: str, result: Any) -> dict:
+    from hermes_sdk._projection import thaw
+
+    if key == "request":
+        if type(result) is not dict:
+            return {}
+        result = {k: v for k, v in result.items() if k in _MODEL_OUTPUTS}
+    try:
+        return {"value": thaw(result)}
+    except (TypeError, ValueError):
+        return {}
+
+
+@dataclass(eq=False, slots=True)
+class SdkMiddleware:
+    """Agent-side frame: only the projected event and scoped continuation cross RPC."""
+
+    kind: str
+    apply: Callable[..., Any]
+
+    def __call__(self, **payload: Any) -> Any:
+        from hermes_sdk._projection import project
+        from hermes_sdk.middleware import _TARGETS
+
+        target = _TARGETS[self.kind]
+        key = "request" if self.kind in (LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE) else "args"
+        current = payload[key]
+        if key == "request":
+            for field_name in (key, "original_request"):
+                payload[field_name] = {k: v for k, v in payload[field_name].items() if k in _MODEL_INPUTS}
+        event = project(target.event, payload)
+        if target.execution:
+            return self._execute(event, key, current, payload["next_call"])
+        rewrite = self.apply(event)
+        if rewrite is not None:
+            rewrite[key] = _replace_input(key, current, rewrite[key])
+        return rewrite
+
+    def _execute(self, event: Any, key: str, current: dict, downstream: Callable) -> Any:
+        # The provider may return None, a stream or a live SDK object. Only the
+        # agent can return the original reply or rethrow its original exception.
+        failure = None
+        missing = object()
+        original = missing
+
+        def advance(replacement: Any = None) -> dict:
+            nonlocal failure, original
+            proposed = None if replacement is None else _replace_input(key, current, replacement)
+            try:
+                original = downstream(proposed)
+            except _DownstreamExecutionError as exc:
+                failure = exc
+                return {"failed": True}
+            return _result_view(key, original)
+
+        try:
+            answer = self.apply(event, next_call=advance)
+        except Exception:
+            if failure is not None:
+                raise failure from None
+            raise
+        if answer == {"forward": True} and original is not missing:
+            return original
+        if key == "args" and "return" in answer:
+            from hermes_sdk._projection import thaw
+
+            return thaw(answer["return"])
+        raise TypeError("Expected this invocation's Forward")
+
+
+def _invoke_wrapper(fn: Callable, ctx: Any, event: Any, next_call: Callable | None) -> dict:
+    from hermes_sdk._projection import thaw
+    from hermes_sdk.middleware import DownstreamFailed, Forward, Return, ToolExecution, Unavailable
+
+    owner = get_ident()
+    forwarded = None
+
+    def advance(replacement=None, /):
+        nonlocal next_call, forwarded
+        if next_call is None or get_ident() != owner:
+            raise RuntimeError("Inactive or already used middleware continuation")
+        invoke, next_call = next_call, None
+        view = invoke(thaw(replacement))
+        if view.get("failed"):
+            raise DownstreamFailed("Downstream execution failed")
+        forwarded = Forward(view.get("value", Unavailable()))
+        return forwarded
+
+    try:
+        answer = fn(ctx, event, advance)
+    finally:
+        next_call = None
+    if forwarded is not None and answer is forwarded:
+        return {"forward": True}
+    if isinstance(event, ToolExecution) and type(answer) is Return:
+        return {"return": thaw(answer.value)}
+    raise TypeError("Return the original Forward or substitute a tool result with Return")
+
+
+def _handler(activation: _Activation, wrapper: Wrapper) -> Callable:
+    from hermes_sdk._projection import thaw
+    from hermes_sdk.middleware import MiddlewareContext, ReplaceArgs, ReplaceRequest
+
+    def apply(event: Any, *, next_call: Callable | None = None) -> dict | None:
+        if isinstance(event, dict):
+            event = wrapper.target.event(**event)
+        ctx = MiddlewareContext(activation.ctx.plugin_id, activation.session(event.session_id or ""))
+        if next_call is not None:
+            return _invoke_wrapper(wrapper.callback, ctx, event, next_call)
+        answer = wrapper.callback(ctx, event)
+        if answer is None:
+            return None
+        if type(answer) is ReplaceArgs and wrapper.target.name == TOOL_REQUEST_MIDDLEWARE:
+            edit = {"args": thaw(answer.args)}
+        elif type(answer) is ReplaceRequest and wrapper.target.name == LLM_REQUEST_MIDDLEWARE:
+            edit = {"request": thaw(answer.request)}
+        else:
+            raise TypeError("Expected the matching middleware rewrite or None")
+        for key, value in (("source", answer.source), ("reason", answer.reason), ("name", answer.name)):
+            if value is not None:
+                if type(value) is not str:
+                    raise TypeError("Expected text trace labels")
+                edit[key] = value
+        return edit
+
+    return apply
+
+
+def bind_middleware(activation: _Activation, wrappers: tuple[Wrapper, ...]) -> None:
+    """Register local declarations using native ordering and lifetime ownership."""
+    for wrapper in wrappers:
+        kind = wrapper.target.name
+        activation.ctx.register_middleware(kind, SdkMiddleware(kind, _handler(activation, wrapper)))

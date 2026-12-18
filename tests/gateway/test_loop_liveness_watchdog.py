@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.module_clock import TickClock
 from gateway.shutdown_watchdog import (
     _write_watchdog_dump,
     get_shutdown_watchdog_dump_path,
@@ -276,7 +277,7 @@ def test_loop_liveness_watchdog_stop_after_first_recheck_skips_final_actions():
 
         handle._stop_event.is_set = stop_on_final_recheck
         with patch(
-            "gateway.shutdown_watchdog.time.monotonic", side_effect=[0.0, 1.0]
+            "gateway.shutdown_watchdog.time", TickClock([0.0, 1.0])
         ):
             release_probe.set()
             handle.join(timeout=1.0)

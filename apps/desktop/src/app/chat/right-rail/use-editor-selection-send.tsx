@@ -140,15 +140,17 @@ export function SelectionNotice({ notice }: { notice: SelectionNoticeKind }) {
           : t.preview.selectionSent
 
   return (
-    <span
+    <div
       className={cn(
-        'max-w-64 truncate rounded-md px-1.5 text-[0.625rem]',
-        notice === 'sent' ? 'text-muted-foreground' : 'bg-ds-warning/10 font-semibold text-ds-warning'
+        'shrink-0 border-b px-3 py-1.5 text-[0.7rem] leading-relaxed break-words',
+        notice === 'sent' || notice === 'staged'
+          ? 'border-border text-muted-foreground'
+          : 'border-ds-warning/40 bg-ds-warning/10 font-semibold text-ds-warning'
       )}
       data-selection-notice={notice}
       role="status"
     >
       {text}
-    </span>
+    </div>
   )
 }

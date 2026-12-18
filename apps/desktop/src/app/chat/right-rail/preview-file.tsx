@@ -62,7 +62,12 @@ import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
-import { type EditorSelectionSend, SelectionNotice, useEditorSelectionSend } from './use-editor-selection-send'
+import {
+  type EditorSelectionSend,
+  SelectionNotice,
+  type SelectionNoticeKind,
+  useEditorSelectionSend
+} from './use-editor-selection-send'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
 const TEXT_PREVIEW_MAX_BYTES = 512 * 1024
@@ -574,6 +579,23 @@ export function PreviewModeSwitcher({
 
 // Cancel / Save controls rendered as the header's trailing slot (not a bar of
 // their own) so edit mode reuses the read-mode header row verbatim.
+// Status rows between the header and the buffer: they wrap, so a long message stays readable in a
+// narrow pane (the header row is a fixed-height strip that clips).
+function EditStatus({ notice, saveError }: { notice: SelectionNoticeKind; saveError: null | string }) {
+  const { t } = useI18n()
+
+  return (
+    <>
+      {saveError && (
+        <div className="shrink-0 border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 text-[0.7rem] text-destructive">
+          {t.preview.saveFailed(saveError)}
+        </div>
+      )}
+      <SelectionNotice notice={notice} />
+    </>
+  )
+}
+
 function EditControls({
   dirty,
   onCancel,
@@ -591,7 +613,6 @@ function EditControls({
 
   return (
     <>
-      <SelectionNotice notice={selection.notice} />
       <SelectionControls onReveal={selection.reveal} onSend={() => void selection.send()} />
       <button
         className="flex items-center gap-1 rounded-md px-1.5 text-[0.625rem] font-bold text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -1282,11 +1303,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
             </div>
           </div>
         )}
-        {saveError && (
-          <div className="shrink-0 border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 text-[0.7rem] text-destructive">
-            {t.preview.saveFailed(saveError)}
-          </div>
-        )}
+        <EditStatus notice={selection.notice} saveError={saveError} />
         <div className="min-h-0 flex-1 overflow-hidden">
           <CodeEditor
             apiRef={selection.editorApiRef}

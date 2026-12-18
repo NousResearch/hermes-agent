@@ -2624,12 +2624,65 @@ class _StreamingCall(StreamingWaitMonitor):
         self._writer_token = self._attempt_request_client = self._attempt_stream_response = None
         # The route ``api_kwargs`` was assembled for; a retry must not replay it on another one.
         self._request_route = self._live_route()
+        # Dispatch identity for receipts of this request, captured before any socket opens.
+        self._receipt_task = getattr(agent, "_turn_route_task", "") or ""
+        # Metered empty attempts, owned by the caller thread: (attempt_id, trailer, duration).
+        self._receipt_lock = threading.Lock()
+        self._owned_receipts: list[tuple[int, Any, float]] = []
+        self._booked_attempts: set[int] = set()
+        self._ledger_closed = False
+        # Retry-policy state that survives a caller-side handoff (a fresh worker continues it).
+        self._stream_attempt = -1
+        self._compat_retries = 0
+        self._handoff: Exception | None = None
 
     # ── shared small helpers ────────────────────────────────────────────
 
     def _live_route(self) -> tuple:
         agent = self.agent
         return tuple(str(getattr(agent, attr, "") or "") for attr in ("model", "provider", "base_url", "api_mode"))
+
+    # ── caller-owned receipts for metered empty attempts ────────────────
+
+    def _hold_receipt(self, attempt_id: int, trailer: Any) -> None:
+        """Worker side: queue a completed metered attempt for the OWNER thread to book. Never
+        touches the ledger itself; after ``run()`` closed the ledger a late worker's receipt is
+        dropped rather than mutating a later turn."""
+        try:
+            counts = (trailer.usage.prompt_tokens, trailer.usage.completion_tokens)
+        except AttributeError:
+            return
+        if self._request_route[1] == "moa" or not all(type(n) is int and n >= 0 for n in counts):
+            return
+        duration = time.time() - float((self.clients.diag or {}).get("started_at") or time.time())
+        with self._receipt_lock:
+            if self._ledger_closed:
+                logger.info("Dropping usage receipt of attempt %s: request already finished.", attempt_id)
+                return
+            self._owned_receipts.append((attempt_id, trailer, duration))
+
+    def _book_owned_receipts(self) -> None:
+        """Owner side (caller thread): book every held receipt exactly once, priced and queued
+        under the route/task captured at construction, not the live (possibly switched) agent."""
+        while True:
+            with self._receipt_lock:
+                pending = [r for r in self._owned_receipts if r[0] not in self._booked_attempts]
+                self._owned_receipts.clear()
+                self._booked_attempts.update(r[0] for r in pending)
+            if not pending:
+                return
+            from agent.turn_usage import record_response_usage
+            for _attempt, trailer, duration in pending:
+                try:
+                    record_response_usage(self.agent, trailer, messages=[], api_call_count=0,
+                        api_duration=duration, compression_attempts=0, max_compression_attempts=0,
+                        accepted=False, receipt_route=self._request_route, receipt_task=self._receipt_task)
+                except Exception:
+                    logger.debug("Booking an empty-stream usage receipt failed", exc_info=True)
+
+    def _has_held_receipt(self) -> bool:
+        with self._receipt_lock:
+            return any(r[0] not in self._booked_attempts for r in self._owned_receipts)
 
     def _route_switched_under_request(self) -> bool:
         """True once ``/model`` (``switch_model``) re-pointed the agent while this request was in
@@ -2928,6 +2981,7 @@ class _StreamingCall(StreamingWaitMonitor):
         from agent.reasoning_carriers import StreamCarriers, route_google_thought
         carriers = StreamCarriers()
         finish_reason = model_name = usage_obj = None
+        trailer = None
         response_id = upstream_provider = None  # the provider's own id / serving upstream, from the chunks
         role = "assistant"
         _diag = self._new_diag()
@@ -2991,6 +3045,8 @@ class _StreamingCall(StreamingWaitMonitor):
                 _diag, chunk, model_name, response_id, upstream_provider)
             if not chunk.choices:
                 usage, finish_reason = self._choiceless_chunk(chunk, finish_reason)
+                if usage and chunk.choices == []:
+                    trailer = chunk
                 usage_obj = usage or usage_obj
                 self._mark_finish_seen(_diag, finish_reason)
                 continue
@@ -3099,7 +3155,8 @@ class _StreamingCall(StreamingWaitMonitor):
         response = self._finish_chat_stream(stream, role, content_parts, reasoning_parts, tool_calls_acc,
             "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
-            refusal_parts=refusal_parts)
+            refusal_parts=refusal_parts, empty_trailer=trailer,
+            stream_attempt_id=stream_attempt_id)
         carriers.apply(response)
         if runaway:
             # Cut, not finished: the length path ends the turn on this mark instead of continuing.
@@ -3181,7 +3238,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _finish_chat_stream(self, stream, role, content_parts, reasoning_parts, tool_calls_acc, finish_reason,
         model_name, usage_obj, *, flush_pending, response_id=None, upstream_provider=None, reasoning_details=None,
-        refusal_parts=None):
+        refusal_parts=None, empty_trailer=None, stream_attempt_id=0):
         """Assemble the non-streaming-shaped response after the chunk loop. A
         stream ending with no finish_reason is a drop, not a completion: return a
         partial-stream stub so the loop fails fast instead of executing empty
@@ -3197,6 +3254,8 @@ class _StreamingCall(StreamingWaitMonitor):
         mock_tool_calls, has_truncated_tool_args = self._assemble_tool_calls(tool_calls_acc, finish_reason)
         # Zero-chunk guard: nothing usable = upstream error / malformed SSE.
         if finish_reason is None and not content_parts and not reasoning_parts and not refusal_parts and not tool_calls_acc:
+            if empty_trailer is not None and empty_trailer.usage is usage_obj:
+                self._hold_receipt(stream_attempt_id, empty_trailer)
             raise EmptyStreamError(
                 "Provider returned an empty stream with no finish_reason (possible upstream error or malformed SSE response).")
         if has_truncated_tool_args and finish_reason is None:
@@ -3610,14 +3669,14 @@ class _StreamingCall(StreamingWaitMonitor):
         # The one stream_options compatibility retry (#9705) is not a network retry and must not
         # consume the transient budget: on the last attempt (or HERMES_STREAM_RETRIES=0) the
         # handler returned True and the loop ended with neither a response nor an error set.
-        self._compat_retries = 0
-        _stream_attempt = -1
+        # Counter and compat budget live on self: a worker restarted after a handoff continues them.
         try:
-            while _stream_attempt < _max_stream_retries + self._compat_retries:
-                _stream_attempt += 1
+            while self._stream_attempt < _max_stream_retries + self._compat_retries:
+                self._stream_attempt += 1
+                _stream_attempt = self._stream_attempt
                 stream_attempt_id = self._start_stream_attempt()
                 # Else /stop closes the socket and the retry opens a fresh one (a full read timeout each).
-                if self.agent._interrupt_requested:
+                if self._request_cancelled["value"] or self.agent._interrupt_requested:
                     self._cancel_current_stream_attempt("interrupt_before_stream_retry")
                     raise InterruptedError("Agent interrupted before stream retry")
                 try:
@@ -3632,6 +3691,12 @@ class _StreamingCall(StreamingWaitMonitor):
                     if self._route_switched_under_request():
                         self.result["error"] = e
                         return
+                    if self._has_held_receipt():
+                        if self.worker is None:  # inline: this thread IS the caller
+                            self._book_owned_receipts()
+                        else:  # hand the reopen to the caller, which books first
+                            self._handoff = e
+                            return
         except InterruptedError as e:
             # Fast pre-retry interrupt surfaces through the normal result channel.
             self.result["error"] = e
@@ -3725,6 +3790,10 @@ class _StreamingCall(StreamingWaitMonitor):
         if attempt and self._stream_stale_timeout is not None and stale_elapsed <= self._stream_stale_timeout and _record_interrupted_provider_wait(
                 self.agent, stale_elapsed, response_started=self.deltas_were_sent["yes"]):
             self._stale_counted_attempts.add(attempt)
+        self._abort_stream_worker()
+        self._monitor_interrupted["yes"] = True
+
+    def _abort_stream_worker(self) -> None:
         # Mark cancelled BEFORE force-closing so the worker treats the forced
         # transport error as a cancel, not a network error (#6600).
         self._request_cancelled["value"] = True
@@ -3741,7 +3810,18 @@ class _StreamingCall(StreamingWaitMonitor):
         # turn teardown race a still-open scope and corrupt the LIFO stack.
         if self.worker is not None:
             _join_worker_for_relay_teardown(self.worker, label="Streaming")
-        self._monitor_interrupted["yes"] = True
+
+    def _guarded_monitor(self) -> None:
+        try:
+            self._monitor_loop()
+        except BaseException as error:
+            # A failed monitor cannot leave an unobserved retry or a blocked reader.
+            # Inline monitors also have to ferry the original failure to the owner.
+            self._monitor_error = error
+            self._abort_stream_worker()
+            if self.worker is not None:
+                # Reconnect sleep is bounded at four seconds and polls only /stop.
+                self.worker.join(timeout=4.5)
 
     # ── orchestration ───────────────────────────────────────────────────
 
@@ -3827,19 +3907,44 @@ class _StreamingCall(StreamingWaitMonitor):
         # thread, which never issues a request, so the no-worker deadlock fix holds.
         self._call_done = threading.Event()
         self._monitor_interrupted = {"yes": False}
+        self._monitor_error = None
         if should_use_direct_api_call(self.agent):
             self.worker = None
             monitor = threading.Thread(
-                target=_context_thread_target(self._monitor_loop), name="stream-inline-monitor", daemon=True)
+                target=_context_thread_target(self._guarded_monitor), name="stream-inline-monitor", daemon=True)
             monitor.start()
             try:
                 self._run_call()
             finally:
                 monitor.join(timeout=2.0)
         else:
-            self.worker = threading.Thread(target=_context_thread_target(self._run_call), daemon=True)
-            self.worker.start()
-            self._monitor_loop()
+            while True:
+                self.worker = threading.Thread(target=_context_thread_target(self._run_call), daemon=True)
+                self.worker.start()
+                self._guarded_monitor()
+                if self._monitor_error is not None:
+                    break
+                handoff, self._handoff = self._handoff, None
+                if handoff is None:
+                    break
+                # Handoff: the worker already ran the retry policy (classification, backoff) and
+                # exited. Book on this (caller) thread, then reopen on a fresh worker that
+                # continues the same attempt counter. Interrupts surface below as before.
+                self.worker.join()
+                self._book_owned_receipts()
+                if self._monitor_interrupted["yes"] or self.agent._interrupt_requested:
+                    break
+                if self._route_switched_under_request():  # a /model during booking stops the reopen
+                    self.result["error"] = handoff
+                    break
+                self._call_done.clear()
+        # Book whatever the owner has not yet seen (an exhausted, cancelled or abandoned attempt
+        # after its trailer) once, then close: a late abandoned worker can no longer add receipts.
+        with self._receipt_lock:
+            self._ledger_closed = True
+        self._book_owned_receipts()
+        if self._monitor_error is not None:
+            raise self._monitor_error
         if self._monitor_interrupted["yes"]:
             raise InterruptedError("Agent interrupted during streaming API call")
         if self.agent._interrupt_requested:  # worker returned early before the monitor saw the flag

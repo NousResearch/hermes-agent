@@ -172,6 +172,7 @@ def _pop_moa_for_response(agent: Any) -> tuple[Any, list[Any], Any, Optional[flo
 def _commit_response_totals(
     agent: Any, canonical_usage: CanonicalUsage, cost_result: CostResult,
     moa_client: Any, moa_entries: list[Any], duck_cost: Optional[float],
+    receipt_task: Optional[str] = None,
 ) -> tuple[CanonicalUsage, Optional[float], Any, str]:
     """Validate MoA advisor entry ownership AND commit tokens + cost together under ONE
     ``session_totals_lock`` section. Settles any stale-session / different-task entries against
@@ -184,7 +185,7 @@ def _commit_response_totals(
     mismatched: list[Any] = []
     with session_totals_lock(agent):
         commit_session_id = vars(agent).get("session_id")
-        commit_task = _response_route_task(agent)
+        commit_task = _response_route_task(agent) if receipt_task is None else receipt_task
         for entry in moa_entries:
             if _is_current_origin(
                 agent, entry.session_id, entry.reset_epoch, entry.task,
@@ -400,7 +401,8 @@ def usage_cost_or_unknown(model: str, usage: Any, **route: Any) -> CostResult:
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
-    accepted: bool = True,
+    accepted: bool = True, receipt_route: tuple[str, str, str, str] | None = None,
+    receipt_task: str | None = None,
 ) -> ResponseUsageOutcome:
     """Fold ``response.usage`` into compressor, anchors, session counters, state.db
     and the API-call log line (see module docstring). Responses without usage still count as calls
@@ -421,13 +423,16 @@ def record_response_usage(
         _record_usage_less_response(agent, compressor, api_duration, accepted=accepted)
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
+    # Preserve the dispatch identity across a concurrent /model, including during pricing.
+    model, provider, base_url, api_mode = receipt_route or (agent.model, agent.provider, agent.base_url, agent.api_mode)
     canonical_usage = with_served_service_tier(
-        normalize_usage(response.usage, provider=agent.provider, api_mode=agent.api_mode), response)
+        normalize_usage(response.usage, provider=provider, api_mode=api_mode), response)
     # Aggregator-only usage kept for context authority and pricing; defer destructive MoA
     # consumption until right before ``_commit_response_totals`` so an exception in context
     # engine, calibration, cache accounting or pricing cannot lose unconsumed advisor spend.
     aggregator_usage = canonical_usage
-    _moa_client = _agent_client(agent)
+    # A held stream receipt is booked off the dispatch route: MoA advisor spend is not its to fold.
+    _moa_client = _agent_client(agent) if receipt_route is None else None
     # Gemini long decode sums every hop's re-sent prefix into prompt_tokens (billing, session totals);
     # the context actually in the window is the first hop's prompt: compaction and the meter read that.
     _initial_prompt = getattr(response.usage, "initial_prompt_tokens", None)
@@ -507,7 +512,7 @@ def record_response_usage(
 
     # MoA: agent.model/provider are the virtual preset/"moa" with no pricing entry, silently
     # dropping aggregator spend. Price at the REAL model/provider from the aggregator slot.
-    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = agent.model, agent.provider, agent.base_url
+    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = model, provider, base_url
     _agg_slot = getattr(_moa_client, "last_aggregator_slot", None) if _moa_client is not None else None
     if _agg_slot and _agg_slot.get("model"):
         _agg_cost_model = _agg_slot["model"]
@@ -517,17 +522,21 @@ def record_response_usage(
     from agent.prompt_cache_lifecycle.warmer import fold_reply
     # Under the warmer's lock: a keep-alive of this request renews its attempt before, or folds after.
     _cache_event = fold_reply(agent, lambda: record_cache_response(
-        agent, aggregator_usage, model=agent.model, provider=agent.provider, base_url=agent.base_url,
-        api_mode=agent.api_mode, upstream=response_upstream(response)))
+        agent, aggregator_usage, model=model, provider=provider, base_url=base_url,
+        api_mode=api_mode, upstream=response_upstream(response)))
     cost_result = usage_cost_or_unknown(
         _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
         base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),
     )
-    _moa_client, _moa_entries, _duck_usage, _duck_cost = _pop_moa_for_response(agent)
+    _moa_entries: list[Any] = []
+    _duck_usage: Any = None
+    _duck_cost: Optional[float] = None
+    if receipt_route is None:
+        _moa_client, _moa_entries, _duck_usage, _duck_cost = _pop_moa_for_response(agent)
     if _duck_usage is not None:
         canonical_usage = canonical_usage + _duck_usage
     canonical_usage, _cost_delta, _commit_session_id, _commit_task = _commit_response_totals(
-        agent, canonical_usage, cost_result, _moa_client, _moa_entries, _duck_cost,
+        agent, canonical_usage, cost_result, _moa_client, _moa_entries, _duck_cost, receipt_task,
     )
     prompt_tokens = canonical_usage.prompt_tokens
     completion_tokens = canonical_usage.output_tokens
@@ -589,11 +598,11 @@ def record_response_usage(
                 estimated_cost_usd=_cost_delta,
                 cost_status=cost_result.status,
                 cost_source=cost_result.source,
-                billing_provider=agent.provider,
-                billing_base_url=agent.base_url,
+                billing_provider=provider,
+                billing_base_url=base_url,
                 billing_mode="subscription_included"
                 if cost_result.status == "included" else None,
-                model=agent.model,
+                model=model,
                 api_call_count=1,
                 task=_commit_task,
                 **cache_clock_column(_cache_event),

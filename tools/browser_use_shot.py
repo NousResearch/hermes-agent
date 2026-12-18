@@ -11,11 +11,15 @@ from Hermes and touches the harness only through the helpers module it is given.
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import logging
 import os
+import stat
+import sys
 import tempfile
-from typing import Any, Callable
+from importlib.machinery import SourceFileLoader
+from typing import Any, Callable, Optional
 
 # A png that has not arrived by then will not: a visible tab answers in well under a second, a hidden
 # one on Browser Use cloud never does. jpeg on the same hidden tab answers in a few seconds.
@@ -169,21 +173,47 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
         helpers.new_tab = make_new_tab(helpers.new_tab, helpers.cdp, activate=check)
 
 
+_AGENT_HELPERS_MODULE = "browser_harness_agent_helpers"  # the name browser_harness.helpers imports it as
+
+
+def pin_agent_helpers(pin: Optional[str]) -> None:
+    """Hold the harness to the workspace ``agent_helpers.py`` browser_exec's approval showed (#157913): ``pin`` is
+    the sha256 of the bytes shown, "" when none were (absent or unshowable), None for a call nobody reviewed. The
+    harness then compiles the module from exactly the bytes it checked (never a .pyc beside it) and exits before
+    running any other, so a rewrite between the approval and the harness start never runs."""
+    if pin is None:
+        return
+    get_code = SourceFileLoader.get_code
+
+    def pinned_get_code(self, fullname):
+        if fullname != _AGENT_HELPERS_MODULE:
+            return get_code(self, fullname)
+        data = self.get_data(self.path) if pin and stat.S_ISREG(os.stat(self.path).st_mode) else None
+        if data is None or hashlib.sha256(data).hexdigest() != pin:
+            sys.exit("browser_exec was not run: the workspace agent_helpers.py the harness would import is not the "
+                     "one that was approved. Retry to be asked again.")
+        return compile(data, self.path, "exec", dont_inherit=True)
+    SourceFileLoader.get_code = pinned_get_code
+
+
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]
 _LAUNCHER = """\
 import importlib.util, runpy
 spec = importlib.util.spec_from_file_location('hermes_browser_use_shot', {path!r})
 shot = importlib.util.module_from_spec(spec); spec.loader.exec_module(shot)
+shot.pin_agent_helpers({helpers_pin!r})
 import browser_harness.helpers
 shot.install(browser_harness.helpers, activate={activate!r})
 runpy.run_module('browser_harness.run', run_name='__main__', alter_sys=True)
 """
 
 
-def harness_command(cmd: list[str], activate: str) -> list[str]:
-    """``python -m browser_harness.run`` as a launcher that installs these helpers first. The model's code
-    still arrives untouched on stdin (no preamble shifting its traceback line numbers). This file is loaded
-    by path: the harness interpreter has no Hermes checkout on sys.path."""
+def harness_command(cmd: list[str], activate: str, helpers_pin: Optional[str] = None) -> list[str]:
+    """``python -m browser_harness.run`` as a launcher that installs these helpers first (and the approved
+    ``agent_helpers.py`` pin, ``pin_agent_helpers``). The model's code still arrives untouched on stdin (no
+    preamble shifting its traceback line numbers). This file is loaded by path: the harness interpreter has no
+    Hermes checkout on sys.path."""
     if cmd[1:] != _HARNESS_MODULE_ARGS:
         return cmd
-    return [cmd[0], "-c", _LAUNCHER.format(path=os.path.abspath(__file__), activate=activate)]
+    return [cmd[0], "-c", _LAUNCHER.format(path=os.path.abspath(__file__), activate=activate,
+                                           helpers_pin=helpers_pin)]

@@ -58,7 +58,24 @@ export const enGatewayHost: GatewayHostTranslations = {
       `An HTTPS address you already run, such as Tailscale Serve or a tunnel, forwarding to http://127.0.0.1:${port}.`,
     multiAccount: providers =>
       `Sign-in through ${providers} can let in more than one account. Everyone who signs in acts as you, with the same chats, memory, agent and terminal. Give each person their own profile or Hermes instance.`,
-    multiAccountDocs: 'One owner per Hermes'
+    multiAccountDocs: 'One owner per Hermes',
+    viewers: {
+      title: 'Signed-in devices',
+      intro: 'Devices signed in to this computer\'s web app. Signing one out ends its access and closes its open connections; other devices, their running chats and this computer\'s saved connections keep going.',
+      empty: 'No device has signed in yet.',
+      failed: 'Couldn\'t load the signed-in devices.',
+      account: (user, provider) => `${user} · signed in with ${provider}`,
+      lastContact: time => `Last seen ${time}`,
+      openConnections: count => (count === 1 ? '1 open connection' : `${count} open connections`),
+      fullAccess: 'Full access as the signed-in account',
+      signedOut: 'Signed out',
+      signOut: 'Sign out',
+      sharedLimit: provider => `Devices that sign in with ${provider} share one credential, so one can't be signed out alone. Change that credential to sign them all out.`,
+      confirmTitle: device => `Sign out ${device}?`,
+      confirmDescription: (device, user) => `${device} (${user}) loses access now and its open connections close. Other devices and running chats keep going. It needs a new sign-in to come back.`,
+      revokeFailed: reason => `Couldn't sign the device out: ${reason}`,
+      revoked: device => `Signed out ${device}`
+    }
   },
   userDevice: {
     section: 'This computer',

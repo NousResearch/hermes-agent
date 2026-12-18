@@ -1179,7 +1179,24 @@ export const zhHantSettings = {
           `你已有的 HTTPS 網址（例如 Tailscale Serve 或通道），並轉送到 http://127.0.0.1:${port}。`,
         multiAccount: providers =>
           `透過 ${providers} 登入可能允許多個帳戶進入。每個登入的人都以你的身分操作，使用相同的聊天、記憶、代理和終端機。請為每個人提供獨立的設定檔或 Hermes 執行個體。`,
-        multiAccountDocs: '每個 Hermes 只有一個擁有者'
+        multiAccountDocs: '每個 Hermes 只有一個擁有者',
+        viewers: {
+          title: '已登入的裝置',
+          intro: '已登入此電腦 Web 應用程式的裝置。將其中一台登出會結束它的存取並關閉它開啟的連線；其他裝置、它們正在執行的對話以及此電腦儲存的連線都會繼續。',
+          empty: '還沒有裝置登入。',
+          failed: '無法載入已登入的裝置。',
+          account: (user, provider) => `${user} · 透過 ${provider} 登入`,
+          lastContact: time => `最後活動 ${time}`,
+          openConnections: count => `${count} 個開啟的連線`,
+          fullAccess: '以已登入帳號身分完整存取',
+          signedOut: '已登出',
+          signOut: '登出',
+          sharedLimit: provider => `透過 ${provider} 登入的裝置共用一個憑證，因此無法單獨登出其中一台。更換該憑證即可登出所有裝置。`,
+          confirmTitle: device => `登出 ${device}？`,
+          confirmDescription: (device, user) => `${device}（${user}）會立即失去存取權，其開啟的連線會關閉。其他裝置和正在執行的對話會繼續。它需要重新登入才能回來。`,
+          revokeFailed: reason => `無法登出該裝置：${reason}`,
+          revoked: device => `已登出 ${device}`
+        }
       },
       userDevice: {
         section: '你的電腦',

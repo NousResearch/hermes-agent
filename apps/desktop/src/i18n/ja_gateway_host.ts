@@ -55,7 +55,24 @@ export const jaGatewayHost: GatewayHostTranslations = {
     modePublicDetail: port => `Tailscale Serve やトンネルなど、すでに運用している HTTPS アドレスで、http://127.0.0.1:${port} に転送するもの。`,
     multiAccount: providers =>
       `${providers} によるサインインでは複数のアカウントが入れる場合があります。サインインした人は全員あなたとして動作し、同じチャット、メモリー、エージェント、ターミナルを使います。一人ひとりに専用のプロファイルまたは Hermes インスタンスを用意してください。`,
-    multiAccountDocs: 'Hermes の所有者は一人'
+    multiAccountDocs: 'Hermes の所有者は一人',
+    viewers: {
+      title: 'サインイン中のデバイス',
+      intro: 'このコンピューターの Web アプリにサインインしているデバイスです。1 台をサインアウトするとそのアクセスが終わり、開いている接続が閉じます。他のデバイス、実行中のチャット、このコンピューターの保存済み接続はそのまま続きます。',
+      empty: 'まだサインインしたデバイスはありません。',
+      failed: 'サインイン中のデバイスを読み込めませんでした。',
+      account: (user, provider) => `${user} · ${provider} でサインイン`,
+      lastContact: time => `最終接続 ${time}`,
+      openConnections: count => `開いている接続 ${count} 件`,
+      fullAccess: 'サインインしたアカウントとしてのフルアクセス',
+      signedOut: 'サインアウト済み',
+      signOut: 'サインアウト',
+      sharedLimit: provider => `${provider} でサインインするデバイスは 1 つの資格情報を共有しているため、1 台だけをサインアウトすることはできません。すべてをサインアウトするにはその資格情報を変更してください。`,
+      confirmTitle: device => `${device} をサインアウトしますか？`,
+      confirmDescription: (device, user) => `${device}（${user}）はすぐにアクセスを失い、開いている接続が閉じます。他のデバイスと実行中のチャットは続きます。戻るには新たにサインインが必要です。`,
+      revokeFailed: reason => `デバイスをサインアウトできませんでした: ${reason}`,
+      revoked: device => `${device} をサインアウトしました`
+    }
   },
   userDevice: {
     section: 'あなたのコンピューター',

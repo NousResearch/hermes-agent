@@ -62,7 +62,24 @@ export const frGatewayHost: GatewayHostTranslations = {
       `Une adresse HTTPS que vous gérez déjà, comme Tailscale Serve ou un tunnel, redirigée vers http://127.0.0.1:${port}.`,
     multiAccount: providers =>
       `La connexion via ${providers} peut admettre plus d'un compte. Toute personne connectée agit en votre nom, avec les mêmes discussions, la même mémoire, le même agent et le même terminal. Donnez à chacun son propre profil ou sa propre instance Hermes.`,
-    multiAccountDocs: 'Un seul propriétaire par Hermes'
+    multiAccountDocs: 'Un seul propriétaire par Hermes',
+    viewers: {
+      title: 'Appareils connectés',
+      intro: 'Appareils connectés à l\'application web de cet ordinateur. En déconnecter un met fin à son accès et ferme ses connexions ouvertes ; les autres appareils, leurs discussions en cours et les connexions enregistrées de cet ordinateur continuent.',
+      empty: 'Aucun appareil ne s\'est encore connecté.',
+      failed: 'Impossible de charger les appareils connectés.',
+      account: (user, provider) => `${user} · connecté avec ${provider}`,
+      lastContact: time => `Vu pour la dernière fois ${time}`,
+      openConnections: count => (count === 1 ? '1 connexion ouverte' : `${count} connexions ouvertes`),
+      fullAccess: 'Accès complet en tant que compte connecté',
+      signedOut: 'Déconnecté',
+      signOut: 'Déconnecter',
+      sharedLimit: provider => `Les appareils qui se connectent avec ${provider} partagent un même identifiant : impossible d'en déconnecter un seul. Changez cet identifiant pour tous les déconnecter.`,
+      confirmTitle: device => `Déconnecter ${device} ?`,
+      confirmDescription: (device, user) => `${device} (${user}) perd l'accès immédiatement et ses connexions ouvertes se ferment. Les autres appareils et les discussions en cours continuent. Il devra se reconnecter pour revenir.`,
+      revokeFailed: reason => `Impossible de déconnecter l'appareil : ${reason}`,
+      revoked: device => `${device} déconnecté`
+    }
   },
   userDevice: {
     section: 'Votre ordinateur',

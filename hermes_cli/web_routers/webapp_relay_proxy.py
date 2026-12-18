@@ -422,7 +422,8 @@ def _admit_browser(
     except TicketInvalid:
         return None, False, ""
     admitted = admitted_with(info)
-    if ticket_refusal(info, RELAY_SOCKET, auth_required=bool(getattr(state, "auth_required", False))) is not None or admitted is None:
+    auth_required = bool(getattr(state, "auth_required", False))
+    if ticket_refusal(info, RELAY_SOCKET, auth_required=auth_required, conn=ws) is not None or admitted is None:
         return None, False, ""
     bound_profile = ""
     if proto_reason == "ok":
@@ -451,12 +452,16 @@ async def relay_ws(ws: WebSocket, connection_id: str, path: str) -> None:
     from websockets.typing import Origin, Subprotocol
 
     from hermes_cli.web_server_boundary import _PLUGIN_WS_PROTOCOL, _PLUGIN_WS_TICKET_PROTOCOL_PREFIX
+    from hermes_cli.dashboard_auth import viewer_grants
     from hermes_cli.web_session_sockets import track
     from hermes_cli.web_host_terminal_ssh import serve_ssh_terminal
 
     raw_target = _target(ws.scope, connection_id, drop_query=_CREDENTIAL_QUERY)
     admitted, plugin_subprotocol, bound_profile = _admit_browser(ws, connection_id, path, raw_target)
     plugin_name = _relay_plugin_name(path, raw_target) if plugin_subprotocol else ""
+    if admitted is not None:  # revoking the device that minted the ticket closes the relayed socket
+        identity = getattr(ws, "_hermes_auth_identity", None) or {}
+        viewer_grants.track_socket(ws, identity.get(viewer_grants.TICKET_KEY))
     try:
         if admitted is not None and path == "api/host-terminal":
             if await serve_ssh_terminal(ws, connection_id, admitted):

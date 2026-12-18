@@ -16,7 +16,9 @@ vi.mock('@/store/profile', async (): Promise<object> => {
 vi.mock('@/hermes', () => ({
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   getWebAccessStatus: vi.fn(),
+  getWebAccessViewers: vi.fn(async () => ({ providers: [], viewers: [] })),
   restartWebAccess: vi.fn(),
+  revokeWebAccessViewer: vi.fn(),
   setApiRequestProfile: vi.fn(),
   startWebAccess: vi.fn(),
   stopWebAccess: vi.fn()

@@ -19,6 +19,7 @@ allowlists the public ones.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -34,7 +35,7 @@ from starlette.concurrency import run_in_threadpool
 from hermes_cli import webapp_sign_in
 from hermes_cli.dashboard_auth import (
     completed_callbacks, get_provider, list_session_providers, native_flow)
-from hermes_cli.dashboard_auth import prefix as _prefix_mod
+from hermes_cli.dashboard_auth import prefix as _prefix_mod, viewer_grants
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.base import (
     InvalidCodeError, InvalidCredentialsError, ProviderError, Session)
@@ -174,6 +175,16 @@ def _clear_pkce(resp, request: Request) -> None:
                       gateway=webapp_sign_in.cookie_gateway(request))
 
 
+@contextlib.contextmanager
+def _require_device_store():
+    try:
+        yield
+    except viewer_grants.DeviceListFull as exc:
+        raise _http(503, str(exc)) from exc
+    except viewer_grants.PersistenceError as exc:
+        raise _http(503, "Could not save the signed-in device. Try signing in again.") from exc
+
+
 def _set_session(resp, request: Request, session: Session) -> None:
     if private_launch(request.app.state):
         raise _http(403, _PRIVATE_LAUNCH_LOGIN_DETAIL)
@@ -181,7 +192,9 @@ def _set_session(resp, request: Request, session: Session) -> None:
         resp, access_token=session.access_token, refresh_token=session.refresh_token,
         access_token_expires_in=access_token_max_age(session), use_https=detect_https(request),
         prefix=_prefix(request), provider=session.provider, gateway=webapp_sign_in.cookie_gateway(request))
-    webapp_sign_in.bind(resp, request)
+    bound_to = webapp_sign_in.bind(resp, request)
+    with _require_device_store():
+        viewer_grants.issue(request, session, kind="browser", bound_to=bound_to)
 
 
 def _bearer_payload(session: Session) -> dict[str, Any]:
@@ -644,11 +657,20 @@ async def auth_logout(request: Request):
         # After the revoke: a refresh that starts later is refused by the provider, an earlier one
         # in flight is barred from caching, and a cached rotation of this login is dropped.
         forget_refresh(rt)
+    # This device's grant ends too: listed as signed out, and its tokens refused from now on even
+    # where the provider's revoke above is best-effort or keeps no record.
+    prefix = _prefix(request)
+    try:
+        viewer_grants.retire(request, at, rt)
+    except viewer_grants.PersistenceError:
+        _log.warning("Could not persist browser sign-out", exc_info=True)
+        resp = JSONResponse({"detail": "Browser cookies cleared. Could not save device sign-out. "
+                                       "Retry from Signed-in devices on the host."}, status_code=503)
+    else:
+        resp = RedirectResponse(url=f"{prefix}/login", status_code=302)
     sess = getattr(request.state, "session", None)
     _audit(request, AuditEvent.LOGOUT, provider=(sess.provider if sess else "unknown"),
            user_id=(sess.user_id if sess else ""))
-    prefix = _prefix(request)
-    resp = RedirectResponse(url=f"{prefix}/login", status_code=302)
     clear_session_cookies(resp, prefix=prefix, gateway=webapp_sign_in.cookie_gateway(request))
     _clear_pkce(resp, request)
     return resp
@@ -704,8 +726,12 @@ async def api_auth_ws_ticket(request: Request):
     # On the gateway's Webapp the ticket carries the login's sign-in binding, so the socket it opens
     # closes at sign-out (``hermes_cli.webapp_sign_in``).
     signed_in = webapp_sign_in.sign_in_of(request)
+    extra = {"sign_in": signed_in} if signed_in else {}
+    # The device grant the ticket was minted under, so revoking that device closes its socket too.
+    if grant := viewer_grants.grant_of(request, sess.access_token):
+        extra[viewer_grants.TICKET_KEY] = grant
     ticket = mint_ticket(user_id=sess.user_id, provider=sess.provider, issuer=sess.issuer,
-                         extra={"sign_in": signed_in} if signed_in else None)
+                         extra=extra or None)
     _audit(request, AuditEvent.WS_TICKET_MINTED, provider=sess.provider, user_id=sess.user_id)
     return {"ticket": ticket, "ttl_seconds": TTL_SECONDS}
 
@@ -728,6 +754,8 @@ async def auth_native_token(request: Request, body: _NativeTokenBody):
         _audit(request, AuditEvent.NATIVE_TOKEN_FAILURE, reason="invalid_code_or_pkce")
         raise _http(400, "Invalid or expired authorization code.")
     webapp_sign_in.gave_native_app(request, session)
+    with _require_device_store():
+        viewer_grants.issue(request, session, kind="native-app")
     _audit(request, AuditEvent.NATIVE_TOKEN_SUCCESS, provider=session.provider,
            user_id=session.user_id)
     return _bearer_payload(session)
@@ -746,7 +774,8 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
     this listener gave a native app's sign-in (``webapp_sign_in.token_works_alone``)."""
     if not body.refresh_token:
         raise _http(400, "refresh_token required")
-    if not webapp_sign_in.token_works_alone(request, body.refresh_token):
+    if (viewer_grants.refused(request, body.refresh_token)
+            or not webapp_sign_in.token_works_alone(request, body.refresh_token)):
         _audit(request, AuditEvent.REFRESH_FAILURE, reason="not_a_native_sign_in")
         return JSONResponse(
             {"error": "session_expired",
@@ -767,6 +796,14 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
         raise _http(503, f"Auth provider {str(e)!r} unreachable")
     if refreshed is not None:
         session = refreshed[0]
+        with _require_device_store():
+            active = viewer_grants.rotate(request, body.refresh_token, session, kind="native-app")
+        if not active:
+            # The device was revoked while its refresh was in flight: the new pair is refused too.
+            _audit(request, AuditEvent.REFRESH_FAILURE, reason="device_revoked")
+            return JSONResponse(
+                {"error": "session_expired",
+                 "detail": "Refresh token expired or invalid; start a new sign-in."}, status_code=401)
         webapp_sign_in.gave_native_app(request, session)
         _audit(request, AuditEvent.REFRESH_SUCCESS, provider=session.provider,
                user_id=session.user_id)

@@ -363,6 +363,7 @@ def browser_session_token(home, *, rotate: bool = False) -> str:
         except (OSError, ValueError):  # missing, unreadable or not UTF-8: replaced below
             token = ""
         if _TOKEN_FORMAT.fullmatch(token) and not _readable_by_other_users(path):
+            _end_replaced_logins(home, token)
             return token
     token = secrets.token_urlsafe(32)
     try:
@@ -371,7 +372,22 @@ def browser_session_token(home, *, rotate: bool = False) -> str:
     except OSError as exc:
         raise BrowserCredentialError(
             f"could not store the Webapp's browser credential in {path} ({exc.strerror or exc})") from exc
+    _end_replaced_logins(home, token)
     return token
+
+
+def _end_replaced_logins(home, token: str) -> None:
+    """List every browser login bound to a credential other than *token* as signed out in *home*'s
+    signed-in devices (``viewer_grants.end_replaced``), whether the gateway serves the Webapp now,
+    is down (the CLI replaced it), or is starting on a credential replaced while it was down. The
+    binding already refuses those logins; a list that cannot be saved is fixed at the next read."""
+    from hermes_cli import browser_credential
+    from hermes_cli.dashboard_auth import viewer_grants
+
+    try:
+        viewer_grants.end_replaced(Path(home), browser_credential.generation_of(token))
+    except viewer_grants.PersistenceError as exc:
+        logger.warning("Could not mark replaced browser logins signed out: %s", exc)
 
 
 def _readable_by_other_users(path: Path) -> bool:

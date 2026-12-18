@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 381
+   "undecided": 383
   },
   "rpc": {
    "authority": 125,
@@ -204,6 +204,7 @@
   {"current_path": "hermes_cli.web_routers.tools:get_toolset_models", "decision": "undecided", "handler": "GET /api/tools/toolsets/{name}/models", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ui_preferences:get_ui_preferences; surface: ui_preferences", "decision": "undecided", "handler": "GET /api/ui-preferences", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp_access:webapp_access_status; surface: web_access", "decision": "undecided", "handler": "GET /api/webapp-access/status", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.webapp_access:webapp_access_viewers; surface: web_access", "decision": "undecided", "handler": "GET /api/webapp-access/viewers", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:list_webhooks", "decision": "undecided", "handler": "GET /api/webhooks", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.dashboard_auth.routes:auth_callback", "decision": "undecided", "handler": "GET /auth/callback", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.dashboard_auth.routes:auth_login", "decision": "undecided", "handler": "GET /auth/login", "kind": "http", "ref": ""},
@@ -362,6 +363,7 @@
   {"current_path": "hermes_cli.web_routers.webapp_access:restart_webapp_access; surface: web_access", "decision": "undecided", "handler": "POST /api/webapp-access/restart", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp_access:start_webapp_access; surface: web_access", "decision": "undecided", "handler": "POST /api/webapp-access/start", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp_access:stop_webapp_access; surface: web_access", "decision": "undecided", "handler": "POST /api/webapp-access/stop", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.webapp_access:revoke_webapp_access_viewer; surface: web_access", "decision": "undecided", "handler": "POST /api/webapp-access/viewers/{grant_id}/revoke", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp:issue_socket_ticket", "decision": "undecided", "handler": "POST /api/webapp/socket-ticket", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp:issue_window_ticket", "decision": "undecided", "handler": "POST /api/webapp/window-ticket", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:create_webhook", "decision": "undecided", "handler": "POST /api/webhooks", "kind": "http", "ref": ""},

@@ -88,6 +88,48 @@ own machine; the app-managed window backend is still chosen by the
 connection-mode controls above. **Primary** is the registry fallback and does
 not change the current workspace.
 
+### Devices signed in to this machine
+
+Removing a connection above changes only *this* Desktop's list. To see the
+other devices signed in to a machine you host (a phone's Webapp, a laptop's
+Desktop) and sign one of them out, the gateway keeps a per-device inventory:
+each sign-in that machine completes for one device gets its own entry with the
+device's label (the `X-Hermes-Device-Name` header, else its browser or app
+name), the account and sign-in method, its scope (full access as that
+account), and when and from which address it last made contact.
+
+Revoking one entry signs out that device alone: its tokens stop working (API
+calls, socket reconnects, refresh), its open live connections close, and the
+sign-in provider is asked to end the session too. Every other device, the runs
+they are watching, and the machine's saved connections are untouched.
+
+In Desktop, open **Settings → Web access** on the machine itself: **Signed-in
+devices** lists each one with its account, access and last contact. **Sign
+out** asks first and signs out that device only; if the gateway refuses, the
+dialog stays open with the reason. Sign-in methods whose devices share one
+credential are named there with why none can be signed out alone.
+
+- Listing and revoking are owner-only: `GET /api/webapp-access/viewers` and
+  `POST /api/webapp-access/viewers/<id>/revoke` answer only the Hermes app on
+  the machine itself (the same authority as Web Access); a remote viewer gets
+  403.
+- A native app signed in before the device list was available appears after
+  it refreshes. If its provider cannot identify the same login across refreshes,
+  signing it out blocks the refreshed credentials but cannot cancel the earlier
+  access token or disconnect sockets opened with it. That token works until it
+  expires, and those sockets can stay connected until they close.
+- **Session token** connections cannot be revoked one at a time: every device
+  holds the same deployment token. The inventory reports that method as not
+  individually revocable; rotate the token (`hermes webapp --sign-out` for the
+  Webapp's browser credential) to sign every such device out.
+- The list and every revocation survive a gateway restart: a revoked device
+  stays signed out and the others stay signed in. They are kept in
+  `dashboard_auth/viewer-grants.json` in the gateway's home (owner-only file
+  permissions), which holds fingerprints of the tokens, never the tokens
+  themselves. A device revoked after a restart is refused by that record alone;
+  for the Username & Password sign-in it also covers re-encoded copies of the
+  same login.
+
 ## Organizing session groups
 
 In the Sessions sidebar's view menu, choose **Machine & agent** while viewing

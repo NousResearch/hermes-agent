@@ -70,6 +70,47 @@ export function stopWebAccess(): Promise<WebAccessChange> {
   return hermesApi<WebAccessChange>({ ...profileScoped(), method: 'POST', path: '/api/webapp-access/stop' })
 }
 
+/** One device signed in to this machine's Webapp (or dashboard) one sign-in at a time. Never a token. */
+export interface WebAccessViewer {
+  created_at: number
+  device: string
+  id: string
+  kind: string
+  /** Epoch seconds of the newest request or socket this device made. */
+  last_contact: number
+  last_ip?: null | string
+  open_sockets: number
+  provider: string
+  revoked: boolean
+  revoked_at: null | number
+  scope: string
+  user: string
+}
+
+/** Per sign-in provider: whether one device can be signed out alone, and if not, why. */
+export interface WebAccessViewerProvider {
+  individual_revocation: boolean
+  provider: string
+  reason: string
+}
+
+export interface WebAccessViewers {
+  providers: WebAccessViewerProvider[]
+  viewers: WebAccessViewer[]
+}
+
+/** The devices signed in to the listener on THIS machine. The backend answers only native Desktop on
+ *  this computer (the owner), and the list is the machine's, not a profile's. */
+export function getWebAccessViewers(): Promise<WebAccessViewers> {
+  return hermesApi<WebAccessViewers>({ path: '/api/webapp-access/viewers' })
+}
+
+/** Sign one device out: its tokens stop working and its open sockets close. Other devices, their
+ *  runs and this machine's saved connections are untouched. */
+export function revokeWebAccessViewer(id: string): Promise<{ closed_sockets: number; id: string; ok: boolean }> {
+  return hermesApi({ method: 'POST', path: `/api/webapp-access/viewers/${encodeURIComponent(id)}/revoke` })
+}
+
 /** Restart the gateway onto the saved config, and nothing else. */
 export function restartWebAccess(): Promise<WebAccessChange> {
   return hermesApi<WebAccessChange>({ ...profileScoped(), method: 'POST', path: '/api/webapp-access/restart' })

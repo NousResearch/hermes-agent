@@ -258,3 +258,31 @@ async def restart_webapp_access(profile: Optional[str] = None):
         gateway = await _scoped(profile, lambda gateway: gateway)
         _drop_followed(gateway)
         return await _restart(gateway, "applying Web Access")
+
+
+@router.get("/api/webapp-access/viewers")
+async def webapp_access_viewers(request: Request) -> dict[str, Any]:
+    """Every device signed in to this machine one at a time (``dashboard_auth.viewer_grants``): its
+    label, account, scope and last contact, plus which sign-in methods can revoke one device alone."""
+    from hermes_cli.dashboard_auth import viewer_grants
+
+    return {"viewers": viewer_grants.inventory(request), "providers": viewer_grants.provider_capabilities()}
+
+
+@router.post("/api/webapp-access/viewers/{grant_id}/revoke")
+async def revoke_webapp_access_viewer(grant_id: str, request: Request) -> dict[str, Any]:
+    """Sign one device out: its tokens stop working and its open sockets close. Other devices, the
+    runs they watch and the machine's saved connections are untouched."""
+    from hermes_cli.dashboard_auth import viewer_grants
+
+    try:
+        result = viewer_grants.revoke(request, grant_id)
+    except viewer_grants.PersistenceError as exc:
+        # Not saved: a restart or another process would let the device back, so it is not done.
+        raise HTTPException(
+            status_code=503,
+            detail="Could not save the revocation, so the device is not signed out for good. "
+                   "Try again.") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="No such signed-in device.")
+    return {"ok": True, **result}

@@ -61,7 +61,24 @@ export const esGatewayHost: GatewayHostTranslations = {
       `Una dirección HTTPS que ya tengas, como Tailscale Serve o un túnel, que reenvíe a http://127.0.0.1:${port}.`,
     multiAccount: providers =>
       `El inicio de sesión con ${providers} puede admitir más de una cuenta. Quien inicia sesión actúa como tú, con los mismos chats, memoria, agente y terminal. Da a cada persona su propio perfil o instancia de Hermes.`,
-    multiAccountDocs: 'Un solo dueño por Hermes'
+    multiAccountDocs: 'Un solo dueño por Hermes',
+    viewers: {
+      title: 'Dispositivos con sesión iniciada',
+      intro: 'Dispositivos con sesión iniciada en la aplicación web de este ordenador. Cerrar la sesión de uno termina su acceso y cierra sus conexiones abiertas; los demás dispositivos, sus chats en curso y las conexiones guardadas de este ordenador siguen funcionando.',
+      empty: 'Ningún dispositivo ha iniciado sesión todavía.',
+      failed: 'No se pudieron cargar los dispositivos con sesión iniciada.',
+      account: (user, provider) => `${user} · sesión iniciada con ${provider}`,
+      lastContact: time => `Visto por última vez ${time}`,
+      openConnections: count => (count === 1 ? '1 conexión abierta' : `${count} conexiones abiertas`),
+      fullAccess: 'Acceso completo como la cuenta con sesión iniciada',
+      signedOut: 'Sesión cerrada',
+      signOut: 'Cerrar sesión',
+      sharedLimit: provider => `Los dispositivos que inician sesión con ${provider} comparten una credencial, así que no se puede cerrar la sesión de uno solo. Cambia esa credencial para cerrar la sesión de todos.`,
+      confirmTitle: device => `¿Cerrar la sesión de ${device}?`,
+      confirmDescription: (device, user) => `${device} (${user}) pierde el acceso ahora y sus conexiones abiertas se cierran. Los demás dispositivos y los chats en curso siguen. Necesitará iniciar sesión de nuevo para volver.`,
+      revokeFailed: reason => `No se pudo cerrar la sesión del dispositivo: ${reason}`,
+      revoked: device => `Sesión de ${device} cerrada`
+    }
   },
   userDevice: {
     section: 'Tu ordenador',

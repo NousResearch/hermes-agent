@@ -102,10 +102,14 @@ def _set(response: Response, request: Request, token: str) -> None:
                              prefix=prefix_from_request(request), gateway=_gateway(request))
 
 
-def bind(response: Response, request: Request) -> None:
-    """Bind the login *request* just completed to the browser credential in use now."""
-    if applies(request):
-        _set(response, request, browser_credential.current())
+def bind(response: Response, request: Request) -> Optional[str]:
+    """Bind the login *request* just completed to the browser credential in use now; returns that
+    credential's generation (its device grant records it), or None off the Webapp's gate."""
+    if not applies(request):
+        return None
+    token = browser_credential.current()
+    _set(response, request, token)
+    return browser_credential.generation_of(token)
 
 
 def renew(response: Response, request: Request) -> None:

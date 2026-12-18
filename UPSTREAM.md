@@ -2,9 +2,19 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `5b65d74cc6a5ae49e7a063126c0c5c793f9a845b`
+Pinned commit: `bba5e34c0224d2d0b3a188b7e00168d66856c39a`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `bba5e34c0224`
+
+`mad-hermes` is **0 commits behind `upstream/main`**. The table below accounts for all **1 non-merge commit** (**1 total** including **0 merge commits**) in `5b65d74cc6a5ae49e7a063126c0c5c793f9a845b..bba5e34c0224d2d0b3a188b7e00168d66856c39a`, bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..bba5e34c0224d2d0b3a188b7e00168d66856c39a` to **1172 non-merge commits** (**1310 total** including **138 merge commits**).
+
+`git diff 5b65d74cc6a5..bba5e34c0224 -- skills/ optional-skills/ locales/` is empty.
+
+| Upstream commit | Disposition | Exact upstream files | Rust accounting |
+|---|---|---|---|
+| `bba5e34c0224` | N/A — Python plugin catalog only | `plugin-catalog/recallic.yaml` | `chore(plugin-catalog): bump recallic to 0.2.0` only updates a Python plugin catalog manifest. `plugin-catalog/` does not exist in this workspace, so there is no corresponding implementation surface to port. No Rust behavior was changed. |
 
 ## Synchronization through `5b65d74cc6a5`
 

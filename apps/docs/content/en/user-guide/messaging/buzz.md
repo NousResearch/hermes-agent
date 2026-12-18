@@ -153,7 +153,9 @@ Small text documents (the extensions Hermes treats as text, such as `.txt`, `.md
 `.sh`, `.ps1`) and the text files inside an attached `.zip` are passed to the agent as content,
 up to 100 KB of text per document. Archives are read in memory, never extracted, and only their first
 50 entries are inspected. Other members, encrypted ones, nested archives and members stored with a compression method other than
-stored or deflate are listed by name only.
+stored or deflate are listed by name only. The "not shown as text" note lists at most 20 names; entries
+beyond the first 50 are counted in the note, not read. A file attached to a slash command (`/cmd args`)
+is not inlined: the command stays as written and the agent is told to read the cached file.
 
 ## Run the gateway
 

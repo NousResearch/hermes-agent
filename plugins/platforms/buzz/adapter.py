@@ -65,7 +65,7 @@ logger = logging.getLogger(__name__)
 from gateway.platforms.base import (
     BasePlatformAdapter, CachedMedia, SendResult, cache_media_bytes_async,
 )
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import cancel_task, inline_document_text
 from gateway.platforms.event import MessageEvent, MessageType
 from hermes_constants import get_hermes_home, profile_name_for_home
 from gateway.config import Platform
@@ -1745,14 +1745,15 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             if path not in media_urls:
                 media_urls.append(path)
                 media_types.append(mime)
-        if document_text:  # appended after localization: file content is never scanned for media URLs nor reformatted
-            text = f"{text}\n\n{document_text}" if text else document_text
+        # After localization: file content is never scanned for media URLs nor reformatted. Under a command
+        # caption the helper leaves the text out and clears the flags.
+        text, inlined = inline_document_text(text, document_text, list(media_text_inlined or []))
         if message_type == MessageType.TEXT:
             message_type = localized_type
         elif localized_urls and localized_type not in (message_type, MessageType.TEXT):
             # Mixed sources use document semantics so audio isn't routed to STT.
             message_type = MessageType.DOCUMENT
-        inlined: list[bool | None] = [*(media_text_inlined or []), *[False] * len(media_urls)][:len(media_urls)]
+        inlined = [*inlined, *[False] * len(media_urls)][:len(media_urls)]
         source = self.build_source(
             chat_id=chat_id, chat_name=self._channel_names.get(chat_id, chat_id), chat_type=chat_type,
             user_id=user_id, user_name=user_name, thread_id=thread_id, message_id=message_id,

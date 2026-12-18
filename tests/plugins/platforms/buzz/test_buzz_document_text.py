@@ -34,7 +34,7 @@ def test_zip_inlines_text_members_and_names_the_rest(tmp_path):
         ("logo.png", os.urandom(64)),
     ])
 
-    result = dt.document_text(path, "scripts.zip")
+    result = dt.document_text(path, "scripts.zip")[0]
 
     assert '[Content of scripts.zip/scripts/setup.ps1]:\nWrite-Host "hola"' in result
     assert "[Content of scripts.zip/notes.md]:\n# Notas\nhola" in result
@@ -49,7 +49,7 @@ def test_unreadable_member_is_listed_and_others_still_inlined(tmp_path):
         zf.writestr("bad.txt", b"CORRUPTME")
     path.write_bytes(path.read_bytes().replace(b"CORRUPTME", b"XORRUPTME"))  # stored bytes no longer match the CRC
 
-    result = dt.document_text(str(path), "mixed.zip")
+    result = dt.document_text(str(path), "mixed.zip")[0]
 
     assert "[Content of mixed.zip/good.txt]:\nhola" in result
     assert "not shown as text: bad.txt" in result
@@ -58,7 +58,7 @@ def test_unreadable_member_is_listed_and_others_still_inlined(tmp_path):
 def test_zip_bomb_shape_is_bounded_by_the_budget(tmp_path):
     path = _zip(tmp_path, "bomb.zip", [("big.txt", b"A" * (5 * 1024 * 1024))])
 
-    result = dt.document_text(path, "bomb.zip")
+    result = dt.document_text(path, "bomb.zip")[0]
 
     assert len(result) <= dt.MAX_TEXT_BYTES + 200
     assert result.rstrip().endswith("[... truncated]")
@@ -68,7 +68,7 @@ def test_corrupt_archive_yields_a_note(tmp_path):
     broken = tmp_path / "broken.zip"
     broken.write_bytes(bytes(range(256)))
 
-    assert dt.document_text(str(broken), "broken.zip") == "[broken.zip could not be opened as a zip archive]"
+    assert dt.document_text(str(broken), "broken.zip")[0] == "[broken.zip could not be opened as a zip archive]"
 
 
 def test_encrypted_member_is_listed_and_others_still_inlined(tmp_path):
@@ -80,7 +80,7 @@ def test_encrypted_member_is_listed_and_others_still_inlined(tmp_path):
     raw[raw.index(b"PK\x01\x02") + 8] |= 0x1  # general-purpose flag of the first central-directory entry
     path.write_bytes(raw)
 
-    result = dt.document_text(str(path), "mixed.zip")
+    result = dt.document_text(str(path), "mixed.zip")[0]
 
     assert "[Content of mixed.zip/ok.txt]:\nvisible" in result
     assert "ciphertext" not in result
@@ -91,7 +91,7 @@ def test_member_names_are_sanitized_and_listing_is_capped(tmp_path):
     members = [(f"f{i}.bin", b"x") for i in range(30)] + [("bad[name]\n.bin", b"x")]
     path = _zip(tmp_path, "names.zip", members)
 
-    result = dt.document_text(path, "na[me].zip")
+    result = dt.document_text(path, "na[me].zip")[0]
 
     assert "bad_name_" not in result  # the 31st name is beyond the 20 listed
     assert "and 11 more" in result
@@ -104,8 +104,8 @@ def test_plain_documents_decode_utf8_and_cp1252(tmp_path):
     ansi = tmp_path / "setup.ps1"
     ansi.write_bytes("Write-Host 'Configuración'".encode("cp1252"))
 
-    assert dt.document_text(str(script), "run.sh") == "[Content of run.sh]:\necho hola\n"
-    assert "Configuración" in dt.document_text(str(ansi), "setup.ps1")
+    assert dt.document_text(str(script), "run.sh")[0] == "[Content of run.sh]:\necho hola\n"
+    assert "Configuración" in dt.document_text(str(ansi), "setup.ps1")[0]
 
 
 def test_binary_text_extension_and_other_types_are_not_inlined(tmp_path):
@@ -114,8 +114,8 @@ def test_binary_text_extension_and_other_types_are_not_inlined(tmp_path):
     pdf = tmp_path / "doc.pdf"
     pdf.write_bytes(b"%PDF-1.4")
 
-    assert dt.document_text(str(fake), "fake.txt") == "[fake.txt looks binary and was skipped]"
-    assert dt.document_text(str(pdf), "doc.pdf") == ""
+    assert dt.document_text(str(fake), "fake.txt")[0] == "[fake.txt looks binary and was skipped]"
+    assert dt.document_text(str(pdf), "doc.pdf")[0] == ""
 
 
 def test_non_inflate_compression_methods_are_listed_not_read(tmp_path):
@@ -124,7 +124,7 @@ def test_non_inflate_compression_methods_are_listed_not_read(tmp_path):
         zf.writestr("big.txt", b"A" * (2 * 1024 * 1024))
         zf.writestr("note.md", b"x")
 
-    assert dt.document_text(str(path), "bz.zip") == "[bz.zip: not shown as text: big.txt, note.md]"
+    assert dt.document_text(str(path), "bz.zip") == ("[bz.zip: not shown as text: big.txt, note.md]", False)
 
 
 def test_hostile_archive_yields_a_note_and_never_raises(tmp_path):
@@ -136,10 +136,8 @@ def test_hostile_archive_yields_a_note_and_never_raises(tmp_path):
     raw[central + 9] |= 0x08  # flag bit 0x800 (UTF-8 names) in the central directory
     raw[raw.index(b"abcd.txt", central)] = 0xFF  # invalid UTF-8 in the member name
     path.write_bytes(raw)
-    with pytest.raises(UnicodeDecodeError):
-        zipfile.ZipFile(path)
 
-    assert dt.document_text(str(path), "hostile.zip") == "[hostile.zip could not be opened as a zip archive]"
+    assert dt.document_text(str(path), "hostile.zip")[0] == "[hostile.zip could not be opened as a zip archive]"
 
 
 @pytest.mark.asyncio
@@ -162,7 +160,7 @@ async def test_documents_text_survives_unreadable_files_and_flags_inlined_ones(t
 def test_member_name_is_sanitized_in_its_content_header(tmp_path):
     path = _zip(tmp_path, "n.zip", [("a<b>|c.txt", b"hi")])
 
-    assert "[Content of n.zip/a_b__c.txt]:\nhi" in dt.document_text(path, "n.zip")
+    assert "[Content of n.zip/a_b__c.txt]:\nhi" in dt.document_text(path, "n.zip")[0]
 
 
 @pytest.mark.asyncio
@@ -233,3 +231,56 @@ async def test_handle_event_dispatches_zip_member_content(tmp_path):
     assert dispatched[0]["text"] == "look at this"
     assert "[Content of scripts.zip/deploy.sh]:\necho deploying" in dispatched[0]["document_text"]
     assert dispatched[0]["media_text_inlined"] == [True]
+
+
+def test_zip_inspects_fifty_entries_and_counts_the_rest(tmp_path):
+    path = _zip(tmp_path, "many.zip", [(f"f{i}.txt", b"x") for i in range(60)])
+
+    result, inlined = dt.document_text(path, "many.zip")
+
+    assert result.count("[Content of ") == 50 and inlined
+    assert result.endswith("[many.zip: 10 more entries not inspected]")
+
+
+def test_zip_note_names_skipped_members_and_counts_the_uninspected(tmp_path):
+    path = _zip(tmp_path, "mix.zip", [(f"p{i}.png", b"x") for i in range(5)] + [(f"f{i}.txt", b"x") for i in range(55)])
+
+    result, _ = dt.document_text(path, "mix.zip")
+
+    assert result.count("[Content of ") == 45
+    assert result.endswith("[mix.zip: not shown as text: p0.png, p1.png, p2.png, p3.png, p4.png and 10 more]")
+
+
+@pytest.mark.asyncio
+async def test_command_caption_keeps_file_text_out_of_the_command(tmp_path):
+    adapter = BuzzAdapter(PlatformConfig(enabled=True, extra={"relay_url": "https://test.relay"}))
+    adapter._self_pubkey = SELF_PUBKEY
+    adapter._display_name = "Chip"
+    adapter._user_names[SENDER_PUBKEY] = "Sender"
+    adapter.set_authorization_check(lambda *_args: True)
+    adapter._channel_state[CHANNEL] = {"chat_type": "group", "last_ts": 0, "seen": {}}
+    path = _zip(tmp_path, "scripts.zip", [("deploy.sh", b"SECRETBODY\n")])
+    adapter._cache_inbound_attachments = AsyncMock(
+        return_value=[CachedMedia(path, "application/zip", "document", "scripts.zip")]
+    )
+    adapter._run_cli = AsyncMock(return_value=(1, "", ""))
+    adapter._message_handler = AsyncMock()
+    adapter.send_reaction = AsyncMock(return_value=True)
+    events = []
+
+    async def capture(event):
+        events.append(event)
+
+    adapter.handle_message = capture
+    event = {
+        "id": "e1", "pubkey": SENDER_PUBKEY, "content": "@Chip /whoami", "created_at": 1, "kind": 9,
+        "tags": [["h", CHANNEL], [
+            "imeta", "url https://test.relay/media/a.zip", "m application/zip", "x " + "a" * 64,
+            "size 10", "filename scripts.zip",
+        ]],
+    }
+
+    await adapter._handle_event(CHANNEL, adapter._channel_state[CHANNEL], event)
+
+    assert events[0].text == "/whoami"
+    assert events[0].media_text_inlined == [False]

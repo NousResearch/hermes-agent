@@ -58,7 +58,7 @@ def _block(label: str, data: bytes, budget: int) -> tuple[str | None, int]:
     return f"[Content of {label}]:\n{text}{_TRUNCATED if truncated else ''}", min(len(data), budget)
 
 
-def _zip_text(path: str, archive: str) -> str:
+def _zip_text(path: str, archive: str) -> tuple[str, bool]:
     blocks: list[str] = []
     skipped: list[str] = []
     budget = MAX_TEXT_BYTES
@@ -84,32 +84,37 @@ def _zip_text(path: str, archive: str) -> str:
                 continue
             blocks.append(block)
             budget -= used
+    inlined = bool(blocks)
     hidden = max(len(members) - MAX_ZIP_MEMBERS, 0)
     if skipped or hidden:
-        listed = ", ".join(skipped[:_MAX_LISTED_NAMES])
-        more = len(skipped) - _MAX_LISTED_NAMES + hidden
-        blocks.append(f"[{archive}: not shown as text: {listed}" + (f" and {more} more" if more > 0 else "") + "]")
-    return "\n\n".join(blocks)
+        more = max(len(skipped) - _MAX_LISTED_NAMES, 0) + hidden
+        if skipped:
+            note = f"not shown as text: {', '.join(skipped[:_MAX_LISTED_NAMES])}" + (f" and {more} more" if more else "")
+        else:
+            note = f"{more} more entries not inspected"
+        blocks.append(f"[{archive}: {note}]")
+    return "\n\n".join(blocks), inlined
 
 
-def _plain_text(path: str, name: str) -> str:
+def _plain_text(path: str, name: str) -> tuple[str, bool]:
     with open(path, "rb") as handle:
         data = handle.read(MAX_TEXT_BYTES + 1)
     block, _ = _block(name, data, MAX_TEXT_BYTES)
-    return block if block is not None else f"[{name} looks binary and was skipped]"
+    return (block, True) if block is not None else (f"[{name} looks binary and was skipped]", False)
 
 
-def document_text(path: str, filename: str) -> str:
-    """Text to hand the agent for one cached document; empty when there is nothing to add. Never raises."""
+def document_text(path: str, filename: str) -> tuple[str, bool]:
+    """``(text, inlined)`` for one cached document: the text to hand the agent (empty when there is nothing
+    to add) and whether it carries a ``[Content of ...]`` block. Never raises."""
     name = _safe_name(filename)
     is_zip = os.path.splitext(filename)[1].lower() == ".zip"
     if not is_zip and os.path.splitext(filename)[1].lower() not in TEXT_INJECT_EXTENSIONS:
-        return ""
+        return "", False
     try:
         return _zip_text(path, name) if is_zip else _plain_text(path, name)
     except Exception:  # stdlib parsers over hostile input raise version-dependent types (UnicodeDecodeError, LZMAError, ...)
         logger.warning("Buzz: could not read document %s", name, exc_info=True)
-        return f"[{name} could not be opened as a zip archive]" if is_zip else f"[{name} could not be read]"
+        return (f"[{name} could not be opened as a zip archive]" if is_zip else f"[{name} could not be read]"), False
 
 
 async def documents_text(attachments) -> tuple[str, list[bool]]:
@@ -117,8 +122,8 @@ async def documents_text(attachments) -> tuple[str, list[bool]]:
 
     Returns the joined text and one flag per attachment: True when a ``[Content of ...]`` block was produced for it.
     """
-    texts = await asyncio.gather(*(
-        asyncio.to_thread(document_text, item.path, item.display_name) if item.kind == "document" else asyncio.sleep(0, "")
+    results = await asyncio.gather(*(
+        asyncio.to_thread(document_text, item.path, item.display_name) if item.kind == "document" else asyncio.sleep(0, ("", False))
         for item in attachments
     ))
-    return "\n\n".join(filter(None, texts)), ["[Content of " in text for text in texts]
+    return "\n\n".join(text for text, _ in results if text), [inlined for _, inlined in results]

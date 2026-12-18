@@ -185,12 +185,12 @@ function ForceConfirmBlock({
     <div className={boxClass} data-testid="backend-update-force-confirm">
       <p className="text-xs font-semibold text-foreground">{w.forceConfirmTitle}</p>
       <p className="text-xs leading-relaxed text-muted-foreground">{w.forceConfirmBody(Math.max(1, count))}</p>
-      <div className="flex flex-wrap gap-2">
-        <Button disabled={forcing} onClick={onConfirm} size="sm" type="button" variant="destructive">
-          {forcing ? w.forcing : w.forceConfirmAction}
-        </Button>
+      <div className="flex flex-wrap justify-end gap-2">
         <Button disabled={forcing} onClick={onCancel} size="sm" type="button" variant="secondary">
           {w.keepWaiting}
+        </Button>
+        <Button disabled={forcing} onClick={onConfirm} size="sm" type="button" variant="destructive">
+          {forcing ? w.forcing : w.forceConfirmAction}
         </Button>
       </div>
     </div>
@@ -347,12 +347,14 @@ export function BackendUpdateWaitingView({
       ) : (
         <div className={portal ? 'discovery-welcome-actions' : 'grid gap-2'}>
           <Button
-            className={portal ? 'discovery-welcome-action' : 'font-semibold'}
-            onClick={onContinueInBackground}
-            size={portal ? 'default' : 'lg'}
+            className="me-auto text-xs text-muted-foreground hover:text-destructive"
+            disabled={wait.cancelling || wait.forcing}
+            onClick={() => setConfirmForce(true)}
+            size="sm"
             type="button"
+            variant="text"
           >
-            {w.continueInBackground}
+            {wait.forcing ? w.forcing : w.forceAction}
           </Button>
           {wait.canCancel && (
             <Button
@@ -366,14 +368,12 @@ export function BackendUpdateWaitingView({
             </Button>
           )}
           <Button
-            className="text-xs text-muted-foreground hover:text-destructive"
-            disabled={wait.cancelling || wait.forcing}
-            onClick={() => setConfirmForce(true)}
-            size="sm"
+            className={portal ? 'discovery-welcome-action' : 'font-semibold'}
+            onClick={onContinueInBackground}
+            size={portal ? 'default' : 'lg'}
             type="button"
-            variant="text"
           >
-            {wait.forcing ? w.forcing : w.forceAction}
+            {w.continueInBackground}
           </Button>
         </div>
       )}

@@ -166,6 +166,14 @@ export function NotificationBell() {
         )}
         {(openIntroduction || hasUnseenListed) && (
           <div className="discovery-welcome-actions">
+            {hasUnseenListed && (
+              <Button
+                onClick={() => setNewOnOpen(NOTHING_UNSEEN)}
+                variant="secondary"
+              >
+                {copy.tray.markAllRead}
+              </Button>
+            )}
             {openIntroduction && (
               <Button
                 className="discovery-welcome-action"
@@ -176,14 +184,6 @@ export function NotificationBell() {
                 }}
               >
                 {copy.tray.openIntroduction}
-              </Button>
-            )}
-            {hasUnseenListed && (
-              <Button
-                onClick={() => setNewOnOpen(NOTHING_UNSEEN)}
-                variant="secondary"
-              >
-                {copy.tray.markAllRead}
               </Button>
             )}
           </div>

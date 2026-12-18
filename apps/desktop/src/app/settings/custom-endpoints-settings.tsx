@@ -336,7 +336,13 @@ function RedesignCustomEndpoints({
                   {ce.fields.discoverModels}
                 </label>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
+                {editingId !== null && (
+                  <Button onClick={onNew} type="button" variant="ghost">
+                    <Plus />
+                    {ce.newEndpoint}
+                  </Button>
+                )}
                 <Button disabled={testing || !form.baseUrl.trim()} onClick={onTest} variant="outline">
                   {testing ? <Loader2 className="animate-spin" /> : <Zap />}
                   {ce.test}
@@ -345,12 +351,6 @@ function RedesignCustomEndpoints({
                   {saving ? <Loader2 className="animate-spin" /> : <Save />}
                   {ce.save}
                 </Button>
-                {editingId !== null && (
-                  <Button onClick={onNew} type="button" variant="ghost">
-                    <Plus />
-                    {ce.newEndpoint}
-                  </Button>
-                )}
               </div>
             </div>
           </SettingsCard>

@@ -317,17 +317,8 @@ export function RelayLinkSetup({
               {link.command}
             </code>
             <div className="flex flex-wrap gap-2">
-              {openUrl && (
-                <Button onClick={() => openExternalLink(openUrl)} size="sm">
-                  <ExternalLink />
-                  {r.open(platform.name)}
-                </Button>
-              )}
-              <Button onClick={() => void copyCommand()} size="sm" variant="secondary">
-                <Copy />
-                {r.copy}
-              </Button>
               <Button
+                className="me-auto"
                 onClick={() => {
                   setLink(null)
                   setQrDataUrl('')
@@ -337,6 +328,16 @@ export function RelayLinkSetup({
               >
                 {t.common.cancel}
               </Button>
+              <Button onClick={() => void copyCommand()} size="sm" variant="secondary">
+                <Copy />
+                {r.copy}
+              </Button>
+              {openUrl && (
+                <Button onClick={() => openExternalLink(openUrl)} size="sm">
+                  <ExternalLink />
+                  {r.open(platform.name)}
+                </Button>
+              )}
             </div>
             <span className="text-xs text-muted-foreground">{r.waiting}</span>
           </div>

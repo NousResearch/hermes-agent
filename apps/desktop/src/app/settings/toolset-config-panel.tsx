@@ -286,12 +286,12 @@ export function EnvVarField({ envVar, isSet, onSaved, onCleared, profile, defaul
               type={envVar.default ? 'text' : 'password'}
               value={value}
             />
+            <Button onClick={() => setEditing(false)} size="sm" variant="text">
+              {t.common.cancel}
+            </Button>
             <Button disabled={busy || !value} onClick={() => void handleSave()} size="sm">
               {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Save />}
               {t.common.save}
-            </Button>
-            <Button onClick={() => setEditing(false)} size="sm" variant="text">
-              {t.common.cancel}
             </Button>
           </div>
         )}

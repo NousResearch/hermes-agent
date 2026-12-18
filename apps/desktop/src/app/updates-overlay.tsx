@@ -526,11 +526,11 @@ function ErrorView({
       }
       title={<DialogTitle className="text-center text-xl font-semibold tracking-tight">{u.errorTitle}</DialogTitle>}
     >
-      <Button className="font-semibold" onClick={onRetry} size="lg">
-        {u.tryAgain}
-      </Button>
       <Button onClick={onDismiss} variant="text">
         {u.notNow}
+      </Button>
+      <Button className="font-semibold" onClick={onRetry} size="lg">
+        {u.tryAgain}
       </Button>
       <UpdateErrorReport log={log} message={message || u.errorBody} />
     </ErrorState>

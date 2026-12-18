@@ -60,6 +60,11 @@ function renderShell() {
 
 const splash = () => screen.queryByRole('region', { name: copy.renameSplash.title })
 
+/** DOM order is Tab order: the redesign reads the primary on the far right without reversing it. */
+function precedes(first: HTMLElement, second: HTMLElement): boolean {
+  return (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+}
+
 beforeEach(() => {
   window.localStorage.clear()
   resetDesktopMetricsForTests()
@@ -276,6 +281,12 @@ describe('the notifications tray', () => {
 
     const tray = screen.getByRole('dialog', { name: copy.tray.title })
     expect(within(tray).getByText(copy.tray.footnote)).toBeTruthy()
+    expect(
+      precedes(
+        within(tray).getByRole('button', { name: copy.tray.markAllRead }),
+        within(tray).getByRole('button', { name: copy.tray.openIntroduction })
+      )
+    ).toBe(true)
     fireEvent.click(within(tray).getByRole('button', { name: copy.tray.markAllRead }))
     expect(within(tray).queryByText(copy.tray.newBadge)).toBeNull()
     expect(within(tray).queryByRole('button', { name: copy.tray.markAllRead })).toBeNull()
@@ -330,6 +341,12 @@ describe('the notifications tray', () => {
 
     const notice = screen.getByRole('region', { name: copy.newVersion.title })
     expect(within(notice).getByText(copy.newVersion.notice)).toBeTruthy()
+    expect(
+      precedes(
+        within(notice).getByRole('button', { name: copy.newVersion.later }),
+        within(notice).getByRole('button', { name: copy.newVersion.refresh })
+      )
+    ).toBe(true)
     fireEvent.click(within(notice).getByRole('button', { name: copy.newVersion.later }))
     expect(screen.queryByRole('region', { name: copy.newVersion.title })).toBeNull()
 

@@ -289,6 +289,107 @@ class TestSlackAttachmentUnfurls:
         assert "@" not in delivered.text
         assert adapter._slack_event_mentions_bot(event, "U_BOT") is True
 
+    def _channel_event(self, text, attachments):
+        event = self._event(text, attachments)
+        event.update(channel="C123", channel_type="channel")
+        return event
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("attachment", [
+        {"pretext": "<@U_BOT> Disk full"},
+        {"fields": [{"title": "<@U_BOT> Disk", "value": "full"}]},
+        {"fields": [{"title": "Disk", "value": "<@U_BOT> full"}]},
+    ])
+    async def test_legacy_alert_reaches_channel_with_its_content(self, adapter, attachment):
+        event = self._channel_event("", [attachment])
+
+        await adapter._handle_slack_message(event)
+
+        delivered = adapter.handle_message.await_args.args[0]
+        assert "Disk" in delivered.text
+        assert "full" in delivered.text
+        assert "@" not in delivered.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("marker", [">>>", "&gt;&gt;&gt;"])
+    async def test_multiline_quote_does_not_summon_bot(self, adapter, marker):
+        event = self._channel_event(f"FYI\n{marker} log\n\n<@U_BOT> Disk full", [])
+
+        await adapter._handle_slack_message(event)
+
+        adapter.handle_message.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("attachment", [
+        {"pretext": "<@U_BOT>"},
+        {"fields": [{"value": "<@U_BOT>"}]},
+    ])
+    async def test_mention_only_alert_keeps_fallback(self, adapter, attachment):
+        event = self._event("", [dict(attachment, fallback="Disk full")])
+        await adapter._handle_slack_message(event)
+        assert "Disk full" in adapter.handle_message.await_args.args[0].text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("attachment", [
+        {"text": "<@U_BOT>"},
+        {"pretext": "<@U_BOT>"},
+        {"fields": [{"value": "<@U_BOT>"}]},
+    ])
+    async def test_mention_only_alert_delivers_footer(self, adapter, attachment):
+        event = self._channel_event("", [dict(attachment, footer="Build failed")])
+
+        await adapter._handle_slack_message(event)
+
+        delivered = adapter.handle_message.await_args.args[0]
+        assert delivered.text.count("Build failed") == 1
+        assert "@" not in delivered.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("text", ["📎 Alert", "📎 Alert\n   _Build failed_"])
+    async def test_alert_dedup_includes_footer(self, adapter, text):
+        event = self._channel_event(text, [
+            {"title": "Alert", "text": "<@U_BOT>", "footer": "Build failed"},
+        ])
+        await adapter._handle_slack_message(event)
+        assert adapter.handle_message.await_args.args[0].text.count("Build failed") == 1
+
+    @pytest.mark.asyncio
+    async def test_attachment_pretext_stays_message_content(self, adapter):
+        event = self._event("", [{"pretext": "<@U_BOT> /help", "title": "Alert"}])
+        await adapter._handle_slack_message(event)
+        delivered = adapter.handle_message.await_args.args[0]
+        assert "/help" in delivered.text
+        assert delivered.get_command() is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("attachment", "expected"), [
+        ({"pretext": "<@U_BOT>", "text": "x" * 490 + "Disk full"}, "x" * 490 + "Disk full"),
+        (
+            {"text": "x" * 498, "fields": [{"title": "<@U_BOT>", "value": "Z"}]},
+            "x" * 498 + "\nZ",
+        ),
+        (
+            {"pretext": "<@U_BOT>", "text": "<@U_BOT>", "fallback": "<@U_BOT> " + "x" * 490 + "Disk full"},
+            "x" * 490 + "Disk full",
+        ),
+    ])
+    async def test_mentions_do_not_consume_alert_budget(self, adapter, attachment, expected):
+        await adapter._handle_slack_message(self._event("", [attachment]))
+        assert expected in adapter.handle_message.await_args.args[0].text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("attachment", [
+        {"pretext": "<@U_BOT> Alert @file:notes.txt"},
+        {"fields": [{"value": "<@U_BOT> Alert @diff"}]},
+    ])
+    async def test_legacy_alert_references_stay_inert(self, adapter, attachment):
+        from agent.context_references import parse_context_references
+
+        await adapter._handle_slack_message(self._event("", [attachment]))
+        delivered = adapter.handle_message.await_args.args[0]
+        assert "Alert" in delivered.text
+        assert not parse_context_references(delivered.text)
+
     def test_render_message_text_preserves_attachment_only_alert(self, adapter):
         rendered = adapter._render_message_text(
             {

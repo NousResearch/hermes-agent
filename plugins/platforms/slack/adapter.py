@@ -96,11 +96,11 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 try:
     from .adapter_mentions import (
-        SlackMentionGateMixin, _strip_slack_user_mention,
+        SlackMentionGateMixin, _slack_attachment_body, _strip_slack_user_mention,
     )
 except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_mentions import (  # type: ignore
-        SlackMentionGateMixin, _strip_slack_user_mention,
+        SlackMentionGateMixin, _slack_attachment_body, _strip_slack_user_mention,
     )
 
 
@@ -4275,9 +4275,8 @@ class SlackAdapter(SlackMentionGateMixin, SlackSocketLifecycleMixin, SlackVaultC
                 header = f"📎 [{att_title}]({att_url})"
             else:
                 header = f"📎 {att_title or att_url}" if (att_title or att_url) else None
-            body = (att_text or att_fallback or "").strip()
-            if len(body) > 500:
-                body = body[:497] + "..."
+            body_fields = (att_text, att_fallback, att.get("pretext"), att.get("fields"))
+            body = _slack_attachment_body(att, bot_uid)
             # Pasted tables arrive as ``table`` blocks in ``attachments[].blocks[]``, absent from
             # ``text``/``fallback``/files; without this the agent sees only the sentence before them.
             # The budget is shared across the whole array: a 20-attachment alert must not project
@@ -4295,14 +4294,17 @@ class SlackAdapter(SlackMentionGateMixin, SlackSocketLifecycleMixin, SlackVaultC
                 section = f"{header}\n   {body}" if body else header
             elif body:
                 section = f"📎 {body}"
+            elif att_footer and any(body_fields):
+                # The footer may be the only content left after removing the bot mention.
+                section = "📎"
             else:
-                continue
-            if section in text:
                 continue
             if att_footer:
                 section = f"{section}\n   _{att_footer}_"
             section = _strip_slack_user_mention(section, bot_uid)
-            att_parts.append(unfurl_part(att, section, header, att_text, att_fallback, att_footer))
+            if section in text:
+                continue
+            att_parts.append(unfurl_part(att, section, header, att_footer, *body_fields))
         if att_parts:
             text = (text.strip() + "\n\n" + "\n\n".join(att_parts)).strip()
             logger.debug("Slack: appended %d link unfurl(s) to message text", len(att_parts))

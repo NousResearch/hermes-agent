@@ -69,7 +69,11 @@ def _extract_mention_tokens(value: str) -> list:
     tokens: list = []
     in_fence = False
     for line in value.split("\n"):
-        if line.lstrip().startswith(_SLACK_BLOCKQUOTE_PREFIXES):
+        line_start = line.lstrip()
+        if not in_fence and line_start.startswith(_SLACK_BLOCKQUOTE_PREFIXES):
+            # Slack's triple marker quotes the rest of this mrkdwn string.
+            if line_start.startswith((">>>", "&gt;&gt;&gt;")):
+                break
             continue
 
         visible: list[str] = []
@@ -158,6 +162,37 @@ def _collect_slack_block_mentions(blocks: list) -> list:
     return mentions
 
 
+def _slack_attachment_field_texts(fields: object) -> list[str]:
+    """Read legacy fields in display order for both routing and delivery."""
+    if not isinstance(fields, (list, tuple)):
+        return []
+    return [
+        value
+        for field in fields
+        if isinstance(field, dict)
+        for value in (field.get("title"), field.get("value"))
+        if isinstance(value, str) and value
+    ]
+
+
+def _slack_attachment_body(att: dict, bot_uid: str) -> str:
+    """Remove mentions and empty segments before spending the live attachment budget."""
+    text = att.get("text") or ""
+    fallback = att.get("fallback") or ""
+    pretext = att.get("pretext")
+    fields = att.get("fields")
+    if att.get("is_app_unfurl") is not True and (pretext or fields):
+        parts = [pretext, text] if isinstance(pretext, str) else [text]
+        parts.extend(_slack_attachment_field_texts(fields))
+        cleaned = (_strip_slack_user_mention(part, bot_uid).strip() for part in parts)
+        body = "\n".join(filter(None, cleaned))
+        if not body:
+            body = _strip_slack_user_mention(fallback, bot_uid).strip()
+    else:
+        body = _strip_slack_user_mention(text or fallback, bot_uid).strip()
+    return body[:497] + "..." if len(body) > 500 else body
+
+
 def _collect_slack_attachment_mentions(
     attachments: list, authored_urls: Optional[set[str]] = None
 ) -> list:
@@ -189,16 +224,7 @@ def _collect_slack_attachment_mentions(
             for key in ("pretext", "title", "text")
             if isinstance(att.get(key), str)
         ]
-        fields = att.get("fields")
-        if isinstance(fields, (list, tuple)):
-            for field in fields:
-                if not isinstance(field, dict):
-                    continue
-                strings += [
-                    field[key]
-                    for key in ("title", "value")
-                    if isinstance(field.get(key), str)
-                ]
+        strings.extend(_slack_attachment_field_texts(att.get("fields")))
         for value in strings:
             mentions.extend(_extract_mention_tokens(value))
         nested = att.get("blocks")

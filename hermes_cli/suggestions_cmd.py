@@ -7,6 +7,7 @@ so the two surfaces can never drift. Subcommands are listed in ``_USAGE``.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,10 @@ def _list(store, rest: str, origin, surface: str) -> str:
     since = store.paused_since()
     if since is None:
         return text
+    try:
+        since = datetime.fromisoformat(since).strftime("%b %d %H:%M")
+    except ValueError:
+        pass
     return (f"Volunteered suggestions are paused for this profile (since {since}); "
             f"`/suggestions resume` turns them back on.\n{_not_covered(store)}\n\n{text}")
 

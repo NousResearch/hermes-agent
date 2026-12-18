@@ -444,7 +444,7 @@ The default agent is simply `~/.hermes` itself. No migration needed — existing
 
 An agent you built on one machine can go to another — your own workstation, a teammate's laptop, or the community. Two paths:
 
-**Send a file.** `/backup export` packs the agent into one `.tar.gz` — skills, memory, persona, crons, plugins, settings, and (from the desktop) your theme and layout. API keys are stripped. The recipient runs `/backup import`.
+**Send a file.** `/backup export` packs the agent into one `.tar.gz` — skills, memory, persona, crons, plugins, settings, and (from the desktop) your theme and layout. API keys are stripped. The recipient runs `/backup import`. Approvals stay with the machine that gave them: an imported agent starts without shell-hook approvals (`shell-hooks-allowlist.json`, `hooks_auto_accept`), plugin capability grants or saved `command_allowlist` entries, so its recipient is asked on first use, even when moving your own agent.
 
 Machine-specific PM state is not portable. Export, import, and distribution
 install exclude `installs/`, `tools/`, and `cache/` at an agent's root.

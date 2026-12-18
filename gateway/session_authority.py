@@ -95,9 +95,6 @@ class LiveSession:
     # Folder a ``desktop_project`` tool call moved this chat to mid-turn: committed as its ``workspace``
     # mutation at the next boundary (gateway/local_desktop_ui.py, session_mutation_policy.py).
     pending_workspace: str | None = None
-    # A cold Desktop row ``session_desktop_recovery`` mounted as an API-family source: its admissions
-    # are viewer text, so a markerless one is not an API turn (``session_ingress.execute_admission``).
-    cold_desktop: bool = False
     # The background-review guard of a cold ``/refine`` (gateway/session_refine.py): its side agent is
     # per call, so the run token lives here; a second /refine joins it and the next turn cancels it.
     review: SimpleNamespace = field(default_factory=SimpleNamespace)
@@ -249,17 +246,8 @@ class SessionAuthority:
                 from gateway.session_history_mount import mount_history
                 if (restore_routed_session(self, ref.session_id) is None
                         and not mount_history(self, actor, ref.session_id)):
-                    from gateway.session_api import restore_api_session
-                    try:
-                        restore_api_session(self, ref.session_id)
-                    except AuthorityRefusal as exc:  # ported 18.11: RuntimeStoreError → AuthorityRefusal (5ebfa750)
-                        if getattr(exc, 'reason', exc.args[0] if exc.args else None) != 'not_found':
-                            raise
-                        # No API binding: a cold Desktop-client row (source='desktop') carries no
-                        # receipt/lane/binding key at all, so without this family it answers bare
-                        # not_found on every resume after a restart (gateway/session_desktop_recovery).
-                        from gateway.session_desktop_recovery import restore_desktop_session
-                        restore_desktop_session(self, ref.session_id, actor)
+                    from gateway.session_desktop_recovery import restore_api_or_desktop_session
+                    restore_api_or_desktop_session(self, ref.session_id, actor)
         from gateway.session_history_mount import is_history_mount, require_history_access
         if is_history_mount(self.sessions[ref.session_id]):
             require_history_access(self, actor, ref.session_id, capability)

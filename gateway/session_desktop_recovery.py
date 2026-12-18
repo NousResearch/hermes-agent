@@ -109,7 +109,27 @@ def restore_desktop_session(authority, session_id, actor=None):
         if current is not None and current.session_id not in persistence.lineage.lineage(session_id):
             raise AuthorityRefusal('admission_conflict')
         store._entries[entry.session_key] = current if current is not None and current.session_id == target else entry
-    # ``cold_desktop`` marks the mount itself: an entry another family published stays theirs.
-    authority.sessions.setdefault(session_id, LiveSession(source, entry.session_key, cold_desktop=True))
+    # ``cold_desktop`` marks the mount itself: an entry another family published stays theirs. A plain
+    # attribute (no field on LiveSession, whose file sits at the FILE_LINES ratchet's edge): readers
+    # guard with ``getattr(..., False)``, so every other mount reads as not-cold.
+    live = LiveSession(source, entry.session_key)
+    live.cold_desktop = True
+    authority.sessions.setdefault(session_id, live)
     logger.info('Mounted cold Desktop session %s under %s', session_id, entry.session_key)
     return SessionRef(authority.profile_id, session_id)
+
+
+def restore_api_or_desktop_session(authority, session_id, actor=None):
+    """``restore_api_session`` falling through to a cold Desktop row: a session with no API
+    binding refuses bare ``not_found``, and that is exactly what a Desktop-client row
+    (source='desktop' — no receipt/lane/binding key at all) answers on every resume after an
+    owner restart, so it mounts here instead. Any other refusal propagates unchanged: a real
+    store failure, an ``admission_conflict`` from the generated route, or the ownership gate's
+    own ``not_found`` for a stranger-stamped row."""
+    from gateway.session_api import restore_api_session
+    try:
+        restore_api_session(authority, session_id)
+    except AuthorityRefusal as exc:
+        if getattr(exc, 'reason', exc.args[0] if exc.args else None) != 'not_found':
+            raise
+        restore_desktop_session(authority, session_id, actor)

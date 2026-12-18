@@ -1,0 +1,18 @@
+name: topic-digest
+version: 1.0.0
+description: A morning digest of genuinely new developments on topics you pick.
+author: Hermes Agent
+license: MIT
+distribution_owned: [SOUL.md, cron/jobs.json]
+starter:
+  title: Topic digest
+  summary: Every weekday morning, a short cited digest of what changed on your topics.
+  example_result: |
+    Agent tooling digest, Tue 8:00
+    1. A new open standard for tool permissions reached 1.0; two editors already ship it. [source]
+    2. A browser automation library cut cold-start time in half in its latest release. [source]
+    Nothing material on: local inference runtimes.
+  accounts:
+    - A model provider for this agent (set it with `hermes -p topic-digest model`).
+    - "Optional: a web search provider. Without one the digest uses plain page fetches."
+  model_cost: About 3-6 model calls and 20-60k tokens per run, one run per weekday.

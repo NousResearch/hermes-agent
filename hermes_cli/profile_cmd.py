@@ -77,10 +77,11 @@ def _render_distribution_plan(plan) -> None:
                 line += f" — {er.description}"
             print(line)
     if plan.has_cron:
-        print(
-            "\n  ⚠ This distribution ships cron jobs.  They will NOT run "
-            "automatically — review and enable manually."
-        )
+        from hermes_cli.profile_starters import shipped_tasks
+        print("\n  ⚠ This distribution ships cron jobs.  They will NOT run "
+              "automatically — review and enable manually:")
+        for task in shipped_tasks(plan.staged_dir):
+            print(f"    • {task.name}  [{task.schedule}]  paused")
 
 
 def _profile_status(args):
@@ -544,6 +545,18 @@ def _profile_install(args):
         _die(f"Error: {e}")
 
 
+def _profile_starters(args):
+    from hermes_cli.profile_starters import list_starters, load_starter, render_gallery, render_preview
+    key = getattr(args, "starter", None)
+    if not key:
+        print(render_gallery(list_starters()))
+        return
+    starter = load_starter(key)
+    if starter is None:
+        _die(f"Error: No starter agent named {key!r}. List them with `hermes profile starters`.")
+    print(render_preview(starter))
+
+
 def _profile_update(args):
     from hermes_cli.profile_distribution import DistributionError, read_manifest, update_distribution
     from hermes_cli.profiles import get_profile_dir, normalize_profile_name
@@ -631,6 +644,7 @@ PROFILE_ACTIONS = {
     'install': _profile_install,
     'update': _profile_update,
     'info': _profile_info,
+    'starters': _profile_starters,
 }
 
 

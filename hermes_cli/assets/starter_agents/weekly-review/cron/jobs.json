@@ -1,0 +1,11 @@
+{
+  "jobs": [
+    {
+      "id": "weeklyreview1",
+      "name": "Friday weekly review",
+      "schedule": "0 16 * * 5",
+      "deliver": "local",
+      "prompt": "Review this week using what you remember from our conversations this week. List what got done, what slipped, and propose at most three priorities for next week."
+    }
+  ]
+}

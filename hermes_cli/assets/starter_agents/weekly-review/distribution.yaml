@@ -1,0 +1,17 @@
+name: weekly-review
+version: 1.0.0
+description: A Friday review of the week's notes and an outline of next week's priorities.
+author: Hermes Agent
+license: MIT
+distribution_owned: [SOUL.md, cron/jobs.json]
+starter:
+  title: Weekly review
+  summary: Every Friday afternoon, a review of what you did and a short plan for next week.
+  example_result: |
+    Week of Mar 2
+    Done: shipped the onboarding fix; drafted the Q2 plan.
+    Slipped: vendor contract review (moved twice).
+    Next week: 1. Contract review Monday. 2. Q2 plan feedback by Wednesday.
+  accounts:
+    - A model provider for this agent (set it with `hermes -p weekly-review model`).
+  model_cost: About 2-4 model calls and 10-30k tokens per run, one run per week.

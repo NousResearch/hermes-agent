@@ -27,6 +27,7 @@ Top-level command for managing agents. Running `hermes profile` without a subcom
 | `export` | Export an agent to a tar.gz archive. |
 | `import` | Import an agent from a tar.gz archive. |
 | `install` | Install an agent distribution from a git URL or local directory. See [Agent Distributions](../user-guide/profile-distributions.md). |
+| `starters` | List the starter agents bundled with Hermes, or preview one before installing it. |
 | `update` | Re-pull a distribution-managed agent and re-apply its bundle. |
 | `info` | Show distribution metadata for an agent (origin URL, commit, last update). |
 
@@ -395,6 +396,21 @@ updates.
 Two ways to share an agent, and they complement each other. `hermes profile export` / `import` (also `/backup export` and `/backup import` in chat) produce a **single file** — no repo, no manifest, and a desktop export carries your theme and layout too. Distribution (`install` / `update` / `info`) publishes an agent as a **git repo** so recipients can pull versioned updates later. Backup and restore is the export file's other job. See [Two ways to share an agent](../user-guide/profile-distributions.md#two-ways-to-share-a-profile).
 :::
 
+### `hermes profile starters`
+
+```bash
+hermes profile starters [NAME]
+```
+
+Without `NAME`, lists the starter agents bundled with Hermes. With `NAME`, previews one:
+an example result, the accounts it needs, the model cost per run, and the full text and
+schedule of each scheduled task. Previewing reads bundled files only: nothing is installed,
+scheduled or sent to a model.
+
+Adopt a starter with `hermes profile install starter:<name>`. It is installed as a new
+agent through the normal distribution path, its scheduled tasks arrive paused, and your
+existing agents are not changed.
+
 ### `hermes profile install`
 
 ```bash
@@ -405,14 +421,14 @@ Installs an agent distribution from a git URL or a local directory.
 
 | Option | Description |
 |--------|-------------|
-| `<source>` | Git URL (`github.com/user/repo`, `https://...`, `git@...`, `ssh://`, `git://`) or a local directory containing `distribution.yaml` at its root. |
+| `<source>` | Git URL (`github.com/user/repo`, `https://...`, `git@...`, `ssh://`, `git://`), a local directory containing `distribution.yaml` at its root, or `starter:<name>` for a [starter agent](#hermes-profile-starters) bundled with Hermes. |
 | `--name NAME` | Override the agent name from the manifest. |
 | `--alias` | Also create a shell wrapper (e.g. `telemetry` → `hermes -p telemetry`). |
 | `--force` | Overwrite an existing agent of the same name. User data is still preserved. |
 | `-y`, `--yes` | Skip the manifest-preview confirmation prompt. |
 
-The installer shows the manifest, lists required env vars, and warns about
-cron jobs before asking for confirmation. Required env vars go into a
+The installer shows the manifest, lists required env vars, and lists each
+cron job it ships (name and schedule, marked paused) before asking for confirmation. Required env vars go into a
 `.env.EXAMPLE` file you copy to `.env` and fill in.
 
 **Examples:**

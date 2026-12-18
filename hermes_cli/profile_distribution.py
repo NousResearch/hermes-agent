@@ -25,6 +25,7 @@ import hermes_yaml as yaml
 from agent.skill_utils import DIST_SWAP_DIR
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.archive_safe import normalize_archive_parts
+from hermes_cli.profile_starters import STARTER_PREFIX, starter_dir
 from hermes_cli.profiles import (
     DEFAULT_EXPORT_EXCLUDE_ROOT, profile_path_contains_private_store,
     profile_path_is_private,
@@ -258,6 +259,14 @@ def _stage_source(source: str, workdir: Path) -> tuple[Path, str]:
     """Resolve *source* to ``(staged_dir, provenance)``: git URLs are shallow-cloned into
     *workdir* (``.git`` removed); a local directory is used in place."""
     src_str = source.strip()
+    if src_str.startswith(STARTER_PREFIX):
+        bundled = starter_dir(src_str[len(STARTER_PREFIX):])
+        if bundled is None:
+            raise DistributionError(
+                f"No starter agent named {src_str[len(STARTER_PREFIX):]!r}. "
+                "List them with `hermes profile starters`.")
+        # Provenance stays ``starter:<key>`` so ``hermes profile update`` re-reads the bundle.
+        return bundled, src_str
     if _looks_like_git_url(src_str):
         staged, provenance = workdir / "clone", src_str
         _git_clone(src_str, staged)

@@ -584,14 +584,23 @@ async def serve_profile_runtime(runner, name, home):
             _recover_published_api_turns(runner, authority)
         if getattr(runner, 'session_control_server', None) is not None:
             await _ensure_hosted_service(runner, authority)
-        _publish_served_set(runner)
-        _start_detached_resumes(runner, authority)
-        start_ready_hosted_services(runner)
     except BaseException:
-        if await _retire_profile_authority(authority):
-            registry.remove(home)
+        await _withdraw_failed_serve(registry, home, authority)
         raise
+    _publish_served_set(runner)
+    try:
+        # After publication: a resume starts only for a profile the ticket store already names.
+        _start_detached_resumes(runner, authority)
+    except BaseException:
+        await _withdraw_failed_serve(registry, home, authority)
+        raise
+    start_ready_hosted_services(runner)
     return authority
+
+
+async def _withdraw_failed_serve(registry, home, authority):
+    if await _retire_profile_authority(authority):
+        registry.remove(home)
 
 
 def _drop_retired_local_adapter(authority):

@@ -25,7 +25,6 @@ import os
 import re
 import shutil
 import socket
-import sqlite3
 import tarfile
 import tempfile
 from dataclasses import dataclass, field
@@ -128,16 +127,11 @@ def _named_ignore(profile_dir: Path):
 
 
 def backup_database(source: Path, target: Path) -> None:
-    """Copy a SQLite database with the online backup API: consistent even while it is written."""
-    src = sqlite3.connect(str(source), timeout=30)
-    try:
-        dst = sqlite3.connect(str(target))
-        try:
-            src.backup(dst)
-        finally:
-            dst.close()
-    finally:
-        src.close()
+    """Snapshot a SQLite store through the shared backup path (``hermes backup``'s: the store admin's
+    ``backup_to``, with its deadline and cleanup); a pack never ships a torn or missing copy."""
+    from hermes_cli.backup import _snapshot_db
+    if not _snapshot_db(source, target):
+        raise OSError(f"Could not take a consistent copy of {source}")
 
 
 def stage_profile(name: str, staged: Path) -> Path:

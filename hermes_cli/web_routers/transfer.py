@@ -273,10 +273,10 @@ def _run_receive(home: Path, action_id: str, path: Path, wanted: list[tuple[str,
     from hermes_cli import import_record
     from hermes_cli.profile_transfer_receive import Received, receive_profiles
     lines = _PROFILE_LINES.setdefault(action_id, [])
-    result, code = Received(), 1
+    result, code = Received(), 1  # one result for the whole run: what was added survives a later error
     try:
-        result = receive_profiles(path, wanted, lines.append, on_change=lambda now: import_record.update_entry(
-            home, action_id, result=now.as_dict()))
+        receive_profiles(path, wanted, lines.append, run_id=action_id, result=result,
+                         on_change=lambda now: import_record.update_entry(home, action_id, result=now.as_dict()))
         code = 0  # each agent's own failure is in result.failed; the ones before and after it were added
     except Exception as exc:  # health: allow BLE001 -- the thread's boundary: logged, and reported in its status
         _log.exception("Adding transferred agents failed")
@@ -331,7 +331,7 @@ def _profiles_entry(home: Path, action_id: str):
 async def transfer_profiles_status(action_id: str, profile: Optional[str] = None):
     entry = _profiles_entry(_profile_home(profile), action_id)
     return {"name": _PROFILES_KIND, **entry.status(), "result": entry.result or {},
-            "lines": list(_PROFILE_LINES.get(action_id, []))[-40:]}
+            "lines": list(_PROFILE_LINES.get(action_id, []))[-40:], "line_count": len(_PROFILE_LINES.get(action_id, []))}
 
 
 @router.post("/api/ops/transfer/profiles/undo")
@@ -350,11 +350,14 @@ async def undo_transfer_profiles(request: Request, profile: Optional[str] = None
         import_ops._refuse_while_running(home)
         import_record.register_in_process(home, undo_id, "profiles-undo")
     result = dict(entry.result or {})
-    names = [str(item.get("name")) for item in result.get("created") or [] if isinstance(item, dict)]
+    done = [str(name) for name in result.get("undone") or []]
+    names = [str(item.get("name")) for item in result.get("created") or []
+             if isinstance(item, dict) and str(item.get("name")) not in done]
     lines: list[str] = []
     try:
-        removed, failed = await asyncio.to_thread(remove_profiles, names, lines.append)
+        removed, failed = await asyncio.to_thread(remove_profiles, names, lines.append, action_id)
     finally:
         import_record.update_entry(home, undo_id, exit_code=0)
+    removed = [*done, *removed]
     import_record.update_entry(home, action_id, result={**result, "undone": removed})
     return {"ok": not failed, "removed": removed, "failed": failed, "lines": lines}

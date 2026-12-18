@@ -94,6 +94,10 @@ class PendingControls:
                     raise AuthorityRefusal('stale_generation')
                 self.dispatch_stamps[prompt_id] = {'execution': {'authority_epoch': epoch, 'execution_generation': generation}}
                 prompt['lifetime'] = 'dispatch'
+                # Its lease and deadline live in this owner only, not the turn's restart ledger.
+                if created_at is None and deadline_at is None and isinstance(timeout_s, (int, float)) and timeout_s > 0:
+                    created_at = time.time()
+                    deadline_at = created_at + timeout_s
             prompt.update(_stamps(created_at, deadline_at))
             self.pending[prompt_id] = (route, prompt)
             self.events.publish(session_id, prompt, event_type='approval.request', **self.dispatch_stamps.get(prompt_id, {}))
@@ -198,6 +202,8 @@ class PendingControls:
                     raise AuthorityRefusal('stale_generation')
                 if prompt['kind'] != kind:
                     raise AuthorityRefusal('invalid_params')
+                if prompt.get('deadline_at') is not None and time.time() >= prompt['deadline_at']:
+                    raise AuthorityRefusal('stale_generation', field='deadline_at')
                 return self._answer_approval(session_id, route, prompt, response)
         return await answer_turn()
 

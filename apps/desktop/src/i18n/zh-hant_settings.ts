@@ -893,7 +893,20 @@ export const zhHantSettings = {
     computerUse: {
       accessibility: '輔助使用',
       screenRecording: '螢幕錄製',
-      driverHealth: '驅動程式健康狀態'
+      driverHealth: '驅動程式健康狀態',
+      appAccess: {
+        title: '應用程式存取',
+        description: '智慧代理可以查看但不能操作的應用程式。與上方的作業系統權限彼此獨立。',
+        readOnly: '唯讀',
+        placeholder: '應用程式名稱，例如 Notes',
+        add: '設為唯讀',
+        allowInteraction: '允許操作',
+        empty: '沒有唯讀的應用程式。智慧代理可以操作它擷取的任何應用程式。',
+        unsupported: '設定檔中的設定不受支援，視為唯讀',
+        bypass: '這些工具對此智慧代理開啟時無法強制唯讀，因為它們可以直接控制應用程式：',
+        relaunch: '唯讀立即生效。重新允許操作會在新對話中生效。',
+        saveFailed: '無法儲存應用程式存取設定'
+      }
     },
     about: {
       updates: '更新',

@@ -1,5 +1,6 @@
 import type {
   ActionResponse,
+  ComputerUseAppAccess,
   ComputerUseStatus,
   TerminalBackendsResponse,
   ToolsetConfig,
@@ -134,6 +135,19 @@ export function getComputerUseStatus(profile?: ProfileScope): Promise<ComputerUs
   return window.hermesDesktop.api<ComputerUseStatus>({
     ...capabilityScoped(profile),
     path: '/api/tools/computer-use/status'
+  })
+}
+
+export function setComputerUseAppAccess(
+  app: string,
+  access: 'read' | 'interact',
+  profile?: ProfileScope
+): Promise<{ ok: boolean; app: string; access: string; app_access: ComputerUseAppAccess }> {
+  return window.hermesDesktop.api({
+    ...capabilityScoped(profile),
+    path: '/api/tools/computer-use/app-access',
+    method: 'PUT',
+    body: { app, access }
   })
 }
 

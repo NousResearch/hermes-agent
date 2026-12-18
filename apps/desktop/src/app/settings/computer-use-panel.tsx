@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { getActionStatus, getComputerUseStatus, grantComputerUsePermissions, type ProfileScope } from '@/hermes'
+import { Input } from '@/components/ui/input'
+import {
+  getActionStatus,
+  getComputerUseStatus,
+  grantComputerUsePermissions,
+  type ProfileScope,
+  setComputerUseAppAccess
+} from '@/hermes'
 import { useI18n } from '@/i18n'
 import { AlertTriangle, Check, ExternalLink, Loader2, RefreshCw, X } from '@/lib/icons'
 import { upsertDesktopActionTask } from '@/store/activity'
 import { notify, notifyError } from '@/store/notifications'
-import type { ComputerUseStatus } from '@/types/hermes'
+import type { ComputerUseAppAccess, ComputerUseStatus } from '@/types/hermes'
 
 import { Pill } from './primitives'
 
@@ -45,6 +52,114 @@ function PermissionRow({ granted, label, hint }: { granted: boolean | null; labe
         <GrantIcon granted={granted} />
         {granted === true ? 'Granted' : granted === false ? 'Not granted' : 'Unknown'}
       </Pill>
+    </div>
+  )
+}
+
+/**
+ * Per-profile app access: apps the agent may capture but never drive. Enforced by
+ * Hermes's computer_use dispatch, so it sits apart from the OS permission rows.
+ * Adding a rule is only offered when no enabled toolset can control apps another
+ * way (the backend reports those as `bypass_toolsets`).
+ */
+function AppAccessSection({
+  access,
+  onChange,
+  profile
+}: {
+  access: ComputerUseAppAccess
+  onChange: (next: ComputerUseAppAccess) => void
+  profile?: ProfileScope
+}) {
+  const { t } = useI18n()
+  const copy = t.settings.computerUse.appAccess
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const enforceable = access.bypass_toolsets.length === 0
+
+  const save = useCallback(
+    async (app: string, mode: 'read' | 'interact') => {
+      setSaving(true)
+
+      try {
+        const res = await setComputerUseAppAccess(app, mode, profile)
+        onChange(res.app_access)
+
+        if (mode === 'read') {
+          setDraft('')
+        }
+      } catch (err) {
+        notifyError(err, copy.saveFailed)
+      } finally {
+        setSaving(false)
+      }
+    },
+    [copy.saveFailed, onChange, profile]
+  )
+
+  return (
+    <div className="grid gap-2 rounded-lg bg-background/55 p-2.5" data-slot="computer-use-app-access">
+      <div className="min-w-0">
+        <span className="text-sm font-medium">{copy.title}</span>
+        <p className="mt-0.5 text-[0.7rem] text-muted-foreground">{copy.description}</p>
+      </div>
+
+      {access.read_only.length === 0 ? (
+        <p className="text-[0.7rem] text-muted-foreground">{copy.empty}</p>
+      ) : (
+        <ul className="grid gap-1">
+          {access.read_only.map(app => (
+            <li className="flex flex-wrap items-center justify-between gap-2" data-app={app} key={app}>
+              <span className="flex min-w-0 items-center gap-2 text-sm">
+                <span className="truncate">{app}</span>
+                <Pill tone="primary">{copy.readOnly}</Pill>
+              </span>
+              <Button disabled={saving} onClick={() => void save(app, 'interact')} size="sm" variant="text">
+                {copy.allowInteraction}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {access.unsupported.length > 0 && (
+        <p className="text-[0.7rem] text-muted-foreground">
+          <AlertTriangle className="mr-1 inline size-3" />
+          {copy.unsupported}: {access.unsupported.join(', ')}
+        </p>
+      )}
+
+      {enforceable ? (
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={event => {
+            event.preventDefault()
+
+            if (draft.trim()) {
+              void save(draft.trim(), 'read')
+            }
+          }}
+        >
+          <Input
+            aria-label={copy.placeholder}
+            className="h-8 max-w-60 text-sm"
+            disabled={saving}
+            onChange={event => setDraft(event.target.value)}
+            placeholder={copy.placeholder}
+            value={draft}
+          />
+          <Button disabled={saving || !draft.trim()} size="sm" type="submit">
+            {copy.add}
+          </Button>
+        </form>
+      ) : (
+        <p className="text-[0.7rem] text-muted-foreground" data-slot="computer-use-app-access-bypass">
+          <AlertTriangle className="mr-1 inline size-3" />
+          {copy.bypass} {access.bypass_toolsets.join(', ')}
+        </p>
+      )}
+
+      <p className="text-[0.68rem] text-muted-foreground/80">{copy.relaunch}</p>
     </div>
   )
 }
@@ -157,12 +272,23 @@ export function ComputerUsePanel({ onConfiguredChange, profile }: ComputerUsePan
     )
   }
 
+  const appAccess = status.app_access && (
+    <AppAccessSection
+      access={status.app_access}
+      onChange={next => setStatus(prev => (prev ? { ...prev, app_access: next } : prev))}
+      profile={profile}
+    />
+  )
+
   if (!status.installed) {
     return (
-      <p className="px-1 text-xs text-muted-foreground">
-        Install the cua-driver backend below to drive this machine.
-        {status.can_grant && ' Then grant Accessibility and Screen Recording here.'}
-      </p>
+      <div className="grid gap-2">
+        <p className="px-1 text-xs text-muted-foreground">
+          Install the cua-driver backend below to drive this machine.
+          {status.can_grant && ' Then grant Accessibility and Screen Recording here.'}
+        </p>
+        {appAccess}
+      </div>
     )
   }
 
@@ -224,6 +350,8 @@ export function ComputerUsePanel({ onConfiguredChange, profile }: ComputerUsePan
           {status.error}
         </p>
       )}
+
+      {appAccess}
 
       {status.ready ? (
         <div className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">

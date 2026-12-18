@@ -1477,6 +1477,17 @@ export interface ComputerUseStatus {
   source: ComputerUsePermissionSource | null
   /** Populated when the status probe itself failed. */
   error: string | null
+  /** Per-app access for this profile (`computer_use.app_access`), enforced by Hermes, not the OS. */
+  app_access?: ComputerUseAppAccess
+}
+
+export interface ComputerUseAppAccess {
+  /** Lower-cased app names the agent may capture but never drive. */
+  read_only: string[]
+  /** Apps whose config value is not an enforceable mode (treated as read only). */
+  unsupported: string[]
+  /** Enabled toolsets that can control apps outside computer_use, making read only unenforceable. */
+  bypass_toolsets: string[]
 }
 
 export interface SessionSearchResult {

@@ -1258,7 +1258,20 @@ export const en: Translations = {
     computerUse: {
       accessibility: 'Accessibility',
       screenRecording: 'Screen Recording',
-      driverHealth: 'Driver health'
+      driverHealth: 'Driver health',
+      appAccess: {
+        title: 'App access',
+        description: 'Apps the agent may look at but not control. Separate from the operating system permissions above.',
+        readOnly: 'Read only',
+        placeholder: 'App name, e.g. Notes',
+        add: 'Make read only',
+        allowInteraction: 'Allow interaction',
+        empty: 'No apps are read only. The agent can interact with any app it captures.',
+        unsupported: 'Unsupported setting in config, treated as read only',
+        bypass: 'Read-only apps can\'t be enforced while these tools are on for this agent, because they can control apps directly:',
+        relaunch: 'Read only applies right away. Allowing interaction again takes effect in new chats.',
+        saveFailed: 'Could not save app access'
+      }
     },
     about: {
       updates: 'Updates',

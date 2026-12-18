@@ -1069,6 +1069,19 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       accessibility: string
       screenRecording: string
       driverHealth: string
+      appAccess: {
+        title: string
+        description: string
+        readOnly: string
+        placeholder: string
+        add: string
+        allowInteraction: string
+        empty: string
+        unsupported: string
+        bypass: string
+        relaunch: string
+        saveFailed: string
+      }
     }
     about: {
       updates: string

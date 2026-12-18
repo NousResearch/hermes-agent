@@ -1689,7 +1689,20 @@ export const frOverrides = {
     computerUse: {
       accessibility: 'Accessibilité',
       screenRecording: "Enregistrement de l'écran",
-      driverHealth: 'État du pilote'
+      driverHealth: 'État du pilote',
+      appAccess: {
+        title: 'Accès aux apps',
+        description: 'Apps que l’agent peut regarder sans les contrôler. Indépendant des autorisations du système d’exploitation ci-dessus.',
+        readOnly: 'Lecture seule',
+        placeholder: 'Nom de l’app, par ex. Notes',
+        add: 'Passer en lecture seule',
+        allowInteraction: 'Autoriser l’interaction',
+        empty: 'Aucune app n’est en lecture seule. L’agent peut interagir avec toute app qu’il capture.',
+        unsupported: 'Réglage non pris en charge dans la configuration, traité comme lecture seule',
+        bypass: 'Les apps en lecture seule ne peuvent pas être imposées tant que ces outils sont actifs pour cet agent, car ils peuvent contrôler les apps directement :',
+        relaunch: 'La lecture seule s’applique immédiatement. Réautoriser l’interaction prend effet dans les nouvelles discussions.',
+        saveFailed: 'Impossible d’enregistrer l’accès aux apps'
+      }
     },
     about: {
       updates: 'Mises à jour',

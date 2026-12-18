@@ -129,6 +129,12 @@ async def test_local_viewer_can_answer_child_after_parent_settles(local_viewer, 
         snapshot = await authority.attach(viewer, ref, history=False)
         (prompt,) = snapshot.prompts
         prompt_id, generation = prompt['prompt_id'], prompt['execution_generation']
+        assert prompt['deadline_at'] == after['created_at'] + prompt['timeout_s'] == after['deadline_at']
+        assert 0 < prompt['remaining_s'] <= after['remaining_s']
+        with monkeypatch.context() as expired, pytest.raises(AuthorityRefusal) as late:
+            expired.setattr('gateway.session_pending_controls.time', SimpleNamespace(time=lambda: prompt['deadline_at']))
+            await authority.respond(viewer, ref, generation, prompt_id, {'choice': 'once'})
+        assert (late.value.reason, late.value.field) == ('stale_generation', 'deadline_at')
         if ask_during_parent:
             assert prompt_id == before[0]['prompt_id']
         else:

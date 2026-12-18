@@ -57,10 +57,15 @@ class ToolExecution(ToolRequest):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ModelRequest(Event):
-    """Editable model fields only. Transport options and clients stay in Hermes."""
+    """Editable model fields only. Transport options and clients stay in Hermes.
+
+    `base_url` identifies a local model route, without credentials, query or fragment.
+    Remote routes have no visible URL.
+    """
 
     request: Arguments
     original_request: Arguments
+    base_url: str | None = None
     task_id: TaskId | None = None
     session_id: SessionId | None = None
     turn_id: TurnId | None = None
@@ -94,7 +99,12 @@ class ReplaceArgs(_Trace):
 
 @dataclass(frozen=True, slots=True)
 class ReplaceRequest(_Trace):
-    """Replace the visible model fields while retaining private transport options."""
+    """Replace the visible model fields while retaining private transport options.
+
+    On a local model route, `extra_headers` may add `x-initiator` (`user` or `agent`),
+    `x-hermes-request-id` (this API request ID), `x-<router>-client` (`hermes`) or
+    `x-<router>-session-id` (this session ID). Existing headers take precedence.
+    """
 
     request: Mapping[str, InputJson]
 

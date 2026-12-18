@@ -59,20 +59,30 @@ import {
   type StartFrom,
   StartFromField,
   TimezoneField,
+  useAgentZone,
   useHasAgentChoice
 } from './routine-sheet-fields'
 import { ROUTINE_FORM_ID, RoutineSheetFooter } from './routine-sheet-footer'
 import type { RoutineSource } from './routine-source'
 import { RoutineTemplates } from './routine-templates'
 import { useRoutinesCopy } from './routines-copy'
-import { $routineSheet, closeRoutineSheet, refOf, sameRoutine, selectRoutine, type RoutineSheet as SheetState } from './routines-store'
+import {
+  $routineSheet,
+  closeRoutineSheet,
+  refOf,
+  sameRoutine,
+  selectRoutine,
+  type RoutineSheet as SheetState
+} from './routines-store'
 
 /** Where each draft error sends focus: the field that has to change. */
 const ERROR_FIELD: Record<DraftError, string> = { prompt: 'routine-instruction', schedule: 'routine-frequency' }
 
 function focusInvalidField(invalid: DraftError) {
   const field = document.getElementById(ERROR_FIELD[invalid])
-  const control = field?.matches('input, textarea') ? field : field?.querySelector<HTMLElement>('button, input, textarea')
+  const control = field?.matches('input, textarea')
+    ? field
+    : field?.querySelector<HTMLElement>('button, input, textarea')
   control?.focus()
 }
 
@@ -83,7 +93,14 @@ function pausedTarget(source: RoutineSource, profile: string) {
   const connection = $connectionsRegistry.get()?.connections.find(row => row.id === connectionId)
   const override = source.connectionId ? null : $profileRemoteOverrides.get()[profile]?.url
   const key = JSON.stringify([
-    connectionId, connection?.url, connection?.host, connection?.port, connection?.user, override, profile, backend
+    connectionId,
+    connection?.url,
+    connection?.host,
+    connection?.port,
+    connection?.user,
+    override,
+    profile,
+    backend
   ])
 
   return key
@@ -234,6 +251,9 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   const set = (patch: Partial<RoutineDraft>) => setDraft(current => ({ ...current, ...patch }))
   const choosing = !job && start === 'template' && !template
   const showFields = Boolean(job) || start === 'blank' || Boolean(template)
+  // An inherited zone runs on the agent's computer's clock, not this device's: previews read it there.
+  const agentZone = useAgentZone(source, draft.profile, job)
+  const clockZone = draft.timezone || agentZone
 
   const pickStart = (next: StartFrom) => {
     setStart(next)
@@ -339,7 +359,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
         recordFirstRoutine?.('ia.sticking.first_routine')
 
         // A new routine's toast says when it first runs (rev 1406:24302); a paused one, that it waits.
-        const first = job || paused ? null : nextFirstRun(draft.pick, Date.now(), draft.timezone)
+        const first = job || paused ? null : nextFirstRun(draft.pick, Date.now(), clockZone)
         const when = paused ? copy.savedPaused : first ? copy.firstRun(firstRunText(first, locale, Date.now())) : ''
 
         notify({
@@ -378,7 +398,11 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           }}
         >
           {agentChoice && (
-            <AgentField locked={Boolean(job || staged)} onChange={profile => set({ profile })} profile={draft.profile} />
+            <AgentField
+              locked={Boolean(job || staged)}
+              onChange={profile => set({ profile })}
+              profile={draft.profile}
+            />
           )}
           {!job && <StartFromField onChange={pickStart} value={start} />}
           {choosing && (
@@ -400,6 +424,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           )}
           {showFields && (
             <RoutineFields
+              agentZone={agentZone}
               developer={developer}
               draft={draft}
               error={error}
@@ -414,6 +439,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
         </form>
       </div>
       <RoutineSheetFooter
+        clockZone={clockZone}
         confirmingDelete={confirmingDelete}
         draft={draft}
         job={job}
@@ -435,6 +461,8 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
 }
 
 interface FieldsProps {
+  /** The agent's own zone, from its gateway ('' unknown). */
+  agentZone: string
   draft: RoutineDraft
   set: (patch: Partial<RoutineDraft>) => void
   error: DraftError | null
@@ -444,7 +472,7 @@ interface FieldsProps {
 }
 
 /** Name, instruction, frequency, where results go, and Advanced. */
-function RoutineFields({ developer, draft, error, job, set, source }: FieldsProps) {
+function RoutineFields({ agentZone, developer, draft, error, job, set, source }: FieldsProps) {
   const copy = useRoutinesCopy()
   const scriptOnly = job ? jobIsScriptOnly(job) : false
 
@@ -481,9 +509,19 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
         </Field>
       )}
       <ScheduleField invalid={error === 'schedule'} onChange={pick => set({ pick })} pick={draft.pick} />
-      <TimezoneField draft={draft} onChange={timezone => set({ timezone })} />
-      <DeliveryField onChange={deliver => set({ deliver })} profile={draft.profile} source={source} value={draft.deliver} />
-      <AdvancedFields draft={draft} routineId={developer && job ? job.id : undefined} scriptOnly={scriptOnly} set={set} />
+      <TimezoneField agentZone={agentZone} draft={draft} onChange={timezone => set({ timezone })} />
+      <DeliveryField
+        onChange={deliver => set({ deliver })}
+        profile={draft.profile}
+        source={source}
+        value={draft.deliver}
+      />
+      <AdvancedFields
+        draft={draft}
+        routineId={developer && job ? job.id : undefined}
+        scriptOnly={scriptOnly}
+        set={set}
+      />
     </>
   )
 }

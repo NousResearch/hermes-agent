@@ -875,6 +875,45 @@ async def get_cron_delivery_targets(profile: Optional[str] = None):
     return {"targets": targets}
 
 
+def _host_zone_key() -> str:
+    """The IANA name of this computer's own zone, or "" when the OS does not say (no ``TZ``, no
+    ``/etc/localtime`` link into a zoneinfo tree, e.g. Windows)."""
+    import os
+    from zoneinfo import ZoneInfo
+
+    candidates = [os.environ.get("TZ", "").lstrip(":")]
+    try:
+        link = os.path.realpath("/etc/localtime")
+        if "zoneinfo/" in link:
+            candidates.append(link.split("zoneinfo/", 1)[1])
+    except OSError:
+        pass
+    for key in candidates:
+        if key and "/" in key:
+            try:
+                ZoneInfo(key)
+                return key
+            except Exception:  # health: allow BLE001 -- an unknown TZ string just means no name
+                continue
+    return ""
+
+
+@router.get("/api/cron/clock")
+async def get_cron_clock(profile: Optional[str] = None):
+    """The clock a routine that follows its agent's zone runs on: the profile's configured zone
+    (``timezone`` / ``HERMES_TIMEZONE``), else this computer's. Desktop previews a new routine's next
+    run on it, since the viewer's own clock can be hours away from the agent's machine."""
+    from hermes_time import get_timezone_name, now
+
+    with _config_profile_scope(profile):  # an unknown ?profile= raises the scope's 404
+        configured = get_timezone_name() if _get_timezone() is not None else ""
+        offset = now().utcoffset()
+    return {
+        "timezone": configured or _host_zone_key(),
+        "utc_offset_minutes": int(offset.total_seconds() // 60) if offset is not None else 0,
+    }
+
+
 @router.put("/api/cron/jobs/{job_id}")
 async def update_cron_job(job_id: str, body: CronJobUpdate, profile: Optional[str] = None):
     return await _run_cron_dashboard_io(_update_cron_job_sync, job_id, body, profile)

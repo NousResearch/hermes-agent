@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { type FirstRunPick, firstRunText, isKnownZone, nextFirstRun, zoneClockText } from './routine-first-run'
+import {
+  agentClockZone,
+  type FirstRunPick,
+  firstRunText,
+  isKnownZone,
+  nextFirstRun,
+  zoneClockText
+} from './routine-first-run'
 
 // Thursday 19 November 2026, in the test's local zone.
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 10, day, hour, minute).getTime()
@@ -48,7 +55,9 @@ describe('the first run of a routine still being set up', () => {
 
     expect(weekly).toEqual({ at: new Date(at(20, 9)), style: 'date' })
     expect(firstRunText(weekly, 'en-US', NOW)).toBe('Fri, Nov 20, 9:00 AM')
-    expect(nextFirstRun(pick({ frequency: 'weekly', weekday: '4', time: '08:00' }), NOW)?.at).toEqual(new Date(at(26, 8)))
+    expect(nextFirstRun(pick({ frequency: 'weekly', weekday: '4', time: '08:00' }), NOW)?.at).toEqual(
+      new Date(at(26, 8))
+    )
     expect(nextFirstRun(pick({ frequency: 'monthly', monthday: '19', time: '11:00' }), NOW)).toEqual({
       at: new Date(at(19, 11)),
       style: 'date'
@@ -59,7 +68,9 @@ describe('the first run of a routine still being set up', () => {
   it('skips months without the day, as the scheduler does', () => {
     const january = new Date(2027, 0, 31, 12).getTime()
 
-    expect(nextFirstRun(pick({ frequency: 'monthly', monthday: '31' }), january)?.at).toEqual(new Date(2027, 2, 31, 9, 0))
+    expect(nextFirstRun(pick({ frequency: 'monthly', monthday: '31' }), january)?.at).toEqual(
+      new Date(2027, 2, 31, 9, 0)
+    )
   })
 
   it('names the one run of a one-off routine, with the year once it is not this year', () => {
@@ -105,7 +116,7 @@ describe('a routine pinned to a named zone', () => {
   })
 })
 
-describe('a pinned zone around its clock changes, on the scheduler\'s rules', () => {
+describe("a pinned zone around its clock changes, on the scheduler's rules", () => {
   it('runs inside the repeated fall-back hour at its first occurrence still ahead', () => {
     // 1 Nov 2026 06:15Z is 01:15 EST, the second 01:xx in New York; 01:30 EST (06:30Z) is still ahead.
     const run = nextFirstRun(pick({ time: '01:30' }), Date.parse('2026-11-01T06:15:00Z'), 'America/New_York')
@@ -140,5 +151,27 @@ describe('a pinned zone around its clock changes, on the scheduler\'s rules', ()
     expect(isKnownZone('Mars/Olympus_Mons')).toBe(false)
     expect(nextFirstRun(pick({}), NOW, 'Mars/Olympus_Mons')).toBeNull()
     expect(() => zoneClockText(new Date(NOW), 'Mars/Olympus_Mons', 'en-US')).not.toThrow()
+  })
+})
+
+describe("a routine that follows its agent's zone", () => {
+  it("reads its time on the agent computer's clock, named or only an offset, not on this device's", () => {
+    const now = Date.parse('2026-11-19T10:10:00Z')
+    const named = nextFirstRun(
+      pick({ time: '09:00' }),
+      now,
+      agentClockZone({ timezone: 'Asia/Tokyo', utc_offset_minutes: 540 })
+    )!
+    const offsetOnly = nextFirstRun(
+      pick({ time: '09:00' }),
+      now,
+      agentClockZone({ timezone: '', utc_offset_minutes: 540 })
+    )!
+
+    expect(named.at.toISOString()).toBe('2026-11-20T00:00:00.000Z')
+    expect(offsetOnly.at.toISOString()).toBe('2026-11-20T00:00:00.000Z')
+    // A half-hour offset with no name, or an older gateway: nothing better than this device's clock.
+    expect(agentClockZone({ timezone: '', utc_offset_minutes: 330 })).toBe('')
+    expect(agentClockZone(null)).toBe('')
   })
 })

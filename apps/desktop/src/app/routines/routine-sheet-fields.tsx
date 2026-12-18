@@ -6,11 +6,20 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
 import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
 import { Tip } from '@/components/ui/tooltip'
+import { type CronJob, getOwnerCronClock } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { requestModelOptions } from '@/lib/model-options'
-import { firstRunText, nextFirstRun, zoneClockText } from '@/lib/routine-first-run'
+import { agentClockZone, firstRunText, nextFirstRun, zoneClockText } from '@/lib/routine-first-run'
 import { $profiles } from '@/store/profile'
 
 import { cronModelChoiceValue, parseCronModelChoiceValue } from '../cron/cron-job-model'
@@ -20,6 +29,7 @@ import { SettingsDisclosure } from '../settings/settings-card'
 import { MODEL_DEFAULT, type RoutineDraft } from './routine-draft'
 import { AgentSelect } from './routine-fields'
 import { useAgentLabel } from './routine-parts'
+import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 
 /** A field's description, moved into a tooltip (rev 1399:22870): an info button that opens it on
@@ -217,7 +227,9 @@ function ModelField({ onChange, value }: { onChange: (value: string) => void; va
   // A pinned model that has left the catalog stays visible and re-selectable rather than blank.
   const known =
     value === MODEL_DEFAULT ||
-    providers.some(provider => (provider.models ?? []).some(model => cronModelChoiceValue(provider.slug, model) === value))
+    providers.some(provider =>
+      (provider.models ?? []).some(model => cronModelChoiceValue(provider.slug, model) === value)
+    )
 
   return (
     <Field htmlFor="routine-model" label={copy.model}>
@@ -258,19 +270,51 @@ function zoneNames(current: string): string[] {
   return current && !all.includes(current) ? [current, ...all] : all
 }
 
-/** "New York" for America/New_York: the place a zone is named after. */
+/** "New York" for America/New_York: the place a zone is named after ("UTC+9" for an offset zone). */
 export function zonePlace(zone: string): string {
+  const offset = /^Etc\/GMT([+-])(\d+)$/.exec(zone)
+
+  if (offset) {
+    return `UTC${offset[1] === '-' ? '+' : '-'}${offset[2]}`
+  }
+
   return (zone.split('/').pop() ?? zone).replace(/_/g, ' ')
 }
 
+/** The zone a routine that follows its agent's zone runs on, read from that agent's own gateway
+ *  ('' until known, or from a gateway too old to say: previews then use this device's clock). */
+export function useAgentZone(source: RoutineSource, profile: string, job: CronJob | null): string {
+  const scope = job ? source.scopeFor(job) : source.createScope(profile)
+
+  const clock = useQuery({
+    queryKey: ['cron-clock', source.connectionId ?? '', job ? (job.profile ?? '') : profile],
+    queryFn: () => getOwnerCronClock(scope),
+    staleTime: 60_000
+  })
+
+  return agentClockZone(clock.data)
+}
+
+const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
+
 /** Time zone: the agent's own (default), or a named zone the schedule keeps wherever the agent's
- *  computer is; a named zone previews the next run on its clock and on the viewer's. */
-export function TimezoneField({ draft, onChange }: { draft: RoutineDraft; onChange: (timezone: string) => void }) {
+ *  computer is. The next run previews on the routine's clock and on the viewer's: a named zone always,
+ *  the agent's own zone (`agentZone`, from its gateway) when it is not the viewer's. */
+export function TimezoneField({
+  agentZone,
+  draft,
+  onChange
+}: {
+  agentZone: string
+  draft: RoutineDraft
+  onChange: (timezone: string) => void
+}) {
   const { locale } = useI18n()
   const copy = useRoutinesCopy()
   const names = useMemo(() => zoneNames(draft.timezone), [draft.timezone])
   const now = Date.now()
-  const first = draft.timezone ? nextFirstRun(draft.pick, now, draft.timezone) : null
+  const zone = draft.timezone || (agentZone !== viewerZone() ? agentZone : '')
+  const first = zone ? nextFirstRun(draft.pick, now, zone) : null
 
   return (
     <Field
@@ -299,8 +343,8 @@ export function TimezoneField({ draft, onChange }: { draft: RoutineDraft; onChan
         <span data-slot="routine-zone-preview">
           <FieldHint>
             {copy.timezonePreview(
-              zoneClockText(first.at, draft.timezone, locale),
-              zonePlace(draft.timezone),
+              zoneClockText(first.at, zone, locale),
+              zonePlace(zone),
               firstRunText(first, locale, now)
             )}
           </FieldHint>

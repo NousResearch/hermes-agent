@@ -191,7 +191,11 @@ const dated = (at: Date | null): FirstRun | null => (at ? { at, style: 'date' } 
 type Rule = (pick: FirstRunPick, clock: [number, number], nowMs: number, wall: WallClock) => FirstRun | null
 
 const RULES: Record<Exclude<FirstRunFrequency, 'custom' | 'hourly' | 'once'>, Rule> = {
-  daily: (_pick, clock, nowMs, wall) => relativeOrDate(nextDay(nowMs, clock, () => true, wall), nowMs),
+  daily: (_pick, clock, nowMs, wall) =>
+    relativeOrDate(
+      nextDay(nowMs, clock, () => true, wall),
+      nowMs
+    ),
   weekdays: (_pick, clock, nowMs, wall) =>
     relativeOrDate(
       nextDay(nowMs, clock, day => day.weekday % 6 !== 0, wall),
@@ -264,9 +268,34 @@ export function nextFirstRun(pick: FirstRunPick | null, nowMs: number, zone?: st
   return pick.frequency === 'once' ? once(pick, clock, wall) : RULES[pick.frequency](pick, clock, nowMs, wall)
 }
 
+/** The zone to read an inherited routine's time on, from its agent's clock: the named zone, else a
+ *  whole-hour offset as its Etc zone, else '' (this device's clock: nothing better is known). */
+export function agentClockZone(clock: null | undefined | { timezone: string; utc_offset_minutes: number }): string {
+  if (!clock) {
+    return ''
+  }
+
+  if (clock.timezone && isKnownZone(clock.timezone)) {
+    return clock.timezone
+  }
+
+  const hours = clock.utc_offset_minutes / 60
+
+  if (!Number.isInteger(hours) || Math.abs(hours) > 14) {
+    return ''
+  }
+
+  // Etc zones count the other way: UTC+9 is Etc/GMT-9.
+  return hours === 0 ? 'UTC' : `Etc/GMT${hours > 0 ? '-' : '+'}${Math.abs(hours)}`
+}
+
 /** "9:00 AM" as `zone`'s clock reads `at` (the routine's own time, where it is pinned). */
 export function zoneClockText(at: Date, zone: string, locale: string): string {
-  return at.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit', ...(isKnownZone(zone) ? { timeZone: zone } : {}) })
+  return at.toLocaleTimeString(locale, {
+    hour: 'numeric',
+    minute: '2-digit',
+    ...(isKnownZone(zone) ? { timeZone: zone } : {})
+  })
 }
 
 /** "today, 9:00 AM" · "tomorrow, 9:00 AM" · "Mon, Nov 23, 9:00 AM" (with the year once it is not

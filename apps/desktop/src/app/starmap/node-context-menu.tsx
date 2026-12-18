@@ -109,7 +109,7 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
       const detail = await getLearningNode(id, owner)
 
       if (editEpoch.current === epoch) {
-        setSourceView({ label, nodeId: id, owner, source: detail.source })
+        setSourceView({ content: detail.content, label, nodeId: id, owner, source: detail.source })
         onClose()
       }
     } catch (e) {
@@ -198,7 +198,11 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
         </DropdownMenu>
       ) : null}
 
-      <MemorySourceDialog onClose={() => setSourceView(null)} view={sourceView} />
+      <MemorySourceDialog
+        onClose={() => setSourceView(null)}
+        onCorrected={() => void loadStarmapGraph(true)}
+        view={sourceView}
+      />
 
       <Dialog onOpenChange={value => !value && !saving && setEditing(null)} open={Boolean(editing)}>
         <DialogContent className="max-w-2xl">

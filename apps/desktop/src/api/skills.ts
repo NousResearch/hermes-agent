@@ -159,6 +159,29 @@ export function editLearningNode(
   })
 }
 
+/** One selected phrase of a memory: the full text it was selected in, and where. */
+export interface MemoryPhraseCorrection {
+  entry: string
+  replacement: string
+  selected: string
+  start: number
+}
+
+/** Replace one phrase of a memory. Refused (nothing written) when the saved text is no longer
+ *  `entry`; on success the memory's new id and text. */
+export function correctLearningNode(
+  id: string,
+  correction: MemoryPhraseCorrection,
+  profile?: ProfileScope
+): Promise<{ content: string; id: string; message: string; ok: boolean }> {
+  return window.hermesDesktop.api<{ content: string; id: string; message: string; ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: '/api/learning/node/correct',
+    method: 'POST',
+    body: { ...correction, id }
+  })
+}
+
 // ---------------------------------------------------------------------------
 // Skills hub — search / preview / scan / install (parity with `hermes skills`
 // and the dashboard's Browse-hub tab). Installs spawn background actions whose

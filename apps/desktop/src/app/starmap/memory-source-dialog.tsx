@@ -17,9 +17,13 @@ import { type Translations, useI18n } from '@/i18n'
 import { publicTranscriptTurns, type PublicTurn } from '@/lib/chat-messages'
 import { relativeTime } from '@/lib/time'
 
+import { MemoryPhraseCorrection } from './memory-phrase-correction'
+
 type SourceCopy = Translations['memorySource']
 
 export interface MemorySourceView {
+  /** The saved text as read with `source`: the exact version a phrase correction is made against. */
+  content?: string
   label: string
   /** The Memory Graph node this was read for; re-read on every open. */
   nodeId: string
@@ -30,6 +34,8 @@ export interface MemorySourceView {
 
 interface MemorySourceDialogProps {
   onClose: () => void
+  /** A phrase was corrected: the graph should re-read the memory. */
+  onCorrected?: () => void
   view: MemorySourceView | null
 }
 
@@ -196,9 +202,12 @@ function TranscriptPanel({ copy, onBack, state }: { copy: SourceCopy; onBack: ()
 
 /** "Where this came from": the chat and files a memory was saved from, as checked now. The
  *  chat opens read-only, here, as that exact chat: never resumed, never its continuation. */
-export function MemorySourceDialog({ onClose, view }: MemorySourceDialogProps) {
+export function MemorySourceDialog({ onClose, onCorrected, view: opened }: MemorySourceDialogProps) {
   const { t } = useI18n()
   const copy = t.memorySource
+  // After a correction the memory has a new id, text and source; the dialog follows it.
+  const [corrected, setCorrected] = useState<MemorySourceView | null>(null)
+  const view = corrected ?? opened
   const source = view?.source
   const [transcript, setTranscript] = useState<TranscriptState | null>(null)
   // Any newer open, Back, close or owner switch strands an in-flight transcript read.
@@ -209,7 +218,42 @@ export function MemorySourceDialog({ onClose, view }: MemorySourceDialogProps) {
   useEffect(() => {
     request.current += 1
     setTranscript(null)
-  }, [view])
+    setCorrected(null)
+  }, [opened])
+
+  const afterCorrection = async (next: { content: string; nodeId: string }) => {
+    if (!view) {
+      return
+    }
+
+    // The heading names the memory as it reads now, the way the graph labels it.
+    const base = { ...view, content: next.content, label: next.content.split('\n')[0].slice(0, 80), nodeId: next.nodeId }
+    setCorrected(base)
+    onCorrected?.()
+
+    try {
+      // Re-read where the corrected memory came from: the edit is recorded, earlier versions kept.
+      const fresh = await getLearningNode(next.nodeId, view.owner)
+
+      if (sameOwner(view.owner, currentMemorySourceOwner())) {
+        setCorrected({ ...base, content: fresh.content, source: fresh.source })
+      }
+    } catch {
+      // The correction landed; a failed re-read leaves the earlier source list on screen.
+    }
+  }
+
+  const correction =
+    view?.content !== undefined ? (
+      <MemoryPhraseCorrection
+        content={view.content}
+        nodeId={view.nodeId}
+        onCorrected={next => void afterCorrection(next)}
+        onOwnerMoved={onClose}
+        owner={view.owner}
+        ownerCurrent={() => sameOwner(view.owner, currentMemorySourceOwner())}
+      />
+    ) : null
 
   const viewChat = async (ref: MemorySourceRef) => {
     const sessionId = ref.session_id
@@ -274,32 +318,39 @@ export function MemorySourceDialog({ onClose, view }: MemorySourceDialogProps) {
 
   return (
     <Dialog onOpenChange={value => !value && onClose()} open={Boolean(view)}>
-      <DialogContent className="max-w-lg grid-cols-1">
+      <DialogContent className="max-h-[90vh] max-w-lg grid-cols-1 overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{copy.title}</DialogTitle>
           <DialogDescription className="truncate">{view?.label}</DialogDescription>
         </DialogHeader>
         {transcript ? (
           <TranscriptPanel copy={copy} onBack={back} state={transcript} />
-        ) : !source ? (
-          <p className="text-sm text-muted-foreground">{copy.unsupported}</p>
-        ) : source.attributed ? (
-          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
-            <VersionBlock copy={copy} onViewChat={ref => void viewChat(ref)} version={source} />
-            {source.history.length ? (
-              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 border-t border-border/60 pt-3">
-                <div className="text-[0.68rem] uppercase tracking-wide text-muted-foreground">
-                  {copy.earlierVersions}
-                </div>
-                {source.history.map((version, i) => (
-                  <VersionBlock copy={copy} key={i} onViewChat={ref => void viewChat(ref)} version={version} />
-                ))}
-              </div>
-            ) : null}
-            <p className="text-xs text-muted-foreground">{copy.note}</p>
-          </div>
         ) : (
-          <p className="text-sm text-muted-foreground">{copy.unattributed}</p>
+          // One stable parent for the correction: a save changes the source branch above it
+          // (unrecorded -> edited by you), and a remount there would drop its saved notice.
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
+            {!source ? (
+              <p className="text-sm text-muted-foreground">{copy.unsupported}</p>
+            ) : source.attributed ? (
+              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
+                <VersionBlock copy={copy} onViewChat={ref => void viewChat(ref)} version={source} />
+                {source.history.length ? (
+                  <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 border-t border-border/60 pt-3">
+                    <div className="text-[0.68rem] uppercase tracking-wide text-muted-foreground">
+                      {copy.earlierVersions}
+                    </div>
+                    {source.history.map((version, i) => (
+                      <VersionBlock copy={copy} key={i} onViewChat={ref => void viewChat(ref)} version={version} />
+                    ))}
+                  </div>
+                ) : null}
+                <p className="text-xs text-muted-foreground">{copy.note}</p>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">{copy.unattributed}</p>
+            )}
+            {correction}
+          </div>
         )}
       </DialogContent>
     </Dialog>

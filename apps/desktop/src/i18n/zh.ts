@@ -2434,7 +2434,20 @@ export const zhOverrides = {
     noSources: '此版本未关联任何聊天或文件。',
     earlierVersions: '较早版本',
     note: 'Hermes 保存的是指向来源的链接，而不是副本。已删除的聊天或已移除的文件会显示为不可用。',
-    loadFailed: '无法加载这条记忆的来源'
+    loadFailed: '无法加载这条记忆的来源',
+    savedText: '已保存的记忆',
+    correctHint: '在已保存的记忆中选中一段文字，即可只修正这一部分。',
+    correctSelection: '修正所选内容',
+    correctRepeated: count => `这段文字出现了 ${count} 次。请选择要修正的一处：`,
+    correctOccurrence: n => `第 ${n} 处`,
+    correctReplaceWith: phrase => `将“${phrase}”替换为`,
+    correctReplacementLabel: '修正后的文字',
+    correctPreview: '预览',
+    correctNote: '只有高亮的文字会改变。原始聊天和文件不会被编辑。',
+    correctCancel: '取消',
+    correctSave: '保存修正',
+    correctSaved: '已修正。只更改了所选文字。',
+    correctRefused: '未保存：'
   },
   starmap: {
     title: '记忆图谱',

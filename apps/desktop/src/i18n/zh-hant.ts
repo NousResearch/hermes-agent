@@ -45,7 +45,20 @@ export const zhHantOverrides = {
     noSources: '此版本未連結任何聊天或檔案。',
     earlierVersions: '較早版本',
     note: 'Hermes 保存的是指向來源的連結，而不是副本。已刪除的聊天或已移除的檔案會顯示為無法使用。',
-    loadFailed: '無法載入這則記憶的來源'
+    loadFailed: '無法載入這則記憶的來源',
+    savedText: '已儲存的記憶',
+    correctHint: '在已儲存的記憶中選取一段文字，即可只修正這一部分。',
+    correctSelection: '修正所選內容',
+    correctRepeated: count => `這段文字出現了 ${count} 次。請選擇要修正的一處：`,
+    correctOccurrence: n => `第 ${n} 處`,
+    correctReplaceWith: phrase => `將「${phrase}」取代為`,
+    correctReplacementLabel: '修正後的文字',
+    correctPreview: '預覽',
+    correctNote: '只有醒目提示的文字會改變。原始聊天與檔案不會被編輯。',
+    correctCancel: '取消',
+    correctSave: '儲存修正',
+    correctSaved: '已修正。只變更了所選文字。',
+    correctRefused: '未儲存：'
   },
   githubPrLink: {
     stateMerged: '已合併',

@@ -292,6 +292,16 @@ When the agent saves a memory, Hermes notes where it was saved from: the chat, a
 
 The same data is in the `source` field of `GET /api/learning/node?id=<node>` and the `learning.detail` RPC.
 
+#### Correct one phrase
+
+The same dialog shows the saved memory's text. Select the wrong part (say, an old office city), choose **Correct selection**, type the right text and check the preview before saving. Only that phrase changes; the rest of the memory stays exactly as it was. The original chat and files are never edited.
+
+- **A repeated phrase is never guessed.** When the selected text appears more than once, every copy is listed and the one you selected is marked; pick another if you meant it.
+- **Stale corrections are refused.** If the agent or another window changed the memory after you opened it, nothing is saved; reopen the dialog to correct the current text. A correction that would duplicate another memory is refused too.
+- **History is kept.** The corrected text is recorded as your edit and the previous version's sources move under *Earlier versions*.
+
+`POST /api/learning/node/correct` takes `{id, entry, start, selected, replacement}` (`entry` is the full text the phrase was selected in) and answers 409 without writing when any check fails.
+
 ## Configuration
 
 ```yaml

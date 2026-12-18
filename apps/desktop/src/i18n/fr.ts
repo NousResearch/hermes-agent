@@ -2883,7 +2883,20 @@ export const frOverrides = {
     noSources: 'Aucune discussion ni aucun fichier n’est lié à cette version.',
     earlierVersions: 'Versions précédentes',
     note: 'Hermes garde un lien vers chaque source, pas une copie. Une discussion supprimée ou un fichier retiré apparaît comme indisponible.',
-    loadFailed: 'Impossible de charger l’origine de ce souvenir'
+    loadFailed: 'Impossible de charger l’origine de ce souvenir',
+    savedText: 'Souvenir enregistré',
+    correctHint: 'Sélectionnez un passage du souvenir enregistré pour corriger uniquement cette partie.',
+    correctSelection: 'Corriger la sélection',
+    correctRepeated: count => `Ce passage apparaît ${count} fois. Choisissez celui à corriger :`,
+    correctOccurrence: n => `Occurrence ${n}`,
+    correctReplaceWith: phrase => `Remplacer « ${phrase} » par`,
+    correctReplacementLabel: 'Passage corrigé',
+    correctPreview: 'Aperçu',
+    correctNote: 'Seul le passage surligné change. La conversation et les fichiers d’origine ne sont pas modifiés.',
+    correctCancel: 'Annuler',
+    correctSave: 'Enregistrer la correction',
+    correctSaved: 'Corrigé. Seul le passage sélectionné a changé.',
+    correctRefused: 'Non enregistré :'
   },
   starmap: {
     title: 'Graphique de mémoire',

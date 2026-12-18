@@ -2431,7 +2431,20 @@ export const en: Translations = {
     noSources: 'No chat or file is linked to this version.',
     earlierVersions: 'Earlier versions',
     note: 'Hermes keeps a link to each source, not a copy. A deleted chat or a removed file shows as unavailable.',
-    loadFailed: 'Could not load where this memory came from'
+    loadFailed: 'Could not load where this memory came from',
+    savedText: 'Saved memory',
+    correctHint: 'Select a phrase in the saved memory to correct just that part.',
+    correctSelection: 'Correct selection',
+    correctRepeated: count => `This phrase appears ${count} times. Choose the one to correct:`,
+    correctOccurrence: n => `Occurrence ${n}`,
+    correctReplaceWith: phrase => `Replace “${phrase}” with`,
+    correctReplacementLabel: 'Corrected phrase',
+    correctPreview: 'Preview',
+    correctNote: 'Only the highlighted phrase changes. The original chat and files are not edited.',
+    correctCancel: 'Cancel',
+    correctSave: 'Save correction',
+    correctSaved: 'Corrected. Only the selected phrase changed.',
+    correctRefused: 'Not saved:'
   },
   starmap: {
     title: 'Memory Graph',

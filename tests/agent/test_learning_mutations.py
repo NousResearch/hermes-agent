@@ -254,3 +254,49 @@ def test_mutation_targets_the_clicked_card_when_the_list_shifted_before_submit(h
     # The clicked card is gone now; its id must not fall back to whatever sits at that index.
     result = mutate()
     assert result["ok"] is False and "stale" in result["message"]
+
+
+# ── Correct one phrase ──────────────────────────────────────────────────────
+
+_COMPOUND = "Office is in Porto. Badge pickup at the Porto front desk. Parking spot 14."
+
+
+def test_correcting_one_phrase_changes_only_that_occurrence_and_keeps_its_history(home):
+    """The office city is wrong but the badge desk really is in Porto: the selected occurrence
+    alone changes, every sibling detail stays byte-for-byte, and the earlier version stays in
+    the memory's history as a Journey edit's would."""
+    _write_memory_file(home, "beta note", _COMPOUND)
+    node_id = _journey_id(home, "Office")
+
+    result = lm.correct_node(node_id, _COMPOUND, _COMPOUND.index("Porto"), "Porto", "Lisbon")
+
+    assert result["ok"], result
+    corrected = "Office is in Lisbon. Badge pickup at the Porto front desk. Parking spot 14."
+    assert _memory_entries(home) == ["beta note", corrected]
+    assert result["content"] == corrected
+    detail = lm.node_detail(result["id"])
+    assert detail["content"] == corrected
+    assert detail["source"]["origin"] == "journey_edit"
+    assert [v["origin"] for v in detail["source"]["history"]] == ["unrecorded"]
+
+
+def test_phrase_correction_refuses_stale_ambiguous_and_duplicate_writes(home):
+    """Nothing is written unless the saved entry is still the exact version the user corrected,
+    the phrase is unambiguous, and the result is not an existing memory."""
+    _write_memory_file(home, "beta note", _COMPOUND, "Office is in Lisbon. Badge pickup at the Porto front desk. Parking spot 14.")
+    node_id = _journey_id(home, "Office is in Porto")
+    before = _memory_entries(home)
+
+    ambiguous = lm.correct_node(node_id, _COMPOUND, None, "Porto", "Lisbon")
+    assert not ambiguous["ok"] and "appears 2 times" in ambiguous["message"]
+    moved = lm.correct_node(node_id, _COMPOUND, 3, "Porto", "Lisbon")
+    assert not moved["ok"] and moved["message"] == lm.STALE_CORRECTION
+    duplicate = lm.correct_node(node_id, _COMPOUND, _COMPOUND.index("Porto"), "Porto", "Lisbon")
+    assert not duplicate["ok"] and "already exists" in duplicate["message"]
+    assert _memory_entries(home) == before
+
+    # Another writer changes the entry after the user opened it: the correction is refused whole.
+    _write_memory_file(home, "beta note", _COMPOUND.replace("14", "15"))
+    stale = lm.correct_node(node_id, _COMPOUND, _COMPOUND.index("Parking"), "Parking", "Car")
+    assert stale == {"ok": False, "message": lm.STALE_CORRECTION}
+    assert _memory_entries(home) == ["beta note", _COMPOUND.replace("14", "15")]

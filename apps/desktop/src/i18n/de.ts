@@ -2875,7 +2875,20 @@ export const deOverrides = {
     noSources: 'Mit dieser Version ist kein Chat und keine Datei verknüpft.',
     earlierVersions: 'Frühere Versionen',
     note: 'Hermes speichert einen Verweis auf jede Quelle, keine Kopie. Ein gelöschter Chat oder eine entfernte Datei wird als nicht verfügbar angezeigt.',
-    loadFailed: 'Herkunft dieser Erinnerung konnte nicht geladen werden'
+    loadFailed: 'Herkunft dieser Erinnerung konnte nicht geladen werden',
+    savedText: 'Gespeicherte Erinnerung',
+    correctHint: 'Markiere eine Stelle in der gespeicherten Erinnerung, um nur diesen Teil zu korrigieren.',
+    correctSelection: 'Auswahl korrigieren',
+    correctRepeated: count => `Diese Stelle kommt ${count}-mal vor. Wähle die zu korrigierende:`,
+    correctOccurrence: n => `Vorkommen ${n}`,
+    correctReplaceWith: phrase => `„${phrase}“ ersetzen durch`,
+    correctReplacementLabel: 'Korrigierte Stelle',
+    correctPreview: 'Vorschau',
+    correctNote: 'Nur die markierte Stelle ändert sich. Der ursprüngliche Chat und die Dateien bleiben unverändert.',
+    correctCancel: 'Abbrechen',
+    correctSave: 'Korrektur speichern',
+    correctSaved: 'Korrigiert. Nur die ausgewählte Stelle wurde geändert.',
+    correctRefused: 'Nicht gespeichert:'
   },
   starmap: {
     title: 'Speichergraph',

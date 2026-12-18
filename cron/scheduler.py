@@ -1547,25 +1547,25 @@ def _load_cron_job_config(job: dict, job_id: str, job_name: str) -> _CronJobConf
     try:
         from hermes_cli.config_backend import config_exists
         from hermes_cli.config_effective import load_user_config_effective
-        _cfg_path = str(_get_hermes_home() / "config.yaml")
-        if config_exists(_cfg_path):
-            _cfg = load_user_config_effective(Path(_cfg_path))
+        _cfg_path = _get_hermes_home() / "config.yaml"
+        has_user_config = config_exists(_cfg_path)
+        if _cfg := load_user_config_effective(_cfg_path):
             # Coerce null to {} so a falsy default never clobbers a resolved env value.
             _model_cfg = _cfg.get("model") or {}
             _cron_cfg_for_model = _cfg.get("cron") or {}
             _cron_default_model = ""
             if isinstance(_cron_cfg_for_model, dict):
+                # Match plugin_api.agent_scheduling_allowed: only this opt-in needs a user file.
+                if not has_user_config:
+                    _cron_cfg_for_model.pop("allow_agent_scheduling", None)
                 _cron_default_model = str(_cron_cfg_for_model.get("model") or "").strip()
                 _cron_default_provider = str(_cron_cfg_for_model.get("model_provider") or "").strip()
             if not job.get("model"):
-                if _cron_default_model:
-                    model = _cron_default_model
-                else:
-                    # The main agent model: ``model: <name>`` shorthand or ``model.default``.
-                    _main = _model_cfg if isinstance(_model_cfg, str) else (
-                        _model_cfg.get("default") or _model_cfg.get("model") or _model_cfg.get("name")
-                        if isinstance(_model_cfg, dict) else "")
-                    model = str(_main or "").strip() or model
+                # The main agent model: ``model: <name>`` shorthand or ``model.default``.
+                _main = _model_cfg if isinstance(_model_cfg, str) else (
+                    _model_cfg.get("default") or _model_cfg.get("model") or _model_cfg.get("name")
+                    if isinstance(_model_cfg, dict) else "")
+                model = _cron_default_model or str(_main or "").strip() or model
     except Exception as e:  # ConfigBackendUnavailable is not one: run_job fails this fire, never defaults
         logger.warning("Job '%s': failed to load config.yaml, using defaults: %s", job_id, e)
     model = (model if isinstance(model, str) else "").strip() or trial_model()

@@ -9,7 +9,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
-import { $connection, $gatewayState, $sessions } from '@/store/session'
+import { $connection, $gatewayState, $sessions, $unreadFinishedSessionIds } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $subagentsBySession } from '@/store/subagents'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -21,6 +21,7 @@ import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 import { useNewAgentOffers } from './new-agent-offers'
 import { PortalAgentGroups } from './portal-agent-groups'
 import { PortalAgentProjects } from './portal-agent-projects'
+import { PortalChatTabMark } from './portal-live-mark'
 import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
 import { clearTypeTransitions } from './portal-type-label'
 
@@ -59,6 +60,7 @@ beforeEach(() => {
   $portalProjectExpanded.set({})
   $sessions.set([])
   $subagentsBySession.set({})
+  $unreadFinishedSessionIds.set([])
 })
 
 afterEach(() => {
@@ -70,6 +72,7 @@ afterEach(() => {
   $portalProjectExpanded.set({})
   $sessions.set([])
   $subagentsBySession.set({})
+  $unreadFinishedSessionIds.set([])
   $fleetRoster.set(null)
   $connection.set(null)
   $gatewayState.set('idle')
@@ -392,5 +395,50 @@ describe('PortalSidebarLiveRegion (HADESK-284 § 6)', () => {
 
     expect(region.textContent).toContain('Deploy C: Needs your input')
     expect(announced()).toEqual(['Deploy C: Needs your input', 'Audit A: all tasks done', 'Audit B: all tasks done'])
+  })
+})
+
+describe('chat tab live mark', () => {
+  const chat = (id: string, title: string) =>
+    makeCwdSession('/repo', { connection_id: 'studio', id, profile: 'default', title })
+
+  const markFor = (id: string) => {
+    const { container } = render(<PortalChatTabMark storedSessionId={id} />)
+
+    return container.querySelector<HTMLElement>('.portal-row-mark')
+  }
+
+  it('keeps an idle tab unmarked so the strip stays quiet', () => {
+    $sessions.set([chat('tab-idle', 'Idle chat')])
+
+    expect(markFor('tab-idle')).toBeNull()
+  })
+
+  it('leads a working tab with the sidebar row’s running glyph', () => {
+    $sessions.set([chat('tab-working', 'Working chat')])
+    publishSessionState('rt-tab-working', { ...createClientSessionState('tab-working'), busy: true })
+
+    expect(markFor('tab-working')?.dataset.state).toBe('working')
+  })
+
+  it('leads a tab waiting on the user with the attention glyph', () => {
+    $sessions.set([chat('tab-waiting', 'Waiting chat')])
+    publishSessionState('rt-tab-waiting', {
+      ...createClientSessionState('tab-waiting'),
+      busy: true,
+      needsInput: true
+    })
+
+    expect(markFor('tab-waiting')?.dataset.state).toBe('needs-input')
+  })
+
+  it('leads a tab whose turn finished unread with the unread dot', () => {
+    $sessions.set([chat('tab-unread', 'Unread chat')])
+    $unreadFinishedSessionIds.set(['tab-unread'])
+
+    const mark = markFor('tab-unread')
+
+    expect(mark?.dataset.state).toBe('unread')
+    expect(mark?.querySelector('.portal-indicator-dot--unread')).not.toBeNull()
   })
 })

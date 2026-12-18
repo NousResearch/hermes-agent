@@ -244,12 +244,21 @@ export function useThreadResizePin({
       }
 
       previousResizeMetrics = nextResizeMetrics
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
+      // Reuse this tick's geometry and the scrollTop already read above: re-reading either from
+      // `el` laid the DOM out a second time per scroll event (HADESK-1008).
+      liveScrollStateRef.current = threadScrollStateFromMetrics(
+        { ...nextResizeMetrics, scrollTop: top },
+        hold.active ? 1 : undefined
+      )
     }
 
     const onResize = () => {
       const nextResizeMetrics = resizeMetrics()
       const settledLive = loadSettledRef.current && !isHistorical
+      // The one read of the frame, taken before any write below. Every comparison and the final
+      // live-state record reuse it instead of forcing a fresh layout after the pin.
+      const top = el.scrollTop
+      let resolvedTop = top
 
       // Order A: ResizeObserver fired BEFORE the browser's clamped `scroll`
       // event when the viewport grew back. Tell use-stick-to-bottom to ignore
@@ -273,7 +282,7 @@ export function useThreadResizePin({
       // transcript. Keep the reading line still until the user catches up
       // or the draft collapses back to the end.
       if (settledLive && nextResizeMetrics.clearanceHeight !== previousResizeMetrics.clearanceHeight) {
-        const gap = el.scrollHeight - el.clientHeight - el.scrollTop
+        const gap = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top
         if (gap > 1 && nextResizeMetrics.clearanceHeight > previousResizeMetrics.clearanceHeight) {
           hold.set(true)
         } else if (gap <= 1 && hold.active) {
@@ -296,16 +305,20 @@ export function useThreadResizePin({
           settledLive
         })
       ) {
-        const beforeWrite = el.scrollTop
-        el.scrollTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
+        const pinnedTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
 
-        if (el.scrollTop !== beforeWrite) {
-          ownPinnedScrollTop = el.scrollTop
+        if (pinnedTop !== top) {
+          el.scrollTop = pinnedTop
+          ownPinnedScrollTop = pinnedTop
+          resolvedTop = pinnedTop
         }
       }
 
       previousResizeMetrics = nextResizeMetrics
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
+      liveScrollStateRef.current = threadScrollStateFromMetrics(
+        { ...nextResizeMetrics, scrollTop: resolvedTop },
+        hold.active ? 1 : undefined
+      )
     }
 
     el.addEventListener('scroll', update, { passive: true })

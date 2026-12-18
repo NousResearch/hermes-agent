@@ -16,6 +16,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.recovery import immediate_results, project_partial_batches
 
 logger = logging.getLogger(__name__)
 
@@ -1623,13 +1624,7 @@ def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]
         ):
             pruned.append(msg)
             continue
-        answered: set = set()
-        for follower in messages[i + 1:]:
-            if not (isinstance(follower, dict) and follower.get("role") == "tool"):
-                break
-            tid = (follower.get("tool_call_id") or "").strip()
-            if tid:
-                answered.update(tool_result_id_variants(tid))
+        answered, _ = immediate_results(messages, i + 1)
         kept_calls = [tc for tc in msg["tool_calls"] if tool_call_id_variants(tc) & answered]
         if len(kept_calls) != len(msg["tool_calls"]):
             repairs += 1
@@ -1728,7 +1723,7 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
 
 
 _SEQUENCE_REPAIR_PASSES = (
-    _merge_consecutive_assistants, _drop_stray_tool_results, _prune_unanswered_tool_calls,
+    project_partial_batches, _merge_consecutive_assistants, _drop_stray_tool_results, _prune_unanswered_tool_calls,
     _merge_consecutive_users,
 )
 
@@ -1753,7 +1748,7 @@ def repair_message_sequence(agent, messages: list[dict]) -> int:
     Providers require strict alternation after the system message (violations: silent empty
     responses or 400s); this is the pre-call belt for host-fed, resumed or replayed histories.
     Passes in order: decode any sentinel-encoded multimodal rows (so an image is not merged as text);
-    merge consecutive assistant turns (BEFORE orphan detection so the merged tool_call-id union is
+    project missing effects from durable batches; merge consecutive assistants (so the tool_call-id union is
     known); drop stray tool results; prune unanswered tool_calls; merge consecutive user turns. A user
     turn directly after an assistant turn is valid and left alone.
     """

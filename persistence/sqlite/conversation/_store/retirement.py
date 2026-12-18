@@ -4,7 +4,8 @@
 import json
 import time
 from persistence.core.errors import AuthorityRefusal
-from persistence.sqlite._state.keys import admission_fingerprint
+from persistence.conversation.sessions import PROVIDER_OUTAGE_PREFIX
+from persistence.sqlite._state.keys import admission_fingerprint, prefix_range
 from persistence.core.canonical import canonical_json as _json
 
 
@@ -248,6 +249,11 @@ def retire_routes(conn, session_ids, *, expiring=()):
         conn.execute('DELETE FROM state_meta WHERE key=?', ('gateway.api.settings.v1.' + sid,))
         conn.execute('DELETE FROM state_meta WHERE key=?', ('codex.persistent_turn.v1.' + sid,))
         conn.execute('DELETE FROM state_meta WHERE key=?', (VIEWER_CLOSE_PREFIX + sid,))
+        # The chat's provider-outage records, one per route, on the key index. The route digest holds no ':', so a
+        # key with one after the prefix belongs to another chat whose id starts with '<sid>:'.
+        outage_prefix = PROVIDER_OUTAGE_PREFIX + sid + ':'
+        conn.execute("DELETE FROM state_meta WHERE key >= ? AND key < ? AND instr(substr(key, ?), ':') = 0",
+                     (*prefix_range(outage_prefix), len(outage_prefix) + 1))
     if not session_ids:
         return
     conn.execute(

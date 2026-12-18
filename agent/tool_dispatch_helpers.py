@@ -439,17 +439,22 @@ def make_tool_result_message(
     tool_call_id: str,
     *,
     effect_disposition: str | None = None,
+    untrusted_source: str | None = None,
 ) -> dict:
     """Build a tool-result message: OpenAI ``name`` (wire format) plus internal ``tool_name``
-    (session DB). High-risk tool content (web_extract, web_search, browser_*, mcp_*) is
-    wrapped in untrusted-data delimiters — the defense against indirect prompt injection.
+    (session DB). High-risk tool content (web_extract, web_search, browser_*, mcp_*) is wrapped
+    in untrusted-data delimiters — the defense against indirect prompt injection.
+    ``untrusted_source`` is the connector tool whose result the tool gateway tagged untrusted
+    (``name`` itself, or an entry of a ``tool_call`` batch); the block names it as the source.
     """
     # Replay-recovery callers bypass the executor's canonical-id helper, so normalize here too.
     tool_call_id = _normalize_tool_call_id(tool_call_id)
+    source = untrusted_source or name
+    untrusted = untrusted_source is not None or _is_untrusted_tool(name)
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
     content = _redact_secret_source_content(content)
-    wrapped = _maybe_wrap_untrusted(name, _maybe_append_elision_notice(name, content))
+    wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
     message = stamp_message_timestamp({
         "role": "tool",
         "name": name,
@@ -458,7 +463,7 @@ def make_tool_result_message(
         "tool_call_id": tool_call_id,
     })
     try:
-        risk_metadata = _tool_output_risk_metadata(name, content)
+        risk_metadata = _tool_output_risk_metadata(content) if untrusted else None
     except Exception as exc:
         logger.debug("Tool output risk scan failed for %s: %s", name, exc)
     else:
@@ -480,6 +485,17 @@ _DELIMITER_TOKEN_RE = re.compile(r"untrusted_tool_result", re.IGNORECASE)
 
 def _is_untrusted_tool(name: Optional[str]) -> bool:
     return bool(name) and (name in _UNTRUSTED_TOOL_NAMES or name.startswith(_UNTRUSTED_TOOL_PREFIXES))
+
+
+def untrusted_bridge_entry(name: str, args: Any) -> Optional[str]:
+    """First web/browser/mcp entry of a ``tool_call`` bridge batch (a parked MCP tool keeps the wrapper name), whose
+    output the one batch result carries. Name-based only: connector entries are untrusted when the gateway tags them."""
+    from tools.deferral import TOOL_CALL_NAME, normalize_tool_call_entries
+
+    if name != TOOL_CALL_NAME or not isinstance(args, dict):
+        return None
+    entries, _error = normalize_tool_call_entries(args)
+    return next((entry["name"] for entry in entries if _is_untrusted_tool(entry["name"])), None)
 
 
 def _is_text_item(item: Any) -> bool:
@@ -514,11 +530,9 @@ def _detect_upstream_elision(content: Any) -> bool:
     return any(p.search(window) for p in _UPSTREAM_ELISION_PATTERNS)
 
 
-def _maybe_append_elision_notice(name: str, content: Any) -> Any:
-    """Append the incompleteness notice to untrusted results with elision markers. A multimodal part list (an MCP
+def _maybe_append_elision_notice(content: Any) -> Any:
+    """Append the incompleteness notice to an untrusted result with elision markers. A multimodal part list (an MCP
     result that also carries images) is judged by its first text part, which is where the notice goes."""
-    if not _is_untrusted_tool(name):
-        return content
     if isinstance(content, list):
         idx = next((i for i, item in enumerate(content) if _is_text_item(item)), None)
         if idx is not None and _detect_upstream_elision(content[idx]["text"]):
@@ -530,11 +544,9 @@ def _maybe_append_elision_notice(name: str, content: Any) -> Any:
     return content
 
 
-def _tool_output_risk_metadata(name: str, content: Any) -> Optional[dict[str, Any]]:
+def _tool_output_risk_metadata(content: Any) -> Optional[dict[str, Any]]:
     """Internal-only advisory classification of attacker-controlled output: deterministic
     finding ids, never blocks or redacts, omits the scanned text."""
-    if not _is_untrusted_tool(name):
-        return None
     if isinstance(content, str):
         text_parts = [content]
     elif isinstance(content, list):
@@ -559,13 +571,11 @@ def _neutralize_delimiters(content: str) -> str:
 
 
 def _maybe_wrap_untrusted(name: str, content: Any) -> Any:
-    """Wrap high-risk tool content in untrusted-data delimiters: strings are neutralized and
-    wrapped in exactly one block; text parts of a multimodal list are wrapped individually
-    (outer list rebuilt — compare by value, not ``is``). Unchanged for non-high-risk tools,
-    non-str/list content, or short strings. Deliberately no "already wrapped" fast-path:
-    it would be attacker-forgeable, so harmless re-wrapping is the safe choice."""
-    if not _is_untrusted_tool(name):
-        return content
+    """Wrap untrusted content from tool ``name`` in untrusted-data delimiters: strings are neutralized
+    and wrapped in exactly one block; text parts of a multimodal list are wrapped individually
+    (outer list rebuilt — compare by value, not ``is``). Unchanged for non-str/list content or
+    short strings. Deliberately no "already wrapped" fast-path: it would be attacker-forgeable,
+    so harmless re-wrapping is the safe choice."""
     if isinstance(content, str):
         if len(content) < _UNTRUSTED_WRAP_MIN_CHARS:
             return content
@@ -611,4 +621,5 @@ __all__ = [
     "_should_parallelize_tool_batch",
     "_trajectory_normalize_msg",
     "make_tool_result_message",
+    "untrusted_bridge_entry",
 ]

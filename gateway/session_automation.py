@@ -16,7 +16,7 @@ from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import GateRefusal
 from persistence.core.errors import AuthorityRefusal
-from session_rules.automation import admits_identity, automation_descriptor as _descriptor
+from session_rules.automation import admits_identity, automation_descriptor as _descriptor, encode_completion_identity
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +44,7 @@ def producer_identity(runner, event):
     identity = runner._completion_delivery_identity(event)
     if identity is None:
         raise AuthorityRefusal('invalid_params')
-    return json.dumps(identity, separators=(',', ':'))
+    return encode_completion_identity(identity)
 
 
 def completion_admission(runner, event):
@@ -287,7 +287,7 @@ def _process_completed(runner, authority, owner, event):
         {'type': 'completion', 'session_id': event.get('session_id'), 'started_at': event.get('started_at')})
     if completion is None:
         return False
-    identity = json.dumps(completion, separators=(',', ':'))
+    identity = encode_completion_identity(completion)
     store = authority_persistence(authority)
     if store.admissions.match(session_id=owner, request_id=identity):
         return True

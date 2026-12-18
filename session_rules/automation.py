@@ -251,6 +251,11 @@ def process_completion_identity(process_id: str, started_at: object) -> tuple[st
     return None
 
 
+def encode_completion_identity(identity: tuple) -> str:
+    """The ``request_id`` and batch-member form of a completion identity; readers compare it byte for byte."""
+    return json.dumps(identity, separators=(',', ':'))
+
+
 def admits_identity(payload: Mapping[str, Any], identity: str) -> bool:
     descriptor = automation_descriptor(payload)
     if not isinstance(descriptor, Mapping):

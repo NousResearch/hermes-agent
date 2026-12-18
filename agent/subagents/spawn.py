@@ -377,6 +377,11 @@ def _build_child_agent(
         from agent.subagents.sessions import SUBAGENT_ID_KEY
         child._session_init_model_config["_delegate_from"] = parent_sid
         child._session_init_model_config[SUBAGENT_ID_KEY] = subagent_id
+    # A Desktop worker inherits the parent's in-app Browser tools: hand it the session's Browser bridge
+    # too. Each call carries the worker's own lane (child_run enters preview_lane_scope), so the window
+    # keeps every worker in its own tab and parallel workers never act in each other's.
+    for attr in ("read_preview_callback", "drive_preview_callback"):
+        setattr(child, attr, getattr(parent_agent, attr, None))
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets),

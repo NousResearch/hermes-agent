@@ -32486,6 +32486,18 @@
               }
             ],
             "default": null
+          },
+          "lane": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lane"
           }
         },
         "required": [
@@ -32520,12 +32532,74 @@
             "default": "",
             "title": "Label",
             "type": "string"
+          },
+          "lane": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lane"
           }
         },
         "required": [
           "url"
         ],
         "title": "PreviewOpenPayload",
+        "type": "object"
+      },
+      "PreviewReadRequestParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count"
+          },
+          "lane": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lane"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "PreviewReadRequestParams",
         "type": "object"
       },
       "PreviewRestartParams": {
@@ -55695,7 +55769,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/ReadRangeRequestParams"
+            "$ref": "#/components/schemas/PreviewReadRequestParams"
           }
         }
       ],

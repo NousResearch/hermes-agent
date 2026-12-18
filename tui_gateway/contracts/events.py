@@ -772,6 +772,8 @@ class PreviewOpenPayload(Payload):
 
     url: str
     label: str = ""
+    # The delegated worker that opened it (runtime-assigned): the page becomes that worker's own tab.
+    lane: str | None = None
 
 
 class PreviewClosePayload(Payload):

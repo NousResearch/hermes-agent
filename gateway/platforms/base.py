@@ -1403,12 +1403,12 @@ class CachedMedia:
     kind: str                 # "image" | "video" | "audio" | "document"
     display_name: str         # human-readable name for transcript notes
 
-    def context_note(self, *, prefix: str = "", guidance: str = "") -> str:
-        """Keep the host path for re-homing, but offer tools only with a readable path."""
+    def context_note(self, *, replied_to: bool = False, guidance: str = "") -> str:
+        """Reply annotations keep the original URL until rehome_inbound_media rewrites both."""
         from terminal_backends.credential_files import to_agent_visible_cache_path
         path = to_agent_visible_cache_path(self.path)
-        location = f"saved at: {path}" if path else "unavailable in this sandbox"
-        return f"[{prefix}{self.kind} '{self.display_name}' {location}]" + (guidance if path else "")
+        location = f"saved at: {self.path if replied_to else path}" if path else "unavailable in this sandbox"
+        return f"[{'Replied-to ' if replied_to else ''}{self.kind} '{self.display_name}' {location}]" + (guidance if path else "")
 
 
 # MIME -> extension reverse lookup; FIRST match across image, video, document tables wins

@@ -46,6 +46,8 @@ async def test_telegram_note(tmp_path, backend, kind, monkeypatch):
         await adapter._cache_replied_media(SimpleNamespace(reply_to_message=object()), event)
         text = await runner._prepare_inbound_message_text(event=event, source=source, history=[])
         assert text and 'Replied-to' in text
+        if backend != 'session':
+            assert f"[Replied-to document 'file' saved at: {path}]" in text
     else:
         await adapter._cache_observed_media(SimpleNamespace(), event)
         text = event.text

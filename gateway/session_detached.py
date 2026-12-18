@@ -17,7 +17,7 @@ replies reach its viewers only, never the chat, which now gets only its new conv
   session's does: its sends publish nothing, viewers read the canonical event stream.
 
 The key carries no platform slot, so a reader that parses a chat out of a session key
-(``gateway.run._parse_session_key``) finds none and delivers nowhere. Its turns bind the session
+(``gateway.session.parse_session_key``) finds none and delivers nowhere. Its turns bind the session
 variables a Desktop session's turn binds (``session_env_source``), so a reminder, a kanban subscription
 or a ``send_message`` it starts names the app, never the chat. The chat naming the conversation again
 (``/resume``) moves it back onto the chat's route (``SessionAuthority.name_lane``).

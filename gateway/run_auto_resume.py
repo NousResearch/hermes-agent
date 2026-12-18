@@ -23,10 +23,10 @@ TICK_SECONDS = 15
 
 def _session_route(unit: dict[str, Any]) -> dict[str, str]:
     """``set_session_vars`` kwargs that route a completion back to the parent conversation (its ledger row)."""
-    from gateway.run import _parse_session_key
+    from gateway.session import parse_session_key
     task = unit.get("task") or {}
     key = str(unit.get("origin_session") or "")
-    parsed = _parse_session_key(key) or {}
+    parsed = parse_session_key(key) or {}
     # An api_server parent is addressed by its raw session id (what ``_current_origin_session_id`` reads back).
     chat_id = str(unit.get("origin_session_id") or "") or parsed.get("chat_id", "")
     return {

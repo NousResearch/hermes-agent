@@ -192,8 +192,10 @@ def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]]) -> None:
         return
     patch = {USAGE_ANCHOR_MODEL_CONFIG_KEY: _serialize(anchor)}
     route = {key: getattr(agent, key, None) for key in ("model", "provider", "base_url")}
-    # Only beside a provider reading: a clear (compaction, rewind) leaves the row as it was.
-    if anchor is not None and all(isinstance(value, str) for value in route.values()) and route["model"]:
+    # Only beside a new provider reading: a clear (compaction, rewind) or a prompt-only rewrite of an earlier
+    # reading (possibly after a fallback switched the route) leaves the row as it was.
+    measured = anchor is not None and not anchor.get("prompt_only")
+    if measured and all(isinstance(value, str) for value in route.values()) and route["model"]:
         if window := _known_window(agent):
             route["context_length"] = window
         patch[CONTEXT_ROUTE_MODEL_CONFIG_KEY] = route

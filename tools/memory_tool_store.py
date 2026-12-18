@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.memory_provenance import LINEAGE_KEY, record_committed_write
 from utils import atomic_write_text
 from approval.threat_patterns import first_threat_message as _first_threat_message
 
@@ -383,6 +384,7 @@ class MemoryStore:
                     return _drift_error(path, self._drift_backup(target, raw))
                 return result
             extra_fields = dict(result[2]) if len(result) > 2 else {}
+            lineage = extra_fields.pop(LINEAGE_KEY, None)  # provenance only, never in the tool result
             # An oversized entry is either free text appended without a delimiter or an entry written before the limit was lowered. Pruning is the way
             # back under a lowered limit, so a write that only deletes entries proceeds; one that
             # drops an oversized entry keeps the snapshot first, as it may hold appended text.
@@ -400,6 +402,10 @@ class MemoryStore:
 
             mkdir_under_hermes_home(path.parent)
             self._write_file(path, result[0])
+            try:
+                record_committed_write(path, before, result[0], lineage)
+            except (OSError, ValueError) as exc:  # the write landed; a lost source note must not undo it
+                logger.warning("Could not record the source of a %s write: %s", path.name, exc)
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:
@@ -415,7 +421,7 @@ class MemoryStore:
                 return self._success_response(target, "Entry already exists (no duplicate added).")
             if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
                 return self._add_overflow(target, content, limit)
-            return entries + [content], "Entry added."
+            return entries + [content], "Entry added.", {LINEAGE_KEY: {content: None}}
         # Append-only: skip the drift guard (appending never clobbers foreign
         # content) but still refuse a failed read — add rewrites the WHOLE file.
         return self._mutate(target, _add, skip_drift=True)
@@ -466,7 +472,7 @@ class MemoryStore:
                     f"text, or 'remove' other stale or less important entries to make room "
                     f"(see current_entries below), then retry — all in this turn."))
             return patched, "Entry patched.", {
-                "patched_entry_before": before, "patched_entry_after": after}
+                "patched_entry_before": before, "patched_entry_after": after, LINEAGE_KEY: {after: before}}
         return self._mutate(target, _apply)
 
     def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None) -> dict[str, Any]:
@@ -516,24 +522,29 @@ class MemoryStore:
                     f"Replacement {_over_limit(new_total, limit)}. Shorten the new content, or retry as ONE "
                     f"'operations' batch with this replace plus removes/shortenings of other stale entries "
                     f"(see current_entries below) — the limit is checked only on the batch result."))
-            return replaced, "Entry replaced.", {"replaced_entry": entries[idx]}
+            return replaced, "Entry replaced.", {"replaced_entry": entries[idx],
+                                                 LINEAGE_KEY: {new_content: entries[idx]}}
         return self._mutate(target, _apply)
 
     @staticmethod
-    def _apply_batch_op(working: list[str], act: str, content: str, old_text: str, pos: str,
-                        matched_entry: Optional[str] = None) -> tuple[Optional[str], Any, str, Optional[str]]:
+    def _apply_batch_op(working: list[str], roots: list[Optional[str]], act: str, content: str, old_text: str,
+                        pos: str, matched_entry: Optional[str] = None) -> tuple[Optional[str], Any, str, Optional[str]]:
         """Apply one batch op to *working*; return ``(error message, previous content, failure class,
         patched entry)`` — on a zero-match error the second value is that op's ``closest_entries``
         instead, and the fourth is the entry a patch produced (None for every other op).
         Previous content is captured before each replace/remove, under the store lock.
         It is published only after the entire batch has been validated and persisted.
         A staged op's *matched_entry* selects exactly that entry, as in ``_locate``.
+        *roots* runs parallel to *working*: the pre-batch entry each slot descends from (None:
+        added by this batch). It moves with the slot, never looked up by text, because a patch
+        can briefly make two entries equal and text would then hand one the other's history.
         """
         if act == "add":
             if not content:
                 return f"{pos}: content is required.", None, "missing_content", None
             if content not in working:  # idempotent -- skip duplicate, don't fail the batch
                 working.append(content)
+                roots.append(None)  # new even if the batch removed this very text
             return None, None, "none", None
         if act not in ("replace", "remove", "patch"):
             return f"{pos}: unknown action. Use add, patch, or remove.", None, "invalid_args", None
@@ -560,6 +571,8 @@ class MemoryStore:
         previous_content = working[idx]
         if act != "patch":
             working[idx:idx + 1] = [content] if act == "replace" else []
+            if act == "remove":
+                del roots[idx]
             return None, previous_content, "none", None
         patched, message, failure_class = _patch_entry(previous_content, old_text, content)
         if patched is None:
@@ -598,13 +611,14 @@ class MemoryStore:
             working = list(entries)  # only committed if the whole batch validates
             matched = []  # per op, the entry a replace/patch/remove selected (None for add)
             produced = {}  # 1-based op index -> the entry a patch produced
+            roots: list[Optional[str]] = list(entries)  # per working slot: its pre-batch entry (None: added)
             for i, op in enumerate(ops):
                 act = str(op.get("action") or "")
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
                     content, old_text = content.strip(), old_text.strip()
                 msg, previous_content, failure_class, after = self._apply_batch_op(
-                    working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
+                    working, roots, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
                     op.get("matched_entry"))
                 if msg:  # a failed op's second value is its closest_entries (or None)
                     return self._batch_failure(target, msg, failure_class, closest_entries=previous_content)
@@ -651,6 +665,7 @@ class MemoryStore:
                 replaced_fields["patched_entries_after"] = produced
             if removed:
                 replaced_fields["removed_entries"] = removed
+            replaced_fields[LINEAGE_KEY] = {e: r for e, r in zip(working, roots) if r != e}
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
         return self._mutate(target, _apply, skip_drift=not commit)
 

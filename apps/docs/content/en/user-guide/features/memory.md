@@ -280,6 +280,18 @@ Beyond viewing, the journey is also where you **prune and correct** what Hermes 
 
 The same `list` / `delete <id>` / `edit <id>` subcommands work from the in-chat `/journey` command on the CLI, and the desktop panel offers edit/delete on nodes directly.
 
+### Where a memory came from
+
+When the agent saves a memory, Hermes notes where it was saved from: the chat, and any files the agent read with `read_file` in that same turn. In the desktop memory graph, right-click a memory and choose **Where this came from…** to see file names and availability. Choose **View chat** to read the original chat without leaving the graph. This read-only view shows up to the latest 200 messages from that chat, not its continuations.
+
+- **Links, not copies.** The note sits beside the memory file (`MEMORY.md.sources.json`, `USER.md.sources.json` in `memories/`) and records the chat ID, file paths and where the files were read, never their contents.
+- **Checked when you open it.** A chat you deleted, or a file that was removed or can no longer be read, shows as unavailable. For remote files, Hermes shows that availability was not checked rather than looking for a file with the same name on this computer.
+- **Edits keep history.** Editing a memory (by the agent or in the memory graph) attributes the new text to that edit and lists the earlier version's sources under *Earlier versions*. Deleting a memory drops its note.
+- **Older memories stay unattributed.** Entries saved before this existed, added by hand, or imported show "No source was recorded" rather than a guess.
+- Files read in the turn are what the agent had in front of it when it saved, not proof that the memory came from that file.
+
+The same data is in the `source` field of `GET /api/learning/node?id=<node>` and the `learning.detail` RPC.
+
 ## Configuration
 
 ```yaml

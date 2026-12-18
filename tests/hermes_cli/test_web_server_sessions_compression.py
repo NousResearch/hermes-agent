@@ -159,3 +159,35 @@ class TestBulkDeleteCompressionChain(_SessionsCompressionEndpoints):
                 assert session_row(db, kept) is not None, kept
         finally:
             db.close()
+
+
+class TestExactSessionMessages(_SessionsCompressionEndpoints):
+    """``GET /api/sessions/{id}/messages?exact=true``: the cited chat itself (Memory Graph sources)."""
+
+    def test_exact_read_stays_on_the_named_chat(self):
+        """A memory saved in a chat that later compressed must show THAT chat's messages, not the
+        continuation the normal resume read follows to; and only by its full id, never a prefix."""
+        from persistence_assembly import open_persistence, profile_scope
+
+        db = open_persistence(profile_scope())
+        try:
+            seed_session(db, "cited-root", "cli")
+            seed_messages(db, "cited-root", {"role": "user", "content": "office is in porto"})
+            db.sessions.end("cited-root", "compression")
+            seed_session(db, "cited-tip", "cli", parent_session_id="cited-root")
+            seed_messages(db, "cited-tip", {"role": "user", "content": "later talk"})
+        finally:
+            db.close()
+
+        def contents(url):
+            body = self.auth_client.get(url).json()
+            return body, [m["content"] for m in body["messages"]]
+
+        exact, exact_text = contents("/api/sessions/cited-root/messages?exact=true&include_compacted=true")
+        assert exact["exact"] is True and exact["session_id"] == "cited-root"
+        assert exact_text == ["office is in porto"]
+
+        followed, followed_text = contents("/api/sessions/cited-root/messages?include_compacted=true")
+        assert "exact" not in followed and "later talk" in followed_text
+
+        assert self.auth_client.get("/api/sessions/cited-ro/messages?exact=true").status_code == 404

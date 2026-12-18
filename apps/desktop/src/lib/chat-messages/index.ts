@@ -25,6 +25,8 @@ export {
 } from './parts'
 export type { UnspokenTurnSpeech } from './parts'
 export { parsePluginCard } from './plugin-card'
+export { publicTranscriptTurns } from './public-turns'
+export type { PublicTurn } from './public-turns'
 export {
   branchGroupForUser,
   isLocalSystemNotice,

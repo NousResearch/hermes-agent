@@ -17,6 +17,36 @@ import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  memorySource: {
+    menuItem: '查看來源…',
+    title: '這則記憶的來源',
+    savedInChat: '在聊天中儲存',
+    savedByReview: '由聊天的背景回顧儲存',
+    editedInJourney: '你在記憶圖譜中編輯',
+    unrecorded: '未記錄來源',
+    unattributed: '這則記憶沒有記錄來源。它儲存於 Hermes 開始記錄來源之前，或是在聊天之外新增的。',
+    unsupported: '此 Hermes 後端不記錄記憶的來源。請更新 Hermes 以查看來源。',
+    chat: '聊天',
+    untitledChat: '未命名聊天',
+    file: '該輪讀取的檔案',
+    viewChat: '檢視聊天',
+    back: '返回',
+    loadingChat: '正在載入聊天…',
+    readOnlyNote: '僅顯示這則聊天本身（唯讀），不顯示之後的接續。',
+    roleUser: '你',
+    roleAssistant: 'Hermes',
+    chatGone: '這則聊天已無法使用。',
+    exactUnsupported: '此 Hermes 後端無法以唯讀方式顯示單則聊天。請更新 Hermes 後檢視。',
+    unavailableDeleted: '無法使用：聊天已刪除',
+    unavailableMissing: '無法使用：檔案已不存在',
+    unavailableRemote: '遠端檔案：未檢查是否可用',
+    unavailableNoAccess: '無法使用：沒有讀取該檔案的權限',
+    unavailableUnreadable: '無法使用：無法讀取聊天記錄',
+    noSources: '此版本未連結任何聊天或檔案。',
+    earlierVersions: '較早版本',
+    note: 'Hermes 保存的是指向來源的連結，而不是副本。已刪除的聊天或已移除的檔案會顯示為無法使用。',
+    loadFailed: '無法載入這則記憶的來源'
+  },
   githubPrLink: {
     stateMerged: '已合併',
     stateOpen: '開放',

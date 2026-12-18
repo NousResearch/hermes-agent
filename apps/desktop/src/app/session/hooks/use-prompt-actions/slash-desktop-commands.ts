@@ -1,5 +1,5 @@
 import { runtimeTranslations } from '@/i18n/runtime'
-import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
+import { publicTranscriptTurns, toChatMessages } from '@/lib/chat-messages'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { openCommandPalette } from '@/store/command-palette'
 import { $displayTimestamps, setDisplayTimestampsWindowOverride } from '@/store/display-timestamps'
@@ -279,16 +279,10 @@ function yamlLines(value: unknown, indent = '', path = ''): string[] {
 export function formatHistory(rows: SessionMessage[]): string {
   const t = copy()
 
-  const turns = toChatMessages(rows).flatMap(message => {
-    const text = chatMessageText(message).trim()
-
-    if (message.hidden || !text || (message.role !== 'user' && message.role !== 'assistant')) {
-      return []
-    }
-
+  const turns = publicTranscriptTurns(rows).map(({ role, text }) => {
     const clipped = text.length > HISTORY_PREVIEW ? `${text.slice(0, HISTORY_PREVIEW)}…` : text
 
-    return [`${message.role === 'user' ? t.historyYou : t.historyHermes}: ${clipped}`]
+    return `${role === 'user' ? t.historyYou : t.historyHermes}: ${clipped}`
   })
 
   return turns.length ? [t.historyHeader(String(turns.length)), ...turns].join('\n') : t.historyEmpty

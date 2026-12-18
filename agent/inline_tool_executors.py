@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from agent.memory_provenance import attributed_to, source_from_turn
 from agent.prompt_cache_scope import conversation_id
 from tools.arg_coercion import coerce_tool_args
 from tools.arg_validation import call_with_arg_checks
@@ -173,14 +174,19 @@ def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:
 
 
 def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
-    result = _call_tool(
-        "tools.memory_tool", "memory_tool", args,
-        (
-            ("action", "action"), ("target", "target"), ("content", "content"),
-            ("old_text", "old_text"), ("new_text", "new_text"), ("operations", "operations"),
-        ),
-        store=agent._memory_store,
-    )
+    # The chat and the files read this turn are what a committed write was saved from.
+    source = source_from_turn(origin=getattr(agent, "_memory_write_origin", "assistant_tool"),
+                              session_id=getattr(agent, "session_id", ""), messages=getattr(ctx, "messages", None),
+                              task_id=getattr(ctx, "effective_task_id", "default"))
+    with attributed_to(source):
+        result = _call_tool(
+            "tools.memory_tool", "memory_tool", args,
+            (
+                ("action", "action"), ("target", "target"), ("content", "content"),
+                ("old_text", "old_text"), ("new_text", "new_text"), ("operations", "operations"),
+            ),
+            store=agent._memory_store,
+        )
     # Mirror built-in memory writes to external providers; gating lives in
     # MemoryManager.notify_memory_tool_write.
     if agent._memory_manager:

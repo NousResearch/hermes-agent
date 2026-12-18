@@ -16,6 +16,36 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  memorySource: {
+    menuItem: 'مصدر هذه الذكرى…',
+    title: 'من أين جاءت هذه الذكرى',
+    savedInChat: 'حُفظت في محادثة',
+    savedByReview: 'حفظتها مراجعة خلفية لمحادثة',
+    editedInJourney: 'عدّلتها أنت في خريطة الذاكرة',
+    unrecorded: 'لم يُسجَّل مصدر',
+    unattributed: 'لم يُسجَّل مصدر لهذه الذكرى. حُفظت قبل أن يبدأ Hermes بتسجيل المصادر، أو أُضيفت خارج محادثة.',
+    unsupported: 'لا تسجّل خلفية Hermes هذه مصادر الذكريات. حدّث Hermes لرؤية المصادر.',
+    chat: 'محادثة',
+    untitledChat: 'محادثة بلا عنوان',
+    file: 'ملف قُرئ في تلك الجولة',
+    viewChat: 'عرض المحادثة',
+    back: 'رجوع',
+    loadingChat: 'جارٍ تحميل المحادثة…',
+    readOnlyNote: 'هذه المحادثة نفسها، للقراءة فقط. لا تُعرض المتابعات اللاحقة.',
+    roleUser: 'أنت',
+    roleAssistant: 'Hermes',
+    chatGone: 'لم تعد هذه المحادثة متاحة.',
+    exactUnsupported: 'لا يمكن لخادم Hermes هذا عرض محادثة واحدة للقراءة فقط. حدّث Hermes لعرضها.',
+    unavailableDeleted: 'غير متاح: حُذفت المحادثة',
+    unavailableMissing: 'غير متاح: الملف لم يعد موجودًا',
+    unavailableRemote: 'ملف بعيد: لم يتم التحقق من توفره',
+    unavailableNoAccess: 'غير متاح: لا إذن لقراءة الملف',
+    unavailableUnreadable: 'غير متاح: تعذّرت قراءة سجل المحادثات',
+    noSources: 'لا ترتبط أي محادثة أو ملف بهذه النسخة.',
+    earlierVersions: 'النسخ السابقة',
+    note: 'يحتفظ Hermes برابط لكل مصدر لا بنسخة منه. تظهر المحادثة المحذوفة أو الملف المُزال على أنها غير متاحة.',
+    loadFailed: 'تعذّر تحميل مصدر هذه الذكرى'
+  },
   githubPrLink: {
     stateMerged: 'مدموج',
     stateOpen: 'مفتوح',

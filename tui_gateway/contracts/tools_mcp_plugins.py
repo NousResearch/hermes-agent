@@ -350,6 +350,9 @@ class LearningDetailResult(LearningMutationResult):
     id: str | None = None
     label: str | None = None
     content: str | None = None
+    # Memory only: ``agent.memory_provenance.describe_source`` — the recorded chat/file
+    # references, each checked for access when the detail is read (never their contents).
+    source: dict[str, JsonValue] | None = None
 
 
 method("learning.detail", params=LearningNodeParams, result=LearningDetailResult,

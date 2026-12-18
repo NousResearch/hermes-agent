@@ -96,6 +96,28 @@ describe('StarMap context menu ownership', () => {
     expect($contextMenu.get()).toBeNull()
   })
 
+  it('offers no node actions on an imported map, whose ids would name local nodes', async () => {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+
+    const { container } = render(
+      <MemoryRouter>
+        <AppContextMenu />
+        <StarMap graph={graph} imported />
+      </MemoryRouter>
+    )
+
+    const canvas = container.querySelector('canvas')!
+
+    await waitFor(() => expect(canvas.style.width).toBe('400px'))
+    fireEvent.contextMenu(canvas, { clientX: 200, clientY: 165 })
+
+    expect(await screen.findByText('Settings')).toBeTruthy()
+    expect(screen.queryByText('Edit skill…')).toBeNull()
+  })
+
   it('keeps the shell fallback on empty starfield', async () => {
     vi.stubGlobal('ResizeObserver', TestResizeObserver)
     vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)

@@ -16,6 +16,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+from agent.memory_provenance import LINEAGE_KEY, WriteSource, attributed_to, describe_source
+
 _MEMORY_FILES = {"memory": "MEMORY.md", "profile": "USER.md"}
 _STORE_TARGETS = {"memory": "memory", "profile": "user"}  # journey source -> MemoryStore target
 
@@ -104,6 +106,10 @@ def _mutate_memory(node_id: str, replacement: str | None) -> dict[str, Any]:
         text = chunks[local].strip()
         if text not in entries:
             return {"success": False, "error": "memory node id is stale — refresh the graph"}
+        if replacement == text:
+            return {"success": True, "message": "memory unchanged"}
+        if replacement in entries:
+            return {"success": False, "error": "That fact already exists. Edit it directly or choose different text."}
         idx = entries.index(text)
         new_entries = entries[:idx] + ([] if replacement is None else [replacement]) + entries[idx + 1:]
         # Same cap the memory tool enforces on replace (never on remove: deleting is how a file
@@ -111,12 +117,15 @@ def _mutate_memory(node_id: str, replacement: str | None) -> dict[str, Any]:
         if replacement is not None and (total := len(ENTRY_DELIMITER.join(new_entries))) > limit:
             return _error(f"Replacement would put memory at {total:,}/{limit:,} chars. Shorten the new content.",
                           "over_budget")
-        return new_entries, message
+        return new_entries, message, ({} if replacement is None else {LINEAGE_KEY: {replacement: text}})
 
-    result = load_on_disk_store()._mutate(_STORE_TARGETS[source], _apply)
+    # A Journey edit is the user's own change: the edited version is attributed to it, and the
+    # version it replaced keeps its sources as history.
+    with attributed_to(WriteSource(origin="journey_edit") if replacement is not None else None):
+        result = load_on_disk_store()._mutate(_STORE_TARGETS[source], _apply)
     if not result.get("success"):
         return {"ok": False, "message": result.get("error", f"{name} write failed")}
-    return {"ok": True, "message": message}
+    return {"ok": True, "message": result.get("message", message)}
 
 
 def _clear_skill_cache() -> None:
@@ -143,9 +152,11 @@ def node_detail(node_id: str) -> dict[str, Any]:
 
 
 def _memory_detail(node_id: str) -> dict[str, Any]:
-    _, chunks, local = _locate_memory(node_id)
+    path, chunks, local = _locate_memory(node_id)
     body = chunks[local].strip()
-    return {"ok": True, "kind": "memory", "id": node_id, "label": body.splitlines()[0][:80], "content": body}
+    return {"ok": True, "kind": "memory", "id": node_id, "label": body.splitlines()[0][:80], "content": body,
+            # Where it came from, with each chat/file checked for access now (never its contents).
+            "source": describe_source(path, body)}
 
 
 def _skill_detail(node_id: str) -> dict[str, Any]:

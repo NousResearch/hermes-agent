@@ -16,6 +16,7 @@ vi.mock('@/hermes', () => ({
 vi.mock('@/store/notifications', () => ({ notifyError: vi.fn() }))
 vi.mock('@/store/starmap', () => ({ evictStarmapNode: vi.fn(), loadStarmapGraph: vi.fn() }))
 vi.mock('../hooks/use-on-profile-switch', () => ({ useOnProfileSwitch: vi.fn() }))
+vi.mock('../open-session', () => ({ openSession: vi.fn() }))
 
 const target: NodeMenuTarget = { id: 'memory-1', kind: 'memory', label: 'Test memory', x: 1000, y: 750 }
 

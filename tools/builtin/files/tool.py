@@ -21,6 +21,7 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
+from agent.memory_provenance import note_read
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
@@ -673,6 +674,15 @@ def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     return None
 
 
+def _served_read(path, resolved, task_id, result, file_ops):
+    """Keep provenance separate from the result returned to the model."""
+    try:
+        note_read(path, str(resolved), task_id, result, file_ops)
+    except Exception:
+        logger.debug("memory source read note failed", exc_info=True)
+    return result
+
+
 def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
     """Read a file with pagination and line numbers.
 
@@ -725,7 +735,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
 
         extracted = _read_extracted_document(path, _resolved, offset, limit, task_id, tail=tail)
         if extracted is not None:
-            return extracted
+            return _served_read(path, _resolved, task_id, extracted, _get_file_ops(task_id))
 
         # The extension is a claim, so this message names only the extension;
         # the content-sniffing path names the actual magic-byte type.
@@ -751,7 +761,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         version_before = _file_metadata(resolved_str) if _file_ops_uses_host_paths(file_ops) else None
         if (cached_version is not None and not is_background_review()
                 and version_before == cached_version and content_served_in_generation):
-            return _dedup_stub_or_block(task_data, dedup_key, path)
+            stub = _dedup_stub_or_block(task_data, dedup_key, path)
+            return _served_read(path, resolved_str, task_id, stub, file_ops)
 
         offset, result = settle_tail(file_ops, read_path, tail, offset, limit,
                                      file_ops.read_file(read_path, offset, limit))
@@ -830,7 +841,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                 f"You have read this exact file region {count} times consecutively. "
                 "Use the content returned by this read. "
                 "If you are stuck in a loop, stop reading and proceed with writing or responding.")
-        return json.dumps(result_dict, ensure_ascii=False)
+        return _served_read(path, resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False), file_ops)
     except Exception as e:
         return tool_error(str(e))
 

@@ -994,18 +994,27 @@ async def get_session_messages(
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
     include_compacted: bool = Query(False), inline_images: bool = Query(True),
     tool_preview_chars: _ToolPreviewChars = None,
-    before_cursor: Optional[str] = None):
+    before_cursor: Optional[str] = None,
+    exact: bool = False):
+    """``exact=true`` reads only the named row, by its full id: no prefix match, no
+    continuation or binding follow and no ancestors (a cited chat, not its resume tip)."""
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
     parsed_cursor = _parse_before_cursor(before_cursor, order=order, offset=offset, view=view)
 
     def _read(store):
-        sid = _resolve_session_id(store, session_id)
-        if not sid:
-            return None
-        # Keep the logical owner in responses while reading its current transcript.
-        sid, read_sid = _history_session_id(store, sid, _serving_profile(profile))
+        if exact:
+            row = store.sessions.get(session_id)
+            if row is None or row.profile_name not in (None, _serving_profile(profile)):
+                return None
+            sid = read_sid = session_id
+        else:
+            sid = _resolve_session_id(store, session_id)
+            if not sid:
+                return None
+            # Keep the logical owner in responses while reading its current transcript.
+            sid, read_sid = _history_session_id(store, sid, _serving_profile(profile))
         # Always page (an omitted limit used to load whole transcripts). Explicit
         # pagination anchors at the start; the default view is the latest page.
         default_page = limit is None and parsed_cursor is None
@@ -1019,7 +1028,7 @@ async def get_session_messages(
         # (#51058).
         page = store.messages.read_transcript_page(read_sid, TranscriptRead(
             view=view, limit=_limit, offset=offset, latest=latest_page,
-            before_cursor=parsed_cursor, include_lineage=True,
+            before_cursor=parsed_cursor, include_lineage=not exact,
             tool_preview_chars=tool_preview_chars))
         return sid, _limit, latest_page, [row.as_wire_row() for row in page.rows], page.has_more, page.next_cursor
 
@@ -1049,6 +1058,8 @@ async def get_session_messages(
         "profile": _serving_profile(profile),
         "messages": projected_messages,
         "pagination": pagination,
+        # Echoed so a client can tell an exact read from an older server that ignored the flag.
+        **({"exact": True} if exact else {}),
     }
 
 

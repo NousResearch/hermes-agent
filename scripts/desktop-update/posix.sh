@@ -316,6 +316,15 @@ trap 'on_signal HUP' HUP
 trap 'on_signal INT' INT
 trap 'on_signal QUIT' QUIT
 trap 'on_signal TERM' TERM
+# A TERM/HUP that reached the daemonize wrapper's Bash before these traps
+# existed was absorbed by its placeholder trap (HANDOFF_EARLY_SIGNAL, set only
+# there). Leave the breadcrumb on_signal would have written, and count that TERM
+# as the one teardown TERM on_signal ignores: a later TERM must still stop us.
+if [ -n "${HANDOFF_EARLY_SIGNAL:-}" ]; then
+  log "SIGNAL: $HANDOFF_EARLY_SIGNAL absorbed during hand-off startup pid=$$ ppid=$PPID"
+  [ "$HANDOFF_EARLY_SIGNAL" != TERM ] || TERM_TEARDOWN_IGNORED=1
+  HANDOFF_EARLY_SIGNAL=""
+fi
 
 # ── shim ────────────────────────────────────────────────────────────────────
 json_escape() { # JSON string escape: \ " \n \r \t, every other control char (< 0x20) as \u00XX
@@ -1023,16 +1032,38 @@ if [ "$HANDOFF_DAEMONIZED" -ne 1 ]; then
   # as a flag. Appending here previously left HANDOFF_DAEMONIZED unset on
   # every re-exec, causing this block to re-fire forever (self-exec loop,
   # unbounded argv growth) whenever relaunch args were present.
-  # nohup leaves SIGHUP ignored, and an ignored-at-entry signal can never be
-  # re-trapped by bash, so every child (hermes update, gateways it starts, the
-  # relaunched app) inherited it. The daemon has no terminal after setsid:
-  # restore the default before exec.
+  #
+  # Electron's quit teardown TERMs this launcher's whole process group, and
+  # the wrapper below is still in it while its interpreter starts, so the
+  # launcher hands it TERM/HUP already ignored: SIG_IGN is the only
+  # disposition that survives execve and covers the interpreter's own startup.
+  # The wrapper swaps both for caught handlers before setsid(), so a TERM that
+  # reaches the new session as it is created is absorbed rather than fatal,
+  # and caught handlers reset to SIG_DFL across execve, which lets Bash own
+  # the traps posix.sh installs (an ignored-at-entry signal can never be
+  # re-trapped). nohup's own SIGHUP ignore is replaced the same way.
+  trap '' TERM HUP
   /usr/bin/nohup /usr/bin/python3 -c '
 import os, signal, sys
 env = os.environ.copy()
+# Caught handlers, unlike SIG_IGN, reset to SIG_DFL across execve, so Bash
+# can install the traps posix.sh owns. Installed before setsid(): a teardown
+# TERM that reaches the new session as it is created is absorbed here.
+def _hold_teardown_signal(_signum, _frame):
+    return None
+signal.signal(signal.SIGTERM, _hold_teardown_signal)
+signal.signal(signal.SIGHUP, _hold_teardown_signal)
 os.setsid()
-signal.signal(signal.SIGHUP, signal.SIG_DFL)
-os.execve("/bin/bash", ["/bin/bash", sys.argv[1], *sys.argv[2:]], env)
+script = sys.argv[1]
+args = sys.argv[2:]
+q = chr(34)
+# Bash traps both signals with its first statement and sources posix.sh in
+# the same shell: a second exec would re-open the window, and the traps
+# posix.sh installs replace these placeholders before any work starts.
+prelude = ("trap " + q + "HANDOFF_EARLY_SIGNAL=TERM" + q + " TERM; "
+           "trap " + q + "HANDOFF_EARLY_SIGNAL=HUP" + q + " HUP; "
+           "script=" + q + "$1" + q + "; shift; . " + q + "$script" + q + " " + q + "$@" + q)
+os.execve("/bin/bash", ["/bin/bash", "-c", prelude, "bash", script, *args], env)
 ' "$SCRIPT_DIR/posix.sh" --daemonized "${ORIGINAL_ARGS[@]}" >/dev/null 2>&1 &
   DAEMON_PID=$!
   # Contract C2: the hand-off has started only once the daemon has claimed

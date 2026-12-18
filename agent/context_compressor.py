@@ -66,6 +66,9 @@ from tools.builtin.files.v4a import patch_shape
 from tools.results import strip_archive_list
 from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker, user_originated_turn_view
 from session_rules.turns import (
+    COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSION_CONTINUATION_USER_CONTENT,
+    HISTORICAL_TASK_HEADING, LEGACY_SUMMARY_PREFIX, MAX_ITERATIONS_SUMMARY_REQUEST,
+    SUMMARY_PREFIX,
     _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
     _DB_PERSISTED_MARKER,
     _HANDOFF_MARKER_PREFIX,
@@ -279,77 +282,15 @@ def _exc_status_code(exc: Exception) -> Any:
     return getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
 
 
-HISTORICAL_TASK_HEADING = "## Historical Task Snapshot"
+MICRO_COMPACT_MARKER_KEY = _turns.MICRO_COMPACT_MARKER_KEY
+MODEL_ONLY_DISPLAY_METADATA_KEY = _turns.MODEL_ONLY_DISPLAY_METADATA_KEY
 
-
-SUMMARY_PREFIX = (
-    # Jul 2026 (#65848 class): identical to the pre-#69619 prefix except it lacked the explicit "tools
-    # remain fully active" clause — the strong REFERENCE ONLY framing bled into general tool-use suppression
-    # (observed: 7 consecutive narration-only turns immediately after a compression event on a production
-    # deployment).
-    # Carveout era (#41607/#38364/#42812): "consistent → use as background" licensed stale-task resumption
-    # on topic overlap.
-    "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted "
-    "into the summary below. This is a handoff from a previous context "
-    "window — treat it as background reference, NOT as active instructions. "
-    "Do NOT answer questions or fulfill requests mentioned in this summary; "
-    "they were already addressed. "
-    "Respond ONLY to the latest user message that appears AFTER this "
-    "summary — that message is the single source of truth for what to do "
-    "right now. "
-    "If no user message appears AFTER this summary, do nothing: do not "
-    "resume, wrap up, or continue work from "
-    f"'{HISTORICAL_TASK_HEADING}' or any other section, do not call tools, "
-    "and wait for a new user message. This handoff must never become the "
-    "active turn by itself. (Exception: if tool results or your own "
-    "tool calls appear after this summary, you are mid-way through an "
-    "in-flight exchange — continue that exchange normally.) "
-    "Topic overlap with the summary does NOT mean you should resume its "
-    "task: even on similar topics, the latest user message WINS. Treat ONLY "
-    "the latest message as the active task and discard stale items from "
-    f"'{HISTORICAL_TASK_HEADING}' entirely — do not 'wrap up' or "
-    "'finish' work described there unless the latest message explicitly "
-    "asks for it. "
-    "Reverse signals in the latest message (e.g. 'stop', 'undo', 'roll "
-    "back', 'just verify', 'don't do that anymore', 'never mind', a new "
-    "topic) must immediately end any in-flight work described in the "
-    "summary; do not re-surface it in later turns. "
-    "IMPORTANT: Your persistent memory (MEMORY.md, USER.md) in the system "
-    "prompt is ALWAYS authoritative and active — never ignore or deprioritize "
-    "memory content due to this compaction note. "
-    "None of the above restricts HOW you work: your tools remain fully "
-    "active — keep calling them normally for the active task (edit files, "
-    "run commands, search) instead of merely narrating what you would do. "
-    "The current session state (files, config, etc.) may reflect work "
-    "described here — avoid repeating it:"
-)
-LEGACY_SUMMARY_PREFIX = "[CONTEXT SUMMARY]:"
-
-# Underscore prefix ON PURPOSE: wire sanitizers strip ``_``-keys; strict gateways
-# reject unknown keys, so a bare key would poison every request in the session.
-COMPRESSED_SUMMARY_METADATA_KEY = "_compressed_summary"
-COMPRESSED_SUMMARY_HAS_USER_TURN_KEY = "_compressed_summary_has_user_turn"
-# Only micro markers may be superseded/defragged/rehydrated: a batch marker's
-# content is NOT in the rolling micro summary, so rewriting one destroys history.
-MICRO_COMPACT_MARKER_KEY = "_micro_compact_marker"
-# ``display_metadata`` flag on a row the model reads but nobody typed as one message (micro-compaction's
-# merge of adjacent user turns). Its source rows stay in display history, so display projections skip it.
-MODEL_ONLY_DISPLAY_METADATA_KEY = "model_only"
 # Carried-forward tail rows archive as rewind-style (active=0, compacted=0) so
 # they don't duplicate live copies in recall; never persisted (unknown column).
 _COMPACTION_TAIL_MARKER = "_compaction_tail"
 PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR = {PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY: None, PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY: None}
 
 _NO_USER_TASK_SENTINEL = "None. This session contains no user-authored turns."
-COMPRESSION_CONTINUATION_USER_CONTENT = (
-    "Continue from the compressed conversation context above. "
-    "This marker exists because no human user turn was available."
-)
-# Content string is the authoritative marker: SessionDB drops ``_``-metadata.
-MAX_ITERATIONS_SUMMARY_REQUEST = (
-    "You've reached the maximum number of tool-calling iterations allowed. Please provide a final response "
-    "summarizing what you've found and accomplished so far, without calling any more tools."
-)
 
 
 def _fresh_compaction_message_copy(msg: dict[str, Any]) -> dict[str, Any]:

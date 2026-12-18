@@ -246,7 +246,7 @@ git tag v1.1.0
 git push --tags
 ```
 
-Recipients who run `hermes profile update research-bot` will pull the latest.
+Recipients who run `hermes profile update research-bot` will pull the latest. Nobody's copy changes until they do: the update first lists every skill, file and scheduled task the new version adds or changes, and applies only if they agree. If you delete the repository, recipients' existing copies keep working; their next update reports that the source is gone and changes nothing.
 
 ### What the repo looks like
 

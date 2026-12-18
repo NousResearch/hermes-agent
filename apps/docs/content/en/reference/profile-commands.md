@@ -448,6 +448,19 @@ directory and re-run.
 `config.yaml` is preserved by default to keep your local overrides.
 Pass `--force-config` to reset it to the distribution's shipped config.
 
+Before anything is written, the update fetches the new version once and
+lists what it would change: the version, each skill or file it adds or
+changes, and each scheduled task it adds (they arrive paused) or changes.
+A changed task you turned on is called out, because its next run uses the
+new version. Answering no leaves your copy as it was; answering yes applies
+exactly the version you previewed. `--yes` prints the same list and applies
+it without asking.
+
+If the source is gone (the author deleted or made the repository private)
+or unreachable, the update says so and changes nothing: your installed copy
+keeps working. Installed copies never change on their own when the author
+publishes or withdraws a version; only `hermes profile update` changes them.
+
 ### `hermes profile info`
 
 ```bash

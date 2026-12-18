@@ -18,12 +18,15 @@ from typing import Any, TypeVar, get_type_hints, overload
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model
 
 from .events import HookContext, ModelOutput, ToolCall, model
+from .services import SetupContext
 
 if sys.version_info >= (3, 14):
     from annotationlib import Format
 
 OutputHandler = Callable[[HookContext, ModelOutput], str | None]
 _F = TypeVar("_F", bound=Callable[..., object])
+Setup = Callable[[SetupContext], Callable[[], None] | None]
+_Setup = TypeVar("_Setup", bound=Setup)
 _Output = TypeVar("_Output", bound=OutputHandler)
 
 
@@ -176,6 +179,37 @@ class Plugin:
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
         self._outputs: list[OutputHandler] = []
+        self._setup: Setup | None = None
+
+    def include(self, group: "Plugin") -> None:
+        """Copy a feature's declarations in order. Only the root plugin owns setup."""
+        if group is self or group._setup is not None:
+            raise ValueError("Include a separate feature group without setup")
+        duplicate = self._tools.keys() & group._tools.keys()
+        if duplicate:
+            raise ValueError(f"Duplicate tools: {sorted(duplicate)}")
+        if any(fn in self._outputs for fn in group._outputs):
+            raise ValueError("Duplicate model.output handler")
+        self._tools.update(group._tools)
+        self._outputs.extend(group._outputs)
+
+    def setup(self, fn: _Setup) -> _Setup:
+        """Run once at profile activation. Return optional cleanup for orderly unload."""
+        if self._setup is not None:
+            raise ValueError("Only one setup function is allowed per plugin")
+        name, fields = _parameters(fn)
+        if len(fields) != 1 or fields[0].annotation not in (
+            Parameter.empty,
+            SetupContext,
+        ):
+            raise TypeError(f"{name}: setup expects (ctx: SetupContext)")
+        signature(fn).bind(None)
+        self._setup = fn
+        return fn
+
+    @property
+    def initializer(self) -> Setup | None:
+        return self._setup
 
     @property
     def tools(self) -> tuple[Tool, ...]:
@@ -228,6 +262,14 @@ class Plugin:
             return fn
 
         return subscribe
+
+    def owns(self, callback: Callable[..., object]) -> bool:
+        """Whether this callback is already part of the declaration."""
+        return (
+            self._setup is callback
+            or any(t.function is callback for t in self._tools.values())
+            or any(fn is callback for fn in self._outputs)
+        )
 
     def declarations(self) -> dict[str, list[str]]:
         """Names to publish with the package, independent of current availability."""

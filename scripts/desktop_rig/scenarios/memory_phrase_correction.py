@@ -65,7 +65,7 @@ def write_memories(leg, *entries) -> None:
 
 
 def read_memories(leg) -> list:
-    return [e.strip() for e in memory_file(leg).read_text(encoding="utf-8").split(DELIM) if e.strip()]
+    return [e.strip() for e in memory_file(leg).read_text(encoding="utf-8-sig").split(DELIM) if e.strip()]
 
 
 def double_click_word(leg, checks, word: str, nth: int = 0) -> None:
@@ -108,7 +108,7 @@ def run(leg):
         checks.finish()
         if video:
             concat = leg.stop_video()
-            frames = sum(1 for line in concat.read_text(encoding="utf-8").splitlines() if line.startswith("file "))
+            frames = sum(1 for line in concat.read_text(encoding="utf-8-sig").splitlines() if line.startswith("file "))
             leg.record("video_frames", frames)
             if frames == 0:
                 raise RuntimeError(f"[{leg.name}] the recording has no frames")

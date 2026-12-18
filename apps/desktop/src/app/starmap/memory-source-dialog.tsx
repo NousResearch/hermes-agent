@@ -324,30 +324,30 @@ export function MemorySourceDialog({ onClose, onCorrected, view: opened }: Memor
         </DialogHeader>
         {transcript ? (
           <TranscriptPanel copy={copy} onBack={back} state={transcript} />
-        ) : !source ? (
-          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
-            <p className="text-sm text-muted-foreground">{copy.unsupported}</p>
-            {correction}
-          </div>
-        ) : source.attributed ? (
-          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
-            <VersionBlock copy={copy} onViewChat={ref => void viewChat(ref)} version={source} />
-            {source.history.length ? (
-              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 border-t border-border/60 pt-3">
-                <div className="text-[0.68rem] uppercase tracking-wide text-muted-foreground">
-                  {copy.earlierVersions}
-                </div>
-                {source.history.map((version, i) => (
-                  <VersionBlock copy={copy} key={i} onViewChat={ref => void viewChat(ref)} version={version} />
-                ))}
-              </div>
-            ) : null}
-            <p className="text-xs text-muted-foreground">{copy.note}</p>
-            {correction}
-          </div>
         ) : (
+          // One stable parent for the correction: a save changes the source branch above it
+          // (unrecorded -> edited by you), and a remount there would drop its saved notice.
           <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
-            <p className="text-sm text-muted-foreground">{copy.unattributed}</p>
+            {!source ? (
+              <p className="text-sm text-muted-foreground">{copy.unsupported}</p>
+            ) : source.attributed ? (
+              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
+                <VersionBlock copy={copy} onViewChat={ref => void viewChat(ref)} version={source} />
+                {source.history.length ? (
+                  <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 border-t border-border/60 pt-3">
+                    <div className="text-[0.68rem] uppercase tracking-wide text-muted-foreground">
+                      {copy.earlierVersions}
+                    </div>
+                    {source.history.map((version, i) => (
+                      <VersionBlock copy={copy} key={i} onViewChat={ref => void viewChat(ref)} version={version} />
+                    ))}
+                  </div>
+                ) : null}
+                <p className="text-xs text-muted-foreground">{copy.note}</p>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">{copy.unattributed}</p>
+            )}
             {correction}
           </div>
         )}

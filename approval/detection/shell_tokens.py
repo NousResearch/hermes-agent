@@ -9,6 +9,16 @@ from approval.detection.parser_budget import _scan_shell
 
 # Wholly single-quoted operand, allowing \' / "'" apostrophe joins (as expand_ansi_c_quotes emits).
 _INERT_SINGLE_QUOTED_RE = re.compile(r"(?:'[^']*'|\\'|\"'\")+")
+# cmd and PowerShell take a backslash literally, and ssh hands its text to a remote shell that may be
+# either. Matched with quotes removed and backslashes both dropped and turned into `/`, so `c\md`,
+# `"cmd"` and `C:\Windows\System32\cmd.exe` count.
+_LITERAL_BACKSLASH_SHELL_RE = re.compile(r"(?i)(?<![\w-])(?:cmd|comspec|pwsh|powershell|ssh|winrs)(?![\w-])")
+
+
+def _names_literal_backslash_shell(text: str) -> bool:
+    """True when *text* names cmd, PowerShell or ssh, which may run it with backslashes literal."""
+    unquoted = re.sub(r"""['"]""", "", text)
+    return any(_LITERAL_BACKSLASH_SHELL_RE.search(unquoted.replace("\\", sep)) for sep in ("", "/"))
 
 
 def _backtick_end_from(segment: str, i: int) -> int | None:

@@ -13,6 +13,14 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('PluginPageAccess', () => {
+  it('revokes saved access without loading module metadata', () => {
+    grantPreviewScript('off', 'https://mail.example.com')
+    render(<PluginPageAccess plugin={{ id: 'off' }} pluginName="Off" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke access to https://mail.example.com' }))
+    expect($previewScriptGrants.get().off ?? []).toEqual([])
+  })
+
   it('stays hidden for a plugin that did not declare preview scripts', () => {
     grantPreviewScript('quiet', 'https://mail.example.com')
     const { container } = render(<PluginPageAccess plugin={{ capabilities: [], id: 'quiet' }} pluginName="Quiet" />)

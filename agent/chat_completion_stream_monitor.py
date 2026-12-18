@@ -261,16 +261,19 @@ class StreamingWaitMonitor:
 
     def _poll_until_done(self) -> None:
         _HEARTBEAT_INTERVAL = 30.0  # seconds between gateway activity touches
-        self._mon = SimpleNamespace(
-            last_heartbeat=time.time(), last_load_poll=0.0,
-            load_notice_shown=False, load_notice_misses=0, wait_notice_started_ts=None,
-            wait_notice=wn.WaitNoticeState(),
-        )
+        rearmed = "_mon" in self.__dict__  # re-entered after a caller-side handoff: same request
+        if not rearmed:
+            self._mon = SimpleNamespace(
+                last_heartbeat=time.time(), last_load_poll=0.0,
+                load_notice_shown=False, load_notice_misses=0, wait_notice_started_ts=None,
+                wait_notice=wn.WaitNoticeState(),
+            )
         _is_local_base = is_local_server(self.agent.base_url, self.agent.provider)
         # Only a server on this machine sleeps with it; a remote one kept working (or died).
         sleep_watch = (SleepWatch(interval=0.3) if self.agent.base_url
                        and is_loopback_host(urlsplit(self.agent.base_url).hostname) else None)
-        self._lifetime = StreamLifetime(resolve_stream_max_lifetime(self._stream_stale_timeout))
+        if not rearmed:  # one lifetime clock per request, as when retries stayed on one worker
+            self._lifetime = StreamLifetime(resolve_stream_max_lifetime(self._stream_stale_timeout))
         logger.debug("stream watchdog armed: stale=%.0fs cap=%.0fs model=%s", self._stream_stale_timeout,
                      self._lifetime.cap, self.api_kwargs.get("model", "unknown"))
         while not self._call_done.is_set():

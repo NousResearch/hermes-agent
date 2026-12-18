@@ -545,6 +545,38 @@ class TestStreamingApiCall:
         assert "context length exceeded" in str(exc)
         agent.stream_delta_callback.assert_not_called()
 
+    def test_empty_usage_receipt_booked_before_stream_reopen(self, agent, monkeypatch):
+        monkeypatch.setenv("HERMES_STREAM_RETRIES", "1")
+        trailer = SimpleNamespace(model="test/model", choices=[], usage=SimpleNamespace(
+            prompt_tokens=11, completion_tokens=2, total_tokens=13))
+        seen = []
+
+        def create(**kwargs):
+            seen.append(record.call_count)
+            if len(seen) == 1:
+                return iter([trailer])
+            return iter([_make_chunk(content="Hi"), _make_chunk(finish_reason="stop")])
+
+        agent.client.chat.completions.create.side_effect = create
+        agent.stream_delta_callback = MagicMock()
+        with patch("agent.turn_usage.record_response_usage") as record:
+            response = agent._interruptible_streaming_api_call({"messages": []})
+        assert response.choices[0].message.content == "Hi"
+        assert seen == [0, 1]  # the reopen's POST already sees the first attempt's debit
+        record.assert_called_once()
+        assert record.call_args.args[1] is trailer
+        assert record.call_args.kwargs["accepted"] is False
+        assert record.call_args.kwargs["receipt_route"][0] == agent.model
+
+    def test_late_receipt_after_request_close_is_dropped(self, agent):
+        from agent.chat_completion_helpers import _StreamingCall
+        call = _StreamingCall(agent, {"messages": []}, None)
+        call._ledger_closed = True
+        call._hold_receipt(2, SimpleNamespace(usage=SimpleNamespace(prompt_tokens=5, completion_tokens=1)))
+        with patch("agent.turn_usage.record_response_usage") as record:
+            call._book_owned_receipts()
+        record.assert_not_called()
+
     def test_choiceless_usage_only_chunk_still_skipped(self, agent):
         """Usage-only final chunks (choices empty, no error fields) keep flowing."""
         usage = SimpleNamespace(prompt_tokens=1, completion_tokens=2, total_tokens=3)

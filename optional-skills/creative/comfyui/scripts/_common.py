@@ -684,6 +684,15 @@ def _http_once_stdlib(
         def __init__(self, follow: bool):
             self.follow = follow
 
+        def http_error_307(self, req, fp, code, msg, headers):
+            # urllib parses Location before redirect_request can decline a POST.
+            # Leave it to the default HTTPError handler to preserve the status.
+            if req.get_method() == "POST":
+                return None
+            return super().http_error_302(req, fp, code, msg, headers)
+
+        http_error_308 = http_error_307
+
         def redirect_request(self, req2, fp, code, msg, hdrs, newurl):
             if not self.follow:
                 return None

@@ -99,11 +99,12 @@ def test_redirect_to_another_port_drops_credentials(common_mod, monkeypatch, two
 
 
 @pytest.mark.parametrize("client", ["requests", "stdlib"])
-def test_same_origin_redirect_keeps_api_key(common_mod, monkeypatch, two_origins, client):
+@pytest.mark.parametrize("code", [302, 307, 308])
+def test_same_origin_redirect_keeps_api_key(common_mod, monkeypatch, two_origins, client, code):
     common, _runner = common_mod
     _select(common, monkeypatch, client)
     source_url, routes, source_seen, _other_url, _other_seen = two_origins
-    routes["/api/view"] = (302, "/file")
+    routes["/api/view"] = (code, "/file")
 
     result = common.http_get(f"{source_url}/api/view", headers={"X-API-Key": "tok-TEST"}, timeout=5)
 
@@ -171,9 +172,11 @@ def test_same_origin_307_still_resends_submission(common_mod, monkeypatch, two_o
 
 @pytest.mark.parametrize("code", [307, 308])
 @pytest.mark.parametrize("location", ["http://[invalid", "/bad-\xff"])
-def test_malformed_redirect_returns_submission_status(common_mod, monkeypatch, two_origins, code, location):
+@pytest.mark.parametrize("client", ["requests", "stdlib"])
+def test_malformed_redirect_returns_submission_status(common_mod, monkeypatch, two_origins,
+                                                       code, location, client):
     common, runner = common_mod
-    _select(common, monkeypatch, "requests")
+    _select(common, monkeypatch, client)
     source_url, routes, seen, _, _ = two_origins
     routes["/prompt"] = (code, location)
     comfy = runner.ComfyRunner(host=source_url, client_id="c")

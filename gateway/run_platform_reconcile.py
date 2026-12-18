@@ -887,6 +887,11 @@ class GatewayPlatformReconcileMixin:
                     takeovers.discard(platform)
         except Exception:
             logger.error("Platform '%s': start after its dependency install failed", platform.value, exc_info=True)
+        finally:
+            # Not started here (a restart pending that may yet be cancelled, an error): the watcher owns
+            # the slot from now on, as for any queued platform, instead of holding it forever.
+            if self._failed_platforms.get(platform) is slot:  # ty: ignore[missing-attribute]
+                slot["next_retry"] = time.monotonic()
 
     def _primary_claim_refused(self, platform, adapter) -> bool:
         """A secondary profile already polls this bot / binds this listener: never a second consumer."""

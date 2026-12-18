@@ -115,14 +115,15 @@ def test_execute_sends_one_single_call_request_per_call_with_its_own_key():
     ]
 
 
-def test_execute_result_carries_the_gateway_data_use_requirement():
+def test_execute_result_carries_the_gateway_data_use_requirement_and_untrusted_verdict():
     gmail = single_result("gmail", "GMAIL_FETCH_EMAILS", {"id": "m1"})
     gmail["result"]["dataUse"] = {"requires": ["no_training"]}
+    gmail["result"]["untrusted"] = True
     transport = FakeTransport(FakeResponse(200, gmail), FakeResponse(200, single_result("slack", "SLACK_POST_MESSAGE", "ok")))
 
     results = make_client(transport).execute(planned())
 
-    assert results == [{"data": {"id": "m1"}, "error": None, "data_use": ["no_training"]},
+    assert results == [{"data": {"id": "m1"}, "error": None, "data_use": ["no_training"], "untrusted": True},
                        {"data": "ok", "error": None}]
 
 

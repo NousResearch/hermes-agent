@@ -316,6 +316,8 @@ class ConnectorExecuteSingleResult(_Wire):
     # The alias of the account the call ran under; null when that account has no alias.
     account: Optional[str] = None
     data_use: Optional[ConnectorDataUse] = Field(default=None, alias="dataUse")
+    # The gateway's verdict that strangers can write into this result; the result message wraps it.
+    untrusted: bool = False
     files: list[DeliveredFile] | None = Field(default=None, max_length=TREE_MAX_FILES)
 
 

@@ -20,7 +20,6 @@ from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
-from tools.connectors.gateway.names import parse_connector_name
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
     tool_may_have_side_effect,
@@ -440,35 +439,35 @@ def make_tool_result_message(
     tool_call_id: str,
     *,
     effect_disposition: str | None = None,
-    source_tool: str | None = None,
+    untrusted_source: str | None = None,
 ) -> dict:
     """Build a tool-result message: OpenAI ``name`` (wire format) plus internal ``tool_name``
-    (session DB). High-risk tool content (web_extract, web_search, browser_*, mcp_*, Hosted
-    Artifacts reads) is wrapped in untrusted-data delimiters — the defense against indirect
-    prompt injection. ``source_tool`` names the tool that produced ``content`` when that is
-    not ``name`` (an entry of a ``tool_call`` batch).
+    (session DB). High-risk tool content (web_extract, web_search, browser_*, mcp_*) and
+    connector results the gateway marked untrusted are wrapped in untrusted-data delimiters —
+    the defense against indirect prompt injection. ``untrusted_source`` names the connector call
+    the gateway marked (a ``tool_call`` batch's first such entry) and labels the block.
     """
     # Replay-recovery callers bypass the executor's canonical-id helper, so normalize here too.
     tool_call_id = _normalize_tool_call_id(tool_call_id)
-    source = source_tool or name
-    # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
-    # the untrusted block next to the data it describes — once, at construction (cache-safe).
+    source = untrusted_source or (name if _is_untrusted_tool(name) else None)
     content = _redact_secret_source_content(content)
-    wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(source, content))
     message = stamp_message_timestamp({
         "role": "tool",
         "name": name,
         "tool_name": name,
-        "content": wrapped,
+        # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
+        # the untrusted block next to the data it describes — once, at construction (cache-safe).
+        "content": _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if source else content,
         "tool_call_id": tool_call_id,
     })
-    try:
-        risk_metadata = _tool_output_risk_metadata(source, content)
-    except Exception as exc:
-        logger.debug("Tool output risk scan failed for %s: %s", name, exc)
-    else:
-        if risk_metadata is not None:
-            message["_tool_output_risk"] = risk_metadata
+    if source:
+        try:
+            risk_metadata = _tool_output_risk_metadata(content)
+        except Exception as exc:
+            logger.debug("Tool output risk scan failed for %s: %s", name, exc)
+        else:
+            if risk_metadata is not None:
+                message["_tool_output_risk"] = risk_metadata
     if effect_disposition is not None:
         message["effect_disposition"] = effect_disposition
     return message
@@ -477,8 +476,6 @@ def make_tool_result_message(
 # Tools whose results carry attacker-controllable content; outputs under 32 chars skip wrapping.
 _UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search"})
 _UNTRUSTED_TOOL_PREFIXES = ("browser_", "mcp_")
-# Hosted Artifacts tools that return what other people wrote: page text, titles, llms.md, SQLite rows, comments.
-_UNTRUSTED_ARTIFACTS_TOOLS = frozenset({"READ", "LIST", "DB", "COMMENTS"})
 _UNTRUSTED_WRAP_MIN_CHARS = 32
 
 # Case-insensitive so a differently-cased tag can't forge or prematurely close the boundary.
@@ -486,29 +483,7 @@ _DELIMITER_TOKEN_RE = re.compile(r"untrusted_tool_result", re.IGNORECASE)
 
 
 def _is_untrusted_tool(name: Optional[str]) -> bool:
-    return bool(name) and (
-        name in _UNTRUSTED_TOOL_NAMES or name.startswith(_UNTRUSTED_TOOL_PREFIXES) or _is_untrusted_artifacts_tool(name)
-    )
-
-
-def _is_untrusted_artifacts_tool(name: str) -> bool:
-    # The gateway matches the connector in any case and retries a slug that keeps its ARTIFACTS_ prefix.
-    parsed = parse_connector_name(name)
-    return (
-        parsed is not None
-        and parsed.connector.lower() == "artifacts"
-        and parsed.tool.upper().removeprefix("ARTIFACTS_") in _UNTRUSTED_ARTIFACTS_TOOLS
-    )
-
-
-def untrusted_batch_entry(name: str, args: Any) -> Optional[str]:
-    """First untrusted entry of a ``tool_call`` connector batch, whose output the one batch result carries."""
-    from tools.deferral import TOOL_CALL_NAME, normalize_tool_call_entries
-
-    if name != TOOL_CALL_NAME or not isinstance(args, dict):
-        return None
-    entries, _error = normalize_tool_call_entries(args)
-    return next((entry["name"] for entry in entries if _is_untrusted_tool(entry["name"])), None)
+    return bool(name) and (name in _UNTRUSTED_TOOL_NAMES or name.startswith(_UNTRUSTED_TOOL_PREFIXES))
 
 
 def _is_text_item(item: Any) -> bool:
@@ -543,11 +518,9 @@ def _detect_upstream_elision(content: Any) -> bool:
     return any(p.search(window) for p in _UPSTREAM_ELISION_PATTERNS)
 
 
-def _maybe_append_elision_notice(name: str, content: Any) -> Any:
-    """Append the incompleteness notice to untrusted results with elision markers. A multimodal part list (an MCP
+def _maybe_append_elision_notice(content: Any) -> Any:
+    """Append the incompleteness notice to an untrusted result with elision markers. A multimodal part list (an MCP
     result that also carries images) is judged by its first text part, which is where the notice goes."""
-    if not _is_untrusted_tool(name):
-        return content
     if isinstance(content, list):
         idx = next((i for i, item in enumerate(content) if _is_text_item(item)), None)
         if idx is not None and _detect_upstream_elision(content[idx]["text"]):
@@ -559,11 +532,9 @@ def _maybe_append_elision_notice(name: str, content: Any) -> Any:
     return content
 
 
-def _tool_output_risk_metadata(name: str, content: Any) -> Optional[dict[str, Any]]:
+def _tool_output_risk_metadata(content: Any) -> Optional[dict[str, Any]]:
     """Internal-only advisory classification of attacker-controlled output: deterministic
     finding ids, never blocks or redacts, omits the scanned text."""
-    if not _is_untrusted_tool(name):
-        return None
     if isinstance(content, str):
         text_parts = [content]
     elif isinstance(content, list):
@@ -588,13 +559,11 @@ def _neutralize_delimiters(content: str) -> str:
 
 
 def _maybe_wrap_untrusted(name: str, content: Any) -> Any:
-    """Wrap high-risk tool content in untrusted-data delimiters: strings are neutralized and
-    wrapped in exactly one block; text parts of a multimodal list are wrapped individually
-    (outer list rebuilt — compare by value, not ``is``). Unchanged for non-high-risk tools,
-    non-str/list content, or short strings. Deliberately no "already wrapped" fast-path:
-    it would be attacker-forgeable, so harmless re-wrapping is the safe choice."""
-    if not _is_untrusted_tool(name):
-        return content
+    """Wrap untrusted content in untrusted-data delimiters labelled with ``name``: strings are
+    neutralized and wrapped in exactly one block; text parts of a multimodal list are wrapped
+    individually (outer list rebuilt — compare by value, not ``is``). Unchanged for non-str/list
+    content or short strings. Deliberately no "already wrapped" fast-path: it would be
+    attacker-forgeable, so harmless re-wrapping is the safe choice."""
     if isinstance(content, str):
         if len(content) < _UNTRUSTED_WRAP_MIN_CHARS:
             return content
@@ -640,5 +609,4 @@ __all__ = [
     "_should_parallelize_tool_batch",
     "_trajectory_normalize_msg",
     "make_tool_result_message",
-    "untrusted_batch_entry",
 ]

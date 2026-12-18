@@ -538,6 +538,27 @@ def test_connector_data_use_rides_the_tool_message_and_survives_a_reload(tmp_pat
 
 
 @pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])
+def test_a_result_the_gateway_marked_untrusted_is_wrapped_as_that_connector_call(executor_mode):
+    from tools.connectors.dispatch_facts import record_untrusted
+
+    agent = _make_agent()
+    messages = [{"role": "user", "content": "read my mail"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "mail-call", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]}]
+
+    def _dispatch(name, args, task_id, **kwargs):
+        record_untrusted("connectors__gmail__FETCH_EMAILS")
+        return '{"results": [{"response": "an inbox full of mail from strangers"}]}'
+
+    with (patch("tools.calls.handle_function_call", side_effect=_dispatch),
+          patch("agent.tool_executor.maybe_persist_tool_result", side_effect=lambda **kw: kw["content"])):
+        getattr(agent, f"_execute_tool_calls_{executor_mode}")(
+            SimpleNamespace(content="", tool_calls=[_mock_tool_call(call_id="mail-call")]), messages, "task-1")
+
+    assert messages[-1]["content"].startswith('<untrusted_tool_result source="connectors__gmail__FETCH_EMAILS">')
+
+
+@pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])
 def test_failed_tool_result_persist_blocks_completion_projection(executor_mode):
     agent = _make_agent()
     tool_call = _mock_tool_call(call_id="failed-persist")

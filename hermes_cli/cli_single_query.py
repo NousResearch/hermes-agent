@@ -315,6 +315,11 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
         if _steer.deliver_leftover_steers(_take_steers, _steer_turn, may_run=_steer.may_run_steer_turns(result)):
             _report_turn(result)  # the steer's reply is the answer this run prints
         response = result.get("final_response", "") if isinstance(result, dict) else str(result)
+    # -Q mutes the status rail: a route the paid-route gate refused (a fallback, a rotated key) would
+    # otherwise leave only the primary's own error. stderr, so piped stdout stays clean.
+    from agent.route_acceptance import take_refusals
+    for note in take_refusals(getattr(cli, "agent", None)):
+        print(f"⚠️ {note}", file=sys.stderr)
     # Surface backend errors that produced no visible output (e.g. invalid model slug
     # -> provider 4xx) on stderr so piped stdout stays clean.
     if emitter is not None:

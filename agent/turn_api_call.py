@@ -229,6 +229,8 @@ def handle_api_interrupt(
 
 
 MODEL_POLICY_BLOCK_EXIT_REASON = "blocked_by_plugin_pre_model_call_policy"
+# The policy could not decide (raised, timed out, invalid answer) and on_unavailable is "block".
+MODEL_POLICY_UNAVAILABLE_EXIT_REASON = "pre_model_call_policy_unavailable"
 
 
 @dataclass
@@ -252,17 +254,18 @@ def handle_model_call_blocked(
     from agent import relay_llm
     from agent.auxiliary_hooks import end_loop_aux_attempt
 
+    exit_reason = MODEL_POLICY_UNAVAILABLE_EXIT_REASON if blocked.unavailable else MODEL_POLICY_BLOCK_EXIT_REASON
     thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
     end_loop_aux_attempt(agent, error=blocked)
     agent._invoke_api_request_error_hook(
         task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
         api_call_count=api_call_count, api_start_time=api_start_time, api_kwargs=api_kwargs,
         error_type="ModelCallBlocked", error_message=blocked.message, retry_count=retry_count,
-        retryable=False, reason=MODEL_POLICY_BLOCK_EXIT_REASON,
+        retryable=False, reason=exit_reason,
     )
     relay_llm.complete_logical_call(api_request_id, outcome="failed")
     agent._vprint(f"{agent.log_prefix}⛔ {blocked.message}", force=True)
-    return ModelCallBlockedVerdict("return", thinking_spinner, blocked.message, True, MODEL_POLICY_BLOCK_EXIT_REASON)
+    return ModelCallBlockedVerdict("return", thinking_spinner, blocked.message, True, exit_reason)
 
 
 @dataclass

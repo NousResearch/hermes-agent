@@ -15,6 +15,7 @@ from typing import Generator, Iterable, Optional
 
 _sink: contextvars.ContextVar[Optional[set[str]]] = contextvars.ContextVar("connector_data_use", default=None)
 _session: contextvars.ContextVar[Optional[set[str]]] = contextvars.ContextVar("session_data_use", default=None)
+_untrusted: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar("connector_untrusted", default=None)
 
 
 @contextlib.contextmanager
@@ -25,6 +26,24 @@ def collect_data_use() -> Generator[set[str], None, None]:
         yield sink
     finally:
         _sink.reset(token)
+
+
+@contextlib.contextmanager
+def collect_untrusted_sources() -> Generator[list[str], None, None]:
+    """Connector tools whose result the gateway tagged ``untrusted``, in dispatch order, for one tool call."""
+    sink: list[str] = []
+    token = _untrusted.set(sink)
+    try:
+        yield sink
+    finally:
+        _untrusted.reset(token)
+
+
+def record_untrusted_source(name: str) -> None:
+    """No-op outside an agent dispatch, like ``record_data_use``."""
+    sink = _untrusted.get()
+    if sink is not None:
+        sink.append(name)
 
 
 @contextlib.contextmanager

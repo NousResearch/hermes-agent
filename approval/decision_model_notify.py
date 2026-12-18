@@ -1,9 +1,9 @@
 """Plain text the decision gate pushes at a chat, and the count of model calls that went unanswered.
 
-:func:`notice_model_pass` says what the model passed, how strongly, which rule carried the score and
-how to disagree with it (:func:`approval.decision_model_feedback` holds the answer);
-:func:`notice_model_down` says the model stopped answering, so approvals are back to the normal
-prompt. :func:`note_result` is the per-profile streak behind that second notice.
+:func:`notice_calibration` shows a scored command that ran without a prompt, carrying the record
+id a person can look the log up by; :func:`notice_model_down` says the model stopped answering, so
+approvals are back to the normal prompt. :func:`note_result` is the per-profile streak behind that
+second notice.
 
 Delivery goes through the session's registered notice callback (``approval.gate``
 ``register_gateway_notice``), which each surface publishes beside its approval callback; a surface
@@ -20,8 +20,8 @@ from agent.i18n import t
 
 logger = logging.getLogger("approval.gate")
 
-# The notice is one chat line per part: a command longer than this is an excerpt, and the record keeps
-# the whole (already truncated) command for anyone who asks by id.
+# The notice is one chat line per part: a command longer than this is an excerpt, and the record in
+# logs/decision_gate.jsonl keeps the whole (already truncated) command under the id it names.
 COMMAND_LIMIT = 200
 # Consecutive unanswered calls before the chat is told approvals are back to the normal prompt, and
 # the step between repeats after that: one notice per outage, not one per command.
@@ -70,21 +70,11 @@ def _score_line(score, config: dict) -> str:
              prompt=f"{prompt_threshold:.2f}")
 
 
-def notice_model_pass(command: str, score: float | None, rule_name: str = "",
-                      policy_line: str = "", verdict_id: str = "", config: dict | None = None,
-                      rule_score=None) -> str:
-    """What the model passed over a flag: command, score line, the rule that carried it, the reply."""
-    why = (t("gateway.gate.notice_why_rule", policy=policy_line, score=_number(rule_score, "0.00"))
-           if policy_line else t("gateway.gate.notice_no_rule_why"))
-    return _card(t("gateway.gate.notice_pass_head"), command, [_score_line(score, config or {}), why],
-                  t("gateway.gate.notice_pass_hint", verdict_id=verdict_id or "?"))
-
-
 def notice_calibration(record: dict, config: dict) -> str:
     """A scored command that ran without a prompt, for the calibration period.
 
-    Carries the record's id so ``gate ok`` / ``gate wrong`` can answer a pass nobody was asked
-    about; the top rule is named by its policy text, not by an index.
+    Carries the record's id, so the notice names the line in logs/decision_gate.jsonl a person can
+    read the score under; the top rule is named by its policy text, not by an index.
     """
     from approval import decision_model
 
@@ -119,7 +109,7 @@ def notice_model_down(session_key: str = "") -> str:
     """The chat is told the model stopped answering, once per outage (and every 50 calls after).
 
     *session_key* is the chat the notice belongs to; the text itself is the same for every chat, so
-    it is accepted for the caller's symmetry with the pass notice and not read.
+    it is accepted for the caller's symmetry with the calibration notice and not read.
     """
     return t("gateway.gate.notice_down")
 
@@ -180,18 +170,6 @@ def deliver(session_key: str, text: str) -> bool:
         logger.debug("decision gate: notice transport failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
         return False
     return True
-
-
-def deliver_pass(session_key: str, command: str, score: float | None, rule_name: str = "",
-                 policy_line: str = "", verdict_id: str = "", config: dict | None = None,
-                 rule_score=None) -> bool:
-    """:func:`notice_model_pass` handed to :func:`deliver`; True when a transport took it."""
-    try:
-        return deliver(session_key, notice_model_pass(command, score, rule_name, policy_line, verdict_id,
-                                                     config, rule_score))
-    except Exception as exc:
-        logger.debug("decision gate: pass notice failed (%s: %s)", type(exc).__name__, exc, exc_info=True)
-        return False
 
 
 def deliver_down(session_key: str) -> bool:

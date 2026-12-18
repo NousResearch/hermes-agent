@@ -915,7 +915,8 @@ def _head_tail_preview(page: _Pageable, max_chars: int):
     hidden = len(output) - len(head) - len(tail)
     # Neutral on purpose: the inline fallback for a failed save reuses this preview.
     marker = f"\n[... {hidden:,} chars elided ...]\n"
-    return f"{lead}{head}{marker}{tail}", True
+    # The marker covers the missing middle; the trailing "..." stays reserved for a missing tail.
+    return f"{lead}{head}{marker}{tail}", False
 
 
 def _write_to_sandbox(content: str, remote_path: str, env) -> bool:

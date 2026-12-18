@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from functools import partialmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 try:
     import fcntl
@@ -250,8 +250,23 @@ def _remaining_seconds(absolute_expiry: Any) -> int:
 
 
 def _resource_key(url: Any) -> str | None:
-    """*url* as compared for a token's server URL binding (a trailing slash ignored), or None."""
-    return (url.strip().rstrip("/") or None) if isinstance(url, str) else None
+    """Normalize HTTP origins and path-ending slashes, not path case or query values."""
+    if not isinstance(url, str) or not (raw := url.strip()):
+        return None
+    try:
+        parsed = urlsplit(raw)
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return raw  # A malformed record is not an unbound legacy grant.
+    if not host or parsed.scheme not in {"http", "https"}:
+        return raw
+    # urlsplit lowercases the scheme and hostname. Keep user info and IPv6 brackets.
+    userinfo, at, authority = parsed.netloc.rpartition("@")
+    if authority.startswith("["):
+        host = f"[{host}]"
+    if port is not None and port != {"http": 80, "https": 443}[parsed.scheme]:
+        host = f"{host}:{port}"
+    return parsed._replace(netloc=userinfo + at + host, path=parsed.path.rstrip("/")).geturl()
 
 
 def _model_json(model: Any) -> dict:

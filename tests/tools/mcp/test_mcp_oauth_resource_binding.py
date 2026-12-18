@@ -67,6 +67,35 @@ def test_grant_made_at_one_url_is_not_sent_after_the_server_moves_to_another(hom
     assert _first_request_auth(_provider(URL_A), URL_A) == "Bearer tok-A"
 
 
+@pytest.mark.parametrize("url", [
+    "https://REPORTS-A.example/mcp",
+    "https://reports-a.example:443/mcp",
+    "HTTPS://reports-a.example/mcp/",
+])
+def test_equivalent_urls_reuse_the_grant(home, url):
+    _sign_in(URL_A, "saved")
+    assert _first_request_auth(_provider(url, attended=False), url) == "Bearer saved"
+    assert mcp_config.apply_portable_server_overrides("reports", {"url": url}, {})["auth"] == "oauth"
+
+
+def test_existing_url_record_normalizes_only_the_origin_and_path_slash(home):
+    _sign_in(URL_A, "saved")
+    path = HermesTokenStorage("reports")._tokens_path()
+    record = json.loads(path.read_text())
+    record["hermes_resource"] = "HTTPS://Reports-A.example:443/mcp/?a=1/"
+    path.write_text(json.dumps(record))
+    same = URL_A + "?a=1/"
+    assert _first_request_auth(_provider(same, attended=False), same) == "Bearer saved"
+    assert _first_request_auth(_provider(same[:-1]), same[:-1]) is None
+
+
+@pytest.mark.parametrize("url", [URL_B, "https://reports-a.example:8443/mcp", URL_A.upper(), URL_A + "?a=1/"])
+def test_distinct_resources_do_not_reuse_the_grant(home, url):
+    _sign_in(URL_A, "saved")
+    assert _first_request_auth(_provider(url), url) is None
+    assert "auth" not in mcp_config.apply_portable_server_overrides("reports", {"url": url}, {})
+
+
 def test_unattended_start_after_a_url_change_asks_for_a_login(home) -> None:
     _sign_in(URL_A, "tok-A")
 

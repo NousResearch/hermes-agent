@@ -200,6 +200,22 @@ characters (removes, or shortening `patch`es) and adds the new entry; the limit
 is checked only on the batch's final result. A `patch`/`remove` whose `old_text` matches no
 entry fails the same way, with the entries it most resembles under `closest_entries`.
 
+### Long references that can never fit
+
+A single entry longer than the whole store's limit (a full checklist, a long
+reference) cannot fit however much is removed, so the tool does not ask for
+compaction. It saves nothing, never truncates the text, and tells the agent to:
+
+1. Save the full text as a skill with `skill_manage`. A skill shows up as one line
+   in the next session's skills list and loads in full only when needed.
+2. Read it back with `skill_view` to confirm it was saved.
+3. Only then add a short pointer to memory, e.g. `Release checklist: see skill
+   release-checklist`, so memory never points to a note that failed to save.
+
+If no memory provider is configured, the message also suggests
+`hermes memory setup`, which can add a provider that stores long notes outside
+the system prompt.
+
 **Best practice:** When memory is above 80% capacity (visible in the system prompt header), consolidate entries before adding new ones. For example, merge three separate "project uses X" entries into one comprehensive project description entry.
 
 ### Practical Examples of Good Memory Entries

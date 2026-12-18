@@ -4,7 +4,7 @@ When the session's model takes audio/video natively (``agent.media_input.decide_
 the clips are buffered per session key next to the native image paths and turned into wire parts at
 ``run_conversation`` (``agent.media_input.build_native_media_parts``, on the agent worker thread since it
 runs ffmpeg). Otherwise, and for every clip that cannot be prepared, the existing path note stays.
-Voice notes never come here: they keep going through STT.
+Telegram's opt-in microphone notes use a separate, route-restricted send path.
 """
 
 from __future__ import annotations
@@ -74,8 +74,8 @@ class GatewayInboundNativeMediaMixin:
         native_audio = list(audio_file_paths) if audio_mode == "native" else []
         native_video = list(video_paths) if video_mode == "native" else []
         if native_audio or native_video:
-            self._session_state(session_key).persistent.native_media = {  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                "audio": native_audio, "video": native_video, "video_audio": audio_mode == "native"}
+            self._session_state(session_key).persistent.native_media.update(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                audio=native_audio, video=native_video, video_audio=audio_mode == "native")
             logger.info("Media routing: native. %d audio file(s), %d video(s) will be attached inline.",
                         len(native_audio), len(native_video))
         return ([] if native_audio else audio_file_paths), ([] if native_video else video_paths)

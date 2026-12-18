@@ -336,6 +336,9 @@ def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_pr
     agent._voice_turn_pending = agent._voice_reasoning_only_pending = False
     if not (voice_turn or reasoning_only):
         return system_prompt
+    from agent.direct_audio import uses_direct_audio
+    if uses_direct_audio(agent):  # the microphone note is for the active session model, not auxiliary.voice_chat
+        return system_prompt
     from agent.auxiliary_task_config import _get_auxiliary_task_config
     from hermes_constants import parse_reasoning_effort
     cfg = _get_auxiliary_task_config(TASK)

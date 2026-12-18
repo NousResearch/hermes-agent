@@ -7,7 +7,6 @@ liveness watchdog exited the gateway with code 75.
 
 import asyncio
 import threading
-import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -50,7 +49,10 @@ async def test_install_runs_off_loop_and_is_not_retried_on_it(tmp_path, monkeypa
 
 
 class _Adapter(BasePlatformAdapter):
+    takeover_seen: dict = {}
+
     async def connect(self, *, is_reconnect: bool = False) -> bool:
+        _Adapter.takeover_seen[self.platform.value] = self._platform_lock_takeover_allowed
         self._mark_connected()
         return True
 
@@ -65,16 +67,17 @@ class _Adapter(BasePlatformAdapter):
 
 
 @pytest.mark.asyncio
-async def test_boot_serves_other_platforms_before_one_installs_its_dependencies(tmp_path, monkeypatch):
+async def test_boot_serves_other_platforms_while_one_installs_its_dependencies(tmp_path, monkeypatch):
     """#147606: boot built the platforms one by one and connected none before the last, so one
     platform's dependency install (up to uv's 30-minute timeout on a slow link) held every other
-    platform offline. Boot now leaves the install to the reconnect watcher's first pass."""
+    platform offline. The install now runs in the background; its platform starts once it lands,
+    with boot's ``--replace`` authority for that first connect."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    installed = threading.Event()
-    installs = []
+    release, installed, installs = threading.Event(), threading.Event(), []
 
     def ensure_deps():
         installs.append(True)
+        release.wait(timeout=5)  # an install still running when boot finishes
         installed.set()
         return True
 
@@ -87,15 +90,16 @@ async def test_boot_serves_other_platforms_before_one_installs_its_dependencies(
         platforms={slow: PlatformConfig(enabled=True, token="t"), healthy: PlatformConfig(enabled=True, token="t")},
         sessions_dir=tmp_path / "sessions"))
     monkeypatch.setattr(runner, "_start_secondary_profile_adapters", AsyncMock(return_value=0))
-    monkeypatch.setattr(runner, "_spawn_reconnect_watcher", lambda: None)  # the pass is driven below
+    runner._platform_lock_takeover_on_start = True  # `gateway run --replace`
+    _Adapter.takeover_seen = {}
 
     await asyncio.wait_for(runner.start(), timeout=60)
 
-    assert installs == [], "boot ran the dependency install before serving the other platforms"
-    assert healthy in runner.adapters
-    assert runner._failed_platforms[slow]["attempts"] == 0
-    # The watcher's first pass installs and connects it.
-    await runner._reconnect_failed_platform(slow, time.monotonic())
-    assert installs == [True]
+    assert not installed.is_set(), "boot waited for the dependency install before serving the other platforms"
+    assert healthy in runner.adapters and slow in runner._failed_platforms
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*runner._deferred_install_tasks), timeout=30)
+    assert installs == [True], "the install ran again"
     assert slow in runner.adapters and slow not in runner._failed_platforms
+    assert _Adapter.takeover_seen == {"healthydeps": True, "slowdeps": True}
     await runner.stop()

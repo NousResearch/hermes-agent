@@ -630,10 +630,10 @@ class GatewayPlatformReconcileMixin:
         mid-run start. Records the build print; a platform with no adapter is flagged unavailable and,
         when it can heal on its own, queued for the reconnect watcher. Returns the adapter or None.
 
-        *defer_install* (boot): a platform whose dependencies must be installed first is queued for the
-        reconnect watcher's first pass, which runs that install, instead of installing here. Boot builds
-        the platforms one after another and connects none before the last is built, so an install inline
-        (up to uv's 30-minute timeout on a slow link) kept every other platform offline (#147606)."""
+        *defer_install* (boot): a platform whose dependencies must be installed first installs in the
+        background (:meth:`_start_after_deferred_install`) instead of here. Boot builds the platforms one
+        after another and connects none before the last is built, so an install inline (up to uv's
+        30-minute timeout on a slow link) kept every other platform offline (#147606)."""
         from gateway.config import Platform
         from gateway.platform_registry import platform_registry
         prints = getattr(self, "_primary_build_prints", None)
@@ -642,12 +642,21 @@ class GatewayPlatformReconcileMixin:
         prints[platform] = build_print
         if defer_install and await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
                 platform_registry.needs_install, platform.value):
-            logger.info("Platform '%s' dependencies missing — installing them after startup; the other "
+            logger.info("Platform '%s' dependencies missing — installing them in the background; the other "
                         "platforms start now", platform.value)
             self._mark_adapter_unavailable(  # ty: ignore[missing-attribute]
                 platform.value, platform, retrying=True, needs_attention=False)
-            self._failed_platforms[platform] = self._reconnect_queue_entry(  # ty: ignore[missing-attribute]
-                platform, None, platform_config, attempts=0, delay=0)
+            # Held from the watcher (it would run a second install): the slot keeps the platform live for
+            # the reconcile and reads "retrying" until the install's task starts it.
+            slot = self._failed_platforms[platform] = self._reconnect_queue_entry(  # ty: ignore[missing-attribute]
+                platform, None, platform_config, attempts=0, delay=float("inf"))
+            tasks = getattr(self, "_deferred_install_tasks", None)
+            if tasks is None:
+                tasks = self._deferred_install_tasks = set()
+            task = asyncio.ensure_future(self._start_after_deferred_install(
+                platform, slot, build_print, bool(self._platform_lock_takeover_on_start)))  # ty: ignore[missing-attribute]
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
             return None
         adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
         if adapter:
@@ -836,6 +845,36 @@ class GatewayPlatformReconcileMixin:
         self.delivery_router.adapters = self.adapters
         if getattr(self, "_failed_platforms", None):
             self._ensure_reconnect_watcher_running()
+
+    async def _start_after_deferred_install(self, platform, slot: dict, build_print: BuildPrint,
+                                            takeover: bool) -> None:
+        """Boot's deferred platform: install its dependencies off the loop while boot goes on, then, once
+        the gateway runs, start it through the mid-run start (claim check, cold connect, queue on failure)
+        unless its slot was retired or replaced meanwhile. The cold connect keeps boot's ``--replace``
+        authority (*takeover*), for that connect only; the install's verdict is reused, never re-run."""
+        from gateway.platform_registry import platform_registry
+        try:
+            deps_ok = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
+                platform_registry.ensure_deps, platform.value)
+            while not getattr(self, "_running", False):
+                if self._startup_should_abort():  # ty: ignore[missing-attribute]
+                    return
+                await asyncio.sleep(0.2)
+            if self._failed_platforms.get(platform) is not slot:  # ty: ignore[missing-attribute]
+                return
+            del self._failed_platforms[platform]  # ty: ignore[missing-attribute]
+            takeovers = getattr(self, "_deferred_takeover_platforms", None)
+            if takeovers is None:
+                takeovers = self._deferred_takeover_platforms = set()
+            if takeover:
+                takeovers.add(platform)
+            try:
+                with platform_registry.deps_resolved_off_loop(deps_ok):
+                    await self._hot_start_primary_platforms([(platform, slot["config"], build_print)])
+            finally:
+                takeovers.discard(platform)
+        except Exception:
+            logger.error("Platform '%s': start after its dependency install failed", platform.value, exc_info=True)
 
     def _primary_claim_refused(self, platform, adapter) -> bool:
         """A secondary profile already polls this bot / binds this listener: never a second consumer."""

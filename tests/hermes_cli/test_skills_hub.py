@@ -1314,3 +1314,17 @@ def test_install_resolves_catalog_name_once(hub_env, monkeypatch):
     assert (mine / "SKILL.md").read_text() == "My notes"
     assert (mine / "references" / "mine.md").read_text() == "Keep me"
     assert HubLockFile().get_installed("note-taker") is None
+
+
+def test_update_uses_recorded_directory_name(hub_env, monkeypatch):
+    from hermes_cli import skills_hub as hub
+    from tools import skills_hub_sources
+    from tools.skills_hub import HubLockFile
+
+    args = _browse_notes(monkeypatch, "note-taker ")
+    assert hub.skills_command(args) is None
+    entry = HubLockFile().get_installed("note-taker")
+    assert entry and entry["install_path"] == "notes/note-taker"
+    monkeypatch.setattr(skills_hub_sources, "_get_text", lambda _: "# Notes version two")
+    assert hub.skills_command(Namespace(skills_action="update", name="note-taker", force=False)) is None
+    assert (hub_env.parent / "notes/note-taker/SKILL.md").read_text() == "# Notes version two"

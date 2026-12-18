@@ -932,28 +932,22 @@ def do_install(identifier: str, category: str = "", force: bool = False,
         return installed
 
 
-def _untracked_skill_at_install_dir(skill_name: str, category: str, existing: Optional[dict]) -> Optional[str]:
-    """An update may replace the recorded destination, not a namesake in another category."""
-    from tools.skills_hub import _skills_dir
-    from tools.skills_hub_install import resolve_install_dir
-
-    try:
-        install_dir = resolve_install_dir(skill_name, category)
-    except ValueError:
-        return None  # install_from_quarantine refuses it with its own message
-    rel = install_dir.relative_to(_skills_dir().resolve()).as_posix()
-    if existing and existing.get("install_path") == rel:
-        return None
-    return rel if (install_dir / "SKILL.md").is_file() else None
-
-
 def _install_target_refusal(c: Console, bundle, category: str, force: bool, reinstall_existing: bool,
                             attempt: dict) -> tuple:
     """Return the lock entry and any early result for this destination."""
-    from tools.skills_hub import HubLockFile
+    from tools.skills_hub import HubLockFile, _skills_dir
+    from tools.skills_hub_install import resolve_install_dir
 
-    existing = HubLockFile().get_installed(bundle.name)
-    if not force and (target := _untracked_skill_at_install_dir(bundle.name, category, existing)):
+    try:
+        install_dir = resolve_install_dir(bundle.name, category)
+    except ValueError as exc:
+        _invalid_path(c, bundle, exc)
+        attempt["failure_class"] = "invalid_bundle"
+        return None, (bundle, "failed", False)
+    existing = HubLockFile().get_installed(install_dir.name)
+    target = install_dir.relative_to(_skills_dir().resolve()).as_posix()
+    tracked = existing and existing.get("install_path") == target
+    if not force and not tracked and (install_dir / "SKILL.md").is_file():
         c.print(f"Error: Hub does not manage the skill at {target}. Move it first or use --force "
                 "to replace it and all its files.", markup=False, emoji=False)
         attempt["failure_class"] = "other"

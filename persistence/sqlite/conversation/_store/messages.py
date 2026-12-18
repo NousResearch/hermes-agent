@@ -227,7 +227,7 @@ def _message_row_params(holder: StoreHolder, session_id: str, role: str, msg: di
         _tool_call_uids_json(msg), _tool_call_uid_or_none(msg))
 
 
-def _stamp_tool_call_uids(msg: dict[str, Any], tool_calls: Any, batch_index: dict[str, str]) -> None:
+def _stamp_tool_call_uids(msg: dict[str, Any], tool_calls: Any, batch_index: dict[str, Optional[str]]) -> None:
     """Per-occurrence tool-call identity at insert: an assistant row gets a uid for every tool call that
     has none yet (``_tool_call_uids``, keyed by the effective provider id, which stays untouched); a
     tool-result row that has none is resolved through *batch_index*, the calls the same batch's
@@ -365,7 +365,7 @@ def append_messages_batch(
     if not messages:
         return 0
     if chunk_rows is not None and len(messages) > chunk_rows:
-        tool_uid_index: dict[str, str] = {}
+        tool_uid_index: dict[str, Optional[str]] = {}
         for msg in messages:  # each chunk indexes only its own rows: pair results across chunk boundaries
             _stamp_tool_call_uids(msg, _parse_tool_calls(msg.get("tool_calls")), tool_uid_index)
         return sum(append_messages_batch(holder, session_id, messages[start:start + chunk_rows],
@@ -599,7 +599,7 @@ def _insert_message_rows(holder: StoreHolder, conn, session_id: str, messages: l
     are archived again (:meth:`_prune_shadowed_checkpoints`)."""
     now_ts = time.time()
     inserted = tool_calls_total = 0
-    batch_tool_index: dict[str, str] = {}
+    batch_tool_index: dict[str, Optional[str]] = {}
     for msg in messages:
         role = msg.get("role", "unknown")
         tool_calls = _parse_tool_calls(msg.get("tool_calls"))
@@ -1629,7 +1629,7 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
     stamp_snapshot = repair_alternation and not include_row_ids
     messages = []
     replay_index = ReplayUserIndex() if include_ancestors else None
-    tool_uid_index: dict[str, str] = {}  # pairing-id variant -> uid, from the assistant rows indexed so far
+    tool_uid_index: dict[str, Optional[str]] = {}  # pairing-id variant -> uid, from the assistant rows indexed so far
     # Assistant rows since the last user row not yet indexed: only a result without a stored uid (an older
     # build's) needs the index, so rows this build wrote never pay for it. Indexed in order: same shadowing.
     unindexed_tool_owners: list[dict[str, Any]] = []

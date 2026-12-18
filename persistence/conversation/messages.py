@@ -143,8 +143,8 @@ DB_PERSISTED_MARKER_KEY = "_db_persisted"
 #: The ``display_metadata`` key marking a user row accepted while a turn was running and not yet drained.
 QUEUED_PROMPT_METADATA_KEY = "_queued_prompt"
 
-#: An assistant row's tool-call uid map: each provider call id to its uid, or, for an id a fold of two turns repeated, to the uid of every occurrence in call order.
-ToolCallUids = Mapping[str, str | list[str]]
+#: An assistant row's tool-call uid map: each provider call id to its uid, or, for an id a fold of two turns repeated, to one slot per occurrence in call order (``None`` for an occurrence persisted without one).
+ToolCallUids = Mapping[str, str | list[str | None]]
 
 #: The ``display_kind`` of a safety-refused user row kept for display only (``retain_refused_turn_for_display``).
 CONTENT_REFUSED_DISPLAY_KIND = "content_refused"

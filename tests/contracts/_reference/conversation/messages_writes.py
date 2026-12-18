@@ -138,7 +138,7 @@ def _restored_row(transcript: _Transcript, message: NewMessage) -> Optional[_Sto
 
 def _prestamped(messages: Sequence[NewMessage]) -> list[NewMessage]:
     """Tool-call uids stamped over the whole batch before it is chunked, so a result pairs with its call across a chunk boundary."""
-    index: dict[str, str] = {}
+    index: dict[str, Optional[str]] = {}
     return [_stamp_tool_call_uids(message, index) for message in messages]
 
 

@@ -1141,44 +1141,67 @@ def record_absorbed_message(
         survivor[ABSORBED_MESSAGE_UIDS] = absorbed
 
 
-def merge_tool_call_uids(into: Mapping[str, Any], extra: Mapping[str, Any]) -> dict:
-    """Union two ``_tool_call_uids`` maps without losing an occurrence. Folding two assistant turns that
-    reuse a provider id (llama.cpp-style constant ids) leaves both calls in ``tool_calls``; the id then maps
-    to every occurrence's uid, in call order, as a list. Provider ids themselves are never rewritten."""
-    merged = dict(into)
-    for call_id, uid in extra.items():
-        merged[call_id] = _uid_occurrences(merged[call_id]) + _uid_occurrences(uid) if call_id in merged else uid
-    return merged
+def fold_tool_call_uids(prev_uids: Any, prev_calls: list[Mapping[str, Any]], new_uids: Any,
+                        new_calls: list[Mapping[str, Any]]) -> dict:
+    """The ``_tool_call_uids`` of a fold that appends *new_calls* to *prev_calls*, each side described by its
+    own map (missing or empty for a row an older build wrote). A provider id the combined calls name more
+    than once (llama.cpp-style constant ids) maps to a list with one slot per occurrence, in call order: the
+    uid that occurrence was persisted with (a single response that repeats an id shares ONE uid, which fills
+    each of its row's slots) or ``None`` for an occurrence its side never mapped, so a result can never
+    inherit another occurrence's uid. An id named once keeps its scalar; a key that names none of the calls
+    is dropped. Provider ids themselves are never rewritten, and no uid is minted: an unmapped call's stored
+    results carry none."""
+    maps = [uids if isinstance(uids, Mapping) else {} for uids in (prev_uids, new_uids)]
+    occurrences: dict = {}  # provider id -> one uid (or None) per occurrence, in combined call order
+    for uids, calls in zip(maps, (prev_calls, new_calls)):
+        seen: Counter = Counter()
+        for tc in calls:
+            if not (call_id := coalesce_tool_call_id(tc)):
+                continue
+            uid = uids.get(call_id)
+            if isinstance(uid, list):
+                uid = uid[seen[call_id]] if seen[call_id] < len(uid) else None
+            seen[call_id] += 1
+            occurrences.setdefault(call_id, []).append(uid if isinstance(uid, str) and uid else None)
+    # Built from the calls alone: a key naming no call (left behind when repair pruned it) pairs nothing, and
+    # must not overwrite the uid of the one real occurrence of that id on the other side.
+    return {call_id: slots if len(slots) > 1 else slots[0] for call_id, slots in occurrences.items() if any(slots)}
 
 
-def _uid_occurrences(value: Any) -> list:
-    return list(value) if isinstance(value, list) else [value]
+def prune_tool_call_uids(assistant: MutableMapping[str, Any], kept_calls: list) -> None:
+    """Filter occurrence slots by their original call positions before sequence repair removes calls."""
+    uids = assistant.get(TOOL_CALL_UIDS)
+    if not isinstance(uids, dict):
+        return
+    seen: Counter = Counter()
+    kept: dict = {}
+    for tc in assistant.get("tool_calls") or ():
+        call_id = coalesce_tool_call_id(tc)
+        nth = seen[call_id]
+        seen[call_id] += 1
+        if tc not in kept_calls:
+            continue
+        uid = uids.get(call_id)
+        if isinstance(uid, list):
+            kept.setdefault(call_id, []).append(uid[nth] if nth < len(uid) else None)
+        elif call_id in uids:
+            kept[call_id] = uid
+    assistant[TOOL_CALL_UIDS] = kept
 
 
-def per_occurrence_tool_call_uids(uids: Mapping[str, Any], tool_calls: list[Mapping[str, Any]]) -> dict:
-    """*uids* with every provider id this row names more than once spelled out as one uid per occurrence. A
-    single response that repeats an id shares ONE uid (its results carry it, so every call stays paired);
-    before a fold appends another turn's occurrences, the shared uid must fill each of this row's slots or
-    the appended uids would align with the wrong calls."""
-    counts = Counter(call_id for tc in tool_calls if (call_id := coalesce_tool_call_id(tc)))
-    expanded = dict(uids)
-    for call_id, count in counts.items():
-        if count > 1 and isinstance(uid := uids.get(call_id), str):
-            expanded[call_id] = [uid] * count
-    return expanded
-
-
-def index_tool_call_uids(index: MutableMapping[str, str], assistant: Mapping[str, Any]) -> frozenset:
+def index_tool_call_uids(index: MutableMapping[str, Optional[str]], assistant: Mapping[str, Any]) -> frozenset:
     """Register an assistant dict's ``_tool_call_uids`` under every pairing-id variant of its tool calls, so a
     later tool-result row can be resolved by any spelling of its ``tool_call_id``. Provider ids repeat, so
     every id this assistant names first shadows an earlier occurrence's entry: a result pairs with the
     NEAREST preceding call, and a call without a uid (a legacy row) pairs its result with nothing. A
-    provider id repeated inside one row (two folded turns) maps each call to its own occurrence's uid.
+    provider id repeated inside one row (two folded turns) maps each call to its own occurrence's uid, and
+    the calls are walked in order, so there too the last occurrence owns the results after it: one without
+    a uid (a ``None`` slot) clears an earlier occurrence's entry instead of inheriting it.
     Returns every pairing-id variant the assistant names."""
     calls = [(tc, tool_call_id_variants(tc)) for tc in assistant.get("tool_calls") or ()]
     named = frozenset(variant for _, variants in calls for variant in variants)
     for variant in named:
-        index.pop(variant, None)
+        index[variant] = None
     uids = assistant.get(TOOL_CALL_UIDS)
     if not isinstance(uids, dict) or not uids:
         return named
@@ -1189,20 +1212,22 @@ def index_tool_call_uids(index: MutableMapping[str, str], assistant: Mapping[str
         if isinstance(uid, list):
             nth = occurrence[call_id] = occurrence.get(call_id, -1) + 1
             uid = uid[nth] if nth < len(uid) else None
-        if isinstance(uid, str) and uid:
-            for variant in variants:
+        for variant in variants:
+            if isinstance(uid, str) and uid:
                 index[variant] = uid
+            else:
+                index[variant] = None
     return named
 
 
-def resolve_tool_call_uid(index: MutableMapping[str, str], tool_call_id: Any) -> Optional[str]:
+def resolve_tool_call_uid(index: MutableMapping[str, Optional[str]], tool_call_id: Any) -> Optional[str]:
     """The uid an indexed assistant dict minted for ``tool_call_id`` (any variant), else ``None``."""
     if not index or not isinstance(tool_call_id, str) or not tool_call_id:
         return None
-    for variant in tool_result_id_variants(tool_call_id):
-        uid = index.get(variant)
-        if uid:
-            return uid
+    # Exact/composite and item-specific ownership precede the shared provider id, including null slots.
+    for variant in (tool_call_id, *reversed(tool_call_id.split("|"))):
+        if (variant := variant.strip()) in index:
+            return index[variant]
     return None
 
 
@@ -1394,27 +1419,17 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
     calls_changed = False
     if new_calls:
         prev["tool_calls"] = prev_calls + new_calls
-        # The absorbed turn's calls keep the per-occurrence ids they were persisted with.
-        if isinstance(extra := msg.get(TOOL_CALL_UIDS), dict) and extra:
-            prev[TOOL_CALL_UIDS] = merge_tool_call_uids(
-                per_occurrence_tool_call_uids(
-                    own if isinstance(own := prev.get(TOOL_CALL_UIDS), dict) else {}, prev_calls),
-                per_occurrence_tool_call_uids(extra, new_calls))
+        # Every occurrence keeps the uid it was persisted with, or none (a turn an older build wrote).
+        if uids := fold_tool_call_uids(prev.get(TOOL_CALL_UIDS), prev_calls, msg.get(TOOL_CALL_UIDS), new_calls):
+            prev[TOOL_CALL_UIDS] = uids
+        else:
+            prev.pop(TOOL_CALL_UIDS, None)
         calls_changed = True
     elif prev_calls:
         prev["tool_calls"] = prev_calls
     else:
         # Drop a stale ``tool_calls: []`` at the source: strict providers (DeepSeek v4, Kimi) 400 on
         # it and it persists into replayed history.
-        # Neither turn carries tool calls, but the surviving turn may still carry a stale ``tool_calls: []``
-        # from the earlier message. An empty array is semantically "no tool calls", yet strict
-        # OpenAI-compatible providers (DeepSeek v4, Moonshot/Kimi) reject it with HTTP 400 ("Invalid
-        # 'messages[N].tool_calls': empty array..."). Drop the key HERE, at the source:
-        # ``sanitize_api_messages`` only fixes the per-call wire copy, so a ``[]`` left on the repaired turn
-        # survives in the live/persisted trajectory returned to callers (gateway/WebUI transcripts, session
-        # resume, subagents, cron) and is replayed on the next turn, where a fix at the wire copy alone
-        # never reaches it. Popping is non-destructive: an empty array carries no
-        # information.
         calls_changed = "tool_calls" in prev
         prev.pop("tool_calls", None)
     # Concatenate plain-text content only; leave multimodal (list) content alone.
@@ -1427,8 +1442,6 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
         joined = "\n".join(p for p in (prev_content.strip(), new_content.strip()) if p)
         prev["content"] = joined
         # A falsy new_content leaves ``joined`` == prev_content; that is not a rewrite.
-        # "") strips to nothing and ``joined`` collapses back to ``prev_content`` unchanged -- that must NOT
-        # count as a rewrite.
         content_rewritten = joined != prev_content
     elif not prev_content and new_content is not None:
         prev["content"] = new_content
@@ -1442,18 +1455,6 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
         reasoning_carried = True
     # A stale ``api_content`` sidecar overrides ``content`` at API-build time and would replay
     # pre-merge bytes; drop it only when content actually changed.
-    # ``prev`` may carry an ``api_content`` sidecar (the exact bytes previously sent to the API, e.g. a
-    # sanitize-divergence stamp — see ``_flush_messages_to_session_db``) from BEFORE this merge. The sidecar
-    # takes priority over ``content`` at API-build time (``conversation_loop``'s ``api_messages`` build
-    # substitutes it back in for role ``assistant``), so leaving it in place while ``prev["content"]``
-    # changes would silently replay the pre-merge bytes and discard everything this merge just concatenated
-    # on — the same stale-field-survives-the-merge shape as the ``tool_calls`` gap above, just for a
-    # different field. Only drop it when the merge actually changed the resulting value (e.g. the later
-    # turn's content is ``None``, or either side is multimodal/list — both branches skip the reassignment
-    # and ``prev["content"]`` is untouched; a falsy ``new_content`` that strips to nothing also leaves
-    # ``joined`` equal to the original ``prev_content``): in those cases the sidecar is still the exact
-    # bytes previously sent for the UNCHANGED content, and dropping it would break the prompt-cache replay
-    # invariant for no reason.
     if content_rewritten:
         drop_stale_api_content(prev)
     # The persist marker asserts the whole row is durable (content, tool_calls, reasoning sidecar), so
@@ -1638,6 +1639,7 @@ def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]
                 _retire_dropped_row(pruned, msg, leading)
                 continue
             if kept_calls:
+                prune_tool_call_uids(msg, kept_calls)
                 msg["tool_calls"] = kept_calls
             else:
                 msg.pop("tool_calls", None)

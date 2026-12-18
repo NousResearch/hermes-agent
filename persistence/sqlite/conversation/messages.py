@@ -333,7 +333,7 @@ class SQLiteMessageRepository:
         dicts = [_message_dict(m) for m in messages]
         chunks = [dicts]
         if chunk_rows is not None and len(dicts) > chunk_rows:
-            tool_uid_index: dict[str, str] = {}
+            tool_uid_index: dict[str, Optional[str]] = {}
             for msg in dicts:  # each chunk indexes only its own rows: pair results across chunk boundaries
                 _stamp_tool_call_uids(msg, _parse_tool_calls(msg.get("tool_calls")), tool_uid_index)
             chunks = [dicts[start:start + chunk_rows] for start in range(0, len(dicts), chunk_rows)]

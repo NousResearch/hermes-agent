@@ -45,11 +45,11 @@ def coalesce_tool_call_id(call: Any) -> Any:
     return turns.coalesce_tool_call_id(call)
 
 
-def index_tool_call_uids(index: MutableMapping[str, str], assistant: Mapping[str, Any]) -> None:
+def index_tool_call_uids(index: MutableMapping[str, Optional[str]], assistant: Mapping[str, Any]) -> None:
     turns.index_tool_call_uids(index, assistant)
 
 
-def resolve_tool_call_uid(index: MutableMapping[str, str], tool_call_id: Any) -> Optional[str]:
+def resolve_tool_call_uid(index: MutableMapping[str, Optional[str]], tool_call_id: Any) -> Optional[str]:
     uid = turns.resolve_tool_call_uid(index, tool_call_id)
     return uid if isinstance(uid, str) and uid else None
 

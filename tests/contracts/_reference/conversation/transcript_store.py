@@ -299,7 +299,7 @@ def _row_outcome(row: _StoredRow, disposition: RowDisposition, canonical: Option
                       tool_call_uid=stamp.tool_call_uid)
 
 
-def _stamp_tool_call_uids(message: NewMessage, index: dict[str, str]) -> NewMessage:
+def _stamp_tool_call_uids(message: NewMessage, index: dict[str, Optional[str]]) -> NewMessage:
     """Per-occurrence tool-call identity at insert (``SessionMessagesMixin._stamp_tool_call_uids``): an assistant row mints a uid for every call without one; a result row without one takes the uid its batch's assistant row named."""
     if message.role == "assistant" and message.tool_calls:
         uids = dict(message.tool_call_uids or {})
@@ -322,7 +322,7 @@ def insert_rows(namespace: dict[str, Any], transcript: _Transcript, messages: Se
                 keep_reasoning: Optional[bool] = None, now: Optional[float] = None) -> list[_StoredRow]:
     """Insert ``messages`` as fresh active rows (``SessionMessagesMixin._insert_message_rows``): a missing or invalid timestamp takes the clock, kept strictly increasing across the batch; a missing ``message_uid`` is minted; reasoning is kept on assistant rows unless ``keep_reasoning`` says otherwise."""
     now_ts = time.time() if now is None else now
-    index: dict[str, str] = {}
+    index: dict[str, Optional[str]] = {}
     inserted: list[_StoredRow] = []
     for message in messages:
         stamp = policy.coerce_epoch(message.timestamp) if message.timestamp is not None else None
@@ -501,7 +501,7 @@ def conversation_dicts(rows: Sequence[_StoredRow], *, include_lineage: bool, rep
     stamp_snapshot = repair_alternation and not include_row_ids
     messages: list[dict[str, Any]] = []
     clones: dict[Any, dict[str, Any]] = {}
-    index: dict[str, str] = {}
+    index: dict[str, Optional[str]] = {}
     owners: list[dict[str, Any]] = []
     for row in rows:
         msg = _replay_dict(row, include_row_ids=include_row_ids, include_summary_markers=include_summary_markers, stamp_snapshot=stamp_snapshot)

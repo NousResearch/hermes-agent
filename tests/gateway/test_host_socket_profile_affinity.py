@@ -211,6 +211,67 @@ async def test_unbound_remote_active_list_with_explicit_profile_stays_on_that_pr
 
 
 @pytest.mark.asyncio
+async def test_unbound_remote_profile_less_resume_routes_to_live_sibling(tmp_path, monkeypatch):
+    from gateway.session_authorities import owner_scope
+    from gateway.session_controls import AuthorityConnection
+
+    async with _served_profiles(tmp_path, monkeypatch) as (root, _runner_state, launch, beta):
+        _seed_live(beta, 'beta-chat')
+        connection = None
+        with owner_scope(launch):
+            try:
+                identity = _identity(launch, root, unbound_remote_socket=True)
+                connection = AuthorityConnection(launch, _Transport(), identity, operator=True)
+                reply = await connection.dispatch({'id': 1, 'method': 'session.resume',
+                                                     'params': {'session_id': 'beta-chat'}})
+                assert 'result' in reply, reply
+                assert reply['result']['session_id'] == 'beta-chat', reply
+            finally:
+                if connection is not None:
+                    await connection.close()
+
+
+@pytest.mark.asyncio
+async def test_unbound_remote_profile_less_resume_routes_to_stored_sibling(tmp_path, monkeypatch):
+    from gateway.session_authorities import owner_scope
+    from gateway.session_controls import AuthorityConnection
+
+    async with _served_profiles(tmp_path, monkeypatch) as (root, _runner_state, launch, beta):
+        seed_session(beta.persistence, 'beta-stored', 'api_server')
+        connection = None
+        with owner_scope(launch):
+            try:
+                identity = _identity(launch, root, unbound_remote_socket=True)
+                connection = AuthorityConnection(launch, _Transport(), identity, operator=True)
+                reply = await connection.dispatch({'id': 1, 'method': 'session.resume',
+                                                     'params': {'session_id': 'beta-stored'}})
+                assert 'result' in reply, reply
+                assert reply['result']['session_id'] == 'beta-stored', reply
+            finally:
+                if connection is not None:
+                    await connection.close()
+
+
+@pytest.mark.asyncio
+async def test_profile_bound_host_socket_profile_less_resume_keeps_own_authority(tmp_path, monkeypatch):
+    from gateway.session_authorities import owner_scope
+    from gateway.session_controls import AuthorityConnection
+
+    async with _served_profiles(tmp_path, monkeypatch) as (root, _runner_state, launch, beta):
+        _seed_live(beta, 'beta-chat')
+        connection = None
+        with owner_scope(launch):
+            try:
+                connection = AuthorityConnection(launch, _Transport(), _identity(launch, root), operator=True)
+                reply = await connection.dispatch({'id': 1, 'method': 'session.resume',
+                                                     'params': {'session_id': 'beta-chat'}})
+                assert reply.get('error', {}).get('message') == 'not_found', reply
+            finally:
+                if connection is not None:
+                    await connection.close()
+
+
+@pytest.mark.asyncio
 async def test_unbound_remote_active_list_propagates_own_authority_failure(tmp_path, monkeypatch):
     import sqlite3
 

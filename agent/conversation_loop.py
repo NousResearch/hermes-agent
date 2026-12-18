@@ -1896,7 +1896,7 @@ def _failed_turn_display_metadata(agent, result: dict) -> dict:
 
     try:
         surface = build_error_surface_from_result(
-            result, provider=agent.provider or "", model=agent.model or ""
+            result, provider=agent.provider or "", model=agent.model or "", base_url=getattr(agent, "base_url", "") or "",
         )
     except Exception:
         logger.debug("failed-turn error surface unavailable", exc_info=True)

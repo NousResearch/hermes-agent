@@ -86,7 +86,7 @@ def completion_payload(row, settled, response, captured):
         from agent.error_surface import build_error_surface_from_result
         surface = build_error_surface_from_result(
             captured_result, provider=str(captured_result.get('provider') or ''),
-            model=str(captured_result.get('model') or ''))
+            model=str(captured_result.get('model') or ''), base_url=str(captured_result.get('base_url') or ''))
     if isinstance(surface, dict):
         complete['error_surface'] = surface
     if captured_result.get('local_viewer'):

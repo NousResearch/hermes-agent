@@ -434,14 +434,14 @@ def _retry_truncated_tool_call(st: _Trunc, api_kwargs: Any) -> TruncationVerdict
             f"{agent.log_prefix}⚠️  Server kept closing the stream mid tool-call after 4 retries — the action was not executed.",
             force=True, diagnostic=True,
         )
-        _final_response = site_copy("stream_closed_tool_call", label=provider_label_for(agent.provider))
+        _final_response = site_copy("stream_closed_tool_call", label=provider_label_for(agent.provider, agent.base_url))
         _failure = "truncated"
     elif st.is_stub:
         agent._vprint(
             f"{agent.log_prefix}⚠️  Stream kept dropping mid tool-call after 4 retries — the action was not executed.",
             force=True, diagnostic=True,
         )
-        _final_response = site_copy("stream_dropped_tool_call", label=provider_label_for(agent.provider))
+        _final_response = site_copy("stream_dropped_tool_call", label=provider_label_for(agent.provider, agent.base_url))
     else:
         agent._vprint(
             f"{agent.log_prefix}⚠️  Truncated tool call response detected again — refusing to execute incomplete tool arguments.",
@@ -811,7 +811,7 @@ def handle_content_policy_refusal(
     agent._flush_status_buffer()
     agent._emit_diagnostic_status("⚠️ The model declined to respond to this request (safety refusal).")
     _refusal_response = "⚠️ " + content_policy_copy(
-        label=provider_label_for(agent.provider),
+        label=provider_label_for(agent.provider, agent.base_url),
         summary=_refusal_text or "the model returned no explanation",
     )
     agent._cleanup_task_resources(effective_task_id)

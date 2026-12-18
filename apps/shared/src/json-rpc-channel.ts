@@ -324,6 +324,26 @@ export class JsonRpcRequestChannel {
   private deviceDeclaredTo: JsonRpcTransport | null = null
   /** Declarations go out in order, so a quick Off → On never lands as On → Off. */
   private deviceDeclarations: Promise<void> = Promise.resolve()
+  private readonly handshakeCalls = new Set<Promise<unknown>>()
+
+  private trackHandshake(call: Promise<unknown>): void {
+    this.handshakeCalls.add(call)
+    const done = () => this.handshakeCalls.delete(call)
+    void call.then(done, done)
+  }
+
+  /** Includes identity and declarations queued by a late hello or a legacy fallback. */
+  pendingHandshake(): Promise<void> | null {
+    if (!this.handshakeCalls.size) return null
+    const transport = this.transport
+
+    return (async () => {
+      while (this.transport === transport && this.handshakeCalls.size) {
+        await Promise.allSettled([...this.handshakeCalls])
+      }
+    })()
+  }
+
   /** Settles once the bound generation's `client.capabilities` handshake completes (never rejects). */
   private capabilitiesReady: Promise<void> | null = null
   private readonly requestHandlers: ServerRequestHandler[] = []
@@ -432,13 +452,14 @@ export class JsonRpcRequestChannel {
     this.backendDeviceBridge = false
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
+    this.handshakeCalls.clear()
     this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
     // answer to the boot's first onboarding.state already depends on this. A call of its own, so a
     // backend older than the field refuses just this one (4000) and keeps server_requests.
     if (this.options.desktopLocal()) {
-      this.request('client.capabilities', { desktop_local: true }).catch(() => undefined)
+      this.trackHandshake(this.request('client.capabilities', { desktop_local: true }))
     }
   }
 
@@ -453,6 +474,7 @@ export class JsonRpcRequestChannel {
     this.backendDeviceBridge = false
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
+    this.handshakeCalls.clear()
     this.capabilitiesReady = null
     this.rejectAllPending(error)
   }
@@ -790,6 +812,7 @@ export class JsonRpcRequestChannel {
 
     if (!hello || ready.payload?.resumed_handshake !== true) {
       this.capabilitiesReady = this.probeCapabilities(transport)
+      this.trackHandshake(this.capabilitiesReady)
       this.announceClient(transport)
 
       return
@@ -816,6 +839,7 @@ export class JsonRpcRequestChannel {
         }
       )
       .catch(() => undefined)
+    this.trackHandshake(this.capabilitiesReady)
     this.announceClient(transport)
   }
 
@@ -858,6 +882,7 @@ export class JsonRpcRequestChannel {
     const transport = this.transport
 
     this.deviceDeclarations = this.deviceDeclarations.then(() => this.declareDevice(transport))
+    this.trackHandshake(this.deviceDeclarations)
   }
 
   private async declareDevice(transport: JsonRpcTransport | null): Promise<void> {
@@ -905,9 +930,10 @@ export class JsonRpcRequestChannel {
     }
 
     this.announcedTo = transport
-    void Promise.resolve(this.options.clientIdentity())
+    const announcement = Promise.resolve(this.options.clientIdentity())
       .then(client => (client && this.transport === transport ? this.request('client.capabilities', { client }) : undefined))
       .catch(() => undefined)
+    this.trackHandshake(announcement)
   }
 
   /**

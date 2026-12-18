@@ -187,6 +187,27 @@ def list_pending() -> list[dict[str, Any]]:
     return _pending(load_suggestions())
 
 
+_PROACTIVE_OFF = frozenset({"off", "false", "0", "no"})
+_PROACTIVE_ON = frozenset({"on", "true", "1", "yes"})
+
+
+def suggestion_policy() -> str:
+    """The current profile's ``cron.proactive`` as ``on`` / ``off`` / ``unavailable``.
+
+    Unset means on (the default). A value that is neither on nor off (or a ``cron`` key that is not a
+    mapping) is ``unavailable``: nothing proactive is offered until it resolves."""
+    from hermes_cli.config import load_config_readonly
+
+    cron_cfg = load_config_readonly().get("cron")
+    if cron_cfg is None:
+        return "on"
+    if not isinstance(cron_cfg, dict):
+        return "unavailable"
+    value = cron_cfg.get("proactive")
+    value = "on" if value is None else str(value).strip().lower()
+    return "off" if value in _PROACTIVE_OFF else "on" if value in _PROACTIVE_ON else "unavailable"
+
+
 def pending_snapshot() -> dict[str, Any]:
     """Pending suggestions plus the store's ``revision`` (its last write time), read in one load so
     a client can tell a stale list from a newer one."""

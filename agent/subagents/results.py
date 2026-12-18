@@ -291,11 +291,15 @@ def _apply_summary_budget(results: list[dict[str, Any]], parent_agent) -> None:
     except (TypeError, ValueError):
         static_ceiling = DEFAULT_MAX_SUMMARY_CHARS
     candidates = [c for c in (static_ceiling, _parent_summary_char_budget(parent_agent, len(summaries))) if c and c > 0]
-    if not candidates:
-        return  # both disabled / unknown → leave summaries untouched
-    cap = min(candidates)
     for entry in summaries:
         summary = entry["summary"]
+        # A worker route's own bound (``result_chars``) only ever tightens the shared cap.
+        route = entry.get("route")
+        route_cap = route.get("result_chars") if isinstance(route, dict) else None
+        caps = candidates + ([route_cap] if isinstance(route_cap, int) and route_cap > 0 else [])
+        if not caps:
+            continue  # both disabled / unknown and no route bound → leave the summary untouched
+        cap = min(caps)
         if len(summary) <= cap:
             continue
         model_text, spill_path = _trim_summary_with_footer(summary, cap, entry.get("task_index", -1))

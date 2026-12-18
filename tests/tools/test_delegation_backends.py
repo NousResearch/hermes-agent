@@ -41,7 +41,8 @@ class Options(DelegationProvider):
                 return {"base_url": o["base_url"], "api_key": "k-" + o["name"], "model": o["model"],
                         "reasoning_effort": o.get("reasoning_effort"), "label": o["name"],
                         "fallback_providers": o.get("fallback_providers"),
-                        **{k: o[k] for k in ("instructions", "toolsets") if k in o}}
+                        **{k: o[k] for k in ("instructions", "toolsets", "requires", "result_chars", "usage_label")
+                           if k in o}}
         return dict(config)
 
 def register(ctx):
@@ -56,14 +57,14 @@ OPTIONS = [
 ]
 
 
-def _home(tmp_path, monkeypatch, delegation: dict, plugins=("probe-options",), disabled=()):
+def _home(tmp_path, monkeypatch, delegation: dict, plugins=("probe-options",), disabled=(), extra=None):
     home = tmp_path / ".hermes"
     plugin_dir = home / "plugins" / "probe-options"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump({"name": "probe-options", "version": "1.0"}), encoding="utf-8")
     (plugin_dir / "__init__.py").write_text(PROBE_PLUGIN, encoding="utf-8")
     (home / "config.yaml").write_text(yaml.safe_dump(
-        {"plugins": {"enabled": list(plugins), "disabled": list(disabled)}, "delegation": delegation}),
+        {"plugins": {"enabled": list(plugins), "disabled": list(disabled)}, "delegation": delegation, **(extra or {})}),
         encoding="utf-8")
     # Bundled plugins: only the delegation category (the default strategy is a bundled plugin).
     bundled = tmp_path / "bundled"
@@ -559,5 +560,67 @@ def test_a_route_cap_that_leaves_no_tool_refuses_that_task_only(tmp_path, monkey
         parent.disabled_toolsets = ["hermes-cli"]
         out = json.loads(delegate_task(tasks=[tasks[2]], parent_agent=parent))
         assert out["results"][0]["status"] == "completed" and len(recorded) == 2
+    finally:
+        manager.unload()
+
+
+def test_a_worker_route_requiring_vision_refuses_instead_of_running_another_model(tmp_path, monkeypatch, recorded):
+    """A browser worker route that requires vision runs only on its own explicitly selected, vision-capable model,
+    with no fallback chain. A blind model, no selected model, or a fallback chain each refuse that task with the fix;
+    nothing is upgraded or swapped silently, and siblings still run."""
+    base = {"base_url": "http://127.0.0.1:9/v1", "requires": ["vision"]}
+    options = [{"name": "eyes", "description": "browser worker", **base, "model": "see-model"},
+               {"name": "blind", "description": "text only", **base, "model": "text-model"},
+               {"name": "unpicked", "description": "no model", **base, "model": ""},
+               {"name": "chained", "description": "fallback", **base, "model": "see-model",
+                "fallback_providers": [{"provider": "openrouter", "model": "other"}]},
+               {"name": "typo", "description": "bad capability", **base, "model": "see-model", "requires": ["eyes"]}]
+    models = {"see-model": {"supports_vision": True}, "text-model": {"supports_vision": False}}
+    _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options", "fallback_providers": [
+        {"provider": "openrouter", "model": "inherited-backup"}], "backends": {"probe-options": {"options": options}}},
+        extra={"providers": {"custom": {"models": models}}})
+    try:
+        from agent.subagents.config import _resolve_child_fallback_chain
+        from agent.subagents.routes import resolve_task_routes
+        from agent.subagents.spawn import delegate_task
+        out = json.loads(delegate_task(tasks=[{"goal": f"browse the docs {o['name']}", "option": o["name"]}
+                                              for o in options], parent_agent=_parent()))
+        eyes, blind, unpicked, chained, typo = out["results"]
+        assert eyes["status"] == "completed" and len(recorded) == 1 and recorded[0]["model"] == "see-model"
+        (route,), _ = resolve_task_routes([{"goal": "again", "option": "eyes"}], {"backend": "probe-options",
+            "fallback_providers": [{"provider": "openrouter", "model": "inherited-backup"}],
+            "backends": {"probe-options": {"options": options}}}, _parent())
+        assert route.routing_cfg["fallback_providers"] == []  # delegation.fallback_providers is not inherited
+        assert not _resolve_child_fallback_chain(_parent(), route.routing_cfg, pinned=True)
+        assert "'text-model' does not support it" in blind["error"] and "not run on another model" in blind["error"]
+        assert "selects no model of its own" in unpicked["error"]
+        assert "cannot carry 'fallback_providers'" in chained["error"]
+        assert "'requires' must be a non-empty list of: vision" in typo["error"]
+    finally:
+        manager.unload()
+
+
+def test_a_worker_route_bounds_its_result_and_labels_its_usage(tmp_path, monkeypatch, recorded):
+    """A long browse hands the parent one result no longer than the route's ``result_chars`` (full text spilled to
+    a file), and the result's route names the usage label beside the child's own tokens and cost."""
+    from agent.subagents import spawn as dt
+    page_text = "\n".join(f"source https://docs.test/page/{i} said line {i}" for i in range(400))
+    monkeypatch.setattr(dt, "_run_single_child", lambda task_index, goal, child=None, parent_agent=None, **kw: {
+        "task_index": task_index, "status": "completed", "summary": page_text if "docs" in goal else "ok", "api_calls": 30,
+        "duration_seconds": 0, "tokens": {"input": 90000, "output": 2000}, "route": dict(child._delegate_route)})
+    worker = {"name": "browser", "description": "browse", "base_url": "http://127.0.0.1:9/v1", "model": "m",
+              "result_chars": 1200, "usage_label": "browser worker"}
+    _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
+                                               "backends": {"probe-options": {"options": [worker, OPTIONS[0]]}}})
+    try:
+        from agent.subagents.spawn import delegate_task
+        out = json.loads(delegate_task(tasks=[{"goal": "read the whole docs site", "option": "browser"},
+                                              {"goal": "summarise the changelog", "option": "fast"}], parent_agent=_parent()))
+        browsed, plain = out["results"]
+        body = browsed["summary"].split("\n\n[... middle omitted")[0]
+        assert browsed["summary_truncated"] is True and len(body) <= 1200
+        assert Path(browsed["summary_full_path"]).read_text(encoding="utf-8") == page_text
+        assert browsed["route"]["usage_label"] == "browser worker" and browsed["tokens"]["input"] == 90000
+        assert plain["summary"] == "ok" and "usage_label" not in (plain.get("route") or {})
     finally:
         manager.unload()

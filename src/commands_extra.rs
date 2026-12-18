@@ -681,6 +681,39 @@ pub(crate) async fn run_update(
     }
 }
 
+fn audit_one_line(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => output.push_str("\\\\"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            c if c.is_control()
+                || matches!(
+                    c,
+                    '\u{0085}'
+                        | '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{00ad}'
+                        | '\u{034f}'
+                        | '\u{061c}'
+                        | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{206f}'
+                        | '\u{feff}'
+                        | '\u{e0000}'..='\u{e007f}'
+                ) =>
+            {
+                output.extend(c.escape_unicode());
+            }
+            c => output.push(c),
+        }
+    }
+    output
+}
+
 /// Dispatch `hermes skills hub` subcommands.
 pub(crate) async fn run_skills_hub(
     cli: &Cli,
@@ -760,7 +793,7 @@ pub(crate) async fn run_skills_hub(
                 };
                 printer.line(&format!(
                     "Skill audit {}: {} ({} finding(s), {} rules)",
-                    path.display(),
+                    audit_one_line(&path.display().to_string()),
                     label,
                     report.findings.len(),
                     scanner.rule_count()
@@ -768,7 +801,10 @@ pub(crate) async fn run_skills_hub(
                 for finding in &report.findings {
                     printer.line(&format!(
                         "  [{:?}] {} ({}): {}",
-                        finding.severity, finding.rule, finding.file, finding.detail
+                        finding.severity,
+                        finding.rule,
+                        audit_one_line(&finding.file),
+                        audit_one_line(&finding.detail)
                     ))?;
                 }
                 Ok(())
@@ -1253,4 +1289,71 @@ pub(crate) fn load_delivery_ledger(path: &Path) -> HermesResult<(DeliveryLedger,
         ))
     })?;
     Ok((DeliveryLedger::from_json(&raw)?, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::audit_one_line;
+
+    #[test]
+    fn audit_one_line_escapes_terminal_controls_and_backslashes() {
+        assert_eq!(audit_one_line("plain café 北"), "plain café 北");
+        assert_eq!(
+            audit_one_line("a\\b\n\t\r\u{1b}\u{202e}\u{200b}\u{2028}"),
+            "a\\\\b\\n\\t\\r\\u{1b}\\u{202e}\\u{200b}\\u{2028}"
+        );
+        assert_eq!(audit_one_line(r"\n"), r"\\n");
+    }
+
+    #[test]
+    fn audit_one_line_escapes_boundaries_and_path_escape_details() {
+        for (scalar, expected) in [
+            ('\n', r"\n"),
+            ('\r', r"\r"),
+            ('\t', r"\t"),
+            ('\u{0000}', r"\u{0}"),
+            ('\u{0001}', r"\u{1}"),
+            ('\u{0008}', r"\u{8}"),
+            ('\u{000b}', r"\u{b}"),
+            ('\u{000c}', r"\u{c}"),
+            ('\u{001b}', r"\u{1b}"),
+            ('\u{001f}', r"\u{1f}"),
+            ('\u{007f}', r"\u{7f}"),
+            ('\u{0080}', r"\u{80}"),
+            ('\u{0085}', r"\u{85}"),
+            ('\u{009f}', r"\u{9f}"),
+            ('\u{00ad}', r"\u{ad}"),
+            ('\u{034f}', r"\u{34f}"),
+            ('\u{061c}', r"\u{61c}"),
+            ('\u{180e}', r"\u{180e}"),
+            ('\u{200b}', r"\u{200b}"),
+            ('\u{200f}', r"\u{200f}"),
+            ('\u{2028}', r"\u{2028}"),
+            ('\u{2029}', r"\u{2029}"),
+            ('\u{202a}', r"\u{202a}"),
+            ('\u{202e}', r"\u{202e}"),
+            ('\u{2060}', r"\u{2060}"),
+            ('\u{2066}', r"\u{2066}"),
+            ('\u{2069}', r"\u{2069}"),
+            ('\u{206f}', r"\u{206f}"),
+            ('\u{feff}', r"\u{feff}"),
+            ('\u{e0000}', r"\u{e0000}"),
+            ('\u{e007f}', r"\u{e007f}"),
+        ] {
+            let escaped = audit_one_line(&scalar.to_string());
+            assert_eq!(escaped, expected, "U+{:04X}", u32::from(scalar));
+            assert!(
+                !escaped.contains(scalar),
+                "output retained U+{:04X}",
+                u32::from(scalar)
+            );
+        }
+
+        let detail = "path_escape: root/bad\n\u{1b}\u{202e}\\name";
+        let escaped = audit_one_line(detail);
+        assert_eq!(escaped, "path_escape: root/bad\\n\\u{1b}\\u{202e}\\\\name");
+        for scalar in ['\n', '\u{1b}', '\u{202e}'] {
+            assert!(!escaped.contains(scalar));
+        }
+    }
 }

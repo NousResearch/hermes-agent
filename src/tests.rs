@@ -1210,6 +1210,35 @@ mod cli_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn skills_hub_audit_human_output_is_one_line_but_json_preserves_findings() {
+        let home = tempdir().unwrap();
+        let root_name = "audit\n\u{1b}[31m\u{202e}\\root";
+        let file_name = "payload\n\u{1b}[31m\u{202e}\\run.sh";
+        let root = home.path().join(root_name);
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(file_name), "sudo id\n").unwrap();
+        let root_path = root.to_str().unwrap();
+        let args = ["skills", "hub", "audit", root_path];
+
+        let human = invoke_human(&home, &args).await;
+        let lines = human.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2, "{human:?}");
+        assert!(human.ends_with('\n'), "{human:?}");
+        assert!(human.contains("audit\\n\\u{1b}[31m\\u{202e}\\\\root"));
+        assert!(human.contains("payload\\n\\u{1b}[31m\\u{202e}\\\\run.sh"));
+        assert!(!human.contains('\u{1b}'), "{human:?}");
+        assert!(!human.contains('\u{202e}'), "{human:?}");
+        assert!(!human.contains('\r'), "{human:?}");
+
+        let report = decoded(&invoke(&home, &args).await);
+        assert_eq!(report["path"], root_path);
+        assert_eq!(report["finding_count"], 1);
+        assert_eq!(report["findings"][0]["rule"], "warn_sudo_invocation");
+        assert_eq!(report["findings"][0]["file"], file_name);
+    }
+
     #[tokio::test]
     async fn skills_hub_audit_passes_clean_and_blocks_malicious_skill() {
         let home = tempdir().unwrap();

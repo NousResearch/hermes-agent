@@ -6581,6 +6581,29 @@ mod security_hardening_tests {
             .unwrap()
             .unwrap();
     }
+
+    #[tokio::test]
+    async fn negative_content_length_is_rejected_at_http_edge() {
+        let (control_addr, control_server) = spawn_test_router(TestRouterOptions::default()).await;
+        let control =
+            format!("GET /v1/models HTTP/1.1\r\nHost: {control_addr}\r\nConnection: close\r\n\r\n");
+        let resp = raw_http(control_addr, &control).await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "control: {resp}");
+
+        let (negative_addr, negative_server) =
+            spawn_test_router(TestRouterOptions::default()).await;
+        let negative = format!(
+            "GET /v1/models HTTP/1.1\r\nHost: {negative_addr}\r\nContent-Length: -1\r\nConnection: close\r\n\r\n"
+        );
+        let resp = raw_http(negative_addr, &negative).await;
+        assert!(
+            resp.starts_with("HTTP/1.1 400"),
+            "negative content-length: {resp}"
+        );
+
+        control_server.abort();
+        negative_server.abort();
+    }
 }
 
 #[cfg(test)]

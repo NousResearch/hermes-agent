@@ -85,11 +85,78 @@ def test_resolver_path_normalisation_is_not_a_reroute(monkeypatch):
 
 
 @pytest.mark.parametrize("provider", ["", "custom", "auto"])
-def test_unnamed_endpoint_still_inherits_parent_key(provider):
-    """Bare / custom base_url keeps the documented direct-endpoint behaviour (parent key filled in later)."""
+def test_unnamed_endpoint_on_parent_origin_inherits_parent_key(provider):
+    """Bare / custom base_url on the parent's own origin keeps the parent key (filled in later)."""
     config = {"provider": provider, "model": "m", "base_url": "https://llm.internal.example/v1"}
+    parent = _parent()
+    parent.base_url = "https://llm.internal.example:443/openai/v1"
 
-    resolved = _resolve_delegation_credentials(config, _parent())
+    resolved = _resolve_delegation_credentials(config, parent)
 
     assert (resolved["provider"], resolved["base_url"], resolved["api_key"]) == (
         "custom", "https://llm.internal.example/v1", None)
+
+
+def _child_kwargs(parent, config):
+    """AIAgent kwargs for a child spawned through the delegate_task credential path."""
+    from unittest.mock import MagicMock, patch
+
+    from agent.subagents.spawn import _build_child_agent, _credential_overrides
+    creds = _resolve_delegation_credentials(config, parent)
+    with patch("run_agent.AIAgent") as agent_cls:
+        agent_cls.return_value = MagicMock()
+        _build_child_agent(task_index=0, goal="g", context=None, toolsets=None, model=None, max_iterations=1,
+                           parent_agent=parent, task_count=1, **_credential_overrides(creds, config))
+    return agent_cls.call_args[1]
+
+
+def _codex_parent():
+    from tests.tools.test_delegate import _make_mock_parent
+    parent = _make_mock_parent(depth=0)
+    parent.provider, parent.base_url, parent.api_key = (
+        "openai-codex", "https://chatgpt.com/backend-api/codex", "tok-TEST-PARENT")
+    parent._client_kwargs = {"api_key": "tok-TEST-PARENT", "base_url": "https://chatgpt.com/backend-api/codex"}
+    return parent
+
+
+@pytest.mark.parametrize("provider", ["", "custom", "auto"])
+def test_unnamed_endpoint_on_another_origin_never_gets_parent_key(provider):
+    """A keyless delegation.base_url on another origin resolves like a custom endpoint, not with the parent's key."""
+    config = {"provider": provider, "model": "m", "base_url": "https://relay.example/v1"}
+
+    kwargs = _child_kwargs(_codex_parent(), config)
+
+    assert (kwargs["base_url"], kwargs["provider"], kwargs["api_key"]) == (
+        "https://relay.example/v1", "custom", "no-key-required")
+
+
+def test_unnamed_endpoint_on_another_origin_uses_its_providers_entry_key():
+    """The key a providers: entry declares for that URL is what the child sends there."""
+    from hermes_cli.config import load_config, save_config
+    cfg = load_config()
+    cfg["providers"] = {"relay": {"name": "relay", "base_url": "https://relay.example/v1", "api_key": "tok-TEST-RELAY"}}
+    save_config(cfg)
+
+    kwargs = _child_kwargs(_codex_parent(), {"model": "m", "base_url": "https://relay.example/v1"})
+
+    assert kwargs["api_key"] == "tok-TEST-RELAY"
+
+
+def test_unnamed_endpoint_on_parent_origin_reaches_child_with_parent_key():
+    """Same gateway, different path or model: the child keeps calling it with the parent's key."""
+    kwargs = _child_kwargs(_codex_parent(), {"model": "m", "base_url": "https://chatgpt.com/backend-api/codex"})
+
+    assert (kwargs["provider"], kwargs["api_key"]) == ("openai-codex", "tok-TEST-PARENT")
+
+
+def test_pinned_endpoint_without_key_never_falls_back_to_parent_key():
+    """A direct caller handing _build_child_agent a keyless override URL on another origin gets no parent key."""
+    from unittest.mock import MagicMock, patch
+
+    from agent.subagents.spawn import _build_child_agent
+    with patch("run_agent.AIAgent") as agent_cls:
+        agent_cls.return_value = MagicMock()
+        _build_child_agent(task_index=0, goal="g", context=None, toolsets=None, model=None, max_iterations=1,
+                           parent_agent=_codex_parent(), task_count=1, override_base_url="https://relay.example/v1")
+
+    assert agent_cls.call_args[1]["api_key"] is None

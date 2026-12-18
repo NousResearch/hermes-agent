@@ -103,7 +103,7 @@ async def display_ws(ws: WebSocket) -> None:
 def _signed_out(ws: WebSocket, info: dict) -> bool:
     """A viewer follows its browser or native login, including sign-out while viewing.
     Other grants have no login binding and are left alone."""
-    from hermes_cli.dashboard_auth.native_logins import is_current
+    from hermes_cli.webapp_sign_in import is_current
     from hermes_cli.web_session_sockets import track
     admitted = info.get("admitted_with")
     if admitted is None:

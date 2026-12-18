@@ -70,7 +70,9 @@ def test_record_usage_absolute_sets_the_counters_without_attribution(backend, sc
 def test_record_auxiliary_usage_never_touches_the_main_aggregate(backend, scope_a):
     store, epoch = worker(backend, scope_a)
     baseline = accounting(store, SESSION)
-    store.worker_executions.record_auxiliary_usage(**ident(epoch), task="vision", input_tokens=50, api_call_count=1, model="model-aux")
+    # CONTRACT: the report carries the call's pricing status (a free call's ``included``) like the in-process write.
+    store.worker_executions.record_auxiliary_usage(**ident(epoch), task="vision", input_tokens=50, api_call_count=1, model="model-aux",
+                                                   cost_status="included")
     assert accounting(store, SESSION) == baseline
     assert store.usage.recent_route(SESSION) is None
 
@@ -80,9 +82,14 @@ def test_record_auxiliary_usage_refuses_bad_reports_and_leaves_the_sequence_free
     aux = store.worker_executions.record_auxiliary_usage
     with refused("invalid_params"):
         aux(**ident(epoch), task="", input_tokens=1)
-    for main_only in ("actual_cost_usd", "cost_status", "cost_source", "billing_mode", "pricing_version", "absolute"):
+    # ``cost_status`` is an auxiliary key too: a free call's zero is a known price only with its status.
+    for main_only in ("actual_cost_usd", "cost_source", "billing_mode", "pricing_version", "absolute"):
         with refused("invalid_params"):
             aux(**ident(epoch), task="vision", input_tokens=1, **{main_only: None})
+    # Its value is one of the pricing statuses, never free text or another type.
+    for malformed in ("free-ish", "", 7, [], {}):
+        with refused("invalid_params"):
+            aux(**ident(epoch), task="vision", input_tokens=1, cost_status=malformed)
     store.worker_executions.append_transcript(**ident(epoch), messages=[{"role": "assistant", "content": "still-first"}])
 
 

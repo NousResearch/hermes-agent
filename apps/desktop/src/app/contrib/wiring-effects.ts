@@ -16,6 +16,7 @@ import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { isNewChatRoute, NEW_CHAT_ROUTE, SETTINGS_ROUTE } from '../routes'
+import { seedFreshDraftStarter } from '../session/hooks/use-session-actions/fresh-draft-options'
 
 import { $restartPreviewServer } from './panes'
 
@@ -61,7 +62,7 @@ export function usePublishRestartPreviewServer(restartPreviewServer: RestartPrev
   }, [restartPreviewServer])
 }
 
-type FreshSessionStarter = (options: { preserveProfileSwitch: true; preserveRoute?: boolean }) => void
+type FreshSessionStarter = (options: { preserveProfileSwitch: true; preserveRoute?: boolean; starter?: string }) => void
 
 // A profile switch/create drops to a fresh new-session draft so the
 // previously open session doesn't bleed across contexts. Skip initial value.
@@ -73,7 +74,11 @@ export function useFreshSessionRequest(startFreshSessionDraft: FreshSessionStart
   useEffect(() => {
     if (freshSessionRequest !== lastFreshRef.current) {
       lastFreshRef.current = freshSessionRequest
-      startFreshSessionDraft({ ...$freshSessionRequestOptions.get(), preserveProfileSwitch: true })
+      const options = $freshSessionRequestOptions.get()
+
+      startFreshSessionDraft({ ...options, preserveProfileSwitch: true })
+      // The draft this request just opened takes the request's starter, never a later chat's.
+      seedFreshDraftStarter(options)
     }
 
     // Whoever asked for this draft (host.newChat) can now show what follows

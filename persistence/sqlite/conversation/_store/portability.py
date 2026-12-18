@@ -9,7 +9,7 @@ from persistence.sqlite._state.keys import (
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema import _parse_schema_columns
-from persistence.sqlite._schema_ddl import SCHEMA_SQL
+from persistence.sqlite._schema_ddl import SCHEMA_SQL, _sql_json_extract
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.sql_common import (
     _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_preview_raw, _sql_session_last_active,
@@ -158,6 +158,118 @@ def list_cron_job_runs(holder: StoreHolder, job_id: str, limit: int = 20, offset
     rows = _read_rows(holder, query, {"prefix": prefix, "prefix_hi": prefix_hi, "request_lo": request_lo,
                                    "request_hi": request_hi, "job_id": job_id, "limit": limit, "offset": offset})
     return [{**_rich_row(row), "cron_job_id": job_id} for row in rows]
+
+
+def _cfg_marker(alias: str, key: str) -> str:
+    return _sql_json_extract(f"{alias}.model_config", f"$.{key}")
+
+
+# A run's work: its root session, the compression continuations of that chain and the delegates any
+# of them spawned. Branches and /new resets are the user's own conversations, never the run's.
+_CRON_RUN_LINEAGE_SQL = f"""
+    WITH RECURSIVE roots(id) AS (
+        SELECT id FROM sessions WHERE source = 'cron' AND id IN ({_CRON_RUN_IDS_SQL}) AND started_at > :since
+    ), lineage(root_id, id) AS (
+        SELECT id, id FROM roots
+        UNION
+        SELECT l.root_id, c.id FROM lineage l
+        JOIN sessions p ON p.id = l.id
+        JOIN sessions c ON c.parent_session_id = l.id
+        WHERE {_cfg_marker('c', '_branched_from')} IS NULL AND {_cfg_marker('c', '_reset_from')} IS NULL
+          AND (c.source = 'subagent' OR {_cfg_marker('c', '_delegate_from')} IS NOT NULL
+               OR (p.end_reason = 'compression' AND c.source != 'tool'))
+    ), aux AS (
+        SELECT session_id,
+               SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) AS tokens,
+               SUM(api_call_count) AS calls,
+               SUM(CASE WHEN actual_cost_usd > 0 THEN actual_cost_usd ELSE estimated_cost_usd END) AS cost,
+               -- unpriced: a stored ``unknown`` (a partial sum included), or a row from before aux
+               -- calls stored their status that carries no price at all
+               MAX(cost_status = 'unknown' OR (cost_status IS NULL AND actual_cost_usd <= 0
+                   AND estimated_cost_usd <= 0)) AS unknown_cost
+        FROM session_model_usage
+        WHERE task != '' AND session_id IN (SELECT id FROM lineage)
+        GROUP BY session_id
+    )
+    SELECT l.root_id, s.id, s.started_at, s.ended_at, s.end_reason, s.model, s.billing_provider,
+           (s.source = 'subagent' OR {_cfg_marker('s', '_delegate_from')} IS NOT NULL) AS is_delegate,
+           s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.api_call_count,
+           s.actual_cost_usd, s.estimated_cost_usd, s.cost_status,
+           COALESCE(a.tokens, 0) AS aux_tokens, COALESCE(a.calls, 0) AS aux_calls,
+           COALESCE(a.cost, 0) AS aux_cost, COALESCE(a.unknown_cost, 0) AS aux_unknown
+    FROM lineage l JOIN sessions s ON s.id = l.id LEFT JOIN aux a ON a.session_id = s.id
+"""
+
+# Subscription and free routes price nothing per call: their spend is real usage at zero cost.
+_INCLUDED_COST_STATUSES = frozenset({"included", "free", "subscription_covered"})
+
+
+def _session_cost(row) -> tuple[float, str]:
+    """``(usd, kind)`` of one session's main-loop spend: ``none`` without a model call."""
+    calls = int(row["api_call_count"] or 0)
+    tokens = sum(int(row[key] or 0) for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"))
+    if not calls and not tokens:
+        return 0.0, "none"
+    if row["actual_cost_usd"] is not None:
+        return float(row["actual_cost_usd"]), "actual"
+    status = row["cost_status"] or ""
+    if status in _INCLUDED_COST_STATUSES:
+        return float(row["estimated_cost_usd"] or 0), "included"
+    # A stored ``unknown`` means a call the session summed was unpriced: its positive estimate is a
+    # partial sum, never a complete price, so it stays unknown.
+    if status == "estimated" or (status != "unknown" and (row["estimated_cost_usd"] or 0) > 0):
+        return float(row["estimated_cost_usd"] or 0), "estimated"
+    return 0.0, "unknown"
+
+
+# A run is as certain as its least certain session: one unpriced call makes its total unknown.
+_COST_KIND_RANK = {"none": 0, "included": 1, "actual": 2, "estimated": 3, "unknown": 4}
+
+
+def cron_job_run_usage(holder: StoreHolder, job_id: str, started_after: float) -> list[dict[str, Any]]:
+    """One row per agent run of the job started strictly after ``started_after``, oldest first,
+    its usage summed over the run's lineage (compression continuations, delegates, auxiliary calls):
+    ``session_id``, ``started_at``, ``ended_at``, ``end_reason`` (the chain tip's), ``model``,
+    ``billing_provider``, ``tokens``, ``session_tokens`` (input, output and cache reads of the run's own
+    sessions: the columns an agent's usage totals sum), ``api_calls``, ``cost_usd`` (None when any part is unpriced)
+    and ``cost_kind`` (``none`` | ``included`` | ``actual`` | ``estimated`` | ``unknown``)."""
+    holder.flush_token_counts()
+    prefix, prefix_hi = prefix_range(f"cron_{job_id}_")
+    request_lo, request_hi = cron_request_range(job_id)
+    rows = _read_rows(holder, _CRON_RUN_LINEAGE_SQL, {
+        "prefix": prefix, "prefix_hi": prefix_hi, "request_lo": request_lo, "request_hi": request_hi,
+        "job_id": job_id, "since": float(started_after)})
+    runs: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        run = runs.setdefault(row["root_id"], {"tokens": 0, "session_tokens": 0, "api_calls": 0, "cost_usd": 0.0, "cost_kind": "none",
+                                               "ended_at": None, "end_reason": None, "_tip_at": -1.0})
+        _fold_run_session(run, row)
+    for run in runs.values():
+        del run["_tip_at"]
+        if run["cost_kind"] == "unknown":
+            run["cost_usd"] = None
+    return sorted(runs.values(), key=lambda run: (run["started_at"], run["session_id"]))
+
+
+def _fold_run_session(run: dict[str, Any], row) -> None:
+    """Add one lineage session to its run. The outcome is the main chain's newest session's: a
+    delegate's lifecycle neither completes nor fails the run that spawned it."""
+    if row["id"] == row["root_id"]:
+        run.update(session_id=row["id"], started_at=row["started_at"], model=row["model"],
+                   billing_provider=row["billing_provider"])
+    if not row["is_delegate"] and row["started_at"] >= run["_tip_at"]:
+        run.update(_tip_at=row["started_at"], ended_at=row["ended_at"], end_reason=row["end_reason"])
+    cost, kind = _session_cost(row)
+    if row["aux_calls"] or row["aux_tokens"]:
+        cost += float(row["aux_cost"] or 0)
+        aux_kind = "unknown" if row["aux_unknown"] else "estimated" if float(row["aux_cost"] or 0) > 0 else "included"
+        kind = max(kind, aux_kind, key=_COST_KIND_RANK.__getitem__)
+    run["tokens"] += sum(int(row[key] or 0) for key in
+                         ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "aux_tokens"))
+    run["session_tokens"] += sum(int(row[key] or 0) for key in ("input_tokens", "output_tokens", "cache_read_tokens"))
+    run["api_calls"] += int(row["api_call_count"] or 0) + int(row["aux_calls"] or 0)
+    run["cost_usd"] += cost
+    run["cost_kind"] = max(run["cost_kind"], kind, key=_COST_KIND_RANK.__getitem__)
 
 
 def cron_run_identity(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:

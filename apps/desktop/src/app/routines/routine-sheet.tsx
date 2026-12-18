@@ -38,6 +38,7 @@ import { $profileRemoteOverrides } from '@/store/profile-remote-override'
 
 import { jobIsScriptOnly } from '../cron/cron-job-model'
 
+import { RoutineCostPreview } from './routine-cost-preview'
 import {
   blankDraft,
   createPayload,
@@ -443,6 +444,7 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
         </Field>
       )}
       <ScheduleField invalid={error === 'schedule'} onChange={pick => set({ pick })} pick={draft.pick} />
+      <RoutineCostPreview draft={draft} job={job} source={source} />
       <DeliveryField onChange={deliver => set({ deliver })} profile={draft.profile} source={source} value={draft.deliver} />
       <AdvancedFields draft={draft} routineId={developer && job ? job.id : undefined} scriptOnly={scriptOnly} set={set} />
     </>

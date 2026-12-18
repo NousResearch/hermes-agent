@@ -9,6 +9,7 @@ import json
 import time
 from typing import Any, Callable, Hashable, Iterable, Iterator, Optional
 
+from persistence.conversation.sessions import SessionWindow
 from persistence.conversation.usage import TokenCounts
 
 from ..backend import InMemoryBackend, register_repository
@@ -74,6 +75,65 @@ def _by_volume(rows: list[_Row]) -> list[_Row]:
         return (0, 0) if total is None else (1, total)
 
     return sorted(rows, key=volume, reverse=True)
+
+
+_INCLUDED = {"included", "free", "subscription_covered"}
+_COST_RANK = {"none": 0, "included": 1, "actual": 2, "estimated": 3, "unknown": 4}
+
+
+def _is_delegate(record: Any) -> bool:
+    return record.source == "subagent" or record.model_config.get("_delegate_from") is not None
+
+
+def _run_lineage(root: Any, children: dict[str, list[Any]]) -> list[Any]:
+    """The run's sessions: the root, its compression continuations and any delegate, never a branch or reset."""
+    lineage, frontier = [root], [root]
+    while frontier:
+        parent = frontier.pop()
+        for child in children.get(str(parent.session_id), ()):
+            if child.model_config.get("_branched_from") is not None or child.model_config.get("_reset_from") is not None:
+                continue
+            if _is_delegate(child) or (parent.end_reason == "compression" and child.source != "tool"):
+                lineage.append(child)
+                frontier.append(child)
+    return lineage
+
+
+def _session_spend(record: Any) -> tuple[float, str]:
+    if not record.api_call_count and not sum((record.input_tokens, record.output_tokens, record.cache_read_tokens, record.cache_write_tokens)):
+        return 0.0, "none"
+    if record.actual_cost_usd is not None:
+        return record.actual_cost_usd, "actual"
+    if (record.cost_status or "") in _INCLUDED:
+        return record.estimated_cost_usd or 0.0, "included"
+    if record.cost_status == "estimated" or (record.cost_status != "unknown" and (record.estimated_cost_usd or 0) > 0):
+        return record.estimated_cost_usd or 0.0, "estimated"
+    return 0.0, "unknown"
+
+
+def _reference_run(root: Any, lineage: list[Any], calls: list[_Row]) -> dict[str, Any]:
+    ids = {str(record.session_id) for record in lineage}
+    aux = [row for row in calls if row["task"] and row["session_id"] in ids]
+    spends = [_session_spend(record) for record in lineage]
+    kinds = [kind for _, kind in spends]
+    if aux:
+        unpriced = any(row["cost_status"] == "unknown" or (row["cost_status"] is None and row["actual_cost_usd"] <= 0 and row["estimated_cost_usd"] <= 0)
+                       for row in aux)
+        priced = any(row["actual_cost_usd"] > 0 or row["estimated_cost_usd"] > 0 for row in aux)
+        kinds.append("unknown" if unpriced else "estimated" if priced else "included")
+    kind = max(kinds, key=_COST_RANK.__getitem__)
+    cost = sum(usd for usd, _ in spends) + sum(row["actual_cost_usd"] if row["actual_cost_usd"] > 0 else row["estimated_cost_usd"] for row in aux)
+    tip = max((record for record in lineage if not _is_delegate(record)), key=lambda record: record.started_at)
+    return {
+        "session_id": str(root.session_id), "started_at": root.started_at, "ended_at": tip.ended_at, "end_reason": tip.end_reason,
+        "model": root.model, "billing_provider": root.billing_provider,
+        "tokens": sum(record.input_tokens + record.output_tokens + record.cache_read_tokens + record.cache_write_tokens for record in lineage)
+        + sum(row["input_tokens"] + row["output_tokens"] + row["cache_read_tokens"] + row["cache_write_tokens"] for row in aux),
+        "session_tokens": sum(record.input_tokens + record.output_tokens + record.cache_read_tokens for record in lineage),
+        "api_calls": sum(record.api_call_count for record in lineage) + sum(row["api_call_count"] for row in aux),
+        "cost_usd": None if kind == "unknown" else cost,
+        "cost_kind": kind,
+    }
 
 
 class InMemoryUsageAnalytics:
@@ -237,6 +297,27 @@ class InMemoryUsageAnalytics:
             }
             for (model, task, provider), rows in _group(calls, lambda row: (row["model"], row["task"], row["billing_provider"])).items()
         ])
+
+    def _records(self) -> dict[str, Any]:
+        scope = self._backend.scope
+        return {
+            sid: self._backend.sessions._record(scope, stored, resolve_tool_pin=False)
+            for sid, stored in self._backend.scope_store(scope).get("sessions", {}).items()
+        }
+
+    def cron_job_run_usage(self, job_id: str, *, started_after: float) -> list[dict[str, Any]]:
+        records = self._records()
+        children: dict[str, list[Any]] = {}
+        for record in records.values():
+            if record.parent_session_id is not None:
+                children.setdefault(str(record.parent_session_id), []).append(record)
+        calls = self._calls([{"id": sid} for sid in records])
+        runs = []
+        for entry in self._backend.sessions.list_cron_job_runs(job_id, SessionWindow(limit=None)):
+            root = records[str(entry.entry.session.session_id)]
+            if root.started_at > started_after:
+                runs.append(_reference_run(root, _run_lineage(root, children), calls))
+        return sorted(runs, key=lambda run: (run["started_at"], run["session_id"]))
 
     # ── insights reads ────────────────────────────────────────────────────────
 

@@ -41,7 +41,9 @@ _MODEL_USAGE_FIELDS = frozenset({
     "actual_cost_usd", "cost_status", "cost_source", "api_call_count",
 })
 _MAIN_USAGE_KEYS = _MODEL_USAGE_FIELDS | {"pricing_version", "absolute", "task", "prompt_cache_clock"}
-_AUX_USAGE_KEYS = (_MODEL_USAGE_FIELDS - {"billing_mode", "actual_cost_usd", "cost_status", "cost_source"}) | {"task"}
+_AUX_USAGE_KEYS = (_MODEL_USAGE_FIELDS - {"billing_mode", "actual_cost_usd", "cost_source"}) | {"task"}
+#: The pricing statuses one auxiliary call can carry.
+_AUX_COST_STATUSES = frozenset({"actual", "estimated", "included", "unknown"})
 
 
 def record(row: Mapping[str, Any]) -> WorkerExecutionRecord:
@@ -73,6 +75,8 @@ def _usage_handler(auxiliary: bool) -> receipt.Handler:
         if set(payload) - (_AUX_USAGE_KEYS if auxiliary else _MAIN_USAGE_KEYS):
             refuse("invalid_params")
         if not all(_valid_usage_value(key, value) for key, value in payload.items()):
+            refuse("invalid_params")
+        if auxiliary and payload.get("cost_status", None) not in (None, *_AUX_COST_STATUSES):
             refuse("invalid_params")
         step.wrote = True
         if auxiliary:

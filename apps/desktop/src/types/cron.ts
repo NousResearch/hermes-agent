@@ -36,6 +36,68 @@ export interface CronJob {
   state?: null | string
 }
 
+/** How certain a run's spend is: `none` made no model call, `included` rode a plan or free route,
+ *  `unknown` had an unpriced call (its cost is null, never a guessed 0). */
+export type CronCostKind = 'actual' | 'estimated' | 'included' | 'none' | 'unknown'
+
+/** One run's whole usage (its compression continuations and delegates included). */
+export interface CronRunUsage {
+  api_calls: number
+  cost_kind: CronCostKind
+  cost_usd: null | number
+  model?: null | string
+  tokens: number
+}
+
+/** GET /api/cron/usage: one routine's period figures, keyed by its own id. A check is one
+ *  execution attempt (a retry counts once more); `silent_checks` made no model call. */
+export interface CronJobUsage {
+  api_calls: number
+  calls_per_run: null | number
+  checks: number
+  cost_per_run: null | number
+  /** Sum of the priced runs; null when no run was priced. */
+  cost_usd: null | number
+  enabled: boolean
+  failed: number
+  history_limited: boolean
+  included_runs: number
+  job_id: string
+  last_attempt_at: null | string
+  last_run_at: null | number
+  model_runs: number
+  models: string[]
+  name: string
+  no_agent: boolean
+  profile: string
+  retries: number
+  schedule_display?: null | string
+  script: boolean
+  /** Tokens on the basis the agent's usage totals count (input, output, cache reads; no cache writes
+   *  or auxiliary calls). Absent on a backend from before it: no share is shown then. */
+  share_tokens?: number
+  silent_checks: number
+  state?: null | string
+  tokens: number
+  tokens_per_run: null | number
+  unknown_cost_runs: number
+}
+
+/** GET /api/cron/forecast: the schedule's fires over the next `horizon_hours`, read by the scheduler. */
+export interface CronForecast {
+  checks: number
+  first_at: null | string
+  horizon_hours: number
+  kind: string
+  last_at: null | string
+  /** The cap cut the count. */
+  limited: boolean
+  /** Runs a run limit leaves; null without one. */
+  remaining: null | number
+  /** Fires before the cap. */
+  scheduled: number
+}
+
 export interface CronJobExecution {
   claimed_at?: null | string
   delivery_outcome?: null | string

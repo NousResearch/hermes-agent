@@ -31,7 +31,7 @@ export function sidebarNewChatOpensNewTab(event: { ctrlKey?: boolean; metaKey?: 
 
 export function startSimplifiedAgentSession(
   agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>,
-  options?: { preservePendingProject?: boolean }
+  options?: { preservePendingProject?: boolean; starter?: string }
 ): void {
   if (!options?.preservePendingProject) {
     clearPendingPortalProjectNewChat()
@@ -40,14 +40,19 @@ export function startSimplifiedAgentSession(
   setWorkspaceScope('sessions')
   noteUserSessionOpen()
 
+  const starter: [] | [string] = options?.starter === undefined ? [] : [options.starter]
+
   if (agent.connectionId) {
-    newSessionInAgent({
-      connectionId: agent.connectionId,
-      profile: agent.profile,
-      ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
-    })
+    newSessionInAgent(
+      {
+        connectionId: agent.connectionId,
+        profile: agent.profile,
+        ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
+      },
+      ...starter
+    )
   } else {
-    newSessionInProfile(agent.profile)
+    newSessionInProfile(agent.profile, ...starter)
   }
 }
 

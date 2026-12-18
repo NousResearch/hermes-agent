@@ -3,9 +3,12 @@ import type {
   AutomationBlueprint,
   CronCancelResult,
   CronDeliveryTarget,
+  CronForecast,
   CronJob,
   CronJobCreatePayload,
-  CronJobUpdates
+  CronJobUpdates,
+  CronJobUsage,
+  CronRunUsage
 } from '@/types/cron'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -69,9 +72,59 @@ export function getCronJob(jobId: string): Promise<CronJob> {
   })
 }
 
-/** A Run-history row: a run session, plus the verdict of its own matched scheduler execution. */
+/** A Run-history row: a run session, plus the verdict of its own matched scheduler execution, the
+ *  run's whole usage (absent on a row with no agent session behind it, and on older backends) and,
+ *  for a re-try of an occurrence an earlier attempt already fired, its attempt number. */
 export interface CronRunRow extends SessionInfo {
   execution_outcome?: { delivery_outcome?: string; status: string }
+  retry_attempt?: number
+  run_usage?: CronRunUsage
+}
+
+/** Each of one agent's routines with its checks, model runs and spend over `days` (7, 30 or 90). */
+export async function getCronUsage(days: number, scope: CronOwnerScope, jobId?: string): Promise<CronJobUsage[]> {
+  const job = jobId ? `&job_id=${encodeURIComponent(jobId)}` : ''
+
+  const { jobs } = await hermesApi<{ jobs: CronJobUsage[] }>({
+    ...cronScoped(scope),
+    path: `/api/cron/usage?days=${days}${job}${ownerQuery(scope, '&')}`
+  })
+
+  return jobs ?? []
+}
+
+export interface CronForecastRequest {
+  schedule: string
+  /** The run limit; with `completed`, the runs it leaves cap the count. With `jobId`, omit it to let
+   *  the backend derive the limit the save would store; `0` is an explicit "no limit". */
+  repeat?: null | number
+  completed?: number
+  timezone?: null | string
+  /** A saved routine: the forecast starts from its pinned zone, stored next fire and run count. */
+  jobId?: null | string
+}
+
+/** How many checks a schedule would make over the next day, read by the scheduler itself. */
+export function getCronForecast(request: CronForecastRequest, scope?: CronOwnerScope): Promise<CronForecast> {
+  const params = new URLSearchParams({ schedule: request.schedule })
+
+  if (request.repeat !== undefined && request.repeat !== null) {
+    params.set('repeat', String(request.repeat))
+    params.set('completed', String(request.completed ?? 0))
+  }
+
+  if (request.jobId) {
+    params.set('job_id', request.jobId)
+  }
+
+  if (request.timezone) {
+    params.set('timezone', request.timezone)
+  }
+
+  return hermesApi<CronForecast>({
+    ...cronScoped(scope),
+    path: `/api/cron/forecast?${params.toString()}${ownerQuery(scope, '&')}`
+  })
 }
 
 export async function getCronJobRuns(jobId: string, limit = 20, scope?: CronOwnerScope): Promise<CronRunRow[]> {

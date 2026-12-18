@@ -1,4 +1,5 @@
 import { revealTreePane } from '@/components/pane-shell/tree/store'
+import { $freshDraftKey, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import type { NewChatWorkspaceTarget } from '@/store/session'
 
 export interface FreshSessionDraftOptions {
@@ -22,4 +23,14 @@ export function revealWorkspaceOnFreshDraft(options: FreshSessionDraftOptions): 
 
 export function normalizeNewChatWorkspaceTarget(target: NewChatWorkspaceTarget): NewChatWorkspaceTarget {
   return typeof target === 'string' ? target.trim() || null : target
+}
+
+/** Save the request's starter as the draft of the chat this request just opened (the current fresh
+ *  key, named by the request itself, never a later one), unless words are already saved there. */
+export function seedFreshDraftStarter(options: { starter?: string }): void {
+  const key = $freshDraftKey.get()
+
+  if (options.starter && !takeSessionDraft(key).text.trim()) {
+    stashSessionDraft(key, options.starter, [])
+  }
 }

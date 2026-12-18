@@ -64,7 +64,7 @@ class SQLiteUsageRepository:
     def record_auxiliary_usage(
         self, session_id: SessionId, task: str, *, model: Optional[str] = None, billing_provider: Optional[str] = None,
         billing_base_url: Optional[str] = None, tokens: TokenCounts = TokenCounts(),
-        estimated_cost_usd: Optional[float] = None, api_call_count: int = 1,
+        estimated_cost_usd: Optional[float] = None, api_call_count: int = 1, cost_status: Optional[str] = None,
     ) -> None:
         holder = self._store.holder()
         with refusals(holder, session_id):
@@ -73,7 +73,7 @@ class SQLiteUsageRepository:
                 input_tokens=tokens.input_tokens, output_tokens=tokens.output_tokens,
                 cache_read_tokens=tokens.cache_read_tokens, cache_write_tokens=tokens.cache_write_tokens,
                 reasoning_tokens=tokens.reasoning_tokens, estimated_cost_usd=estimated_cost_usd,
-                api_call_count=api_call_count)
+                api_call_count=api_call_count, cost_status=cost_status)
 
     def set_billing_route(self, session_id: SessionId, *, provider: str, base_url: str,
                           billing_mode: Optional[str] = None) -> None:

@@ -11,6 +11,11 @@ from persistence.sqlite.conversation._store.sessions import _insert_session_row,
 _TOKEN_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
 
 
+# The status of a sum of per-call deltas: an ``unknown`` part keeps the whole unknown, else the
+# newest status. ``{new}`` NULL keeps the stored status.
+_STICKY_STATUS_SQL = "CASE WHEN {col} = 'unknown' THEN 'unknown' ELSE COALESCE({new}, {col}) END"
+
+
 def _token_update_sql(delta: bool) -> str:
     """``UPDATE sessions`` for one usage report: *delta* adds to the stored counters (CLI
     per-call path), otherwise sets them (gateway cumulative path). Cost/route columns
@@ -21,6 +26,8 @@ def _token_update_sql(delta: bool) -> str:
         return f"COALESCE({col}, 0) + ?" if delta else "?"
     counters = "".join(f"                   {c} = {add(c)},\n" for c in _TOKEN_COUNTERS)
     estimated = "COALESCE(estimated_cost_usd, 0) + COALESCE(?, 0)" if delta else "COALESCE(?, 0)"
+    # A summed session stays ``unknown`` once any added call was unpriced: its estimate is partial.
+    status = _STICKY_STATUS_SQL.format(col="cost_status", new="?") if delta else "COALESCE(?, cost_status)"
     return (
         "UPDATE sessions SET\n" + counters
         + f"""                   estimated_cost_usd = {estimated},
@@ -28,7 +35,7 @@ def _token_update_sql(delta: bool) -> str:
                        WHEN ? IS NULL THEN actual_cost_usd
                        ELSE {add0("actual_cost_usd")}
                    END,
-                   cost_status = COALESCE(?, cost_status),
+                   cost_status = {status},
                    cost_source = COALESCE(?, cost_source),
                    pricing_version = COALESCE(?, pricing_version),
                    billing_provider = COALESCE(billing_provider, ?),
@@ -65,7 +72,7 @@ _MODEL_USAGE_UPSERT_SQL = """INSERT INTO session_model_usage (
                    reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
                    estimated_cost_usd = estimated_cost_usd + excluded.estimated_cost_usd,
                    actual_cost_usd = actual_cost_usd + excluded.actual_cost_usd,
-                   cost_status = COALESCE(excluded.cost_status, cost_status),
+                   cost_status = """ + _STICKY_STATUS_SQL.format(col="cost_status", new="excluded.cost_status") + """,
                    cost_source = COALESCE(excluded.cost_source, cost_source),
                    last_seen = excluded.last_seen"""
 
@@ -239,7 +246,7 @@ def record_auxiliary_usage(
     holder: StoreHolder, session_id: str, task: str, *, model: Optional[str]=None, billing_provider: Optional[str]=None,
     billing_base_url: Optional[str]=None, input_tokens: int=0, output_tokens: int=0, cache_read_tokens: int=0,
     cache_write_tokens: int=0, reasoning_tokens: int=0, estimated_cost_usd: Optional[float]=None,
-    api_call_count: int=1,
+    api_call_count: int=1, cost_status: Optional[str]=None,
 ) -> None:
     """Record an auxiliary LLM call's usage (vision, compression, title generation, ...)
     as a per-(model, provider, task) delta in ``session_model_usage`` WITHOUT touching

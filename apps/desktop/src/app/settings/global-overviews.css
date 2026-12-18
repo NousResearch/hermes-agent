@@ -255,6 +255,88 @@
   padding-block: 1rem 0;
 }
 
+/* Usage ▸ Routines: each routine's checks and spend, most expensive first, under the totals card. */
+.usage-routines-head {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0 var(--portal-settings-inset) 0.75rem;
+  border-bottom: 1px solid var(--portal-stroke-divider);
+}
+
+.usage-routines-title {
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-display);
+}
+
+.usage-routines-description,
+.usage-routines-note,
+.usage-routines-muted {
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.4;
+}
+
+.usage-routines-note {
+  padding: 0.75rem var(--portal-settings-inset) 0;
+}
+
+.usage-routines-scroll {
+  overflow-x: auto;
+}
+
+.usage-routines-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.usage-routines-table th {
+  padding: 0.75rem 0.75rem 0.5rem;
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
+  text-align: start;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.usage-routines-table td {
+  padding: 0.625rem 0.75rem;
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-body-size);
+  vertical-align: top;
+}
+
+.usage-routines-table th:first-child,
+.usage-routines-table td:first-child {
+  padding-inline-start: var(--portal-settings-inset);
+}
+
+.usage-routines-row:not(:first-child) td {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.usage-routines-action {
+  text-align: end;
+  white-space: nowrap;
+}
+
+.usage-routines-confirm td {
+  padding-top: 0;
+}
+
+.usage-routines-confirm-text {
+  font-size: var(--portal-type-meta-size);
+}
+
+.usage-routines-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
 /* System (HADESK-388): a #logs link lands the section one page rhythm below the top of the scroller
    instead of flush under the Global Settings header bar, and the disclosure's log toolbar starts on
    the same row padding as every other card's first row. */

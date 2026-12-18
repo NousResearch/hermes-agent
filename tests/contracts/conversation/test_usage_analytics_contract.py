@@ -14,7 +14,7 @@ import pytest
 
 from persistence import SessionId
 from persistence.conversation.messages import NewMessage
-from persistence.conversation.sessions import NewSession
+from persistence.conversation.sessions import NewSession, SessionLineageKind
 from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
 
 C = 1_750_000_000.0  # the window bound every case reads at
@@ -416,3 +416,91 @@ def test_insight_message_stats_over_rows_and_over_none(backend, scope_a):
     # CONTRACT: over no rows the count is 0 and the per-role sums None.
     assert stats(started_since=C, source="nope") == none
     assert stats(started_since=FAR) == none
+
+
+# ── cron job runs ─────────────────────────────────────────────────────────────
+
+
+def _cron_session(backend: Any, scope: Any, store: Any, session_id: str, started_at: float, *, parent: Optional[str] = None,
+                  kind: SessionLineageKind = SessionLineageKind.NONE, source: str = "cron") -> None:
+    store.sessions.create(NewSession(SessionId(session_id), source, parent_session_id=SessionId(parent) if parent else None, lineage_kind=kind))
+    backend.scope_store(scope)["sessions"][session_id]["started_at"] = datetime.fromtimestamp(started_at, UTC)
+
+
+def test_cron_job_run_usage_sums_each_run_over_its_own_work(backend, scope_a):
+    store = backend.open(scope_a)
+    (run_usage,) = _reads(store, "cron_job_run_usage")
+    # A priced run that compressed once and delegated, with an auxiliary call; the user's branch off it is not its work.
+    _cron_session(backend, scope_a, store, "cron_j1_20260921_120001", C + 10)
+    _delta(store, "cron_j1_20260921_120001", "m-a", "p-1", estimated=0.5, input_tokens=100, output_tokens=10)
+    store.sessions.end(SessionId("cron_j1_20260921_120001"), "compression")
+    _cron_session(backend, scope_a, store, "j1-cont", C + 11, parent="cron_j1_20260921_120001")
+    _delta(store, "j1-cont", "m-a", "p-1", estimated=0.25, input_tokens=40, output_tokens=4)
+    store.sessions.end(SessionId("j1-cont"), "cron_complete")
+    _cron_session(backend, scope_a, store, "j1-sub", C + 12, parent="j1-cont", kind=SessionLineageKind.DELEGATE, source="subagent")
+    _delta(store, "j1-sub", "m-b", "p-1", estimated=0.125, input_tokens=8, output_tokens=2)
+    _cron_session(backend, scope_a, store, "j1-branch", C + 13, parent="j1-cont", kind=SessionLineageKind.BRANCH, source="cli")
+    _delta(store, "j1-branch", "m-a", "p-1", estimated=9.0, input_tokens=999, output_tokens=9)
+    store.usage.record_auxiliary_usage(SessionId("j1-cont"), "compression", model="m-a", billing_provider="p-1",
+                                       tokens=TokenCounts(input_tokens=5, output_tokens=1), estimated_cost_usd=0.0625)
+    # An unpriced run, a run with no model call, a run before the bound, and another job's run.
+    _cron_session(backend, scope_a, store, "cron_j1_20260921_120002", C + 20)
+    _delta(store, "cron_j1_20260921_120002", "m-x", "p-x", input_tokens=3, output_tokens=1)
+    _cron_session(backend, scope_a, store, "cron_j1_20260921_120003", C + 30)
+    _cron_session(backend, scope_a, store, "cron_j1_20260921_120000", C - 10)
+    _delta(store, "cron_j1_20260921_120000", "m-a", "p-1", estimated=1.0, input_tokens=1, output_tokens=1)
+    _cron_session(backend, scope_a, store, "cron_j2_20260921_120001", C + 10)
+    _delta(store, "cron_j2_20260921_120001", "m-a", "p-1", estimated=2.0, input_tokens=1, output_tokens=1)
+    runs = run_usage("j1", started_after=C)
+    # CONTRACT: one row per run of the job started after the bound, oldest first; the root's model and route; the
+    # compression continuation, the delegate and the auxiliary call add to the run, the branch and other jobs never do,
+    # and the outcome is the main chain's newest session's, not the delegate's.
+    assert [run["session_id"] for run in runs] == ["cron_j1_20260921_120001", "cron_j1_20260921_120002", "cron_j1_20260921_120003"]
+    priced, unpriced, silent = runs
+    assert (priced["model"], priced["billing_provider"], priced["end_reason"]) == ("m-a", "p-1", "cron_complete")
+    assert (priced["tokens"], priced["api_calls"], priced["cost_kind"]) == (100 + 10 + 40 + 4 + 8 + 2 + 5 + 1, 4, "estimated")
+    assert priced["cost_usd"] == pytest.approx(0.5 + 0.25 + 0.125 + 0.0625)
+    # CONTRACT: ``session_tokens`` counts only what the agent's totals count (its sessions' input, output and cache
+    # reads), so a routine's share of its agent compares like with like; cache writes and auxiliary calls stay out.
+    assert priced["session_tokens"] == 100 + 10 + 40 + 4 + 8 + 2
+    # CONTRACT: an unpriced call makes the run's cost unknown (None, never 0); a run without a model call costs nothing.
+    assert (unpriced["cost_kind"], unpriced["cost_usd"], unpriced["tokens"]) == ("unknown", None, 4)
+    assert (silent["cost_kind"], silent["cost_usd"], silent["tokens"], silent["api_calls"]) == ("none", 0.0, 0, 0)
+    assert [run["session_id"] for run in run_usage("j2", started_after=C)] == ["cron_j2_20260921_120001"]
+    assert run_usage("j1", started_after=FAR) == []
+    # CONTRACT: a priced call followed by an unpriced one leaves a positive partial sum under an ``unknown``
+    # status; that sum is never reported as the run's price.
+    _cron_session(backend, scope_a, store, "cron_j3_20260921_120001", C + 10)
+    _delta(store, "cron_j3_20260921_120001", "m-a", "p-1", estimated=0.5, cost_status="estimated", input_tokens=10, output_tokens=1)
+    _delta(store, "cron_j3_20260921_120001", "m-a", "p-1", cost_status="unknown", input_tokens=10, output_tokens=1)
+    (partial,) = run_usage("j3", started_after=C)
+    assert (partial["cost_kind"], partial["cost_usd"]) == ("unknown", None)
+    # CONTRACT: the same holds in the other order: an unpriced call stays part of the sum a later priced call
+    # adds to, on the session row and on an auxiliary task's attribution row alike.
+    _cron_session(backend, scope_a, store, "cron_j4_20260921_120001", C + 10)
+    _delta(store, "cron_j4_20260921_120001", "m-a", "p-1", cost_status="unknown", input_tokens=10, output_tokens=1)
+    _delta(store, "cron_j4_20260921_120001", "m-a", "p-1", estimated=0.5, cost_status="estimated", input_tokens=10, output_tokens=1)
+    _cron_session(backend, scope_a, store, "cron_j5_20260921_120001", C + 10)
+    _delta(store, "cron_j5_20260921_120001", "m-a", "p-1", estimated=0.5, cost_status="estimated", input_tokens=10, output_tokens=1)
+    for cost, status in ((None, "unknown"), (0.25, "estimated")):
+        store.usage.record_auxiliary_usage(SessionId("cron_j5_20260921_120001"), "vision", model="m-v", billing_provider="p-1",
+                                           tokens=TokenCounts(input_tokens=5), estimated_cost_usd=cost, cost_status=status)
+    assert [(run["cost_kind"], run["cost_usd"]) for job in ("j4", "j5") for run in run_usage(job, started_after=C)] == [("unknown", None)] * 2
+
+
+def test_cron_job_run_usage_keeps_a_free_auxiliary_call_a_known_price(backend, scope_a):
+    store = backend.open(scope_a)
+    (run_usage,) = _reads(store, "cron_job_run_usage")
+    _cron_session(backend, scope_a, store, "cron_j6_20260921_120001", C + 10)
+    _delta(store, "cron_j6_20260921_120001", "m-a", "p-1", estimated=0.5, cost_status="estimated", input_tokens=10, output_tokens=1)
+    store.usage.record_auxiliary_usage(SessionId("cron_j6_20260921_120001"), "title_generation", model="m-free",
+                                       billing_provider="p-free", tokens=TokenCounts(input_tokens=5),
+                                       estimated_cost_usd=0.0, cost_status="included")
+    # CONTRACT: an auxiliary call priced at zero because its route is free or included adds no unknown: the run
+    # keeps its known price. A zero-cost auxiliary row recorded without any status is still unpriced.
+    (run,) = run_usage("j6", started_after=C)
+    assert (run["cost_kind"], run["cost_usd"], run["api_calls"]) == ("estimated", pytest.approx(0.5), 2)
+    store.usage.record_auxiliary_usage(SessionId("cron_j6_20260921_120001"), "vision", model="m-old",
+                                       tokens=TokenCounts(input_tokens=5), estimated_cost_usd=0.0)
+    (run,) = run_usage("j6", started_after=C)
+    assert (run["cost_kind"], run["cost_usd"]) == ("unknown", None)

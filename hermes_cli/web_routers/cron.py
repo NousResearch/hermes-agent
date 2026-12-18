@@ -355,6 +355,7 @@ def _owner_profile_executions(canonical_job_id: str) -> list[dict[str, Any]]:
             "status": str(row.get("status") or ""),
             "delivery_outcome": row.get("delivery_outcome"),
             "error": str(row.get("error") or "").strip(),
+            "scheduled_instant": row.get("scheduled_instant"),
         })
     terminal.sort(key=lambda r: r["claimed_at"], reverse=True)
     return terminal
@@ -564,8 +565,12 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
         try:
             session_runs = [run.as_cron_row() for run in
                             store.sessions.list_cron_job_runs(canonical, SessionWindow(limit=limit_n))]
+            oldest = min((float(s.get("started_at") or 0) for s in session_runs), default=None)
+            run_usage = ([] if oldest is None else
+                         store.usage_analytics.cron_job_run_usage(canonical, started_after=oldest - 1))
         finally:
             store.close()
+        _attach_run_usage(session_runs, run_usage)
 
         now = time.time()
         inflight = _live_inflight_execution(canonical)
@@ -577,12 +582,145 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
                 s["profile"] = selected
 
         docs, attempts = _list_cron_output_runs(job, canonical, selected, limit_n)
+        _mark_retries(session_runs, canonical)
 
     return {"runs": _reconcile_cron_runs(session_runs, docs, attempts, canonical, limit_n), "limit": limit_n}
 
 
+def _mark_retries(session_runs: list[dict[str, Any]], canonical_job_id: str) -> None:
+    """``retry_attempt`` (2, 3, ...) on a run that re-tried an occurrence an earlier attempt already
+    fired, so its spend reads as the retry it is (each attempt is still counted once). Numbers come
+    from the owner's whole ledger, a still-running retry included."""
+    import sqlite3
+
+    from cron.executions import retry_attempt_numbers
+
+    try:
+        number = retry_attempt_numbers(canonical_job_id)
+    except (sqlite3.Error, OSError):
+        _log.debug("cron retry numbering unavailable for %s", canonical_job_id, exc_info=True)
+        return
+    for run in session_runs:
+        if run.get("cron_execution_id") in number:
+            run["retry_attempt"] = number[run["cron_execution_id"]]
+
+
 # A doc within this of a session's span can be that session's run's doc (see _doc_matches_session).
 _SESSION_DOC_MATCH_SECONDS = 300.0
+
+
+_CRON_USAGE_PERIODS = frozenset({7, 30, 90})
+
+
+def _open_run_store(profile: Optional[str]):
+    """The profile's session store, or None for a profile that has none yet: a script-only profile
+    legitimately has ledger history but no state.db. Any other open failure stays an error."""
+    try:
+        return _open_session_db_for_profile(profile, read_only=True)
+    except HTTPException as exc:
+        if (exc.status_code != 503 or not isinstance(exc.detail, str)
+                or not exc.detail.startswith("Session store is not initialized.")):
+            raise
+        return None
+
+
+def _cron_usage_sync(profile: Optional[str] = None, days: int = 30, job_id: Optional[str] = None):
+    """Per-job spend of one profile's routines over the period: each job by its own id (two jobs that
+    share a name stay two rows), its runs' usage from the session store and its checks from the
+    execution ledger. Foreground usage is never read here, so the page's totals are untouched."""
+    from datetime import UTC, timedelta
+
+    from cron.executions import execution_analytics
+    from cron.usage import rollup_job_usage
+
+    if days not in _CRON_USAGE_PERIODS:
+        raise HTTPException(status_code=400, detail="days must be 7, 30, or 90")
+    selected = (profile or "").strip() or None
+    jobs = _call_cron_for_profile(selected, "list_jobs", True)
+    if job_id:
+        jobs = [job for job in jobs if job.get("id") == job_id]
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    rows = []
+    with _owner_home_scope(selected):
+        store = _open_run_store(selected)
+        try:
+            for job in jobs:
+                canonical = str(job.get("id") or "")
+                if not canonical:
+                    continue
+                runs = store.usage_analytics.cron_job_run_usage(canonical, started_after=cutoff.timestamp()) if store else []
+                attempts = execution_analytics(canonical, since=cutoff.isoformat())
+                rows.append({
+                    "job_id": canonical, "name": job.get("name") or canonical, "profile": selected or "default",
+                    "schedule_display": job.get("schedule_display"), "enabled": job.get("enabled", True) is not False,
+                    "state": job.get("state"), "no_agent": bool(job.get("no_agent")), "script": bool(job.get("script")),
+                    "model": job.get("model"), **rollup_job_usage(runs, attempts),
+                })
+        finally:
+            if store is not None:
+                store.close()
+    return {"period_days": days, "jobs": rows}
+
+
+def _keeps_saved_schedule(job: dict[str, Any], schedule: Any, timezone: Optional[str]) -> bool:
+    """Whether ``schedule`` (in ``timezone``) is the job's saved schedule in its saved zone. The
+    forecast keeps the saved next fire for such a schedule, and a save drops it from the update, so
+    an edit that leaves the schedule alone never moves the fire the preview showed."""
+    from cron.jobs import parse_schedule
+
+    if (timezone or None) != (job.get("timezone") or None):
+        return False
+    try:
+        parsed = parse_schedule(schedule, timezone=timezone or None) if isinstance(schedule, str) else schedule
+    except ValueError:
+        return False
+    return parsed == job.get("schedule")
+
+
+def _cron_forecast_sync(schedule: str, repeat: Optional[int], completed: int, timezone: Optional[str],
+                        profile: Optional[str], job_id: Optional[str] = None):
+    """Checks the schedule would make over the next day, read in the profile's own clock.
+
+    With ``job_id`` the saved job is the base the save path would update: its pinned zone, its run
+    limit re-derived by the update rule when ``repeat`` is omitted (``repeat <= 0`` = no limit), its
+    completed count, and its stored next fire when the schedule is unchanged."""
+    from cron.jobs import _rederive_repeat_for_schedule_change
+    from cron.usage import forecast_checks, saved_next_fire
+    from hermes_time import now as hermes_now
+
+    selected = (profile or "").strip() or None
+    job = _found(_call_cron_for_profile(_job_profile(job_id, selected), "get_job", job_id)) if job_id else None
+    next_run_at = None
+    with _owner_home_scope(selected):
+        now = hermes_now()
+        try:
+            if job is not None:
+                timezone = timezone or job.get("timezone")
+                stored_repeat = dict(job.get("repeat") or {})
+                completed = int(stored_repeat.get("completed") or 0)
+                if repeat is None:
+                    updates: dict[str, Any] = {"schedule": schedule, "timezone": timezone}
+                    _rederive_repeat_for_schedule_change(job, updates)
+                    repeat = dict(updates.get("repeat") or stored_repeat).get("times")
+                if _keeps_saved_schedule(job, schedule, timezone):
+                    next_run_at = saved_next_fire(job, now)
+            if repeat is not None and repeat <= 0:
+                repeat = None
+            return forecast_checks(schedule, repeat=repeat, completed=completed, timezone=timezone or None,
+                                   now=now, next_run_at=next_run_at)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _attach_run_usage(runs: list[dict[str, Any]], usage: list[dict[str, Any]]) -> None:
+    """Each agent run row gets its run's whole usage (continuations and delegates included); a row
+    with no session behind it (a script-only fire, a ledger-only attempt) gets none, so it can never
+    show an invented model charge."""
+    by_session = {run["session_id"]: run for run in usage}
+    for row in runs:
+        found = by_session.get(row.get("id"))
+        if found is not None:
+            row["run_usage"] = {key: found[key] for key in ("tokens", "api_calls", "cost_usd", "cost_kind", "model")}
 
 
 def _reconcile_cron_runs(
@@ -713,6 +851,9 @@ def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[st
         existing = _found(_call_cron_for_profile(profile_name, "get_job", job_id))
         updates = _normalize_dashboard_cron_updates(body.updates, profile_home)
         _keep_zero_tool_allowlist(updates, existing)
+        if "schedule" in updates and _keeps_saved_schedule(
+                existing, updates["schedule"], updates.get("timezone", existing.get("timezone"))):
+            del updates["schedule"]
         if "context_from" in updates:
             _validate_dashboard_cron_context_from(updates.get("context_from"), profile_name)
         effective = {**existing, **updates}
@@ -809,6 +950,21 @@ async def get_cron_job(job_id: str, profile: Optional[str] = None):
 @router.get("/api/cron/jobs/{job_id}/runs")
 async def list_cron_job_runs(job_id: str, profile: Optional[str] = None, limit: int = 20):
     return await _run_cron_dashboard_io(_list_cron_job_runs_sync, job_id, profile, limit)
+
+
+@router.get("/api/cron/usage")
+async def list_cron_usage(profile: Optional[str] = None, days: int = 30, job_id: Optional[str] = None):
+    """Each routine's checks, model runs and spend over the last ``days`` (7, 30 or 90)."""
+    return await _run_cron_dashboard_io(_cron_usage_sync, profile, days, job_id)
+
+
+@router.get("/api/cron/forecast")
+async def forecast_cron_checks(
+    schedule: str, repeat: Optional[int] = None, completed: int = 0, timezone: Optional[str] = None,
+    profile: Optional[str] = None, job_id: Optional[str] = None,
+):
+    """How many times ``schedule`` would fire in the next day, capped by a run limit's remainder."""
+    return await _run_cron_dashboard_io(_cron_forecast_sync, schedule, repeat, completed, timezone, profile, job_id)
 
 
 @router.post("/api/cron/jobs")

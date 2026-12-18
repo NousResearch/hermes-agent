@@ -40,35 +40,69 @@ def test_collects_interrupted_build_without_retiring_recent_generations(tmp_path
 
     monkeypatch.setattr(runtime_state, "install_state_dir", lambda _: state)
     monkeypatch.setattr(environments, "selected_venv", lambda _: candidates["selected"] / "venv")
+    # A build child that outlived its killed parent writes again while the collector removes
+    # the tree: the generation keeps its markers for the next collection instead of leaking.
+    interrupted = candidates["interrupted"]
+    (interrupted / "venv").mkdir()
+    real_rmtree = runtime_state.shutil.rmtree
+
+    def child_still_writing(path, *args, **kwargs):
+        real_rmtree(path, *args, **kwargs)
+        (interrupted / "venv").mkdir(exist_ok=True)
+
     release = lease_directory(candidates["busy"])
     try:
-        assert collect_generations(tmp_path) == [candidates["interrupted"]]
-        assert not candidates["interrupted"].exists()
+        monkeypatch.setattr(runtime_state.shutil, "rmtree", child_still_writing)
+        assert collect_generations(tmp_path) == []
+        assert sorted(p.name for p in interrupted.iterdir()) == [".build-incomplete", ".lease-managed", "venv"]
+        monkeypatch.setattr(runtime_state.shutil, "rmtree", real_rmtree)
+        assert collect_generations(tmp_path) == [interrupted]
+        assert not interrupted.exists()
         assert all(candidates[name].is_dir() for name in ("selected", "recent", "busy"))
     finally:
         release()
 
 
-def test_venv_apply_marks_its_generation_incomplete_until_it_finishes(tmp_path, monkeypatch):
-    """Drive the real build entry point: mid-build its generation carries the marker."""
+@pytest.mark.parametrize("killed", [True, False])
+def test_venv_apply_marks_its_generation_incomplete_until_it_finishes(tmp_path, monkeypatch, killed):
+    """Drive the real build entry point: the marker is there mid-build and gone once it finishes."""
+    from hermes_cli import runtime_state
+    from pm import environments
+
     project = tmp_path / "project"
     project.mkdir()
     (project / "pyproject.toml").write_text('[project]\nname = "core"\nversion = "0.1.0"\n', encoding="utf-8")
+    (project / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     state = tmp_path / "state"
     monkeypatch.setattr("pm.environments.install_state_dir", lambda _p: state)
+    monkeypatch.setattr(runtime_state, "install_state_dir", lambda _p: state)
     monkeypatch.setattr("pm.native_build.source_build_environment", lambda _p: None)
     seen = []
 
-    class _KilledEnv:
+    class _Env:
         python = Path("python")
 
         def create(self):
             (generation,) = (state / "environments").iterdir()
             seen.extend(sorted(p.name for p in generation.iterdir()))
-            raise KeyboardInterrupt  # stands in for the kill the collector must outlive
+            if killed:
+                raise KeyboardInterrupt  # stands in for the kill the collector must outlive
 
-    monkeypatch.setattr("pm.environment.managed_environment", lambda *a, **kw: _KilledEnv())
+        def check(self, _lock):
+            pass
+
+    monkeypatch.setattr("pm.environment.managed_environment", lambda *a, **kw: _Env())
     monkeypatch.setattr("pm.plugins_state.enabled_plugins_ordered", lambda **kw: {})
-    with pytest.raises(KeyboardInterrupt):
-        packages.Venv(project).apply([], plugin_dirs=[])
+    monkeypatch.setattr("pm.workspace.lock_and_sync", lambda *a, root, **kw: root.mkdir(parents=True))
+    if killed:
+        with pytest.raises(KeyboardInterrupt):
+            packages.Venv(project).apply([], plugin_dirs=[])
+        assert seen == [".build-incomplete", ".lease-managed"]
+        return
+    built = packages.Venv(project).apply([], plugin_dirs=[])["environment"].parent
     assert seen == [".build-incomplete", ".lease-managed"]
+    assert not (built / ".build-incomplete").exists()
+    # Finished and replaced, it keeps the day's grace a process started from it may still need.
+    monkeypatch.setattr(environments, "selected_venv", lambda _p: tmp_path / "other" / "venv")
+    assert collect_generations(project) == []
+    assert built.is_dir()

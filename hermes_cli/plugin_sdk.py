@@ -85,14 +85,23 @@ class _Activation:
 
     def tool_handler(self, tool: "Tool") -> Callable[..., str]:
         from hermes_sdk import ToolCall
+        from hermes_sdk.plugin import ArgumentError
+        from tools.registry import tool_error
 
         def handle(args: dict[str, object], session_id: str = "") -> str:
+            try:
+                values = tool.parse(args)
+            except ArgumentError as refusal:
+                logging.getLogger(__name__).debug("Refused tool arguments: %s", refusal)
+                return tool_error(
+                    f"{refusal} The tool was NOT invoked.", error_type="invalid_arguments"
+                )
             call = ToolCall(
                 session_id or "",
                 _services=self.services,
                 _session=self.session(session_id or ""),
             )
-            result = tool.invoke(call, args)
+            result = tool.run(call, values)
             return (
                 result
                 if isinstance(result, str)

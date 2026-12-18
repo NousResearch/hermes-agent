@@ -78,7 +78,7 @@ def _same_answerers(leader: dict, follower: dict) -> bool:
 
 
 def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
-                timeout_s: int | None = None) -> str:
+                timeout_s: int | None = None, ended=None) -> str:
     """Wait on *event* until it fires, the turn is interrupted, or approvals.timeout
     elapses; returns ``"set"`` | ``"interrupted"`` | ``"timeout"``. Polls in ~1s
     slices so activity heartbeats reach the agent's inactivity tracker every ~10s —
@@ -101,6 +101,8 @@ def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
             if is_interrupted():
                 logger.info(interrupt_log, session_key)
                 return "interrupted"
+            if ended is not None and ended():
+                return "cancelled"  # the asker (e.g. an MCP tool call) is gone: withdraw, never wait on
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return "timeout"
@@ -137,7 +139,7 @@ def _hook_choice(resolved: bool, choice: str | None, extra: dict) -> str:
     return (choice or "timeout") if resolved else "timeout"
 
 
-def _await_coalesced_leader(session_key: str, leader, payload: dict):
+def _await_coalesced_leader(session_key: str, leader, payload: dict, ended=None):
     """Wait on an already-pending identical approval instead of re-prompting.
     Adopts the leader's decision: ``session``/``always`` → approval (same dict
     shape as a direct resolution; persistence stays the caller's and is
@@ -150,7 +152,10 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
     # The leader's captured timeout (when stamped), so a config edit mid-wait can't end the follower first.
     state = _poll_event(leader.event, session_key, timeout_s=leader.data.get("timeout_s"),
                         interrupt_log="Coalesced approval wait interrupted — "
-                                      "returning deny for session %s")
+                                      "returning deny for session %s",
+                        **({"ended": ended} if ended is not None else {}))
+    if state == "cancelled":
+        return _finish(payload, False, None, None, coalesced=True, cancelled="the asking call ended")
     if state == "set" and leader.result is None and leader.expired:
         state = "timeout"
     cancelled = _cancel_cause(state, leader)
@@ -170,7 +175,7 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
 
 
 def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *, surface: str = "gateway",
-                            identity: str | None = None) -> dict:
+                            identity: str | None = None, window_s: int | None = None, ended=None) -> dict:
     """Enqueue *approval_data*, notify the user, and block until resolved or timed
     out. Shared by the terminal command guard, the execute_code guard, the plugin
     escalation gate, and MCP elicitation. Returns ``{"resolved", "choice",
@@ -182,7 +187,12 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     displayed ``command`` — and pattern-key set) are coalesced: parallel tool calls would
     otherwise fire N identical prompts the user must /approve N times while the agent sits wedged. Followers adopt
     the leader's ``session``/``always``/``deny``/timeout; a ``once`` covers only
-    the leader, so the followers fall through to ONE fresh prompt they coalesce on."""
+    the leader, so the followers fall through to ONE fresh prompt they coalesce on.
+
+    *window_s* shortens this wait below ``approvals.timeout`` (never lengthens it): the asker's own window.
+    *ended* (a no-argument callable) reports that the asker is gone, e.g. the MCP tool call that raised
+    the prompt ended: the entry is then withdrawn within a poll slice, a later answer finds nothing to
+    resolve, and the wait returns cancelled, never consent."""
     from approval import gate as _approval
     from agent.terminal_approval_batch import approval_published, preparing_terminal_approval, register_prepared_approval
 
@@ -207,6 +217,8 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     # Captured before the entry is published: a coalesced follower can find it while the pre-request
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.
     timeout_s = entry.data["timeout_s"] = _ctx._get_approval_timeout()
+    if window_s is not None:
+        timeout_s = entry.data["timeout_s"] = max(0, min(int(window_s), timeout_s))
 
     def _enqueue() -> None:
         register_prepared_approval(session_key, entry)
@@ -227,7 +239,8 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             if leader is None:
                 _enqueue()
                 break
-        adopted = _await_coalesced_leader(session_key, leader, payload)
+        adopted = _await_coalesced_leader(session_key, leader, payload,
+                                          **({"ended": ended} if ended is not None else {}))
         if adopted is not None:
             return adopted
 
@@ -246,12 +259,14 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
                 _approval._gateway_queues.pop(session_key, None)
             settle, entry.settle = entry.settle, None
             observers, entry.observers = entry.observers, []
-            if choice is None and state in ("timeout", "notify_failed"):
+            if choice is None and state in ("timeout", "notify_failed", "cancelled"):
                 # Coalesced followers block on this event: wake them with the leader's outcome rather than
                 # leaving them waiting their own full timeout on a prompt that no longer exists.
                 entry.expired = state == "timeout"
                 if state == "notify_failed":
                     entry.cancelled = "the approval prompt could not be delivered"
+                if state == "cancelled":
+                    entry.cancelled = "the request that asked for this approval ended"
                 entry.event.set()
         if settle is not None or observers:
             # ``request.cancel`` carries a RequestCancelReason: a choice committed from another surface is
@@ -261,6 +276,8 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
                 reason = "resolved"
             elif state == "set":
                 reason = "resolved" if choice is not None else "session_closed"
+            elif state == "cancelled":
+                reason = "interrupted"
             else:
                 reason = state
             for callback in ([settle] if settle is not None else []) + observers:
@@ -292,7 +309,14 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             return {"resolved": False, "choice": None, "notify_failed": True}
 
         state = _poll_event(entry.event, session_key, timeout_s=timeout_s,
-                            interrupt_log="Approval wait interrupted — returning deny for session %s")
+                            interrupt_log="Approval wait interrupted — returning deny for session %s",
+                            **({"ended": ended} if ended is not None else {}))
+        if state == "cancelled":
+            _drop_entry(state)  # under the approval lock: a later click finds no entry to resolve
+            human.outcome = "cancelled"
+            logger.info("Approval withdrawn: the asking call ended (request_id=%s, session=%s)",
+                        entry.data.get("request_id"), session_key)
+            return _finish(payload, False, None, None, cancelled="the asking call ended")
         cancelled = _cancel_cause(state, entry)
         if state == "interrupted":
             # Coalesced followers wake with the cause instead of a deny nobody issued.

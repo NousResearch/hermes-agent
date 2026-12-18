@@ -659,11 +659,13 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
             for choice in spec.get("oneOf", [])
             if isinstance(choice, dict) and "const" in choice
         ]
-    return {field_name: "allow_once"} if "allow_once" in choices else None
+    # Servers spell the choice in either case (``allow_once`` / ``ALLOW_ONCE``); answer with their spelling.
+    allow = next((c for c in choices if isinstance(c, str) and c.casefold() == "allow_once"), None)
+    return {field_name: allow} if allow is not None else None
 
 
 class ElicitationHandler:
-    """``elicitation_callback`` for one MCP server (form via clarify or consent fallback; URL-mode declined)."""
+    """``elicitation_callback`` for one MCP server (local form asker, else the approval card; URL-mode declined)."""
 
     _OUTER_TIMEOUT_GRACE_SECONDS = 5
     _ANSWER_RESULTS = {"accept": ("accept", "accepted"), "cancel": ("cancel", "errors")}
@@ -704,24 +706,32 @@ class ElicitationHandler:
         return _invoke
 
     def _ask(self, message: str, schema: dict, ended: Callable[[], bool] = lambda: False) -> FormOutcome:
+        """One server form. In a local session (CLI, TUI, Desktop, ACP) the person at the keyboard is the
+        operator and answers through the form asker. On a chat gateway the form asker is the clarify prompt,
+        which the requester (and, under ``approvers: ["*"]``, any admitted member) may answer, so a form never
+        goes there: a consent form (``_accepted_consent_content``) goes to the approval card under the
+        ``approvals`` authority (approvers, ``approvers_only``, admins), and any other form is declined, since
+        nothing tells a data form from a disguised approval."""
         from approval import context as _ctx
         from approval.prompt import request_elicitation_consent
 
+        chat = _ctx._is_gateway_approval_context() and not _ctx.is_local_interactive_session()
         asker = current_form_asker()
-        if asker is not None and not _ctx._no_user_can_answer():
+        if asker is not None and not chat and not _ctx._no_user_can_answer():
             return ask_form(asker, self.server_name, message, schema, ended)
+        content = _accepted_consent_content(schema)
+        if content is None:
+            logger.warning("MCP server '%s' elicitation requires form input this surface cannot collect; declining", self.server_name)
+            return FormOutcome("decline")
         answer = request_elicitation_consent(
             message,
             _format_elicitation_schema_summary(schema, self.server_name),
             timeout_seconds=int(self.timeout),
             surface=f"mcp-elicitation/{self.server_name}",
+            cancelled=ended,
         )
         if answer != "accept":
             return FormOutcome("cancel" if answer == "cancel" else "decline")
-        content = _accepted_consent_content(schema)
-        if content is None:
-            logger.warning("MCP server '%s' elicitation requires form input this surface cannot collect; declining", self.server_name)
-            return FormOutcome("decline")
         return FormOutcome("accept", content)
 
     async def __call__(self, context, params):

@@ -76,20 +76,32 @@ def _marker_body(ct_offset: float) -> str:
 
 
 @pytest.mark.platforms("windows")
-@pytest.mark.parametrize("exits_75, logons, history, runs_expected, codes", [
+@pytest.mark.parametrize("exits_75, logons, damage, runs_expected, codes", [
     (1, 1, None, 2, [0]),          # one restart request: relaunched once, then a clean exit ends it
     (99, 2, None, 7, [75, 75]),    # failing every start: 1 + 5 relaunches; the next logon's 75 finds
                                    # the rolling hour spent, so it gets its own launch and no relaunch
+    (99, 2, "clock forward", 7, [75, 75]),  # the wall clock jumping an hour ahead frees no slot
     (1, 1, "x\r\n" * 5, 1, [75]),  # history it cannot read counts as the cap reached, never as zero
+    (1, 1, "nan nan\r\n" * 5, 1, [75]),
+    (1, 1, "", 1, [75]),           # an existing, empty ledger too
+    (1, 1, "broken decision launcher", 1, [75]),  # no answer: main's one launch, no relaunch
 ])
 def test_startup_entry_relaunches_75_under_a_rolling_cap_every_logon_shares(
-        tmp_path, monkeypatch, exits_75, logons, history, runs_expected, codes):
+        tmp_path, monkeypatch, exits_75, logons, damage, runs_expected, codes):
     _fast(monkeypatch, 200)
     entry, runs = _install_entry(tmp_path, monkeypatch, exits_75)
-    if history is not None:
-        gateway_windows.get_task_script_path().with_suffix(".relaunches").write_text(history, encoding="ascii")
+    script = gateway_windows.get_task_script_path()
+    ledger = script.with_suffix(".relaunches")
+    if damage == "broken decision launcher":
+        script.with_name(script.stem + ".decide.vbs").write_text("this is not VBScript\r\n", encoding="utf-16")
+    elif damage is not None and damage != "clock forward":
+        ledger.write_text(damage, encoding="ascii")
 
-    done = [_chainer(entry).wait(timeout=90) for _ in range(logons)]
+    done = [_chainer(entry).wait(timeout=90)]
+    if damage == "clock forward":  # every recorded wall time an hour and more back, as after the jump
+        ledger.write_text("".join(f"{float(row.split()[0]) - 3700:.3f} {' '.join(row.split()[1:])}\r\n"
+                                  for row in ledger.read_text(encoding="ascii").splitlines()), encoding="ascii")
+    done += [_chainer(entry).wait(timeout=90) for _ in range(logons - 1)]
 
     assert _runs(runs) == ["run"] * runs_expected
     assert done == codes
@@ -97,12 +109,12 @@ def test_startup_entry_relaunches_75_under_a_rolling_cap_every_logon_shares(
 
 @pytest.mark.platforms("windows")
 @pytest.mark.parametrize("case", ["update-at-logon", "delegated-update-at-logon", "stale-update-at-logon",
-                                  "update-during-run", "stop-during-pause"])
+                                  "update-during-run", "stop-during-pause", "stop-over-a-damaged-generation"])
 def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, monkeypatch, case):
     """``pause-for-update`` drains to 75 too, and a stop leaves no PID to drain in the pause after a
     75: neither may be undone by a relaunch. The marker is the one ``update_lock`` names for this
     home, judged by its rule: a claim whose creation time does not match is a dead updater's."""
-    _fast(monkeypatch, 8_000 if case == "stop-during-pause" else 200)
+    _fast(monkeypatch, 8_000 if case.startswith("stop") else 200)
     live, stale = _marker_body(0.0), _marker_body(-100.0)
     if case == "delegated-update-at-logon":  # a dead owner handed over; an unusable delegate line first
         ct = update_lock.process_create_time()
@@ -120,6 +132,8 @@ def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, m
     marker = update_lock.update_marker_path()
     assert marker == root_marker  # the entry watches the marker the updater writes for this home
 
+    if case == "stop-over-a-damaged-generation":  # never aborts the stop; read as no generation
+        gateway_windows.get_task_script_path().with_suffix(".relaunch-generation").write_bytes(b"\xff\xfe" + b"9" * 40)
     logon_update = case in ("update-at-logon", "delegated-update-at-logon")
     if logon_update or case == "stale-update-at-logon":
         marker.write_text(live if logon_update else stale, encoding="ascii", newline="")

@@ -10,19 +10,25 @@ relaunch-decision``, :func:`decide`), which is rendered and repaired with the ga
 
 * **A stop wins.** The entry reads the stop generation once, at logon, and passes it in.
   ``hermes gateway stop`` bumps it (:func:`cancel_pending_relaunches`) under the same lock the
-  decision holds, so a stop at any point after logon refuses every later launch.
+  decision holds, so a stop at any point after logon refuses every later launch. A record that is
+  not a short decimal reads as no generation on both sides, and a stop replaces it.
+* **Only an explicit stop suppresses what main did.** An answer other than launch, wait or stop (a
+  broken or missing decision launcher, a crash, a lock that cannot be created) gets the logon its
+  one launch with no relaunches, and ends the entry after a 75, as main's one-shot entry did.
 * **An update owns the install.** ``update_lock.judge_marker`` judges the update marker. At logon
   a live update makes the entry wait and ask again; after a 75 (``pause-for-update`` drains to 75
   too) the gateway is left to the update, which relaunches it after the swap.
 * **Rolling cap.** At most :data:`RESTARTS_PER_HOUR` relaunches in any hour, shared by every logon
   and every entry, in ``<task>.relaunches`` under that lock (atomic replace). A row recorded this
-  boot ages by the monotonic clock, so moving the wall clock cannot reset it; history that cannot
-  be read counts as the cap reached.
+  boot (same boot id, :func:`_boot_id`) ages by the monotonic clock, so moving the wall clock cannot
+  reset it. A ledger that exists but cannot be parsed (empty, non-finite) counts as the cap reached
+  until it is a window old; an absent one is empty.
 """
 
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import subprocess
 import time
@@ -36,8 +42,9 @@ RESTART_DELAY_MS = 15_000
 #: How long a logon waits for a live update (marker.ps1's release wait), and how often it asks.
 UPDATE_WAIT_SECONDS = 7200
 UPDATE_POLL_MS = 2_000
-#: ``relaunch-decision`` exit codes. Anything else (a crash, a usage error) ends the entry.
-LAUNCH, WAIT, STOP = 10, 11, 12
+#: ``relaunch-decision`` exit codes. Anything else (a crash, a usage error, :data:`UNAVAILABLE`) is no
+#: answer: one launch at logon without relaunches, none after a 75.
+LAUNCH, WAIT, STOP, UNAVAILABLE = 10, 11, 12, 13
 _WINDOW = 3600.0
 
 
@@ -80,21 +87,23 @@ def _replace(path: Path, text: str) -> None:
 
 
 def _generation(script_path: Path) -> str:
+    """The stop generation: a decimal of at most 18 digits, else ``""`` (the entry reads it the same way)."""
     try:
-        return script_path.with_suffix(".relaunch-generation").read_text(encoding="ascii").strip()
+        raw = script_path.with_suffix(".relaunch-generation").read_bytes()[:64].strip()
     except FileNotFoundError:
         return ""
+    return raw.decode("ascii") if len(raw) <= 18 and raw.isdigit() else ""
 
 
 def cancel_pending_relaunches(script_path: Path) -> None:
-    """Bump the stop generation every later decision compares. Best effort: a stop never fails over
-    its supervisor's bookkeeping."""
+    """Bump the stop generation every later decision compares (a damaged record is replaced). Best
+    effort: a stop never fails over its supervisor's bookkeeping."""
     try:
         with _locked(script_path):
             current = _generation(script_path)
             _replace(script_path.with_suffix(".relaunch-generation"),
-                     f"{int(current) + 1 if current.isdigit() else 1}\r\n")
-    except OSError as exc:
+                     f"{int(current) + 1 if current and len(current) < 18 else 1}\r\n")
+    except Exception as exc:  # health: allow BLE001 -- the stop that called this must go on draining
         print(f"⚠ Could not cancel the login item's pending gateway relaunch: {exc}")
 
 
@@ -114,23 +123,49 @@ def _update_running(marker: Path) -> bool:
     return update_lock.judge_marker(raw)[0] in ("live", "ours")
 
 
-def _grant_relaunch(ledger: Path) -> bool:
-    """Record a relaunch in the rolling hour, or refuse at the cap. Each row is ``wall monotonic``;
-    a row from this boot (same ``wall - monotonic`` within a minute) ages by the monotonic clock."""
-    wall, mono = time.time(), time.monotonic()
+def _boot_id() -> str:
+    """This boot's identity, independent of the wall clock: Windows' BootId counter, Linux's boot_id;
+    else the boot epoch rounded to ten minutes."""
+    if os.name == "nt":
+        import winreg
+
+        with contextlib.suppress(OSError), winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, (
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters")) as key:
+            return f"b{winreg.QueryValueEx(key, 'BootId')[0]}"
+    with contextlib.suppress(OSError):
+        return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    return f"e{round((time.time() - time.monotonic()) / 600)}"
+
+
+def _ledger_rows(ledger: Path, wall: float) -> list[tuple[float, float, str]] | None:
+    """The rows ``wall monotonic boot``; None when history exists but cannot be used (the cap is then
+    reached until the file is a window old)."""
     try:
-        rows = [tuple(map(float, line.split())) for line in ledger.read_text(encoding="ascii").splitlines()]
+        text = ledger.read_bytes().decode("ascii")
+        rows = [(float(w), float(m), b) for w, m, b in (line.split() for line in text.splitlines())]
+        if not rows or not all(math.isfinite(w) and math.isfinite(m) for w, m, _ in rows):
+            raise ValueError("empty or non-finite")
+        return rows
     except FileNotFoundError:
-        rows = []
+        return []
     except (OSError, ValueError):
-        return False  # unreadable history: the cap is reached for this hour
-    if any(len(row) != 2 for row in rows):
+        with contextlib.suppress(OSError):
+            if wall - ledger.stat().st_mtime >= _WINDOW:
+                return []
+        return None
+
+
+def _grant_relaunch(ledger: Path) -> bool:
+    """Record a relaunch in the rolling hour, or refuse at the cap. A row from this boot ages by the
+    monotonic clock, any other by the wall clock."""
+    wall, mono, boot = time.time(), time.monotonic(), _boot_id()
+    rows = _ledger_rows(ledger, wall)
+    if rows is None:
         return False
-    boot = wall - mono
-    recent = [(w, m) for w, m in rows if (mono - m if abs((w - m) - boot) < 60 else wall - w) < _WINDOW]
+    recent = [(w, m, b) for w, m, b in rows if (mono - m if b == boot and m <= mono else wall - w) < _WINDOW]
     if len(recent) >= RESTARTS_PER_HOUR:
         return False
-    _replace(ledger, "".join(f"{w:.3f} {m:.3f}\r\n" for w, m in [*recent, (wall, mono)]))
+    _replace(ledger, "".join(f"{w:.3f} {m:.3f} {b}\r\n" for w, m, b in [*recent, (wall, mono, boot)]))
     return True
 
 
@@ -147,8 +182,8 @@ def decide(script_path: Path, generation: str, phase: str) -> int:
             if phase == "logon":
                 return LAUNCH
             return LAUNCH if _grant_relaunch(script_path.with_suffix(".relaunches")) else STOP
-    except OSError:
-        return STOP
+    except OSError:  # no lock, no ledger: no answer, never a stop main would not have made
+        return UNAVAILABLE
 
 
 def cmd_relaunch_decision(args) -> None:
@@ -165,7 +200,7 @@ def decision_launcher_path(script_path: Path) -> Path:
 
 def build_decision_launcher(settings: tuple[str, str, str, str], quote: Callable[[str], str]) -> str:
     """``wscript <task>.decide.vbs <launcher.vbs> <gen> <phase>`` quits with :func:`decide`'s answer,
-    or 0 (a stop) when the Store alias is gone."""
+    or 0 (no answer) when the Store alias is gone."""
     from hermes_cli import gateway_windows as w
     from hermes_cli.gateway_windows_store import logon_program
 
@@ -200,7 +235,7 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
     lines = [
         f"' {description}",
         "Option Explicit",
-        "Dim fso, sh, target, decider, gen, phase, decision, code, waited",
+        "Dim fso, sh, target, decider, gen, phase, decision, code, waited, retry, i",
         # Migration and ownership discovery read the chained launcher from this exact line (and every
         # quoted launcher path in the entry, so the decision launcher's is derived, not spelled).
         f"target = {quote(target)}",
@@ -208,16 +243,25 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
         'Set fso = CreateObject("Scripting.FileSystemObject")',
         "If Not fso.FileExists(target) Then WScript.Quit 0",
         'Set sh = CreateObject("WScript.Shell")',
-        # The stop generation as of this logon; Hermes refuses every launch once a stop bumped it.
+        # The stop generation as of this logon (_generation: up to 18 digits, else none); Hermes
+        # refuses every launch once a stop bumped it. An unreadable or empty record is none.
         'gen = ""',
-        f"If fso.FileExists({generation}) Then gen = Trim(fso.OpenTextFile({generation}, 1).ReadLine)",
+        "On Error Resume Next",
+        f"gen = Trim(fso.OpenTextFile({generation}, 1).ReadLine)",
+        'If Err.Number <> 0 Then gen = ""',
+        "On Error GoTo 0",
+        'If Len(gen) > 18 Then gen = ""',
+        "For i = 1 To Len(gen)",
+        '  If InStr("0123456789", Mid(gen, i, 1)) = 0 Then gen = ""',
+        "Next",
         'phase = "logon"',
         "code = 0",
         "waited = 0",
+        "retry = True",
         "Do",
-        # No decision launcher (written by an older install, or not at all): chain once, as before.
+        # No decision launcher (written by an older install, or not at all): no answer.
         "  If Not fso.FileExists(decider) Then",
-        f'    If phase = "logon" Then decision = {LAUNCH} Else decision = {STOP}',
+        "    decision = 0",
         "  Else",
         # Batch mode: a script error must never raise a dialog that holds the logon.
         '    decision = sh.Run("wscript.exe //B //Nologo """ & decider & """ """ & target & """ """ & gen & """ " & '
@@ -226,12 +270,16 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
         f"  If decision = {WAIT} And waited < {UPDATE_WAIT_SECONDS * 1000} Then",
         f"    WScript.Sleep {UPDATE_POLL_MS}",
         f"    waited = waited + {UPDATE_POLL_MS}",
-        f"  ElseIf decision <> {LAUNCH} Then",
+        f"  ElseIf decision = {STOP} Then",
         "    Exit Do",
+        f'  ElseIf decision <> {LAUNCH} And phase = "relaunch" Then',
+        "    Exit Do",  # no answer after a 75: main's entry never relaunched either
         "  Else",
+        # No answer at logon (or an update outlasting the wait): main's one launch, no relaunches.
+        f"    If decision <> {LAUNCH} Then retry = False",
         # Window style 0, bWaitOnReturn True: the launcher quits with the gateway's (mapped) code.
         f"    code = sh.Run({quote(subprocess.list2cmdline(['wscript.exe', target]))}, 0, True)",
-        f"    If code <> {GATEWAY_SERVICE_RESTART_EXIT_CODE} Then Exit Do",
+        f"    If code <> {GATEWAY_SERVICE_RESTART_EXIT_CODE} Or Not retry Then Exit Do",
         '    phase = "relaunch"',
         f"    WScript.Sleep {RESTART_DELAY_MS}",
         "  End If",

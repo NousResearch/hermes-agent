@@ -163,12 +163,27 @@ def test_a_retried_refusal_is_reported_once(home):
     assert len(br.summarize_background_review_actions(messages, [])) == 1
 
 
+def test_a_retry_resent_in_a_batch_still_says_its_other_changes_were_not_applied(home):
+    sibling = _patch("my-conventions", _RULE + "\nBranch rule.")
+    messages = (_review(_patch("git-commit-style"))
+                + _review({"operations": [sibling, _patch("git-commit-style")]}, "call_2"))
+    [line] = br.summarize_background_review_actions(messages, [])
+    assert _LESSON in line and "nor were 1 other change(s)" in line
+
+
 def test_a_different_lesson_refused_later_is_not_folded_into_the_first(home):
     first, second = _patch("git-commit-style"), _patch("git-commit-style", _RULE + "\nSign every commit.")
     messages = _review(first) + _review(_create(), "call_2") + _review(second, "call_3")
     saved, _, unsaved = br.summarize_background_review_actions(messages, [])
     assert "lesson saved in 'commit-ticket-conventions'" in saved
     assert "change not applied" in unsaved and "Sign every commit." in unsaved
+
+
+def test_lessons_that_differ_past_the_shown_preview_stay_apart(home):
+    long = _RULE + "\n" + "Keep the subject short. " * 30
+    messages = (_review(_patch("git-commit-style", long + "Sign every commit."))
+                + _review(_patch("git-commit-style", long + "Squash fixups."), "call_2"))
+    assert len(br.summarize_background_review_actions(messages, [])) == 2
 
 
 def test_a_write_before_the_refusal_is_not_where_the_lesson_went(home):

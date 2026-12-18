@@ -820,8 +820,8 @@ def _written_skill_names(data: dict, detail: dict) -> list[str]:
     return [str(detail["name"])] if detail.get("action") in _SKILL_WRITE_ACTIONS and detail.get("name") else []
 
 
-def _proposed_change_preview(op: dict) -> str:
-    """One-line preview of what a refused skill_manage op would have written: for a patch, only the
+def _proposed_change_text(op: dict) -> str:
+    """What a refused skill_manage op would have written, on one line: for a patch, only the
     text it adds (the common prefix/suffix with ``old_string`` is context, not the lesson)."""
     new, old = str(op.get("new_string") or ""), str(op.get("old_string") or "")
     if new:
@@ -830,8 +830,11 @@ def _proposed_change_preview(op: dict) -> str:
         text = new[start:len(new) - end] or new
     else:
         text = str(op.get("content") or op.get("file_content") or "")
-    text = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
-    return _preview(text, 600) or "…"
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
+
+
+def _proposed_change_preview(op: dict) -> str:
+    return _preview(_proposed_change_text(op), 600) or "…"
 
 
 def _lock_refusal(data: dict, detail: dict) -> Optional[tuple[str, dict, list[str]]]:
@@ -897,7 +900,8 @@ def summarize_background_review_actions(
     actions: list[str] = []
     # A lock refusal's line says where the lesson went, which only later writes tell: keep a slot.
     refusals: list[tuple[int, tuple[str, dict, list[str]], list[str]]] = []
-    seen_lessons: set[tuple[str, str]] = set()  # (locked skill, proposal): only a retry is a repeat
+    # (locked skill, proposal) -> that line's unapplied siblings: only an identical retry is a repeat
+    seen_lessons: dict[tuple[str, str], list[str]] = {}
     resent: dict[str, set[str]] = {}  # locked skill -> other skills of every call it refused
     for msg in _tool_messages(review_messages):
         tcid = msg.get("tool_call_id")
@@ -921,8 +925,10 @@ def summarize_background_review_actions(
                 continue
             name, op, others = refusal
             resent.setdefault(name, set()).update(others)
-            if (lesson := (name, _proposed_change_preview(op))) not in seen_lessons:
-                seen_lessons.add(lesson)
+            if (siblings := seen_lessons.get(lesson := (name, _proposed_change_text(op)))) is not None:
+                siblings.extend(n for n in others if n not in siblings)  # a retry's batch went unapplied too
+            else:
+                seen_lessons[lesson] = others
                 refusals.append((len(actions), refusal, []))
                 actions.append("")
             continue

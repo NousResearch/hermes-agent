@@ -124,7 +124,7 @@ test('a failure after the source was cleared unwinds both checkouts and keeps a 
 
   await assert.rejects(handoffWork(wt, main, 'git'), (err: TransferError) => {
     assert.equal(err.code, 'unwound', err.message)
-    assert.match(err.recoveryRef ?? '', /^refs\/hermes\/handoff\/feat\//)
+    assert.match(err.recoveryRef ?? '', /^refs\/hermes\/handoff-undone\/feat\//)
 
     return true
   })
@@ -133,6 +133,21 @@ test('a failure after the source was cleared unwinds both checkouts and keeps a 
   assert.equal(status(wt), before)
   assert.equal(branchOf(main), 'main')
   assert.equal(status(main), '')
+})
+
+test('a move back that fails and is undone still offers the way back', async () => {
+  const { main, wt } = repoWithWorktree()
+  await handoffWork(wt, main, 'git')
+  const before = status(main)
+  // The worktree cannot write its files, so moving back fails and is undone.
+  fs.chmodSync(wt, 0o555)
+  cleanups.unshift(wt)
+
+  await assert.rejects(handoffWork(main, wt, 'git'), (err: TransferError) => err.code === 'unwound')
+  fs.chmodSync(wt, 0o755)
+
+  assert.equal(status(main), before)
+  assert.equal((await handoffTargets(main, 'git'))?.back?.path, wt)
 })
 
 test('a step that fails halfway is itself undone: the cleared source gets every edit back', async () => {

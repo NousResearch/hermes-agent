@@ -462,6 +462,19 @@ async function saveRecord(gitBin: string, facts: Facts, tree: string, indexTree:
   return ref
 }
 
+async function retireRecord(gitBin: string, cwd: string, ref: string): Promise<string> {
+  const retired = ref.replace(`${HANDOFF_REF_ROOT}/`, `${HANDOFF_REF_ROOT}-undone/`)
+
+  try {
+    await git(gitBin, ['update-ref', retired, ref, ''], cwd)
+    await git(gitBin, ['update-ref', '-d', ref], cwd)
+
+    return retired
+  } catch {
+    return ref
+  }
+}
+
 async function latestRecord(gitBin: string, cwd: string, branch: string): Promise<HandoffRecord | null> {
   const prefix = `${HANDOFF_REF_ROOT}/${refSlug(branch, '')}/`
   const ref = (
@@ -865,6 +878,14 @@ async function handoffLocked(gitBin: string, fromPath: string, toPath: string): 
       }),
       recoveryRef
     )
+  } catch (err) {
+    // Fully undone: keep the saved work, but out of the records that decide
+    // where "Move work back" points, so a failed attempt keeps the way back.
+    if (err instanceof TransferError && err.code === 'unwound') {
+      err.recoveryRef = await retireRecord(gitBin, from.root, recoveryRef)
+    }
+
+    throw err
   } finally {
     await Promise.all(patches.map(file => fs.promises.rm(file, { force: true })))
   }

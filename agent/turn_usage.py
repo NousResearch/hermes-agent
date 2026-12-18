@@ -141,6 +141,34 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
+def _record_usage_less_response(agent: Any, compressor: Any, api_duration: float, *, accepted: bool) -> None:
+    """A response without ``usage``: consume a pending compaction verdict (accepted output only), log
+    the call and count it in state.db like the in-memory counter."""
+    if accepted and getattr(compressor, "awaiting_real_usage_after_compression", False):
+        # No usage -> cannot adjudicate the prior compaction; consume the
+        # pending verdict so later readings aren't charged to it and
+        # preflight deferral isn't latched indefinitely.
+        compressor.update_from_response({})
+    _note_usage_less = getattr(compressor, "note_usage_less_response", None) if accepted else None
+    if callable(_note_usage_less):
+        _note_usage_less()
+    logger.info(
+        "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable%s",
+        agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
+        api_timing_field(agent),
+    )
+    # The call still happened (and may be billed): state.db counts it like the in-memory counter.
+    if agent._session_db and agent.session_id:
+        try:
+            if not agent._session_db_created:
+                agent._ensure_db_session()
+            queue_usage(agent, billing_provider=agent.provider, billing_base_url=agent.base_url,
+                        model=agent.model, api_call_count=1,
+                        task=getattr(agent, "_turn_route_task", "") or "")
+        except Exception as e:  # silent loss here undercounts analytics
+            logger.debug("Token persistence failed (session=%s): %s", agent.session_id, e, exc_info=True)
+
+
 def usage_cost_or_unknown(model: str, usage: Any, **route: Any) -> CostResult:
     """Pricing is optional: a failed lookup books the call at unknown cost, never drops it."""
     try:
@@ -170,28 +198,7 @@ def record_response_usage(
     # must remain observable.
     agent.session_api_calls += 1
     if not (hasattr(response, 'usage') and response.usage):
-        if accepted and getattr(compressor, "awaiting_real_usage_after_compression", False):
-            # No usage -> cannot adjudicate the prior compaction; consume the
-            # pending verdict so later readings aren't charged to it and
-            # preflight deferral isn't latched indefinitely.
-            compressor.update_from_response({})
-        _note_usage_less = getattr(compressor, "note_usage_less_response", None) if accepted else None
-        if callable(_note_usage_less):
-            _note_usage_less()
-        logger.info(
-            "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable%s",
-            agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
-            api_timing_field(agent),
-        )
-        # The call still happened (and may be billed): state.db counts it like the in-memory counter.
-        if agent._session_db and agent.session_id:
-            try:
-                if not agent._session_db_created:
-                    agent._ensure_db_session()
-                queue_usage(agent, billing_provider=agent.provider, billing_base_url=agent.base_url,
-                            model=agent.model, api_call_count=1)
-            except Exception as e:  # silent loss here undercounts analytics
-                logger.debug("Token persistence failed (session=%s): %s", agent.session_id, e)
+        _record_usage_less_response(agent, compressor, api_duration, accepted=accepted)
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
     canonical_usage = with_served_service_tier(

@@ -107,11 +107,21 @@ def _is_redacted_export(path: Path) -> bool:
     try:
         text = path.read_text(encoding="utf-8-sig")  # config-reader: ok — unpublished local copy
         probe, count = re.subn(r"(^|[\s,\[])\*{3}(?=$|[\s,\]}])", r"\1REDACTED", text)
-        return count > 0 and isinstance(hermes_yaml.safe_load(probe), dict)
+        cfg = hermes_yaml.safe_load(probe) if count else None
     except OSError as exc:
         raise InvalidConsentConfig(path, exc.strerror or str(exc)) from exc
     except (ValueError, hermes_yaml.YAMLError):
         return False
+    if not isinstance(cfg, dict):
+        return False
+    # This exception copies the original bytes, so it cannot reset saved decisions.
+    for key in _consent_paths(cfg):
+        value = _lookup(cfg, key)
+        if value is not _MISSING and value:
+            raise InvalidConsentConfig(
+                path, "redacted config.yaml contains saved approvals; remove them before sharing"
+            )
+    return True
 
 
 def read_consent_config(config_path: Path, *, allow_redacted: bool = False) -> Optional[dict]:

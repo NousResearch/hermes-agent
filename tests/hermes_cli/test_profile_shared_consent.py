@@ -87,7 +87,7 @@ def _live_consent(profile_dir: Path, monkeypatch) -> tuple[list, bool]:
 
 def _import(tmp_path: Path, kinds, extra=None) -> Path:
     src = tmp_path / "shared"
-    src.mkdir(parents=True)
+    src.mkdir(parents=True, exist_ok=True)
     _write_source(src, kinds)
     for rel, text in (extra or {}).items():
         (src / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -258,6 +258,26 @@ def test_fresh_config_refusal_leaves_name_free(profile_env, tmp_path, broken):
         install_distribution(str(src))
     config.write_text(DEFINITIONS, encoding="utf-8")
     assert install_distribution(str(src)).target_dir.name == "shared"
+
+
+@pytest.mark.parametrize("mode", ["install", "import", "remote"])
+def test_redacted_copy_refuses_saved_decisions_before_publication(profile_env, tmp_path, monkeypatch, mode):
+    if mode == "remote":
+        monkeypatch.setenv("HERMES_CONFIG_BACKEND", "remote")
+    target = profiles.get_profile_dir("shared" if mode == "install" else "recipient")
+
+    def publish(text):
+        if mode == "install":
+            src = _dist_source(tmp_path, [])
+            (src / "config.yaml").write_text(text, encoding="utf-8")
+            return install_distribution(str(src)).target_dir
+        return _import(tmp_path, [], {"config.yaml": text})
+
+    with pytest.raises(ValueError, match="saved approvals"):
+        publish("model: ***\ncommand_allowlist: [example]\n")
+    assert not target.exists()
+    clean = "model: ***\ncommand_allowlist: []\nhooks_auto_accept: false\n"
+    assert (publish(clean) / "config.yaml").read_bytes() == clean.encode()
 
 
 def test_fresh_install_keeps_redacted_config(profile_env, tmp_path):

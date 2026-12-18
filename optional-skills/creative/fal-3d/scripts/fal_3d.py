@@ -97,6 +97,25 @@ def _meshy_t25(a: argparse.Namespace, image_url: Optional[str]) -> dict[str, Any
     return payload
 
 
+def _meshy_t3(a: argparse.Namespace, image_url: Optional[str]) -> dict[str, Any]:
+    # T3 Preview defaults to quad topology; send the topology explicitly so --quad means the same as on other
+    # models (triangles unless asked). Quads cap at 15k faces, triangles at 30k. No seed key.
+    payload: dict[str, Any] = {"image_url": image_url} if image_url else {"prompt": a.prompt}
+    payload["should_texture"] = not a.no_texture
+    if a.pbr and not a.no_texture:
+        payload["enable_pbr"] = True
+    payload["topology"] = "quad" if a.quad else "triangle"
+    if a.faces is not None:
+        payload["target_polycount"] = min(a.faces, 15_000) if a.quad else a.faces
+    return payload
+
+
+def _seed3d_v3(a: argparse.Namespace, image_url: Optional[str]) -> dict[str, Any]:
+    # Image-to-3D only. Textures are PBR whenever on; the face_count range depends on the geometry tier, so the
+    # script leaves the tier default (medium, ~500k faces) alone. No seed key.
+    return {"image_url": image_url, "texture": not a.no_texture, "output_format": "glb"}
+
+
 def _hunyuan_pro(a: argparse.Namespace, image_url: Optional[str]) -> dict[str, Any]:
     payload: dict[str, Any] = {"input_image_url": image_url} if image_url else {"prompt": a.prompt}
     payload["generate_type"] = "Geometry" if a.no_texture else "Normal"
@@ -161,6 +180,18 @@ MODELS: dict[str, dict[str, Any]] = {
         "build": _meshy_t25, "faces": (100, 30_000), "seed": True,
         "kind": "cheapest textured game asset, triangles only",
         "notes": "Meshy T2.5 (Nov 2026). $0.20 untextured, $0.60 textured, PBR included. --faces 100-30k (default 15k); no --quad. Prompt max 600 chars.",
+    },
+    "meshy-t3-preview": {
+        "text": "meshy/t3-preview/text-to-3d", "image": "meshy/t3-preview/image-to-3d",
+        "build": _meshy_t3, "faces": (100, 30_000), "seed": False,
+        "kind": "clean low-poly game asset, quads or triangles",
+        "notes": "Meshy T3 Preview (Dec 2026). $0.40 untextured, $0.80 textured (2K/4K). --faces 100-30k triangles, up to 15k with --quad. No seed. Prompt max 800 chars. Preview model: may change upstream.",
+    },
+    "seed3d-3.0": {
+        "text": None, "image": "bytedance/seed3d/v3",
+        "build": _seed3d_v3, "faces": None, "seed": False,
+        "kind": "image-to-3D only, dense textured mesh",
+        "notes": "ByteDance Seed3D 3.0 (Dec 2026). Token-billed: ~$0.50 per default model (medium ~500k-face geometry + 4K PBR textures), ~$0.22 with --no-texture. Image-to-3D only; no --faces/--seed.",
     },
     "trellis-2": {
         "text": None, "image": "fal-ai/trellis-2",
@@ -294,7 +325,7 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--image", help="reference image: local path (uploaded to fal) or URL (image-to-3D)")
     p.add_argument("--no-texture", action="store_true", help="geometry only, no textures (cheaper on tripo/meshy)")
     p.add_argument("--pbr", action="store_true", help="request PBR material maps (metallic/roughness/normal)")
-    p.add_argument("--quad", action="store_true", help="quad topology instead of triangles (tripo-p2, meshy-7.5; not tripo-h3.5 or meshy-t2.5)")
+    p.add_argument("--quad", action="store_true", help="quad topology instead of triangles (tripo-p2, meshy-7.5, meshy-t3-preview; not tripo-h3.5 or meshy-t2.5)")
     p.add_argument("--faces", type=int, help="target face / polygon count (clamped to the model's range)")
     p.add_argument("--texture-quality", choices=["fast", "standard", "detailed", "extreme"], help="tripo texture tier (tripo-h3.5 starts at standard)")
     p.add_argument("--seed", type=int, help="seed (models that declare one)")

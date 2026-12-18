@@ -47,6 +47,8 @@ code instead).
 | `tripo-h3.5` | yes | yes | 1k–2M | sharpest geometry (crisp edges, fine parts), seedable, `--negative-prompt`; $0.30 untextured / $0.40 standard / $0.50 detailed / $0.60 extreme textures; no `--quad` |
 | `meshy-7.5` | yes | yes | 100–300k | game-ready assets, `--quad`, `--pbr`; full high-poly mesh unless `--quad`/`--faces` (those turn on remeshing); $0.80 untextured / $1.20 textured; also returns FBX + USDZ |
 | `meshy-t2.5` | yes | yes | 100–30k | cheapest textured game asset: $0.20 untextured / $0.60 textured, PBR included, seedable (text); triangles only (no `--quad`) |
+| `meshy-t3-preview` | yes | yes | 100–30k (≤ 15k with `--quad`) | clean low-poly game asset, triangles by default or `--quad`, `--pbr`; $0.40 untextured / $0.80 textured; no seed; preview model (may change upstream) |
+| `seed3d-3.0` | no | yes | tier default (~500k) | ByteDance, image only, dense mesh with 4K PBR textures; ~$0.50 per model, ~$0.22 with `--no-texture`; no `--faces`/`--seed` |
 | `trellis-2` | no | yes | 5k–2M vertices | open Microsoft model, image only, GPU-time billing; good for a single clean product shot |
 
 Prices come from fal's model pages at authoring time and change; `--dry-run` never
@@ -105,7 +107,7 @@ bills. Every endpoint is queue-based: the script blocks until the mesh is ready.
 6. Iterate by changing one thing at a time (prompt wording, model, seed, `--faces`).
    Escalate cost only when the cheap tier fails: `hunyuan-3.1-rapid` (or `meshy-t2.5`
    for a low-poly game asset with PBR) → `tripo-h3.5` (detailed hard-surface or many-part objects, seedable, $0.40) → `hunyuan-3.1-pro` → `tripo-p2` (`--quad`, `--faces` ≤ 25k) → `meshy-7.5` (when FBX/USDZ
-   downloads or higher polycounts are needed). `--quad` (tripo, meshy-7.5) gives cleaner
+   downloads or higher polycounts are needed). `--quad` (tripo, meshy-7.5, meshy-t3-preview) gives cleaner
    topology for sculpting and rigging; triangles are fine for engines.
 
 ## Pitfalls

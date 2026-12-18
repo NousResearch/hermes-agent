@@ -74,8 +74,11 @@ class TestBlueBubblesHelpers:
 
 
 class _FakeBlueBubblesRequest:
-    def __init__(self, payload, password="secret"):
-        self.query = {"password": password}
+    def __init__(self, payload, password=None):
+        from plugins.platforms.bluebubbles.adapter import _webhook_token_for
+
+        # Default: the callback token registered for the "secret" server password in _make_adapter.
+        self.query = {"password": _webhook_token_for("secret") if password is None else password}
         self.headers = {}
         self._body = json.dumps(payload).encode("utf-8")
 
@@ -635,6 +638,97 @@ class TestBlueBubblesErrorTextNeverCarriesThePassword:
         assert "password=secret" not in text
 
 
+
+
+class TestBlueBubblesCallbackCredential:
+    """The registered callback URL never carries the server password, and only its token authenticates."""
+
+    @staticmethod
+    def _client(listed, requests):
+        def answer(request):
+            requests.append(request)
+            if request.method == "GET" and request.url.path == "/api/v1/webhook":
+                return httpx.Response(200, json={"data": listed})
+            return httpx.Response(200, json={"status": 200, "data": {}})
+        return httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+    @staticmethod
+    def _registered(requests):
+        return [json.loads(r.content)["url"] for r in requests
+                if r.method == "POST" and r.url.path == "/api/v1/webhook"]
+
+    @pytest.mark.asyncio
+    async def test_registered_url_token_authenticates_but_server_password_does_not(self, monkeypatch):
+        from urllib.parse import parse_qs, urlsplit
+        adapter = _make_adapter(monkeypatch, webhook_host="192.0.2.20", send_read_receipts=False)
+        requests = []
+        adapter.client = self._client([], requests)
+        assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        [url] = self._registered(requests)
+        assert url.startswith("http://192.0.2.20:8645/bluebubbles-webhook?password=")
+        token = parse_qs(urlsplit(url).query)["password"][0]
+        assert token != "secret"
+
+        handled = []
+
+        async def fake_handle_message(event):
+            handled.append(event)
+        monkeypatch.setattr(adapter, "handle_message", fake_handle_message)
+        event = {"type": "new-message", "data": {"guid": "m-1", "text": "hi", "isFromMe": False,
+                                                    "handle": {"address": "+155****0100"},
+                                                    "chats": [{"guid": "iMessage;-;+155****0100"}]}}
+        assert (await adapter._handle_webhook(_FakeBlueBubblesRequest(event, password="secret"))).status == 401
+        assert (await adapter._handle_webhook(_FakeBlueBubblesRequest(event, password=token))).status == 200
+        await asyncio.sleep(0)
+        assert len(handled) == 1
+
+    @pytest.mark.asyncio
+    async def test_connect_removes_registrations_carrying_the_server_password(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        requests = []
+        adapter.client = self._client([
+            {"id": 1, "url": "http://localhost:8645/bluebubbles-webhook?password=secret"},
+            {"id": 2, "url": "http://old-host:9000/hook?password=secret"},
+            {"id": 3, "url": "http://other:9999/hook?password=unrelated"},
+            {"id": 4, "url": adapter._webhook_register_url},
+        ], requests)
+        assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        assert sorted(r.url.path for r in requests if r.method == "DELETE") == [
+            "/api/v1/webhook/1", "/api/v1/webhook/2"]
+        assert self._registered(requests) == []  # id 4 already carries the token: reused
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra, warns", [
+        ({"webhook_host": "192.0.2.20"}, True),
+        ({"webhook_host": "192.0.2.20", "webhook_url": "https://hermes.example.com/bb"}, False),
+        ({"webhook_host": "127.0.0.1"}, False),
+        ({"webhook_host": "0.0.0.0", "webhook_url": "http://127.0.0.1:8645/bb"}, False),
+    ])
+    async def test_advertised_url_is_registered_and_plain_http_remote_warns(self, monkeypatch, caplog, extra, warns):
+        adapter = _make_adapter(monkeypatch, **extra)
+        requests = []
+        adapter.client = self._client([], requests)
+        with caplog.at_level(logging.WARNING, logger="plugins.platforms.bluebubbles.adapter"):
+            assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        [url] = self._registered(requests)
+        if "webhook_url" in extra:
+            assert url.startswith(extra["webhook_url"] + "?password=")
+        assert ("plain http" in caplog.text) is warns
+        assert "secret" not in url and "secret" not in caplog.text
+
+    def test_webhook_url_env_reaches_the_adapter(self, monkeypatch):
+        from gateway.config import GatewayConfig
+        from plugins.platforms.bluebubbles.gateway_env import ENV_OVERRIDES
+        monkeypatch.setenv("BLUEBUBBLES_SERVER_URL", "http://localhost:1234")
+        monkeypatch.setenv("BLUEBUBBLES_PASSWORD", "secret")
+        monkeypatch.setenv("BLUEBUBBLES_WEBHOOK_URL", " https://hermes.example.com/bb ")
+        config = GatewayConfig()
+        for step in ENV_OVERRIDES:
+            step(config)
+        assert config.platforms[Platform.BLUEBUBBLES].extra["webhook_url"] == "https://hermes.example.com/bb"
 
 
 class TestBlueBubblesGateBeforeDownload:

@@ -13,7 +13,8 @@ import { createMediaProtocolHandler } from './media-protocol'
 import { createNativeAccessTokenCoordinator } from './native-access-token'
 import { nativeRefreshUrl, parseTokenResponse, tokenNeedsRefresh } from './native-oauth'
 import { loadNativeTokenSet, type NativeTokenStoreIo, persistNativeTokenSet } from './native-token-store'
-import { mintGatewayWsTicket, requestWithOauthFallback } from './oauth-rest-request'
+import { mintGatewayWsTicket, mintGatewayWsTicketWithRetries, requestWithOauthFallback } from './oauth-rest-request'
+import { RemoteLogins } from './remote-logins'
 
 // Real HTTP and encrypted temp-file persistence; no Electron, OS keychain,
 // application state, external gateways or real credentials are touched.
@@ -147,8 +148,8 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
       userId: 'test'
     })
 
-  const mint = () =>
-    mintGatewayWsTicket(baseUrl, {
+  const mint = (issue: typeof mintGatewayWsTicket | typeof mintGatewayWsTicketWithRetries = mintGatewayWsTicket) =>
+    issue(baseUrl, {
       ensureNativeAccessToken: coordinator.ensure,
       fetchJson,
       fetchJsonViaOauthSession: fetchCookie
@@ -176,6 +177,39 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
     }
   }
 }
+
+test.each([401, 503, 200, null])('window accepts consecutive tickets with refresh status %s', async status => {
+  const f = await fixture()
+  try {
+    if (status) {
+      f.seed()
+      f.state.refreshStatus = status
+    }
+    f.state.cookie = status !== 200
+    const win = new RemoteLogins(() => {}, { load: url => loadNativeTokenSet(url, f.io) })
+    const mint = () => win.mint(f.baseUrl, () => f.mint(mintGatewayWsTicketWithRetries))
+    const slot = win.capture(f.baseUrl)
+    for (const ticket of ['one-use-1', 'one-use-2']) {
+      expect(await mint()).toBe(ticket)
+      expect(win.dial(f.baseUrl, ticket)).toContain(slot.id)
+      expect(win.connected(f.baseUrl, f.state.cookie)).toBe(true)
+    }
+    expect(!!slot.tokens).toBe(status === 200 || status === 503)
+    if (!slot.tokens) {
+      expect(win.connected(f.baseUrl, false)).toBe(false)
+      const late = mint()
+      const result = await win.logout(f.baseUrl, {
+        cloud: () => false, clear: () => {}, post: async () => ({ revoked: true }),
+        clearCookies: async () => true, liveCookies: async () => false
+      })
+      expect(result.remoteConfirmed).toBe(false)
+      await expect(late).rejects.toMatchObject({ needsOauthLogin: true })
+      await expect(mint()).rejects.toMatchObject({ needsOauthLogin: true })
+    }
+  } finally {
+    await f.close()
+  }
+})
 
 test('HTTP rotation survives encrypted restart and concurrent ticket dials without replaying committed mutations', async () => {
   let markRefreshStarted!: () => void

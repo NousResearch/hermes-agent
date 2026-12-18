@@ -38,7 +38,7 @@ _EXE_PATH = r"(?![-/~])(?![\w+.-]*://)[\w@+.-]+(?:/[\w@+.-]+)*"
 _REL_PATH = r"(?=[\w@+.-]*(?:/|\.\w))" + _EXE_PATH
 _PROGRAM_RE = re.compile(
     r"(?:^|(?<=[\s`'\"(;&|]))(?:"
-    rf"(?P<interp>{'|'.join(re.escape(name) for name in _INTERPRETERS)})(?P<flags>(?:\s+(?:--?[\w-]+(?:=\S*)?|[\w-]+)){{0,6}}?)\s+[\"']?(?:\./)?"
+    rf"(?P<interp>{'|'.join(re.escape(name) for name in _INTERPRETERS)})(?P<flags>(?:[ \t]+(?:--?[\w-]+(?:=\S*)?|[\w-]+)){{0,6}}?)[ \t]+[\"']?(?:\./)?"
     rf"(?P<script>{_REL_PATH})"
     rf"|\./(?P<exe>{_EXE_PATH})"
     r")",
@@ -77,7 +77,11 @@ _requested: dict[str, tuple[str, set[str], set[str]]] = {}
 def extract_programs(content: str) -> list[str]:
     """Relative program paths *content* asks to run, in order, without duplicates."""
     found: list[str] = []
-    for match in _PROGRAM_RE.finditer(content or ""):
+    text, pos = content or "", 0
+    while match := _PROGRAM_RE.search(text, pos):
+        # A dropped match (module, inline code) resumes right after its interpreter, so a command its option words
+        # ran into is still read; matches never cross a line (horizontal whitespace only).
+        pos = match.end("interp") if match.group("interp") else match.end()
         rel = (match.group("script") or match.group("exe") or "").rstrip(".")
         interp = match.group("interp") or ""
         inline = _NOT_A_FILE_FLAGS.get(interp, frozenset())
@@ -88,6 +92,7 @@ def extract_programs(content: str) -> list[str]:
             continue  # `bun run dev`, `python -m pkg.setup`, `node -e x`: a task, module or inline code, not a file
         if rel and rel not in found:
             found.append(rel)
+        pos = match.end()
     return found
 
 
@@ -142,9 +147,15 @@ def _first_word(segment: str) -> str:
     return ""
 
 
+_SYSTEM_BIN_DIRS = ("/bin", "/usr/bin", "/usr/local/bin", "/sbin", "/usr/sbin", "/opt/homebrew/bin")
+
+
 def _is_viewer(word: str) -> bool:
-    """A system reader by bare name; a path (``./scripts/grep``) runs a file, whatever it is called."""
-    return "/" not in word and "\\" not in word and word in _VIEWERS
+    """A system reader, by bare name or from a system bin directory (``/bin/cat``). Any other path
+    (``./scripts/grep``) runs a file from wherever it lives, whatever it is called."""
+    if "/" not in word and "\\" not in word:
+        return word in _VIEWERS
+    return os.path.dirname(word) in _SYSTEM_BIN_DIRS and os.path.basename(word) in _VIEWERS
 
 
 def _mention_re(path: str) -> re.Pattern:

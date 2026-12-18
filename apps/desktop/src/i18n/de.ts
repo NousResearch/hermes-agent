@@ -2000,6 +2000,7 @@ export const deOverrides = {
       connectedTo: (baseUrl, version) => `Verbunden mit ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Remote-Gateway erreichbar',
       signedOutTitle: 'Abgemeldet',
+      signOutUnconfirmed: 'Lokal abgemeldet. Die Abmeldung auf dem entfernten Rechner wurde nicht bestätigt.',
       signedOutMessage: 'Die Remote-Gateway-Session wurde geleert.',
       failedLoad: 'Gateway-Einstellungen konnten nicht geladen werden',
       signInFailed: 'Anmeldung fehlgeschlagen',

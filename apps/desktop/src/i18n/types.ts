@@ -1342,6 +1342,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       connectedTo: (baseUrl: string, version?: string) => string
       reachableTitle: string
       signedOutTitle: string
+      signOutUnconfirmed: string
       signedOutMessage: string
       failedLoad: string
       signInFailed: string

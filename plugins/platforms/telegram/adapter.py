@@ -2074,6 +2074,21 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 # Non-connectivity errors (e.g. TelegramError 401) aren't CLOSE-WAIT symptoms.
                 if self._looks_like_network_error(probe_err):
                     self._schedule_polling_recovery(probe_err, reason="heartbeat probe")
+                elif self._looks_like_auth_error(probe_err):
+                    # get_me() rejected the bot token: it was revoked or rotated after this adapter was
+                    # built, and the PTB updater has already stopped ("Invalid token. Aborting retry
+                    # loop"). No in-place retry can fix a dead credential — only a rebuild re-reads it —
+                    # and swallowing the error here also skips every liveness check below, so the adapter
+                    # stays deaf with no fatal state and no rebuild. Hand it to the supervisor like the
+                    # wedged-recovery watchdog above (retryable: the credential may already have been
+                    # replaced on disk; if it wasn't, the rebuild's connect path files it as terminal).
+                    self._set_fatal_error(
+                        "telegram_auth_error",
+                        f"Telegram rejected the bot token during the polling heartbeat ({probe_err}); "
+                        "rebuilding the adapter to re-read the credential",
+                        retryable=True)
+                    await self._handoff_polling_fatal_error()
+                    return
                 next_interval = HEARTBEAT_INTERVAL
 
     def _check_ingress_dispatch_stall(self) -> None:

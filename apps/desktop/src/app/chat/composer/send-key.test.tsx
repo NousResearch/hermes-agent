@@ -2,13 +2,27 @@
 // The send key (Keyboard Shortcuts → Send messages with) decides which Enter chord sends, driven
 // through the REAL ChatBar keydown handler: `mod+enter` makes Enter add a line and ⌘/Ctrl+Enter
 // send; `none` makes no chord send, leaving the Send button as the only way to send.
-import { AssistantRuntimeProvider, useExternalStoreRuntime } from '@assistant-ui/react'
+import {
+  type AppendMessage,
+  AssistantRuntimeProvider,
+  ExportedMessageRepository,
+  type ThreadMessage,
+  useExternalStoreRuntime
+} from '@assistant-ui/react'
 import type { ThreadMessageLike } from '@assistant-ui/react'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import {
+  assistantMessage,
+  stubThreadEnvironment,
+  stubThreadViewportSize,
+  userMessage
+} from '@/components/assistant-ui/test-utils'
+import { Thread } from '@/components/assistant-ui/thread'
 import { I18nProvider } from '@/i18n'
+import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { mainComposerScope } from '@/store/composer'
 import { clearQueuedPrompts, enqueueQueuedPrompt } from '@/store/composer-queue'
 import { $composerSendKey, type ComposerSendKey } from '@/store/composer-send-key'
@@ -54,6 +68,25 @@ function Harness({ onSubmit }: { onSubmit: (text: string) => Promise<boolean> })
   )
 }
 
+// A sent message's edit box, rendered in the real transcript.
+function ThreadHarness({ onEdit }: { onEdit: (message: AppendMessage) => Promise<void> }) {
+  const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
+    messageRepository: ExportedMessageRepository.fromArray([userMessage(), assistantMessage()]),
+    isRunning: false,
+    setMessages: () => {},
+    onNew: async () => {},
+    onEdit,
+    onCancel: async () => {},
+    onReload: async () => {}
+  })
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <Thread cwd={null} gateway={null} sessionId="session-1" />
+    </AssistantRuntimeProvider>
+  )
+}
+
 async function mountWithDraft(sendKey: ComposerSendKey, text: string) {
   $composerSendKey.set(sendKey)
   const onSubmit = vi.fn(async (_text: string) => true)
@@ -95,6 +128,7 @@ afterEach(() => {
   mainComposerScope.clear()
   clearQueuedPrompts(QUEUE_KEY)
   $composerSendKey.set('enter')
+  vi.unstubAllGlobals()
 })
 
 describe('composer send key', () => {
@@ -140,15 +174,40 @@ describe('composer send key', () => {
     await press({ ctrlKey: true, key: 'K', shiftKey: true })
     expect(onSubmit).not.toHaveBeenCalled()
 
-    // A sent message's edit box: no chord resends it (that rewinds and reruns the turn).
-    for (const chord of [{ ctrlKey: true }, { metaKey: true }, { ctrlKey: true, shiftKey: true }]) {
-      expect(editEnterAction({ ctrlKey: false, key: 'Enter', metaKey: false, shiftKey: false, ...chord })).toBe('ignore')
-    }
-
     const button = await send()
 
     await act(async () => void fireEvent.click(button))
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(onSubmit.mock.calls[0]?.[0]).toBe('long draft')
+    cleanup()
+
+    // A sent message's edit box: no chord resends it (a resend rewinds and reruns the turn); its own
+    // Send edited message button, reached with Tab, does.
+    stubThreadEnvironment()
+    stubThreadViewportSize()
+    const onEdit = vi.fn(async (_message: AppendMessage) => {})
+    render(<ThreadHarness onEdit={onEdit} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit message' }))
+    const editor = await screen.findByRole('textbox', { name: 'Edit message' })
+
+    await act(async () => {
+      editor.focus()
+      editor.textContent = 'edited draft'
+      fireEvent.input(editor)
+    })
+
+    for (const chord of [{ ctrlKey: true }, { metaKey: true }, { ctrlKey: true, shiftKey: true }, { metaKey: true, shiftKey: true }]) {
+      await act(async () => void fireEvent.keyDown(editor, { key: 'Enter', ...chord }))
+    }
+
+    expect(onEdit).not.toHaveBeenCalled()
+
+    const sendEdited = await screen.findByRole('button', { name: 'Send edited message' })
+
+    await act(async () => {
+      sendEdited.focus()
+      fireEvent.click(sendEdited)
+    })
+    await waitFor(() => expect(onEdit).toHaveBeenCalledTimes(1))
   })
 })

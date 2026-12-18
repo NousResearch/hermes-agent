@@ -186,3 +186,17 @@ def test_lru_evicts_the_oldest_session_tree():
     assert _call({"action": "capture", "page": 1}, session_id="sess-0", backend=b)["code"] == "no_element_spill"
     newest = f"sess-{cu_tool._ELEMENT_TREE_CACHE_MAX}"
     assert _call({"action": "capture", "page": 1}, session_id=newest, backend=b)["page"] == 1
+
+
+def test_a_detached_sessions_capture_does_not_repopulate_the_retired_tree():
+    b = _FakeBackend(_capture(200, ax_max_elements=200))
+    first = _call({"action": "capture", "mode": "ax"}, backend=b)
+    gen1 = first["elements_generation"]
+    key = cu_tool._scoped_sid("sess-1")
+    with cu_tool._backend_lock:
+        cu_tool._detach_locked(key)
+    # an in-flight capture from the retired backend finishes after detach: it must not cache its tree
+    late = json.loads(cu_tool._capture_response(_capture(200, ax_max_elements=200), session_id="sess-1", backend=b))
+    assert "elements_generation" not in late
+    assert "page the rest" not in late["summary"]
+    assert _call({"action": "capture", "page": 1, "elements_generation": gen1}, backend=b)["code"] == "no_element_spill"

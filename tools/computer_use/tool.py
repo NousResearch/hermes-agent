@@ -545,7 +545,7 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, devi
     # pid/window_id forwarded only when given so older backends keep their defaults.
     cap = backend.capture(mode=mode, app=args.get("app"), **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
     fence()
-    return _capture_response(cap, session_id=session_id, device_task=device_task)
+    return _capture_response(cap, session_id=session_id, device_task=device_task, backend=backend)
 
 def _do_listing(backend, action, args, key, **_):
     return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
@@ -907,17 +907,26 @@ def _page_elements(session_key: str, args: dict[str, Any]) -> str:
 
 
 def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEMENTS,
-                      session_id: Optional[str] = None, device_task: Optional[str] = None) -> Any:
+                      session_id: Optional[str] = None, device_task: Optional[str] = None,
+                      backend: Optional[ComputerUseBackend] = None) -> Any:
     v = _capture_view(cap, max_elements)
     # Capture-scoped pagination: bind the spilled tree to the session's scoped key (device_task included) and to
     # this capture's generation. No session → nothing is cached, so advertise no token or paging instructions; a
     # capture without a spilled tree supersedes (tombstones) the previous one so old tokens are refused as stale.
+    # The write is guarded by backend identity: a capture completing after teardown detached (or a replacement
+    # installed) the session's backend must not repopulate the retired tree (lock order: backend → element tree,
+    # the same order as _detach_locked).
     if not session_id:
         v.generation = None
-    elif v.elements_file:
-        _remember_capture_tree(_scoped_sid(session_id, device_task), v)
     else:
-        _forget_capture_tree(_scoped_sid(session_id, device_task))
+        session_key = _scoped_sid(session_id, device_task)
+        with _backend_lock:
+            if backend is not None and _backends.get(session_key) is not backend:
+                v.generation = None
+            elif v.elements_file:
+                _remember_capture_tree(session_key, v)
+            else:
+                _forget_capture_tree(session_key)
     lines = _capture_summary_lines(v)
     if v.truncated:
         lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements (presentation cap); "
@@ -980,7 +989,7 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
         logger.warning("follow-up capture failed: %s", e)
         return _text_response(res)
     fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
-    resp, payload = _capture_response(cap, session_id=session_id, device_task=device_task), _action_payload(res)
+    resp, payload = _capture_response(cap, session_id=session_id, device_task=device_task, backend=backend), _action_payload(res)
     if isinstance(resp, dict) and resp.get("_multimodal"):
         # Keep the evidence/verdict contract visible alongside the image — it governs whether input may repeat.
         resp["content"][0]["text"] = resp["text_summary"] = json.dumps(payload) + "\n\n" + resp["text_summary"]

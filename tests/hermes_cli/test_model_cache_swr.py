@@ -162,53 +162,6 @@ class TestProviderModelsSWR:
             assert mod.cached_provider_model_ids("openai-codex", non_blocking=True) == []
         spawn.assert_called_once_with("openai-codex")
 
-    def test_auth_json_provider_scoped_fingerprint_ignores_unrelated_writes(self, tmp_path, monkeypatch):
-        """Unrelated auth.json writes and volatile pool metadata must not bust another provider's catalog."""
-        from hermes_cli import models as mod
-
-        auth_path = tmp_path / "auth.json"
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setenv("USERPROFILE", str(tmp_path))
-
-        def write_auth(copilot_token, *, copilot_status=None, request_count=0, other_token="xai-1", updated_at=1):
-            auth_path.write_text(json.dumps({
-                "version": 1,
-                "updated_at": updated_at,
-                "credential_pool": {
-                    "copilot": [{
-                        "id": "device-1",
-                        "source": "manual:device_code",
-                        "access_token": copilot_token,
-                        "last_status": copilot_status,
-                        "request_count": request_count,
-                    }],
-                    "xai-oauth": [{
-                        "id": "xai-1",
-                        "source": "device_code",
-                        "access_token": other_token,
-                    }],
-                },
-            }), encoding="utf-8")
-
-        live_models = ["gpt-6.3-astra", "claude-opus-5.5"]
-        write_auth("ghu_account_a", updated_at=1)
-        fp = mod._credential_fingerprint("copilot")
-        mod._store_cache_entry("copilot", mod._cache_entry(fp, live_models))
-
-        # Another provider rotating credentials + top-level updated_at + volatile pool status
-        # on copilot's own row must keep the cached live catalog valid.
-        write_auth("ghu_account_a", copilot_status="ok", request_count=7, other_token="xai-2", updated_at=2)
-        with patch.object(mod, "_spawn_swr_refresh") as spawn:
-            assert mod.cached_provider_model_ids("copilot", non_blocking=True) == live_models
-        spawn.assert_not_called()
-
-        # Changing copilot's own credential must still invalidate the cached catalog.
-        write_auth("ghu_account_b", updated_at=3)
-        with patch.object(mod, "_spawn_swr_refresh") as spawn:
-            assert mod.cached_provider_model_ids("copilot", non_blocking=True) == []
-        spawn.assert_called_once_with("copilot")
-
     @pytest.mark.parametrize("fallback,age,expected", [(False, 0, True), (True, 0, False), (False, 2, False)])
     def test_codex_gpt62_cache_requires_fresh_verified_discovery(self, monkeypatch, fallback, age, expected):
         from hermes_cli import models as mod

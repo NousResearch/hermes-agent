@@ -1831,37 +1831,6 @@ def _provider_models_cache_path() -> Path:
     return get_hermes_home() / "provider_models_cache.json"
 
 
-_AUTH_JSON_VOLATILE_COUNTERS = frozenset({
-    "updated_at",
-    "last_used",
-    "last_used_at",
-    "request_count",
-    "cooldown_until",
-    "rate_limited_until",
-    "consecutive_errors",
-    "failure_count",
-})
-
-
-def _auth_json_provider_identity(provider: str) -> str:
-    """Stable slice of ``auth.json`` belonging to *provider* (excluding volatile counters/status)."""
-    from hermes_cli.auth import _POOL_STATUS_FIELDS, _load_auth_store, _load_provider_state, read_credential_pool
-
-    volatile = _AUTH_JSON_VOLATILE_COUNTERS.union(_POOL_STATUS_FIELDS)
-
-    def _strip(value: Any) -> Any:
-        if isinstance(value, dict):
-            return {k: v for k, v in value.items() if k not in volatile}
-        if isinstance(value, list):
-            return [_strip(item) for item in value]
-        return value
-
-    auth_store = _load_auth_store()
-    state = _strip(_load_provider_state(auth_store, provider))
-    pool = _strip(read_credential_pool(provider))
-    return json.dumps({"state": state, "pool": pool}, sort_keys=True, default=str)
-
-
 def _credential_fingerprint(provider: str) -> str:
     """Short hash of the credentials ``provider_model_ids(provider)`` would see right now.
 
@@ -1945,15 +1914,10 @@ def _credential_fingerprint(provider: str) -> str:
             path = os.path.expanduser(rel)
             _mtime_part(path, path)
     else:
-        try:
-            parts.append(f"auth_json={_auth_json_provider_identity(provider)}")
-        except Exception:
-            pass
-        try:
-            from hermes_constants import get_hermes_home
-            _mtime_part("credentials.json", get_hermes_home() / "credentials.json")
-        except Exception:
-            pass
+        from hermes_cli.models_auth_fingerprint import auth_store_catalog_identity
+        from hermes_constants import get_hermes_home
+        parts.append(f"auth_json={auth_store_catalog_identity(provider)}")
+        _mtime_part("credentials.json", get_hermes_home() / "credentials.json")
         from providers import list_providers
         profile_files = [rel for profile in list_providers() for rel in profile.catalog_credential_files]
         for rel in ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json"):

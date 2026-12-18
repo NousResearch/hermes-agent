@@ -33,6 +33,7 @@ def make_agent(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("provider, base_url, keep", [
     ("gemini", "https://proxy.example/v1", True),
+    ("vertex-ai", "https://proxy.example/v1", True),
     ("custom", "https://generativelanguage.googleapis.com/v1beta/openai", True),
     ("custom", "https://api.groq.com/openai/v1", False),
 ])

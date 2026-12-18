@@ -830,8 +830,10 @@ class SessionAuthority:
 
     async def _admit_native(self, event, fence=None, after_prepare=None):
         import json
+        from gateway import session_discord_author
         from gateway.session_envelope import prepare_native, restore_native_source
         self._require_admission_open()
+        discord_author = session_discord_author.capture(self.runner, event)
         payload = await prepare_native(self.runner, event)
         if after_prepare is not None:
             after_prepare(self.runner, event)
@@ -855,6 +857,7 @@ class SessionAuthority:
 
         def admitted(row):
             committed[0] = SessionRef(self.profile_id, row.get('target_session_id') or ref.session_id)
+            session_discord_author.admitted(self, committed[0], row, discord_author)
             if rewrite is not None and rewrite.applied:
                 rewrite.on_commit()
             return self._admitted(committed[0], event, row)
@@ -907,7 +910,7 @@ class SessionAuthority:
                             self.admission_raw[row.admission_id] = owner_raw
                         if relay_arrival is not None:
                             self._queued_relay_arrivals[row.admission_id] = relay_arrival
-            return admission_row(row)
+            return {**admission_row(row), '_new_native_commit': created}
         except Exception:
             # A refused admission owns nothing it captured (unless another admission holds the same bytes).
             drop_capture_lease()

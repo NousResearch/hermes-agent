@@ -247,7 +247,10 @@ def test_mission_settlement_pending_steer_after_muted_disconnect(
             "hello",
         )
     rc = exc.value.code
-    err = capsys.readouterr().err
+    captured = capsys.readouterr()
+    out, err = captured.out, captured.err
+    # the muted wake never displaced the main answer on stdout
+    assert "main answer" in out
     # the wake's follow-up ran; the pending steer was REJECTED after the
     # unknown outcome (delivered on stderr instead)
     assert seen == ["hello", "watch overflow"]

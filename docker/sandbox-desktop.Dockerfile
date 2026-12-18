@@ -80,6 +80,12 @@ RUN set -eu; \
 # here, not on the gateway host). Also used by the base for ad-hoc image work.
 RUN pip install --no-cache-dir "pillow>=10" && python3 -c "from PIL import ImageGrab"
 
+# browser-harness: with browser.harness_placement: sandbox, browser_exec's Python runs HERE, next to the
+# sandbox's Chromium, instead of on the gateway host (browser/harness_sandbox.py). Same exact pin as Hermes's
+# own dependency in pyproject.toml (tests/browser/test_browser_harness_sandbox.py keeps the two equal).
+ARG BROWSER_HARNESS_VERSION=0.1.13
+RUN pip install --no-cache-dir "browser-harness==${BROWSER_HARNESS_VERSION}" && python3 -c "import browser_harness.run"
+
 # The base's default user stays root, exactly like nikolaik today, so existing
 # docker_image users see no ownership or PATH change. Desktop processes (Xvnc,
 # Xfce, Chromium, cua-driver) are exec'd as the base's unprivileged `pn` (uid

@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from agent.subagents.effect_fence import refusal as fenced_refusal
 from approval.tool_policy import tool_policy_block
+from hermes_cli import middleware
 from session_rules.recovery import LEGACY_TOOL_ALIASES as _LEGACY_TOOL_ALIASES, normalize_tool_call_entries
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
@@ -243,8 +244,7 @@ def _apply_request_middleware(
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
     """tool_request middleware: returns (args, original_args, trace); fail-open."""
     try:
-        from hermes_cli.middleware import apply_tool_request_middleware
-        mw = apply_tool_request_middleware(function_name, function_args, **ids.hook_kwargs())
+        mw = middleware.apply_tool_request_middleware(function_name, function_args, **ids.hook_kwargs())
         return mw.payload, mw.original_payload, mw.trace
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
@@ -405,9 +405,9 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     with _approval_observability(ids):
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
-        from hermes_cli.middleware import run_checked_tool_execution
-        return run_checked_tool_execution(function_name, function_args, _dispatch, original_args=original_args,
-                                             **ids.hook_kwargs())
+        return middleware.run_checked_tool_execution(
+            function_name, function_args, _dispatch, original_args=original_args, **ids.hook_kwargs(),
+        )
 
 
 def _apply_transform_tool_result_hook(function_name: str, function_args: dict[str, Any], result: Any, duration_ms: int,

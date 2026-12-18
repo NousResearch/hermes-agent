@@ -1,0 +1,169 @@
+"""Synchronous request rewrites and execution wrappers, in registration order.
+
+Request handlers receive (ctx, event). Execution handlers also receive a single-use
+next_call. Return its exact Forward to preserve even a provider-owned stream.
+"""
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Generic, Protocol, TypeVar
+
+from ._projection import Arguments, Json, _copy
+from .hooks import ApiRequestId, Event, InputJson, SessionId, TaskId, TracedCall, TurnId
+from .services import SessionService
+
+__all__ = [
+    "DownstreamFailed",
+    "Forward",
+    "Middleware",
+    "MiddlewareContext",
+    "ModelExecution",
+    "ModelRequest",
+    "Next",
+    "ReplaceArgs",
+    "ReplaceRequest",
+    "Return",
+    "ToolExecution",
+    "ToolRequest",
+    "Unavailable",
+    "llm_execution",
+    "llm_request",
+    "tool_execution",
+    "tool_request",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class MiddlewareContext:
+    """The plugin receiving this call and the session making it."""
+
+    plugin_id: str
+    session: SessionService
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ToolRequest(TracedCall):
+    """Effective arguments before checks, alongside the model's original arguments."""
+
+    original_args: Arguments
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ToolExecution(ToolRequest):
+    """A dispatch through the tool's authorization and execution chain."""
+
+    route: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModelRequest(Event):
+    """Editable model fields only. Transport options and clients stay in Hermes."""
+
+    request: Arguments
+    original_request: Arguments
+    task_id: TaskId | None = None
+    session_id: SessionId | None = None
+    turn_id: TurnId | None = None
+    api_request_id: ApiRequestId | None = None
+    platform: str | None = None
+    model: str | None = None
+    provider: str | None = None
+    api_mode: str | None = None
+    api_call_count: int | None = None
+    middleware_trace: tuple[Arguments, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModelExecution(ModelRequest):
+    """One physical model attempt, including the request rewrite trace."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Trace:
+    source: str | None = None
+    reason: str | None = None
+    name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReplaceArgs(_Trace):
+    """Replace the complete tool argument object before validation and approval."""
+
+    args: Mapping[str, InputJson]
+
+
+@dataclass(frozen=True, slots=True)
+class ReplaceRequest(_Trace):
+    """Replace the visible model fields while retaining private transport options."""
+
+    request: Mapping[str, InputJson]
+
+
+@dataclass(frozen=True, slots=True)
+class Return:
+    """Substitute a tool result, with or without running the tool first."""
+
+    value: InputJson
+
+
+@dataclass(frozen=True, slots=True)
+class Unavailable:
+    """An opaque result can be forwarded but not inspected."""
+
+
+@dataclass(frozen=True, slots=True)
+class Forward:
+    """Detached result view. Return this instance to forward the original object."""
+
+    value: Json | Unavailable
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.value, Unavailable):
+            object.__setattr__(self, "value", _copy(self.value, True))
+
+
+class Next(Protocol):
+    """Run the rest of this invocation once, optionally replacing visible inputs."""
+
+    def __call__(
+        self, replacement: Mapping[str, InputJson] | None = None, /
+    ) -> Forward: ...
+
+
+class DownstreamFailed(Exception):
+    """Execution failed. Hermes retains the original exception, not its wire copy."""
+
+
+_Handler = TypeVar("_Handler", bound=Callable[..., object])
+
+
+@dataclass(frozen=True, slots=True)
+class Middleware(Generic[_Handler]):
+    """A typed registration target for Plugin.middleware."""
+
+    name: str
+    event: type[ToolRequest | ModelRequest]
+    execution: bool
+
+
+tool_request: Middleware[
+    Callable[[MiddlewareContext, ToolRequest], ReplaceArgs | None]
+] = Middleware("tool_request", ToolRequest, False)
+"""Rewrite arguments before policy checks, or return None to abstain."""
+llm_request: Middleware[
+    Callable[[MiddlewareContext, ModelRequest], ReplaceRequest | None]
+] = Middleware("llm_request", ModelRequest, False)
+"""Rewrite visible model inputs, or return None to abstain."""
+tool_execution: Middleware[
+    Callable[[MiddlewareContext, ToolExecution, Next], Forward | Return]
+] = Middleware("tool_execution", ToolExecution, True)
+"""Wrap or substitute a tool dispatch."""
+llm_execution: Middleware[
+    Callable[[MiddlewareContext, ModelExecution, Next], Forward]
+] = Middleware("llm_execution", ModelExecution, True)
+"""Wrap a model attempt and forward the provider-owned reply unchanged."""
+
+_TARGETS = {
+    target.name: target
+    for target in (tool_request, llm_request, tool_execution, llm_execution)
+}

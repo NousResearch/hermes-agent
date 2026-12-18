@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import Any, Generator, Optional
 
@@ -115,6 +115,7 @@ def _rebuild_fts_index_locked(conn: sqlite3.Connection, name: str, budget_s: flo
                 raise too_slow
             conn.commit()
         except BaseException:
+            conn.set_progress_handler(None, 0)
             conn.rollback()
             raise
     except sqlite3.OperationalError as exc:
@@ -123,7 +124,8 @@ def _rebuild_fts_index_locked(conn: sqlite3.Connection, name: str, budget_s: flo
         raise
     finally:
         conn.set_progress_handler(None, 0)
-        conn.execute(f"PRAGMA busy_timeout={int(busy_ms)}")
+        with suppress(sqlite3.Error):
+            conn.execute(f"PRAGMA busy_timeout={int(busy_ms)}")
     return time.monotonic() - started
 
 
@@ -261,7 +263,14 @@ class DoctorAdmin(AdminFile):
         both layouts: an index that keeps its own copy of the text rebuilds from that copy, an external-content one
         from its source. Admitted like every full rebuild (``fts_rebuild_admission``), and refused while the store's
         own recovery owns the index: the stale breadcrumb, or the deferred backfill's markers."""
+        from hermes_cli.sqlite_safe_read import connect_tracked
+
+        # Checked read only first: opening a writer the registry does not hold yet runs the store's own recovery.
+        with closing(connect_tracked(read_only_db_uri(self.db_path), uri=True, timeout=1.0,
+                                     tracking_path=self.db_path)) as conn:
+            _check_rebuild_target(conn, name)
         with self._writer("rebuild_fts_index") as holder:
+            holder._raise_if_db_corrupt(storage=True)
             with fts_rebuild_admission(holder.db_path) as admitted:
                 if not admitted:
                     raise StoreContention(f"another process holds the search index rebuild authority for {self.db_path}")

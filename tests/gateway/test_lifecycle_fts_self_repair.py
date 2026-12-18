@@ -19,7 +19,7 @@ from gateway.lifecycle_ledger import check_state_db_integrity, run_deferred_inte
 from storage_errors import fts_index_in_finding
 from tests.gateway.test_lifecycle_state_db_check import _DEAD_PID, _exit_diag_records
 from tests.persistence_sqlite.admin.test_fts_index_rebuild import (
-    LEGACY_FINDING, _store, damage_index_blob, damage_legacy_trigram, legacy_store, quick_check,
+    LEGACY_FINDING, _store, connect, damage_index_blob, damage_legacy_trigram, legacy_store, quick_check,
 )
 
 _LOGGER = "gateway.lifecycle_ledger"
@@ -45,7 +45,7 @@ def _rebuild_records(home: Path) -> list:
 
 def _tear_an_ordinary_index(path: Path) -> None:
     """Overwrite the root page of one of ``messages``' own b-tree indexes."""
-    with sqlite3.connect(path) as conn:
+    with connect(path) as conn:
         page_size = conn.execute("PRAGMA page_size").fetchone()[0]
         root = conn.execute("SELECT rootpage FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages' "
                             "AND sql IS NOT NULL ORDER BY name LIMIT 1").fetchone()[0]

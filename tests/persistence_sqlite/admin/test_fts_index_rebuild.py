@@ -5,6 +5,7 @@ external-content one. Each store is built here and damaged on purpose."""
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +21,17 @@ from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.sessions import create_session
 
 LEGACY_FINDING = "malformed inverted index for FTS5 table main.messages_fts_trigram"
+
+
+@contextmanager
+def connect(path: Path):
+    """A raw connection that commits on success and is always closed."""
+    conn = sqlite3.connect(path)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def _store(path: Path, rows: int = 30) -> Path:
@@ -39,7 +51,7 @@ def _store(path: Path, rows: int = 30) -> Path:
 def legacy_store(path: Path) -> Path:
     """The older layout the July stores still carry: each index keeps its own copy of the text."""
     _store(path)
-    with sqlite3.connect(path) as conn:
+    with connect(path) as conn:
         conn.executescript("".join(f"DROP TRIGGER IF EXISTS {name};" for name in _FTS_TRIGGERS)
                            + "DROP TABLE messages_fts; DROP TABLE messages_fts_trigram;"
                            + "DROP VIEW IF EXISTS messages_fts_src; DROP VIEW IF EXISTS messages_fts_trigram_src;")
@@ -52,7 +64,7 @@ def legacy_store(path: Path) -> Path:
 def damage_legacy_trigram(path: Path) -> None:
     """Change one message and the trigram index's own copy of it, but not the index: the copy still agrees with
     the message, and the index no longer matches either, as on the July stores."""
-    with sqlite3.connect(path) as conn:
+    with connect(path) as conn:
         conn.executescript("".join(f"DROP TRIGGER IF EXISTS {name};" for name in _FTS_TRIGGERS))
         conn.execute("UPDATE messages SET content = 'text the index never saw' WHERE id = (SELECT min(id) FROM messages)")
         conn.execute("UPDATE messages_fts_trigram_content SET c0 = 'text the index never saw' "
@@ -62,18 +74,18 @@ def damage_legacy_trigram(path: Path) -> None:
 
 def damage_index_blob(path: Path, table: str = "messages_fts_trigram") -> None:
     """Zero one leaf blob of the index itself."""
-    with sqlite3.connect(path) as conn:
+    with connect(path) as conn:
         conn.execute(f"UPDATE {table}_data SET block = zeroblob(length(block)) "
                      f"WHERE id = (SELECT min(id) FROM {table}_data WHERE id > 10)")
 
 
 def quick_check(path: Path) -> list[str]:
-    with sqlite3.connect(path) as conn:
+    with connect(path) as conn:
         return [row[0] for row in conn.execute("PRAGMA quick_check")]
 
 
 def table_sql(path: Path, name: str) -> str:
-    with sqlite3.connect(path) as conn:
+    with connect(path) as conn:
         return conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (name,)).fetchone()[0]
 
 
@@ -100,7 +112,7 @@ def test_rebuilds_an_index_that_keeps_its_own_copy_of_the_text(tmp_path):
     assert seconds >= 0.0
     assert quick_check(path) == ["ok"]
     assert "content=" not in table_sql(path, "messages_fts_trigram")
-    with sqlite3.connect(path) as conn:
+    with connect(path) as conn:
         assert conn.execute("SELECT count(*) FROM messages").fetchone()[0] == 30
         assert conn.execute("SELECT count(*) FROM messages_fts_trigram WHERE messages_fts_trigram MATCH 'zebra'"
                             ).fetchone()[0] == conn.execute(
@@ -151,7 +163,7 @@ def test_a_rebuild_stopped_halfway_rolls_back_and_the_writer_keeps_working(tmp_p
 def test_an_older_layout_copy_missing_messages_is_not_trusted(tmp_path):
     path = legacy_store(tmp_path / "state.db")
     damage_legacy_trigram(path)
-    with sqlite3.connect(path) as conn:
+    with connect(path) as conn:
         conn.execute("DELETE FROM messages_fts_trigram_content WHERE id = (SELECT max(id) FROM messages)")
 
     with pytest.raises(ValueError, match="own copy of the text has 29 rows for 30 messages"):
@@ -161,7 +173,7 @@ def test_an_older_layout_copy_missing_messages_is_not_trusted(tmp_path):
 def test_a_pending_recovery_of_the_store_keeps_the_index_as_it_is(tmp_path):
     path = legacy_store(tmp_path / "state.db")
     damage_legacy_trigram(path)
-    with sqlite3.connect(path) as conn:
+    with connect(path) as conn:
         conn.execute("INSERT INTO state_meta (key, value) VALUES (?, '1')", (FTS_STALE_KEY,))
 
     with pytest.raises(StoreContention):

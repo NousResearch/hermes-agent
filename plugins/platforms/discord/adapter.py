@@ -303,7 +303,7 @@ from gateway.approval_actor import clarify_refusal, refusal_text, slash_confirm_
 
 from gateway.platforms.helpers import (
     MessageDeduplicator, ThreadParticipationTracker, convert_table_to_bullets, is_discord_channel_obfuscated,
-    numbered_clarify_choices, tag_safe_display_name,
+    numbered_clarify_choices, tag_safe_display_name, ThreadLeaveMixin,
 )
 from gateway.platforms.helpers import cancel_task, inline_document_text, skipped_attachment_notice
 from utils import atomic_json_write, env_float
@@ -687,7 +687,7 @@ from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, 
 
 
 class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceInfoMixin,
-                     DiscordSlashAuthMixin, DiscordReactionsMixin, DiscordVaultCodeMixin, BasePlatformAdapter):
+                     DiscordSlashAuthMixin, DiscordReactionsMixin, DiscordVaultCodeMixin, ThreadLeaveMixin, BasePlatformAdapter):
     """Discord bot adapter: guild/DM messages, threads, slash commands, button approvals, reactions."""
 
     MAX_MESSAGE_LENGTH = 2000
@@ -5639,9 +5639,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if is_automated_message(message) and self._is_bot_tag_debounce_continuation(message):
             event._bot_tag_debounce = True  # type: ignore[attr-defined]
 
-        # Track participation so follow-ups in this thread don't need @mention.
+        # Track participation so follow-ups in this thread don't need @mention (a mention undoes /leave).
         if thread_id:
-            await self._threads.mark_async(thread_id)
+            await self._threads.mark_async(thread_id, rejoin=mention_prefix)  # set before the mention is stripped
         # Only live plain text is batched: recovery candidates are complete; coalescing would replay IDs.
         if (not recovered and msg_type == MessageType.TEXT and self._text_batch_delay_seconds > 0):
             self._enqueue_text_event(event)

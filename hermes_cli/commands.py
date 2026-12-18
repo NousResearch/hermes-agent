@@ -208,6 +208,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("mute", "Silence this chat (no replies) until you send /mute again",
                "Session", gateway_only=True, args_hint="[duration]",
                busy_policy="dispatch", desktop="messaging"),
+    CommandDef("leave", "Stop following this thread until someone @mentions me in it again",
+               "Session", gateway_only=True, busy_policy="dispatch", desktop="messaging"),
     CommandDef("yolo", "Toggle YOLO mode (skip all dangerous command approvals)",
                "Configuration", busy_policy="dispatch"),
     CommandDef("approvals", "Show or set the persistent dangerous-command approval mode",

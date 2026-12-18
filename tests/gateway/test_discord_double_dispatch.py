@@ -171,7 +171,7 @@ class TestThreadStarterDedup:
 
         monkeypatch.setattr(adapter, "_auto_create_thread", fake_auto_create_thread)
 
-        async def fake_mark_async(tid):  # first yield point after thread creation
+        async def fake_mark_async(tid, **_):  # first yield point after thread creation
             assert str(tid) in adapter._dedup._seen, "dedup pre-seed must precede await mark_async"
         monkeypatch.setattr(adapter._threads, "mark_async", fake_mark_async)
 

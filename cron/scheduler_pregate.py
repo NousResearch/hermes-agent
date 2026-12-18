@@ -19,6 +19,13 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
+from cron.executions import FIRER_FINISHED_STATES, get_execution
+from cron.jobs import EMPTY_PAYLOAD_ERROR, job_payload_is_empty
+from cron.monitor import job_has_monitor
+from cron import scheduler_authority as authority
+from cron.scheduler_authority import journal_path
+from hermes_constants import get_hermes_home
+
 _owner_consumes_pregate = False
 
 
@@ -33,9 +40,8 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     """Every gate before the prompt is built, for an agent job: ``(early_result, monitor_context,
     prerun_script)``. With *prepared* (the firer's forwarded output) the monitor source and the
     script are not run again."""
-    from cron import scheduler as s
-    from cron.jobs import EMPTY_PAYLOAD_ERROR, job_payload_is_empty
-    from hermes_cli.config import InvalidUserConfigError, require_parseable_user_config
+    from cron import scheduler as s  # health: allow PLC0415 -- scheduler imports this module; its gate helpers stay patchable there
+    from hermes_cli.config import InvalidUserConfigError, require_parseable_user_config  # health: allow PLC0415 -- config stack loads on first fire, as in run_job
 
     # Fail closed on a corrupt config.yaml: defaults would let auto-detection bill a provider the
     # user never chose. Escape hatch: HERMES_IGNORE_USER_CONFIG=1.
@@ -91,10 +97,7 @@ def _gate_inputs(job: dict) -> dict:
 
 
 def _pregate_applies(job: dict, execution_id: Optional[str]) -> bool:
-    from cron.monitor import job_has_monitor
-    from cron.scheduler_authority import journal_path
-    from gateway.session_cron import owner_for_home
-    from hermes_constants import get_hermes_home
+    from gateway.session_cron import owner_for_home  # health: allow PLC0415 -- cron never imports the gateway at module load (scheduler_authority does the same)
 
     if not (job_has_monitor(job) or str(job.get("script") or "").strip()):
         return False
@@ -105,7 +108,6 @@ def _pregate_applies(job: dict, execution_id: Optional[str]) -> bool:
         return True
     # An identity already admitted (a journal awaiting its receipt) or already booked (a finished
     # ledger row) keeps the decision its first attempt made: gates never run twice for one fire.
-    from cron.executions import FIRER_FINISHED_STATES, get_execution
     row = get_execution(request_id)
     return not journal_path(job["id"], request_id).exists() and not (
         row is not None and row["status"] in FIRER_FINISHED_STATES)
@@ -113,7 +115,6 @@ def _pregate_applies(job: dict, execution_id: Optional[str]) -> bool:
 
 def pregate_and_submit(job: dict, *, extra_prompt: Optional[str], cancel_event, execution_id: Optional[str]):
     """``run_job``'s firer side for an agent job: gate first, admit only a fire that will run."""
-    from cron import scheduler_authority as authority
 
     if not _pregate_applies(job, execution_id):
         return authority.run_canonical_job(job, extra_prompt=extra_prompt, cancel_event=cancel_event,
@@ -133,8 +134,6 @@ def owner_prepared(owner_execution: Optional[tuple], job: dict, extra_prompt: Op
     """The gate output the firer forwarded for this owner execution, or None (run the gates)."""
     if owner_execution is None:
         return None
-    from cron.scheduler_authority import journal_path
-
     execution_id = owner_execution[3]
     try:
         record = json.loads(journal_path(job["id"], execution_id).read_text(encoding="utf-8-sig"))

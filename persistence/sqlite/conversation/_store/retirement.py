@@ -249,6 +249,7 @@ def retire_routes(conn, session_ids, *, expiring=()):
         conn.execute('DELETE FROM state_meta WHERE key=?', ('gateway.api.settings.v1.' + sid,))
         conn.execute('DELETE FROM state_meta WHERE key=?', ('codex.persistent_turn.v1.' + sid,))
         conn.execute('DELETE FROM state_meta WHERE key=?', (VIEWER_CLOSE_PREFIX + sid,))
+        conn.execute('DELETE FROM state_meta WHERE key=?', ('gateway.prompts.v1.' + sid,))
         # The chat's provider-outage records, one per route, on the key index. The route digest holds no ':', so a
         # key with one after the prefix belongs to another chat whose id starts with '<sid>:'.
         outage_prefix = PROVIDER_OUTAGE_PREFIX + sid + ':'

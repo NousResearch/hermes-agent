@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from hermes_cli.config import load_config_readonly
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 from utils import atomic_json_write
@@ -97,15 +98,9 @@ _PROACTIVE_ON = frozenset({"on", "true", "1", "yes"})
 def suggestion_policy() -> str:
     """The current profile's ``cron.proactive`` as ``on`` / ``off`` / ``unavailable``.
 
-    Unset means on (the default). A value that is neither on nor off, or a config that cannot be
-    read, is ``unavailable``: nothing proactive is offered until it resolves."""
-    try:
-        from hermes_cli.config import load_config_readonly
-
-        cron_cfg = load_config_readonly().get("cron")
-    except Exception as e:
-        logger.debug("cron.proactive unreadable: %s", e)
-        return "unavailable"
+    Unset means on (the default). A value that is neither on nor off (or a ``cron`` key that is not a
+    mapping) is ``unavailable``: nothing proactive is offered until it resolves."""
+    cron_cfg = load_config_readonly().get("cron")
     if cron_cfg is None:
         return "on"
     if not isinstance(cron_cfg, dict):

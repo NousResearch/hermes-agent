@@ -45,7 +45,7 @@ def set_reset_from_retry_after(context: dict[str, Any], retry_after: Any) -> Non
     if "reset_at" in context:
         return
     seconds = parse_retry_after_seconds(retry_after)
-    if seconds is not None:
+    if seconds:
         context["reset_at"] = time.time() + seconds
 
 

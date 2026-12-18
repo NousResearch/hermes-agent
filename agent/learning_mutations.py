@@ -268,7 +268,10 @@ def _correct_memory(node_id: str, entry: str, start: int | None, selected: str, 
         return {"ok": False, "message": scan_error}
 
     def _apply(entries, limit):
-        _, chunks, local = _locate_memory(node_id)
+        try:
+            _, chunks, local = _locate_memory(node_id)
+        except (ValueError, IndexError):  # the id's entry is gone: it was changed or removed since
+            return {"success": False, "error": STALE_CORRECTION}
         # The exact version the user corrected, re-read under the lock: anything newer is refused.
         if chunks[local].strip() != entry or entry not in entries:
             return {"success": False, "error": STALE_CORRECTION}

@@ -88,7 +88,11 @@ describe('Correct a selected phrase', () => {
   })
 
   it('keeps the draft and says why when the memory changed underneath, and never sends to another backend', async () => {
-    vi.mocked(correctLearningNode).mockRejectedValue(new Error('This memory changed since you opened it.'))
+    vi.mocked(correctLearningNode).mockRejectedValue(
+      new Error(
+        `Error invoking remote method 'hermes:api': Error: 409: {"detail":"This memory changed since you opened it."}`
+      )
+    )
     let current = true
     const { onCorrected, onOwnerMoved } = mount(() => current)
 

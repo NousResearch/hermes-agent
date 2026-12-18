@@ -36,6 +36,20 @@ function selectionIn(el: HTMLElement | null): { end: number; start: number } | n
   return range.endOffset > range.startOffset ? { end: range.endOffset, start: range.startOffset } : null
 }
 
+/** The backend's own reason from a refused request (`… 409: {"detail":"…"}`), else the raw error. */
+function refusalReason(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err)
+  const json = message.slice(message.indexOf('{'))
+
+  try {
+    const detail = (JSON.parse(json) as { detail?: unknown }).detail
+
+    return typeof detail === 'string' ? detail : message
+  } catch {
+    return message
+  }
+}
+
 interface Draft {
   replacement: string
   selected: string
@@ -176,7 +190,7 @@ export function MemoryPhraseCorrection({
       setSaved(true)
       onCorrected({ content: res.content, nodeId: res.id })
     } catch (err) {
-      setError(`${copy.correctRefused} ${err instanceof Error ? err.message : String(err)}`)
+      setError(`${copy.correctRefused} ${refusalReason(err)}`)
     } finally {
       setSaving(false)
     }

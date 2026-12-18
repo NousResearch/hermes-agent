@@ -298,5 +298,5 @@ def test_phrase_correction_refuses_stale_ambiguous_and_duplicate_writes(home):
     # Another writer changes the entry after the user opened it: the correction is refused whole.
     _write_memory_file(home, "beta note", _COMPOUND.replace("14", "15"))
     stale = lm.correct_node(node_id, _COMPOUND, _COMPOUND.index("Parking"), "Parking", "Car")
-    assert not stale["ok"]
+    assert stale == {"ok": False, "message": lm.STALE_CORRECTION}
     assert _memory_entries(home) == ["beta note", _COMPOUND.replace("14", "15")]

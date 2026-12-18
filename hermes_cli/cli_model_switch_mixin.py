@@ -231,7 +231,7 @@ def _switch_model_from(
         raw_input=raw_input, current_provider=cli.provider or "", current_model=cli.model or "",
         current_base_url=cli.base_url or "", current_api_key=cli.api_key or "", is_global=is_global,
         explicit_provider=explicit_provider, user_providers=user_providers,
-        custom_providers=custom_providers)
+        custom_providers=custom_providers, source="cli")
 
 
 def _run_confirm_and_apply(cli, target, *args) -> None:

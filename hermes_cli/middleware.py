@@ -209,6 +209,61 @@ def gate_model_call(request: Any, **context: Any) -> None:
             raise ModelCallBlocked(message or _DEFAULT_MODEL_CALL_BLOCK_MESSAGE)
 
 
+MODEL_SWITCH_POLICY_HOOK = "pre_model_switch_policy"
+
+
+def model_switch_veto(*, source: str, from_provider: str = "", from_model: str = "", to_provider: str = "",
+                      to_model: str = "", to_base_url: str = "", is_global: bool = False, reason: str = "") -> str | None:
+    """Ask ``pre_model_switch_policy`` plugins about ONE model switch before anything changes.
+
+    Returns ``None`` to allow, else the refusal sentence the caller shows instead of switching.
+    No registered callback = no work. Fails closed like ``gate_model_call``: a raising or timed-out
+    policy (``plugins.hook_callback_timeout``) or a dispatcher failure refuses the switch, and the
+    sentence names the hook and the setting to change."""
+    from urllib.parse import urlsplit
+
+    from hermes_cli import lifecycle
+
+    try:
+        if not lifecycle.has_hook(MODEL_SWITCH_POLICY_HOOK):
+            return None
+    except Exception:
+        logger.warning("Unable to inspect %s; allowing the switch", MODEL_SWITCH_POLICY_HOOK, exc_info=True)
+        return None
+    try:
+        host = urlsplit(str(to_base_url or "")).hostname or ""
+    except ValueError:
+        host = ""
+    target = f"{to_model} via {to_provider}" if to_provider else to_model
+    try:
+        results = lifecycle.invoke_hook(
+            MODEL_SWITCH_POLICY_HOOK, source=source, from_provider=from_provider, from_model=from_model,
+            to_provider=to_provider, to_model=to_model, to_base_url_host=host, is_global=bool(is_global),
+            reason=reason)
+    except Exception as exc:
+        logger.warning("%s dispatch failed; refusing the switch", MODEL_SWITCH_POLICY_HOOK, exc_info=True)
+        results = [{"action": "block", "message": f"{MODEL_SWITCH_POLICY_HOOK} could not be evaluated ({type(exc).__name__})"}]
+    for result in results:
+        if isinstance(result, dict) and result.get("action") == "block":
+            message = result.get("message")
+            message = message.strip()[:500] if isinstance(message, str) else ""
+            refusal = f"Model switch to {target} refused by policy: {message or 'no reason given'}"
+            logger.warning("%s (source=%s, from=%s/%s)", refusal, source, from_provider, from_model)
+            return refusal
+    return None
+
+
+def model_switch_policy_step(source: str) -> Callable[[Any], Any]:
+    """The ``switch_model`` pipeline step (after routing, before credentials, any network probe
+    or any caller's state change): a refusal becomes the switch's failure result."""
+    def step(st: Any) -> Any:
+        refusal = model_switch_veto(
+            source=source or "model_switch", from_provider=st.current_provider, from_model=st.current_model,
+            to_provider=st.target_provider, to_model=st.new_model, is_global=st.is_global)
+        return st.fail(refusal) if refusal else None
+    return step
+
+
 def run_llm_execution_middleware(
     request: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any) -> Any:
     """Run provider execution through registered LLM execution middleware."""

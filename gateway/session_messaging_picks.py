@@ -61,7 +61,7 @@ async def _pick_model(authority, owner, live, payload, row):
     result = await asyncio.to_thread(resolve_model_pick, raw_input=payload['model'],
         current_provider=ctx.current_provider, current_model=ctx.current_model, current_base_url=ctx.current_base_url,
         current_api_key=ctx.current_api_key, explicit_provider=payload.get('provider', ''), is_global=False,
-        user_providers=ctx.user_provs, custom_providers=ctx.custom_provs)
+        user_providers=ctx.user_provs, custom_providers=ctx.custom_provs, source="gateway_picker")
     if payload.get('reasoning') == 'persistent':
         from gateway.session_mutation_model import refuse_persistent
         refuse_persistent(payload['reasoning'], result.target_provider, result.new_model,

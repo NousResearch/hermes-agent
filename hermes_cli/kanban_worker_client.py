@@ -8,6 +8,7 @@ except ModuleNotFoundError as exc:
         raise
 
 import asyncio
+import logging
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -20,9 +21,32 @@ from typing import Optional
 # owner still starting) waits for it instead of exiting: the condition is the host's, not the card's,
 # and a failed exit here spends the card's failure budget and lets the owner end the turn. Asking
 # again is safe: ``kanban.run`` is idempotent per attempt and ``prompt.receipt`` is a read.
-# ``OWNER_WAIT_S`` is the longest the owner may stay silent between answers before the worker
-# gives up (the first ``kanban.run`` answer has its own wait, ``admission_answer_budget``).
-OWNER_WAIT_S = 180.0
+# The wait follows the same config key as the store's journal-resend window
+# (``timeouts.kanban.receipt_recovery_s``, via ``agent.deadline.resolve_timeout``; resolved at each
+# use - imports read no config - and re-read once per redial loop, so a live retune lands on the
+# next loop): an owner silent longer than the store's own recovery window is not coming back for
+# THIS attempt either way, and one silence bound for both sides keeps a longer store window from
+# being undone by the submitter's fixed 180 s. The first ``kanban.run`` answer has its own wait,
+# ``admission_answer_budget``.
+_RECEIPT_WINDOW_DEFAULT_S = 180.0
+
+logger = logging.getLogger(__name__)
+
+
+def owner_wait_s() -> float:
+    """Seconds the owner may stay silent between answers before the worker gives up.
+
+    ``resolve_timeout`` maps a non-positive setting to ``None`` (unbounded), which is no wait
+    here, so it warns and falls back to the default - the same contract as the store's
+    ``agent.runtime_session_store.receipt_recovery_s``.
+    """
+    from agent.deadline import resolve_timeout
+    wait = resolve_timeout("kanban.receipt_recovery_s", default=_RECEIPT_WINDOW_DEFAULT_S)
+    if wait is None:
+        logger.warning("timeouts.kanban.receipt_recovery_s must be positive; using %.0f s",
+                       _RECEIPT_WINDOW_DEFAULT_S)
+        return _RECEIPT_WINDOW_DEFAULT_S
+    return wait
 # Past the board lock wait: the owner's session setup and receipt before and after the write.
 ADMISSION_ANSWER_MARGIN_S = 60.0
 
@@ -57,7 +81,7 @@ async def run(params, board_db):
     # A lost socket is not a lost attempt, and exiting here would let ``_watch_submitter`` end the
     # owner's in-flight turn, so the next connection resumes whatever the last one reached. The
     # wait is bounded from the owner's last answer: an owner that keeps answering keeps the
-    # worker, and one that stays silent for ``OWNER_WAIT_S`` fails the worker honestly.
+    # worker, and one that stays silent for ``owner_wait_s()`` fails the worker honestly.
     claim = _Claim(answered=time.monotonic())
     failures = 0
     while True:
@@ -81,7 +105,7 @@ async def run(params, board_db):
         except (GatewayClientError, WebSocketException, OSError, TimeoutError) as exc:
             if not restartable(exc):
                 raise
-            if claim.silent_for() >= OWNER_WAIT_S:
+            if claim.silent_for() >= owner_wait_s():
                 # WebSocket errors can embed remote bodies; only our own messages are quoted.
                 status = getattr(getattr(exc, 'response', None), 'status_code', None)
                 detail = exc if isinstance(exc, GatewayClientError) else type(exc).__name__ + (
@@ -111,7 +135,7 @@ async def _await_receipt(client, params, board_db, claim):
         # submitter had exited (the later-bound worker's submitter-liveness watcher ended it, and the
         # admission was left ``unknown``). The wait is still finite: once the marker commits,
         # ``enforce_max_runtime`` and TTL reclaim skip the run (``owner_reclaim_paused``), so an owner
-        # that stalls after admitting is bounded by this wait and ``OWNER_WAIT_S``.
+        # that stalls after admitting is bounded by this wait and ``owner_wait_s()``.
         accepted = await client.rpc('kanban.run', _timeout=admission_answer_budget(), **dict(params, db=db))
         receipt = accepted['receipt']
         claim.session_id, claim.admission_id = accepted['session_id'], receipt['admission_id']

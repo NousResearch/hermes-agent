@@ -13,6 +13,8 @@ from contextlib import asynccontextmanager
 import pytest
 from websockets.exceptions import InvalidMessage
 
+import re
+
 from hermes_cli import gateway_client, kanban_worker_client
 from hermes_cli.gateway_runtime_discovery import DiscoveryError
 
@@ -177,10 +179,10 @@ async def test_an_owner_that_cannot_be_trusted_fails_at_once(monkeypatch, _worke
 @pytest.mark.asyncio
 async def test_a_later_loss_gets_a_fresh_budget_from_the_owners_last_answer(monkeypatch, _worker_env, clock):
     def silent_then_lost():
-        clock.now += kanban_worker_client.OWNER_WAIT_S - 10
+        clock.now += kanban_worker_client.owner_wait_s() - 10
         return _disconnect()
 
-    # Each loss comes 170 s after the last answer; across both, far more than OWNER_WAIT_S passes.
+    # Each loss comes 170 s after the last answer; across both, far more than owner_wait_s() passes.
     owner = _Owner(connects=[None, None, None],
                    receipts=["pending", silent_then_lost, "pending", silent_then_lost, "terminal"])
 
@@ -191,7 +193,7 @@ async def test_a_later_loss_gets_a_fresh_budget_from_the_owners_last_answer(monk
 @pytest.mark.asyncio
 async def test_connecting_is_not_an_answer(monkeypatch, _worker_env, clock):
     # Every redial connects, but every receipt read drops: only the owner's answers refresh the
-    # budget, so this still ends at OWNER_WAIT_S instead of redialling forever.
+    # budget, so this still ends at owner_wait_s() instead of redialling forever.
     owner = _Owner(receipts=["pending"] + [_disconnect()] * 200)
 
     with pytest.raises(gateway_client.GatewayClientError, match=r"owner silent for 1[89]\ds"):
@@ -207,12 +209,12 @@ async def test_connecting_is_not_an_answer(monkeypatch, _worker_env, clock):
     gateway_client.GatewayRPCError("runtime_draining"),
 ], ids=["refused", "starting", "control-reset", "draining"])
 async def test_an_owner_silent_for_the_whole_budget_fails_the_worker(monkeypatch, _worker_env, clock, fault):
-    # Every restart shape still ends at OWNER_WAIT_S when it never clears.
+    # Every restart shape still ends at owner_wait_s() when it never clears.
     owner = _Owner(connects=[None], receipts=["pending", _disconnect()], after=fault)
 
     with pytest.raises(gateway_client.GatewayClientError, match=rf"owner silent for 1[89]\ds: {fault}"):
         await _run(owner, monkeypatch, _worker_env)
-    assert clock.now >= kanban_worker_client.OWNER_WAIT_S
+    assert clock.now >= kanban_worker_client.owner_wait_s()
     # Jittered exponential backoff (capped at 8-16 s) between dials, not one dial a second.
     assert 3 < owner.dials < 40 and owner.calls.count("kanban.run") == 1
 
@@ -256,3 +258,44 @@ async def test_a_refused_ticket_reads_like_a_refusing_owner(monkeypatch, _worker
         async with gateway_client.connect_gateway():
             pass
     assert (raised.value.state, raised.value.reason_code) == ("inaccessible", "invalid_control_response")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting, expected_floor", [
+    (600.0, re.compile(r"owner silent for [569]\d\ds")),
+    (180.0, re.compile(r"owner silent for 1[89]\ds")),
+], ids=["window-600", "default-180"])
+async def test_the_silence_bound_follows_the_config_window(monkeypatch, _worker_env, clock,
+                                                           setting, expected_floor):
+    """The submitter's silence bound follows ``timeouts.kanban.receipt_recovery_s``.
+
+    With the store window at 600 s an owner unreachable for 300 s must not cost the
+    attempt: the client used to give up at its fixed 180 s while the store was still
+    resending (maintainer review of PR 163889, finding 1). The wait is resolved at the
+    redial check, so the bound is pinned by stubbing the same resolution the store uses.
+    """
+    import agent.deadline
+    monkeypatch.setattr(agent.deadline, '_timeouts_section',
+                        lambda: {'kanban': {'receipt_recovery_s': setting}})
+    owner = _Owner(connects=[None], receipts=["pending", _disconnect()],
+                   after=gateway_client.GatewayClientError("owner busy: warming up"))
+
+    with pytest.raises(gateway_client.GatewayClientError, match=expected_floor):
+        await _run(owner, monkeypatch, _worker_env)
+    assert clock.now >= kanban_worker_client.owner_wait_s()
+
+
+@pytest.mark.asyncio
+async def test_a_non_positive_config_window_warns_and_uses_180(monkeypatch, _worker_env, clock, caplog):
+    """``resolve_timeout`` maps <= 0 to unbounded (None); a silence bound needs a number."""
+    import agent.deadline
+    monkeypatch.setattr(agent.deadline, '_timeouts_section',
+                        lambda: {'kanban': {'receipt_recovery_s': 0}})
+    owner = _Owner(connects=[None], receipts=["pending", _disconnect()],
+                   after=gateway_client.GatewayClientError("owner busy: warming up"))
+
+    with caplog.at_level("WARNING", logger="hermes_cli.kanban_worker_client"):
+        with pytest.raises(gateway_client.GatewayClientError, match=r"owner silent for 1[89]\ds"):
+            await _run(owner, monkeypatch, _worker_env)
+    assert any("must be positive" in rec.message for rec in caplog.records)
+    assert clock.now >= 180.0

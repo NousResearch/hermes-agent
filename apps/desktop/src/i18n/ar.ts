@@ -44,7 +44,20 @@ export const arOverrides = {
     noSources: 'لا ترتبط أي محادثة أو ملف بهذه النسخة.',
     earlierVersions: 'النسخ السابقة',
     note: 'يحتفظ Hermes برابط لكل مصدر لا بنسخة منه. تظهر المحادثة المحذوفة أو الملف المُزال على أنها غير متاحة.',
-    loadFailed: 'تعذّر تحميل مصدر هذه الذكرى'
+    loadFailed: 'تعذّر تحميل مصدر هذه الذكرى',
+    savedText: 'الذاكرة المحفوظة',
+    correctHint: 'حدّد عبارة في الذاكرة المحفوظة لتصحيح هذا الجزء فقط.',
+    correctSelection: 'تصحيح التحديد',
+    correctRepeated: count => `تظهر هذه العبارة ${count} مرات. اختر الموضع المراد تصحيحه:`,
+    correctOccurrence: n => `الموضع ${n}`,
+    correctReplaceWith: phrase => `استبدال «${phrase}» بـ`,
+    correctReplacementLabel: 'العبارة المصحّحة',
+    correctPreview: 'معاينة',
+    correctNote: 'تتغير العبارة المميزة فقط. لا تُعدَّل المحادثة والملفات الأصلية.',
+    correctCancel: 'إلغاء',
+    correctSave: 'حفظ التصحيح',
+    correctSaved: 'تم التصحيح. تغيّرت العبارة المحددة فقط.',
+    correctRefused: 'لم يُحفظ:'
   },
   githubPrLink: {
     stateMerged: 'مدموج',

@@ -2211,6 +2211,19 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     earlierVersions: string
     note: string
     loadFailed: string
+    savedText: string
+    correctHint: string
+    correctSelection: string
+    correctRepeated: (count: number) => string
+    correctOccurrence: (n: number) => string
+    correctReplaceWith: (phrase: string) => string
+    correctReplacementLabel: string
+    correctPreview: string
+    correctNote: string
+    correctCancel: string
+    correctSave: string
+    correctSaved: string
+    correctRefused: string
   }
   starmap: {
     title: string

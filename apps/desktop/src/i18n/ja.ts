@@ -1710,7 +1710,20 @@ export const jaOverrides = {
     noSources: 'このバージョンに紐づくチャットやファイルはありません。',
     earlierVersions: '以前のバージョン',
     note: 'Hermes は出どころのコピーではなくリンクを保持します。削除されたチャットや消えたファイルは「利用できません」と表示されます。',
-    loadFailed: 'このメモリの出どころを読み込めませんでした'
+    loadFailed: 'このメモリの出どころを読み込めませんでした',
+    savedText: '保存されたメモリー',
+    correctHint: '保存されたメモリーの語句を選択すると、その部分だけを修正できます。',
+    correctSelection: '選択部分を修正',
+    correctRepeated: count => `この語句は${count}回出現します。修正する箇所を選んでください:`,
+    correctOccurrence: n => `${n}番目`,
+    correctReplaceWith: phrase => `「${phrase}」を次に置き換え`,
+    correctReplacementLabel: '修正後の語句',
+    correctPreview: 'プレビュー',
+    correctNote: '強調表示された語句だけが変わります。元のチャットとファイルは編集されません。',
+    correctCancel: 'キャンセル',
+    correctSave: '修正を保存',
+    correctSaved: '修正しました。選択した語句だけが変更されました。',
+    correctRefused: '保存されませんでした:'
   },
   starmap: {
     title: 'メモリグラフ',

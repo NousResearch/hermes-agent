@@ -2868,7 +2868,20 @@ export const esOverrides = {
     noSources: 'Esta versión no está vinculada a ningún chat ni archivo.',
     earlierVersions: 'Versiones anteriores',
     note: 'Hermes guarda un enlace a cada fuente, no una copia. Un chat eliminado o un archivo borrado aparece como no disponible.',
-    loadFailed: 'No se pudo cargar de dónde viene este recuerdo'
+    loadFailed: 'No se pudo cargar de dónde viene este recuerdo',
+    savedText: 'Recuerdo guardado',
+    correctHint: 'Selecciona una frase del recuerdo guardado para corregir solo esa parte.',
+    correctSelection: 'Corregir selección',
+    correctRepeated: count => `Esta frase aparece ${count} veces. Elige cuál corregir:`,
+    correctOccurrence: n => `Aparición ${n}`,
+    correctReplaceWith: phrase => `Reemplazar «${phrase}» por`,
+    correctReplacementLabel: 'Frase corregida',
+    correctPreview: 'Vista previa',
+    correctNote: 'Solo cambia la frase resaltada. El chat y los archivos originales no se editan.',
+    correctCancel: 'Cancelar',
+    correctSave: 'Guardar corrección',
+    correctSaved: 'Corregido. Solo cambió la frase seleccionada.',
+    correctRefused: 'No se guardó:'
   },
   starmap: {
     title: 'Grafo de memoria',

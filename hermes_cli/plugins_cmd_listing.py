@@ -86,7 +86,7 @@ def cmd_list(args: Any | None = None) -> None:
 
     if getattr(args, "plain", False):
         for name, status, version, _description, source, _removed in rows:
-            print(f"{status:12} {source:8} {version:8} {name}")
+            print(f"{status:16} {source:8} {version:8} {name}")
         return
 
     if not entries:

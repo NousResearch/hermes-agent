@@ -222,6 +222,18 @@ def test_enabled_filter_keeps_manifest_reason(plugin_home, capsys, fmt):
     assert "broken" in captured.err and "mapping" in captured.err and "off" not in captured.err
 
 
+def test_plain_list_keeps_columns_aligned_for_invalid_manifest_rows(plugin_home, capsys):
+    home, _project, enable = plugin_home
+    _write_plugin(home / "plugins", "broken-manifest", "- just\n- a list\n")
+    _write_plugin(home / "plugins", "good", "name: good\n")
+    enable("broken-manifest", "good")
+
+    capsys.readouterr()
+    plugins_cmd.cmd_list(_args(plain=True))
+    rows = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len({line.index("user") for line in rows}) == 1, rows
+
+
 def test_user_filter_preserves_runtime_exact_key(plugin_home, tmp_path, capsys):
     home, _, enable = plugin_home
     root = tmp_path / "bundled"

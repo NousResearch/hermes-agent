@@ -568,6 +568,22 @@ class TestStreamingApiCall:
         assert record.call_args.kwargs["accepted"] is False
         assert record.call_args.kwargs["receipt_route"][0] == agent.model
 
+    @pytest.mark.parametrize("tail,finish,expected", [
+        pytest.param([101, {}], "stop", 101, id="trailer_then_empty"),
+        pytest.param([0, {}], "stop", 0, id="zero_then_empty"),
+        pytest.param([75, 101, 0], "stop", 0, id="explicit_zero_supersedes"),
+        pytest.param([101, {}], None, 101, id="partial_then_empty"),
+    ])
+    def test_counts_less_usage_never_replaces_snapshot(self, agent, tail, finish, expected):
+        """A parsed ``"usage": {}`` after an explicit snapshot (zero included) must not erase it."""
+        chunks = [_make_chunk(content="Hi"), _make_chunk(finish_reason=finish)] + [SimpleNamespace(
+            model="test/model", choices=[], usage=SimpleNamespace(**({} if u == {} else dict(
+                prompt_tokens=u, completion_tokens=2)))) for u in tail]
+        agent.client.chat.completions.create.return_value = iter(chunks)
+        response = agent._interruptible_streaming_api_call({"messages": []})
+        assert response.choices[0].message.content == "Hi"
+        assert response.usage.prompt_tokens == expected
+
     def test_late_receipt_after_request_close_is_dropped(self, agent):
         from agent.chat_completion_helpers import _StreamingCall
         call = _StreamingCall(agent, {"messages": []}, None)

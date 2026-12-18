@@ -70,12 +70,19 @@ import {
   type PanelPillTone,
   PanelSectionLabel
 } from '../overlays/panel'
+import { AwaitingRefreshNote } from '../routines/routine-parts'
 import { RoutinesPage } from '../routines/routines-page'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
 import { BlueprintSlotControl, blueprintSlotHelp, cleanBlueprintFieldError, initialBlueprintValues } from './blueprints'
 import { CatchUpField } from './catch-up-field'
-import { cronRequestScope, mutateAndRefreshCronJobs, refreshCronJobs, triggerAndRefreshCronJobs } from './cron-actions'
+import {
+  cronRequestScope,
+  mutateAndRefreshCronJobs,
+  pauseResumeAcknowledgement,
+  refreshCronJobs,
+  triggerAndRefreshCronJobs
+} from './cron-actions'
 import {
   cronEditorUpdates,
   cronModelChoiceValue,
@@ -468,8 +475,11 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
     try {
       const isPaused = jobState(job) === 'paused'
 
-      const { refreshError, stale } = await mutateAndRefreshCronJobs(profile, () =>
-        isPaused ? resumeCronJob(job.id) : pauseCronJob(job.id)
+      const { refreshError, stale } = await mutateAndRefreshCronJobs(
+        profile,
+        () => (isPaused ? resumeCronJob(job.id) : pauseCronJob(job.id)),
+        undefined,
+        pauseResumeAcknowledgement(job)
       )
 
       if (stale) {
@@ -951,6 +961,7 @@ function CronJobDetail({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <h3 className="text-[0.95rem] font-semibold tracking-tight text-foreground">{jobTitle(job)}</h3>
             {pills}
+            <AwaitingRefreshNote job={job} />
           </div>
           {actions}
         </div>

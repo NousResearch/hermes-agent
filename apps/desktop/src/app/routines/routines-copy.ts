@@ -26,6 +26,17 @@ export interface RoutinesCopy {
     finished: string
   }
   notRunYet: string
+  /** A pause/resume the backend confirmed, shown before the list could be re-read. */
+  awaitingRefresh: string
+  /** The routine sheet's time zone field. */
+  timezone: string
+  /** The zone choice that follows the agent's own zone (the default). */
+  timezoneAgent: string
+  timezoneHint: string
+  /** Under the zone field: the run on the pinned zone's clock, then on the viewer's. */
+  timezonePreview: (zoneTime: string, place: string, localWhen: string) => string
+  /** A save asked for a zone the agent's Hermes does not keep (it predates per-routine zones). */
+  timezoneUnsupported: string
   runningNow: string
   noMatchesDescription: string
   emptyDescription: string
@@ -174,6 +185,12 @@ const en: RoutinesCopy = {
     finished: 'Finished'
   },
   notRunYet: 'Not run yet',
+  awaitingRefresh: 'Confirmed · list not refreshed yet',
+  timezone: 'Time zone',
+  timezoneAgent: 'Agent\'s time zone',
+  timezoneHint: 'The clock this routine\'s time is read on. Pick a city to keep it on that city\'s time wherever the agent\'s computer is.',
+  timezonePreview: (zoneTime, place, localWhen) => `Runs at ${zoneTime} ${place} time · ${localWhen} your time`,
+  timezoneUnsupported: 'This agent\'s Hermes can\'t keep a routine on a chosen time zone yet. Update it, or use the agent\'s time zone.',
   runningNow: 'Running now',
   noMatchesDescription: 'No routine matches this search.',
   emptyDescription: 'Let an agent do something on its own at the times you choose, and send you the results.',
@@ -323,6 +340,12 @@ const fr: RoutinesCopy = {
     finished: 'Terminée'
   },
   notRunYet: 'Pas encore exécutée',
+  awaitingRefresh: 'Confirmé · liste pas encore actualisée',
+  timezone: 'Fuseau horaire',
+  timezoneAgent: 'Fuseau de l’agent',
+  timezoneHint: 'L’horloge sur laquelle l’heure de cette routine est lue. Choisissez une ville pour la garder à l’heure de cette ville, où que soit l’ordinateur de l’agent.',
+  timezonePreview: (zoneTime, place, localWhen) => `S’exécute à ${zoneTime}, heure de ${place} · ${localWhen} chez vous`,
+  timezoneUnsupported: 'Le Hermes de cet agent ne peut pas encore garder une routine sur un fuseau choisi. Mettez-le à jour, ou utilisez le fuseau de l’agent.',
   runningNow: 'En cours',
   noMatchesDescription: 'Aucune routine ne correspond à cette recherche ou à ce filtre.',
   emptyDescription: 'Laissez un agent agir seul aux moments choisis et vous envoyer les résultats.',
@@ -472,6 +495,12 @@ const de: RoutinesCopy = {
     finished: 'Beendet'
   },
   notRunYet: 'Noch nicht gelaufen',
+  awaitingRefresh: 'Bestätigt · Liste noch nicht aktualisiert',
+  timezone: 'Zeitzone',
+  timezoneAgent: 'Zeitzone des Agenten',
+  timezoneHint: 'Die Uhr, nach der die Uhrzeit dieser Routine gilt. Wähle eine Stadt, damit sie bei deren Uhrzeit bleibt, egal wo der Computer des Agenten steht.',
+  timezonePreview: (zoneTime, place, localWhen) => `Läuft um ${zoneTime} Uhr (${place}) · ${localWhen} bei dir`,
+  timezoneUnsupported: 'Der Hermes dieses Agenten kann eine Routine noch nicht auf einer gewählten Zeitzone halten. Aktualisiere ihn oder nutze die Zeitzone des Agenten.',
   runningNow: 'Läuft gerade',
   noMatchesDescription: 'Keine Routine passt zu dieser Suche oder diesem Filter.',
   emptyDescription: 'Lass einen Agenten zu festen Zeiten selbst etwas erledigen und dir die Ergebnisse schicken.',
@@ -621,6 +650,12 @@ const es: RoutinesCopy = {
     finished: 'Terminada'
   },
   notRunYet: 'Aún no se ha ejecutado',
+  awaitingRefresh: 'Confirmado · lista aún sin actualizar',
+  timezone: 'Zona horaria',
+  timezoneAgent: 'Zona horaria del agente',
+  timezoneHint: 'El reloj con el que se lee la hora de esta rutina. Elige una ciudad para mantenerla en la hora de esa ciudad, esté donde esté el ordenador del agente.',
+  timezonePreview: (zoneTime, place, localWhen) => `Se ejecuta a las ${zoneTime}, hora de ${place} · ${localWhen} en tu hora`,
+  timezoneUnsupported: 'El Hermes de este agente aún no puede mantener una rutina en una zona horaria elegida. Actualízalo o usa la zona horaria del agente.',
   runningNow: 'Ejecutándose ahora',
   noMatchesDescription: 'Ninguna rutina coincide con esta búsqueda o filtro.',
   emptyDescription: 'Deja que un agente haga algo por su cuenta a las horas que elijas y te envíe los resultados.',
@@ -770,6 +805,12 @@ const ja: RoutinesCopy = {
     finished: '終了'
   },
   notRunYet: 'まだ実行されていません',
+  awaitingRefresh: '確認済み · 一覧は未更新',
+  timezone: 'タイムゾーン',
+  timezoneAgent: 'エージェントのタイムゾーン',
+  timezoneHint: 'このルーティンの時刻を読む時計です。都市を選ぶと、エージェントのコンピューターがどこにあってもその都市の時刻で実行されます。',
+  timezonePreview: (zoneTime, place, localWhen) => `${place}時間の${zoneTime}に実行 · あなたの時刻では${localWhen}`,
+  timezoneUnsupported: 'このエージェントの Hermes は、選んだタイムゾーンでルーティンを保持できません。更新するか、エージェントのタイムゾーンを使ってください。',
   runningNow: '実行中',
   noMatchesDescription: 'この検索・フィルターに一致するルーティンはありません。',
   emptyDescription: '決めた時刻にエージェントが自動で作業し、結果を届けます。',
@@ -919,6 +960,12 @@ const zh: RoutinesCopy = {
     finished: '已结束'
   },
   notRunYet: '尚未运行',
+  awaitingRefresh: '已确认 · 列表尚未刷新',
+  timezone: '时区',
+  timezoneAgent: '智能体的时区',
+  timezoneHint: '读取此例行任务时间所用的时钟。选择一个城市，无论智能体的电脑在哪里，都按该城市的时间运行。',
+  timezonePreview: (zoneTime, place, localWhen) => `按${place}时间 ${zoneTime} 运行 · 你的时间 ${localWhen}`,
+  timezoneUnsupported: '此智能体的 Hermes 还不能让例行任务保持在所选时区。请更新它，或使用智能体的时区。',
   runningNow: '正在运行',
   noMatchesDescription: '没有例行任务符合当前搜索或筛选条件。',
   emptyDescription: '让智能体在你选定的时间自动完成工作，并把结果发给你。',
@@ -1068,6 +1115,12 @@ const zhHant: RoutinesCopy = {
     finished: '已結束'
   },
   notRunYet: '尚未執行',
+  awaitingRefresh: '已確認 · 清單尚未重新整理',
+  timezone: '時區',
+  timezoneAgent: '代理的時區',
+  timezoneHint: '讀取此例行工作時間所用的時鐘。選擇一個城市，無論代理的電腦在哪裡，都依該城市的時間執行。',
+  timezonePreview: (zoneTime, place, localWhen) => `依${place}時間 ${zoneTime} 執行 · 你的時間 ${localWhen}`,
+  timezoneUnsupported: '此代理的 Hermes 尚無法讓例行工作維持在所選時區。請更新它，或使用代理的時區。',
   runningNow: '正在執行',
   noMatchesDescription: '沒有例行任務符合目前的搜尋或篩選條件。',
   emptyDescription: '讓智慧體在你選定的時間自動完成工作，並把結果傳給你。',
@@ -1233,6 +1286,12 @@ const ru: RoutinesCopy = {
     finished: 'Завершена'
   },
   notRunYet: 'Ещё не запускалась',
+  awaitingRefresh: 'Подтверждено · список ещё не обновлён',
+  timezone: 'Часовой пояс',
+  timezoneAgent: 'Часовой пояс агента',
+  timezoneHint: 'Часы, по которым читается время этой рутины. Выберите город, чтобы она шла по его времени, где бы ни был компьютер агента.',
+  timezonePreview: (zoneTime, place, localWhen) => `Запуск в ${zoneTime} по времени ${place} · ${localWhen} по вашему времени`,
+  timezoneUnsupported: 'Hermes этого агента пока не умеет держать рутину в выбранном часовом поясе. Обновите его или используйте часовой пояс агента.',
   runningNow: 'Выполняется сейчас',
   noMatchesDescription: 'Ни одна регулярная задача не подходит под этот поиск или фильтр.',
   emptyDescription: 'Пусть агент сам выполняет работу в выбранное время и присылает вам результаты.',
@@ -1383,6 +1442,12 @@ const ar: RoutinesCopy = {
     finished: 'منتهية'
   },
   notRunYet: 'لم تُشغَّل بعد',
+  awaitingRefresh: 'تم التأكيد · لم تُحدَّث القائمة بعد',
+  timezone: 'المنطقة الزمنية',
+  timezoneAgent: 'المنطقة الزمنية للوكيل',
+  timezoneHint: 'الساعة التي يُقرأ عليها وقت هذه المهمة الروتينية. اختر مدينة لتبقى على توقيتها أينما كان حاسوب الوكيل.',
+  timezonePreview: (zoneTime, place, localWhen) => `تعمل في ${zoneTime} بتوقيت ${place} · ${localWhen} بتوقيتك`,
+  timezoneUnsupported: 'لا يستطيع Hermes الخاص بهذا الوكيل إبقاء مهمة روتينية على منطقة زمنية مختارة بعد. حدّثه، أو استخدم المنطقة الزمنية للوكيل.',
   runningNow: 'قيد التشغيل الآن',
   noMatchesDescription: 'لا توجد مهمة روتينية تطابق هذا البحث أو عامل التصفية.',
   emptyDescription: 'دع وكيلًا ينجز عملًا بنفسه في الأوقات التي تختارها ويرسل إليك النتائج.',

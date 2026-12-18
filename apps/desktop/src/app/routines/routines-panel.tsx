@@ -9,7 +9,7 @@ import { useI18n } from '@/i18n'
 import { PageCard, PageSection } from '../redesign/page-section'
 
 import { filterRoutines, groupRoutines, ROUTINE_GROUPS, routineStatus, routineTitle } from './routine-model'
-import { AgentTag, StatusChip, useAgentLabel } from './routine-parts'
+import { AgentTag, AwaitingRefreshNote, StatusChip, useAgentLabel } from './routine-parts'
 import { describeSchedule } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
@@ -93,6 +93,7 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
                       ) : (
                         <span className="sr-only">{copy.status[status]}</span>
                       )}
+                      <AwaitingRefreshNote job={job} />
                       <AgentTag label={agentLabel(job.profile ?? '')} />
                       <Codicon aria-hidden className="routines-row-chevron" name="chevron-right" />
                     </span>

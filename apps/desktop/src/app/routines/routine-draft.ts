@@ -34,6 +34,8 @@ export interface RoutineDraft {
   remember: boolean
   /** A template's own skills, which its instruction relies on. */
   skills: string[]
+  /** IANA zone the schedule's clock is pinned to; '' follows the agent's own zone. */
+  timezone: string
 }
 
 export function blankDraft(profile: string): RoutineDraft {
@@ -47,7 +49,8 @@ export function blankDraft(profile: string): RoutineDraft {
     prompt: '',
     remember: false,
     runLimit: '',
-    skills: []
+    skills: [],
+    timezone: ''
   }
 }
 
@@ -82,7 +85,8 @@ export function draftFromJob(job: CronJob, nowMs = Date.now()): RoutineDraft {
     prompt: job.prompt ?? '',
     remember: remembersLastRun(job),
     runLimit: limit === null ? '' : String(limit),
-    skills: []
+    skills: [],
+    timezone: (job.timezone ?? '').trim()
   }
 }
 
@@ -122,7 +126,8 @@ export function createPayload(draft: RoutineDraft): CronJobCreatePayload {
     ...(model ? { model, provider: provider || undefined } : {}),
     ...(catchUp === null ? {} : { catch_up: catchUp }),
     ...(limit === null ? {} : { repeat: limit }),
-    ...(draft.remember ? { context_from: ['self'] } : {})
+    ...(draft.remember ? { context_from: ['self'] } : {}),
+    ...(draft.timezone ? { timezone: draft.timezone } : {})
   }
 }
 
@@ -140,8 +145,10 @@ export function updatePayload(draft: RoutineDraft, job: CronJob): CronJobUpdates
       prompt: draft.prompt,
       // An untouched schedule is sent back as stored, so a natural phrase is never re-parsed. A
       // one-shot keeps its instant verbatim: recomposing YYYY-MM-DDTHH:MM would drop seconds/offset.
+      // Unless its zone changed: the sheet shows the one-shot's date and time read on the new zone's
+      // clock, so the backend must re-read that wall time there (the old run_at carries the old offset).
       schedule:
-        schedule === stored
+        schedule === stored && !(job.schedule?.kind === 'once' && draft.timezone !== before.timezone)
           ? job.schedule?.kind === 'once'
             ? (job.schedule.run_at ?? schedule)
             : (job.schedule?.expr ?? schedule)
@@ -158,5 +165,16 @@ export function updatePayload(draft: RoutineDraft, job: CronJob): CronJobUpdates
     updates.context_from = withRememberLastRun(job.context_from, draft.remember)
   }
 
+  // Sent only when picked, so an edit to anything else never touches the stored zone.
+  if (draft.timezone !== before.timezone) {
+    updates.timezone = draft.timezone || null
+  }
+
   return updates
+}
+
+/** The zone a save asked for, when the backend's answer did not keep it: that backend predates
+ *  per-routine zones and would run the schedule on its own clock instead. */
+export function zoneNotKept(asked: string, saved: CronJob): boolean {
+  return Boolean(asked) && (saved.timezone ?? '') !== asked
 }

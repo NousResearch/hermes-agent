@@ -19,6 +19,8 @@ import { closeRoutineSheet } from './routines-store'
 export const ROUTINE_FORM_ID = 'routine-sheet-form'
 
 interface RoutineSheetFooterProps {
+  /** The clock the routine's time is read on: its pinned zone, else its agent's (from the gateway). */
+  clockZone: string
   job: CronJob | null
   draft: RoutineDraft
   source: RoutineSource
@@ -54,11 +56,11 @@ export function RoutineSheetFooter(props: RoutineSheetFooterProps) {
   )
 }
 
-function CreateFooter({ draft, onSavePaused, pausedOnly, ready, saving, source }: RoutineSheetFooterProps) {
+function CreateFooter({ clockZone, draft, onSavePaused, pausedOnly, ready, saving, source }: RoutineSheetFooterProps) {
   const { locale, t } = useI18n()
   const copy = useRoutinesCopy()
   const now = Date.now()
-  const first = pausedOnly ? null : nextFirstRun(draft.pick, now)
+  const first = pausedOnly ? null : nextFirstRun(draft.pick, now, clockZone)
   const when = first ? firstRunText(first, locale, now) : ''
 
   return (

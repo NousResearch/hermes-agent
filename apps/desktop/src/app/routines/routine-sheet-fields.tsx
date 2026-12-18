@@ -1,14 +1,25 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
+import { useMemo } from 'react'
 
 import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
-import { Field } from '@/components/ui/field'
+import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
 import { Tip } from '@/components/ui/tooltip'
+import { type CronJob, getOwnerCronClock } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { requestModelOptions } from '@/lib/model-options'
+import { agentClockZone, firstRunText, fixedOffsetMinutes, nextFirstRun, zoneClockText } from '@/lib/routine-first-run'
 import { $profiles } from '@/store/profile'
 
 import { cronModelChoiceValue, parseCronModelChoiceValue } from '../cron/cron-job-model'
@@ -18,6 +29,7 @@ import { SettingsDisclosure } from '../settings/settings-card'
 import { MODEL_DEFAULT, type RoutineDraft } from './routine-draft'
 import { AgentSelect } from './routine-fields'
 import { useAgentLabel } from './routine-parts'
+import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 
 /** A field's description, moved into a tooltip (rev 1399:22870): an info button that opens it on
@@ -215,7 +227,9 @@ function ModelField({ onChange, value }: { onChange: (value: string) => void; va
   // A pinned model that has left the catalog stays visible and re-selectable rather than blank.
   const known =
     value === MODEL_DEFAULT ||
-    providers.some(provider => (provider.models ?? []).some(model => cronModelChoiceValue(provider.slug, model) === value))
+    providers.some(provider =>
+      (provider.models ?? []).some(model => cronModelChoiceValue(provider.slug, model) === value)
+    )
 
   return (
     <Field htmlFor="routine-model" label={copy.model}>
@@ -242,6 +256,103 @@ function ModelField({ onChange, value }: { onChange: (value: string) => void; va
           ))}
         </SelectContent>
       </Select>
+    </Field>
+  )
+}
+
+/** Radix selects reject '', so "follow the agent's zone" rides this sentinel. */
+const ZONE_AGENT = '__agent__'
+
+/** Every IANA zone this runtime knows, with a stored one it does not know kept selectable. */
+function zoneNames(current: string): string[] {
+  const all = Intl.supportedValuesOf('timeZone')
+
+  return current && !all.includes(current) ? [current, ...all] : all
+}
+
+/** "New York" for America/New_York: the place a zone is named after ("UTC+9" for an offset zone). */
+export function zonePlace(zone: string): string {
+  const offset = fixedOffsetMinutes(zone)
+
+  if (offset !== null) {
+    const abs = Math.abs(offset)
+    const minutes = abs % 60
+
+    return `UTC${offset < 0 ? '-' : '+'}${Math.floor(abs / 60)}${minutes ? `:${String(minutes).padStart(2, '0')}` : ''}`
+  }
+
+  return (zone.split('/').pop() ?? zone).replace(/_/g, ' ')
+}
+
+/** The zone a routine that follows its agent's zone runs on, read from that agent's own gateway
+ *  ('' until known, or from a gateway too old to say: previews then use this device's clock). */
+export function useAgentZone(source: RoutineSource, profile: string, job: CronJob | null): string {
+  const scope = job ? source.scopeFor(job) : source.createScope(profile)
+
+  const clock = useQuery({
+    queryKey: ['cron-clock', source.connectionId ?? '', job ? (job.profile ?? '') : profile],
+    queryFn: () => getOwnerCronClock(scope),
+    staleTime: 60_000
+  })
+
+  return agentClockZone(clock.data)
+}
+
+const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
+
+/** Time zone: the agent's own (default), or a named zone the schedule keeps wherever the agent's
+ *  computer is. The next run previews on the routine's clock and on the viewer's: a named zone always,
+ *  the agent's own zone (`agentZone`, from its gateway) when it is not the viewer's. */
+export function TimezoneField({
+  agentZone,
+  draft,
+  onChange
+}: {
+  agentZone: string
+  draft: RoutineDraft
+  onChange: (timezone: string) => void
+}) {
+  const { locale } = useI18n()
+  const copy = useRoutinesCopy()
+  const names = useMemo(() => zoneNames(draft.timezone), [draft.timezone])
+  const now = Date.now()
+  const zone = draft.timezone || (agentZone !== viewerZone() ? agentZone : '')
+  const first = zone ? nextFirstRun(draft.pick, now, zone) : null
+
+  return (
+    <Field
+      htmlFor="routine-timezone"
+      label={
+        <span className="routines-label-row">
+          {copy.timezone}
+          <InfoTip hint={copy.timezoneHint} label={copy.timezone} />
+        </span>
+      }
+    >
+      <Select onValueChange={next => onChange(next === ZONE_AGENT ? '' : next)} value={draft.timezone || ZONE_AGENT}>
+        <SelectTrigger id="routine-timezone">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ZONE_AGENT}>{copy.timezoneAgent}</SelectItem>
+          {names.map(name => (
+            <SelectItem key={name} value={name}>
+              {name.replace(/_/g, ' ')}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {first && (
+        <span data-slot="routine-zone-preview">
+          <FieldHint>
+            {copy.timezonePreview(
+              zoneClockText(first.at, zone, locale),
+              zonePlace(zone),
+              firstRunText(first, locale, now)
+            )}
+          </FieldHint>
+        </span>
+      )}
     </Field>
   )
 }

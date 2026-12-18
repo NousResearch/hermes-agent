@@ -10,6 +10,7 @@ import {
   getCronJobRuns,
   getCronJobs,
   pauseCronJob,
+  pinCronOwner,
   resumeCronJob,
   setApiRequestConnection,
   setApiRequestProfile,
@@ -196,5 +197,43 @@ describe('cron run rows carry their owning connection', () => {
     const rows = await getCronJobRuns('job-1')
 
     expect(rows[0].connection_id).toBe('gw-homelab')
+  })
+})
+
+describe('a create owner pinned before its await', () => {
+  const api = vi.fn(async (_req: { connectionId?: string; path: string; profile?: string }) => ({}) as never)
+
+  beforeEach(() => {
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = { api }
+    api.mockClear()
+  })
+
+  afterEach(() => {
+    setApiRequestConnection(null)
+    setApiRequestLocalMode(false)
+    delete (window as { hermesDesktop?: unknown }).hermesDesktop
+  })
+
+  it('sends the cleanup to the gateway the create went to after a switch', () => {
+    setApiRequestConnection('studio')
+    const owner = pinCronOwner({ profile: 'ops' })
+    void createCronJob({ prompt: 'run', schedule: '0 9 * * *' } as never, owner())
+
+    setApiRequestConnection('homelab')
+    void deleteCronJob('job-1', owner())
+
+    expect(api.mock.calls.map(call => call[0].connectionId)).toEqual(['studio', 'studio'])
+    expect(api.mock.calls.at(-1)?.[0].profile).toBe('ops')
+  })
+
+  it('pins the local pool once the window moved off it, and stays untagged while it did not', () => {
+    setApiRequestLocalMode(true)
+    const owner = pinCronOwner({ profile: 'ops' })
+    void deleteCronJob('job-1', owner())
+    expect(api.mock.calls.at(-1)?.[0]).not.toHaveProperty('connectionId')
+
+    setApiRequestConnection('homelab')
+    void deleteCronJob('job-1', owner())
+    expect(api.mock.calls.at(-1)?.[0].connectionId).toBe('local')
   })
 })

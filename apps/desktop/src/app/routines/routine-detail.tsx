@@ -12,7 +12,7 @@ import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
 
 import { deliveryTargets, routinePaused, routineSpent, routineStatus, routineTitle } from './routine-model'
-import { RoutineBanner, StatusChip, useAgentLabel } from './routine-parts'
+import { AwaitingRefreshNote, RoutineBanner, StatusChip, useAgentLabel } from './routine-parts'
 import { RoutineRuns } from './routine-runs'
 import { capitalized, describeSchedule, formatMoment } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
@@ -66,7 +66,12 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
     <div className="routines-detail">
       <PageHeader
         actions={<RoutineHeaderActions actions={actions} job={job} />}
-        badge={<StatusChip status={routineStatus(job, live)} />}
+        badge={
+          <>
+            <StatusChip status={routineStatus(job, live)} />
+            <AwaitingRefreshNote job={job} />
+          </>
+        }
         breadcrumb={
           <PageBreadcrumb
             items={[

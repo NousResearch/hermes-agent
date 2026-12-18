@@ -1,11 +1,14 @@
 import { type CronJob, getApiRequestConnection, getCronJobs, triggerCronJob } from '@/hermes'
 import { $desktopBoot } from '@/store/boot'
 import {
+  type AcknowledgedCronFields,
+  applyAcknowledgedCronJob,
   beginCronJobsAction,
   beginCronJobsRequest,
   commitCronJobsRequest,
   type CronJobsRequest,
   failCronJobsRequest,
+  getCronJobsListRevision,
   isCronJobsScopeCurrent
 } from '@/store/cron'
 import { activeGateway } from '@/store/gateway'
@@ -61,12 +64,33 @@ export async function recoverCronAuth(): Promise<boolean> {
   return !$desktopBoot.get().error
 }
 
+/** A pause/resume answer: the row's own new enabled state, from the backend. */
+export function pauseResumeAcknowledgement(job: CronJob): CronAcknowledgement<CronJob> {
+  return {
+    fields: answer => ({
+      enabled: answer.enabled,
+      next_run_at: answer.next_run_at ?? null,
+      state: answer.state ?? null
+    }),
+    job
+  }
+}
+
+/** The row a change was made to, as the list showed it, and what the backend's answer confirms. */
+export interface CronAcknowledgement<T> {
+  job: CronJob
+  fields: (value: T) => Partial<AcknowledgedCronFields>
+}
+
 export async function mutateAndRefreshCronJobs<T>(
   profile: string,
   mutate: (isCurrent: () => boolean) => Promise<T>,
-  ownsAction: () => boolean = () => true
+  ownsAction: () => boolean = () => true,
+  acknowledgement?: CronAcknowledgement<T>
 ): Promise<CronMutationRefreshResult<T>> {
   const scopeToken = beginCronJobsAction(cronRequestScope(profile))
+  // Newer list data landing after this point outranks this action's answer (a resume made elsewhere).
+  const revision = getCronJobsListRevision()
   // Multi-step writes must check the same generation before dispatch, not just after completion.
   const isCurrent = () => isCronJobsScopeCurrent(scopeToken) && ownsAction()
   let value: T
@@ -89,6 +113,14 @@ export async function mutateAndRefreshCronJobs<T>(
 
   if (!isCurrent()) {
     return { jobs: null, refreshError: null, stale: true, value: null }
+  }
+
+  // The change happened even when the list could not be re-read: show what the backend confirmed
+  // on that row (only if this list and row are still the ones acted on and nothing newer landed).
+  // A newer read that superseded ours counts the same way: if it fails too, nothing else would
+  // ever show the confirmed change; if it lands, it advances the revision (or replaces the row).
+  if (acknowledgement && (refreshed.stale || refreshed.refreshError)) {
+    applyAcknowledgedCronJob(scopeToken, acknowledgement.job, acknowledgement.fields(value), revision)
   }
 
   // A newer request in the same scope may supersede this refresh after the

@@ -10,6 +10,7 @@ import type {
 import type { SessionInfo } from '@/types/hermes'
 
 import {
+  ambientOwnerConnectionId,
   capabilityScoped,
   connectionScoped,
   getApiRequestConnection,
@@ -26,6 +27,20 @@ import {
 export interface CronOwnerScope {
   connectionId?: null | string
   profile?: null | string
+}
+
+/** A create's owner, fixed before its await: a follow-up on the routine it made (removing one a save
+ *  could not keep) reaches the same machine even if the window switched gateways meanwhile. An
+ *  untagged create that the local pool served is pinned to it once the window has moved off it. */
+export function pinCronOwner(scope: CronOwnerScope): () => CronOwnerScope {
+  const tag = resolveOwnerNow(scope).connectionId
+  const owner = tag && !scope.connectionId ? { ...scope, connectionId: tag } : scope
+  const servedBy = ambientOwnerConnectionId()
+
+  return () =>
+    owner.connectionId || !servedBy || ambientOwnerConnectionId() === servedBy
+      ? owner
+      : { ...owner, connectionId: servedBy }
 }
 
 function cronScoped(owner?: CronOwnerScope) {
@@ -118,6 +133,22 @@ export async function getOwnerCronDeliveryTargets(scope: CronOwnerScope): Promis
   })
 
   return targets ?? []
+}
+
+/** The clock a routine following its agent's zone runs on, as that agent's gateway reports it. */
+export interface CronClock {
+  /** IANA zone ('' when the agent's computer does not name its own). */
+  timezone: string
+  utc_offset_minutes: number
+}
+
+/** The owner's clock, or null from a gateway that predates the route (preview falls back to this device). */
+export async function getOwnerCronClock(scope: CronOwnerScope): Promise<CronClock | null> {
+  try {
+    return await hermesApi<CronClock>({ ...cronScoped(scope), path: `/api/cron/clock${ownerQuery(scope)}` })
+  } catch {
+    return null
+  }
 }
 
 export function createCronJob(body: CronJobCreatePayload, scope?: CronOwnerScope): Promise<CronJob> {

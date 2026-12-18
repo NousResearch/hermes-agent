@@ -14,14 +14,16 @@ import { useI18n } from '@/i18n'
 import { fmtDayTime, relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { confirm } from '@/store/confirm'
-import { updateCronJobs } from '@/store/cron'
+import { getCronJobsSnapshotScope, updateCronJobs } from '@/store/cron'
 import { $changeEventsAvailable, $cronChangeTick } from '@/store/live-sync'
 import { notify, notifyError } from '@/store/notifications'
 import { $selectedStoredSessionId } from '@/store/session'
 import type { CronJob } from '@/types/cron'
 
+import { mutateAndRefreshCronJobs, pauseResumeAcknowledgement } from '../../cron/cron-actions'
 import { jobState, jobTitle, nextRunOverdueMs, STATE_DOT } from '../../cron/job-state'
 import { isCronRunRow, openCronRun, reconcileCronRunVerdicts } from '../../cron/open-cron-run'
+import { AwaitingRefreshNote } from '../../routines/routine-parts'
 import { SidebarPanelLabel } from '../../shell/sidebar-label'
 
 import { SidebarRowBody, SidebarRowLabel, SidebarRowLead, SidebarRowShell } from './chrome'
@@ -258,13 +260,30 @@ function CronJobSidebarRow({
 
   // Pause/resume and delete aren't threaded through the sidebar's prop chain, so
   // drive them against the shared $cronJobs atom directly (same path the cron
-  // overlay uses) — the sidebar and overlay render from that one atom, so the
-  // row updates in place.
+  // overlay uses) — the sidebar and overlay render from that one atom. The pause
+  // re-reads the list it was made from; if that read fails, only this row of that
+  // same list shows the confirmed state (never a row a gateway/profile switch put there).
   const togglePause = async () => {
+    const listProfile = getCronJobsSnapshotScope().split('\u0000')[1] || 'all'
+
     try {
-      const updated = isPaused ? await resumeCronJob(job.id) : await pauseCronJob(job.id)
-      updateCronJobs(rows => rows.map(row => (row.id === job.id ? updated : row)))
+      const { refreshError, stale } = await mutateAndRefreshCronJobs(
+        listProfile,
+        () => (isPaused ? resumeCronJob(job.id) : pauseCronJob(job.id)),
+        undefined,
+        pauseResumeAcknowledgement(job)
+      )
+
+      if (stale) {
+        return
+      }
+
       notify({ kind: 'success', title: isPaused ? c.resumed : c.paused, message: label })
+
+      // The change held but the list could not be re-read: say so (the row carries the note).
+      if (refreshError) {
+        notifyError(refreshError, c.failedLoad)
+      }
     } catch (err) {
       notifyError(err, c.failedUpdate)
     }
@@ -325,6 +344,7 @@ function CronJobSidebarRow({
               <span className="text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums group-hover/cron:hidden">
                 {meta}
               </span>
+              <AwaitingRefreshNote job={job} />
               <div className="hidden items-center gap-0.5 group-hover/cron:flex">
                 <Tip label={c.triggerNow}>
                   <button

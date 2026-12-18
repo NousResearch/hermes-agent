@@ -1,8 +1,11 @@
+import './routines.css'
+
 import { useStore } from '@nanostores/react'
 
 import { Button } from '@/components/ui/button'
 import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { $cronJobsAwaitingRefresh, cronJobRowKey } from '@/store/cron'
 import { $profiles, profileLabel } from '@/store/profile'
 
 import { StatusLabel, type StatusLabelTone } from '../redesign/status-label'
@@ -49,6 +52,19 @@ export function StatusChip({ status }: { status: RoutineStatus }) {
   const copy = useRoutinesCopy()
 
   return <StatusLabel tone={STATUS_LABEL_TONE[status]}>{copy.status[status]}</StatusLabel>
+}
+
+/** A pause/resume the backend confirmed while the list could not be re-read: the row shows the
+ *  confirmed state, and says so until a list lands. */
+export function AwaitingRefreshNote({ job }: { job: CronJob }) {
+  const copy = useRoutinesCopy()
+  const awaiting = useStore($cronJobsAwaitingRefresh)
+
+  return awaiting.has(cronJobRowKey(job)) ? (
+    <span className="routines-awaiting-refresh" data-slot="routine-awaiting-refresh">
+      {copy.awaitingRefresh}
+    </span>
+  ) : null
 }
 
 /** The agent a routine belongs to (proposal: rows never said which agent). */

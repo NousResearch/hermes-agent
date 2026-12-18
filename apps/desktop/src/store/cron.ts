@@ -33,6 +33,23 @@ export const $cronJobsFailedScope = atom('')
 // list, a cache reset or a different scope clears it.
 export const $cronJobsLoadFailure = atom<null | { error: unknown; scope: string }>(null)
 
+const NO_AWAITING: ReadonlySet<string> = new Set()
+
+/** Rows changed from a change the backend confirmed while the re-read that should show it failed,
+ *  keyed by `cronJobRowKey`. Any published list (or a cache reset) replaces them with server truth. */
+export const $cronJobsAwaitingRefresh = atom<ReadonlySet<string>>(NO_AWAITING)
+
+export const cronJobRowKey = (job: Pick<CronJob, 'id' | 'profile'>) => `${job.profile ?? ''}\u0000${job.id}`
+
+// Advances whenever newer list data lands (a published list, a reset, an in-place edit), never for an
+// acknowledgement: an answer from before the bump is older than what the list now shows.
+let cronJobsListRevision = 0
+
+/** The list's data revision, read when an action starts so its answer can tell newer data landed. */
+export function getCronJobsListRevision(): number {
+  return cronJobsListRevision
+}
+
 const CRON_AUTH_ERROR_RE =
   /(?:^|\b(?:HTTP|status|Error:)\s*)(401|403)(?::|\s|$)|\bUnauthorized\b|\bsession_expired\b|\bno_cookie\b|\binvalid_or_expired_session\b/i
 
@@ -127,6 +144,8 @@ export function commitCronJobsRequest(request: CronJobsRequest, jobs: CronJob[])
   $cronJobsFailedScope.set('')
   $cronJobsLoadFailure.set(null)
   $cronJobsSnapshotScope.set(request.scope)
+  $cronJobsAwaitingRefresh.set(NO_AWAITING)
+  cronJobsListRevision += 1
   $cronJobs.set(jobs)
 
   return true
@@ -149,13 +168,58 @@ export const setCronJobs = (jobs: CronJob[]) => {
   $cronJobsFailedScope.set('')
   $cronJobsLoadFailure.set(null)
   $cronJobsSnapshotScope.set('')
+  $cronJobsAwaitingRefresh.set(NO_AWAITING)
+  cronJobsListRevision += 1
   $cronJobs.set(jobs)
+}
+
+/** Fields of a row an acknowledged pause/resume may set; everything else waits for the list. */
+export type AcknowledgedCronFields = Pick<CronJob, 'enabled' | 'next_run_at' | 'state'>
+
+/**
+ * Show a backend-confirmed change on its row when the re-read after it failed. Applies only when the
+ * list on screen is still the one the change was made from (same connection + profile scope, no
+ * newer action or switch since), the row is the same job of the same agent, and no newer list data
+ * has landed since the action started (`revision`, from `getCronJobsListRevision`): a newer list may
+ * carry a change made elsewhere (a CLI resume) that this older answer must not overwrite. The row is
+ * tagged in `$cronJobsAwaitingRefresh` until a list lands.
+ */
+export function applyAcknowledgedCronJob(
+  token: CronJobsScopeToken,
+  acted: CronJob,
+  fields: Partial<AcknowledgedCronFields>,
+  revision: number
+): boolean {
+  if (
+    !isCronJobsScopeCurrent(token) ||
+    $cronJobsSnapshotScope.get() !== token.scope ||
+    revision !== cronJobsListRevision
+  ) {
+    return false
+  }
+
+  const key = cronJobRowKey(acted)
+  const jobs = $cronJobs.get()
+  const index = jobs.findIndex(job => cronJobRowKey(job) === key)
+
+  if (index < 0) {
+    return false
+  }
+
+  const next = jobs.slice()
+
+  next[index] = { ...jobs[index], ...fields }
+  $cronJobs.set(next)
+  $cronJobsAwaitingRefresh.set(new Set($cronJobsAwaitingRefresh.get()).add(key))
+
+  return true
 }
 
 // In-place edit so the cron overlay's mutations (create/edit/delete/pause/…)
 // land in the same atom the sidebar renders — no stale list until the next poll.
 export const updateCronJobs = (fn: (jobs: CronJob[]) => CronJob[]) => {
   cronJobsRequestGeneration += 1
+  cronJobsListRevision += 1
   $cronJobs.set(fn($cronJobs.get()))
 }
 

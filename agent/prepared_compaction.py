@@ -62,6 +62,7 @@ from agent.conversation_compression_deadline import CompressionClock
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.native_compaction import native_compaction_enabled
 from persistence.core.errors import PersistenceError
+from persistence.workers.vocabulary import PREPARED_COMPACTION_SUMMARY_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +90,10 @@ _SUMMARY_CALL_TELEMETRY = (
     "summary_input_sampled_record_count", "summary_input_elided_record_count", "fallback_used", "failure_class",
 )
 
-# The session row's ``model_config`` key a closed chat's completed summary is saved under.
-SAVED_SUMMARY_KEY = "_prepared_compaction_summary"
+# The session row's ``model_config`` key a closed chat's completed summary is saved under. Named in the worker
+# vocabulary because a managed worker saves it through ``patch_session_model_config``: an unlisted key is refused
+# by the owner and fails the worker.
+SAVED_SUMMARY_KEY = PREPARED_COMPACTION_SUMMARY_MODEL_CONFIG_KEY
 _SAVED_VERSION = 1
 
 # Per message: (structure, durable uid or None, text digest).

@@ -231,7 +231,10 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
       // still gets a plain close, so the predecessor never stays open behind the switch.
       const linked = () =>
         gw
-          .request<SessionCloseResponse>('session.close', { reset_to_session_id: resetToSessionId, session_id: targetSid })
+          .request<SessionCloseResponse>('session.close', {
+            reset_to_session_id: resetToSessionId,
+            session_id: targetSid
+          })
           .then(raw => asRpcResult<SessionCloseResponse>(raw))
           .catch(() => null)
           .then(result => result ?? plain())
@@ -336,7 +339,9 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
   const closeForExit = useCallback(async () => {
     const open = [...canonicalSubscriptions.current.entries()]
 
-    await Promise.all(open.map(([sessionId, subscriptionId]) => detachCanonical(sessionId, subscriptionId, 'tui_shutdown')))
+    await Promise.all(
+      open.map(([sessionId, subscriptionId]) => detachCanonical(sessionId, subscriptionId, 'tui_shutdown'))
+    )
   }, [detachCanonical])
 
   // The Ink session switcher's `^d` close of a live row. On the legacy transport it is main's
@@ -513,8 +518,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
       try {
         const setup = await rpc<SetupStatusResponse>('setup.status', {})
 
-        const ready =
-          setup?.provider_configured !== false || (gw.isCanonical && (await launchRouteServes(rpc)))
+        const ready = setup?.provider_configured !== false || (gw.isCanonical && (await launchRouteServes(rpc)))
 
         if (flight !== attachmentFlight.current) {
           return null

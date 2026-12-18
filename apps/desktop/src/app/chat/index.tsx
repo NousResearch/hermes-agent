@@ -105,7 +105,10 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onAddUrl: (url: string) => void
   onBranchInNewChat?: (messageId: string, historyRowId?: null | number) => void
   onAttachImageBlob: (blob: Blob, isCurrent?: () => boolean) => Promise<boolean | void> | boolean | void
-  onAttachDroppedItems: (candidates: DroppedFile[], isCurrent?: () => boolean) => Promise<boolean | void> | boolean | void
+  onAttachDroppedItems: (
+    candidates: DroppedFile[],
+    isCurrent?: () => boolean
+  ) => Promise<boolean | void> | boolean | void
   onAttachPastedText?: (text: string) => Promise<boolean> | boolean
   onPasteClipboardImage: (opts?: { silent?: boolean }) => Promise<boolean> | void
   onPickFiles: () => void
@@ -382,7 +385,9 @@ export function ChatRuntimeBoundary({
   const olderAvailable = history.page ? history.page.olderAvailable : windowed || restBackfillAvailable
   const isHistorical = Boolean(history.page)
   const freeLimit = useFreePlanLimitOwner({
-    messages, busy, isHistorical,
+    messages,
+    busy,
+    isHistorical,
     sessionId: runtimeId,
     storedId,
     view,
@@ -481,16 +486,23 @@ const ChatViewContent = memo(function ChatViewContent({
   requestModelOptionsForOwner,
   onToggleSelectedPin,
   onDeleteSelectedSession,
-  onCancel, onChangeCwd,
-  onAddContextRef, onAddUrl,
+  onCancel,
+  onChangeCwd,
+  onAddContextRef,
+  onAddUrl,
   onAttachImageBlob,
   onAttachDroppedItems,
   onAttachPastedText,
   onBranchInNewChat,
   onPasteClipboardImage,
-  onPickFiles, onPickFilesOrPhotos, onPickFolders, onPickImages,
+  onPickFiles,
+  onPickFilesOrPhotos,
+  onPickFolders,
+  onPickImages,
   onRemoveAttachment,
-  onSteer, onSteerHidden, onStartVoiceChat,
+  onSteer,
+  onSteerHidden,
+  onStartVoiceChat,
   onSubmit,
   onThreadMessagesChange,
   onEdit,
@@ -753,7 +765,8 @@ const ChatViewContent = memo(function ChatViewContent({
             onBranchInNewChat={onBranchInNewChat}
             onCancel={haltRun}
             onDismissError={onDismissError}
-            onRestoreToMessage={onRestoreToMessage} onRetryFailedTurn={onReload}
+            onRestoreToMessage={onRestoreToMessage}
+            onRetryFailedTurn={onReload}
             scrollProfile={modelOptionsProfile || activeGatewayProfile}
             sessionId={activeSessionId}
             sessionKey={threadKey}

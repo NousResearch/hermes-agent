@@ -350,7 +350,9 @@ describe('narrow-viewport horizontal clamping (#166427)', () => {
       </DropdownMenu>
     )
 
-    const sub = screen.getByRole('menuitem', { name: 'High' }).closest('[data-slot="dropdown-menu-sub-content"]') as HTMLElement
+    const sub = screen
+      .getByRole('menuitem', { name: 'High' })
+      .closest('[data-slot="dropdown-menu-sub-content"]') as HTMLElement
 
     // Right overflow (e.g. model-options submenu next to a full-width model menu): [398, 606] -> shift -204px -> [194, 402].
     stubWrapperRect(sub, { left: 398, width: 208 })
@@ -393,8 +395,12 @@ describe('narrow-viewport horizontal clamping (#166427)', () => {
       </DropdownMenu>
     )
 
-    const content = screen.getByRole('menuitem', { name: 'Medium' }).closest('[data-slot="dropdown-menu-content"]') as HTMLElement
-    const sub = screen.getByRole('menuitem', { name: 'Max' }).closest('[data-slot="dropdown-menu-sub-content"]') as HTMLElement
+    const content = screen
+      .getByRole('menuitem', { name: 'Medium' })
+      .closest('[data-slot="dropdown-menu-content"]') as HTMLElement
+    const sub = screen
+      .getByRole('menuitem', { name: 'Max' })
+      .closest('[data-slot="dropdown-menu-sub-content"]') as HTMLElement
 
     // 410px / 1.25 = 328px layout width -> maxRight = 320px.
     // Screen rect [375, 635] => layout [300, 508] => shift 320 - 508 = -188px.
@@ -435,7 +441,9 @@ describe('narrow-viewport horizontal clamping (#166427)', () => {
       </DropdownMenu>
     )
 
-    const sub = screen.getByRole('menuitem', { name: 'High' }).closest('[data-slot="dropdown-menu-sub-content"]') as HTMLElement
+    const sub = screen
+      .getByRole('menuitem', { name: 'High' })
+      .closest('[data-slot="dropdown-menu-sub-content"]') as HTMLElement
     expect(contentRef.current).toBeInstanceOf(HTMLDivElement)
 
     stubWrapperRect(sub, { left: 398, width: 208 })

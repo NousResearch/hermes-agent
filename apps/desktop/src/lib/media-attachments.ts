@@ -16,12 +16,28 @@ export const MEDIA_PICKER_EXTENSIONS: readonly string[] = [...AUDIO_EXTENSIONS, 
 const MEDIA_BUFFER_MAX_BYTES = 64 * 1024 * 1024
 
 const CLIP_MIME_EXTENSIONS = new Map([
-  ['audio/aac', 'aac'], ['audio/aiff', 'aiff'], ['audio/amr', 'amr'], ['audio/flac', 'flac'],
-  ['audio/mp4', 'm4a'], ['audio/mpeg', 'mp3'], ['audio/ogg', 'ogg'], ['audio/opus', 'opus'],
-  ['audio/wav', 'wav'], ['audio/webm', 'weba'], ['audio/x-m4a', 'm4a'], ['audio/x-wav', 'wav'],
-  ['video/3gpp', '3gp'], ['video/mp4', 'mp4'], ['video/mpeg', 'mpeg'], ['video/quicktime', 'mov'],
-  ['video/webm', 'webm'], ['video/x-flv', 'flv'], ['video/x-m4v', 'm4v'], ['video/x-matroska', 'mkv'],
-  ['video/x-ms-wmv', 'wmv'], ['video/x-msvideo', 'avi']
+  ['audio/aac', 'aac'],
+  ['audio/aiff', 'aiff'],
+  ['audio/amr', 'amr'],
+  ['audio/flac', 'flac'],
+  ['audio/mp4', 'm4a'],
+  ['audio/mpeg', 'mp3'],
+  ['audio/ogg', 'ogg'],
+  ['audio/opus', 'opus'],
+  ['audio/wav', 'wav'],
+  ['audio/webm', 'weba'],
+  ['audio/x-m4a', 'm4a'],
+  ['audio/x-wav', 'wav'],
+  ['video/3gpp', '3gp'],
+  ['video/mp4', 'mp4'],
+  ['video/mpeg', 'mpeg'],
+  ['video/quicktime', 'mov'],
+  ['video/webm', 'webm'],
+  ['video/x-flv', 'flv'],
+  ['video/x-m4v', 'm4v'],
+  ['video/x-matroska', 'mkv'],
+  ['video/x-ms-wmv', 'wmv'],
+  ['video/x-msvideo', 'avi']
 ])
 
 /** Both the gateway and Desktop need a real clip extension, even for a nameless clipboard File. */
@@ -102,7 +118,12 @@ const INBOUND_MEDIA_NOTE_LINE_RE =
 
 /** The clip path a hint or text-mode note line names, else null. */
 function clipPathOf(line: string): null | string {
-  return (MEDIA_HINT_LINE_RE.exec(line)?.[2] ?? MEDIA_NOTE_LINE_RE.exec(line)?.[1] ?? INBOUND_MEDIA_NOTE_LINE_RE.exec(line)?.[1]) || null
+  return (
+    (MEDIA_HINT_LINE_RE.exec(line)?.[2] ??
+      MEDIA_NOTE_LINE_RE.exec(line)?.[1] ??
+      INBOUND_MEDIA_NOTE_LINE_RE.exec(line)?.[1]) ||
+    null
+  )
 }
 
 /**
@@ -111,10 +132,7 @@ function clipPathOf(line: string): null | string {
  * label, the `[screenshot]` placeholders its frames persisted as, and its soundtrack's omission
  * marker. Text without clip hints comes back unchanged so the image-suffix parser still applies.
  */
-export function liftMediaHints(
-  text: string,
-  formatRef: (path: string) => string
-): { refs: string[]; text: string } {
+export function liftMediaHints(text: string, formatRef: (path: string) => string): { refs: string[]; text: string } {
   if (!/ attached at: |\[Video frames from |\[The user (?:attached|sent) (?:an audio|a video)/.test(text)) {
     return { refs: [], text }
   }

@@ -36,7 +36,7 @@ def _install_entry(tmp_path, monkeypatch, exits_75: int, before_exit: str = "") 
     home = tmp_path / "hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    script_path = gateway_windows.get_task_script_path()
+    script_path = gateway_windows._write_task_script()  # the launchers an install writes, then a stub gateway
     runs = tmp_path / "runs.log"
     q = gateway_windows._quote_vbs_string
     stub = "\r\n".join([

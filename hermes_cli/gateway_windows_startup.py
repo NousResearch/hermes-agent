@@ -5,7 +5,8 @@ That launcher waits for the gateway and quits with its exit code. A gateway asks
 by exiting 75 (``GATEWAY_SERVICE_RESTART_EXIT_CODE``: the loop-liveness watchdog, a lost host lock,
 a dependency or runtime change), and systemd, s6 and launchd all relaunch it. The Startup folder has
 no supervisor, so the entry is one (#156780). It only waits, sleeps and launches; every decision is
-Hermes's own, asked once per launch through ``hermes gateway relaunch-decision`` (:func:`decide`):
+Hermes's own, asked once per launch through ``<task>.decide.vbs`` (``hermes gateway
+relaunch-decision``, :func:`decide`), which is rendered and repaired with the gateway launchers:
 
 * **A stop wins.** The entry reads the stop generation once, at logon, and passes it in.
   ``hermes gateway stop`` bumps it (:func:`cancel_pending_relaunches`) under the same lock the
@@ -151,22 +152,42 @@ def decide(script_path: Path, generation: str, phase: str) -> int:
 
 
 def cmd_relaunch_decision(args) -> None:
-    """``hermes gateway relaunch-decision <launcher.cmd> g<generation> <phase>``: the login item's one
+    """``hermes gateway relaunch-decision <launcher.vbs> g<generation> <phase>``: the login item's one
     question about the launcher it chains (the ``g`` keeps an empty generation a real argument)."""
     raise SystemExit(decide(Path(args.script), args.generation.removeprefix("g"), args.phase))
 
 
-def _decision_command() -> tuple[list[str], list[tuple[str, str]], str]:
-    """``(argv, env, cwd)`` that runs this home's Hermes the way its gateway launcher does."""
+def decision_launcher_path(script_path: Path) -> Path:
+    """``<task>.decide.vbs``: rendered with the gateway launchers (same interpreter, env, alias guard),
+    so every repair of them repairs it too; the login item carries no interpreter of its own."""
+    return script_path.with_name(script_path.stem + ".decide.vbs")
+
+
+def build_decision_launcher(settings: tuple[str, str, str, str], quote: Callable[[str], str]) -> str:
+    """``wscript <task>.decide.vbs <launcher.vbs> <gen> <phase>`` quits with :func:`decide`'s answer,
+    or 0 (a stop) when the Store alias is gone."""
     from hermes_cli import gateway_windows as w
     from hermes_cli.gateway_windows_store import logon_program
 
-    python_path, working_dir, hermes_home, profile_arg = w._launcher_settings()
+    python_path, working_dir, hermes_home, profile_arg = settings
     python_exe, venv_dir, extra = w._resolve_detached_python(python_path)
-    argv = [*logon_program(python_exe).argv, *(profile_arg.split() if profile_arg else [])]
+    program = logon_program(python_exe)
+    argv = [*program.argv, *(profile_arg.split() if profile_arg else []), "gateway", "relaunch-decision"]
     env = [("HERMES_HOME", hermes_home), *w._GATEWAY_ENV, ("VIRTUAL_ENV", w._preserve_hermes_home_path(venv_dir)),
            ("PYTHONPATH", os.pathsep.join(w._launcher_pythonpath_entries(extra)))]
-    return [*argv, "gateway", "relaunch-decision"], env, working_dir
+    lines = [
+        "' Hermes gateway login item: asks Hermes whether to launch the gateway",
+        "Option Explicit",
+        "Dim sh, env",
+        'Set sh = CreateObject("WScript.Shell")',
+        'Set env = sh.Environment("PROCESS")',
+        *[f"env.Item({quote(k)}) = {quote(v)}" for k, v in env],
+        f"sh.CurrentDirectory = {quote(working_dir)}",
+        *program.vbs_guard(),
+        f'WScript.Quit sh.Run({quote(subprocess.list2cmdline(argv))} & " """ & WScript.Arguments(0) & """ ""g" & '
+        'WScript.Arguments(1) & """ " & WScript.Arguments(2), 0, True)',
+    ]
+    return "\r\n".join(lines) + "\r\n"
 
 
 def build_startup_launcher(script_path: Path, description: str, quote: Callable[[str], str]) -> str:
@@ -176,18 +197,16 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
 
     target = str(script_path.with_suffix(".vbs"))
     generation = quote(str(script_path.with_suffix(".relaunch-generation")))
-    argv, env, cwd = _decision_command()
-    argv.append(str(script_path))
+    ask = subprocess.list2cmdline(["wscript.exe", str(decision_launcher_path(script_path))])
     lines = [
         f"' {description}",
         "Option Explicit",
-        "Dim fso, sh, env, gen, phase, decision, code, waited",
+        "Dim fso, sh, target, gen, phase, decision, code, waited",
+        # Migration and ownership discovery read the chained launcher from this exact line.
+        f"target = {quote(target)}",
         'Set fso = CreateObject("Scripting.FileSystemObject")',
-        f"If Not fso.FileExists({quote(target)}) Then WScript.Quit 0",
+        "If Not fso.FileExists(target) Then WScript.Quit 0",
         'Set sh = CreateObject("WScript.Shell")',
-        'Set env = sh.Environment("PROCESS")',
-        *[f"env.Item({quote(k)}) = {quote(v)}" for k, v in env],
-        f"sh.CurrentDirectory = {quote(cwd)}",
         # The stop generation as of this logon; Hermes refuses every launch once a stop bumped it.
         'gen = ""',
         f"If fso.FileExists({generation}) Then gen = Trim(fso.OpenTextFile({generation}, 1).ReadLine)",
@@ -195,7 +214,7 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
         "code = 0",
         "waited = 0",
         "Do",
-        f'  decision = sh.Run({quote(subprocess.list2cmdline(argv))} & " ""g" & gen & """ " & phase, 0, True)',
+        f'  decision = sh.Run({quote(ask)} & " """ & target & """ """ & gen & """ " & phase, 0, True)',
         f"  If decision = {WAIT} And waited < {UPDATE_WAIT_SECONDS * 1000} Then",
         f"    WScript.Sleep {UPDATE_POLL_MS}",
         f"    waited = waited + {UPDATE_POLL_MS}",

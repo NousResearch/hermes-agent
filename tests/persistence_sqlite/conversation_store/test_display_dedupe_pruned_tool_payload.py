@@ -16,6 +16,7 @@ import pytest
 
 from hermes_cli.session_export import to_legacy_export_dict
 from persistence.sqlite.conversation._store.messages import (
+    _dedupe_display_generations,
     append_messages_batch,
     archive_and_compact,
     get_messages,
@@ -76,3 +77,41 @@ def test_distinct_idless_assistant_calls_are_not_merged(db):
                          {"name": "demo_tool", "arguments": json.dumps({"q": q})}}]}
         for q in ("a", "b")])
     assert len(get_messages(db, sid, include_compacted=True)) == 2
+
+
+def _tool_row(row_id, content):
+    return {
+        "id": row_id, "role": "assistant", "content": content, "timestamp": 101.0,
+        "tool_call_id": None, "tool_name": None,
+        "tool_calls": json.dumps([{"id": "stable-call", "type": "function", "function":
+                                   {"name": "demo_tool", "arguments": "{}"}}]),
+        "display_kind": None, "display_metadata": None, "api_content": None,
+        "message_uid": f"uid-{row_id}", "absorbed_message_uids": None,
+        "_compressed_summary": False, "active": 1, "compacted": 0, "display_order": row_id,
+    }
+
+
+def test_blank_newer_copy_does_not_hide_prose_original(db):
+    """#166351: a stable-tool-key group excludes content from its identity, so a newer
+    blank copy (same timestamp + call ids) must not become the representative and hide
+    the prose-bearing original that is still active in the store."""
+    shown = _dedupe_display_generations(db, [_tool_row(1, "Earlier progress"), _tool_row(2, "")])
+
+    assert [row["content"] for row in shown] == ["Earlier progress"]
+
+
+def test_blank_newer_copy_does_not_hide_prose_original_indexed(db, store):
+    """The indexed display read (``display_copy_order_sql``) applies the same rule."""
+    sid = "blank-copy"
+    create_session(db, sid, source="test")
+    call = {"id": "stable-call", "type": "function", "function":
+            {"name": "demo_tool", "arguments": json.dumps({"value": "x"})}}
+    append_messages_batch(db, sid, [
+        {"role": "user", "content": "start", "timestamp": 100.0},
+        {"role": "assistant", "content": "Earlier progress", "timestamp": 101.0, "tool_calls": [call]},
+        {"role": "assistant", "content": "", "timestamp": 101.0, "tool_calls": [call]},
+    ])
+
+    visible = get_messages(db, sid, include_compacted=True)
+
+    assert [m.get("content") for m in visible if m["role"] == "assistant"] == ["Earlier progress"]

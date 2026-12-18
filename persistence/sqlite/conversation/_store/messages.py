@@ -11,7 +11,7 @@ from session_rules.turns import (
     _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY, MODEL_ONLY_DISPLAY_METADATA_KEY, split_user_originated_turn,
     sanitize_context, MESSAGE_UID, TOOL_CALL_UIDS, index_tool_call_uids, message_uid_or_none, resolve_tool_call_uid,
     mint_uid, coalesce_tool_call_id, COMPRESSED_SUMMARY_METADATA_KEY, INFLIGHT_TASK_RESTATEMENT, _INFLIGHT_TASK_REPLAY_HEADER,
-    restates_inflight_request, sidecar_steer_text, STEER_DISPLAY_KIND,
+    restates_inflight_request, sidecar_steer_text, STEER_DISPLAY_KIND, is_content_blank,
 )
 from persistence.sqlite._state.common import _ended_by_compression, _json_or
 from persistence.sqlite._holder import ReadHolder, StoreHolder
@@ -1089,6 +1089,25 @@ def _display_dedupe_key(holder: StoreHolder, row) -> tuple[Any, ...]:
         row["role"], dedupe_content, row["timestamp"], row["tool_call_id"], row["tool_calls"], row["tool_name"])
 
 
+def _row_has_visible_content(row) -> bool:
+    """Whether a stored copy carries visible text. A stable-tool-key group (see
+    :func:`_stable_tool_key`) excludes content from its identity, so its copies can differ in
+    content alone: a later blank copy must never stand for a prose-bearing original (#166351)."""
+    try:
+        return not is_content_blank(_decode_content(row["content"]))
+    except Exception:
+        return False
+
+
+def _copy_outranks(row, current) -> bool:
+    """Representative order inside one display group: a copy carrying visible content first,
+    then the live copy, then the newest — the Python twin of ``display_copy_order_sql``."""
+    content = (_row_has_visible_content(row), _row_has_visible_content(current))
+    if content[0] != content[1]:
+        return content[0]
+    return (row["active"], row["id"]) > (current["active"], current["id"])
+
+
 def _is_model_only_row(holder: StoreHolder, row) -> bool:
     """Python twin of :data:`DISPLAY_VISIBLE_SQL`."""
     return bool((_decode_display_metadata(row["display_metadata"]) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY))
@@ -1146,8 +1165,8 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
                                 first_ids: Optional[dict] = None, sort_positions: Optional[dict] = None,
                                 members: Optional[dict] = None):
     """Collapse compaction generations so each logical message appears once (the protected tail is copied
-    into each generation: same role/content/timestamp, different ``active``/id); prefer the live row, then
-    the newest. The ONE definition every display projection shares. *rows* must be ordered by ``id``.
+    into each generation: same role/content/timestamp, different ``active``/id); prefer a copy carrying
+    visible content, then the live row, then the newest. The ONE definition every display projection shares. *rows* must be ordered by ``id``.
 
     *drop_removed*: *rows* also hold the removed rows (``active=0, compacted=0``: rewound, or replaced by a
     newer copy) and ``compacted``. A message whose newest copy is removed is not shown, so a rewind in a
@@ -1197,7 +1216,7 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
         if members is not None:
             members.setdefault(key, []).append(row["id"])
         cur = seen.get(key)
-        if cur is None or (row["active"], row["id"]) > (cur["active"], cur["id"]):
+        if cur is None or _copy_outranks(row, cur):
             seen[key] = row
             identities[key] = copies
         first_id[key] = min(first_id.get(key, row["id"]), row["id"])

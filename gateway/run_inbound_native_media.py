@@ -553,3 +553,32 @@ def _notify_skipped(turn, clips: list[tuple[str, str]]) -> None:
                        "Native media skip notice scheduling error")
     except Exception:
         logger.debug("Native media skip notice failed", exc_info=True)
+
+
+_DOC_TEXT_EXTENSIONS = frozenset({".txt", ".md", ".csv", ".log", ".json", ".xml", ".yaml", ".yml", ".toml", ".ini", ".cfg"})
+
+
+def prepend_inbound_document_notes(cls: Any, event: Any, message_text: str, *, skip_paths: Optional[set[str]] = None) -> str:
+    """Prepend a context note per non-media attachment (anything not routed as image/audio/video)."""
+    from gateway.run import (
+        _build_document_context_note, _event_media_is_audio, _event_media_is_image,
+        _event_media_is_video,
+    )
+    if not event.media_urls:
+        return message_text
+    inline_flags = getattr(event, "media_text_inlined", None) or []
+    names = getattr(event, "media_filenames", None) or []
+    for i, path in enumerate(event.media_urls):
+        if skip_paths and path in skip_paths:
+            continue
+        if any(f(event, i) for f in (_event_media_is_image, _event_media_is_audio, _event_media_is_video)):
+            continue
+        mtype = event.media_types[i] if i < len(event.media_types) else ""
+        if mtype in {"", "application/octet-stream"}:
+            _is_text = os.path.splitext(path)[1].lower() in _DOC_TEXT_EXTENSIONS
+            mtype = "text/plain" if _is_text else (mimetypes.guess_type(path)[0] or "application/octet-stream")
+        display_name, agent_path = cls._inbound_attachment_display_name(path, names[i] if i < len(names) else "")
+        inline_flag = inline_flags[i] if i < len(inline_flags) else None
+        context_note = _build_document_context_note(display_name, agent_path, mtype, content_inlined=inline_flag is True)
+        message_text = f"{context_note}\n\n{message_text}"
+    return message_text

@@ -1,5 +1,9 @@
 """Regression coverage for incomplete native Anthropic Messages streams (#121320)."""
 
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -103,3 +107,57 @@ def test_auxiliary_anthropic_eof_before_message_stop_raises_empty_stream():
             lambda **kwargs: _stream_cm(partial, [_event("message_start"), _text_delta("HALF")]),
             {"model": "claude-test"}, "", None, None,
         )
+
+
+def test_reply_completes_at_message_stop_while_server_holds_the_body_open():
+    """An endpoint that keeps the HTTP body open after message_stop must not stall a finished reply."""
+    import anthropic
+    import httpx
+
+    from agent.anthropic_adapter import create_anthropic_message
+
+    release = threading.Event()
+    frames = [
+        {"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [],
+            "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "DONE"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+         "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for frame in frames:
+                self.wfile.write(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n".encode())
+            self.wfile.flush()
+            release.wait(30)  # never closes on its own within the test's budget
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        client = anthropic.Anthropic(
+            api_key="dummy-key", base_url=f"http://127.0.0.1:{server.server_port}", max_retries=0,
+            http_client=httpx.Client(trust_env=False, timeout=60),
+        )
+        started = time.monotonic()
+        message = create_anthropic_message(
+            client, {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        server.shutdown()
+
+    assert [block.text for block in message.content] == ["DONE"]
+    assert message.stop_reason == "end_turn"
+    assert elapsed < 10, f"finished reply waited {elapsed:.1f}s for the server to close the body"

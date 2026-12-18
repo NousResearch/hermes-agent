@@ -8,7 +8,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Generic, Protocol, TypeVar
 
-from ._projection import Arguments, Json, _copy
+from types import MappingProxyType
+from .projection import Arguments, Json, freeze
 from .hooks import ApiRequestId, Event, InputJson, SessionId, TaskId, TracedCall, TurnId
 from .services import SessionService
 
@@ -129,7 +130,7 @@ class Forward:
 
     def __post_init__(self) -> None:
         if not isinstance(self.value, Unavailable):
-            object.__setattr__(self, "value", _copy(self.value, True))
+            object.__setattr__(self, "value", freeze(self.value))
 
 
 class Next(Protocol):
@@ -144,11 +145,11 @@ class DownstreamFailed(Exception):
     """Execution failed. Hermes retains the original exception, not its wire copy."""
 
 
-_Handler = TypeVar("_Handler", bound=Callable[..., object])
+_Handler_co = TypeVar("_Handler_co", bound=Callable[..., object], covariant=True)
 
 
 @dataclass(frozen=True, slots=True)
-class Middleware(Generic[_Handler]):
+class Middleware(Generic[_Handler_co]):
     """A typed registration target for Plugin.middleware."""
 
     name: str
@@ -173,7 +174,7 @@ llm_execution: Middleware[
 ] = Middleware("llm_execution", ModelExecution, True)
 """Wrap a model attempt and forward the provider-owned reply unchanged."""
 
-_TARGETS = {
+_TARGETS = MappingProxyType({
     target.name: target
     for target in (tool_request, llm_request, tool_execution, llm_execution)
-}
+})

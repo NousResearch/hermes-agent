@@ -1,6 +1,7 @@
 """Exercise author export, read-only validation and the installed-plugin notice."""
 
 import argparse
+import shutil
 from pathlib import Path
 
 import pytest
@@ -155,6 +156,16 @@ def test_migration_notice_survives_reload_without_repetition(
             plugins.discover_plugins(force=True)
             handler = plugins.get_plugin_command_handler("old-voice")
             assert handler and handler(text) == "legacy:" + text
+        first = plugins.get_plugin_manager()
+        first.unload()
+        other = tmp_path / "second"
+        shutil.copytree(folder, other / "plugins" / name)
+        shutil.copyfile(tmp_path / "config.yaml", other / "config.yaml")
+        monkeypatch.setenv("HERMES_HOME", str(other))
+        plugins.discover_plugins(force=True)
+        assert plugins.get_plugin_manager() is not first
+        handler = plugins.get_plugin_command_handler("old-voice")
+        assert handler and handler("three") == "legacy:three"
         notices = [s for s in caplog.messages if name in s and "hermes_sdk.Plugin" in s]
         assert len(notices) == 1 and "No removal is scheduled" in notices[0]
     finally:

@@ -4,7 +4,7 @@ import weakref
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from hermes_sdk.plugin import availability_check
+from hermes_sdk.tools import availability_check
 from hermes_sdk.platform import (
     ChatInfo,
     DirectMessage,
@@ -18,7 +18,7 @@ from hermes_sdk.platform import (
 if TYPE_CHECKING:
     from gateway.config import PlatformConfig
     from gateway.platforms.base import BasePlatformAdapter
-    from hermes_cli.plugin_sdk import _Registrar
+    from hermes_cli.plugin_sdk.activation import Registrar
     from hermes_sdk import Plugin, Services
 
 
@@ -26,7 +26,7 @@ Payload = dict[str, str | None]
 
 
 def bind_platforms(
-    ctx: "_Registrar", declaration: "Plugin", services: "Services"
+    ctx: "Registrar", declaration: "Plugin", services: "Services"
 ) -> None:
     for platform in declaration.platforms:
         bind_platform(ctx, platform, services)
@@ -119,7 +119,7 @@ class DirectMessageFactory:
         native.add_listener(received, "on_message")
 
 
-def bind_platform(ctx: "_Registrar", platform: Platform, services: "Services") -> None:
+def bind_platform(ctx: "Registrar", platform: Platform, services: "Services") -> None:
     """Run these callbacks beside the plugin, including in a separate host."""
 
     async def send(payload: Payload) -> Payload:

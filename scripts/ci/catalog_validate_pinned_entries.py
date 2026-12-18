@@ -334,7 +334,7 @@ def _base_packages() -> _Packages:
 
 def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _Packages]) -> bool:
     _import_from_workspace()
-    from hermes_cli.plugin_validate_sdk import sdk_applicable, sdk_issues
+    from hermes_cli.plugin_sdk.admission import sdk_applicable, sdk_issues
 
     if not sdk_applicable(plugin_dir) or _package(repo, subdir) in base():
         return False

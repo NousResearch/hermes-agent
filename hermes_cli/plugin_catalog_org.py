@@ -130,6 +130,10 @@ def purge(name: str) -> bool:
         return False
 
 
+def has_copy(name: str) -> bool:
+    return _cache_path(name).is_file()
+
+
 def _token(idx: OrgIndex) -> str:
     from agent.secret_scope import get_secret
     return (get_secret(idx.token_env) or "").strip()

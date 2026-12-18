@@ -895,6 +895,10 @@ def cmd_search(term: str = "", *, json_output: bool = False, org: Optional[str] 
             + [r.to_dict() for r in org_matches]}, indent=2))
         return
     console = _console()
+    if org and not org_matches and not org_index.has_copy(org):
+        console.print(f"[yellow]No local copy of organization index '{org}'.[/yellow] "
+                      f"Download it with `hermes plugins org sync {org}`.")
+        return
     if not matches and not org_matches:
         scope = f"organization index '{org}'" if org else "catalog"
         console.print(f"[yellow]No {scope} entries matched '{term}'[/yellow]" if term

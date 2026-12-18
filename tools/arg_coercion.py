@@ -39,8 +39,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         pass
 
     entry = registry.get_entry(tool_name)
-    if entry is not None and entry.strict_args:
-        return args
+    strict = entry is not None and entry.strict_args
 
     for key, value in list(args.items()):
         prop_schema = properties.get(key)
@@ -48,6 +47,8 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
+        if strict and (not isinstance(value, str) or expected not in ("integer", "array")):
+            continue
         is_container = isinstance(value, (list, tuple))
 
         # Bare non-list value for an array schema. Strings go through

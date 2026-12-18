@@ -92,9 +92,30 @@ def publish_profiles(
         or declaration.speech_factories
     ):
         raise ValueError("A model-provider package may declare only model profiles")
-    for profile in declaration.providers:
+    profiles = list(declaration.providers)
+    if declaration.model_factories:
+        from pathlib import Path
+        from hermes_cli.plugins_manifest import parse_manifest_file
+        from hermes_cli.plugins_state import PluginState
+        from hermes_sdk import ModelServices
+        from .manifest import _manifest
+
+        if not isinstance(module, ModuleType) or not module.__file__:
+            raise ValueError("Model providers require a package directory")
+        directory = Path(module.__file__).parent
+        manifest = parse_manifest_file(_manifest(directory), directory, "user", "")
+        if manifest is None or manifest.kind != "model-provider":
+            raise ValueError("Expected a model-provider manifest")
+        state = PluginState(manifest.name)
+        services = ModelServices(lambda: state.data_dir)
+        profiles.extend(factory(services) for factory in declaration.model_factories)
+    seen: set[str] = set()
+    for profile in profiles:
         if not isinstance(profile, ProviderProfile):
             raise TypeError("Expected a ProviderProfile in a model-provider package")
+        if profile.name in seen:
+            raise ValueError(f"Duplicate provider: {profile.name}")
+        seen.add(profile.name)
         publish(profile)
 
 

@@ -121,6 +121,20 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             return value
         return _facade()._nested_plugin_value(entry.get("config"), segments, default)
 
+    def provider_setting(self, family: str, name: str, key: str, default: object = None) -> object:
+        """Read the current registration owner's public media settings, not credentials or config trees."""
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        if family not in ("image_gen", "video_gen", "tts", "transcription") or key not in ("api", "key_env", "model"):
+            raise ValueError("Expected a public media setting: api, key_env or model")
+        owner = next((r for r in reversed(self._manager._registration_order)
+                      if r.active and r.kind == f"{family}_provider" and r.key == name), None)
+        if owner is None or owner.plugin_key != self.plugin_id:
+            raise ValueError("This plugin does not own the provider")
+        with _plugin_home_scope(self._manager.owner_home):
+            value = _facade()._nested_plugin_value(_facade().load_config_readonly(), (family, name, key), None)
+        return value if isinstance(value, str) else default
+
     def set_config(self, key: str, value: Any) -> None:
         """Atomically write one value in this plugin's ``settings`` subtree."""
         _facade().save_plugin_setting(self.plugin_id, self._segments(key), value)

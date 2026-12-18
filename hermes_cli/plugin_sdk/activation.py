@@ -274,6 +274,8 @@ class Activation:
             raise ValueError(f"Registration refused for provider {provider.name}")
 
     def bind(self, declaration: "Plugin") -> None:
+        if declaration.model_factories:
+            raise ValueError("Model factories require a kind: model-provider package")
         if declaration.surfaces:
             from hermes_cli.plugin_sdk.surface import bind_surfaces
 

@@ -21,9 +21,15 @@ class SdkCallback:
 
     def __call__(self, **kwargs: Any) -> Any:
         # Project before the host wire turns live provider and gateway objects into opaque values.
-        return self.callback(
-            self.hook.snapshot(kwargs), str(kwargs.get("session_id") or "")
-        )
+        from hermes_sdk.projection import UnrepresentableValue
+
+        try:
+            event = self.hook.snapshot(kwargs)
+        except UnrepresentableValue:
+            if self.hook.phase == "edit":
+                return None
+            raise
+        return self.callback(event, str(kwargs.get("session_id") or ""))
 
 
 _TRANSFORM_FIELDS = MappingProxyType({
@@ -83,7 +89,7 @@ class Delivery:
                 yield callback, {**self.payload, "args": isolated}
             else:
                 yield callback, self.payload
-        if self.policy:
+        if self.policy and any(isinstance(r, dict) and r.get("action") == "modify" for r in self.results):
             self._validate()
 
     def _validate(self) -> bool:

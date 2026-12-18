@@ -470,6 +470,12 @@ def _cmd_history(args):
         detail = "  ".join(part for part in (row["reason"], row["ref"]) if part)
         print(f"  {when}  {row['outcome']:<9}  {route}  event={row['event_type'] or '-'}  "
               f"delivery={row['delivery_id']}" + (f"\n      {detail}" if detail else ""))
+        if run := row.get("run"):
+            delivered = f"  delivery={run['delivery_outcome']}" if run.get("delivery_outcome") else ""
+            print(f"      run {run['id']}  {run['status']}{delivered}  (hermes cron runs {run['job_id']})"
+                  + (f"\n      {run['error']}" if run.get("error") else ""))
+        elif row.get("execution_id"):
+            print(f"      run {row['execution_id']}  (not in this profile's cron history)")
     print()
 
 

@@ -54,6 +54,9 @@ MAX_HISTORY_ROWS = 10_000
 _PRUNE_INTERVAL_SECONDS = 600.0
 
 ACCEPTED, DUPLICATE, IGNORED, FAILED = "accepted", "duplicate", "ignored", "failed"
+# A ``cron_job`` delivery whose job is paused or disabled: refused retryably like a failure (the
+# claim is given back), but filed as blocked so history never reads it as a run that failed.
+BLOCKED = "blocked"
 # A claim taken but not yet admitted or handed off: if its holder goes away, a retry may run it.
 PENDING = "pending"
 # A claim whose effect or admission may have started: if its holder goes away it is quarantined.
@@ -104,6 +107,8 @@ class DeliveryReceipt:
     # The claim was given back uncounted (``abandon``) before any effect: filing the answer must not
     # settle it as a failed attempt too, even when that give-back is still waiting to land.
     abandoned: bool = False
+    # The target cron job is paused/disabled: a refusal is filed as ``blocked``, not ``failed``.
+    blocked: bool = False
     # Set once the answer is filed: a cron run that finishes first waits for it, so filing the 202
     # never overwrites the run's result on the claim row.
     filed: Optional[asyncio.Event] = None
@@ -135,7 +140,8 @@ CREATE TABLE IF NOT EXISTS receipts (
     ref TEXT NOT NULL DEFAULT '',
     received_at REAL NOT NULL,
     claim INTEGER NOT NULL DEFAULT 0,
-    owner TEXT
+    owner TEXT,
+    execution_id TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS receipts_claim ON receipts(profile, route, delivery_id) WHERE claim = 1;
 CREATE INDEX IF NOT EXISTS receipts_received ON receipts(received_at);
@@ -229,8 +235,9 @@ class WebhookReceipts:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
                 conn.executescript(_SCHEMA)
-                if not _has_owner(conn):  # a store an earlier build created
-                    conn.execute("ALTER TABLE receipts ADD COLUMN owner TEXT")
+                for column in ("owner", "execution_id"):  # a store an earlier build created
+                    if not _has_column(conn, column):
+                        conn.execute(f"ALTER TABLE receipts ADD COLUMN {column} TEXT")
                 self._conn = conn
             yield self._conn
 
@@ -382,6 +389,12 @@ class WebhookReceipts:
                 self._running.discard(row_id)
         return marked
 
+    def bind_execution(self, row_id: int, execution_id: str) -> None:
+        """Name the cron execution-ledger attempt this claimed delivery's run is, before it runs, so
+        the receipt leads to that exact run (``hermes cron runs``, the dashboard's run history)."""
+        with self._connect() as conn, conn:
+            conn.execute("UPDATE receipts SET execution_id = ? WHERE id = ? AND claim = 1", (execution_id, row_id))
+
     def abandon_run(self, row_id: int) -> None:
         """The marked run was refused or cut short before it fired; a refusal's answer gives the claim
         back, an accepted one keeps it and reads as an unfinished run (quarantined)."""
@@ -438,7 +451,7 @@ class WebhookReceipts:
                 settled = conn.execute(
                     "UPDATE receipts SET outcome = ?, reason = ?, ref = ?, claim = ? WHERE id = ? AND claim = 1",
                     (outcome, reason, ref, int(keep_claim), row_id)).rowcount
-                if settled and outcome == FAILED:
+                if settled and outcome in (FAILED, BLOCKED):
                     self._count_failure(conn, identity.profile, identity.route, identity.delivery_id, time.time())
                 if settled and not keep_claim:
                     self._note_history(conn, 1)
@@ -527,8 +540,8 @@ class WebhookReceipts:
         self._holds.history_rows = None  # recounted (and capped) by the next write's ``_note_history``
 
 
-def _has_owner(conn: sqlite3.Connection) -> bool:
-    return any(column[1] == "owner" for column in conn.execute("PRAGMA table_info(receipts)"))
+def _has_column(conn: sqlite3.Connection, name: str) -> bool:
+    return any(column[1] == name for column in conn.execute("PRAGMA table_info(receipts)"))
 
 
 def read_history(path: Path, route: Optional[str] = None, limit: int = 20, *, delivery_id: Optional[str] = None,
@@ -541,11 +554,12 @@ def read_history(path: Path, route: Optional[str] = None, limit: int = 20, *, de
                (("route", route), ("delivery_id", delivery_id), ("outcome", outcome)) if value]
     with closing(sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)) as conn:
         if profiles is not None:
-            owner = "COALESCE(owner, profile)" if _has_owner(conn) else "profile"  # read-only: no migration
+            owner = "COALESCE(owner, profile)" if _has_column(conn, "owner") else "profile"  # read-only: no migration
             filters.append((f"{owner} IN ({', '.join('?' * len(profiles))})", tuple(profiles)))
         where = " WHERE " + " AND ".join(clause for clause, _ in filters) if filters else ""
-        query = ("SELECT profile, route, delivery_id, event_type, outcome, reason, ref, received_at FROM receipts"
-                 + where + " ORDER BY id DESC LIMIT ?")
+        execution = "execution_id" if _has_column(conn, "execution_id") else "NULL AS execution_id"
+        query = ("SELECT profile, route, delivery_id, event_type, outcome, reason, ref, received_at, "
+                 + execution + " FROM receipts" + where + " ORDER BY id DESC LIMIT ?")
         params = tuple(value for _, values in filters for value in values) + (max(int(limit), 1),)
         conn.row_factory = sqlite3.Row
         return [dict(row) for row in conn.execute(query, params)]
@@ -567,7 +581,31 @@ def read_profile_history(home: Path, route: Optional[str] = None, limit: int = 2
     if Path(root).resolve() != Path(home).resolve():
         rows += read_history(receipts_path(root), route, limit, profiles=(name,), **filters)
     rows.sort(key=lambda row: row["received_at"], reverse=True)
-    return [{**row, "profile": name} for row in rows[:max(int(limit), 1)]]
+    return [{**row, "profile": name, "run": run_status(home, row.get("execution_id"))}
+            for row in rows[:max(int(limit), 1)]]
+
+
+# The run fields a receipt lookup may show: state and timing only, never the prompt or transcript.
+_RUN_FIELDS = ("id", "job_id", "status", "error", "delivery_outcome", "claimed_at", "started_at", "finished_at")
+
+
+def run_status(home: Path, execution_id: Optional[str]) -> Optional[dict[str, Any]]:
+    """The cron execution-ledger attempt *execution_id* in *home*'s own ledger, or None. Read-only
+    (a lookup never creates a ledger); another profile's attempt is never found here, because each
+    profile's ledger is its own file."""
+    path = Path(home) / "cron" / "executions.db"
+    if not execution_id or not path.exists():
+        return None
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT * FROM executions WHERE id = ?", (str(execution_id),)).fetchone()
+    except sqlite3.Error:
+        logger.warning("[webhook] Could not read cron run %s", execution_id, exc_info=True)
+        return None
+    if row is None:
+        return None
+    return {key: row[key] for key in _RUN_FIELDS if key in row.keys()}
 
 
 async def file_receipt(store: WebhookReceipts, receipt: DeliveryReceipt, response) -> bool:
@@ -578,7 +616,9 @@ async def file_receipt(store: WebhookReceipts, receipt: DeliveryReceipt, respons
     a claim it could not settle is dropped from this process's hold so a retry is never stuck in flight."""
     outcome, reason = outcome_for_response(response.status, getattr(response, "text", None) or "")
     reason = receipt.reason or reason
-    keep_claim = outcome != FAILED or receipt.outcome_unknown
+    if receipt.blocked and outcome == FAILED:
+        outcome = BLOCKED
+    keep_claim = outcome not in (FAILED, BLOCKED) or receipt.outcome_unknown
     if receipt.claim_row is not None and receipt.abandoned:
         return True  # ``abandon`` gives this generation back (now or on the next claim); never counted
     try:

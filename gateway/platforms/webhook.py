@@ -211,6 +211,14 @@ def _signature_pin_error(name: str, route: dict) -> Optional[str]:
             f"{', '.join(sorted(_SIGNATURE_SCHEMES))} (or omit it to accept every supported scheme).")
 
 
+def _delivery_status_path(delivery_id: str, profile: Optional[str]) -> str:
+    """Where an authorized user follows a delivery to its run: the dashboard's status route, which
+    needs the dashboard's own auth. Holding the webhook secret does not open it."""
+    from urllib.parse import quote, urlencode
+    path = f"/api/webhooks/deliveries/{quote(delivery_id, safe='')}"
+    return path + (f"?{urlencode({'profile': profile})}" if profile else "")
+
+
 def _json_error(message: str, status: int) -> web.Response:
     return web.json_response({"error": message}, status=status)
 
@@ -815,6 +823,8 @@ class WebhookAdapter(BasePlatformAdapter):
             logger.warning("[webhook] cron-trigger job=%s route=%s not admitted: %s", job_ref, route_name,
                            admitted.get("error"))
             receipt.reason = str(admitted.get("error") or "")  # local history only, never the response
+            from cron.constants import NOT_RUNNABLE_ERROR
+            receipt.blocked = admitted.get("error") == NOT_RUNNABLE_ERROR
             return None
         return admitted["job"]
 
@@ -837,7 +847,8 @@ class WebhookAdapter(BasePlatformAdapter):
         logger.info("[webhook] cron-trigger event=%s route=%s job=%s delivery=%s", event_type, route_name, job_ref,
                     delivery_id)
         accepted = web.json_response({"status": "accepted", "route": route_name, "cron_job": job_ref,  # ty: ignore[missing-union-attribute]
-                                      "event": event_type, "delivery_id": delivery_id}, status=202)
+                                      "event": event_type, "delivery_id": delivery_id,
+                                      "status_url": _delivery_status_path(delivery_id, profile)}, status=202)
         release = cron_fire.hold_admission(self.gateway_runner)
         if release is None:  # the drain fence is up: refused retryably, the claim given back uncounted
             logger.info("[webhook] cron-trigger job=%s route=%s refused: the gateway is draining", job_ref, route_name)
@@ -979,6 +990,7 @@ class WebhookAdapter(BasePlatformAdapter):
         error: Optional[str] = "run raised"
         try:
             from tools.cronjob_tools import _run_claimed_job
+            self._bind_cron_execution(claimed_job, row_id, delivery_id)
             result = _run_claimed_job(claimed_job, event_context)
             error = None if result.get("success") else str(result.get("error") or "no detail")
             if error is not None:
@@ -992,6 +1004,20 @@ class WebhookAdapter(BasePlatformAdapter):
             self._receipts.finish_run(row_id, error)
         except sqlite3.Error:
             logger.warning("[webhook] Could not record the cron run for delivery %s", delivery_id, exc_info=True)
+
+    def _bind_cron_execution(self, claimed_job: dict, row_id: Optional[int], delivery_id: str) -> None:
+        """Open the run's execution-ledger attempt (the one ``run_one_job`` adopts instead of opening
+        its own) and name it on the receipt, so the delivery leads to this exact run. Best effort: on a
+        failed write the run still goes ahead, unlinked."""
+        if row_id is None or claimed_job.get("execution_id"):
+            return
+        try:
+            from cron.executions import create_execution
+            claimed_job["execution_id"] = create_execution(str(claimed_job["id"]), source="webhook")["id"]
+            self._receipts.bind_execution(row_id, claimed_job["execution_id"])
+        except (sqlite3.Error, OSError):
+            logger.warning("[webhook] Could not link the cron run of delivery %s to its receipt", delivery_id,
+                           exc_info=True)
 
     def _resolve_route(self, request: web.Request) -> tuple[str, Optional[dict], Any, Optional[web.Response]]:
         """Route + profile lookup for a POST; ``(route_name, route_config, profile, error_response)``."""

@@ -76,7 +76,7 @@ def build_webhook_parser(subparsers, *, cmd_webhook: Callable) -> None:
     wh_history.add_argument("--route", default=None, help="Only deliveries to this route")
     wh_history.add_argument("--limit", type=int, default=20, help="How many deliveries to show (default: 20)")
     wh_history.add_argument("--delivery", default=None, help="Only receipts for this delivery id")
-    wh_history.add_argument("--outcome", choices=["accepted", "duplicate", "ignored", "failed"], default=None,
+    wh_history.add_argument("--outcome", choices=["accepted", "duplicate", "ignored", "blocked", "failed"], default=None,
                             help="Only receipts with this outcome")
     wh_history.add_argument("--json", action="store_true", help="Print the receipts as a JSON array")
 

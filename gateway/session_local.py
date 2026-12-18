@@ -94,6 +94,14 @@ class LocalSessionAdapter(BasePlatformAdapter):
     async def get_chat_info(self, chat_id):
         return {'id': chat_id, 'type': 'dm'}
 
+    @classmethod
+    def supports_exec_approval_buttons(cls):
+        # Explicit, not inferred: this adapter has no text surface (``send`` discards its content), so a
+        # plain-text ``/approve`` prompt would be "delivered" to nobody and logged as success while the
+        # chat showed only ``Needs input``. The approval itself reaches viewers as the canonical
+        # ``approval.request`` event that ``TurnRunner._approval_notify_sync`` registers.
+        return True
+
     async def send_exec_approval(self, **kwargs):
         # The existing callback owns registration in PendingControls. An ACK here
         # selects that rendering path without a plaintext fallback or a second waiter.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import shutil
 import sys
@@ -194,6 +195,9 @@ def _spawn_machine(run: Run, leg: dict, machine: dict, python: str) -> procs.Pro
     seed.seed_home(dirs, run.state["provider_port"])
     env = {**seed.isolated_env(dirs, get_hermes_home() / "tools"), "PYTHONPATH": machine["tree"],
            "HERMES_DASHBOARD_SESSION_TOKEN": machine["token"], "HERMES_DESKTOP_DEV_SERVER": leg["dev_server"]}
+    # A machine on another clock (e.g. a POSIX rule such as ``NPT-5:45``): scenarios about time zones.
+    if os.environ.get("DESKTOP_RIG_MACHINE_TZ"):
+        env["TZ"] = os.environ["DESKTOP_RIG_MACHINE_TZ"]
     tree, name = Path(machine["tree"]), f"{leg['name']}-{machine['id']}"
     run.spawn(f"{name}-gateway", [python, "-m", "hermes_cli.main", "gateway", "run", "--force"], env=env, cwd=tree)
     return run.spawn(f"{name}-serve", [python, "-m", "hermes_cli.main", "serve", "--isolated", "--skip-build",

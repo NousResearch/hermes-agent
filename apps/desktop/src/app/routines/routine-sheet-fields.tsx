@@ -19,7 +19,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { type CronJob, getOwnerCronClock } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { requestModelOptions } from '@/lib/model-options'
-import { agentClockZone, firstRunText, nextFirstRun, zoneClockText } from '@/lib/routine-first-run'
+import { agentClockZone, firstRunText, fixedOffsetMinutes, nextFirstRun, zoneClockText } from '@/lib/routine-first-run'
 import { $profiles } from '@/store/profile'
 
 import { cronModelChoiceValue, parseCronModelChoiceValue } from '../cron/cron-job-model'
@@ -272,10 +272,13 @@ function zoneNames(current: string): string[] {
 
 /** "New York" for America/New_York: the place a zone is named after ("UTC+9" for an offset zone). */
 export function zonePlace(zone: string): string {
-  const offset = /^Etc\/GMT([+-])(\d+)$/.exec(zone)
+  const offset = fixedOffsetMinutes(zone)
 
-  if (offset) {
-    return `UTC${offset[1] === '-' ? '+' : '-'}${offset[2]}`
+  if (offset !== null) {
+    const abs = Math.abs(offset)
+    const minutes = abs % 60
+
+    return `UTC${offset < 0 ? '-' : '+'}${Math.floor(abs / 60)}${minutes ? `:${String(minutes).padStart(2, '0')}` : ''}`
   }
 
   return (zone.split('/').pop() ?? zone).replace(/_/g, ' ')

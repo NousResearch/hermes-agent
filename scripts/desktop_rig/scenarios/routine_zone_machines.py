@@ -79,6 +79,24 @@ def _machine_pid(leg, label: str) -> int:
     return next(p["pid"] for p in state["procs"] if p["name"] == name)
 
 
+def _seed_same_id_locally(leg, job_id: str) -> bool:
+    """Copy `other`'s stored routine into This device's own jobs.json under the same id: two real
+    routines, one per machine, whose rows share a key in the window's list."""
+    run_dir = Path(leg.out_dir).parent
+    state = json.loads((run_dir / "state.json").read_text(encoding="utf-8-sig"))
+    other = next(m for m in state["machines"] if m["label"] == "other")
+    legs = run_dir / "legs" / leg.name
+    source = next((legs / "machines" / other["id"]).rglob("cron/jobs.json"))
+    targets = [p for p in legs.rglob("cron/jobs.json") if "machines" not in p.relative_to(legs).parts]
+    target = targets[0] if targets else legs / "home" / ".hermes" / "cron" / "jobs.json"
+    entry = next(j for j in json.loads(source.read_text(encoding="utf-8-sig"))["jobs"] if j["id"] == job_id)
+    doc = json.loads(target.read_text(encoding="utf-8-sig")) if target.exists() else {"jobs": []}
+    doc["jobs"] = [j for j in doc["jobs"] if j["id"] != job_id] + [{**entry, "name": entry["name"] + " (this device)"}]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    return True
+
+
 def _jobs_named(leg, needle: str) -> list:
     return _js(
         leg,
@@ -91,7 +109,7 @@ def _local_rows(leg) -> list:
     return _js(
         leg,
         "const s = await import('/src/store/cron.ts');"
-        " return s.$cronJobs.get().map(j => ({ id: j.id, enabled: j.enabled }))"
+        " return s.$cronJobs.get().map(j => ({ id: j.id, name: j.name, enabled: j.enabled }))"
         ".concat([{ awaiting: [...s.$cronJobsAwaitingRefresh.get()].length }])",
     )
 
@@ -153,6 +171,7 @@ def run(leg):
             " const actions = await import('/src/app/cron/cron-actions.ts');"
             " await actions.refreshCronJobs('all'); return job.id",
         )
+        leg.record("same_id_seeded", _seed_same_id_locally(leg, created))
         leg.wait_for(f"document.body.innerText.includes({json.dumps(name)})", 30, "the routine in the list")
         leg.eval(
             "(() => { const row = [...document.querySelectorAll('.routines-row')]"
@@ -177,6 +196,8 @@ def run(leg):
             os.kill(pid, signal.SIGCONT)
         time.sleep(5)
         local_after = _local_rows(leg)
+        leg.record("local_same_id_enabled", _js(
+            leg, f"const api = await import('/src/hermes.ts'); return (await api.getCronJob({json.dumps(created)})).enabled"))
         leg.record("local_rows_before_answer", local_before)
         leg.record("local_rows_after_answer", local_after)
         leg.record("local_unchanged", local_before == local_after)

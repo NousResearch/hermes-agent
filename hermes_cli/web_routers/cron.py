@@ -876,24 +876,30 @@ async def get_cron_delivery_targets(profile: Optional[str] = None):
 
 
 def _host_zone_key() -> str:
-    """The IANA name of this computer's own zone, or "" when the OS does not say (no ``TZ``, no
-    ``/etc/localtime`` link into a zoneinfo tree, e.g. Windows)."""
+    """The IANA name of this computer's own zone, or "" when the OS does not say. A set ``TZ``
+    decides alone: the process clock follows it, so a POSIX rule there (``NPT-5:45``) means no name,
+    never ``/etc/localtime``'s zone. Without ``TZ``: the ``/etc/localtime`` link into a zoneinfo tree
+    (none on e.g. Windows); the caller then reports only the current offset."""
     import os
     from zoneinfo import ZoneInfo
 
-    candidates = [os.environ.get("TZ", "").lstrip(":")]
-    try:
-        link = os.path.realpath("/etc/localtime")
-        if "zoneinfo/" in link:
-            candidates.append(link.split("zoneinfo/", 1)[1])
-    except OSError:
-        pass
+    tz_env = os.environ.get("TZ")
+    if tz_env is not None:
+        candidates = [tz_env.lstrip(":")]
+    else:
+        candidates = []
+        try:
+            link = os.path.realpath("/etc/localtime")
+            if "zoneinfo/" in link:
+                candidates.append(link.split("zoneinfo/", 1)[1])
+        except OSError:
+            pass
     for key in candidates:
-        if key and "/" in key:
+        if key:
             try:
                 ZoneInfo(key)
                 return key
-            except Exception:  # health: allow BLE001 -- an unknown TZ string just means no name
+            except Exception:  # health: allow BLE001 -- a POSIX rule or unknown TZ string just means no name
                 continue
     return ""
 

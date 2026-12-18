@@ -95,7 +95,44 @@ const LOCAL_CLOCK: WallClock = wallClock(ms => {
   return [at.getFullYear(), at.getMonth() + 1, at.getDate(), at.getHours(), at.getMinutes()]
 })
 
+/** A fixed UTC offset as a preview-only clock name, "UTC+05:45" / "UTC-03:30" (never saved on a routine). */
+const FIXED_OFFSET = /^UTC([+-])(\d{2}):(\d{2})$/
+const MAX_OFFSET_MINUTES = 18 * 60
+
+export function fixedOffsetZone(minutes: number): string {
+  const abs = Math.abs(minutes)
+
+  return `UTC${minutes < 0 ? '-' : '+'}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`
+}
+
+/** The offset a fixed-offset clock name stands for, or null for any other zone. */
+export function fixedOffsetMinutes(zone: string): null | number {
+  const match = FIXED_OFFSET.exec(zone)
+
+  if (!match) {
+    return null
+  }
+
+  const minutes = Number(match[2]) * 60 + Number(match[3])
+
+  return match[1] === '-' ? -minutes : minutes
+}
+
+function fixedReader(offset: number): WallReader {
+  return ms => {
+    const at = new Date(ms + offset * MINUTE_MS)
+
+    return [at.getUTCFullYear(), at.getUTCMonth() + 1, at.getUTCDate(), at.getUTCHours(), at.getUTCMinutes()]
+  }
+}
+
 function zoneReader(zone: string): WallReader {
+  const offset = fixedOffsetMinutes(zone)
+
+  if (offset !== null) {
+    return fixedReader(offset)
+  }
+
   const format = new Intl.DateTimeFormat('en-US', {
     day: 'numeric',
     hour: 'numeric',
@@ -275,22 +312,29 @@ export function agentClockZone(clock: null | undefined | { timezone: string; utc
     return ''
   }
 
-  if (clock.timezone && isKnownZone(clock.timezone)) {
+  // A real name carries the agent's clock changes too; an offset alone is only right until the next one.
+  if (clock.timezone && isKnownZone(clock.timezone) && !fixedOffsetMinutes(clock.timezone)) {
     return clock.timezone
   }
 
-  const hours = clock.utc_offset_minutes / 60
+  const minutes = clock.utc_offset_minutes
 
-  if (!Number.isInteger(hours) || Math.abs(hours) > 14) {
-    return ''
-  }
-
-  // Etc zones count the other way: UTC+9 is Etc/GMT-9.
-  return hours === 0 ? 'UTC' : `Etc/GMT${hours > 0 ? '-' : '+'}${Math.abs(hours)}`
+  return Number.isInteger(minutes) && Math.abs(minutes) <= MAX_OFFSET_MINUTES ? fixedOffsetZone(minutes) : ''
 }
 
 /** "9:00 AM" as `zone`'s clock reads `at` (the routine's own time, where it is pinned). */
 export function zoneClockText(at: Date, zone: string, locale: string): string {
+  const offset = fixedOffsetMinutes(zone)
+
+  if (offset !== null) {
+    // Shift the instant onto the offset's wall clock and read that on UTC.
+    return new Date(at.getTime() + offset * MINUTE_MS).toLocaleTimeString(locale, {
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZone: 'UTC'
+    })
+  }
+
   return at.toLocaleTimeString(locale, {
     hour: 'numeric',
     minute: '2-digit',

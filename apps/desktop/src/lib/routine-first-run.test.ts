@@ -170,8 +170,38 @@ describe("a routine that follows its agent's zone", () => {
 
     expect(named.at.toISOString()).toBe('2026-11-20T00:00:00.000Z')
     expect(offsetOnly.at.toISOString()).toBe('2026-11-20T00:00:00.000Z')
-    // A half-hour offset with no name, or an older gateway: nothing better than this device's clock.
-    expect(agentClockZone({ timezone: '', utc_offset_minutes: 330 })).toBe('')
+    // An older gateway (no clock route): nothing better than this device's clock.
     expect(agentClockZone(null)).toBe('')
+  })
+
+  it('keeps an unnamed half- or quarter-hour offset, either side of UTC, for the preview', () => {
+    const now = Date.parse('2026-11-19T10:10:00Z')
+    const at = (minutes: number) =>
+      nextFirstRun(
+        pick({ time: '09:00' }),
+        now,
+        agentClockZone({ timezone: '', utc_offset_minutes: minutes })
+      )!.at.toISOString()
+
+    expect(at(345)).toBe('2026-11-20T03:15:00.000Z') // UTC+5:45
+    expect(at(330)).toBe('2026-11-20T03:30:00.000Z') // UTC+5:30
+    expect(at(-210)).toBe('2026-11-19T12:30:00.000Z') // UTC-3:30, 09:00 still ahead today
+    expect(at(-570)).toBe('2026-11-19T18:30:00.000Z') // UTC-9:30
+    expect(agentClockZone({ timezone: '', utc_offset_minutes: -210 })).toBe('UTC-03:30')
+    expect(zoneClockText(new Date('2026-11-20T03:15:00Z'), 'UTC+05:45', 'en-US')).toBe('9:00 AM')
+    // A real name wins over its offset, so the agent's clock changes still count.
+    const summer = nextFirstRun(
+      pick({ time: '09:00' }),
+      Date.parse('2026-07-01T00:00:00Z'),
+      agentClockZone({ timezone: 'America/New_York', utc_offset_minutes: -300 })
+    )!
+    const winter = nextFirstRun(
+      pick({ time: '09:00' }),
+      Date.parse('2026-11-19T00:00:00Z'),
+      agentClockZone({ timezone: 'America/New_York', utc_offset_minutes: -300 })
+    )!
+
+    expect(summer.at.toISOString()).toBe('2026-07-01T13:00:00.000Z')
+    expect(winter.at.toISOString()).toBe('2026-11-19T14:00:00.000Z')
   })
 })

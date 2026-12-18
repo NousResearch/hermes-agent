@@ -8,21 +8,21 @@ import { AppWindow } from '@/lib/icons'
 import type { ComposerAttachment } from '@/store/composer'
 import { mcpAppContextRefText } from '@/store/mcp-app-panel'
 
-/** Edit the text a `context` chip will send. Saving empty text removes the chip. */
+import { useComposerScope } from './scope'
+
+/** Edit the text a `context` chip will send, in the composer that holds it.
+ *  Saving empty text removes the chip. */
 export function ContextChipDialog({
   attachment,
   onOpenChange,
-  onRemove,
-  onSave,
   open
 }: {
   attachment: ComposerAttachment
   onOpenChange: (open: boolean) => void
-  onRemove?: (id: string) => void
-  onSave: (next: ComposerAttachment) => void
   open: boolean
 }) {
   const { t } = useI18n()
+  const { attachments: scope } = useComposerScope()
   const [value, setValue] = useState(attachment.detail ?? '')
 
   useEffect(() => {
@@ -35,9 +35,9 @@ export function ContextChipDialog({
     const text = value.trim()
 
     if (!text) {
-      onRemove?.(attachment.id)
+      scope.remove(attachment.id)
     } else {
-      onSave({ ...attachment, detail: text, refText: mcpAppContextRefText(attachment.label, text) })
+      scope.update({ ...attachment, detail: text, refText: mcpAppContextRefText(attachment.label, text) })
     }
 
     onOpenChange(false)

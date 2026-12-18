@@ -27,7 +27,6 @@ import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
 
 import { ContextChipDialog } from './context-chip-dialog'
-import { useComposerScope } from './scope'
 
 export function AttachmentList({
   attachments,
@@ -138,16 +137,9 @@ function AttachmentPill({
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const { download, saving } = useImageDownload(lightboxSrc)
   const [editingContext, setEditingContext] = useState(false)
-  const { attachments: scope } = useComposerScope()
 
   async function openAttachment() {
     if (!canPreview) {
-      return
-    }
-
-    if (attachment.kind === 'context') {
-      setEditingContext(true)
-
       return
     }
 
@@ -238,7 +230,7 @@ function AttachmentPill({
             data-slot="composer-attachment"
             data-upload-error={hasUploadError ? '' : undefined}
             disabled={!canPreview}
-            onClick={() => void openAttachment()}
+            onClick={attachment.kind === 'context' ? () => setEditingContext(true) : () => void openAttachment()}
             type="button"
           >
             <AttachmentThumb attachment={attachment} />
@@ -272,13 +264,7 @@ function AttachmentPill({
         </div>
       </Tip>
       {attachment.kind === 'context' && (
-        <ContextChipDialog
-          attachment={attachment}
-          onOpenChange={setEditingContext}
-          onRemove={onRemove ?? (id => void scope.remove(id))}
-          onSave={next => void scope.update(next)}
-          open={editingContext}
-        />
+        <ContextChipDialog attachment={attachment} onOpenChange={setEditingContext} open={editingContext} />
       )}
       {lightboxSrc && (
         <ImageLightbox

@@ -1,55 +1,81 @@
-"""#143124 on real Windows ACLs: the elevated post-update repair stops at its budget.
+"""#143124 on real Windows ACLs: a budget that runs out leaves what Hermes needs to start usable.
 
-The repair granted every entry under the home before the update tail could finish, and every later
-launch re-entered it: on a 562k-entry home that was 30+ minutes before the gateway could start. Here
-the production step runs from this elevated runner over a real tree whose DACL grants only
-Administrators and SYSTEM (what an elevated run leaves behind), with the real pywin32 writer and a
-budget far shorter than the tree takes. It must stop, say so, and keep what it granted first.
+The elevated post-update repair stops at a time budget. The walk's order is the file system's, and on
+the reviewers' run it spent the budget in a cache before ``sessions`` and ``gateway-locks``; a
+SetKernelObjectSecurity grant does not propagate, so their existing entries stayed Administrators-only
+and the step still returned success. Here the production step runs from this elevated runner with the
+real pywin32 writer over a home carrying the reporters' Administrators-only DACL, the budget running
+out after as many grants as the essentials take (a stand-in clock: the grants and the ACLs are real).
+The same filtered-token child as ``test_hermes_dir_acl_windows.py`` then uses every essential.
 """
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
+from tests import test_hermes_dir_acl_windows as live
+
 pytestmark = pytest.mark.platforms("windows")
 
-
-def _sid() -> str:
-    row = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, check=True)
-    return row.stdout.strip().rsplit(",", 1)[-1].strip().strip('"')
+#: The home, its four dirs, and the entries directly in the essential ones (2 + 1 + 1).
+_ESSENTIAL_GRANTS = 9
 
 
-def _holds_user_ace(path) -> bool:
-    """Whether *path*'s own DACL names the current user, compared by SID."""
-    acl = subprocess.run(["powershell", "-NoProfile", "-Command",
-                          f"(Get-Acl -LiteralPath '{path}').Access | ForEach-Object "
-                          "{ $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }"],
-                         capture_output=True, text=True, check=True).stdout
-    return _sid() in acl.split()
-
-
-def test_elevated_repair_stops_at_its_budget_on_a_real_tree(tmp_path, monkeypatch, capsys):
-    from hermes_cli import update_windows_acl
-    from hermes_dir_acl import process_is_elevated
-
-    if not process_is_elevated():
-        pytest.skip("needs an elevated token: only an elevated update runs the repair, and only it may "
-                    "write the Administrators-only tree this test builds")
-    home = tmp_path / "home"
+@pytest.fixture()
+def stranded_home(tmp_path):
+    """A home carrying the reporters' SYSTEM + Administrators-only DACL (live.reporters_parent)."""
+    if not live._elevated():
+        pytest.skip("needs an elevated token to stand in for the elevated update")
+    home = tmp_path / "hermes"
     home.mkdir()
-    # The reporters' state: Administrators + SYSTEM only, nothing inherited, no entry for the user.
-    subprocess.run(["icacls", str(home), "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F",
-                    "*S-1-5-18:(OI)(CI)F"], capture_output=True, check=True)
-    for d in range(30):
-        sub = home / "cache" / f"d{d}"
+    subprocess.run(["icacls", str(home), *live._REPORTERS_DACL], check=True, capture_output=True)
+    yield home
+    subprocess.run(["icacls", str(home), "/reset", "/t", "/c", "/q"], check=False, capture_output=True)
+
+
+def test_budget_runs_out_after_the_essentials_are_usable(stranded_home, monkeypatch, capsys):
+    import hermes_dir_acl
+    from hermes_cli import update_windows_acl
+
+    home = stranded_home
+    for d in range(20):  # sorts last: the reviewers' walk took it first and the budget died there
+        sub = home / "zzz-cache" / f"d{d}"
         sub.mkdir(parents=True)
-        for f in range(200):
+        for f in range(50):
             (sub / f"f{f}.bin").write_bytes(b"x")
-    assert not _holds_user_ace(home), "precondition: the home starts without the user's ACE"
+    (home / "sessions" / "2026").mkdir(parents=True)
+    (home / "sessions" / "sessions.json").write_text("{}")
+    (home / "gateway-locks").mkdir()
+    (home / "gateway-locks" / "telegram-bot-token-x.lock").write_text("{}")
+    (home / "logs").mkdir()
+    (home / "logs" / "gateway.log").write_text("")
+    live._require_faithful_probe(home, home / "sessions" / "2026")
+    writes = []
+    real_write = hermes_dir_acl._grant_with_pywin32
+    monkeypatch.setattr(hermes_dir_acl, "_grant_with_pywin32",
+                        lambda *a, **k: writes.append(a[0]) or real_write(*a, **k))
+    monkeypatch.setattr(hermes_dir_acl, "time", SimpleNamespace(
+        monotonic=lambda: 0.0 if len(writes) < _ESSENTIAL_GRANTS else float("inf")))
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(update_windows_acl, "REPAIR_BUDGET_SECONDS", 0.1, raising=False)
 
-    update_windows_acl.repair_windows_home_acl(elevated=True)  # the owed step, a real elevated grant
+    update_windows_acl.repair_windows_home_acl(elevated=True)  # the owed step: deferred, not failed
 
-    err = capsys.readouterr().err
-    assert "stopped at its" in err, err
-    assert _holds_user_ace(home), "the grant written before the budget ran out must stay"
+    assert "stopped at its" in capsys.readouterr().err
+    after = live._child("""
+        def writable(path):
+            try:
+                with open(path, "a", encoding="utf-8") as handle:
+                    handle.write("")
+                return True
+            except PermissionError:
+                return False
+        home, = sys.argv[1:]
+        print(json.dumps({
+            "home": usable(home), "sessions": usable(home + "/sessions"),
+            "sessions/2026": usable(home + "/sessions/2026"),
+            "index": writable(home + "/sessions/sessions.json"),
+            "old lock": writable(home + "/gateway-locks/telegram-bot-token-x.lock"),
+            "log": writable(home + "/logs/gateway.log"),
+        }))
+    """, str(home))
+    assert all(after.values()), after

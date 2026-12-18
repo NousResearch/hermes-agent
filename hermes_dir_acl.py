@@ -189,10 +189,52 @@ def _grant_with_pywin32(path: Path, is_dir: bool, expected: str | None = None) -
         handle.Close()
 
 
+def filtered_token_unusable(paths: list[Path]) -> list[Path] | None:
+    """Which of *paths* this user's filtered (non-elevated) token could not read and write, by the
+    kernel's own ``AccessCheck`` against each entry's security descriptor. The token stands in for
+    UAC's filtered twin the way the Windows tests build it: Administrators deny-only, every
+    privilege but SeChangeNotify removed. None when it cannot be answered (no pywin32, any error)."""
+    try:
+        import ntsecuritycon as con
+        import win32api
+        import win32file
+        import win32security
+    except ImportError:
+        return None
+    info = win32security.OWNER_SECURITY_INFORMATION | win32security.GROUP_SECURITY_INFORMATION \
+        | win32security.DACL_SECURITY_INFORMATION
+    want = con.FILE_GENERIC_READ | con.FILE_GENERIC_WRITE
+    mapping = (con.FILE_GENERIC_READ, con.FILE_GENERIC_WRITE, con.FILE_GENERIC_EXECUTE, con.FILE_ALL_ACCESS)
+    try:
+        process = win32security.OpenProcessToken(
+            win32api.GetCurrentProcess(), win32security.TOKEN_DUPLICATE | win32security.TOKEN_QUERY)
+        admins = win32security.ConvertStringSidToSid("S-1-5-32-544")
+        restricted = win32security.CreateRestrictedToken(
+            process, win32security.DISABLE_MAX_PRIVILEGE, [(admins, 0)], None, None)
+        token = win32security.DuplicateToken(restricted, win32security.SecurityIdentification)
+        unusable = []
+        for path in paths:
+            handle = win32file.CreateFile(str(path), _READ_CONTROL, _FILE_SHARE_ALL, None, _OPEN_EXISTING,
+                                          _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT, None)
+            try:
+                descriptor = win32security.GetKernelObjectSecurity(handle, info)
+            finally:
+                handle.Close()
+            # The pair is the access status and the granted mask: a refusal is (0, 0), a grant
+            # carries the mask, so its larger value decides without relying on the pair's order.
+            first, second = win32security.AccessCheck(descriptor, token, want, mapping)[:2]
+            if max(first, second) & want != want:
+                unusable.append(path)
+        return unusable
+    except Exception as exc:  # health: allow BLE001 -- pywintypes.error is not an OSError; unknown, not unusable
+        log.debug("Could not check the filtered token's access: %s", exc)
+        return None
+
+
 @functools.lru_cache(maxsize=1)
 def _whoami_sid() -> str:
     whoami = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
-                            check=True, encoding="utf-8", errors="replace", timeout=30)
+                            check=True, encoding="utf-8", errors="replace", timeout=_bounded_timeout(30))
     sid = whoami.stdout.strip().rsplit(",", 1)[-1].strip().strip('"')
     if not sid.upper().startswith("S-1-"):
         raise OSError(f"could not resolve the current user SID from whoami: {whoami.stdout!r}")
@@ -226,7 +268,7 @@ def _grant_with_icacls(path: Path, is_dir: bool, expected: str | None = None,
     # one; this covers a swap between that check and icacls opening the path). Without pywin32 there
     # is no handle to pin, so *expected* cannot be re-checked here.
     subprocess.run(["icacls", str(path), "/grant", ace, "/Q", "/L"], capture_output=True,
-                   check=True, timeout=60)
+                   check=True, timeout=_bounded_timeout(60))
 
 
 def _hard_linked_file(path: Path) -> bool:
@@ -347,29 +389,103 @@ def iter_tree_without_reparse_points(root: str | Path, skipped: list[Path]) -> I
         skipped.append(root)
         return
     stack = [root]
+    deadline = _walk_deadline.get()
     while stack:
         directory = stack.pop()
         yield directory, True
         try:
-            with os.scandir(directory) as entries:
-                children = [Path(entry.path) for entry in entries]
+            listing = os.scandir(directory)
         except OSError:
             continue
-        deadline = _walk_deadline.get()
-        for child in sorted(children):
-            if _past(deadline):  # a huge directory (of links) must not outlive the repair's budget
-                raise AclGrantDeferred(0, skipped, [])
-            if is_reparse_point(child):
-                skipped.append(child)
-            elif child.is_dir():
-                stack.append(child)
-            else:
-                yield child, False
+        with listing:
+            # One entry at a time, never a whole directory listed and sorted first: a directory of
+            # 100k links must not outlive the repair's budget before its first deadline check.
+            while True:
+                if _past(deadline):
+                    raise AclGrantDeferred(0, skipped, [])
+                try:
+                    child = Path(next(listing).path)
+                except StopIteration:
+                    break
+                except OSError:
+                    break
+                if is_reparse_point(child):
+                    skipped.append(child)
+                elif child.is_dir():
+                    stack.append(child)
+                else:
+                    yield child, False
+
+
+def _bounded_timeout(default: float) -> float:
+    """*default* clamped to what is left of the tree grant's deadline (a subprocess wait must not
+    outlive the budget either); raises :class:`AclGrantDeferred` once nothing is left."""
+    deadline = _walk_deadline.get()
+    if deadline is None:
+        return default
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise AclGrantDeferred(0, [], [])
+    return min(default, left)
+
+
+#: Bound on the working set :func:`grant_tree_user_access` grants before the bulk walk.
+_WORKING_SET_CAP = 5_000
+
+
+def working_set(root: Path, names: tuple[str, ...]) -> list[tuple[Path, bool]]:
+    """*root*, every entry directly in it, and every entry directly in each dir *names* lists
+    under it, never a link and at most :data:`_WORKING_SET_CAP` entries: the bounded set a
+    non-elevated Hermes needs to start, granted (and checked) before the bulk walk."""
+    entries: list[tuple[Path, bool]] = [(root, True)]
+
+    def add_children(directory: Path) -> None:
+        try:
+            with os.scandir(directory) as listing:
+                for entry in listing:
+                    if len(entries) >= _WORKING_SET_CAP:
+                        return
+                    child = Path(entry.path)
+                    if not is_reparse_point(child):
+                        entries.append((child, child.is_dir()))
+        except OSError:
+            pass
+
+    add_children(root)
+    for name in names:
+        directory = root / name
+        if directory.is_dir() and not is_reparse_point(directory):
+            add_children(directory)
+    return entries
+
+
+def _grant_working_set(root: Path, real_root: str, names: tuple[str, ...],
+                       deadline: float | None) -> tuple[list[Path], set[Path]]:
+    """Grant :func:`working_set` first; return ``(left, done)``: the entries it left ungranted
+    (failed, or not reached by *deadline*) and the ones it granted, which the bulk walk then skips.
+    A link is refused and skipped, as in the bulk walk."""
+    entries = working_set(root, names)
+    left: list[Path] = []
+    done: set[Path] = set()
+    for index, (path, is_dir) in enumerate(entries):
+        try:
+            if _past(deadline):
+                raise AclGrantDeferred(0, [], [])
+            _grant(path, is_dir, os.path.join(real_root, *path.relative_to(root).parts))
+        except ReparsePointRefused:
+            continue
+        except AclGrantDeferred:
+            return left + [p for p, _ in entries[index:]], done
+        except Exception:  # health: allow BLE001 -- pywintypes.error is not an OSError; reported as left
+            left.append(path)
+        else:
+            done.add(path)
+    return left, done
 
 
 def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
                            elevated: bool | None = None,
-                           deadline: float | None = None, progress=None,
+                           deadline: float | None = None, progress=None, first: tuple[str, ...] = (),
                            ) -> tuple[int, list[Path], list[tuple[Path, str]]]:
     """Recursive :func:`grant_user_access` (the elevated post-update repair): grant the token's user
     full control on *root* and every directory and file under it, inheriting on directories.
@@ -388,6 +504,11 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     *progress*, when given, is called as ``(granted, skipped, failed)`` every
     ``_TREE_GRANT_PROGRESS_EVERY`` grants so a long repair can say it is moving.
 
+    *first* names the dirs whose direct entries, with *root* and its own direct entries, are granted
+    before the bulk walk (:func:`working_set`): the walk's order is the file system's, so without it
+    a deadline could expire in a cache while ``sessions`` or ``gateway-locks`` stayed unusable. A
+    deferral then carries the working-set entries left ungranted as ``essentials``.
+
     Returns ``(granted, skipped, failed)``: *skipped* are the reparse points (and hard-linked files)
     that were neither granted nor entered, *failed* the ``(path, reason)`` grants that raised. A
     no-op ``(0, [], [])`` off Windows or when not elevated (*elevated* defaults to the probe)."""
@@ -401,21 +522,31 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     # first entry, the icacls fallback materialises the rest of the same walk.
     walk = iter_tree_without_reparse_points(root, skipped)
     token = _walk_deadline.set(deadline)
+    essentials: list[Path] = []
+    done: set[Path] = set()
     try:
-        granted, skipped, failed = _grant_entries_streaming(
-            root, real_root, walk, skipped, deadline=deadline, progress=progress)
-    except _NativeWriterMissing as missing:
-        # The icacls fallback writes with propagation and refuses a dir holding a link, so it
-        # still needs the whole-tree link map one materialised walk provides. That walk is the
-        # first thing a large home pays for, so it is bounded like the grants are (the walk
-        # itself stops at the deadline): running out of budget here defers the repair with
-        # nothing granted instead of materialising every entry past the deadline -- the wedged
-        # launch #143124 reported.
-        entries = [missing.entry, *walk]
-        granted, skipped, failed = _grant_entries(root, real_root, entries, skipped,
-                                                  deadline=deadline, progress=progress)
+        if first:
+            essentials, done = _grant_working_set(root, real_root, first, deadline)
+            walk = (entry for entry in walk if entry[0] not in done)
+        try:
+            granted, skipped, failed = _grant_entries_streaming(
+                root, real_root, walk, skipped, deadline=deadline, progress=progress)
+        except _NativeWriterMissing as missing:
+            # The icacls fallback writes with propagation and refuses a dir holding a link, so it
+            # still needs the whole-tree link map one materialised walk provides. That walk is the
+            # first thing a large home pays for, so it is bounded like the grants are (the walk
+            # itself stops at the deadline): running out of budget here defers the repair with
+            # nothing granted instead of materialising every entry past the deadline -- the wedged
+            # launch #143124 reported.
+            entries = [missing.entry, *walk]
+            granted, skipped, failed = _grant_entries(root, real_root, entries, skipped,
+                                                      deadline=deadline, progress=progress)
+    except AclGrantDeferred as deferred:
+        deferred.essentials, deferred.granted = essentials, deferred.granted + len(done)
+        raise
     finally:
         _walk_deadline.reset(token)
+    granted += len(done)
     if skipped:
         log.warning("Elevated ACL repair skipped %d junction/symlink/hard-link entr%s under %s (never "
                     "granted through): %s", len(skipped), "y" if len(skipped) == 1 else "ies", root,
@@ -445,6 +576,7 @@ class AclGrantDeferred(RuntimeError):
         self.granted = granted
         self.skipped = skipped
         self.failed = failed
+        self.essentials: list[Path] = []  # working-set entries left ungranted (grant_tree_user_access)
 
 
 class _NativeWriterMissing(Exception):
@@ -507,6 +639,8 @@ def _grant_each(root: Path, real_root: str, entries, skipped: list[Path], grant,
             skipped.append(path)
         except _NativeWriterMissing:
             raise
+        except AclGrantDeferred:  # a clamped subprocess wait, or a subtree check, hit the deadline
+            raise AclGrantDeferred(granted, skipped, failed) from None
         except Exception as exc:  # health: allow BLE001 -- pywintypes.error is not an OSError; keep going like /C
             failed.append((path, str(exc) or type(exc).__name__))
         else:
@@ -515,10 +649,13 @@ def _grant_each(root: Path, real_root: str, entries, skipped: list[Path], grant,
                 progress(granted, skipped, failed)
 
 
-def _link_ancestor_dirs(root: Path, linked: set[Path]) -> set[Path]:
-    """Every ancestor of *linked* that sits inside *root*, computed once per branch."""
+def _link_ancestor_dirs(root: Path, linked: set[Path], deadline: float | None = None) -> set[Path]:
+    """Every ancestor of *linked* that sits inside *root*, computed once per branch; stops at
+    *deadline* like every other stage of the tree grant."""
     holds_link: set[Path] = set()
-    for link in linked - {root}:
+    for count, link in enumerate(linked - {root}):
+        if not count % 256 and _past(deadline):
+            raise AclGrantDeferred(0, [], [])
         if not link.is_relative_to(root):
             continue
         for parent in link.parents:
@@ -543,7 +680,7 @@ def _grant_entries(root: Path, real_root: str, entries: list[tuple[Path, bool]],
             raise AclGrantDeferred(0, skipped, [])
         if not is_dir and _hard_linked_file(path):
             linked.add(path)
-    holds_link = _link_ancestor_dirs(root, linked)
+    holds_link = _link_ancestor_dirs(root, linked, deadline)
     if root in skipped:
         holds_link.add(root)
 

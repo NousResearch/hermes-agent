@@ -804,6 +804,8 @@ def build_session_key(
 # connector's tenant id need not follow that convention — hence the two-way test below.
 _SLACK_WORKSPACE_ID_RE = re.compile(r"^[TE][A-Z0-9]{2,}$")
 _SLACK_CHAT_ID_RE = re.compile(r"^[CDG][A-Z0-9]{2,}$")
+# A Slack channel thread is keyed ``group`` + its ``thread_ts`` (``1700000000.000100``); a user id never has that shape.
+_SLACK_THREAD_TS_RE = re.compile(r"^\d+\.\d+$")
 
 
 def _slack_chat_slot(parts: list[str]) -> int:
@@ -831,8 +833,9 @@ def parse_session_key(session_key: str) -> Optional[dict]:
     ``parts[4]`` was the chat id reported the WORKSPACE as the chat and every Slack completion
     targeted a chat that does not exist (#141356). For group/channel sessions the suffix after the
     chat id may be a user_id, not a thread_id, so ``thread_id`` is reported only for ``dm`` and
-    ``thread`` chat types. Named profiles are reported as ``profile``; ``main`` keys keep their
-    historical shape exactly (no ``profile`` key) so equality assertions on parsed dicts stay stable.
+    ``thread`` chat types, and for a Slack group whose suffix is a ``thread_ts``. Named profiles
+    are reported as ``profile``; ``main`` keys keep their historical shape exactly (no ``profile``
+    key) so equality assertions on parsed dicts stay stable.
     """
     # Named-profile ids never contain ``:``, so the namespace slot is unambiguous.
     from hermes_constants import PROFILE_ID_RE
@@ -850,7 +853,10 @@ def parse_session_key(session_key: str) -> Optional[dict]:
         result["scope_id"] = parts[4]
     if parts[1] != "main":
         result["profile"] = profile_from_session_key_namespace(parts[1])
-    if len(parts) > chat_at + 1 and parts[3] in {"dm", "thread"}:
+    if len(parts) > chat_at + 1 and (
+        parts[3] in {"dm", "thread"}
+        or (parts[2] == Platform.SLACK.value and _SLACK_THREAD_TS_RE.match(parts[chat_at + 1]))
+    ):
         result["thread_id"] = parts[chat_at + 1]
     return result
 

@@ -556,6 +556,57 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
         self.assertIn("42", after["output"])
         self.assertEqual(leftover, [])
 
+    def test_dispatch_and_schema_retry_reach_each_siblings_own_kernel(self):
+        """The real dispatch and schema-retry callers, not the identity helper, must key each sibling's kernel.
+
+        Two siblings of one batch share ``_delegation_id`` and run back to back with no teardown between them. Each
+        child's session id rotates before its schema retry, so the retry turn must reach the kernel its first turn
+        built, and the second sibling must start from its own empty kernel."""
+        from types import SimpleNamespace
+
+        from agent.subagents.child_run import _ChildRun, _validate_child_output_schema
+
+        schema = {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}
+        seen: dict[str, list[str]] = {}
+        runs = []
+
+        def sibling(name, value):
+            child = SimpleNamespace(
+                session_id=name, _delegation_id="batch", close=lambda: None, _delegate_output_schema=schema,
+            )
+
+            def run_conversation(**kwargs):
+                retry = "conversation_history" in kwargs
+                code = 'print(globals().get("v", "empty"))' + ("" if retry else f"; v = {value}")
+                cell = self._run_as("conv", code, task_id=name)
+                self.assertEqual(cell["status"], "success", cell)
+                seen.setdefault(name, []).append(cell["output"].strip())
+                # The first answer misses the schema, forcing exactly one retry turn.
+                return {"final_response": '{"ok": true}' if retry else "{}", "messages": []}
+
+            child.run_conversation = run_conversation
+            run = _ChildRun(
+                child=child, parent_agent=None, task_index=0, goal="test", subagent_id=None,
+                child_progress_cb=None, child_task_id=name,
+            )
+            runs.append(run)
+            result, error, _ = run.await_child()
+            assert error is None and result is not None, error
+            child.session_id = f"{name}-rotated"
+            outcome = _validate_child_output_schema(child, result, 0, name, None)
+            self.assertEqual((outcome.valid, outcome.retries), (True, 1))
+
+        with _kernel_config():
+            try:
+                sibling("left", 41)
+                sibling("right", 17)
+            finally:
+                for run in runs:
+                    run.close_resources()
+            leftover = [k.owner for k in _KERNELS.values() if "::child::" in k.owner]
+        self.assertEqual(seen, {"left": ["empty", "41"], "right": ["empty", "17"]})
+        self.assertEqual(leftover, [])
+
     def test_session_clear_disposes_the_owners_kernels(self):
         from approval.gate import clear_session
 

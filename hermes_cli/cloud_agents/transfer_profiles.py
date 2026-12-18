@@ -24,7 +24,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from hermes_cli.cloud_agents.transfer import (
     _POLL_FAILURES, _POLL_S, AgentDashboard, Progress, TransferError, _final, _retry, copy_archive, wait_reachable)
-from hermes_cli.profile_transfer import LocalProfile, suggest_name, valid_name
+from hermes_cli.profile_transfer import LocalProfile, run_id_for, suggest_name, valid_name
 
 _DEFAULT = {"profile": "default"}
 
@@ -129,7 +129,8 @@ def wait_for_run(dashboard: AgentDashboard, action_id: str, progress: Progress, 
 
 def _result(action_id: str, status: dict[str, Any], choices: list[Choice]) -> ProfilesResult:
     result = status.get("result") or {}
-    created = tuple(str(item.get("name")) for item in result.get("created") or [] if isinstance(item, dict))
+    created = tuple(str(item.get("name")) for item in result.get("created") or []
+                    if isinstance(item, dict) and not item.get("pending"))
     failed = tuple((str(item.get("name")), str(item.get("error"))) for item in result.get("failed") or []
                    if isinstance(item, dict))
     signins = {c.name: c.profile.sign_ins for c in choices if c.name in created and c.profile.sign_ins}
@@ -150,12 +151,24 @@ def transfer(dashboard: AgentDashboard, name: str, choices: list[Choice], progre
         size, upload_id = copy_archive(dashboard, archive, on_fraction, sleep=sleep)
     finally:
         archive.unlink(missing_ok=True)  # it holds the agents' API keys; the cloud machine has it now
-    body = {"size": size, "upload_id": upload_id, "request_key": secrets.token_hex(16),
+    # The key is minted here, so the run's id (and its Undo) is known even when no reply comes back.
+    request_key = secrets.token_hex(16)
+    action_id = run_id_for(request_key)
+    body = {"size": size, "upload_id": upload_id, "request_key": request_key,
             "profiles": [{"archive_root": c.profile.name, "name": c.name} for c in choices]}
     progress(f"Adding the agents on {name} ...")
-    started = _retry(lambda: dashboard.call("POST", "/api/ops/transfer/profiles", params=_DEFAULT, json=body), sleep)
-    action_id = str(started["action_id"])
-    return _result(action_id, wait_for_run(dashboard, action_id, progress, sleep=sleep), choices)
+    started = None
+    try:
+        started = _retry(lambda: dashboard.call("POST", "/api/ops/transfer/profiles", params=_DEFAULT, json=body),
+                         sleep)
+        action_id = str(started.get("action_id") or action_id)
+        status = wait_for_run(dashboard, action_id, progress, sleep=sleep)
+    except TransferError as exc:
+        if started is None and _final(exc):
+            raise  # refused (a name, an import running): that answer comes on every attempt, nothing started
+        # The run may have started: its id stays known, so the report still offers its Undo.
+        return ProfilesResult(action_id, (), (), error=f"{exc} It may still have added agents.")
+    return _result(action_id, status, choices)
 
 
 def undo(dashboard: AgentDashboard, action_id: str) -> dict[str, Any]:

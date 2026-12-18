@@ -82,7 +82,40 @@ def _taken(canon: str) -> NameTaken:
     return NameTaken(f"This machine already has an agent called {canon}; nothing was written for it.")
 
 
+def _plugin_bots_off(home: Path, cfg: dict[str, Any]) -> list[str]:
+    """Switch off, in *cfg*, every platform plugin the profile carries in its own ``plugins/`` and
+    enables. Such a platform's id and token names live only in its code, which is never run here,
+    so its ``platforms.<id>`` switch cannot be written: the plugin itself is listed in
+    ``plugins.disabled`` (and dropped from ``plugins.enabled``), so it does not load and its bot
+    cannot start until it is enabled again there. Manifests are read, nothing is imported."""
+    from hermes_cli.plugin_identity import keyed_identity, plugin_listed
+    from hermes_cli.plugins_discovery import scan_directory
+    from hermes_cli.plugins_manifest import manifest_key
+    raw = cfg.get("plugins")
+    section: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    listed, denied = section.get("enabled"), section.get("disabled")
+    enabled = [e for e in listed if isinstance(e, str)] if isinstance(listed, list) else []
+    disabled = list(denied) if isinstance(denied, list) else []
+    manifests = scan_directory(home / "plugins", "user")
+    keys = frozenset(manifest_key(m) for m in manifests)
+    off: list[str] = []
+    for manifest in manifests:
+        names = keyed_identity(manifest_key(manifest), manifest.name, keys)
+        if manifest.kind != "platform" or not plugin_listed(names, enabled):
+            continue
+        enabled = [entry for entry in enabled if entry not in names]
+        if not plugin_listed(names, disabled):
+            disabled.append(manifest_key(manifest))
+        off.append(manifest.name)
+    if off:
+        cfg["plugins"] = {**section, "enabled": enabled, "disabled": disabled}
+    return off
+
+
 def _bots_off(home: Path) -> list[str]:
+    """Every messaging bot of the profile switched off: the built-in and registered platforms by
+    their ``platforms.<id>.enabled: false`` switch (the keep-host policy), and the platform plugins
+    only this profile carries by disabling the plugin (:func:`_plugin_bots_off`)."""
     from hermes_cli.backup_keep_host.messaging import messaging_off
     from hermes_cli.backup_keep_host.policy import _legacy_flags
     from hermes_cli.config import atomic_config_replace
@@ -94,6 +127,8 @@ def _bots_off(home: Path) -> list[str]:
     env = (home / ".env").read_bytes() if (home / ".env").is_file() else b""
     legacy = (home / "gateway.json").read_bytes() if (home / "gateway.json").is_file() else b""
     out, off = messaging_off(cfg, env, legacy=_legacy_flags(legacy) if legacy else None)
+    plugins_off = _plugin_bots_off(home, out)
+    off = [*off, *(name for name in plugins_off if name not in off)]
     if off:
         atomic_config_replace(config, out)
     return off
@@ -210,8 +245,12 @@ def _own_chats(staged: Path, source: str, canon: str) -> None:
         store.close()
 
 
-def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, log: Log, run_id: str = "") -> None:
-    """Add the transfer's agent *root* here as profile *name* (see the module docstring)."""
+def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, log: Log, run_id: str = "",
+                persist: Optional[Callable[[Received], None]] = None) -> None:
+    """Add the transfer's agent *root* here as profile *name* (see the module docstring). Its entry
+    (name and marker token, ``pending``) is in *result* and *persist*ed BEFORE it is published, so
+    an Undo after this process dies mid-publish still finds it; it loses ``pending`` once published,
+    and is dropped again when publishing fails (nothing was written)."""
     from hermes_cli import profiles
     from hermes_cli.gateway_multiplex_served import notify_multiplexer_profiles_changed
     from hermes_cli.profile_provision import _create_lock
@@ -234,11 +273,19 @@ def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, 
         _own_chats(staged, root, canon)
         token = secrets.token_hex(16)
         (staged / MARKER).write_text(f"{run_id}:{token}", encoding="utf-8")
-        publish_new(staged, profile_dir, lambda: _taken(canon))  # the name check that counts
+        entry: dict[str, Any] = {"root": root, "name": canon, "token": token, "identity": None, "pending": True}
+        result.created.append(entry)
+        try:
+            if persist is not None:
+                persist(result)
+            publish_new(staged, profile_dir, lambda: _taken(canon))  # the name check that counts
+        except BaseException:
+            result.created.remove(entry)
+            raise
     clear_named_profile_deleted(profile_dir)
     identity = profile_dir.stat()
-    result.created.append({"root": root, "name": canon, "token": token,
-                           "identity": [identity.st_dev, identity.st_ino]})
+    entry["identity"] = [identity.st_dev, identity.st_ino]
+    del entry["pending"]
     if off:
         result.messaging_off[canon] = off
     if paused:
@@ -272,7 +319,7 @@ def receive_profiles(archive: Path, wanted: list[tuple[str, str]], log: Log, *,
             try:
                 if root not in roots:
                     raise ValueError(f"The transfer holds no agent {root}.")
-                receive_one(outer, root, name, result, log, run_id)
+                receive_one(outer, root, name, result, log, run_id, on_change)
             except Exception as exc:  # health: allow BLE001 -- one agent's failure (a malformed config.yaml too) stays its own; logged
                 if not isinstance(exc, (OSError, ValueError, KeyError, tarfile.TarError)):
                     _log.exception("Adding transferred agent %s failed", name)
@@ -285,15 +332,19 @@ def receive_profiles(archive: Path, wanted: list[tuple[str, str]], log: Log, *,
 
 def _created_by(profile_dir: Path, run_id: str, entry: dict[str, Any]) -> bool:
     """The profile at *profile_dir* is the very one run *run_id* created (*entry*, its record): the
-    marker holds that run's token and the directory is the one it published, not a copy."""
+    marker holds that run's token and the directory is the one it published, not a copy. An entry
+    recorded just before publishing (the run stopped before it noted the directory) is matched by
+    its marker alone: the token is secret to this run, and clone, export and packing leave it out."""
     try:
         marker = (profile_dir / MARKER).read_text(encoding="utf-8-sig").strip()
         identity = profile_dir.stat()
     except OSError:
         return False
     token = str(entry.get("token") or "")
-    return bool(token) and marker == f"{run_id}:{token}" and \
-        [identity.st_dev, identity.st_ino] == list(entry.get("identity") or [])
+    if not token or marker != f"{run_id}:{token}":
+        return False
+    recorded = entry.get("identity")
+    return recorded is None or [identity.st_dev, identity.st_ino] == list(recorded)
 
 
 def remove_profiles(created: list[dict[str, Any]], log: Log, run_id: str = "") -> tuple[list[str], list[dict[str, str]]]:

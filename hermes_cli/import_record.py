@@ -182,6 +182,12 @@ def _begin(home: Path, keep_host: bool) -> bool:
                 # orphan, even if a replacement dashboard already retried the same key.
                 entry = find(home, action_id)
                 return entry is not None and entry.pid == pid and entry.live()
+            # A direct CLI import takes the same one-at-a-time reservation the dashboard's do: never
+            # while another import, or a copy of agents the dashboard runs itself, is still running.
+            busy = running(home)
+            if busy is not None:
+                print("Another import is still running on this agent; nothing was restored.", file=sys.stderr)
+                return False
             entry = ImportEntry(None, pid, get_process_start_time(pid), keep_host)
             _write(home, [*read_record(home), entry])
     except OSError as exc:
@@ -226,7 +232,8 @@ def run_recorded_import(args) -> Optional[int]:
     from hermes_cli.backup import run_import  # backup imports this module (through backup_keep_host)
     home = get_hermes_home()
     if not _begin(home, bool(getattr(args, "keep_host", False))):
-        print("Import not registered by the dashboard; nothing was restored.", file=sys.stderr)
+        if os.environ.get("HERMES_ACTION_ID"):
+            print("Import not registered by the dashboard; nothing was restored.", file=sys.stderr)
         return 1
     code = 1
     try:

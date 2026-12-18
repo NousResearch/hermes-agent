@@ -128,7 +128,7 @@ interface RunStatus {
   interrupted?: boolean
   lines?: string[]
   result?: {
-    created?: { name: string }[]
+    created?: { name: string; pending?: boolean }[]
     failed?: { error: string; name: string }[]
     messaging_off?: Record<string, string[]>
     routines_paused?: Record<string, number>
@@ -175,9 +175,24 @@ async function waitForRun(
   }
 }
 
+/** The id a cloud machine gives the copy started with `requestKey` (`import_ops._action_id` for its
+ *  default home): a client that minted the key knows the run, and its Undo, with no reply. */
+export async function runIdFor(requestKey: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`default\u0000${requestKey}`))
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 32)
+}
+
 export interface AgentsTransferOptions {
   /** The run's id once the cloud machine accepted it: what Undo removes. */
   onAccepted?: (actionId: string) => void
+  /** Before the start is sent: its request key and the run id it gets, kept so a retry after a
+   *  lost reply reuses the key (the cloud machine answers with that run) and Undo finds the run
+   *  by it (`runIdFor`). */
+  onPending?: (requestKey: string) => void
+  /** A key an earlier attempt sent and never heard back about. */
+  requestKey?: string
   /** Honoured until the cloud machine accepts the run. */
   signal?: AbortSignal
   timing?: TransferTiming
@@ -192,7 +207,7 @@ export async function transferAgents(
   target: TransferEndpoint,
   choices: AgentChoice[],
   onProgress: (progress: TransferProgress) => void,
-  { onAccepted, signal, timing = realTiming }: AgentsTransferOptions = {}
+  { onAccepted, onPending, requestKey = randomUuid(), signal, timing = realTiming }: AgentsTransferOptions = {}
 ): Promise<AgentsResult> {
   signal?.throwIfAborted()
   await cloudAgentNames(request, target)
@@ -220,11 +235,12 @@ export async function transferAgents(
   onProgress({ phase: 'restore' })
   const body = {
     profiles: choices.map(choice => ({ archive_root: choice.agent.name, name: choice.name.trim() })),
-    request_key: randomUuid(),
+    request_key: requestKey,
     size: uploaded.size,
     upload_id: uploaded.uploadId
   }
   // A request key: a retry after a lost reply answers with the run it already started.
+  onPending?.(requestKey)
   let started: { action_id: string } | undefined
   for (let attempt = 0; !started; attempt += 1) {
     try {
@@ -238,7 +254,7 @@ export async function transferAgents(
   }
   onAccepted?.(started.action_id)
   const done = await waitForRun(request, target, started.action_id, line => onProgress({ line, phase: 'restore' }), timing)
-  const created = (done.result?.created ?? []).map(row => row.name)
+  const created = (done.result?.created ?? []).filter(row => !row.pending).map(row => row.name)
   const signIns: Record<string, string[]> = {}
   for (const choice of choices) {
     const providers = pack.profiles.find(row => row.name === choice.agent.name)?.sign_ins ?? []
@@ -256,13 +272,18 @@ export async function transferAgents(
   }
 }
 
-/** Remove exactly the agents the run `actionId` created on the cloud machine. */
+/** Remove exactly the agents the run `actionId` created on the cloud machine. A run the machine has
+ *  no record of (a start that never arrived) added nothing: there is nothing to undo. */
 export async function undoAgentsTransfer(request: TransferRequestFn, target: TransferEndpoint, actionId: string) {
-  const done = await request<{ failed?: { error: string; name: string }[]; ok: boolean }>(target, {
-    body: { action_id: actionId },
-    method: 'POST',
-    path: '/api/ops/transfer/profiles/undo'
-  })
+  let done: { failed?: { error: string; name: string }[]; ok: boolean }
+  try {
+    done = await request(target, { body: { action_id: actionId }, method: 'POST', path: '/api/ops/transfer/profiles/undo' })
+  } catch (error) {
+    if (/^404:.*unknown_action/s.test(String(error instanceof Error ? error.message : error))) {
+      return
+    }
+    throw error
+  }
   if (!done.ok) {
     throw new Error((done.failed ?? []).map(row => `${row.name}: ${row.error}`).join('\n') || 'Undo did not finish.')
   }

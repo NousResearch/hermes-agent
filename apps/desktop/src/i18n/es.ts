@@ -2494,6 +2494,7 @@ export const esOverrides = {
       allowAccessTitle: 'Permitir el acceso a tus máquinas de Hermes Cloud',
       allowAccessHelp: 'Ya iniciaste sesión en Nous Portal. Permite una vez que este Hermes abra tus máquinas de Hermes Cloud y aparecerán aquí.',
       allowAccess: 'Permitir el acceso a tus máquinas de Hermes Cloud',
+      newAgentTitle: 'Nueva máquina en la nube',
       pitchTitle: '¿Por qué pasar a Hermes Cloud?',
       pitchPoints: [
         'Siempre activo: tus agentes siguen trabajando, respondiendo y ejecutando rutinas cuando este equipo está en reposo o apagado.',

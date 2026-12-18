@@ -1496,6 +1496,7 @@ export const jaOverrides = {
       allowAccessTitle: 'Hermes Cloud マシンへのアクセスを許可',
       allowAccessHelp: 'Nous Portal にはサインイン済みです。この Hermes が Hermes Cloud マシンを開くことを一度許可すると、ここに表示されます。',
       allowAccess: 'Hermes Cloud マシンへのアクセスを許可',
+      newAgentTitle: '新しいクラウドマシン',
       pitchTitle: 'Hermes Cloud に移す理由',
       pitchPoints: [
         '常に稼働：このコンピューターがスリープ中や電源オフでも、エージェントは作業し、返信し、ルーチンを実行し続けます。',

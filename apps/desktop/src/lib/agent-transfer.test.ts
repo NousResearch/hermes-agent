@@ -38,6 +38,7 @@ import {
   TransferTargetChanged,
   undoTransfer
 } from './agent-transfer'
+import { runIdFor } from './agent-transfer-profiles'
 
 const SOURCE: TransferEndpoint = { connectionId: null, profile: 'coder' }
 const TARGET = cloudEndpoint('cloud-1')
@@ -287,6 +288,71 @@ it.each([
       expect(calls.length === 0).toBe(!supported)
     }
     expect($agentTransfers.get()[transferKey(SOURCE)].status.kind).toBe(supported ? 'done' : 'failed')
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    $agentTransfers.set({})
+    vi.mocked(transferRequest).mockReset()
+  }
+})
+
+it('undoes every copy run to the machine, the first and its retry, not only the first', async () => {
+  const row = savedGateway()
+  Object.assign(row, { authMode: 'oauth', kind: 'remote' })
+  const current = () => $agentTransfers.get()[transferKey(SOURCE)]
+  vi.useFakeTimers()
+  try {
+    vi.mocked(transferRequest).mockImplementation(fakeBackends(new Uint8Array(2), { importFails: true, undoArchive: 'run-A' }).request)
+    startTransfer(SOURCE, agent, CHOICES)
+    await vi.runAllTimersAsync()
+    vi.mocked(transferRequest).mockImplementation(fakeBackends(new Uint8Array(2), { undoArchive: 'run-B' }).request)
+    retryTransfer(current())
+    await vi.runAllTimersAsync()
+    expect(current().status.kind).toBe('done')
+    const undo = fakeBackends(new Uint8Array(2))
+    vi.mocked(transferRequest).mockImplementation(undo.request)
+    void undoAgentTransfer(current())
+    await vi.runAllTimersAsync()
+    const undone = undo.calls
+      .filter(({ req }) => req.path === '/api/ops/transfer/profiles/undo')
+      .map(({ req }) => (req.body as { action_id: string }).action_id)
+    expect(undone).toEqual(['run-A', 'run-B'])
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    $agentTransfers.set({})
+    vi.mocked(transferRequest).mockReset()
+  }
+})
+
+it('keeps the request key of a start whose replies were all lost: Undo knows the run, Retry resends the key', async () => {
+  const row = savedGateway()
+  Object.assign(row, { authMode: 'oauth', kind: 'remote' })
+  const current = () => $agentTransfers.get()[transferKey(SOURCE)]
+  const backend = fakeBackends(new Uint8Array(2))
+  const keys: string[] = []
+  let lost = true
+  vi.mocked(transferRequest).mockImplementation(async (owner, req) => {
+    if (ADDS(req)) {
+      keys.push((req.body as { request_key: string }).request_key)
+      if (lost) {
+        throw new Error('502: the reply was lost')
+      }
+    }
+    return backend.request(owner, req)
+  })
+  vi.useFakeTimers()
+  try {
+    startTransfer(SOURCE, agent, CHOICES)
+    await vi.runAllTimersAsync()
+    expect(current().status.kind).toBe('failed')
+    expect(current().points.get(agent.id)?.pendingKey).toBe(keys[0]) // Undo resolves it: runIdFor
+    // The cloud machine's own id for key 'k': sha256("default\0k")[:32] (import_ops._action_id).
+    expect(await runIdFor('k')).toBe('f1482505dc5d8e7e4141f1de1170bce2')
+    lost = false
+    retryTransfer(current())
+    await vi.runAllTimersAsync()
+    expect(new Set(keys)).toEqual(new Set([keys[0]]))
   } finally {
     vi.unstubAllGlobals()
     vi.useRealTimers()

@@ -1125,7 +1125,6 @@
   "settings.backup.errorTitle": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "settings.backup.intro": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "settings.backup.newAgentHelp": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
-  "settings.backup.newAgentTitle": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "settings.backup.noAgentsHelp": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "settings.backup.noAgentsTitle": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "settings.backup.openAgent": ["ar","de","es","fr","ja","ru","zh","zh-hant"],

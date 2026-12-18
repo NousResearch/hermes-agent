@@ -5,16 +5,20 @@ import { ambientOwnerConnectionId } from '@/api/client'
 import type { DesktopCloudAgent, DesktopRegistryConnection } from '@/global'
 import {
   cloudEndpoint,
-  createUndoLedger,
   pollUndo,
   RestoreUnknown,
   type TransferEndpoint,
   type TransferProgress,
   type TransferRequestFn,
-  TransferTargetChanged,
-  type UndoLedger
+  TransferTargetChanged
 } from '@/lib/agent-transfer'
-import { type AgentChoice, type AgentsResult, transferAgents, undoAgentsTransfer } from '@/lib/agent-transfer-profiles'
+import {
+  type AgentChoice,
+  type AgentsResult,
+  runIdFor,
+  transferAgents,
+  undoAgentsTransfer
+} from '@/lib/agent-transfer-profiles'
 import { connectCloudAgent, transferRequest } from '@/lib/hermes-cloud-agents'
 
 import { transferDestination as reservationUrl, sshTransferSource } from '../../electron/transfer-destination'
@@ -27,6 +31,40 @@ export const transferOwner = (source: TransferEndpoint): TransferEndpoint => ({
 
 export const transferKey = (source: TransferEndpoint) => JSON.stringify([source.connectionId, source.profile])
 
+/** Every copy run sent to one cloud machine in this session: Undo removes the agents of each. */
+export interface RunsPoint {
+  /** The first accepted run's id ('' while only a start is pending). */
+  archive: string
+  /** A start whose reply never came: a retry resends this key, so the machine answers with that run. */
+  pendingKey?: string
+  runs: string[]
+  target: TransferEndpoint
+}
+
+/** The copy runs per cloud machine. Each run (a retry is a new one) is kept, never only the first:
+ *  a run's Undo removes only the agents that run added. */
+export function createRunLedger() {
+  const points = new Map<string, RunsPoint>()
+
+  return {
+    get: (agentId: string): RunsPoint | undefined => points.get(agentId),
+    /** A start sent and not answered yet: its key, which a retry resends and Undo resolves. */
+    pending(agentId: string, requestKey: string, target: TransferEndpoint) {
+      points.set(agentId, { archive: '', runs: [], ...points.get(agentId), pendingKey: requestKey, target })
+    },
+    /** A run the machine accepted. */
+    record(agentId: string, runId: string, target: TransferEndpoint) {
+      const point = points.get(agentId) ?? { archive: runId, runs: [], target }
+      if (!point.runs.includes(runId)) {
+        point.runs.push(runId)
+      }
+      points.set(agentId, { ...point, archive: point.runs[0], pendingKey: undefined })
+    }
+  }
+}
+
+export type RunLedger = ReturnType<typeof createRunLedger>
+
 interface Flow {
   agent: DesktopCloudAgent
   /** The local agents to copy and their names on the cloud machine. */
@@ -36,7 +74,7 @@ interface Flow {
   source: TransferEndpoint
   sourceDial?: SourceDial
   target?: TransferEndpoint
-  points: UndoLedger
+  points: RunLedger
 }
 
 export type TransferStatus =
@@ -265,26 +303,14 @@ async function run(flow: Flow, previous?: TransferStatus) {
     }
     publish(operation, operation.status)
     const active = () => !controller.signal.aborted && currentAttempt(controller)?.[1].status.kind === 'working'
-    const record = (archive: string) => {
-      if (!points.get(agent.id) && active()) {
-        points.record(agent.id, { archive, target })
+    const record = (runId: string) => {
+      if (active()) {
+        points.record(agent.id, runId, target)
       }
     }
-    const onRestoreAccepted = () => {
-      if (!active()) {
-        return
-      }
-      // Older snapshots would also roll back this replacement. A backup alone doesn't supersede them.
-      for (const [key, other] of Object.entries($agentTransfers.get())) {
-        if (
-          (other.status.kind === 'done' || other.status.kind === 'failed') &&
-          sameDestination(other, agent, target)
-        ) {
-          $agentTransfers.setKey(key, undefined)
-        }
-      }
-    }
-    // The undo point of a copy of agents is its run id: Undo removes exactly the agents it created.
+    // Each copy's undo point is its run id, known before the start is sent (the key is minted here):
+    // Undo removes exactly the agents of every run, a lost reply's and a retry's included. Other
+    // copies to this machine replace nothing, so their own recovery is kept.
     const result = await transferAgents(
       boundRequest(operation, target),
       source,
@@ -292,10 +318,9 @@ async function run(flow: Flow, previous?: TransferStatus) {
       flow.choices,
       progress => publish(operation, { kind: 'working', progress }),
       {
-        onAccepted: actionId => {
-          onRestoreAccepted()
-          record(actionId)
-        },
+        onAccepted: actionId => record(actionId),
+        onPending: requestKey => active() && points.pending(agent.id, requestKey, target),
+        requestKey: points.get(agent.id)?.pendingKey,
         signal: controller.signal
       }
     )
@@ -347,7 +372,7 @@ export async function checkRestore(selected: Operation) {
 export function startTransfer(source: TransferEndpoint, agent: DesktopCloudAgent, choices: AgentChoice[], org?: string) {
   const owner = transferOwner(source)
   if (!$agentTransfers.get()[transferKey(owner)] && choices.length) {
-    void run({ agent, choices, org, owner, points: createUndoLedger(), source })
+    void run({ agent, choices, org, owner, points: createRunLedger(), source })
   }
 }
 
@@ -409,7 +434,17 @@ export async function undoAgentTransfer(operation: Operation) {
     status: { kind: 'undoing' }
   }
   $agentTransfers.setKey(key, undo)
-  await settleUndo(undo, undoAgentsTransfer(boundRequest(undo, point.target), point.target, point.archive))
+  const request = boundRequest(undo, point.target)
+  await settleUndo(
+    undo,
+    (async () => {
+      // A start never answered is undone by the id its key gets (nothing, if it never arrived).
+      const pending = point.pendingKey ? [await runIdFor(point.pendingKey)] : []
+      for (const runId of [...point.runs, ...pending]) {
+        await undoAgentsTransfer(request, point.target, runId)
+      }
+    })()
+  )
 }
 
 // An accepted Undo keeps the agent reserved until its outcome is known.

@@ -114,5 +114,5 @@ def report(agent: dict[str, Any], result: transfer_profiles.ProfilesResult, say:
         say(f"{name}: {count} routine(s) arrived paused. Resume them there when you pause them here.")
     for name, providers in result.sign_ins.items():
         say(f"{name}: sign in again there to {', '.join(providers)} (sign-ins never leave this computer).")
-    if result.created:
+    if result.created or result.error:
         say(f"To undo: hermes cloud undo --agent {agent['id']} --transfer {result.action_id}")

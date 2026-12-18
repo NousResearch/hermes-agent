@@ -6,6 +6,7 @@ formatting, capacity rejection, and crash handling.
 """
 
 import json
+import logging
 import os
 import sqlite3
 import subprocess
@@ -245,7 +246,7 @@ def test_lost_local_registration_reply_cannot_create_a_phantom_completion(monkey
     assert ad.get_durable_delegation(ids[0]) is None
 
 
-def test_duplicate_unit_cannot_replace_a_running_dispatch(monkeypatch):
+def test_duplicate_unit_cannot_replace_a_running_dispatch(monkeypatch, caplog):
     gate = threading.Event()
     monkeypatch.setattr(ad, "_new_delegation_id", lambda: "deleg_duplicate")
 
@@ -261,12 +262,41 @@ def test_duplicate_unit_cannot_replace_a_running_dispatch(monkeypatch):
     try:
         first = dispatch("original")
         assert first["status"] == "dispatched"
-        assert dispatch("duplicate")["reason"] == "admission_failed"
+        with caplog.at_level(logging.WARNING, logger=ad.logger.name):
+            refused = dispatch("duplicate")
+        assert refused == {"status": "rejected", "reason": "admission_failed", "error": ad.ADMISSION_CONFLICT_ERROR}
+        assert any(r.levelno == logging.WARNING and "deleg_duplicate" in r.getMessage() for r in caplog.records)
         assert ad.active_count() == 1
     finally:
         gate.set()
     event = _drain_for(first["delegation_id"])
     assert event is not None and event["summary"] == "original"
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+def test_duplicate_dispatch_after_restart_preserves_the_original(monkeypatch, caplog, claimed):
+    unit = "deleg_retained"
+    event = {"delegation_id": unit, "session_key": "original", "dispatched_at": time.time()}
+    ad._persist_dispatch(event)
+    if claimed:
+        ad._persist_completion(event, {"summary": "original"})
+        assert ad.claim_completion_delivery(unit, "recipient")
+    saved = ad.get_durable_delegation(unit)
+    assert saved is not None and saved["origin_session"] == "original"
+    monkeypatch.setattr(ad, "_get_executor", lambda n: pytest.fail("tried to schedule"))
+    with caplog.at_level(logging.WARNING, logger=ad.logger.name):
+        refused = ad.dispatch_async_delegation_batch(
+            delegation_id=unit, goals=["duplicate"], context=None, toolsets=None, role="leaf", model=None,
+            session_key="other", runner=lambda: pytest.fail("ran"),
+        )
+    assert refused == {"status": "rejected", "reason": "admission_failed", "error": ad.ADMISSION_CONFLICT_ERROR}
+    assert not ad.active_count()
+    assert [r.getMessage() for r in caplog.records if r.name == ad.logger.name] == [
+        f"Async delegation {unit} refused: the ID is already recorded"]
+    assert ad.get_durable_delegation(unit) == saved
+    if claimed:
+        assert saved["result"] == {"summary": "original"} and saved["delivery_attempts"] == 1
+        assert ad.complete_completion_delivery(unit, "recipient")
 
 
 def test_dispatch_rejected_at_capacity():

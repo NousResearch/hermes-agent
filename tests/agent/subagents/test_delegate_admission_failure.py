@@ -72,6 +72,8 @@ def harness(monkeypatch):
                 return {"status": "dispatched", "delegation_id": kwargs["delegation_id"]}
             if outcome == "scheduler":
                 return {"status": "rejected", "error": "Failed to schedule async delegation batch: boom"}
+            if outcome == "conflict":
+                return {"status": "rejected", "reason": ADMISSION_FAILED, "error": background.ADMISSION_CONFLICT_ERROR}
             return {"status": "rejected", "reason": ADMISSION_FAILED, "error": _ERROR}
         monkeypatch.setattr(background, "dispatch_async_delegation_batch", fake_dispatch)
 
@@ -141,6 +143,17 @@ def test_a_refused_automatic_continue_hands_back_only_a_recorded_stop(harness):
     _dispatch_background(batch)
 
     assert [(p[1], p[2]) for p in harness["hand_backs"]] == [("sa-0", "stopped")]
+
+
+def test_a_conflict_refusal_tells_the_parent_why(harness):
+    harness["script"]("conflict")
+    batch, *_ = _batch(2)
+
+    result = json.loads(_dispatch_background(batch))
+
+    assert result["reason"] == ADMISSION_FAILED and harness["inline"] == []
+    assert result["error"] == background.ADMISSION_CONFLICT_ERROR
+    assert {r["error"] for r in result["refused"]} == {background.ADMISSION_CONFLICT_ERROR}
 
 
 def test_capacity_rejection_still_falls_back_inline(harness):

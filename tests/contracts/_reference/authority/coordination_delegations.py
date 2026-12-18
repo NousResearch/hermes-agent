@@ -110,7 +110,10 @@ class DelegationLedger:
         row = _dispatch_row(str(delegation_id), origin_session, origin_session_id, dispatched_at)
         row.update(origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id,
                    owner_pid=owner.pid, owner_birth=owner.started_at, task=stored_task, updated_at=time.time())
-        self._ledger()[str(delegation_id)] = row
+        ledger = self._ledger()
+        if delegation_id in ledger:
+            raise AuthorityRefusal("admission_conflict", field="delegation_id")
+        ledger[str(delegation_id)] = row
 
     def _protected_resume_routes(self) -> set[str]:
         return {str(row["document"]["unit_id"]) for row in self._table("resumable_subagents").values()

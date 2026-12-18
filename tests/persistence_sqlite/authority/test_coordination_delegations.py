@@ -404,8 +404,9 @@ def test_orphan_sweep_takes_owners_as_data_and_skips_rows_changed_since_the_read
     dead = frozenset(o for o in coord.list_orphan_completion_owners(now=NOW) if o.pid == DEAD_PID)
     assert dead == {RecordedOwner(pid=DEAD_PID, started_at=11)}
     assert coord.claim_delivery(delegation_id="b", claim_id="consumer") is True  # claimed after the owner read
-    coord.record_delegation_dispatch(delegation_id="c", origin_session="k", origin_ui_session_id="", parent_session_id=None,
-                                     dispatched_at=NOW, owner=OwnerStamp(pid=LIVE_PID, started_at=1), task={})
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        conn.execute("UPDATE async_delegations SET owner_pid=?, owner_started_at=? WHERE delegation_id='c'",
+                     (LIVE_PID, LIVE_STARTED))
     _forbid_probes_and_connections(monkeypatch)
     offered = coord.sweep_orphaned_completions(now=NOW, dead_owners=dead)
     monkeypatch.undo()

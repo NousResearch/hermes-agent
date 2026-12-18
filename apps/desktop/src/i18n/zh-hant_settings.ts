@@ -1179,7 +1179,25 @@ export const zhHantSettings = {
           `你已有的 HTTPS 網址（例如 Tailscale Serve 或通道），並轉送到 http://127.0.0.1:${port}。`,
         multiAccount: providers =>
           `透過 ${providers} 登入可能允許多個帳戶進入。每個登入的人都以你的身分操作，使用相同的聊天、記憶、代理和終端機。請為每個人提供獨立的設定檔或 Hermes 執行個體。`,
-        multiAccountDocs: '每個 Hermes 只有一個擁有者'
+        multiAccountDocs: '每個 Hermes 只有一個擁有者',
+        handoff: {
+          title: '在其他裝置上繼續',
+          description: '用手機掃描 QR 碼，或在另一台電腦上開啟連結。你在那裡照常登入；連結只指明要開啟哪個對話。',
+          loading: '正在產生連結…',
+          qrAlt: '此對話連結的 QR 碼',
+          expiresIn: (time: string) => `連結有效期還剩 ${time}`,
+          expired: '此連結已過期。',
+          newLink: '新連結',
+          copyLink: '複製連結',
+          copyFailed: '無法複製連結',
+          failed: '無法產生連結',
+          reasons: {
+            local_only: 'Hermes 只對這台電腦提供，手機或其他電腦無法連線。請先為你的網路或自己的網址設定網頁存取。',
+            off: '網頁存取已關閉，其他裝置無法開啟這台電腦上的 Hermes。請先在 設定 → 網頁存取 中開啟。',
+            unavailable: 'Hermes 目前沒有提供網頁應用程式。請檢查 設定 → 網頁存取。'
+          },
+          openSettings: '開啟網頁存取設定'
+        }
       },
       userDevice: {
         section: '你的電腦',

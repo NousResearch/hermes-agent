@@ -2652,6 +2652,7 @@ export const jaOverrides = {
       rollupWorking: count => `${count} 作業中`,
       rollupRunning: count => `${count} 実行中`,
       handoffOrigin: platform => `${platform} から引き継ぎ`,
+      continueOnDevice: '別のデバイスで続ける',
       ownedByProfile: profile => `プロファイル: ${profile}`,
       renamed: '名前を変更しました',
       renameFailed: '名前の変更に失敗しました',

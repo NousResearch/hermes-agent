@@ -86,6 +86,8 @@ import { canOpenSessionInTerminal, canOpenSessionWindow, openSessionInTerminal }
 
 import type { SessionTitleResponse } from '../../types'
 
+import { useContinueOnDeviceAction } from './continue-on-device-dialog'
+
 // Rename a session, preferring the gateway's session.title RPC over REST.
 //
 // A freshly *branched* session (and any brand-new chat) lives only in the
@@ -561,6 +563,7 @@ function useSessionActions({
   // the project menu's appearance-popover guard.
   const suppressCloseFocusRef = useRef(false)
   const isRemote = useStore($connection)?.mode === 'remote'
+  const handoff = useContinueOnDeviceAction({ ambient: actionScope.ambient, ownerRoute, profile, remote: isRemote, sessionId })
   // The row's finished-unread dot is cleared by opening the session (main or
   // tile) — this menu item is the explicit escape hatch for the rest. Read as
   // this row's own flag, so a click elsewhere re-renders no row's menus.
@@ -635,7 +638,8 @@ function useSessionActions({
             }
           })
         ]
-      : [])
+      : []),
+    ...handoff.items
   ]
 
   // IDENTITY — name/mark/reference the session. Rename is omitted (not
@@ -930,7 +934,16 @@ function useSessionActions({
     }
   }
 
-  return { onCloseAutoFocus, renameDialog, renderItems }
+  return {
+    dialogs: (
+      <>
+        {renameDialog}
+        {handoff.dialog}
+      </>
+    ),
+    onCloseAutoFocus,
+    renderItems
+  }
 }
 
 interface SessionActionsMenuProps
@@ -953,7 +966,7 @@ export function SessionActionsMenu({
   ...actions
 }: SessionActionsMenuProps) {
   const { t } = useI18n()
-  const { onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
+  const { dialogs, onCloseAutoFocus, renderItems } = useSessionActions(actions)
   const menuWidth = SESSION_MENU_WIDTH[usePortalShell() ? 'portal' : 'classic']
 
   return (
@@ -971,7 +984,7 @@ export function SessionActionsMenu({
       >
         {children}
       </ActionsMenu>
-      {renameDialog}
+      {dialogs}
     </>
   )
 }
@@ -982,7 +995,7 @@ interface SessionContextMenuProps extends SessionActions {
 
 export function SessionContextMenu({ children, ...actions }: SessionContextMenuProps) {
   const { t } = useI18n()
-  const { onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
+  const { dialogs, onCloseAutoFocus, renderItems } = useSessionActions(actions)
   const menuWidth = SESSION_MENU_WIDTH[usePortalShell() ? 'portal' : 'classic']
 
   return (
@@ -995,7 +1008,7 @@ export function SessionContextMenu({ children, ...actions }: SessionContextMenuP
       >
         {children}
       </ActionsContextMenu>
-      {renameDialog}
+      {dialogs}
     </>
   )
 }

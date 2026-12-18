@@ -3130,6 +3130,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       rollupWorking: (count: number) => string
       rollupRunning: (count: number) => string
       handoffOrigin: (platform: string) => string
+      /** A chat menu's item that opens the Continue on another device dialog. */
+      continueOnDevice: string
       ownedByProfile: (profile: string) => string
       renamed: string
       renameFailed: string

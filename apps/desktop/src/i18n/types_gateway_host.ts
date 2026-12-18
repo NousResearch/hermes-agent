@@ -71,4 +71,23 @@ export interface WebAccessTranslations {
   multiAccount: (providers: string) => string
   /** Label of the docs link on that warning. */
   multiAccountDocs: string
+  /** A chat's "Continue on another device" item and the dialog with its QR code and link. */
+  handoff: SessionHandoffTranslations
+}
+
+export interface SessionHandoffTranslations {
+  title: string
+  description: string
+  loading: string
+  qrAlt: string
+  /** How long the link still works, already formatted (`9:58`). */
+  expiresIn: (time: string) => string
+  expired: string
+  newLink: string
+  copyLink: string
+  copyFailed: string
+  failed: string
+  /** Why there is no link: the Webapp is off, served to this computer only, or not served now. */
+  reasons: Record<'local_only' | 'off' | 'unavailable', string>
+  openSettings: string
 }

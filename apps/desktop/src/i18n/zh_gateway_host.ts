@@ -55,7 +55,25 @@ export const zhGatewayHost: GatewayHostTranslations = {
     modePublicDetail: port => `你已有的 HTTPS 地址（例如 Tailscale Serve 或隧道），并转发到 http://127.0.0.1:${port}。`,
     multiAccount: providers =>
       `通过 ${providers} 登录可能允许多个账户进入。每个登录的人都以你的身份操作，使用相同的聊天、记忆、智能体和终端。请为每个人提供独立的配置文件或 Hermes 实例。`,
-    multiAccountDocs: '每个 Hermes 只有一个所有者'
+    multiAccountDocs: '每个 Hermes 只有一个所有者',
+    handoff: {
+      title: '在其他设备上继续',
+      description: '用手机扫描二维码，或在另一台电脑上打开链接。你在那里照常登录；链接只指明要打开哪个对话。',
+      loading: '正在生成链接…',
+      qrAlt: '此对话链接的二维码',
+      expiresIn: (time: string) => `链接有效期还剩 ${time}`,
+      expired: '此链接已过期。',
+      newLink: '新链接',
+      copyLink: '复制链接',
+      copyFailed: '无法复制链接',
+      failed: '无法生成链接',
+      reasons: {
+        local_only: 'Hermes 只对这台电脑提供，手机或其他电脑无法访问。请先为你的网络或自己的网址设置网页访问。',
+        off: '网页访问已关闭，其他设备无法打开这台电脑上的 Hermes。请先在 设置 → 网页访问 中开启。',
+        unavailable: 'Hermes 目前没有提供网页应用。请检查 设置 → 网页访问。'
+      },
+      openSettings: '打开网页访问设置'
+    }
   },
   userDevice: {
     section: '你的电脑',

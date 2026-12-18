@@ -70,6 +70,22 @@ export function stopWebAccess(): Promise<WebAccessChange> {
   return hermesApi<WebAccessChange>({ ...profileScoped(), method: 'POST', path: '/api/webapp-access/stop' })
 }
 
+/** A link that opens one chat on another device through the Webapp's own sign-in, valid for
+ *  `expires_in_seconds`; or why there is none: the Webapp is `off`, served to this computer only
+ *  (`local_only`), or not served right now / by a gateway older than this request (`unavailable`). */
+export type SessionHandoff =
+  | { available: false; detail?: string; reason: 'local_only' | 'off' | 'unavailable' }
+  | { available: true; expires_in_seconds: number; url: string }
+
+export function requestSessionHandoff(sessionId: string, profile?: null | string): Promise<SessionHandoff> {
+  return hermesApi<SessionHandoff>({
+    ...profileScoped(profile),
+    body: { session_id: sessionId },
+    method: 'POST',
+    path: '/api/webapp-access/handoff'
+  })
+}
+
 /** Restart the gateway onto the saved config, and nothing else. */
 export function restartWebAccess(): Promise<WebAccessChange> {
   return hermesApi<WebAccessChange>({ ...profileScoped(), method: 'POST', path: '/api/webapp-access/restart' })

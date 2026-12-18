@@ -105,6 +105,7 @@ vi.mock('@/i18n', () => ({
           archive: 'Archive',
           alreadyOpen: 'Already open',
           branchFrom: 'Branch from here',
+          continueOnDevice: 'Continue on another device',
           copyId: 'Copy ID',
           copyIdFailed: 'Failed to copy ID',
           deleteDesc: (title: string) => `Delete ${title}?`,

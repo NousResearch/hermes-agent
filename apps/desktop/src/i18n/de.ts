@@ -4059,6 +4059,7 @@ export const deOverrides = {
       rollupWorking: count => `${count} arbeitet`,
       rollupRunning: count => `${count} aktiv`,
       handoffOrigin: platform => `Übergeben von ${platform}`,
+      continueOnDevice: 'Auf anderem Gerät fortsetzen',
       ownedByProfile: profile => `Profil: ${profile}`,
       renamed: 'Umbenannt',
       renameFailed: 'Umbenennen fehlgeschlagen',

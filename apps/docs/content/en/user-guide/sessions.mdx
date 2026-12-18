@@ -56,7 +56,11 @@ remote first-claim adoption of unowned historical transcripts.
 
 Cross-device attachment also requires a supported, authenticated route to the same
 gateway. Shared operator access does not itself expose a remote listener or add
-OpenAI-compatible API continuation of local sessions. A gateway crash is different
+OpenAI-compatible API continuation of local sessions. With the Webapp served to other
+devices, the native app's **Continue on another device** item on a chat's menu shows a QR
+code that opens that chat on a phone through the Webapp's normal sign-in; the link names
+the chat only and expires after 10 minutes (see
+[Open it from your phone or another computer](./desktop.md#open-it-from-your-phone-or-another-computer)). A gateway crash is different
 from a client disconnect: interrupted work becomes `unknown` rather than being
 automatically replayed, and may need resolution before queued followers proceed.
 

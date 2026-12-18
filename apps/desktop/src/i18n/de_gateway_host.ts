@@ -62,7 +62,27 @@ export const deGatewayHost: GatewayHostTranslations = {
       `Eine HTTPS-Adresse, die du bereits betreibst, etwa Tailscale Serve oder ein Tunnel, die an http://127.0.0.1:${port} weiterleitet.`,
     multiAccount: providers =>
       `Die Anmeldung über ${providers} kann mehr als ein Konto zulassen. Wer sich anmeldet, handelt als du, mit denselben Chats, demselben Gedächtnis, demselben Agenten und demselben Terminal. Gib jeder Person ein eigenes Profil oder eine eigene Hermes-Instanz.`,
-    multiAccountDocs: 'Ein Besitzer pro Hermes'
+    multiAccountDocs: 'Ein Besitzer pro Hermes',
+    handoff: {
+      title: 'Auf anderem Gerät fortsetzen',
+      description:
+        'Scanne den Code mit deinem Handy oder öffne den Link auf einem anderen Computer. Dort meldest du dich wie gewohnt an; der Link sagt nur, welcher Chat geöffnet wird.',
+      loading: 'Link wird erstellt…',
+      qrAlt: 'QR-Code für den Link zu diesem Chat',
+      expiresIn: (time: string) => `Link gilt noch ${time}`,
+      expired: 'Dieser Link ist abgelaufen.',
+      newLink: 'Neuer Link',
+      copyLink: 'Link kopieren',
+      copyFailed: 'Link konnte nicht kopiert werden',
+      failed: 'Link konnte nicht erstellt werden',
+      reasons: {
+        local_only:
+          'Hermes wird nur für diesen Computer bereitgestellt, daher erreicht ihn kein Handy und kein anderer Computer. Richte zuerst den Webzugriff für dein Netzwerk oder deine eigene URL ein.',
+        off: 'Der Webzugriff ist aus, daher können andere Geräte Hermes auf diesem Computer nicht öffnen. Schalte ihn zuerst unter Einstellungen → Webzugriff ein.',
+        unavailable: 'Hermes stellt die Web-App gerade nicht bereit. Prüfe Einstellungen → Webzugriff.'
+      },
+      openSettings: 'Webzugriff-Einstellungen öffnen'
+    }
   },
   userDevice: {
     section: 'Dein Computer',

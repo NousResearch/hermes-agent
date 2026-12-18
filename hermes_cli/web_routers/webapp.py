@@ -11,10 +11,10 @@ import secrets
 import sys
 import threading
 import time
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from gateway.platforms._shared import loopback_peer_uid
 from hermes_cli.dashboard_auth.request_utils import _http_origin
@@ -30,6 +30,9 @@ WINDOW_TICKET_TTL_SECONDS = 30
 #: A sandboxed (snap/Flatpak) browser's cold start can take several seconds to reach the page.
 LAUNCH_TICKET_TTL_SECONDS = 60
 _MAX_WINDOW_TICKETS = 128
+#: How long a "continue on another device" link opens its chat: time to scan it and sign in.
+HANDOFF_TTL_SECONDS = 600
+_MAX_HANDOFFS = 64
 _ticket_lock = threading.Lock()
 #: Who a socket opened with the loopback session token is (``chat_ws.gateway_ws`` gives a
 #: ``?token=`` socket the same identity, and REST mutations are forwarded as it).
@@ -107,6 +110,25 @@ def mint_printed_launch_ticket(state) -> str:
     connection's owner (macOS, the BSDs, WSL): it spends without that check, as a window ticket does, so
     ``hermes webapp`` prints it and never passes it to a browser launcher."""
     return _mint_handoff_ticket(state, LAUNCH_TICKET_TTL_SECONDS, launch=False)
+
+
+def mint_session_handoff(state, session_id: str, profile: str | None) -> str:
+    """A locator for one chat on the Webapp behind the sign-in gate, which ``/webapp/continue``
+    opens for HANDOFF_TTL_SECONDS. It is not a credential: that page is behind the same sign-in
+    as every Webapp page and only names the chat to open. The store keeps ``(expiry, browser
+    credential generation, session, profile)``, so ``hermes webapp --sign-out`` ends it too."""
+    from hermes_cli import browser_credential
+
+    now = time.monotonic()
+    with _ticket_lock:
+        handoffs = {key: value for key, value in getattr(state, "webapp_handoffs", {}).items()
+                    if value[0] > now and browser_credential.is_current(value[1])}
+        state.webapp_handoffs = handoffs
+        if len(handoffs) >= _MAX_HANDOFFS:
+            raise RuntimeError("Too many open handoff links; try again in a few minutes.")
+        handle = secrets.token_urlsafe(16)
+        handoffs[handle] = (now + HANDOFF_TTL_SECONDS, browser_credential.generation(), session_id, profile)
+    return handle
 
 
 def _peer_is_server_user(request: Request, platform: str = sys.platform) -> bool:
@@ -530,6 +552,34 @@ if (!/^[a-f0-9-]{36}$/.test(id)) {
   channel.postMessage({type: 'ready'});
 }
 """
+
+
+@router.get("/webapp/continue/{handle}")
+async def continue_session_page(request: Request, handle: str):
+    """Where a handoff link (``mint_session_handoff``) lands, after the sign-in gate let this
+    browser in: on to its chat while the link lives, else a page saying it expired. Only behind the
+    gate: on a private Webapp this page would open a chat without anyone signing in."""
+    from hermes_cli import browser_credential
+    from hermes_cli.web_server_dashboard import _normalise_prefix
+    from hermes_cli.web_server_surface import surface
+
+    state = request.app.state
+    if surface(state) != "webapp" or not getattr(state, "auth_required", False):
+        raise HTTPException(404, "Not Found")
+    with _ticket_lock:
+        entry = getattr(state, "webapp_handoffs", {}).get(handle)
+    if entry is None or entry[0] <= time.monotonic() or not browser_credential.is_current(entry[1]):
+        page = _handoff_page(request, "Link expired",
+                             "This link has expired. On the computer running Hermes, open the chat's menu and "
+                             "choose Continue on another device again.", "")
+        page.status_code = 410
+        return page
+    _expiry, _generation, session_id, profile = entry
+    route = f"/{quote(session_id, safe='')}"
+    if profile:
+        route += f"?{urlencode({'profile': profile})}"
+    prefix = _normalise_prefix(request.headers.get("x-forwarded-prefix"))
+    return RedirectResponse(f"{prefix}/#{route}", status_code=303, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/webapp/window")

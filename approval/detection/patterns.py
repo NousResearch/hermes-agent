@@ -29,7 +29,7 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
-from approval.detection.shell_tokens import _names_literal_backslash_shell, _shell_tokens_with_spans
+from approval.detection.shell_tokens import _built_program_commands, _names_literal_backslash_shell, _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.quoted_args import unquoted_word_variant
@@ -1726,9 +1726,10 @@ def _single_command_detection_variants(
                     win_pending.append((payload, payload_depth))
     # cmd and PowerShell read `\` literally, so in `cmd /c "dir \"logs\\\" & shutdown /s /t 0"` the `&`
     # is unquoted for cmd: keep the escape-stripped starts there, and in that text's payloads.
-    literal_backslash = literal_backslash or _names_literal_backslash_shell(command)
-    if literal_backslash and fresh(stripped := _mark_command_starts(_grep_safe_detection_variant(normalized)[0])):
-        yield stripped
+    command_words = functools.cache(lambda: list(_iter_shell_command_word_spans(preserved)))  # `pending` reuses it
+    literal_backslash = literal_backslash or _names_literal_backslash_shell(preserved)
+    sources = [normalized] if literal_backslash else [] if capped else _built_program_commands(command, preserved, command_words)
+    yield from filter(fresh, (_mark_command_starts(_grep_safe_detection_variant(source)[0]) for source in sources))
     if capped:  # the caller fails closed; the passes below would only rescan the chain
         return
     # Recurse into program-bearing options and `eval` payloads; each payload is shorter than its source.
@@ -1761,7 +1762,7 @@ def _single_command_detection_variants(
     # one wait for the next round, one combined variant per nesting level.
     pending = sorted(
         ((word_start, word_end, deobfuscated)
-         for word_start, word_end, word in _iter_shell_command_word_spans(preserved)
+         for word_start, word_end, word in command_words()
          if (deobfuscated := _deobfuscate_shell_word_for_detection(word)) and deobfuscated != word),
         key=lambda span: span[:2],
     )

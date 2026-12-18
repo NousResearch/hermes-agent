@@ -781,6 +781,7 @@ function Invoke-Logged {
         try {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $logPath) | Out-Null
             # Restrict both new and existing logs before appending any child output.
+            $logPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($logPath)
             if (-not (Test-Path -LiteralPath $logPath)) {
                 [IO.File]::Open($logPath, 'CreateNew', 'Write').Dispose()
             }

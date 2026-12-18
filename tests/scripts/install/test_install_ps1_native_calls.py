@@ -65,6 +65,31 @@ def test_repository_url_reaches_git_but_not_stage_messages(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("existing", [False, True])
+def test_relative_quiet_log_follows_powershell_location(tmp_path, monkeypatch, existing):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HERMES_HOME", "relative-home")
+    relative = Path("relative-home/logs/install.log")
+    other = tmp_path / relative
+    other.parent.mkdir(parents=True)
+    log = tmp_path / "checkout" / relative
+    log.parent.mkdir(parents=True)
+    if existing:
+        other.write_bytes(b"untouched")
+        log.write_bytes(b"earlier\n")
+    result = _dot_sourced(r'''
+        function Test-QuietOutput { $true }
+        Push-Location checkout
+        Invoke-Logged 'step' { cmd /c echo child-output }
+    ''')
+    assert result.returncode == 0, result.stdout + result.stderr
+    if existing:
+        assert other.read_bytes() == b"untouched"
+    else:
+        assert not other.exists()
+    assert "child-output" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("existing", [False, True])
 def test_quiet_log_is_private_before_child_output(tmp_path, monkeypatch, existing):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     log = tmp_path / "logs" / "install.log"

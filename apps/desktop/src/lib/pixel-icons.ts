@@ -134,6 +134,7 @@ export const TABLER_PIXEL = {
   Power: 'power', // approval mode "Off" (895:20151)
   Puzzle: 'blocks',
   QrCode: 'qr-code',
+  QuoteIcon: KEEP_CLASSIC, // chat message "Quote" action; the pixel set has no quote glyph
   RefreshCw: 'refresh',
   RefreshCwIcon: 'refresh',
   RosetteDiscountCheck: 'checkbox-on',

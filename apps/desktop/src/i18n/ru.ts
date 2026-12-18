@@ -4064,6 +4064,7 @@ export const ruOverrides = {
       moreActions: 'Ещё действия',
       branchNewChat: 'Ветка в новый чат',
       react: 'Реакция',
+      quote: 'Цитировать',
       dismissError: 'Скрыть ошибку',
       ...ruErrorCard,
       filesChanged: count => `${count} ${RU_PLURAL(count, 'файл изменён', 'файла изменено', 'файлов изменено')}`,

@@ -4352,6 +4352,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       moreActions: string
       branchNewChat: string
       react: string
+      quote: string
       dismissError: string
       /** A reply paused for an automatic continuation (store/paused-replies.ts). */
       responseContinuing: string

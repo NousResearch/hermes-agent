@@ -132,7 +132,7 @@ import {
   IconZoomIn,
   IconZoomOut
 } from '@tabler/icons-react'
-import { Puzzle as LucidePuzzle } from 'lucide-react'
+import { Puzzle as LucidePuzzle, TextQuote as LucideTextQuote } from 'lucide-react'
 
 import { shellIcon } from '@/components/ui/pixel-icon'
 
@@ -254,6 +254,7 @@ export const Plug = shellIcon(IconPlug, 'Plug')
 export const Plus = shellIcon(IconPlus, 'Plus')
 export const Power = shellIcon(IconPower, 'Power')
 export const Puzzle = shellIcon(LucidePuzzle, 'Puzzle')
+export const QuoteIcon = shellIcon(LucideTextQuote, 'QuoteIcon')
 export const QrCode = shellIcon(IconQrcode, 'QrCode')
 export const RefreshCw = shellIcon(IconRefresh, 'RefreshCw')
 export const RefreshCwIcon = shellIcon(IconRefresh, 'RefreshCwIcon')

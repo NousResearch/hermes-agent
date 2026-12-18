@@ -82,6 +82,7 @@ import {
   GitForkIcon,
   Loader2Icon,
   MoreHorizontal,
+  QuoteIcon,
   RefreshCwIcon,
   SmilePlusIcon,
   VolumeXIcon,
@@ -1531,6 +1532,23 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
     />
   )
 
+  // "Quote" action: prefix the message as a markdown blockquote and hand it to
+  // the composer through the standard insert path (focus.ts) — the same route
+  // the plugin SDK's composer.insertText uses. `block` mode appends after a
+  // blank line and focuses the composer.
+  const quoteMessage = () => {
+    const text = getMessageText()
+    if (!text) {
+      return
+    }
+    const quoted = text
+      .split('\n')
+      .map((line) => (line.trim() ? `> ${line}` : '>'))
+      .join('\n')
+    requestComposerInsert(quoted, { mode: 'block' })
+    triggerHaptic('selection')
+  }
+
   return (
     <div className="relative flex w-full shrink-0 items-center justify-end gap-1.5">
       {durationS !== undefined && (
@@ -1564,6 +1582,9 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
             </TooltipIconButton>
           )}
           {copyButton}
+          <TooltipIconButton onClick={quoteMessage} tooltip={copy.quote}>
+            <QuoteIcon className="size-3.5" />
+          </TooltipIconButton>
           {fullResponseAvailable && (
             <CopyButton appearance="icon" buttonSize="icon" label={copy.copyFullResponse} text={getFullResponseText} />
           )}
@@ -1588,6 +1609,12 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
                       label: copy.branchNewChat,
                       onSelect: branchInNewChat
                     })}
+                  {renderActionItem(kit, {
+                    iconNode: <QuoteIcon className="size-3.5" />,
+                    key: 'quote',
+                    label: copy.quote,
+                    onSelect: quoteMessage
+                  })}
                   {fullResponseAvailable && (
                     <CopyButton
                       appearance={kit.copyAppearance}

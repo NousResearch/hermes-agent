@@ -437,7 +437,9 @@ const RESPONSE_SIZE_PREFIX_EXCLUSIONS: [&str; 6] = [
     "request or ",
 ];
 
-fn mask_response_size_phrases(message: &str) -> Cow<'_, str> {
+/// Replace response-only size phrases with one space while preserving excluded and unmatched text.
+#[must_use]
+pub fn mask_response_size_phrases(message: &str) -> Cow<'_, str> {
     let mut masked: Option<String> = None;
     let mut copied_through = 0;
     for (start, _) in message.match_indices("response") {

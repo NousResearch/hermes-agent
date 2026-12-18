@@ -8,8 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HermesGateway } from '@/api/client'
 import { createSessionRpcDispatcher } from '@/app/contrib/session-rpc-dispatcher'
 import { captureSubmissionDestination } from '@/app/session/hooks/use-prompt-actions/submission-destination'
-import { group } from '@/components/pane-shell/tree/model'
-import { $layoutTree } from '@/components/pane-shell/tree/store'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import { createClientSessionState } from '@/lib/chat-runtime'
 
 import { $browserNotificationPermission } from './browser-notification-permission'
@@ -30,7 +30,7 @@ import {
   forgetSessionOwnerHintsForConnection,
   setSessionOwnerHint
 } from './session'
-import { $sessionStates, clearAllSessionStates, recordSessionEventScope } from './session-states'
+import { $sessionStates, $sessionTiles, clearAllSessionStates, recordSessionEventScope } from './session-states'
 
 interface Frame {
   id?: string
@@ -139,7 +139,9 @@ afterEach(() => {
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
   clearAllSessionStates()
+  $sessionTiles.set([])
   $sessions.set([])
+  $activeTreeGroup.set(null)
   $layoutTree.set(null)
   forgetSessionOwnerHintsForConnection('conn-a')
   window.location.hash = ''
@@ -421,8 +423,8 @@ describe('the report goes where a submit for the session in view goes', () => {
 describe('a reply counts as on screen only while the main chat is the tab in front', () => {
   const zone = (active: string) => group(['workspace', 'session-tile:stored-2', 'files'], { active, id: 'main' })
 
-  it('another tab in front of the main chat gives can_alert false at once, and true again when it is back', async () => {
-    const { gateway, socket } = await openGateway()
+  it('session-only backend: another tab in front of the main chat gives can_alert false at once, and true again when it is back', async () => {
+    const { gateway, socket } = await openGateway({ client_activity: true })
     $gateway.set(gateway)
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     $layoutTree.set(zone('workspace'))
@@ -431,7 +433,7 @@ describe('a reply counts as on screen only while the main chat is the tab in fro
     stop = startPresenceReporter()
     document.dispatchEvent(new Event('keydown'))
     await settle()
-    // A second conversation opened as a tab in the same zone: the route and the main session stay.
+    // A second conversation opened as a tab in the same zone (unbound tile): the route and main session stay.
     $layoutTree.set(zone('session-tile:stored-2'))
     await settle()
     $layoutTree.set(zone('workspace'))
@@ -446,6 +448,91 @@ describe('a reply counts as on screen only while the main chat is the tab in fro
       [['rt-1'], true],
       [['rt-1'], false]
     ])
+  })
+
+  it('connection-presence backend: a bound secondary chat tab reports its own session as can_alert true, and a covering tool tab falls back to connection-level active', async () => {
+    const { gateway, socket } = await openGateway()
+    $gateway.set(gateway)
+    let focused = true
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => focused)
+    $activeTreeGroup.set('main')
+    $layoutTree.set(zone('workspace'))
+    showChat('stored-1', 'rt-1')
+    $sessionTiles.set([{ runtimeId: 'rt-2', storedSessionId: 'stored-2' } as never])
+    $sessionStates.set({
+      ...$sessionStates.get(),
+      'rt-2': createClientSessionState('stored-2')
+    })
+
+    stop = startPresenceReporter()
+    document.dispatchEvent(new Event('keydown'))
+    await settle()
+    // Switching to the bound second chat tab reports rt-2 directly instead of poisoning presence with rt-1 can_alert:false.
+    $layoutTree.set(zone('session-tile:stored-2'))
+    await settle()
+    // Covering the chat with a non-chat tool tab while Desktop is focused falls back to connection-level active (sessions: []).
+    $layoutTree.set(zone('files'))
+    await settle()
+    // Blurring without OS notification support drops can_alert to false so the phone notifies.
+    focused = false
+    window.dispatchEvent(new Event('blur'))
+    await settle()
+    // Returning to Desktop on the primary chat restores rt-1 with can_alert true.
+    focused = true
+    $layoutTree.set(zone('workspace'))
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+
+    expect(reports(socket).map(report => [report.sessions, report.can_alert])).toEqual([
+      [['rt-1'], true],
+      [['rt-2'], true],
+      [[], true],
+      [['rt-1'], false],
+      [['rt-1'], true]
+    ])
+  })
+
+  it('split view, dragging a tile back onto the tab group, and promoting it to primary all keep can_alert true', async () => {
+    const { gateway, socket } = await openGateway()
+    $gateway.set(gateway)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const splitTree = split('row', [
+      group(['workspace'], { active: 'workspace', id: 'left' }),
+      group(['session-tile:stored-2'], { active: 'session-tile:stored-2', id: 'right' })
+    ])
+    $activeTreeGroup.set('left')
+    $layoutTree.set(splitTree)
+    showChat('stored-1', 'rt-1')
+    $sessionTiles.set([{ runtimeId: 'rt-2', storedSessionId: 'stored-2' } as never])
+    $sessionStates.set({
+      ...$sessionStates.get(),
+      'rt-2': createClientSessionState('stored-2')
+    })
+
+    stop = startPresenceReporter()
+    document.dispatchEvent(new Event('keydown'))
+    await settle()
+    expect(reports(socket).at(-1)).toEqual(expect.objectContaining({ can_alert: true, sessions: ['rt-1'] }))
+
+    // Focus the secondary chat in the right split.
+    $activeTreeGroup.set('right')
+    await settle()
+    expect(reports(socket).at(-1)).toEqual(expect.objectContaining({ can_alert: true, sessions: ['rt-2'] }))
+
+    // Drag the secondary chat back onto the primary tab group (covering workspace).
+    $layoutTree.set(group(['workspace', 'session-tile:stored-2'], { active: 'session-tile:stored-2', id: 'main' }))
+    $activeTreeGroup.set('main')
+    await settle()
+    expect(reports(socket).at(-1)).toEqual(expect.objectContaining({ can_alert: true, sessions: ['rt-2'] }))
+
+    // Close the old primary tab so stored-2 / rt-2 is promoted to workspace.
+    $sessionTiles.set([])
+    $layoutTree.set(group(['workspace'], { active: 'workspace', id: 'main' }))
+    showChat('stored-2', 'rt-2')
+    await settle()
+    expect(reports(socket).at(-1)).toEqual(expect.objectContaining({ can_alert: true, sessions: ['rt-2'] }))
+
+    expect(reports(socket).every(report => report.can_alert === true)).toBe(true)
   })
 
   it('a covered main chat still counts when this app would notify for it', async () => {
@@ -465,8 +552,8 @@ describe('a reply counts as on screen only while the main chat is the tab in fro
     expect(reports(socket)).toEqual([expect.objectContaining({ can_alert: true, sessions: ['rt-1'] })])
   })
 
-  it('a minimized zone hides the main chat too', async () => {
-    const { gateway, socket } = await openGateway()
+  it('a minimized zone hides the main chat too (session-only backend)', async () => {
+    const { gateway, socket } = await openGateway({ client_activity: true })
     $gateway.set(gateway)
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     $layoutTree.set(zone('workspace'))

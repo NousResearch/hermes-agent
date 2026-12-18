@@ -27,9 +27,10 @@ import {
   turnDoneHostCanAlert,
   turnDoneNotificationWouldFire
 } from './native-notifications'
-import { mainChatShowing, mainChatShowingStores, presenceView } from './presence-view'
+import { activeChatShowing, mainChatShowing, mainChatShowingStores, presenceView } from './presence-view'
 import { $activeSessionId, $gatewayState, $selectedStoredSessionId } from './session'
-import { $sessionStates } from './session-states'
+import { $focusedTreePaneId, TILE_PANE_PREFIX } from './session-focus'
+import { $sessionStates, $sessionTiles, type SessionTile } from './session-states'
 
 /** Evidence younger than this counts as the user being here. */
 export const PRESENCE_ACTIVE_SECONDS = 60
@@ -263,13 +264,23 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
 
   const claim = (channel: PresenceChannel, sessionId: null | string, current: PresenceEvidence, wasActive: boolean) => {
     const last = told.get(channel)
-    const canAlert = deps.canAlert(sessionId)
+    let claimedSessionId = sessionId
+    let canAlert = deps.canAlert(sessionId)
+
+    // On a backend that tracks connection-level presence, a covered session pane inside a focused
+    // window (or one whose host can alert) must not poison connection-level presence with
+    // `can_alert: false` for the hidden session — fall back to a connection-level active claim
+    // (`sessions: []`, `can_alert: true`), matching non-chat views like Settings/Inbox.
+    if (claimedSessionId !== null && !canAlert && channel.clientActivityConnection === true && deps.canAlert(null)) {
+      claimedSessionId = null
+      canAlert = true
+    }
 
     if (current.active && current.idleSeconds !== null) {
       const due =
         !wasActive ||
         !last?.active ||
-        last.sessionId !== sessionId ||
+        last.sessionId !== claimedSessionId ||
         last.canAlert !== canAlert ||
         now() - last.at >= PRESENCE_REPORT_MS
 
@@ -280,9 +291,9 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
             basis: current.basis,
             can_alert: canAlert,
             idle_seconds: current.idleSeconds,
-            sessions: sessionId ? [sessionId] : []
+            sessions: claimedSessionId ? [claimedSessionId] : []
           },
-          { active: true, at: now(), canAlert, sessionId }
+          { active: true, at: now(), canAlert, sessionId: claimedSessionId }
         )
       }
 
@@ -290,7 +301,7 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     }
 
     // Stale evidence: nothing new to claim, but a claim that stopped being true is withdrawn.
-    if (last?.active && (last.sessionId !== sessionId || (last.canAlert && !canAlert))) {
+    if (last?.active && (last.sessionId !== claimedSessionId || (last.canAlert && !canAlert))) {
       withdraw(channel, current)
     }
   }
@@ -460,7 +471,7 @@ export function startPresenceReporter(): () => void {
     // hand its own OS notification to a host that can show it.
     canAlert: sessionId => {
       if (sessionId !== null) {
-        return (documentVisible() && documentFocused() && mainChatShowing()) || turnDoneNotificationWouldFire(sessionId)
+        return (documentVisible() && documentFocused() && activeChatShowing(sessionId)) || turnDoneNotificationWouldFire(sessionId)
       }
 
       return (documentVisible() && documentFocused()) || turnDoneHostCanAlert()
@@ -486,13 +497,33 @@ export function startPresenceReporter(): () => void {
   // Main's answer about OS notifications decides can_alert in a background window: ask now, not at
   // the first blur, and read presence again once it is in.
   void readHostNotifySupport()?.then(() => !stopped && onView())
-  const boundStored = () => $sessionStates.get()[$activeSessionId.get() ?? '']?.storedSessionId
+  const boundStored = () => {
+    const active = $activeSessionId.get()
+    const primaryStored = active ? ($sessionStates.get()[active]?.storedSessionId ?? '') : ''
+    const focusedPane = $focusedTreePaneId.get()
+    const tileStored = focusedPane?.startsWith(TILE_PANE_PREFIX) ? focusedPane.slice(TILE_PANE_PREFIX.length) : ''
+    const tileRuntime = tileStored
+      ? ($sessionTiles.get().find((tile: SessionTile) => tile.storedSessionId === tileStored)?.runtimeId ?? '')
+      : ''
+    const tileBound = tileRuntime ? ($sessionStates.get()[tileRuntime]?.storedSessionId ?? '') : ''
+
+    return `${primaryStored}|${tileRuntime}:${tileBound}`
+  }
+  const viewVisibilityKey = () => {
+    const view = presenceView()
+    const id = view.kind === 'session' ? view.sessionId : ''
+    const showing = view.kind === 'session' ? activeChatShowing(view.sessionId) : mainChatShowing()
+
+    return `${view.kind}:${id}:${showing}`
+  }
   let boundStoredId = boundStored()
-  let chatShowing = mainChatShowing()
+  let chatShowing = viewVisibilityKey()
 
   const offs = [
     $activeSessionId.listen(onView),
     $selectedStoredSessionId.listen(onView),
+    $focusedTreePaneId.listen(onView),
+    $sessionTiles.listen(onView),
     $gateway.listen(onView),
     // Only the active runtime's binding matters; the map itself changes with every stream delta.
     $sessionStates.listen(() => {
@@ -503,10 +534,10 @@ export function startPresenceReporter(): () => void {
         onView()
       }
     }),
-    // The layout changes with every drag; only the main chat going behind or in front matters.
+    // The layout changes with every drag; only the active chat going behind or in front matters.
     ...mainChatShowingStores().map(store =>
       store.listen(() => {
-        const next = mainChatShowing()
+        const next = viewVisibilityKey()
 
         if (next !== chatShowing) {
           chatShowing = next

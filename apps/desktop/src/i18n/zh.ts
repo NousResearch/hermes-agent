@@ -30,6 +30,7 @@ import { zhPluginUpdateAll } from './zh_plugin_update_all'
 import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
 import { zhReportExport } from './zh_report_export'
+import { zhSharedLinks } from './zh_shared_links'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
@@ -2084,6 +2085,7 @@ export const zhOverrides = {
     sessions: {
       loading: '正在加载已归档会话…',
       archivedTitle: '已归档会话',
+      sharedLinks: zhSharedLinks,
       archivedIntro: '已归档对话会从侧边栏隐藏，但会保留全部消息。在侧边栏 Alt/⌥+Shift 点击对话即可归档。',
       emptyArchivedTitle: '暂无归档',
       emptyArchivedDesc: '归档一个对话后会显示在这里。',

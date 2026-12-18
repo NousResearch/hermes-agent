@@ -1,0 +1,35 @@
+import type { Translations } from './types'
+
+// Settings → Sessions → Shared links: chats published with a sharing plugin.
+export const zhSharedLinks: Translations['settings']['sessions']['sharedLinks'] = {
+  title: '共享链接',
+  intro: '此代理通过分享插件发布的对话。“撤销”会删除公开副本；“忘记”只从此列表移除记录，链接仍可打开。',
+  emptyTitle: '没有共享链接',
+  emptyDesc: '用 /share（Session Share 插件）分享的对话会显示在这里。',
+  unsupported: '此 Hermes 还不能列出共享链接。请更新后在这里管理。',
+  failedLoad: '无法加载共享链接',
+  selectAll: '选择所有有效链接',
+  revoke: '撤销',
+  retry: '重试',
+  retryFailed: '重试失败项',
+  check: '检查',
+  checkFailed: '无法检查链接',
+  forget: '忘记',
+  forgetTitle: '忘记这条记录？',
+  forgetBody: '只有此列表会忘记它。拥有链接的人仍可公开访问。',
+  forgetFailed: '无法忘记该记录',
+  revokeFailed: '无法撤销链接',
+  recipientCopies: '已经打开过链接的人可能保存了副本；撤销无法删除这些副本。',
+  statusShared: '已共享',
+  statusRevoked: '已撤销',
+  verifiedLive: '链接可打开',
+  verifiedGone: '链接已无法打开',
+  audienceLink: '任何拥有链接的人',
+  revokeConfirmTitle: n => `撤销 ${n} 个共享链接？`,
+  revokeSelected: n => `撤销 ${n} 个`,
+  revokedCount: n => `已撤销 ${n} 个链接。`,
+  partialFailure: (failed, total) => `${total} 个中有 ${failed} 个无法撤销。它们仍处于共享状态；服务可访问时请重试。`,
+  lastError: message => `上次尝试失败：${message}`,
+  chats: n => `${n} 个对话`,
+  select: id => `选择 ${id}`
+}

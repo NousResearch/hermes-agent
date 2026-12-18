@@ -29,6 +29,7 @@ import { frPluginUpdateAll } from './fr_plugin_update_all'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
 import { frReportExport } from './fr_report_export'
+import { frSharedLinks } from './fr_shared_links'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
@@ -2471,6 +2472,7 @@ export const frOverrides = {
     sessions: {
       loading: 'Chargement des sessions archivées…',
       archivedTitle: 'Sessions archivées',
+      sharedLinks: frSharedLinks,
       archivedIntro:
         'Les conversations archivées sont masquées de la barre latérale mais conservent tous leurs messages. Alt/⌥+Maj/⇧-clic sur une conversation de la barre latérale pour l’archiver.',
       emptyArchivedTitle: "Rien d'archivé",

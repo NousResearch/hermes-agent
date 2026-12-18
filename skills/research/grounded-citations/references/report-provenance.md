@@ -172,3 +172,24 @@ python "$S" --report "$R" brief --exclude vendor.example --reason "user removed 
 - After rewriting the queued sections, `resume` lifts the pause. It refuses,
   naming the sections, while any of them still cites a retired source.
 
+### Follow the chat's `/research` brief
+
+When the user scoped the research with `/research` in the chat, bind the
+report to that chat once instead of repeating each change by hand:
+
+```bash
+python "$S" --report "$R" brief --session "${HERMES_SESSION_ID}" --draft draft.md
+```
+
+- From then on, every report command (parent or worker) first applies the
+  newest approved brief revision: its `avoid` domains become exclusions and
+  its `only` domains the allow-list, as the next report brief revision with
+  the same retire, quarantine and requeue steps as above. Exclusions you
+  added with `--exclude` stay; a domain the user takes off `avoid` again is
+  un-retired.
+- While the user edits the brief (`/research set`, before `approve`), `add`,
+  `ingest`, `input` and `resume` refuse, as the web tools do.
+- An approval that changes only the wording, not the domains, is recorded
+  without pausing. A cancelled brief changes nothing in the report.
+- A report that was never bound does not read the chat's brief at all.
+

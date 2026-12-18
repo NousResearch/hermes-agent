@@ -192,15 +192,20 @@ def _compute_host_request_session(request_id: str) -> tuple[str, dict] | None:
     return None
 
 
-def _relay_compute_host_response(frame: dict) -> bool:
+def _relay_compute_host_response(frame: dict, *, proxied: bool = False) -> bool:
     """Forward a client's response frame to the compute-host child that owns the request. False when no
-    child owns that id."""
+    child owns that id. ``proxied`` is ``request.answer``: an answer from a client the request was not
+    sent to, which only a request its resume snapshot replays can take (``can_replay_request``). The
+    child cannot hold a ``device.*`` or vault request to the socket it went to; the parent does here,
+    as the transport pin does for a request this process owns."""
     located = _compute_host_request_session(str(frame.get("id") or ""))
     if located is None or not _session_uses_compute_host(located[1]):
         return False
     sid, session = located
     with _history_lock(session):
         mirrored = session.get("_compute_host_open_request")
+        if proxied and isinstance(mirrored, dict) and mirrored.get("replayable") is False:
+            return False
         method = mirrored.get("method") if isinstance(mirrored, dict) else None
         session.pop("_compute_host_open_request", None)
     # Vault-secret egress across the process boundary (#150283): a UI key-button fill registers the

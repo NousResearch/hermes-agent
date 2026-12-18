@@ -667,8 +667,9 @@ class TestBlueBubblesCallbackCredential:
         await adapter.client.aclose()
         [url] = self._registered(requests)
         assert url.startswith("http://192.0.2.20:8645/bluebubbles-webhook?password=")
+        import hashlib, hmac
         token = parse_qs(urlsplit(url).query)["password"][0]
-        assert token != "secret"
+        assert token == hmac.new(b"secret", b"bluebubbles-webhook", hashlib.sha256).hexdigest()
 
         handled = []
 
@@ -698,6 +699,38 @@ class TestBlueBubblesCallbackCredential:
         assert sorted(r.url.path for r in requests if r.method == "DELETE") == [
             "/api/v1/webhook/1", "/api/v1/webhook/2"]
         assert self._registered(requests) == []  # id 4 already carries the token: reused
+
+    @pytest.mark.asyncio
+    async def test_failed_removal_does_not_stop_later_ones(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        deleted = []
+
+        def answer(request):
+            if request.method == "GET":
+                return httpx.Response(200, json={"data": [
+                    {"id": 1, "url": "http://[bad/hook?password=secret"},
+                    {"id": 2, "url": "http://a/hook?password=secret"},
+                    {"id": 3, "url": "http://b/hook?password=secret"}]})
+            if request.method == "DELETE":
+                deleted.append(request.url.path)
+                return httpx.Response(404 if request.url.path.endswith("/2") else 200)
+            return httpx.Response(200, json={"status": 200, "data": {}})
+        adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        assert deleted == ["/api/v1/webhook/2", "/api/v1/webhook/3"]
+
+    @pytest.mark.asyncio
+    async def test_advertised_url_drops_its_own_password_field(self, monkeypatch, caplog):
+        adapter = _make_adapter(monkeypatch, webhook_url="https://h.example/bb?password=secret&x=1#frag")
+        requests = []
+        adapter.client = self._client([], requests)
+        with caplog.at_level(logging.INFO, logger="plugins.platforms.bluebubbles.adapter"):
+            assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        [url] = self._registered(requests)
+        assert url == f"https://h.example/bb?x=1&password={adapter._webhook_secret}"
+        assert "secret" not in caplog.text
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("extra, warns", [

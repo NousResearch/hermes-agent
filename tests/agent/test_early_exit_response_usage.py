@@ -151,6 +151,32 @@ def test_discarded_reply_leaves_only_its_prompt_and_the_accepted_reply_is_estima
     assert anchored_reading(history, agent._usage_anchor) == expected
 
 
+@pytest.mark.parametrize(("answer", "route"), [("barestop", "test/model"), ("stop", "alt/model")],
+                         ids=["usage-less-fallback", "metered-fallback"])
+def test_discarded_primary_reply_keeps_its_measured_route_until_the_fallback_reports(run, answer, route):
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+
+    agent = run[0]
+    agent._fallback_chain = [{"provider": "custom", "model": "alt/model", "base_url": "https://alt.invalid/v1",
+                              "api_key": "sk-fake-alt"}]
+    steps = []
+
+    def call(kw):  # the primary keeps answering reasoning-only until the loop moves to the fallback
+        steps.append("think" if agent.model == "test/model" else answer)
+        return _reply(len(steps), steps[-1])
+
+    agent._interruptible_api_call = call
+    agent._interruptible_streaming_api_call = lambda kw, on_first_delta=None: call(kw)
+    with patch("agent.title_generator.maybe_auto_title", return_value=None):
+        agent.run_conversation("Task", conversation_history=[])
+    assert agent.model == "alt/model" and steps[-2:] == ["think", answer]
+    db = agent._session_db
+    db._store.usage.flush_usage()
+    # The context route names the model whose reading the anchor holds: the primary's prompt price is
+    # not the fallback's until the fallback itself reports usage.
+    assert db._store.sessions.get_model_config_value(agent.session_id, CONTEXT_ROUTE_MODEL_CONFIG_KEY)["model"] == route
+
+
 @pytest.mark.parametrize("step", ["barestop", "barerefuse"])
 def test_usage_less_voice_turn_is_booked_on_the_voice_route_without_renaming_the_session(
         run, tmp_path, monkeypatch, step):

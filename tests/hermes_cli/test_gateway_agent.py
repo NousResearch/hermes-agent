@@ -683,6 +683,76 @@ def test_native_image_parts_are_staged_and_submitted_as_attachments(make_agent):
     assert submit["attachments"] == [{"path": "/owner/cache/images/upload_1.png", "mime": "image/png"}]
 
 
+def _image_turn_agent(make_agent, describe_errors=()):
+    """An agent whose owner stages images and answers ``runtime.describe`` (raising ``describe_errors`` first)."""
+    from agent.image_routing import build_native_content_parts
+    import base64
+    import tempfile
+    from pathlib import Path
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC")
+    with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+        (Path(tmp) / "pixel.png").write_bytes(png)
+        parts, skipped = build_native_content_parts("what is this?", [str(Path(tmp) / "pixel.png")])
+    assert not skipped
+    agent, client = make_agent([frame("message.complete", {"text": "ok", "outcome": "completed"})])
+    original, errors = client.rpc, list(describe_errors)
+
+    async def rpc(method, *, _timeout=None, **params):
+        if method == "runtime.describe" and errors:
+            client.calls.append((method, params))
+            raise errors.pop(0)
+        if method == "image.attach_bytes":
+            client.calls.append((method, params))
+            return {"attached": True, "path": "/owner/cache/images/upload_1.png", "mime": "image/png"}
+        return await original(method, _timeout=_timeout, **params)
+    client.rpc = rpc
+    return agent, client, parts
+
+
+def _upload_turns(agent, client, parts, turns):
+    """Run ``turns`` (``"image"`` / ``"text"`` / ``"hangup"``); per turn, the describe/upload calls it made."""
+    import time
+    seen = []
+    for turn in turns:
+        if turn == "hangup":  # the socket drops; the next call redials (a new epoch on the owner)
+            conn = agent.connection
+            conn.loop.call_soon_threadsafe(client.events.put_nowait, GatewayClientError("Gateway disconnected"))
+            deadline = time.monotonic() + 5
+            while conn.client is not None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            client.events = asyncio.Queue()  # the redial runs a new loop: a fresh queue for its socket
+            continue
+        start = len(client.calls)
+        agent.run_conversation(parts if turn == "image" else "follow up", persist_user_message=None)
+        seen.append([m for m, _ in client.calls[start:] if m in ("runtime.describe", "image.attach_bytes")])
+    return seen
+
+
+def test_uploads_declare_explicit_attachments_once_per_socket_so_an_abandoned_image_never_rides_a_later_turn(
+        make_agent):
+    """A legacy-queue owner hands an upload whose turn was abandoned (Ctrl-C, a refused file) to the next
+    plain submit. Before its first upload on a socket the CLI calls ``runtime.describe`` so the owner keeps
+    no such queue: once per socket (again after a redial), never on a text-only turn."""
+    agent, client, parts = _image_turn_agent(make_agent)
+    seen = _upload_turns(agent, client, parts, ["image", "image", "text", "hangup", "image"])
+    upload = ["image.attach_bytes"]
+    assert seen == [["runtime.describe", *upload], upload, [], ["runtime.describe", *upload]]
+    assert agent.connection.epoch == 2
+
+
+def test_a_lost_describe_is_retried_and_an_owner_without_the_verb_still_takes_uploads(make_agent):
+    """A transport failure is not remembered (the next upload asks again); an owner refusing the verb is
+    asked once per socket and keeps its legacy queue. Either way the image is uploaded and submitted once."""
+    agent, client, parts = _image_turn_agent(make_agent, [GatewayClientError("Gateway disconnected"),
+                                                          GatewayRPCError("method_not_found")])
+    seen = _upload_turns(agent, client, parts, ["image", "image", "image"])
+    upload = ["image.attach_bytes"]
+    assert seen == [["runtime.describe", *upload], ["runtime.describe", *upload], upload]
+    submits = [p for m, p in client.calls if m == "prompt.submit"]
+    assert [s["attachments"] for s in submits] == [[{"path": "/owner/cache/images/upload_1.png",
+                                                     "mime": "image/png"}]] * 3
+
+
 def test_after_a_redirect_the_redirect_row_is_the_turns_ask_like_main(make_agent):
     """busy_input_mode=interrupt redirects the streaming call: main's first completed response answers
     the redirect row, so the reply is anchored (no `~`), unlike a /steer row."""

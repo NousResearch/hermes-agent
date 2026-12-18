@@ -155,7 +155,9 @@ def _is_volatile_mount_spec(spec: str) -> bool:
         return False
 
 
-def _reuse_environment_fingerprint(*, image: str, mount_args: list[str], hermes_home: str) -> str:
+def _reuse_environment_fingerprint(
+    *, image: str, mount_args: list[str], hermes_home: str, explicit_only_args: list[str] | None = None,
+) -> str:
     """Hash immutable configuration so reuse cannot silently attach to stale mounts.
 
     Hash requested values rather than exposing profile paths and volume sources in labels.
@@ -171,9 +173,11 @@ def _reuse_environment_fingerprint(*, image: str, mount_args: list[str], hermes_
         (f"<volatile-tempdir-mount>:{spec.split(':', 1)[1]}"
          if _is_volatile_mount_spec(spec) else spec)
         for spec in mount_args]
-    payload = json.dumps(
-        {"image": image, "mount_args": canonical_mounts, "hermes_home": normalized_home},
-        sort_keys=True, separators=(",", ":"))
+    config = {"image": image, "mount_args": canonical_mounts, "hermes_home": normalized_home}
+    if explicit_only_args is not None:
+        # Separate from legacy containers and match explicit sources exactly (even under /tmp).
+        config.update(mount_args=mount_args, explicit_only_args=explicit_only_args)
+    payload = json.dumps(config, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
@@ -702,11 +706,15 @@ class DockerEnvironment(BaseEnvironment):
         shm_size: str = _DEFAULT_SHM_SIZE,
         shared_container_key: str = "",
         snap_compat: bool = False,
-        image_pinned: bool = False):
+        image_pinned: bool = False,
+        implicit_mounts: bool = True):
+        if not implicit_mounts and shared_container_key:
+            raise RuntimeError("terminal.docker_implicit_mounts=false cannot use docker_shared_container_key")
         if cwd == "~":
             cwd = "/root"
         super().__init__(cwd=cwd, timeout=timeout)
         self._persistent = persistent_filesystem
+        self._implicit_mounts = implicit_mounts
         self._persist_across_processes = persist_across_processes
         # Set by terminal_tool._create_environment for session-scoped containers
         # (docker + container_persistent: false): removed at session close/idle timeout.
@@ -741,7 +749,8 @@ class DockerEnvironment(BaseEnvironment):
                 mount, cwd)
             cwd = mount
             self.cwd = mount
-        volume_args.extend(_readonly_skill_mount_args())
+        if implicit_mounts:
+            volume_args.extend(_readonly_skill_mount_args())
         egress_label, egress_volume_args, egress_host_args, env_args, validated_extra = (
             self._egress_and_env_args(extra_args))
         volume_args.extend(egress_volume_args)
@@ -794,7 +803,8 @@ class DockerEnvironment(BaseEnvironment):
         if not shared_container_key:
             self._labels[_ENVIRONMENT_LABEL_KEY] = _reuse_environment_fingerprint(
                 image=image, mount_args=[*writable_args, *volume_args],
-                hermes_home=str(get_hermes_home()))
+                hermes_home=str(get_hermes_home()),
+                explicit_only_args=None if implicit_mounts else validated_extra)
         # Saved for container recreation on "No such container" recovery.
         self._image = image
         self._image_pinned = image_pinned
@@ -822,6 +832,8 @@ class DockerEnvironment(BaseEnvironment):
         validated_extra)``; sets ``self._run_env_values`` (injected into the docker-client
         subprocess env at run time and reused verbatim by container-recreation recovery)."""
         egress_volume_args, egress_env_overrides, egress_host_args = _egress_proxy_args_for_docker()
+        if egress_volume_args and not self._implicit_mounts:
+            raise RuntimeError("terminal.docker_implicit_mounts=false cannot mount the configured egress proxy CA")
         egress_label = _egress_reuse_fingerprint(egress_volume_args, egress_env_overrides, egress_host_args)
         enforce_egress = _egress_enforce_on_docker() if egress_env_overrides else True
         critical_egress_names = _critical_egress_env_names(egress_env_overrides)
@@ -906,8 +918,9 @@ class DockerEnvironment(BaseEnvironment):
         host_cwd_abs = _abs_host_cwd(host_cwd) if host_cwd else ""
         windows_cwd = _is_windows_drive_path(host_cwd or "") or _is_windows_drive_path(host_cwd_abs)
         host_dir_exists = bool(host_cwd_abs) and os.path.isdir(host_cwd_abs)
-        should_bind = host_dir_exists and (auto_mount_cwd or windows_cwd)
-        if (auto_mount_cwd or windows_cwd) and host_cwd and not host_dir_exists:
+        allow_cwd_mount = auto_mount_cwd or (self._implicit_mounts and windows_cwd)
+        should_bind = host_dir_exists and allow_cwd_mount
+        if allow_cwd_mount and host_cwd and not host_dir_exists:
             logger.debug("Skipping docker cwd mount: host_cwd is not a valid directory: %s", host_cwd)
 
         existing_mount = _existing_host_mount(volume_args, host_cwd_abs) if should_bind else None
@@ -944,7 +957,7 @@ class DockerEnvironment(BaseEnvironment):
         mount_workspace = not bind_at_workspace and not workspace_explicitly_mounted
 
         writable_args: list[str] = []
-        if self._persistent:
+        if self._persistent and self._implicit_mounts:
             # _sandbox_dir_name(): a raw session-key task_id carries colons,
             # which `-v` reads as extra spec fields (exit 125).
             sandbox = get_sandbox_dir() / "docker" / _sandbox_dir_name(task_id)

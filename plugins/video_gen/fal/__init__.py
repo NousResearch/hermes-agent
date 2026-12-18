@@ -251,6 +251,12 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                                "alibaba/happy-wan/prime/text-to-video", "alibaba/happy-wan/prime/image-to-video", image_param_key="start_image_url",
                                duration_int=True, audio_param_key="audio", aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"),
                                durations=(2, 45), audio=True, end_image=True),
+    # Muse Video 2 (Meta, Dec 2026): 720p only, integer duration 4-30 (schema default 5), six aspects on t2v; i2v follows the image.
+    # Audio is always generated (no toggle key); neither endpoint declares `seed` or `negative_prompt`. $0.08/s.
+    "muse-video-2": _family("Muse Video 2 (Meta)", "~60-180s", "premium", "Meta. Video with generated audio and dialogue, 4-30s, 720p, six aspects.",
+                            "meta/muse-video-2/text-to-video", "meta/muse-video-2/image-to-video", duration_int=True,
+                            image_drop_keys=("aspect_ratio",), aspect_ratios=_SIX_ASPECTS, resolutions=("720p",), durations=(4, 30),
+                            audio_native=True),
     # Talking avatar only: image + speech in, no text/image-to-video endpoint. Length follows `duration` (num_frames), not the audio.
     "infinitalk": _family("Infinitalk (talking avatar)", "~60-180s", "cheap", "Lip-synced talking avatar from a face image and a speech clip, 2-28s.",
                           None, None, resolutions=("480p", "720p"), durations=(2, 28), seed=True, upscale=False, audio_input=media_ops.INFINITALK),

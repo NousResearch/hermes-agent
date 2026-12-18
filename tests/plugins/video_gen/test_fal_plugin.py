@@ -188,6 +188,18 @@ def test_happy_wan_payload_matches_live_schema():
     assert _normalize_family_key("alibaba/happy-wan") == "happy-wan"
 
 
+def test_muse_video_2_payload_matches_live_schema():
+    """Muse Video 2 (meta/muse-video-2/*): integer duration clamped to 4..30, 720p only, aspect_ratio on t2v
+    only, and no seed / negative_prompt / audio toggle (neither endpoint declares them; audio is always on)."""
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload
+
+    kw = dict(prompt="x", duration=60, aspect_ratio="21:9", resolution="720p", negative_prompt="blurry", audio=False, seed=7)
+    t2v = _build_payload(FAL_FAMILIES["muse-video-2"], image_url=None, **kw)
+    assert t2v == {"prompt": "x", "aspect_ratio": "21:9", "resolution": "720p", "duration": 30}
+    i2v = _build_payload(FAL_FAMILIES["muse-video-2"], image_url="https://i.png", **dict(kw, duration=2))
+    assert i2v == {"prompt": "x", "image_url": "https://i.png", "resolution": "720p", "duration": 4}
+
+
 def test_wan_27_payload_matches_live_schema():
     """Wan 2.7 (fal-ai/wan/v2.7/*): integer duration clamped to 2..15, aspect_ratio on t2v only,
     seed + negative_prompt on both, and no audio toggle key (audio is auto-generated)."""

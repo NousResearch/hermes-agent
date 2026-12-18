@@ -168,6 +168,13 @@ package moves to core's version for the installing interpreter's fork
 an update like any other plugin that no longer builds. Pins core did not move,
 packages core's lock does not pin, and conflicts between plugins keep the
 incumbent environment's versions.
+An environment built before PM recorded core's lock beside its seed (no
+`core-uv.lock`) cannot tell a core bump from a plugin's upper bound holding a
+package below core's pin. When such an upgrade conflicts, PM retries once with
+core's versions as ceilings (`name<=version`), so the package moves as far as
+the plugins allow. The new environment records core's lock, so later updates
+apply core's exact versions again; an upgrade that resolves, or a seed that
+already has the record, never takes the fallback.
 Each candidate gets a fresh workspace with explicit source, lock seed, and
 prepared environment inputs. Plugin snapshots keep a plugin's runtime dependencies
 and the optional extras this install selects (or the plugin's own requirements name);

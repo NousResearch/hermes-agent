@@ -20,7 +20,8 @@ per-vendor lifetime table):
   Qwen's implicit cache, GLM, Gemini, xAI, any OpenAI-compatible endpoint) is one automatic prefix
   cache treated as 30 minutes, renewed by a read: ``deadline = max(existing, read + 30m)``. A route
   whose cached prefix outlives that floor declares it in config (``prompt_caching.implicit_ttl:
-  {<provider>: "<duration>"}``, e.g. ``{deepseek: 24h}`` or ``{deepseek: 72h}``; any
+  {<provider>: "<duration>"}`` or ``{<provider>: {<model>: "<duration>"}}``; e.g.
+  ``{deepseek: 24h}`` or ``{openrouter: {"deepseek/deepseek-chat": 24h}}``; any
   ``<number><s|m|h|d|w>`` duration is parsed to seconds): the configured lifetime replaces the 30-minute
   floor as the tier every automatic cache on that route is held at, and a read renews it the same
   way (``deadline = max(existing, read + configured lifetime)``). A proven 12h write (Responses ``ttl_12h_tokens``)
@@ -593,7 +594,7 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
     ctx = _Ctx(
         route_class=route_class, requested_ttl=attempt.get("marker_ttl") or openai_ttl, retention=retention,
         write_tiers=dict(getattr(usage, "cache_write_by_ttl", ()) or ()), write_tokens=write,
-        ceiling=route_ttl_ceiling(provider, base_url), implicit_ttl=route_implicit_ttl(provider, base_url),
+        ceiling=route_ttl_ceiling(provider, base_url), implicit_ttl=route_implicit_ttl(provider, base_url, model),
     )
     verdict = _RULES[ctx.route_class](ctx)
     destination = _route_key(provider, base_url, model)
@@ -627,8 +628,8 @@ def declared_write_tier(event: CacheEvent) -> Optional[str]:
     """The tier THIS request's writes went to when the route declares it (no usage split): the
     request's TTL under the route rule. ``event.tier`` is the earliest deadline over the whole
     prefix, so a 1h write on top of an older 5m prefix would read as 5m."""
-    provider, base_url = event.destination[0], event.destination[1]
-    return _declared_tier(event.route_class, event.requested_ttl, event.write_tokens, provider, base_url)
+    provider, base_url, model = event.destination
+    return _declared_tier(event.route_class, event.requested_ttl, event.write_tokens, provider, base_url, model)
 
 
 def request_write_tier(api_kwargs: Any, usage: Any, *, provider: str, base_url: str, api_mode: str,
@@ -653,13 +654,14 @@ def _payload_tier(api_kwargs: Any, write_tokens: int, *, provider: str, base_url
     route_class = classify_route(provider=provider, base_url=base_url, api_mode=api_mode, model=model,
                                  has_markers=attempt.get("marker_ttl") is not None, retention=attempt.get("retention"))
     requested = attempt.get("marker_ttl") or _openai_options(attempt, route_class)[0]
-    return _declared_tier(route_class, requested, write_tokens, provider, base_url)
+    return _declared_tier(route_class, requested, write_tokens, provider, base_url, model)
 
 
 def _declared_tier(route_class: str, requested_ttl: Optional[str], write_tokens: int, provider: str,
-                   base_url: str) -> Optional[str]:
+                   base_url: str, model: str = "") -> Optional[str]:
     verdict = _RULES[route_class](_Ctx(route_class, requested_ttl, None, {}, write_tokens,
-                                       route_ttl_ceiling(provider, base_url), route_implicit_ttl(provider, base_url)))
+                                       route_ttl_ceiling(provider, base_url),
+                                       route_implicit_ttl(provider, base_url, model)))
     return verdict.tiers[-1] if verdict.confidence == DECLARED and verdict.tiers else None
 
 
@@ -714,7 +716,7 @@ def _fallback_event(agent: Any, last_assistant_at: float, generation: Optional[i
     route_class = classify_route(provider=provider, base_url=base_url, api_mode=str(getattr(agent, "api_mode", "") or ""),
                                  model=model, has_markers=caching, retention=None)
     verdict = _RULES[route_class](_Ctx(route_class, requested, None, {}, 0, route_ttl_ceiling(provider, base_url),
-                                       route_implicit_ttl(provider, base_url)))
+                                       route_implicit_ttl(provider, base_url, model)))
     seconds = max((ttl_seconds(t) or 0 for t in verdict.tiers), default=0)
     route = _display_route(agent)
     return CacheEvent(

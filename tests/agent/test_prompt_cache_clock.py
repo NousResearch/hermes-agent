@@ -190,6 +190,39 @@ def test_configured_implicit_ttl_accepts_any_parsed_duration(tmp_path, monkeypat
     assert (window.tier, window.guaranteed_until) == ("2d", 3_000.0 + 172_800)
 
 
+def test_implicit_ttl_supports_per_model_maps_and_independent_sessions(tmp_path, monkeypatch):
+    """One profile can serve several models at once: ``implicit_ttl`` records a provider default or a
+    model -> duration map, and each session's clock follows the lifetime of its own model/route."""
+    from agent.prompt_caching import route_implicit_ttl
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "prompt_caching:\n"
+        "  implicit_ttl:\n"
+        "    deepseek: 72h\n"
+        "    openrouter:\n"
+        "      \"anthropic/claude-sonnet-4.6\": 1h\n"
+        "      \"deepseek/deepseek-chat\": 24h\n"
+        "      \"*\": 30m\n", encoding="utf-8")
+    assert route_implicit_ttl("deepseek", "https://api.deepseek.com/v1", "deepseek-chat") == "72h"
+    assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.6") == "1h"
+    assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "deepseek/deepseek-chat") == "24h"
+    assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "other/model") == "30m"
+    assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1") == "30m"
+
+    usage = {"prompt_tokens": 4000, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 3000}}
+    request = {"messages": [{"role": "user", "content": "hi"}]}
+    claude = _agent("openrouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.6")
+    deepseek = _agent("openrouter", "https://openrouter.ai/api/v1", "deepseek/deepseek-chat")
+    for agent in (claude, deepseek):
+        agent._use_prompt_caching = False
+        _turn(agent, request, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    w_claude, w_deepseek = cache_window(claude), cache_window(deepseek)
+    assert (w_claude.tier, w_claude.guaranteed_until) == ("1h", 1_000.0 + 3_600)
+    assert (w_deepseek.tier, w_deepseek.guaranteed_until) == ("24h", 1_000.0 + 86_400)
+    assert cache_certainly_cold(w_claude, now=5_000.0) and not cache_certainly_cold(w_deepseek, now=5_000.0)
+
+
 def test_a_mixed_declared_tier_and_proven_12h_write_keeps_the_proven_tier(monkeypatch):
     """A response can carry an earlier declared automatic tier and prove a 12h write at once (aggregate
     confidence then reads declared). The next read must relabel only the automatic tier and keep the

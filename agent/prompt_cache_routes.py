@@ -253,7 +253,7 @@ def marker_preference(provider: str, base_url: str, model: str, *, now: Optional
     implicit = data.get(route_key(provider, base_url, model, False)) or {}
     from agent.prompt_caching import route_implicit_ttl, ttl_seconds
 
-    tier = ttl_seconds(route_implicit_ttl(provider, base_url) or "30m")
+    tier = ttl_seconds(route_implicit_ttl(provider, base_url, model) or "30m")
     if explicit.get("reads") and implicit and learned_lifetime(implicit, tier) is not None:
         return True
     return None

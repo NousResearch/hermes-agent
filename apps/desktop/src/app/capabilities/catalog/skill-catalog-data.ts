@@ -19,20 +19,23 @@ export type ProviderUpdateVerdict = 'update_available' | 'current' | 'unknown'
  * that is not ready, or a row whose state is neither current nor update_available.
  * Unknown offers no update: the check decides, never the row's generic offers.
  *
- * A row describes the install at the version it names. After a completed update the
- * local row reads the new version while the cached row still names the old one: that
- * row is stale. It reads current when its latest version is what is now installed,
- * otherwise the re-check decides.
+ * Inventory can advance before the check refreshes. A changed revision identifies
+ * a stale row even when the provider omits the installed version.
  */
-export function providerUpdateVerdict(identifier: string, updatesData: SkillHubUpdatesResponse | undefined, sources: CatalogSource[], installedVersion?: string | null): ProviderUpdateVerdict {
+export function providerUpdateVerdict(identifier: string, updatesData: SkillHubUpdatesResponse | undefined, sources: CatalogSource[], installedVersion?: string | null, installedRevision?: string | null): ProviderUpdateVerdict {
   const source = identifier.split(':')[0]
 
   if (!updatesData || sources.find(candidate => candidate.id === source)?.state !== 'ready') { return 'unknown' }
   const row = updatesData.updates.find(candidate => candidate.state && candidate.identifier === identifier)
 
-  if (row && installedVersion && row.installed_version && row.installed_version !== installedVersion) { return row.latest_version === installedVersion ? 'current' : 'unknown' }
+  if (row) {
+    const versionChanged = installedVersion && row.installed_version && row.installed_version !== installedVersion
+    const revisionChanged = installedRevision && row.installation_revision && row.installation_revision !== installedRevision
 
-  if (row) { return row.state === 'update_available' || row.state === 'current' ? row.state : 'unknown' }
+    if (versionChanged || revisionChanged) { return installedVersion && row.latest_version === installedVersion ? 'current' : 'unknown' }
+
+    return row.state === 'update_available' || row.state === 'current' ? row.state : 'unknown'
+  }
 
   return (updatesData.provider_errors ?? []).some(error => error.source === source) ? 'unknown' : 'current'
 }
@@ -78,7 +81,7 @@ export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesR
         ...(skill.provider && skill.identifier && registeredSources.has(skill.identifier.split(':')[0]) ? { provider: skill.provider, identifier: skill.identifier, author: skill.provider.author, version: skill.installed_version } : {})
       }]
     ).map(entry => {
-      const provider = entry.provider ? providerInstall(skill, providerUpdateVerdict(entry.identifier, updatesData, sources, skill.installed_version), updatesData) : undefined
+      const provider = entry.provider ? providerInstall(skill, providerUpdateVerdict(entry.identifier, updatesData, sources, skill.installed_version, skill.installation_revision), updatesData) : undefined
 
       const installed = {
         ...entry,

@@ -22,7 +22,7 @@ function managed(overrides: Partial<Record<keyof SkillInfo, unknown>> = {}): Ski
     name: 'Example skill', description: 'Managed', category: 'uncategorized', enabled: true, provenance: 'provider',
     provider: { ...search.results[0].provider, managed_state: 'installed', actions: ['update', 'uninstall'] },
     identifier, target_relative_path: 'example-skill', installed_version: '1', latest_version: null,
-    managed_state: 'installed', installation_revision: 'r1', actions: ['update', 'uninstall'],
+    managed_state: 'installed', installation_revision: 'install-1', actions: ['update', 'uninstall'],
     ...overrides
   } as SkillInfo
 }
@@ -103,6 +103,12 @@ describe('buildSkillCatalog provider update offers', () => {
     const entry = entryFor(managed({ actions: ['uninstall'], provider: { ...search.results[0].provider, managed_state: 'installed', actions: ['uninstall'] } }), updatesReady)
 
     expect(entry.updateAvailable).toBe(true)
+    expect(entry.management?.actions).toEqual(['uninstall'])
+  })
+
+  it('rejects a check for a replaced installation even when the version did not change', () => {
+    const entry = entryFor(managed({ installation_revision: 'r2' }), updatesReady)
+    expect(entry.updateAvailable).toBe(false)
     expect(entry.management?.actions).toEqual(['uninstall'])
   })
 

@@ -18,12 +18,14 @@ import preview from './provider-fixtures/preview-ready.json'
 import review from './provider-fixtures/review-acknowledge.json'
 import search from './provider-fixtures/search-first-page.json'
 import pageTwo from './provider-fixtures/search-page-two.json'
-import updatesReady from './provider-fixtures/updates-ready.json'
+import updatesFixture from './provider-fixtures/updates-ready.json'
 import { SkillCatalog } from './skill-catalog'
 import { $catalogCardView } from './store'
 
 const source = official.provider_sources[0]
 const identifier = search.results[0].identifier
+// The mounted inventory calls its initial installation r1; the wire example calls it install-1.
+const updatesReady = { updates: [{ ...updatesFixture.updates[0], installation_revision: 'r1' }] }
 const api = vi.fn()
 let reviewResponse: unknown
 let confirmResponse: unknown
@@ -1175,18 +1177,40 @@ it('offers the update the provider check reports and reviews its latest version'
   expect(api.mock.calls.find(([request]) => request.path === '/api/skills/hub/review')?.[0].body).toEqual({ identifier, action: 'update', version: '2' })
 })
 
+it('retires a nullable check on inventory revision change and accepts a fresh offer', async () => {
+  const row = { ...updatesReady.updates[0], installed_version: null }
+  answerUpdates({ updates: [row] })
+  const view = setup([managedAtLatest()])
+  await within(await teamCard()).findByText('Update')
+  const updated = { ...managedAtLatest(), installed_version: '2', installation_revision: 'r2' }
+  view.rerender(<QueryClientProvider client={queryClient}><SkillCatalog profile={profile} renderInstalledDetail={() => null} skills={[updated]} /></QueryClientProvider>)
+  expectUninstallOnly(await teamCard())
+  expect(requests('updates')).toHaveLength(1)
+  expect(requests('confirm')).toHaveLength(0)
+
+  answerUpdates({ updates: [{ ...row, installation_revision: 'r2', latest_version: '3' }] })
+  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['skill-hub-sources', 'updates'] }) })
+  reviewResponse = { ...review, action: 'update', version: '3' }
+  fireEvent.click(await within(await teamCard()).findByRole('button', { name: 'Review update' }))
+  expect(requests('review')[0][0].body).toEqual({ identifier, action: 'update', version: '3' })
+})
+
 // After the update settles the installed list reads the new version while the cached check row
 // still names the old one. That row is stale, and the re-check may be slow, fail, or repeat it.
-it.each([
-  ['still in flight', () => new Promise<never>(() => undefined)],
-  ['rejected', () => Promise.reject(new Error('429: Catalog provider is busy.'))],
-  ['answering the same row again', () => Promise.resolve(updatesReady)]
-] as const)('offers no update at the new version after a completed update while the re-check is %s', async (_scenario, recheck) => {
+it.each(['1', null].flatMap(installed_version =>
+  ['still in flight', 'rejected', 'answering the same row again'].map(scenario => ({ installed_version, scenario }))
+))('offers no update at the new version after a completed update while the re-check is $scenario (installed_version=$installed_version)', async ({ installed_version, scenario }) => {
   const original = api.getMockImplementation()!
-  let checks = 0
-  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? (checks++ === 0 ? Promise.resolve(updatesReady) : recheck()) : original(request))
-  reviewResponse = { ...review, action: 'update' }
-  confirmResponse = { ...completed, action: 'update', outcome: 'updated' }
+  const first = { updates: [{ ...updatesReady.updates[0], installed_version }] }
+  api.mockImplementation(async request => {
+    if (!request.path.endsWith('/updates')) { return original(request) }
+    if (requests('updates').length === 1) { return first }
+    if (scenario === 'still in flight') { return new Promise<never>(() => undefined) }
+    if (scenario === 'rejected') { throw new Error('429: Catalog provider is busy.') }
+    return first
+  })
+  reviewResponse = { ...review, action: 'update', version: '2', installation_revision: 'r1' }
+  confirmResponse = { ...completed, action: 'update', outcome: 'updated', installation_revision: 'r2' }
   const view = setup([managedAtLatest()])
   const card = await teamCard()
   await within(card).findByText('Update')
@@ -1194,16 +1218,14 @@ it.each([
   const confirm = await screen.findByRole('button', { name: 'Confirm update' })
   fireEvent.click(screen.getByRole('checkbox'))
   fireEvent.click(confirm)
-  await waitFor(() => expect(api.mock.calls.some(([request]) => request.path === '/api/skills/hub/confirm')).toBe(true))
-  await waitFor(() => expect(checks).toBe(2))
+  await screen.findByText('updated', { selector: '[role="status"]' })
+  expect(requests('confirm')).toHaveLength(1)
+  await waitFor(() => expect(requests('updates')).toHaveLength(2))
   fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Close' }).pop()!)
   // The installed list refetched after the settle: the row now reads the version the check offered.
   view.rerender(<QueryClientProvider client={queryClient}><SkillCatalog profile={profile} renderInstalledDetail={() => null} skills={[{ ...managedAtLatest(), installed_version: '2', installation_revision: 'r2' }]} /></QueryClientProvider>)
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
-  const updated = await teamCard()
-  expect(within(updated).queryByRole('button', { name: 'Review update' })).toBeNull()
-  expect(within(updated).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
-  expect(within(updated).queryByText('Update')).toBeNull()
+  await settle()
+  expectUninstallOnly(await teamCard())
 })
 
 it.each(['still in flight', 'request failed', 'source check failed'])('offers no update while the provider check is unknown: %s', async scenario => {

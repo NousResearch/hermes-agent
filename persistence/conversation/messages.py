@@ -1186,6 +1186,15 @@ class MessageRepository(Protocol):
         On a failure the error raised carries a :class:`BatchAppendProgress` (:func:`batch_progress`): the outcomes of the chunks that committed before it and every row's uids, so a caller stamps the committed rows and a retry of the batch repairs them instead of appending them again."""
         ...
 
+    def record_tool_attempt(self, session_id: SessionId, *, message_uid: str, call_id: str, call_uid: str,
+                            attempt_uid: str, turn_lease_holder: str) -> bool:
+        """Record possible dispatch under the turn lease. False for a duplicate attempt or no matching active request."""
+        ...
+
+    def tool_attempt_counts(self, session_id: SessionId, message_uid: str) -> dict[str, int]:
+        """Attempts per call uid on the active request. Neither absence nor presence proves an outcome."""
+        ...
+
     def append_delegation_delivery(self, session_id: SessionId, delivery: DelegationDelivery) -> MessageId:
         """Record a detached delegation result once as a ``user`` row (display kind ``hidden`` when ``presentation_suppressed`` is set, else ``async_delegation_complete``): a row with the same identity in the session or its compression ancestors is returned instead. A new insert refuses under a live turn lease (``TurnLeaseLost``) or on a session ended by compression (``CompressionClosed``)."""
         ...

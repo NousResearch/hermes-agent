@@ -53,6 +53,7 @@ class _StoredRow:
     visibility: RowVisibility = RowVisibility.ACTIVE
     # The display slot an in-place prune kept for a rewritten row (its group's first row id), else None.
     display_slot: Optional[int] = None
+    tool_attempts: dict[str, set[str]] = field(default_factory=dict)
 
     @property
     def reactions(self) -> list[dict[str, Any]]:

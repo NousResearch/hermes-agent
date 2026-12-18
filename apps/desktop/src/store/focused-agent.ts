@@ -64,35 +64,45 @@ export const $focusedAgentOwner = computed(
     _pinnedConnection,
     activeProfile,
     connection
-  ): FocusedAgentOwner | null => {
-    if (!focused) {
-      return draftOwner(pinned, activeProfile, connection)
-    }
-
-    const hints = getSessionOwnerHints(focused)
-
-    if (hints.length === 1) {
-      return { connectionId: hints[0].connectionId, profile: normalizeProfileKey(hints[0].profile) }
-    }
-
-    if (hints.length > 1) {
-      return null
-    }
-
-    const owners = new Map<string, FocusedAgentOwner>()
-
-    for (const row of sessions.filter(session => sessionMatchesStoredId(session, focused))) {
-      const connectionId = String(row.connection_id || '').trim()
-      const profile = normalizeProfileKey(row.profile)
-
-      if (connectionId) {
-        owners.set(`${connectionId}::${profile}`, { connectionId, profile })
-      }
-    }
-
-    return owners.size === 1 ? [...owners.values()][0] : null
-  }
+  ): FocusedAgentOwner | null => chatAgentOwner(focused, sessions, pinned, activeProfile, connection)
 )
+
+/** The agent a chat's Send goes to (a draft's when `chat` is null). Shared with Quick Entry, which
+ *  pins staged files to the primary's chat rather than the focused tile. Null = ambiguous/unknown. */
+export function chatAgentOwner(
+  chat: null | string | undefined,
+  sessions = $sessions.get(),
+  pinned = $newChatProfile.get(),
+  activeProfile = $activeGatewayProfile.get(),
+  connection = $connection.get()
+): FocusedAgentOwner | null {
+  if (!chat) {
+    return draftOwner(pinned, activeProfile, connection)
+  }
+
+  const hints = getSessionOwnerHints(chat)
+
+  if (hints.length === 1) {
+    return { connectionId: hints[0].connectionId, profile: normalizeProfileKey(hints[0].profile) }
+  }
+
+  if (hints.length > 1) {
+    return null
+  }
+
+  const owners = new Map<string, FocusedAgentOwner>()
+
+  for (const row of sessions.filter(session => sessionMatchesStoredId(session, chat))) {
+    const connectionId = String(row.connection_id || '').trim()
+    const profile = normalizeProfileKey(row.profile)
+
+    if (connectionId) {
+      owners.set(`${connectionId}::${profile}`, { connectionId, profile })
+    }
+  }
+
+  return owners.size === 1 ? [...owners.values()][0] : null
+}
 
 /** The agent a draft's Send goes to: `resolveNewChatOwnerRoute`, which reads the draft route, the
  *  `pinNewChatProfile` pin and its source (the computed above subscribes to each of them). A pin that

@@ -1,18 +1,31 @@
 import { useEffect, useRef } from 'react'
 
+import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { useI18n } from '@/i18n'
 import { attachmentId } from '@/lib/chat-runtime'
 import { type ComposerAttachment, createComposerAttachmentOccurrenceId } from '@/store/composer'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { chatAgentOwner } from '@/store/focused-agent'
+import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import {
   initQuickEntryBridge,
   QUICK_TARGET_CURRENT,
   QUICK_TARGET_NEW,
+  type QuickEntryRecipient,
   type QuickEntrySessionOption,
   type QuickEntrySubmitResult,
   type QuickEntryWindowImage,
+  sameQuickEntryRecipient,
   setQuickEntrySubmitHandler
 } from '@/store/quick-entry'
-import { $gatewayState, $sessions } from '@/store/session'
+import {
+  $activeSessionId,
+  $connection,
+  $gatewayState,
+  $selectedStoredSessionId,
+  $sessionOwnerHintsVersion,
+  $sessions
+} from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
 import { isAuxiliaryWindow } from '@/store/windows'
 
@@ -45,9 +58,14 @@ const QUICK_ENTRY_SESSION_OPTIONS = 5
  */
 export function quickEntrySubmitAck(
   submitted: boolean,
-  identity?: null | QuickEntryAcceptedIdentity
+  identity?: null | QuickEntryAcceptedIdentity,
+  rejection?: QuickEntrySubmitResult
 ): QuickEntrySubmitResult {
   if (!submitted) {
+    if (rejection) {
+      return rejection
+    }
+
     return {
       code: 'submit-rejected',
       message: 'The prompt was not accepted.',
@@ -74,6 +92,48 @@ export function quickEntryWindowAttachment(image: QuickEntryWindowImage): Compos
     label: 'window.png',
     occurrenceId: createComposerAttachmentOccurrenceId(),
     path: image.path
+  }
+}
+
+/** A file staged in Quick Entry, sent with this one prompt the same way a
+ *  file picked in the main composer is: as an explicit attachment. */
+export function quickEntryFileAttachment(file: QuickEntryWindowImage): ComposerAttachment {
+  return {
+    detail: file.path,
+    id: attachmentId('file', file.path),
+    kind: 'file',
+    label: file.label,
+    occurrenceId: createComposerAttachmentOccurrenceId(),
+    path: file.path,
+    refText: `@file:${formatRefValue(file.path)}`
+  }
+}
+
+/** The chat in front of this window right now, and the agent and machine its
+ *  Send goes to: the same owner lookup Send uses (`chatAgentOwner`), which for
+ *  a fresh draft is `resolveNewChatOwnerRoute`. Null when that owner is
+ *  unknown or ambiguous, so nothing can be pinned to a guess. Staged Quick
+ *  Entry files are pinned to this at drop and re-checked at send. */
+export function quickEntryCurrentRecipient(): null | QuickEntryRecipient {
+  const stored = $selectedStoredSessionId.get()
+  const chat = stored ?? $activeSessionId.get() ?? null
+  const owner = chatAgentOwner(stored)
+
+  if (!owner) {
+    return null
+  }
+
+  const machine = owner.connectionId || 'local'
+  const session = chat ? $sessions.get().find(row => row.id === chat) : undefined
+  const machineLabel = $connectionsRegistry.get()?.connections.find(row => row.id === machine)?.label
+  const title = session?.title?.trim() || session?.preview?.trim()
+
+  return {
+    agent: owner.profile,
+    chat,
+    machine,
+    ...(machineLabel ? { machineLabel } : {}),
+    ...(title ? { title } : {})
   }
 }
 
@@ -119,7 +179,7 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
       return
     }
 
-    setQuickEntrySubmitHandler(async ({ correlationId, image, target, text }) => {
+    setQuickEntrySubmitHandler(async ({ correlationId, files, image, recipient, target, text }) => {
       let acknowledged = false
 
       const ack = (result: QuickEntrySubmitResult) => {
@@ -211,8 +271,24 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
         return
       }
 
+      // Files were shown going to one chat. If another chat, machine or agent
+      // is in front now (or that chat is gone), nothing is sent and the quick
+      // window keeps the draft and chips.
+      const targetChanged: QuickEntrySubmitResult = {
+        code: 'target-changed',
+        message: 'The chat in front changed since the files were attached.',
+        ok: false,
+        retryable: true
+      }
+
+      if (files?.length && !sameQuickEntryRecipient(recipient, quickEntryCurrentRecipient())) {
+        ack(targetChanged)
+
+        return
+      }
+
       let acceptedIdentity: null | QuickEntryAcceptedIdentity = null
-      let uncertain = false
+      let rejection: QuickEntrySubmitResult | undefined
       const unknown: QuickEntrySubmitResult = {
         code: 'delivery-unknown',
         message: 'Delivery unconfirmed. Check the chat before sending again.',
@@ -223,26 +299,35 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
       try {
         const submitted = await submitTextRef.current(text, {
           // Omission would inherit the primary composer’s staged files.
-          attachments: image ? [quickEntryWindowAttachment(image)] : [],
+          attachments: [
+            ...(image ? [quickEntryWindowAttachment(image)] : []),
+            ...(files ?? []).map(quickEntryFileAttachment)
+          ],
+          // The check above reads the selection; Send may still re-home a stale one onto the
+          // durable route (after a reconnect). Pin the files to the chat they were shown going to.
+          ...(files?.length && {
+            pinnedStoredSessionId: $selectedStoredSessionId.get() ?? null,
+            onTargetChanged: () => {
+              rejection = targetChanged
+            }
+          }),
           onDeliveryUnknown: () => {
-            uncertain = true
+            rejection = unknown
           },
           onAccepted: identity => {
             acceptedIdentity = identity
           }
         })
 
-        ack(!submitted && uncertain ? unknown : quickEntrySubmitAck(submitted, acceptedIdentity))
+        ack(quickEntrySubmitAck(submitted, acceptedIdentity, rejection))
       } catch (error) {
         ack(
-          uncertain
-            ? unknown
-            : {
-                code: 'submit-failed',
-                message: error instanceof Error ? error.message : String(error),
-                ok: false,
-                retryable: true
-              }
+          rejection ?? {
+            code: 'submit-failed',
+            message: error instanceof Error ? error.message : String(error),
+            ok: false,
+            retryable: true
+          }
         )
       }
     })
@@ -269,17 +354,33 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
     }
 
     const push = () => {
-      api.pushState({ connected: $gatewayState.get() === 'open', locale, sessions: sessionOptions() })
+      api.pushState({
+        connected: $gatewayState.get() === 'open',
+        current: quickEntryCurrentRecipient(),
+        locale,
+        sessions: sessionOptions()
+      })
     }
 
     push()
 
-    const offGateway = $gatewayState.listen(push)
-    const offSessions = $sessions.listen(push)
+    // Every atom the recipient's owner lookup reads (the chat, its owner hints
+    // and rows, and for a draft the new-chat route, pin and source), so the
+    // pinned name and the send-time check always see where Send would go.
+    const offs = [
+      $gatewayState,
+      $sessions,
+      $activeSessionId,
+      $selectedStoredSessionId,
+      $sessionOwnerHintsVersion,
+      $connection,
+      $connectionsRegistry,
+      $activeGatewayProfile,
+      $newChatRoute,
+      $newChatProfile,
+      $newChatConnectionId
+    ].map(store => (store as { listen: (cb: () => void) => () => void }).listen(push))
 
-    return () => {
-      offGateway()
-      offSessions()
-    }
+    return () => offs.forEach(off => off())
   }, [locale])
 }

@@ -1213,7 +1213,14 @@ export const jaOverrides = {
       windowX11FrameUnavailable: 'X11 のウィンドウ枠を確認できません。各ウィンドウに個別の枠を割り当てるウィンドウマネージャーを使うか、テキストのみを送信してください。',
       windowX11Unavailable: 'ウィンドウを一覧表示できません。X11 または XWayland が動作中で、xprop と xwininfo がインストールされているか確認してください。',
       windowListFailed: '開いているウィンドウを一覧表示できませんでした。',
-      windowReattach: 'ウィンドウの画像は送信されませんでした。含めるにはウィンドウをもう一度添付してください。'
+      windowReattach: 'ウィンドウの画像は送信されませんでした。含めるにはウィンドウをもう一度添付してください。',
+      fileMissing: '{files} はディスク上にありません。下書きは保持されています。ファイルを削除するか、もう一度ドロップしてください。',
+      fileExpired: 'これらのファイルは添付されていません。含めるにはもう一度ドロップしてください。',
+      fileUnavailable: '{file} を添付できませんでした。このコンピューター上のファイルをドロップしてください。',
+      fileRemove: '{file} を削除',
+      fileRecipient: '宛先: {recipient}',
+      fileTargetLocked: 'ファイルは現在のチャットに送られます。送信先で「現在のチャット」を選んでから、{file} をもう一度ドロップしてください。',
+      fileTargetChanged: '{recipient} は前面のチャットではなくなりました。何も送信されず、下書きは残っています。元のチャットに戻すか、ファイルを削除してもう一度ドロップしてください。'
     },
     credentials: {
       pasteKey: 'キーを貼り付け',

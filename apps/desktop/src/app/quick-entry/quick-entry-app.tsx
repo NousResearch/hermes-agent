@@ -6,16 +6,22 @@ import { isImeComposing, isSubmitEnter } from '@/lib/ime'
 import {
   initialQuickComposerState,
   isQuickEntryUnconfirmed,
+  parseQuickEntryRecipient,
   QUICK_TARGET_CURRENT,
   QUICK_TARGET_NEW,
   type QuickComposerEvent,
   quickComposerReducer,
   type QuickComposerState,
+  quickEntryBusy,
+  type QuickEntryRecipient,
+  quickEntryRecipientName,
   quickEntryResultEvent,
   type QuickEntrySubmitResult,
-  quickTargetAvailable
+  quickTargetAvailable,
+  quickTargetLocked
 } from '@/store/quick-entry'
 
+import { QuickEntryFileChips, QuickEntryFileError, useQuickEntryFiles } from './quick-entry-files'
 import { QUICK_ENTRY_SMALL_BUTTON_STYLE, QuickEntryWindowPicker } from './quick-entry-window-picker'
 
 // Native select popups do not reliably inherit the closed control's colors.
@@ -50,9 +56,22 @@ export function QuickEntryApp() {
   )
 }
 
-function deliveryMessage(result: QuickEntrySubmitResult, copy: Translations['settings']['quickEntry']) {
+function deliveryMessage(
+  result: QuickEntrySubmitResult,
+  copy: Translations['settings']['quickEntry'],
+  recipient: null | QuickEntryRecipient
+) {
+  if (result.code === 'target-changed') {
+    return copy.fileTargetChanged.replace('{recipient}', recipient ? quickEntryRecipientName(recipient, copy.currentChat) : copy.currentChat)
+  }
   if (result.code === 'window-expired') {
     return copy.captureExpired
+  }
+  if (result.code === 'file-missing') {
+    return copy.fileMissing.replace('{files}', (result.missing ?? []).join(', '))
+  }
+  if (result.code === 'file-expired') {
+    return copy.fileExpired
   }
   if (result.code === 'submit-identity-mismatch') {
     return copy.wrongChat
@@ -82,13 +101,22 @@ function QuickComposer() {
     setState(next)
     const api = window.hermesDesktop?.quickEntry
 
+    // Main holds a staged file until told otherwise, so every file that leaves
+    // the surface (removed, dismissed, sent) is released here; a draft kept
+    // across a hide keeps its handles for the retry.
+    for (const file of current.files) {
+      if (!next.files.some(kept => kept.id === file.id)) {
+        void api?.releaseFile?.(file.id)
+      }
+    }
+
     if (send) {
       const submitId = submitIdRef.current
       void api
         ?.submit(send)
         .catch(() => ({ ok: false, code: 'delivery-unknown' }))
         .then(result => {
-          dispatch(quickEntryResultEvent({ ...result, message: deliveryMessage(result, copyRef.current) }, submitId))
+          dispatch(quickEntryResultEvent({ ...result, message: deliveryMessage(result, copyRef.current, stateRef.current.recipient) }, submitId))
 
           if (!result.ok) {
             requestAnimationFrame(() => inputRef.current?.focus())
@@ -98,6 +126,8 @@ function QuickComposer() {
       api?.dismiss()
     }
   }, [])
+
+  const { fileError, onDrop, removeFile } = useQuickEntryFiles(state, dispatch, copy, inputRef, stateRef)
 
   // A capture that leaves the surface unsent is dropped in main too. One that
   // was sent was already spent there, so releasing it is a no-op.
@@ -140,6 +170,7 @@ function QuickComposer() {
       }
       dispatch({
         connected: payload?.connected === true,
+        current: parseQuickEntryRecipient(payload?.current),
         sessions: Array.isArray(payload?.sessions) ? payload.sessions : [],
         type: 'state'
       })
@@ -149,7 +180,7 @@ function QuickComposer() {
       dispatch({
         correlationId: payload.correlationId,
         uncertain: isQuickEntryUnconfirmed(payload.result),
-        message: deliveryMessage(payload.result, copyRef.current),
+        message: deliveryMessage(payload.result, copyRef.current, stateRef.current.recipient),
         ok: payload?.result?.ok === true,
         type: 'late-result'
       })
@@ -167,6 +198,12 @@ function QuickComposer() {
 
   return (
     <div
+      data-slot="quick-entry-drop"
+      onDragOver={event => {
+        // Without this the window navigates to a dropped file.
+        event.preventDefault()
+      }}
+      onDrop={onDrop}
       onKeyDownCapture={event => {
         // Holding Enter can outlive a list refresh or move focus from a pick to the draft.
         // Intercept it before input handlers and the browser's native button activation.
@@ -245,7 +282,7 @@ function QuickComposer() {
               }
             }}
             placeholder={state.connected ? copy.ask : copy.disconnected}
-            readOnly={state.submitting || state.unknownSubmitId !== null}
+            readOnly={quickEntryBusy(state)}
             ref={inputRef}
             spellCheck={false}
             style={{
@@ -275,7 +312,7 @@ function QuickComposer() {
           </label>
           <select
             aria-label={copy.targetSession}
-            disabled={!state.connected || state.window !== null || state.submitting || state.unknownSubmitId !== null}
+            disabled={quickTargetLocked(state)}
             id="quick-entry-target"
             onChange={event => dispatch({ target: event.target.value, type: 'target' })}
             onKeyDown={event => {
@@ -358,6 +395,21 @@ function QuickComposer() {
             </button>
           ) : null}
         </div>
+        {state.files.length > 0 && (
+          <QuickEntryFileChips
+            busy={quickEntryBusy(state)}
+            files={state.files}
+            hidden={picking}
+            onRemove={removeFile}
+            recipient={
+              state.recipient
+                ? copy.fileRecipient.replace('{recipient}', quickEntryRecipientName(state.recipient, copy.currentChat))
+                : null
+            }
+            removeLabel={copy.fileRemove}
+          />
+        )}
+        <QuickEntryFileError message={state.error ? null : fileError} />
         {state.error ? (
           <div role="alert" style={{ color: 'var(--destructive, #ef4444)', fontSize: 11 }}>
             {state.error}

@@ -3,10 +3,12 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $newChatRoute } from '@/store/profile'
 import type * as QuickEntryModule from '@/store/quick-entry'
+import { $activeSessionId, $selectedStoredSessionId, $sessions } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
 
-import { quickEntrySubmitAck, useQuickEntryBridge } from './use-quick-entry-bridge'
+import { quickEntryCurrentRecipient, quickEntrySubmitAck, useQuickEntryBridge } from './use-quick-entry-bridge'
 
 const registeredSubmitHandler = vi.hoisted(() => ({
   current: null as ((payload: QuickEntryModule.QuickEntrySubmitPayload & { correlationId: string }) => void) | null
@@ -99,6 +101,58 @@ describe('useQuickEntryBridge', () => {
     await submit({ correlationId: 'one', image, target: 'current', text: 'review' })
     await submit({ correlationId: 'two', target: 'current', text: 'review' })
     expect(sent).toEqual([[{ label: 'window.png', path: image.path }], []])
+    container.remove()
+  })
+
+  it('pins staged files to the owner Send uses, the draft route included, and refuses once it moves', async () => {
+    const ackSubmit = vi.fn()
+    window.hermesDesktop = { quickEntry: { ackSubmit, pushState: vi.fn() } } as unknown as typeof window.hermesDesktop
+    const row = (id: string, profile: string) => ({ connection_id: 'studio', id, profile }) as never
+    // The window's own agent is `default`; chat-a belongs to `coder` on `studio`.
+    $sessions.set([row('chat-a', 'coder'), row('chat-b', 'coder')])
+    $selectedStoredSessionId.set('chat-a')
+    const pinned = quickEntryCurrentRecipient()
+    expect(pinned).toMatchObject({ agent: 'coder', chat: 'chat-a', machine: 'studio' })
+    // A fresh draft: the agent its Send goes to is the draft route, not the window's.
+    $selectedStoredSessionId.set(null)
+    $newChatRoute.set({ connectionId: 'studio', profile: 'coder' })
+    const draftPin = quickEntryCurrentRecipient()
+    expect(draftPin).toMatchObject({ agent: 'coder', chat: null, machine: 'studio' })
+    const submitText = vi.fn(() => true)
+    const { container, submit } = await renderBridge(submitText)
+    const files = [{ label: 'report.pdf', path: '/home/u/report.pdf' }]
+    const send = async (correlationId: string, recipient = pinned) =>
+      act(async () => {
+        await submit({ correlationId, files, ...(recipient ? { recipient } : {}), target: 'current', text: 'summarize' })
+      })
+
+    // Another chat came to the front; the chat's owner moved; the draft's Send moved: refused.
+    $selectedStoredSessionId.set('chat-b')
+    await send('other-chat')
+    $selectedStoredSessionId.set('chat-a')
+    $sessions.set([row('chat-a', 'writer')])
+    await send('other-owner')
+    $sessions.set([row('chat-a', 'coder')])
+    $selectedStoredSessionId.set(null)
+    $newChatRoute.set({ connectionId: 'studio', profile: 'writer' })
+    await send('draft-moved', draftPin)
+    // A payload with files but no pin is refused the same way.
+    $selectedStoredSessionId.set('chat-a')
+    await send('unpinned', null)
+    expect(submitText).not.toHaveBeenCalled()
+    expect(ackSubmit.mock.calls.map(([, result]) => [result.code, result.retryable])).toEqual(
+      Array(4).fill(['target-changed', true])
+    )
+
+    await send('same')
+    $selectedStoredSessionId.set(null)
+    $newChatRoute.set({ connectionId: 'studio', profile: 'coder' })
+    await send('same-draft', draftPin)
+    expect(submitText).toHaveBeenCalledTimes(2)
+    $selectedStoredSessionId.set(null)
+    $activeSessionId.set(null)
+    $newChatRoute.set(null)
+    $sessions.set([])
     container.remove()
   })
 

@@ -1806,7 +1806,14 @@ export const esOverrides = {
       windowX11FrameUnavailable: 'No se pueden verificar los marcos de X11. Usa un gestor que asigne un marco a cada ventana o envía solo texto.',
       windowX11Unavailable: 'No se pueden listar las ventanas. Comprueba que X11 o XWayland esté activo y que xprop y xwininfo estén instalados.',
       windowListFailed: 'No se pudieron listar las ventanas abiertas.',
-      windowReattach: 'La imagen de la ventana no se envió. Vuelve a adjuntar la ventana para incluirla.'
+      windowReattach: 'La imagen de la ventana no se envió. Vuelve a adjuntar la ventana para incluirla.',
+      fileMissing: '{files} ya no está en el disco. Tu borrador se conserva: quita el archivo o suéltalo de nuevo.',
+      fileExpired: 'Esos archivos ya no están adjuntos. Suéltalos de nuevo para incluirlos.',
+      fileUnavailable: 'No se pudo adjuntar {file}. Suelta un archivo de este equipo.',
+      fileRemove: 'Quitar {file}',
+      fileRecipient: 'Para {recipient}',
+      fileTargetLocked: 'Los archivos van al chat actual. Elige Chat actual en Enviar a y vuelve a soltar {file}.',
+      fileTargetChanged: '{recipient} ya no es el chat en primer plano. No se envió nada y tu borrador se conserva: vuelve a ese chat o quita los archivos y suéltalos de nuevo.'
     },
     credentials: {
       pasteKey: 'Pegar clave',

@@ -133,7 +133,46 @@ export const QUICK_TARGET_NEW = 'new'
 export interface QuickEntryStatePush {
   locale?: string
   connected: boolean
+  /** The chat in front of the primary window right now. */
+  current?: null | QuickEntryRecipient
   sessions: QuickEntrySessionOption[]
+}
+
+/** Exactly which chat a staged file goes to: the stored chat in front, the
+ *  machine (gateway connection) serving it and the agent (profile). */
+export interface QuickEntryRecipient {
+  agent: string
+  /** Stored (or runtime, before the first save) session id; null = new draft. */
+  chat: null | string
+  machine: string
+  machineLabel?: string
+  title?: string
+}
+
+export function sameQuickEntryRecipient(a: null | QuickEntryRecipient | undefined, b: null | QuickEntryRecipient | undefined) {
+  return !!a && !!b && a.chat === b.chat && a.machine === b.machine && a.agent === b.agent
+}
+
+/** "Chat title · agent · machine" for the recipient line and errors. */
+export function quickEntryRecipientName(recipient: QuickEntryRecipient, untitled: string) {
+  return [recipient.title || untitled, recipient.agent, recipient.machineLabel || recipient.machine].join(' · ')
+}
+
+/** Validate an untrusted recipient (IPC wire) into the typed shape, or null. */
+export function parseQuickEntryRecipient(raw: unknown): null | QuickEntryRecipient {
+  const r = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : null
+
+  if (!r || typeof r.agent !== 'string' || typeof r.machine !== 'string' || (r.chat !== null && typeof r.chat !== 'string')) {
+    return null
+  }
+
+  return {
+    agent: r.agent,
+    chat: r.chat,
+    machine: r.machine,
+    ...(typeof r.machineLabel === 'string' ? { machineLabel: r.machineLabel } : {}),
+    ...(typeof r.title === 'string' ? { title: r.title } : {})
+  }
 }
 
 /** A window image main captured for this Quick Entry and resolved at submit. */
@@ -150,6 +189,13 @@ export interface QuickEntryWindowAttachment {
   preview: string
 }
 
+/** A file dropped on Quick Entry: main holds the local path behind this
+ *  handle, and nothing is uploaded until the user sends. */
+export interface QuickEntryFileAttachment {
+  id: string
+  label: string
+}
+
 /** What a quick-window submit carries back to the primary renderer. */
 export interface QuickEntrySubmitPayload {
   /** QUICK_TARGET_CURRENT, QUICK_TARGET_NEW, or a stored session id. */
@@ -157,8 +203,15 @@ export interface QuickEntrySubmitPayload {
   text: string
   /** Quick window → main: the reviewed window capture to send with the text. */
   windowAttachment?: string
+  /** Quick window → main: handles of the staged files to send with the text. */
+  fileAttachments?: string[]
   /** Main → primary renderer: that capture, resolved by main. */
   image?: QuickEntryWindowImage
+  /** Main → primary renderer: the staged files, re-checked on disk by main. */
+  files?: QuickEntryWindowImage[]
+  /** The chat the files were pinned to at drop; the primary refuses the send
+   *  when a different chat, machine or agent is in front now. */
+  recipient?: QuickEntryRecipient
 }
 
 export interface QuickEntrySubmitResult {
@@ -166,6 +219,8 @@ export interface QuickEntrySubmitResult {
   ok: boolean
   code?: string
   message?: string
+  /** Labels of staged files that were gone from disk at send. */
+  missing?: string[]
   retryable?: boolean
   sessionId?: string | null
   runtimeSessionId?: string | null
@@ -182,7 +237,17 @@ export interface QuickEntrySubmitResult {
 export interface QuickComposerState {
   /** Last pushed gateway truth. False (the initial value) disables submit. */
   connected: boolean
+  /** Latest pushed chat in front of the primary window. */
+  current: null | QuickEntryRecipient
   draft: string
+  /** Files staged locally for the next send; they stay until it succeeds. */
+  files: QuickEntryFileAttachment[]
+  /** Bumped every time the surface is cleared (dismiss, blur, fresh summon),
+   *  so a file stage still resolving from an earlier summon is refused. */
+  generation: number
+  /** Drops of this generation still being staged in main. Send waits for
+   *  them, so Enter can never go out with only part of a drop. */
+  staging: number
   /** Recent sessions the picker offers, pushed by the primary renderer. */
   sessions: QuickEntrySessionOption[]
   /** True between a send and its acknowledgement. Blocks a double-send. */
@@ -201,6 +266,8 @@ export interface QuickComposerState {
    *  presented as retryable until non-acceptance is proven. */
   unknownSubmitId: number | null
   unknownCorrelationId?: string
+  /** The chat staged files were pinned to when the first one was dropped. */
+  recipient: null | QuickEntryRecipient
   /** Where a submit lands: current / new / a stored session id. */
   target: string
   /** Whether the window should be visible. False asks the shell to hide. */
@@ -217,7 +284,7 @@ export type QuickComposerEvent =
   | { type: 'dismiss' }
   | { type: 'edit'; draft: string }
   | { type: 'shown' }
-  | { type: 'state'; connected: boolean; sessions: QuickEntrySessionOption[] }
+  | { type: 'state'; connected: boolean; current?: null | QuickEntryRecipient; sessions: QuickEntrySessionOption[] }
   | { type: 'submit'; submitId?: number }
   | { type: 'submit-error'; message: string; submitId: number }
   | { correlationId?: string; message: string; submitId: number; type: 'submit-unknown' }
@@ -225,6 +292,9 @@ export type QuickComposerEvent =
   | { type: 'submit-ok'; submitId: number }
   | { type: 'target'; target: string }
   | { type: 'window'; window: null | QuickEntryWindowAttachment }
+  | { type: 'file'; file: QuickEntryFileAttachment; generation?: number }
+  | { type: 'file-remove'; id: string }
+  | { delta: 1 | -1; generation: number; type: 'staging' }
 
 export function isQuickEntryUnconfirmed(result: QuickEntrySubmitResult) {
   return result.code === 'timeout' || result.code === 'delivery-unknown' ||
@@ -267,12 +337,17 @@ export const initialQuickComposerState: QuickComposerState = {
   // Disconnected until the primary renderer's first push proves otherwise — a
   // capture window that accepts text it can never deliver is a lie.
   connected: false,
+  current: null,
   draft: '',
   error: null,
+  files: [],
+  generation: 0,
   lastSubmitText: '',
   orphanedFailure: null,
   pendingSubmitId: null,
+  recipient: null,
   sessions: [],
+  staging: 0,
   submitting: false,
   target: QUICK_TARGET_CURRENT,
   unknownSubmitId: null,
@@ -288,8 +363,30 @@ function ownsDraft(state: QuickComposerState) {
   return state.submitting || state.unknownSubmitId !== null || (state.error !== null && state.draft !== '' && !state.window)
 }
 
+/** A send is in flight or its outcome is unknown: the draft is read-only. */
+export function quickEntryBusy(state: QuickComposerState) {
+  return state.submitting || state.unknownSubmitId !== null
+}
+
+/** The target picker is locked offline, while busy, and while a window capture
+ *  or staged files are pinned to the chat in front. */
+export function quickTargetLocked(state: QuickComposerState) {
+  return !state.connected || state.window !== null || state.files.length > 0 || quickEntryBusy(state)
+}
+
+/** A drop may only stage while "Current chat" is the chosen destination and
+ *  the primary has said which chat that is: a drop never changes the target. */
+export function quickEntryCanStageFile(state: QuickComposerState) {
+  return state.connected && state.target === QUICK_TARGET_CURRENT && state.current !== null && !quickEntryBusy(state)
+}
+
 export function quickTargetAvailable(target: string, sessions: QuickEntrySessionOption[]) {
   return target === QUICK_TARGET_CURRENT || target === QUICK_TARGET_NEW || sessions.some(session => session.id === target)
+}
+
+function canSubmitQuickDraft(state: QuickComposerState, text: string) {
+  return Boolean(text) && state.connected && quickTargetAvailable(state.target, state.sessions) &&
+    state.unknownSubmitId === null && state.staging === 0 && (!state.submitting || text !== state.lastSubmitText)
 }
 
 export function quickComposerReducer(state: QuickComposerState, event: QuickComposerEvent): QuickComposerTransition {
@@ -309,9 +406,13 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
               ...state,
               draft: '',
               error: null,
+              files: [],
+              generation: state.generation + 1,
               lastSubmitText: '',
               orphanedFailure: null,
               pendingSubmitId: null,
+              recipient: null,
+              staging: 0,
               submitting: false,
               target: QUICK_TARGET_CURRENT,
               unknownSubmitId: null,
@@ -341,9 +442,13 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
           ...state,
           draft: state.orphanedFailure?.text ?? '',
           error: state.orphanedFailure?.message ?? null,
+          files: [],
+          generation: state.generation + 1,
           lastSubmitText: '',
           orphanedFailure: null,
           pendingSubmitId: null,
+          recipient: null,
+          staging: 0,
           submitting: false,
           target: QUICK_TARGET_CURRENT,
           unknownSubmitId: null,
@@ -355,19 +460,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
     }
 
     case 'state': {
-      // A reconnect must not redirect a retry to a different chat. Keep the
-      // original selection until it returns or the user explicitly changes it.
-      const keepTarget = ownsDraft(state) || (event.connected && quickTargetAvailable(state.target, event.sessions))
-
-      return {
-        send: null,
-        state: {
-          ...state,
-          connected: event.connected,
-          sessions: event.sessions,
-          target: keepTarget ? state.target : QUICK_TARGET_CURRENT
-        }
-      }
+      return { send: null, state: adoptStatePush(state, event) }
     }
 
     case 'submit': {
@@ -377,13 +470,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
       // keep the draft so a stray Enter can't make the text vanish. Re-entering
       // changed text supersedes the pending generation; an unknown outcome never
       // invites a second delivery attempt.
-      if (
-        !text ||
-        !state.connected ||
-        !quickTargetAvailable(state.target, state.sessions) ||
-        state.unknownSubmitId !== null ||
-        (state.submitting && text === state.lastSubmitText)
-      ) {
+      if (!canSubmitQuickDraft(state, text)) {
         return { send: null, state }
       }
 
@@ -417,11 +504,13 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
               ...state,
               draft: '',
               error: null,
+              files: [],
               lastSubmitText: '',
               // A successful newer generation does not erase an older
               // generation's already-recorded late failure.
               orphanedFailure: state.orphanedFailure,
               pendingSubmitId: null,
+              recipient: null,
               submitting: false,
               unknownSubmitId: null,
               visible: false,
@@ -502,6 +591,23 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
   }
 }
 
+// A reconnect must not redirect a retry to a different chat. Keep the original
+// selection until it returns or the user explicitly changes it.
+function adoptStatePush(
+  state: QuickComposerState,
+  event: Extract<QuickComposerEvent, { type: 'state' }>
+): QuickComposerState {
+  const keepTarget = ownsDraft(state) || (event.connected && quickTargetAvailable(state.target, event.sessions))
+
+  return {
+    ...state,
+    connected: event.connected,
+    current: event.current ?? null,
+    sessions: event.sessions,
+    target: keepTarget ? state.target : QUICK_TARGET_CURRENT
+  }
+}
+
 // Only a matching timeout owns this surface. Reuse the normal result transitions
 // so a stale or ambiguous acknowledgement cannot turn into permission to retry.
 function reconcileLateResult(
@@ -525,6 +631,31 @@ function reconcileLateResult(
 // A window capture goes to the chat in front, so the target is pinned there
 // while one is attached, and the capture rides the next submit only.
 function pickReducer(state: QuickComposerState, event: QuickComposerEvent): QuickComposerState {
+  // Staged files go to the chat in front, pinned (chat, machine, agent) at the
+  // first drop. A drop never moves a destination the user picked: with any
+  // other target selected it is refused, and the picker locks while files stay.
+  if (event.type === 'file') {
+    const stale = event.generation !== undefined && event.generation !== state.generation
+
+    if (stale || !quickEntryCanStageFile(state) || state.files.some(file => file.id === event.file.id)) {
+      return state
+    }
+
+    return { ...state, error: null, files: [...state.files, event.file], recipient: state.recipient ?? state.current }
+  }
+
+  if (event.type === 'staging') {
+    return event.generation === state.generation
+      ? { ...state, staging: Math.max(0, state.staging + event.delta) }
+      : state
+  }
+
+  if (event.type === 'file-remove') {
+    const files = state.files.filter(file => file.id !== event.id)
+
+    return { ...state, files, recipient: files.length ? state.recipient : null }
+  }
+
   if (event.type === 'window') {
     return {
       ...state,
@@ -534,13 +665,19 @@ function pickReducer(state: QuickComposerState, event: QuickComposerEvent): Quic
     }
   }
 
-  return event.type === 'target' && !state.window ? { ...state, target: event.target } : state
+  return event.type === 'target' && !state.window && !state.files.length ? { ...state, target: event.target } : state
 }
 
 function submitPayload(state: QuickComposerState, text: string): QuickEntrySubmitPayload {
+  const files = state.files.length
+    ? { fileAttachments: state.files.map(file => file.id), ...(state.recipient ? { recipient: state.recipient } : {}) }
+    : {}
+
   return state.window
-    ? { target: QUICK_TARGET_CURRENT, text, windowAttachment: state.window.id }
-    : { target: state.target, text }
+    ? { ...files, target: QUICK_TARGET_CURRENT, text, windowAttachment: state.window.id }
+    : state.files.length
+      ? { ...files, target: QUICK_TARGET_CURRENT, text }
+      : { target: state.target, text }
 }
 
 // ── Primary-renderer bridge ────────────────────────────────────────────────
@@ -578,13 +715,21 @@ function normalizeSubmitPayload(raw: unknown): null | QuickEntrySubmitPayload {
   }
 
   const image = record.image as Partial<QuickEntryWindowImage> | null | undefined
+  const recipient = parseQuickEntryRecipient(record.recipient)
+  const files = Array.isArray(record.files)
+    ? (record.files as Partial<QuickEntryWindowImage>[]).filter(
+        (file): file is QuickEntryWindowImage => typeof file?.path === 'string' && !!file.path && typeof file.label === 'string'
+      )
+    : []
 
   return {
     target: typeof record.target === 'string' && record.target ? record.target : QUICK_TARGET_CURRENT,
     text,
     ...(typeof image?.path === 'string' && image.path && typeof image.label === 'string'
       ? { image: { label: image.label, path: image.path } }
-      : {})
+      : {}),
+    ...(files.length ? { files } : {}),
+    ...(recipient ? { recipient } : {})
   }
 }
 

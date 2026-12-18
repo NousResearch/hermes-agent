@@ -11,6 +11,7 @@ import {
   type QuickComposerEvent,
   quickComposerReducer,
   type QuickComposerState,
+  quickEntryRecipientName,
   quickEntryResultEvent,
   type QuickEntryStatus,
   type QuickEntrySubmitPayload,
@@ -50,12 +51,17 @@ describe('quickComposerReducer', () => {
   it('starts visible, empty, DISCONNECTED, and targeting the current chat', () => {
     expect(initialQuickComposerState).toEqual({
       connected: false,
+      current: null,
       draft: '',
       error: null,
+      files: [],
+      generation: 0,
       lastSubmitText: '',
       orphanedFailure: null,
       pendingSubmitId: null,
+      recipient: null,
       sessions: [],
+      staging: 0,
       submitting: false,
       target: QUICK_TARGET_CURRENT,
       unknownSubmitId: null,
@@ -63,6 +69,47 @@ describe('quickComposerReducer', () => {
       window: null,
       windowSpent: false
     })
+  })
+
+  it('never moves a picked destination on drop; pins files to the actual chat, machine and agent in front', () => {
+    const report = { id: 'f1', label: 'report.pdf' }
+    const session = { id: 's1', title: 'Older chat' }
+    const front = { agent: 'coder', chat: 's9', machine: 'homelab', machineLabel: 'Homelab', title: 'Taxes' }
+    const online: QuickComposerEvent = { connected: true, current: front, sessions: [session], type: 'state' }
+
+    // A drop while another chat is picked is refused: the target stays put.
+    const picked = run([online, { target: 's1', type: 'target' }, { file: report, type: 'file' }])
+    expect(picked.state).toMatchObject({ files: [], recipient: null, target: 's1' })
+
+    // With Current chat chosen the file pins that exact chat; the picker then refuses changes.
+    const staged = run([online, { file: report, type: 'file' }, { target: QUICK_TARGET_NEW, type: 'target' }])
+    expect(staged.state).toMatchObject({ files: [report], recipient: front, target: QUICK_TARGET_CURRENT })
+    expect(quickEntryRecipientName(front, 'Current chat')).toBe('Taxes · coder · Homelab')
+
+    // A stage that resolves after the window was dismissed and summoned again
+    // belongs to the old summon: no chip appears in the new one.
+    const reopened = run([online, { type: 'dismiss' }, { type: 'shown' }, online])
+    expect(run([{ file: report, generation: 0, type: 'file' }], reopened.state).state.files).toEqual([])
+    expect(run([{ file: report, generation: reopened.state.generation, type: 'file' }], reopened.state).state.files).toEqual([report])
+
+    // The chat in front moving later does not re-pin the files.
+    const moved = run([{ ...online, current: { ...front, chat: 's1' } }], staged.state)
+    expect(moved.state.recipient).toEqual(front)
+
+    // Cancel sends nothing (no upload: no payload ever leaves) and clears the pin.
+    const cancelled = run([{ type: 'dismiss' }], staged.state)
+    expect(cancelled.sent).toEqual([])
+    expect(cancelled.state).toMatchObject({ files: [], recipient: null })
+
+    const sent = run([{ draft: 'summarize', type: 'edit' }, { submitId: 1, type: 'submit' }], staged.state)
+    expect(sent.sent).toEqual([{ fileAttachments: ['f1'], recipient: front, target: QUICK_TARGET_CURRENT, text: 'summarize' }])
+
+    // The pinned chat is no longer in front (or a file vanished): the draft and chip stay.
+    for (const code of ['target-changed', 'file-missing']) {
+      const refused = quickComposerReducer(sent.state, quickEntryResultEvent({ code, message: 'refused', ok: false, retryable: true }, 1)).state
+      expect(refused).toMatchObject({ draft: 'summarize', error: 'refused', files: [report], recipient: front, submitting: false, visible: true })
+    }
+    expect(run([{ id: 'f1', type: 'file-remove' }], sent.state).state).toMatchObject({ files: [], recipient: null })
   })
 
   it('sends a reviewed window capture with the next submit only, to the chat in front', () => {

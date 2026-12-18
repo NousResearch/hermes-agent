@@ -136,6 +136,132 @@ describe('QuickEntryApp', () => {
     expect((input as HTMLInputElement).value).toBe('review')
   })
 
+  it('holds Enter until every file of a drop has been staged', async () => {
+    const pending: ((value: unknown) => void)[] = []
+    const submit = vi.fn(async () => ({ ok: true }))
+    Object.assign(window.hermesDesktop!, { getPathForFile: (file: File) => `/docs/${file.name}` })
+    Object.assign(window.hermesDesktop!.quickEntry!, {
+      stageFile: vi.fn(() => new Promise(resolve => pending.push(resolve))),
+      submit
+    })
+    const { container } = render(<QuickEntryApp />)
+    act(() => pushState?.({ connected: true, current: { agent: 'work', chat: 'alpha', machine: 'local' }, sessions: [] }))
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'summarize' } })
+    const files = [new File([], 'a.pdf'), new File([], 'b.pdf')]
+    fireEvent.drop(input, { dataTransfer: { files } })
+    const enter = () => act(async () => void fireEvent.keyDown(input, { key: 'Enter' }))
+    await enter()
+    await act(async () => pending[0]({ id: 'a', label: 'a.pdf' }))
+    // One file staged, the other still pending: Enter must not send a partial drop.
+    await enter()
+    expect(submit).not.toHaveBeenCalled()
+    await act(async () => pending[1]({ id: 'b', label: 'b.pdf' }))
+    // Files sit in their own sideways-scrolling row, never squeezed by the target picker.
+    const row = container.querySelector<HTMLElement>('[data-slot=quick-entry-files]')!
+    expect(row.querySelectorAll('[data-slot=quick-entry-file] button')).toHaveLength(2)
+    expect(row.querySelector('select')).toBeNull()
+    expect(row.style.overflowX).toBe('auto')
+    await enter()
+    expect(submit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ fileAttachments: ['a', 'b'], target: 'current', text: 'summarize' })
+    )
+  })
+
+  it('keeps the file handles of a retained draft across a hide and releases them on dismiss', async () => {
+    let shown!: () => void
+    let refuse!: (value: unknown) => void
+    const releaseFile = vi.fn()
+    const submit = vi.fn(() => new Promise(resolve => (refuse = resolve)))
+    Object.assign(window.hermesDesktop!, { getPathForFile: () => '/docs/report.pdf' })
+    Object.assign(window.hermesDesktop!.quickEntry!, {
+      onShown: (fn: () => void) => {
+        shown = fn
+      },
+      releaseFile,
+      stageFile: async () => ({ id: 'held', label: 'report.pdf' }),
+      submit
+    })
+    render(<QuickEntryApp />)
+    act(() => pushState?.({ connected: true, current: { agent: 'work', chat: 'alpha', machine: 'local' }, sessions: [] }))
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'summarize' } })
+    await act(async () => void fireEvent.drop(input, { dataTransfer: { files: [new File([], 'report.pdf')] } }))
+    await act(async () => void fireEvent.keyDown(input, { key: 'Enter' }))
+    // Clicked away mid-send; the send is refused while hidden; summoned again.
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+    })
+    await act(async () => refuse({ code: 'submit-rejected', ok: false, retryable: true }))
+    act(() => shown())
+    expect(screen.getAllByRole('button', { name: /report\.pdf/ })).toHaveLength(1)
+    expect(releaseFile).not.toHaveBeenCalled()
+    // Escape discards the draft: its handle is released in main.
+    act(() => void fireEvent.keyDown(input, { key: 'Escape' }))
+    expect(releaseFile).toHaveBeenCalledExactlyOnceWith('held')
+  })
+
+  it('releases the sent file handles only once the send is accepted, even after a blur', async () => {
+    let accept!: (value: unknown) => void
+    const releaseFile = vi.fn()
+    Object.assign(window.hermesDesktop!, { getPathForFile: () => '/docs/report.pdf' })
+    Object.assign(window.hermesDesktop!.quickEntry!, {
+      releaseFile,
+      stageFile: async () => ({ id: 'held', label: 'report.pdf' }),
+      submit: vi.fn(() => new Promise(resolve => (accept = resolve)))
+    })
+    render(<QuickEntryApp />)
+    act(() => pushState?.({ connected: true, current: { agent: 'work', chat: 'alpha', machine: 'local' }, sessions: [] }))
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'summarize' } })
+    await act(async () => void fireEvent.drop(input, { dataTransfer: { files: [new File([], 'report.pdf')] } }))
+    await act(async () => void fireEvent.keyDown(input, { key: 'Enter' }))
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+    })
+    expect(releaseFile).not.toHaveBeenCalled()
+    await act(async () => accept({ ok: true }))
+    expect(releaseFile).toHaveBeenCalledExactlyOnceWith('held')
+  })
+
+  it.each(['reopen', 'switch chat'])('releases an unfinished file drop on %s', async action => {
+    let shown!: () => void
+    let finish!: (value: unknown) => void
+    const releaseFile = vi.fn()
+    const stageFile = vi.fn(
+      () =>
+        new Promise(resolve => {
+          finish = resolve
+        })
+    )
+    Object.assign(window.hermesDesktop!, { getPathForFile: () => '/docs/report.pdf' })
+    Object.assign(window.hermesDesktop!.quickEntry!, {
+      onShown: (fn: () => void) => {
+        shown = fn
+      },
+      releaseFile,
+      stageFile
+    })
+    const { container } = render(<QuickEntryApp />)
+    const select = (chat: string) =>
+      pushState?.({ connected: true, current: { agent: 'work', chat, machine: 'local' }, sessions: [] })
+    act(() => select('alpha'))
+    fireEvent.drop(screen.getByRole('textbox'), { dataTransfer: { files: [new File([], 'report.pdf')] } })
+    expect(stageFile).toHaveBeenCalledOnce()
+    act(() => {
+      if (action === 'reopen') {
+        window.dispatchEvent(new Event('blur'))
+        shown()
+      } else {
+        select('bravo')
+      }
+    })
+    await act(async () => finish({ id: 'held', label: 'report.pdf' }))
+    expect(releaseFile).toHaveBeenCalledExactlyOnceWith('held')
+    expect(container.querySelector('[data-slot=quick-entry-file]')).toBeNull()
+    expect(window.hermesDesktop!.quickEntry!.submit).not.toHaveBeenCalled()
+  })
+
   it('paints every native target option with matching theme foreground and background tokens', () => {
     render(<QuickEntryApp />)
 

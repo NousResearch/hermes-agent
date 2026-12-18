@@ -529,6 +529,7 @@ import {
   quickEntryWindowBounds,
   sanitizeQuickEntrySettings
 } from './quick-entry'
+import { installQuickEntryFiles } from './quick-entry-files-ipc'
 import { installQuickEntryWindowPicker } from './quick-entry-window-picker-ipc'
 import { createQuitFinalization } from './quit-finalization'
 import {
@@ -12585,6 +12586,7 @@ function spawnQuickEntryWindow() {
   wireCommonWindowHandlers(win, zoomWiringForWindowKind('quickEntry'))
 
   windowPicker.bind(win)
+  quickEntryFiles.bind(win)
   installWindowRendererLifecycle(win, { kind: 'quick', callbacks: { log: rememberLog } })
 
   // Hide on blur. The window must never hold the user's focus captive — losing
@@ -12601,9 +12603,7 @@ function spawnQuickEntryWindow() {
     }
   })
 
-  // Replay the last known gateway state as soon as the page can hear it — a
-  // freshly spawned quick window must not sit "disconnected" when the primary
-  // renderer already reported a live gateway.
+  // Preload buffers this snapshot until the Quick Entry composer mounts.
   win.webContents.on('did-finish-load', () => {
     if (!win.isDestroyed() && quickEntryLastState) {
       win.webContents.send('hermes:quick-entry:state', quickEntryLastState)
@@ -15829,12 +15829,10 @@ ipcMain.handle('hermes:quick-entry:settings:set', async (_event, patch) => {
   return applyQuickEntrySettings(next)
 })
 
-// Quick window → main → PRIMARY renderer, which owns the one prompt-submit path
-// and target routing; main only validates (parseQuickEntrySubmit) and forwards.
+// Quick window → main → PRIMARY renderer (one submit path); main validates (parseQuickEntrySubmit) and forwards.
 const quickEntrySubmitRelay = createQuickEntrySubmitRelay({
-  // A late ack for a timed-out submit proves the outcome. Forward it to the
-  // capture window so it can reconcile the unknown state instead of the user
-  // resending a prompt that may already be delivered.
+  // A late ack for a timed-out submit proves the outcome. Forward it so the capture
+  // window reconciles instead of the user resending a prompt that may be delivered.
   onLateResult: (correlationId, result) => {
     if (quickEntryWindow && !quickEntryWindow.isDestroyed()) {
       quickEntryWindow.webContents.send('hermes:quick-entry:late-result', { correlationId, result })
@@ -15854,8 +15852,7 @@ const quickEntrySubmitRelay = createQuickEntrySubmitRelay({
   }
 })
 
-// Main owns the request lifecycle so the capture window can keep text until
-// the primary renderer confirms delivery (#85590).
+// Main owns the request lifecycle so the capture window keeps text until delivery is confirmed (#85590).
 ipcMain.handle('hermes:quick-entry:submit', async (event, payload) => {
   if (!quickEntryWindow?.isVisible() || event.sender !== quickEntryWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
     return { code: 'forbidden', message: 'Quick Entry sender is not authorized.', ok: false, retryable: false }
@@ -15866,7 +15863,7 @@ ipcMain.handle('hermes:quick-entry:submit', async (event, payload) => {
   }
 
   const primary = mainWindow.webContents.mainFrame
-  const request = await parseQuickEntrySubmit(payload, id => windowPicker.claim(event.sender.id, id))
+  const request = await parseQuickEntrySubmit(payload, id => windowPicker.claim(event.sender.id, id), ids => quickEntryFiles.claim(event.sender.id, ids))
 
   if ('refusal' in request) {
     return request.refusal
@@ -15878,6 +15875,7 @@ ipcMain.handle('hermes:quick-entry:submit', async (event, payload) => {
 })
 
 const windowPicker = installQuickEntryWindowPicker(sender => !!quickEntryWindow?.isVisible() && sender === quickEntryWindow.webContents, writeComposerImage)
+const quickEntryFiles = installQuickEntryFiles(sender => !!quickEntryWindow?.isVisible() && sender === quickEntryWindow.webContents)
 
 // Main cannot invoke the primary renderer, so the primary returns by id. Stale
 // or duplicate acknowledgements are intentionally ignored (#85590).
@@ -15889,10 +15887,12 @@ ipcMain.on('hermes:quick-entry:ack', (event, payload) => {
   quickEntrySubmitRelay.acknowledge(payload?.correlationId, payload?.result)
 })
 
-// Primary renderer → main → quick window: gateway connection state + the
-// recent-session list for the target picker. Cached so a quick window spawned
-// AFTER the last push still boots from truth instead of "disconnected".
-ipcMain.on('hermes:quick-entry:state', (_event, payload) => {
+// Cache connection state and recent chats only from the primary renderer.
+ipcMain.on('hermes:quick-entry:state', (event, payload) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) {
+    return
+  }
+
   quickEntryLastState = payload ?? null
 
   if (quickEntryWindow && !quickEntryWindow.isDestroyed()) {

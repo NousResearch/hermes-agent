@@ -1175,6 +1175,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       windowX11Unavailable: string
       windowListFailed: string
       windowReattach: string
+      fileMissing: string
+      fileExpired: string
+      fileUnavailable: string
+      fileRemove: string
+      fileRecipient: string
+      fileTargetLocked: string
+      fileTargetChanged: string
     }
     credentials: {
       pasteKey: string

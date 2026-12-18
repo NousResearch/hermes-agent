@@ -541,6 +541,30 @@ function firstTitlePreview(attachments: ComposerAttachment[]): string | undefine
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
 }
 
+function captureForegroundRoute(
+  active: null | string,
+  selected: null | string,
+  route: null | string,
+  resolveRuntime: SubmitPromptDeps['getRuntimeIdForStoredSession']
+) {
+  return {
+    startingActiveSessionId: active,
+    selectedStoredSessionId: selected,
+    routedStoredSessionId: route,
+    routedSessionNeedsResume: Boolean(route && (route !== selected || !active || active !== resolveRuntime(route)))
+  }
+}
+
+function pinnedTargetChanged(options: SubmitTextOptions | undefined, target: null | string): boolean {
+  if (options?.pinnedStoredSessionId === undefined || options.pinnedStoredSessionId === target) {
+    return false
+  }
+
+  options.onTargetChanged?.()
+
+  return true
+}
+
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
   const {
     activeSessionIdRef,
@@ -765,18 +789,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // can redirect the user's text into a different chat (#54527). Mutable —
       // not const — because a new-chat submit legitimately re-homes to the
       // session it creates (see the re-pin after createBackendSessionForSend).
-      const startingActiveSessionId = activeSessionIdRef.current
-      const selectedStoredSessionId = selectedStoredSessionIdRef.current
-      const routedStoredSessionId = getRoutedStoredSessionId()
-
-      const routedRuntimeId = routedStoredSessionId ? getRuntimeIdForStoredSession(routedStoredSessionId) : null
-
-      const routedSessionNeedsResume = Boolean(
-        routedStoredSessionId &&
-        (selectedStoredSessionId !== routedStoredSessionId ||
-          !startingActiveSessionId ||
-          startingActiveSessionId !== routedRuntimeId)
-      )
+      const { startingActiveSessionId, selectedStoredSessionId, routedStoredSessionId, routedSessionNeedsResume } =
+        captureForegroundRoute(
+          activeSessionIdRef.current, selectedStoredSessionIdRef.current, getRoutedStoredSessionId(), getRuntimeIdForStoredSession
+        )
 
       // For an ordinary foreground submit, the durable route is the authority
       // when renderer selection publication is stale after reconnect. Pin the
@@ -785,6 +801,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       if (!options?.storedSessionId && routedSessionNeedsResume && routedStoredSessionId) {
         targetStoredSessionId = routedStoredSessionId
         targetStartedInCurrentView = true
+      }
+
+      // Refuse a rerouted Quick Entry drop before any file leaves the client.
+      if (pinnedTargetChanged(options, targetStoredSessionId)) {
+        return false
       }
 
       const captured =

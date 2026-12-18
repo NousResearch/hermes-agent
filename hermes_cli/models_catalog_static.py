@@ -49,7 +49,6 @@ OPENROUTER_MODELS: list[tuple[str, str]] = [
 # OpenRouter entries the Nous Portal does not carry (routing/fast variants; ``:free`` SKUs are
 # dropped separately below).
 _OPENROUTER_ONLY = {
-    "google/gemini-helium",  # omitted from Nous Portal until Nous Portal lists it
     "meta/muse-spark-1.3-contributor", "openrouter/pareto-code",
 }
 

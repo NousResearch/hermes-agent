@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import bisect
 import re
 from pathlib import Path
 from typing import Optional
@@ -470,11 +471,15 @@ def is_regex_lookaround_backtick(finding: Finding, line: str, rel_path: str) -> 
     inside a literal, in a file where quotes never execute."""
     if finding.pattern_id != "inline_shell_exec" or Path(rel_path).suffix.lower() not in _QUOTES_NEVER_EXECUTE_SUFFIXES:
         return False
-    spans = [m.span() for m in _LITERAL_SPANS.finditer(line)]
+    spans = [m.span() for m in _LITERAL_SPANS.finditer(line)]   # sorted, non-overlapping
+    span_starts = [a for a, _ in spans]
     starts = [m.start() for m in _INLINE_SHELL_START.finditer(line)]
 
     def lookaround(s: int) -> bool:
-        return line[:s].endswith(("(?", "(?<")) and any(a < s and s + 2 <= b for a, b in spans)
+        if not line.endswith(("(?", "(?<"), 0, s):
+            return False
+        i = bisect.bisect_left(span_starts, s) - 1    # last literal opening before the `!`
+        return i >= 0 and s + 2 <= spans[i][1]
 
     return bool(starts) and all(lookaround(s) for s in starts)
 

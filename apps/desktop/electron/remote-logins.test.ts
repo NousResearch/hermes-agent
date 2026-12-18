@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 
+import { createNativeAccessTokenCoordinator } from './native-access-token'
 import { RemoteLogins, windowLogins } from './remote-logins'
 
 const url = 'https://example.test/gateway'
@@ -20,6 +21,35 @@ function setup() {
 
   return { logins, deps, ended }
 }
+
+it('Settings drops a terminally rejected login without selecting its replacement', async () => {
+  const { logins, deps } = setup()
+  const status = () => logins.connected(url, false)
+  const coordinator = createNativeAccessTokenCoordinator({
+    loadTokens: deps.load, clearTokens: deps.clear, storeTokens: vi.fn(), normalizeBaseUrl: u => u,
+    tokenNeedsRefresh: () => true, isRefreshAuthRejection: () => true,
+    refreshTokens: async () => { throw new Error('terminal') }
+  })
+  expect(status()).toBe(true)
+  expect(await coordinator.ensure(url)).toBeNull()
+  expect(deps.load()).toBeNull()
+  expect(status()).toBe(false)
+  deps.load.mockReturnValue({ ...tokens, loginId: 'native:B' })
+  expect(status()).toBe(false)
+  await logins.logout(url, deps)
+  expect(deps.post.mock.calls[0][1].login_id).toBe('native:A')
+})
+
+it('blocks reconnect while cleanup leaves the original credentials and permits retry', async () => {
+  const { logins, deps } = setup()
+  logins.dial(url, 'first')
+  deps.clear.mockImplementationOnce(() => {})
+  await expect(logins.logout(url, deps)).resolves.toMatchObject({ connected: true, replaced: false })
+  expect(deps.load()).toBe(tokens)
+  expect(() => logins.dial(url, 'late')).toThrow()
+  await expect(logins.logout(url, deps)).resolves.toMatchObject({ connected: false })
+  expect(deps.load()).toBeNull()
+})
 
 it('stops only the selected login before waiting for a gateway reply', async () => {
   const { logins, deps, ended } = setup()

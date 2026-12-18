@@ -7044,8 +7044,8 @@ const isCloudLogin = (url: string) => isHermesCloudAgentRequestUrl(url) || herme
 const loginsFor = windowLogins({ load: url => isCloudLogin(url) ? null : _nativeTokenCache.load(url) })
 
 async function windowOauthConnected(url: string, logins?: RemoteLogins) {
-  const selected = !isCloudLogin(url) ? logins?.capture(url) : undefined
-  return !selected?.ended && oauthSessionIsLive(selected ? !!selected.tokens : hasNativeSession(url), await hasLiveOauthSession(url))
+  const cookies = await hasLiveOauthSession(url)
+  return logins && !isCloudLogin(url) ? logins.connected(url, cookies) : oauthSessionIsLive(hasNativeSession(url), cookies)
 }
 
 function _loadNativeTokens(baseUrl: string): NativeTokenSet | null {

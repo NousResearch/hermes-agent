@@ -8,10 +8,7 @@ import { nativeLoginKey, nativeRefreshUrl, type NativeTokenSet } from './native-
 export class RemoteLogins {
   private readonly slots = new Map<string, { id: string; tokens: NativeTokenSet | null; ended: boolean }>()
 
-  constructor(
-    private readonly closeChats: (id: string) => void,
-    private readonly cache: { load(url: string): NativeTokenSet | null }
-  ) {}
+  constructor(private readonly closeChats: (id: string) => void, private readonly cache: LoginCache) {}
 
   signIn(url: string, tokens = this.cache.load(url)) {
     const slot = { id: randomUUID(), tokens, ended: false }
@@ -23,9 +20,14 @@ export class RemoteLogins {
     return this.slots.get(normalizeRemoteBaseUrl(url)) ?? this.signIn(url)
   }
 
+  connected(url: string, cookies: boolean) {
+    const slot = this.capture(url)
+    return !slot.ended && (slot.tokens ? nativeLoginKey(slot.tokens) === nativeLoginKey(this.cache.load(url)) : cookies)
+  }
+
   private current(url: string) {
     const slot = this.capture(url)
-    const tokens = this.cache.load(normalizeRemoteBaseUrl(url))
+    const tokens = this.cache.load(url)
     if (slot.ended || nativeLoginKey(tokens) !== nativeLoginKey(slot.tokens)) {
       throw makeReauthRequiredError()
     }
@@ -56,25 +58,24 @@ export class RemoteLogins {
     const cloud = deps.cloud(key)
     const slot = this.slots.get(key)
     const tokens = slot?.tokens
-    let confirmed: Promise<boolean> | false = false
     if (!cloud && slot) {
       slot.ended = true
       this.closeChats(slot.id)
     }
-    try {
-      if (!cloud && tokens?.loginId) {
-        const endpoint = new URL('logout', nativeRefreshUrl(key)).href
-        const body = { token: tokens.refreshToken || tokens.accessToken, access_token: tokens.accessToken, login_id: tokens.loginId }
-        confirmed = deps.post(endpoint, body, { timeoutMs: 5000 })
-          .then(result => (result as { revoked?: boolean })?.revoked === true, () => false)
+    const revoke = async () => {
+      if (cloud || !tokens?.loginId) {
+        return false
       }
-    } finally {
-      if (cloud || tokens) {
-        deps.clear(key, cloud ? undefined : nativeLoginKey(tokens))
-      }
-      if (cloud || (slot && !tokens)) {
-        await deps.clearCookies(key)
-      }
+      const body = { token: tokens.refreshToken || tokens.accessToken, access_token: tokens.accessToken, login_id: tokens.loginId }
+      const result = await deps.post(new URL('logout', nativeRefreshUrl(key)).href, body, { timeoutMs: 5000 })
+      return (result as { revoked?: boolean })?.revoked === true
+    }
+    const confirmed = revoke().catch(() => false)
+    if (cloud || tokens) {
+      deps.clear(key, cloud ? undefined : nativeLoginKey(tokens))
+    }
+    if (cloud || (slot && !tokens)) {
+      await deps.clearCookies(key)
     }
     const remoteConfirmed = await confirmed
     const cookies = await deps.liveCookies(key)
@@ -86,15 +87,13 @@ export class RemoteLogins {
 }
 
 interface Sender { send(channel: string, id: string): void }
+interface LoginCache { load(url: string): NativeTokenSet | null }
 
-export function windowLogins(cache: { load(url: string): NativeTokenSet | null }) {
+export function windowLogins(cache: LoginCache) {
   const windows = new WeakMap<Sender, RemoteLogins>()
   return (sender: Sender) => {
-    let logins = windows.get(sender)
-    if (!logins) {
-      logins = new RemoteLogins(id => sender.send('hermes:remote-logout', id), cache)
-      windows.set(sender, logins)
-    }
+    const logins = windows.get(sender) ?? new RemoteLogins(id => sender.send('hermes:remote-logout', id), cache)
+    windows.set(sender, logins)
     return logins
   }
 }

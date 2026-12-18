@@ -609,14 +609,6 @@ const safeUrl = (url: unknown) => {
   }
 }
 
-function removeSelectedLogin(doc: TokensDoc, url: string, id: string | null) {
-  if (id) {
-    delete doc.tokens[id]
-    return
-  }
-  delete (doc.unbound[url] ? doc.unbound : doc.undecrypted)[url]
-}
-
 function replaceUrlTokens(doc: TokensDoc, url: string, id: string | null, next: NativeTokenSet | null) {
   delete doc.unbound[url]
   delete doc.undecrypted[url]
@@ -1041,6 +1033,10 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
         const doc = emptyTokens(read.doc)
         const bound = id && doc.tokens[id]
         const usable = bound && boundSet(bound, entry)
+        const removeSelected = () => {
+          const entries = usable ? doc.tokens : doc.unbound[url] ? doc.unbound : doc.undecrypted
+          delete entries[usable ? id! : url]
+        }
         let stored = usable || doc.unbound[url]
 
         if (!stored && doc.undecrypted[url]) {
@@ -1060,7 +1056,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
         if (logout === undefined) {
           replaceUrlTokens(doc, url, id, next)
         } else {
-          removeSelectedLogin(doc, url, usable ? id : null)
+          removeSelected()
         }
         doc.revision += 1
         const ownsBoth = () => registryOurs() && tokensOurs()

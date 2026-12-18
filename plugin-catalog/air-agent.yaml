@@ -9,13 +9,13 @@ tier: community
 category: tools
 requires_hermes: ">=0.23.0"
 docs_url: https://docs.air3.com/products/agents/integrating-air-agent-mcp
-image: https://raw.githubusercontent.com/air3network/air-mcp-plugin/<sha>/docs/assets/banner.png
+image: https://raw.githubusercontent.com/air3network/air-mcp-plugin/d8fe83bc6cb5ca8c341e2330b27dbde06a136fe0/docs/assets/banner.png
 version: "0.0.2"
 screenshots:
-  - https://raw.githubusercontent.com/air3network/air-mcp-plugin/<sha>/docs/screenshots/01-what-you-can-ask.png
-  - https://raw.githubusercontent.com/air3network/air-mcp-plugin/<sha>/docs/screenshots/02-your-approval.png
-  - https://raw.githubusercontent.com/air3network/air-mcp-plugin/<sha>/docs/screenshots/03-connect.png
-  - https://raw.githubusercontent.com/air3network/air-mcp-plugin/<sha>/docs/screenshots/04-validate.png
+  - https://raw.githubusercontent.com/air3network/air-mcp-plugin/d8fe83bc6cb5ca8c341e2330b27dbde06a136fe0/docs/screenshots/01-what-you-can-ask.png
+  - https://raw.githubusercontent.com/air3network/air-mcp-plugin/d8fe83bc6cb5ca8c341e2330b27dbde06a136fe0/docs/screenshots/02-your-approval.png
+  - https://raw.githubusercontent.com/air3network/air-mcp-plugin/d8fe83bc6cb5ca8c341e2330b27dbde06a136fe0/docs/screenshots/03-connect.png
+  - https://raw.githubusercontent.com/air3network/air-mcp-plugin/d8fe83bc6cb5ca8c341e2330b27dbde06a136fe0/docs/screenshots/04-validate.png
 readme: true
 platforms: []
 known_issues:

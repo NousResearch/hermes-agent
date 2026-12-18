@@ -1119,6 +1119,10 @@ Rules for a governed server:
   allowlists. A file that does not parse and names `access_groups` in a comment
   at most (the shipped template does) governs nothing, as before. A platform key
   whose value is not a mapping of servers refuses every server of that platform.
+  A server the file no longer lists stops being governed once the file is two
+  seconds old, and refuses every message until then (an editor that writes the
+  file in place leaves it empty or cut short for a moment); `/policy disable`
+  applies at once.
 - **A restricted group needs a profile of its own.** The baseline check fails
   for the profile that owns the receiving bot (its adapter reads that profile's
   own environment first), so restricted groups need multiplexing and another

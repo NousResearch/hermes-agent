@@ -387,6 +387,33 @@ def test_a_read_error_is_retried_and_a_file_that_does_not_parse_waits_for_its_ne
         assert later == ("refused", "refused") and len(reads) == 1
 
 
+@pytest.mark.parametrize("torn", ["", "gateway:\n  multiplex_profiles: true\n"], ids=["emptied", "cut-short"])
+def test_a_server_a_young_file_no_longer_lists_stays_refused_until_the_file_settles(home, monkeypatch, torn):
+    """An in-place writer empties config.yaml, then writes it again: a check in between parses a file
+    without the entry. While the file is young (the loader signs it with a digest of its bytes) the
+    server stays governed and refused, its profiles restricted; once the file settled without the
+    entry (the same bytes, only older), the server is not governed."""
+    import utils.files
+    racy = {"now": True}
+    monkeypatch.setattr(utils.files, "mtime_is_racy", lambda _mtime_ns: racy["now"])
+    _write(home, [OPERATORS, MEMBERS])
+    good = (home / "config.yaml").read_text(encoding="utf-8")
+    runner = _runner()
+    assert _profile(runner, OWNER) == "default"
+
+    (home / "config.yaml").write_text(torn, encoding="utf-8")
+
+    assert _profile(runner, OWNER) == "refused"  # base: not governed, the classic path decides
+    assert "settles" in access_groups.server_policy(runner, "discord", GUILD).error
+    assert access_groups.table_error(runner) is None and access_groups.restricted_profiles(runner) == {"members"}
+    (home / "config.yaml").write_text(good, encoding="utf-8")  # the writer finished
+    assert _profile(runner, OWNER) == "default"
+    (home / "config.yaml").write_text(torn, encoding="utf-8")
+    assert _profile(runner, OWNER) == "refused"
+    racy["now"] = False  # the file settled without the entry
+    assert _profile(runner, OWNER) is None
+
+
 def test_a_launch_home_other_than_the_root_reads_the_root_under_multiplexing(home, monkeypatch):
     profile_home = home / "profiles" / "coder"
     profile_home.mkdir(parents=True)

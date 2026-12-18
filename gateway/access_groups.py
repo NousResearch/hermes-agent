@@ -167,6 +167,7 @@ class _Table:
     # Platform (``None``: every platform) -> why each of its servers refuses, listed or not: its key is not
     # a mapping of servers, or the file could not be read before any table of it was.
     refused: Mapping[Optional[str], str] = MappingProxyType({})
+    holding: bool = False  # keeps servers a young file dropped, refused (:func:`_build`); built again when it settled
 
 
 _NO_TABLE = _Table()
@@ -253,7 +254,7 @@ def rebuilt_after(path: Path):
                 user_sig, file_sig = config_module._load_config_cache_sig(path)
             signature, previous = (file_sig, access_fields.generation()), _TABLES.get(key, _NO_TABLE)
             if user_sig is not None and previous.signature != signature:
-                table = _build(path, user_sig, signature, previous)
+                table = _build(path, user_sig, signature, previous, whole=True)
                 with _BUILD_LOCK:
                     if _TABLES.get(key, _NO_TABLE) is previous:
                         _TABLES[key] = table
@@ -268,11 +269,14 @@ def _settled(previous: _Table, signature: Any, user_sig: Any, path: Path) -> boo
     changed in the last two seconds with a digest of its bytes and drops the digest later
     (``utils.racy_content_digest``). Bytes with that digest now are the bytes *previous* was built
     from: the table is kept, for one read of the file instead of a parse. The file backend only; a
-    table of a read that failed is built again (a retry), not kept."""
+    table of a read that failed is built again (a retry), not kept, nor one holding servers the young
+    file dropped (:func:`_build`): their drop applies now."""
     from agent.safe_worker_policy import worker_config_snapshot
     from hermes_cli.config_backend import FileBackend, get_config_backend
     from utils import file_cache_version
     old = previous.signature
+    if previous.holding:
+        return False
     try:
         if not (previous.error is None and isinstance(old, tuple) and isinstance(old[0], tuple) and isinstance(signature[0], tuple)
                 and isinstance(user_sig, tuple) and user_sig and old[1] == signature[1]
@@ -289,7 +293,9 @@ def _settled(previous: _Table, signature: Any, user_sig: Any, path: Path) -> boo
         return False
 
 
-def _build(path: Path, user_sig: Any, signature: Any, previous: _Table) -> _Table:
+def _build(path: Path, user_sig: Any, signature: Any, previous: _Table, *, whole: bool = False) -> _Table:
+    """The table of *path*. *whole*: the caller just replaced the file atomically (:func:`rebuilt_after`),
+    so no half-written file dropped a server it no longer lists."""
     from hermes_cli import config as config_module, managed_scope
     from hermes_cli.config_effective import load_user_config_effective
     if not previous.servers and not _may_hold_section(path, user_sig):
@@ -336,7 +342,18 @@ def _build(path: Path, user_sig: Any, signature: Any, previous: _Table) -> _Tabl
             restricted.update(_restricted_profiles_of(policy, entry))
             if _transition(("entry", platform, scope_id), policy.error) != policy.error and policy.error:
                 logger.warning("Access groups: %s server %s is refused: %s", platform, scope_id, policy.error)
-    if refused:  # as for a file that cannot be read: the profiles the last table marked stay restricted
+    # An in-place writer leaves the file empty or cut short for a moment, and that parses: while the file
+    # is young, a server it no longer lists stays governed and refused with its last entry, until it settled.
+    gone = f"{path.name} changed, its entry is gone; refused until the file settles"
+    held = [(platform, scope_id, policy) for platform, entries in previous.servers.items()
+            for scope_id, policy in entries.items() if scope_id not in servers.get(platform, {})] \
+        if previous.servers and not whole and _young(user_sig) else []
+    for platform, scope_id, policy in held:
+        servers.setdefault(platform, {})[scope_id] = replace(policy, error=gone)
+    if held:
+        logger.info("Access groups: %s no longer lists %d governed servers; they refuse every message until it "
+                    "settles", path, len(held))
+    if refused or held:  # as for a file that cannot be read: the profiles the last table marked stay restricted
         restricted |= previous.restricted
     if _transition(("platforms", str(path)), refused) != refused and refused:
         logger.warning("Access groups: %s; every server of %s refuses every message", "; ".join(refused.values()),
@@ -347,7 +364,20 @@ def _build(path: Path, user_sig: Any, signature: Any, previous: _Table) -> _Tabl
     return _Table(signature=signature, servers=_frozen(servers), restricted=frozenset(restricted),
                   from_file=user_sig is not None, notes=notes,
                   owners=MappingProxyType({platform: ids or frozenset() for platform, ids in owners.items()}),
-                  refused=MappingProxyType(refused))
+                  refused=MappingProxyType(refused), holding=bool(held))
+
+
+def _young(user_sig: Any) -> bool:
+    """Whether the user file changed in the last two seconds: the file backend then signs it with a
+    digest of its bytes (``utils.racy_content_digest``) and drops the digest once the file settled."""
+    from agent.safe_worker_policy import worker_config_snapshot
+    from hermes_cli.config_backend import FileBackend, get_config_backend
+    try:
+        return isinstance(user_sig, tuple) and bool(user_sig) and isinstance(user_sig[-1], str) \
+            and user_sig[-1] != "" and worker_config_snapshot() is None and type(get_config_backend()) is FileBackend
+    except Exception:  # whatever stops the look, a server the file dropped stays refused for now
+        logger.debug("Access groups: judging whether the user file settled failed", exc_info=True)
+        return True
 
 
 def _key_notes(section: Mapping[str, Mapping[str, Any]]) -> tuple[str, ...]:

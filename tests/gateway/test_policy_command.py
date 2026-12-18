@@ -563,6 +563,22 @@ async def test_the_table_a_change_wrote_is_built_off_the_loop(home, check_passes
 
 
 @pytest.mark.asyncio
+async def test_a_disabled_server_is_not_governed_from_the_next_message(home, monkeypatch):
+    """``/policy disable`` replaced the file whole: the server it removed is not held as refused until
+    the young file settles (as a server a half-written file lost is), its old allowlists decide at once."""
+    import utils.files
+    monkeypatch.setattr(utils.files, "mtime_is_racy", lambda _mtime_ns: True)  # the file stays young
+    monkeypatch.setattr(access_groups, "SIGNATURE_INTERVAL_S", 0.0, raising=False)
+    _write(home)
+    runner = _runner()
+    assert access_groups.server_policy(runner, "discord", GUILD) is not None
+
+    assert (await _say(runner, OWNER, f"/policy disable confirm server={GUILD}", scope_id=None)).startswith("Done")
+
+    assert access_groups.server_policy(runner, "discord", GUILD) is None
+
+
+@pytest.mark.asyncio
 async def test_a_server_admins_changes_are_paced_by_what_the_last_one_cost(home, check_passes, monkeypatch):
     """A change parses and rewrites the whole file, and the gateway's readers parse it again: a server
     admin's next change waits ``PACE`` times the processor time the last one took. Bot owners are not

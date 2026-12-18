@@ -45,8 +45,8 @@ def retired_attempt_conflict():
 
 
 def stale_hosted_task(detail='the room no longer holds this attempt'):
-    """The attempt a queued hosted admission names cannot run any more: its task row is gone from the
-    source, or the member's home is no longer served here. Not a security verdict -- a changed payload
+    """The attempt a queued hosted admission names cannot run any more, on durable evidence only: its
+    task row is gone from the source, or its room was disbanded. Not a security verdict -- a changed payload
     or a revoked binding stays ``permission_denied``; this one says nothing can ever execute it, so the
     drain may settle the row and move the member's queue on."""
     return AuthorityRefusal('stale_hosted_task', field='task', detail=detail)
@@ -111,12 +111,6 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             # The home that admitted a stopping attempt still answers for it; so does every home
             # a turn from before attempt homes were recorded may have been admitted at.
             target_home = claimed
-        if target_home is None and operation == 'execute':
-            # A queued turn at an unserved home cannot run here -- the same verdict the local
-            # admission path gives when ``_resolve_member_transport`` finds no home. Settling it is
-            # what lets the member's queue move on; a NEW submit still hard-denies, and a home that
-            # comes back somewhere else is a moved binding, not a stale task.
-            raise stale_hosted_task('the member home is no longer served')
         if target_home is None or claimed != str(target_home):
             raise AuthorityRefusal('permission_denied')
         result = {'owner': owner, 'target_home': str(target_home)}
@@ -317,14 +311,14 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 # The room no longer holds the attempt (a pruned terminal task): nothing can run it.
                 raise stale_hosted_task()
             task = next(t for t in same_id if t['identity'] == identity)  # a rebound id stays a hard denial
+            # A member home missing from the roster is NOT proof the attempt is dead: a profile being
+            # retired or handed off is briefly unserved, and its queued turn must survive that
+            # (permission_denied pauses the FIFO; only durable evidence above settles it).
             try:
                 rpc = self._resolve_member_transport(HostedRoomBinding(identity.room_id,
                     room['authority_gateway_id'], room['authority_epoch']), task)
             except AuthorityRefusal as exc:
-                # The member's home is no longer served here, so this queued turn can never run here.
-                if exc.reason != 'permission_denied':
-                    raise
-                raise stale_hosted_task('the member home is no longer served') from exc
+                raise AuthorityRefusal('permission_denied') from exc
             if (getattr(rpc, 'ref', None) != ref
                     or row['payload'] != committed_submission_payload(rpc, task['payload']['prompt'], task['payload'].get('attachments'))):
                 raise ValueError('changed hosted binding')

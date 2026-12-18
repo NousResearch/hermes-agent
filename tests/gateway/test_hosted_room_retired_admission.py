@@ -148,66 +148,11 @@ def test_a_peer_home_moves_on_only_from_an_unchanged_retired_attempt(hosted_owne
             asyncio.run_coroutine_threadsafe(s.stop(), loop).result()
 
 
-def _run_drain(authority, loop, ref):
-    """Drive one drain to its first real claim; returns the payloads it reached, in order."""
-    from gateway import session_authority
-    claimed = []
-    original = session_authority.SessionAuthority._claim_next
-
-    async def claim(self, ref, live):
-        result = await original(self, ref, live)
-        claimed.append(result[1]['payload']['text'] if result and result[1] else None)
-        raise asyncio.CancelledError  # stop at the first real claim: the head it reached is the proof
-
-    async def drain():
-        try:
-            await authority._claim_with_retry(ref, authority.sessions[ref.session_id])
-        except asyncio.CancelledError:
-            pass
-
-    session_authority.SessionAuthority._claim_next = claim
-    try:
-        asyncio.run_coroutine_threadsafe(drain(), loop).result(10)
-    finally:
-        session_authority.SessionAuthority._claim_next = original
-    return claimed
-
-
-def test_a_hosted_head_whose_member_home_is_gone_is_refused_not_paused(hosted_owner, monkeypatch):
-    """#150885: a queued hosted turn whose member home is no longer served refuses every drain with
-    ``permission_denied`` -- a reason the drain only ever paused behind, so the member's FIFO stayed
-    stuck for good. That turn can never run: it is settled (its submitter still gets the refusal) and
-    the queue is usable again once the member is served."""
-    from gateway import hosted_room_driver as tasks
-    authority, loop, _, _ = hosted_owner
-    service, rpc, stale, _ = _queued_member_turn(hosted_owner, monkeypatch, 'stale', 'first ask')
-    ref = rpc.ref  # both transport shapes carry one; the union does not declare it
-    served = {'default': Path(authority.profile_id)}
-    monkeypatch.setattr(service, 'profile_homes', dict)  # the member's home is no longer served
-
-    _run_drain(authority, loop, ref)
-
-    rows = {r['payload']['text']: (r['status'], r['outcome'])
-            for r in _admissions(authority_persistence(authority), session_id=ref.session_id, pending_only=False)}
-    assert rows['first ask'] == ('terminal', 'cancelled')
-    # The FIFO is not paused behind it: the room stops that attempt and, once the member is served
-    # again, its next turn is claimed.
-    store = authority_persistence(authority)
-    tasks.begin_task_cancel(store, stale, placement='profile', cancel_id='stop-1', expected_cancel_generation=0,
-                            clock=time.time)
-    tasks.complete_task_cancel(store, stale, placement='profile', cancel_id='stop-1', expected_cancel_generation=1,
-                               clock=time.time)
-    monkeypatch.setattr(service, 'profile_homes', lambda: served)
-    _queued_member_turn(hosted_owner, monkeypatch, 'live', 'second ask')
-    claimed = _run_drain(authority, loop, ref)
-    assert claimed and claimed[-1] == 'second ask'
-
-
 def test_an_attempt_nothing_can_run_reads_stale_and_every_hard_denial_stays(hosted_owner, monkeypatch):
-    """#150885: a queued turn whose task row is gone, whose member home is unserved, or whose room was
-    disbanded can never run, so both the local check and the cross-home ``attest`` say
-    ``stale_hosted_task`` instead of the ``permission_denied`` the drain pauses behind for good. A
-    changed input, a new submit and a home re-seated elsewhere stay hard denials."""
+    """#150885: a queued turn whose task row is gone or whose room was disbanded can never run (durable
+    evidence), so both the local check and the cross-home ``attest`` say ``stale_hosted_task`` instead
+    of the ``permission_denied`` the drain pauses behind for good. A changed input, a task id rebound to
+    another turn, an unserved or re-seated member home and a new submit stay hard denials."""
     import json
     from dataclasses import asdict
     from gateway.hosted_rooms import disband_room, local_authority_gateway_id
@@ -234,9 +179,11 @@ def test_an_attempt_nothing_can_run_reads_stale_and_every_hard_denial_stays(host
     assert reason(service.check_admission, ref, moved_turn) == 'permission_denied'
     assert reason(service.check_admission, ref, {**row, 'payload': {'text': 'changed'}}) == 'permission_denied'
 
-    monkeypatch.setattr(service, 'profile_homes', dict)  # the member's bot is no longer served here
-    assert reason(service.attest, selector, 'execute', params) == 'stale_hosted_task'
-    assert reason(service.attest, selector, 'submit', params) == 'permission_denied'
+    # A member home missing from the roster (retirement, handoff) is not proof the attempt is dead:
+    # both lanes keep the hard denial the drain pauses behind, so the queued turn survives.
+    monkeypatch.setattr(service, 'profile_homes', dict)
+    assert reason(service.attest, selector, 'execute', params) == 'permission_denied'
+    assert reason(service.check_admission, ref, row) == 'permission_denied'
     moved = Path(authority.profile_id).parent / 'moved-home'
     monkeypatch.setattr(service, 'profile_homes', lambda: {'default': moved})
     assert reason(service.attest, selector, 'execute', params) == 'permission_denied'

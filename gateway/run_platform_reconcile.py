@@ -903,8 +903,22 @@ class GatewayPlatformReconcileMixin:
             # slot keeps its pause: only `/platforms resume` re-arms it.
             if self._failed_platforms.get(platform) is slot:  # ty: ignore[missing-attribute]
                 slot.pop("deferred_install", None)
+                slot["hot_start"] = build_print  # the watcher starts it as this task would have
                 if not slot.get("paused"):
                     slot["next_retry"] = time.monotonic()
+
+    async def _hot_start_queued_platform(self, platform, slot: dict) -> None:
+        """The watcher's start of a deferred boot platform its install task left queued (paused then
+        resumed, an error): the mid-run start under the reconcile's lock, as that task's, so the claim
+        check runs against the owners live now and a bot another profile took meanwhile is refused."""
+        try:
+            async with self._reconcile_lock():  # ty: ignore[missing-attribute]
+                if self._failed_platforms.get(platform) is not slot or slot.get("paused"):  # ty: ignore[missing-attribute]
+                    return
+                del self._failed_platforms[platform]  # ty: ignore[missing-attribute]
+                await self._hot_start_primary_platforms([(platform, slot["config"], slot["hot_start"])])
+        except Exception:
+            logger.error("Platform '%s': start after its dependency install failed", platform.value, exc_info=True)
 
     def _primary_claim_refused(self, platform, adapter) -> bool:
         """A secondary profile already polls this bot / binds this listener: never a second consumer."""

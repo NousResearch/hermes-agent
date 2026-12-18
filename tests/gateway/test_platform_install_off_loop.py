@@ -150,3 +150,24 @@ async def test_platform_paused_during_its_boot_install_stays_paused(tmp_path, mo
     assert slow in runner.adapters and slow not in runner._failed_platforms
     assert installs == [True]
     await runner.stop()
+
+
+@pytest.mark.asyncio
+async def test_resumed_boot_install_platform_refuses_a_bot_another_profile_serves(tmp_path, monkeypatch):
+    """Paused during its boot install, then resumed: the watcher starts it as the install would have,
+    with the mid-run start's claim check, so a bot a secondary profile took meanwhile gets no second
+    consumer."""
+    runner, release, _installed, _installs, slow, _healthy = _boot_with_slow_install(tmp_path, monkeypatch)
+    await asyncio.wait_for(runner.start(), timeout=60)
+    await runner._handle_platform_command(SimpleNamespace(content="/platforms pause slowdeps"))
+    other = _Adapter(PlatformConfig(enabled=True, token="t"), slow)
+    monkeypatch.setattr(runner, "_adapter_claims",
+                        lambda platform, adapter: (("slowdeps", "bot") if platform is slow else None, None))
+    runner._profile_adapters["other"] = {slow: other}  # a secondary connected the same bot meanwhile
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*runner._deferred_install_tasks), timeout=30)
+    await runner._handle_platform_command(SimpleNamespace(content="/platforms resume slowdeps"))
+    await runner._reconnect_failed_platform(slow, time.monotonic())
+    assert slow not in runner.adapters, "a second consumer was connected for a bot another profile serves"
+    runner._profile_adapters.pop("other")
+    await runner.stop()

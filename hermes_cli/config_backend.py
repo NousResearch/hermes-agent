@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional, Protocol, Union, runtime_checkable
 
+from hermes_cli import config_backend_selection
+
 CONFIG_FILENAME = "config.yaml"
 BACKEND_ENV = "HERMES_CONFIG_BACKEND"
 
@@ -439,8 +441,7 @@ def get_config_backend() -> ConfigBackend:
     Read from the environment on every call, before any config read, so no config value can
     select it (D11). Raises :class:`ConfigBackendUnavailable` for a backend this build lacks.
     """
-    _ensure_bootstrap_env()
-    return _backend_for(os.environ.get(BACKEND_ENV, "").strip().lower() or "file")
+    return _backend_for(config_backend_selection.selected_backend_name())
 
 
 # A kind is one package name under plugins/config_backends/: never a dotted or relative path.

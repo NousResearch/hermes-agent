@@ -100,7 +100,7 @@ def _read_marker_attempts(marker_path: Path) -> int:
         if type(attempts) is not int:  # only our writers' ints count: Infinity/NaN/true never reach int()
             raise TypeError(attempts)
         return max(0, attempts)
-    except (ValueError, AttributeError, TypeError):
+    except (ValueError, AttributeError, TypeError, RecursionError):  # RecursionError: a deeply nested marker
         for line in reversed(raw.splitlines()):
             key, separator, value = line.partition("=")
             if separator and key.strip() == "attempts":
@@ -183,7 +183,7 @@ def _pid_is_running(pid: int) -> bool:
         return False
     except PermissionError:
         return True
-    except OSError:
+    except (OSError, OverflowError):  # unprobeable, or outside the native PID range (a hand-edited marker)
         return False
     state = _process_state(pid)
     if state is not None and state.upper().startswith("Z"):

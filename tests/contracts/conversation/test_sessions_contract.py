@@ -921,9 +921,10 @@ def test_count_by_source_splits_by_archive_state(backend, scope_a):
 def test_session_counts_match_listing(backend, scope_a):
     store_a = backend.open(scope_a)
     _seed_listing(backend, scope_a)
-    # CONTRACT: counts include hidden rows, composing with every other listing switch.
+    # CONTRACT: counts include hidden rows by default; listing totals opt out.
     for count_query, list_query in (
         (SessionCountQuery(), SessionQuery(include_hidden=True)),
+        (SessionCountQuery(include_hidden=False), SessionQuery()),
         (SessionCountQuery(sources=("telegram",)), SessionQuery(sources=("telegram",), include_hidden=True)),
         (SessionCountQuery(include_archived=True), SessionQuery(include_archived=True, include_hidden=True)),
         (SessionCountQuery(archived_only=True), SessionQuery(archived_only=True, include_hidden=True)),

@@ -160,17 +160,20 @@ def test_parent_key_follows_the_url_it_is_used_on(child_url, expected):
     assert _child_kwargs(parent, {"model": "m", "base_url": child_url})["api_key"] == expected
 
 
-def test_pinned_endpoint_without_key_never_falls_back_to_parent_key():
-    """A direct caller handing _build_child_agent a keyless override URL on another origin gets no parent key."""
-    from unittest.mock import MagicMock, patch
-
+def test_pinned_endpoint_without_key_never_falls_back_to_parent_key(monkeypatch):
+    """The actual child client must stay on the relay without a second Codex lookup."""
     from agent.subagents.spawn import _build_child_agent
-    with patch("run_agent.AIAgent") as agent_cls:
-        agent_cls.return_value = MagicMock()
-        _build_child_agent(task_index=0, goal="g", context=None, toolsets=None, model=None, max_iterations=1,
-                           parent_agent=_codex_parent(), task_count=1, override_base_url="https://relay.example/v1")
 
-    assert agent_cls.call_args[1]["api_key"] is None
+    monkeypatch.setattr("agent.auxiliary_client._resolve_codex_credential_and_base",
+                        lambda model: ("stored-key", "https://chatgpt.com/backend-api/codex"))
+    child = _build_child_agent(task_index=0, goal="g", context=None, toolsets=None, model="m", max_iterations=1,
+                               parent_agent=_codex_parent(), task_count=1, override_base_url="https://relay.example/v1")
+    try:
+        assert str(child.client.base_url).rstrip("/") == "https://relay.example/v1"
+        assert child.provider == "custom"
+        assert child.client.api_key == "no-key-required"
+    finally:
+        child.close()
 
 
 @pytest.mark.parametrize("url, expected", [

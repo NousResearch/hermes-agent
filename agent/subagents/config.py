@@ -608,6 +608,15 @@ def _child_reasoning(parent_agent, delegation_cfg: dict, route_effort: Any) -> A
     return child_reasoning
 
 
+def _complete_url_override(parent, model, provider, url, key, mode):
+    """A bare URL must not trigger a second lookup on the parent's provider during client init."""
+    if url and not provider and not key:
+        route = _resolve_delegation_credentials({"base_url": url, "model": model, "api_mode": mode}, parent)
+        if route["api_key"] is not None:  # None means same-origin inheritance
+            return route["provider"], route["api_key"], route["api_mode"]
+    return provider, key, mode
+
+
 def _resolve_child_runtime(
     parent_agent, delegation_cfg: dict, parent_api_key: Any, *, model: Optional[str], override_provider: Optional[str],
     override_base_url: Optional[str], override_api_key: Optional[str], override_api_mode: Optional[str],
@@ -620,6 +629,8 @@ def _resolve_child_runtime(
     ``override_provider`` clears the parent's ACP transport, fallback chain and OpenRouter routing filters so the
     pinned provider is actually honoured."""
     effective_model = model or parent_agent.model
+    override_provider, override_api_key, override_api_mode = _complete_url_override(
+        parent_agent, effective_model, override_provider, override_base_url, override_api_key, override_api_mode)
     # provider/base_url are one bundle: all from the override, or all from the parent. Per-field fallback built
     # children like an override provider pointed at the PARENT's endpoint (e.g. one provider's credentials on the
     # parent's Codex URL), which 404s on every request and can't be rescued by the fallback chain, whose dedup

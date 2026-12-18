@@ -901,15 +901,14 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
     // would show a broken file as "loaded" and re-enable stale code.
     if (prevId && prevId !== id) {
       unloadRuntimePlugin(prevId)
+    }
 
-      // The failed load published its error row under the folder name, which is the plugin's id.
-      const row = $pluginRecords.get()[prevId]
+    const row = $pluginRecords.get()[entry.origin]
 
-      if (row?.status === 'error') {
-        publishPlugin(row, diskReloadHandle(entry))
-      } else {
-        dropPlugin(prevId)
-      }
+    if (!id && row?.file === entry.file && row.status === 'error') {
+      publishPlugin(row, diskReloadHandle(entry))
+    } else if (prevId && prevId !== id) {
+      dropPlugin(prevId)
     }
 
     entry.id = id

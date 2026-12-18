@@ -70,6 +70,20 @@ afterEach(() => {
 const OFF_BY_DEFAULT = 'export default { id: "accent-picker", defaultEnabled: false, register() {} }'
 
 describe('a standalone plugin installed from the catalog', () => {
+  it('retries a corrected folder id on catalog enable without a rescan', async () => {
+    const files = {
+      '.hermes-origin.json': JSON.stringify(ORIGIN),
+      'plugin.js': 'export default { id: "accent", defaultEnabled: false, register() {} }'
+    }
+    stubDisk([folder('corrected', files)])
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get()['corrected']?.error).toContain('exports id "accent"')
+
+    files['plugin.js'] = 'export default { id: "corrected", register() {} }'
+    await enableCatalogDesktopPlugin('accent-picker')
+    expect($pluginRecords.get().corrected.status).toBe('loaded')
+  })
+
   it('carries its catalog entry on its record and stays standalone', async () => {
     stubDisk([folder('accent-picker', { 'plugin.js': OFF_BY_DEFAULT, '.hermes-origin.json': JSON.stringify(ORIGIN) })])
 

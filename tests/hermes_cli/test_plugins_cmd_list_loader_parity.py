@@ -514,3 +514,22 @@ def test_strict_json_mixed_inventory(plugin_home, capsys, description, expected)
     plugins_cmd.cmd_list(_args(json=True))
     rows = json.loads(capsys.readouterr().out, parse_constant=pytest.fail)
     assert {row["name"]: row["description"] for row in rows} == {"good": "", "one": expected}
+
+
+@pytest.mark.parametrize("command", [plugins_cmd.cmd_update, plugins_cmd.cmd_remove])
+def test_maintenance_requires_unique_installed_leaf(plugin_home, monkeypatch, capsys, command):
+    home, _, _ = plugin_home
+    root = home / "plugins"
+    working = _write_plugin(root, "tools/same", "name: baz\n")
+    broken = [_write_plugin(root, key, "name: [\n") for key in ("extras/same", "other/same")]
+    monkeypatch.setattr("hermes_cli.plugins_cmd_update.update_one", lambda *a, **kw: pytest.fail("updated"))
+    with pytest.raises(SystemExit) as exc:
+        command("same")
+    assert exc.value.code == 1
+    message = capsys.readouterr().out
+    assert "Ambiguous" in message and all(key in message for key in ("extras/same", "other/same", "tools/same"))
+    assert all(path.is_dir() for path in [working, *broken])
+    assert plugins_cmd._user_installed_plugin_dir("baz") == working
+    assert plugins_cmd._user_installed_plugin_dir("extras/same") == broken[0]
+    plugins_cmd.cmd_show("same")
+    assert "baz" in capsys.readouterr().out

@@ -515,7 +515,7 @@ def _unknown_plugin_message(name: str, *, downloaded_only: bool = False) -> Text
     target = legacy_plugin_alias(name) or name
     ambiguous = [entry for entry in entries if target == entry[0]]
     if len(ambiguous) <= 1:
-        ambiguous = _leaf_matches(entries, name)
+        ambiguous = _leaf_matches(entries, name, for_maintenance=downloaded_only)
     if len(ambiguous) > 1:
         listing = ", ".join(f"{e[5]} ({e[4]})" for e in ambiguous)
         message = _literal(f"Ambiguous plugin name '{name}'.", "red")
@@ -775,14 +775,14 @@ def _catalog_installed_dir(name: str) -> Optional[Path]:
     return hits[0] if len(hits) == 1 else None
 
 
-def _leaf_matches(entries: list, name: str) -> list:
+def _leaf_matches(entries: list, name: str, *, for_maintenance: bool = False) -> list:
     matches = [row for row in entries if isinstance(row[5], str) and row[5].rsplit("/", 1)[-1] == name]
-    if len(matches) < 2:
+    if for_maintenance or len(matches) < 2:
         return matches
     return [row for row in matches if row[3] == "entrypoint" or not _manifest_parse_error(row[4])] or matches
 
 
-def _find_plugin_entry(name: str) -> Optional[tuple]:
+def _find_plugin_entry(name: str, *, for_maintenance: bool = False) -> Optional[tuple]:
     """THE plugin name resolver for every verb (enable/disable/show/capabilities/remove/update, the
     dashboard and the Desktop hub): the discovered ``(name, version, description, source, dir_path, key)``
     entry for an exact canonical key first; else a unique manifest name; else a bare leaf (``exa`` ->
@@ -808,7 +808,7 @@ def _find_plugin_entry(name: str) -> Optional[tuple]:
             )
             return None
         return name_matches[0]
-    leaf_matches = _leaf_matches(entries, name)
+    leaf_matches = _leaf_matches(entries, name, for_maintenance=for_maintenance)
     if leaf_matches:
         return leaf_matches[0] if len(leaf_matches) == 1 else None
     target = _catalog_installed_dir(name)
@@ -1213,7 +1213,7 @@ def _user_installed_plugin_dir(name: str) -> Optional[Path]:
 
 def _resolved_user_plugin_dir(name: str) -> Optional[Path]:
     """Dir of the user install :func:`_find_plugin_entry` resolves *name* to (manifest or catalog name)."""
-    entry = _find_plugin_entry(name)
+    entry = _find_plugin_entry(name, for_maintenance=True)
     found = Path(str(entry[4])) if entry and entry[3] in ("user", "git") and entry[4] else None
     return found if found is not None and found.is_dir() else None
 

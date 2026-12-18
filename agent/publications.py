@@ -57,7 +57,7 @@ def _key(session_id: str, source: Path) -> str:
 
 def _load() -> dict[str, Any]:
     try:
-        data = json.loads(_store_path().read_text(encoding="utf-8"))
+        data = json.loads(_store_path().read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}

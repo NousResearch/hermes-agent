@@ -23,7 +23,7 @@ def server(tmp_path, monkeypatch):
 def _app(tmp_path, body: str = "<h1>v1</h1>"):
     folder = tmp_path / "app"
     folder.mkdir(exist_ok=True)
-    (folder / "index.html").write_text(body)
+    (folder / "index.html").write_text(body, encoding="utf-8")
     return folder
 
 
@@ -56,7 +56,7 @@ def test_release_update_failed_release_and_withdraw_read_back(server, tmp_path):
     assert fetch(url, "stranger@example.test")[0] == 403
     assert fetch(url, OWNER)[0] == 403  # only the named viewer list, as asked
 
-    (app / "index.html").write_text("<h1>v2</h1>")
+    (app / "index.html").write_text("<h1>v2</h1>", encoding="utf-8")
     view = publications.view("s1", app)
     assert view["changed"] and view["record"]["state"] == "live" and view["record"]["revision"] == "1"
 
@@ -81,4 +81,4 @@ def test_release_update_failed_release_and_withdraw_read_back(server, tmp_path):
     server.ignore_withdraw = False
     gone = publications.withdraw("s1", app)
     assert gone["state"] == "absent" and fetch(url, "mate@example.test")[0] == 404
-    assert (app / "index.html").read_text() == "<h1>v2</h1>"  # source kept
+    assert (app / "index.html").read_text(encoding="utf-8-sig") == "<h1>v2</h1>"  # source kept

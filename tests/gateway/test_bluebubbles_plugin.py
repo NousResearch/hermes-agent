@@ -701,6 +701,44 @@ class TestBlueBubblesCallbackCredential:
         assert self._registered(requests) == []  # id 4 already carries the token: reused
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("reuse", [True, False])
+    async def test_recovered_listing_drives_cleanup_and_reuse(self, monkeypatch, reuse):
+        adapter = _make_adapter(monkeypatch)
+        listed = [{"id": 1, "url": "http://old/hook?password=secret"}]
+        if reuse:
+            listed.append({"id": 2, "url": adapter._webhook_register_url})
+        calls = []
+
+        def answer(request):
+            calls.append((request.method, request.url.path))
+            if len(calls) == 1:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"status": 200, "data": listed})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            adapter.client = client
+            assert await adapter._register_webhook()
+        expected = [("GET", "/api/v1/webhook")] * 2 + [("DELETE", "/api/v1/webhook/1")]
+        if not reuse:
+            expected.append(("POST", "/api/v1/webhook"))
+        assert calls == expected
+
+    @pytest.mark.asyncio
+    async def test_unavailable_listing_warns_and_still_registers(self, monkeypatch, caplog):
+        adapter = _make_adapter(monkeypatch)
+        calls = []
+
+        def answer(request):
+            calls.append(request.method)
+            return httpx.Response(503 if request.method == "GET" else 200, json={"status": 200})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            adapter.client = client
+            assert await adapter._register_webhook()
+        assert calls == ["GET", "GET", "POST"]
+        assert "check for stale callbacks" in caplog.text
+
+    @pytest.mark.asyncio
     async def test_failed_removal_does_not_stop_later_ones(self, monkeypatch):
         adapter = _make_adapter(monkeypatch)
         deleted = []

@@ -327,12 +327,17 @@ class BlueBubblesAdapter(BasePlatformAdapter):
     def _webhook_register_url_for_log(self) -> str:
         return self._webhook_register_url_with("***")
 
-    async def _find_registered_webhooks(self, url: Optional[str]) -> list:
+    async def _find_registered_webhooks(self, url: Optional[str], *, attempts: int = 1) -> list:
         """Return list of BB webhook entries matching *url* (every entry when None)."""
-        with suppress(Exception):
-            data = (await self._api_get("/api/v1/webhook")).get("data")
+        for _ in range(attempts):
+            try:
+                listing = await self._api_get("/api/v1/webhook")
+            except (httpx.HTTPError, ValueError):
+                continue
+            data = listing.get("data") if isinstance(listing, dict) else None
             if isinstance(data, list):
                 return [wh for wh in data if isinstance(wh, dict) and url in (None, wh.get("url"))]
+        logger.warning("[bluebubbles] could not list webhook registrations; check for stale callbacks")
         return []
 
     def _carries_server_password(self, url: Any) -> bool:
@@ -341,11 +346,11 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             return any(secrets_match(value, self.password) for value in query.get("password", ()))
         return False
 
-    async def _remove_password_webhooks(self) -> None:
+    async def _remove_password_webhooks(self, registrations: list) -> None:
         """Drop registrations whose URL still carries the server password (older releases put it
         there); BlueBubbles would keep sending it with every event."""
         assert self.client is not None
-        stale = [wh["id"] for wh in await self._find_registered_webhooks(None)
+        stale = [wh["id"] for wh in registrations
                  if wh.get("id") and self._carries_server_password(wh.get("url"))]
         for wh_id in stale:  # one at a time: another profile may already have removed some of them
             try:
@@ -359,13 +364,14 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         avoids duplicates after an unclean shutdown)."""
         if not self.client:
             return False
-        await self._remove_password_webhooks()
+        registrations = await self._find_registered_webhooks(None, attempts=2)
+        await self._remove_password_webhooks(registrations)
         if _is_plain_http_remote(self._webhook_url):
             logger.warning("[bluebubbles] webhook callback %s is plain http to a non-loopback host: events and the "
                            "callback token travel unencrypted; set webhook_url to an https address (TLS proxy or "
                            "tunnel) or keep the link private", self._webhook_url)
         webhook_url, log_url = self._webhook_register_url, self._webhook_register_url_for_log
-        if await self._find_registered_webhooks(webhook_url):
+        if any(wh.get("url") == webhook_url for wh in registrations):
             logger.info("[bluebubbles] webhook already registered: %s", log_url)
             return True
         try:

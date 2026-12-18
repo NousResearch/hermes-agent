@@ -13,6 +13,7 @@ import pytest
 
 import persistence.sqlite.admin._doctor as doctor
 from persistence import StoreContention
+from persistence.core.errors import PersistenceError
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema import _FTS_TRIGGERS
 from persistence.sqlite._schema_ddl import FTS_STALE_KEY, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL
@@ -160,14 +161,28 @@ def test_a_rebuild_stopped_halfway_rolls_back_and_the_writer_keeps_working(tmp_p
         holder.close()
 
 
-def test_an_older_layout_copy_missing_messages_is_not_trusted(tmp_path):
+@pytest.mark.parametrize("change, orphaned", [
+    ("DELETE FROM messages_fts_trigram_content WHERE id = (SELECT max(id) FROM messages)", 0),
+    # Same row count and highest id, but the fifth message has no copy.
+    ("UPDATE messages_fts_trigram_content SET id = 0 WHERE id = (SELECT id FROM messages ORDER BY id LIMIT 1 OFFSET 4)", 1),
+])
+def test_an_older_layout_copy_missing_a_message_is_not_trusted(tmp_path, change, orphaned):
     path = legacy_store(tmp_path / "state.db")
     damage_legacy_trigram(path)
     with connect(path) as conn:
-        conn.execute("DELETE FROM messages_fts_trigram_content WHERE id = (SELECT max(id) FROM messages)")
+        conn.execute(change)
 
-    with pytest.raises(ValueError, match="own copy of the text has 29 rows for 30 messages"):
+    with pytest.raises(ValueError, match=f"misses 1 messages and has {orphaned} rows with no message"):
         SQLiteStoreAdmin(path, read_only=False).rebuild_fts_index("messages_fts_trigram", budget_s=15.0)
+
+
+def test_a_file_the_check_cannot_read_raises_the_store_error(tmp_path):
+    path = tmp_path / "state.db"
+    path.write_bytes(b"not a database" * 512)
+
+    with pytest.raises(PersistenceError) as raised:
+        SQLiteStoreAdmin(path, read_only=False).rebuild_fts_index("messages_fts_trigram", budget_s=15.0)
+    assert not isinstance(raised.value, sqlite3.Error)
 
 
 def test_a_pending_recovery_of_the_store_keeps_the_index_as_it_is(tmp_path):

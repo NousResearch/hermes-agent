@@ -36,9 +36,9 @@ _WRITE_PROBE_SNAPSHOT_MAX_BYTES = 1 << 30
 _INTEGRITY_CHECK_LEASE_PHASE = "state_db_unclean_integrity_check"
 
 # How long a search index rebuild waits for another process's write to finish before it gives up.
-_FTS_INDEX_REBUILD_BUSY_S = 5.0
+_FTS_INDEX_REBUILD_BUSY_S = 1.0
 # SQLite instructions between two checks of the rebuild's time budget.
-_FTS_INDEX_REBUILD_PROGRESS_OPS = 1000
+_FTS_INDEX_REBUILD_PROGRESS_OPS = 100
 
 # SQLite file header: bytes 18 (write version) / 19 (read version) are 1 for rollback-journal, 2 for WAL.
 _HEADER_VERSION_BYTES = {"delete": (1, 1), "wal": (2, 2)}
@@ -88,12 +88,15 @@ def _check_rebuild_target(conn: sqlite3.Connection, name: str) -> None:
     if has_meta and conn.execute("SELECT 1 FROM state_meta WHERE key IN (?, 'fts_rebuild_high_water', 'fts_rebuild_progress')",
                                  (FTS_STALE_KEY,)).fetchone():
         raise StoreContention("the store's own search index recovery is pending")
-    # The older layout rebuilds from the index's own copy of the text: trust it only while it covers every message.
+    # The older layout rebuilds from the index's own copy of the text: trust it only with one row per message.
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (f"{name}_content",)).fetchone():
-        copy = conn.execute(f"SELECT count(*), max(id) FROM {name}_content").fetchone()
-        messages = conn.execute("SELECT count(*), max(id) FROM messages").fetchone()
-        if tuple(copy) != tuple(messages):
-            raise ValueError(f"{name}'s own copy of the text has {copy[0]} rows for {messages[0]} messages")
+        missing = conn.execute(f"SELECT count(*) FROM messages m WHERE NOT EXISTS "
+                               f"(SELECT 1 FROM {name}_content c WHERE c.id = m.id)").fetchone()[0]
+        orphaned = conn.execute(f"SELECT count(*) FROM {name}_content c WHERE NOT EXISTS "
+                                f"(SELECT 1 FROM messages m WHERE m.id = c.id)").fetchone()[0]
+        if missing or orphaned:
+            raise ValueError(f"{name}'s own copy of the text misses {missing} messages and has {orphaned} rows "
+                             "with no message")
 
 
 def _rebuild_fts_index_locked(conn: sqlite3.Connection, name: str, budget_s: float) -> float:
@@ -266,8 +269,8 @@ class DoctorAdmin(AdminFile):
         from hermes_cli.sqlite_safe_read import connect_tracked
 
         # Checked read only first: opening a writer the registry does not hold yet runs the store's own recovery.
-        with closing(connect_tracked(read_only_db_uri(self.db_path), uri=True, timeout=1.0,
-                                     tracking_path=self.db_path)) as conn:
+        with translated(), closing(connect_tracked(read_only_db_uri(self.db_path), uri=True, timeout=1.0,
+                                                   tracking_path=self.db_path)) as conn:
             _check_rebuild_target(conn, name)
         with self._writer("rebuild_fts_index") as holder:
             holder._raise_if_db_corrupt(storage=True)

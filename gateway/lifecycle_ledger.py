@@ -333,8 +333,9 @@ STATE_DB_INTEGRITY_DEADLINE_S = 1800.0
 # (LEDGER_PATIENCE_S), and a send it could not record may be sent again after a restart, so the rebuild stops and
 # rolls back at 8 s.
 FTS_SELF_REPAIR_BUDGET_S = 8.0
-# A larger store cannot rebuild inside that budget (a hosted agent took 6.3 s for 218 MB), so it is not tried.
-FTS_SELF_REPAIR_MAX_BYTES = 256 << 20
+# The stop can fire late, so only a store small enough to finish well inside the ledger's wait anyway is tried:
+# a hosted agent rebuilt 218 MB in 6.3 s, so 128 MB takes about 4 s.
+FTS_SELF_REPAIR_MAX_BYTES = 128 << 20
 
 
 def check_state_db_integrity(home: Optional[Path] = None, *, deadline_s: Optional[float] = None) -> str:

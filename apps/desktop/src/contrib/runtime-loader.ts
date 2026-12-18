@@ -49,6 +49,7 @@ import {
   $pluginRecords,
   dropPlugin,
   type PackageOrigin,
+  patchPlugin,
   pluginActive,
   type PluginKind,
   publishPlugin
@@ -777,8 +778,10 @@ async function readPluginSourceText(file: string): Promise<string> {
  *  loads the file as it is then. */
 const diskReloadHandle = (entry: DiskPlugin) => ({
   activate: async () => {
-    // An unreadable file reconciles like a watcher reload: a vanished folder is retired.
+    // An unreadable file shows on the row (the toggle retries it) and reconciles like a watcher
+    // reload, which retires a vanished folder.
     if (!(await loadDiskPlugin(entry))) {
+      patchPlugin(entry.origin, { status: 'error', error: 'plugin.js could not be read' })
       void scanDiskPlugins()
     }
   },
@@ -833,16 +836,16 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
   try {
     const text = await readPluginSourceText(entry.file)
 
-    // Importing a module runs its top-level code, so a folder that is off (a package half nobody
-    // turned on, a plugin the user switched off) is never imported. Its folder name is its id: the
-    // row and the choice live under it, and its toggle loads the file as it is then. Checked after
-    // the read, which a switch-off can overtake.
     // Retired (uninstalled, folder gone) while its file was being read: nothing loads.
     if (disk.get(entry.file) !== entry) {
       return true
     }
 
-    // A folder named like a bundled plugin is its stale copy, whatever its module exports.
+    // Importing a module runs its top-level code, so a folder that is off (a package half nobody
+    // turned on, a plugin the user switched off) is never imported. Its folder name is its id: the
+    // row and the choice live under it, and its toggle loads the file as it is then. Checked after
+    // the read, which a switch-off can overtake. A folder named like a bundled plugin is its stale
+    // copy, whatever its module exports.
     if (
       $pluginRecords.get()[entry.origin]?.kind === 'bundled' ||
       !pluginActive(entry.origin, entry.defaultEnabled ?? true)
@@ -860,6 +863,14 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
       packageOrigin: entry.packageOrigin,
       packageVersion: entry.packageVersion
     })
+
+    // Retired while its module was evaluating: drop what that load registered and published.
+    if (disk.get(entry.file) !== entry) {
+      unloadRuntimePlugin(entry.origin)
+      dropPlugin(entry.origin)
+
+      return true
+    }
 
     // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
     // is unloaded here when the file no longer yields it: a hot-edit that
@@ -884,6 +895,10 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
 
     return true
   } catch (error) {
+    if (disk.get(entry.file) !== entry) {
+      return true
+    }
+
     // An oversize source is a REAL failure the user must see (the silent
     // shape was the bug: a truncated file evaluated as a syntax error, or
     // worse, as half a plugin). It is a completed read of an existing file,

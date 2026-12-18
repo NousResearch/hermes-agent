@@ -214,6 +214,76 @@ describe('disk plugins that are off', () => {
     expect($pluginRecords.get().quick).toBeUndefined()
   })
 
+  it('a plugin uninstalled while its module is evaluating leaves nothing registered', async () => {
+    const gate = globalThis as unknown as { __release?: () => void; __gate?: Promise<void> }
+    gate.__gate = new Promise<void>(resolve => (gate.__release = resolve))
+    const folders: Folders = {
+      slowpoke: { 'plugin.js': `${countingPlugin('slowpoke')}\nawait globalThis.__gate` }
+    }
+    stubDisk(folders)
+    await setPluginEnabled('slowpoke', false)
+    await discoverRuntimePlugins()
+
+    const enabling = setPluginEnabled('slowpoke', true)
+    await vi.waitFor(() => expect(evaluated('slowpoke')).toBe(1), { timeout: 10_000 })
+    await uninstallDiskPlugin('slowpoke', async () => ({ ok: true }))
+    delete folders.slowpoke
+    gate.__release!()
+    await enabling
+
+    expect($pluginRecords.get().slowpoke).toBeUndefined()
+  })
+
+  it('a plugin uninstalled while an oversize read is pending gets no error row', async () => {
+    const folders: Folders = { hefty: { 'plugin.js': countingPlugin('hefty') } }
+    stubDisk(folders)
+    await setPluginEnabled('hefty', false)
+    await discoverRuntimePlugins()
+
+    let release!: () => void
+    let reading!: () => void
+    const held = new Promise<void>(resolve => (release = resolve))
+    const reached = new Promise<void>(resolve => (reading = resolve))
+    const read = readFileText.getMockImplementation()!
+    readFileText.mockImplementation(async file => {
+      if (file.endsWith('/hefty/plugin.js')) {
+        reading()
+        await held
+
+        return { text: '', truncated: true } as unknown as { text: string }
+      }
+
+      return read(file)
+    })
+    const enabling = setPluginEnabled('hefty', true)
+    await reached
+    await uninstallDiskPlugin('hefty', async () => ({ ok: true }))
+    delete folders.hefty
+    release()
+    await enabling
+
+    expect($pluginRecords.get().hefty).toBeUndefined()
+  })
+
+  it('turning on a plugin whose file cannot be read right now shows the failure and can retry', async () => {
+    stubDisk({ flaky: { 'plugin.js': countingPlugin('flaky') } })
+    await setPluginEnabled('flaky', false)
+    await discoverRuntimePlugins()
+
+    const read = readFileText.getMockImplementation()!
+    readFileText.mockImplementationOnce(async () => {
+      throw new Error('EBUSY')
+    })
+    await setPluginEnabled('flaky', true)
+
+    expect($pluginRecords.get().flaky).toMatchObject({ status: 'error' })
+
+    readFileText.mockImplementation(read)
+    await setPluginEnabled('flaky', true)
+
+    expect($pluginRecords.get().flaky.status).toBe('loaded')
+  })
+
   it('turning on a plugin whose folder is gone retires its row', async () => {
     const folders: Folders = { vanished: { 'plugin.js': countingPlugin('vanished') } }
     stubDisk(folders)

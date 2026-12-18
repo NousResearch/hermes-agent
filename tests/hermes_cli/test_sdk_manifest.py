@@ -20,7 +20,7 @@ plugin = Plugin()
 def connect(ctx):
     raise AssertionError('inspection started setup')
 
-@plugin.tool(available=lambda: False)
+@plugin.tool(available=lambda services: False)
 def speak(text: str):
     return text
 

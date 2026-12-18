@@ -2,7 +2,7 @@
 
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from inspect import (
     Parameter,
@@ -12,7 +12,7 @@ from inspect import (
     isgeneratorfunction,
     signature,
 )
-from types import FunctionType, MethodType, SimpleNamespace
+from types import FunctionType, MappingProxyType, MethodType, SimpleNamespace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, get_type_hints, overload
 
@@ -35,7 +35,7 @@ from .events import HookContext, ModelOutput, ToolCall
 from .hooks import Hook, OutputHook, model
 from .middleware import Middleware, MiddlewareContext, Next, _TARGETS
 from .platform import DirectHandler, GraphHandler, Platform, PlatformHandler
-from .services import SetupContext
+from .services import Services, SetupContext
 
 if TYPE_CHECKING:
     from .providers import MemoryProvider, Provider
@@ -48,6 +48,20 @@ _F = TypeVar("_F", bound=Callable[..., object])
 Setup = Callable[[SetupContext], Callable[[], None] | None]
 _Setup = TypeVar("_Setup", bound=Setup)
 _Output = TypeVar("_Output", bound=OutputHandler)
+
+
+@dataclass(frozen=True, slots=True)
+class ToolError:
+    """Report an expected failure to the model. `details` adds JSON fields beside `error`."""
+
+    message: str
+    details: Mapping[str, str | int | float | bool | None] = MappingProxyType({})
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.message, str) or not self.message.strip():
+            raise ValueError("ToolError needs a message")
+        if "error" in self.details:
+            raise ValueError("details cannot replace error")
 
 
 class ArgumentError(TypeError):
@@ -130,7 +144,7 @@ class Tool:
     context: bool
     params: type[ToolParams]
     grouped: str | None
-    available: Callable[[], bool] | None
+    available: Callable[[Services], bool] | None
     toolset: str | None
     emoji: str
     requires_env: tuple[str, ...]
@@ -179,7 +193,7 @@ class Tool:
 
 def _declare(
     fn: Callable[..., object],
-    available: Callable[[], bool] | None,
+    available: Callable[[Services], bool] | None,
     toolset: str | None,
     emoji: str,
     requires_env: tuple[str, ...],
@@ -238,7 +252,7 @@ def _declare(
     )
 
 
-def _check_availability(available: Callable[[], bool] | None) -> None:
+def _check_availability(available: Callable[[Services], bool] | None) -> None:
     if available is not None:
         if (
             iscoroutinefunction(available)
@@ -246,7 +260,10 @@ def _check_availability(available: Callable[[], bool] | None) -> None:
             or isasyncgenfunction(available)
         ):
             raise TypeError("available must be a synchronous predicate")
-        signature(available).bind()
+        try:
+            signature(available).bind(None)
+        except TypeError as exc:
+            raise TypeError("available must accept the plugin's Services") from exc
 
 
 _Event = TypeVar("_Event")
@@ -559,7 +576,7 @@ class Plugin:
         self,
         fn: _F,
         *,
-        available: Callable[[], bool] | None = None,
+        available: Callable[[Services], bool] | None = None,
         toolset: str | None = None,
         emoji: str = "",
         requires_env: tuple[str, ...] = (),
@@ -569,7 +586,7 @@ class Plugin:
     def tool(
         self,
         *,
-        available: Callable[[], bool] | None = None,
+        available: Callable[[Services], bool] | None = None,
         toolset: str | None = None,
         emoji: str = "",
         requires_env: tuple[str, ...] = (),
@@ -579,7 +596,7 @@ class Plugin:
         self,
         fn: _F | None = None,
         *,
-        available: Callable[[], bool] | None = None,
+        available: Callable[[Services], bool] | None = None,
         toolset: str | None = None,
         emoji: str = "",
         requires_env: tuple[str, ...] = (),

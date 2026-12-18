@@ -61,7 +61,7 @@ export interface HarnessHandle {
   handleEvent: (event: GatewayEvent) => void
   state: () => ClientSessionState
   activeSessionIdRef: MutableRefObject<string | null>
-  cancelRun: () => Promise<void>
+  cancelRun: (intent?: 'advance') => Promise<void>
   editMessage: (edited: Parameters<ReturnType<typeof usePromptActions>['editMessage']>[0]) => Promise<void>
   reloadFromMessage: (parentId: null | string) => Promise<void>
   restoreToMessage: (messageId: string, target?: { text?: string; userOrdinal?: number | null }) => Promise<void>

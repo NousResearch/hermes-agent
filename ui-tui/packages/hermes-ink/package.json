@@ -47,7 +47,7 @@
     "lodash-es": "4.18.1",
     "react": "19.3.0",
     "react-reconciler": "0.33.0",
-    "semver": "7.8.5",
+    "semver": "7.8.6",
     "signal-exit": "4.1.0",
     "stack-utils": "2.0.6",
     "strip-ansi": "7.2.0",

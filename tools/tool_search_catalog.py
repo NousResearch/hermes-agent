@@ -1,4 +1,4 @@
-"""Deferred-tool catalog for tool search: BM25 retrieval over deferrable tool
+"""Deferred-tool catalog for tool search: coverage ranking over deferrable tool
 defs plus the budgeted, byte-stable catalog listing embedded in the bridge."""
 
 from __future__ import annotations
@@ -9,9 +9,13 @@ import re
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from itertools import zip_longest
+from typing import Any, Literal, Optional
 
 import snowballstemmer
+
+from tools.mcp.models import _resolve_server_key, get_runtime_store, mcp_field
+from tools.mcp.schema import mcp_prefixed_tool_name
 
 # Reserved bridge names: a user/plugin/MCP tool may not take them (registry override
 # protection rejects such registrations).
@@ -21,6 +25,10 @@ TOOL_CALL_NAME = "tool_call"
 BRIDGE_TOOL_NAMES = frozenset({TOOL_SEARCH_NAME, TOOL_DESCRIBE_NAME, TOOL_CALL_NAME})
 # Chars-per-token rule of thumb; 4.0 slightly underestimates (fewer false activations).
 CHARS_PER_TOKEN = 4.0
+_TEXT_WEIGHT, _HINT_WEIGHT, _NAME_WEIGHT = 1, 2, 3
+_PARTIAL_COVERAGE, _STRONG_COVERAGE = 0.34, 0.60
+_SHORT_QUERY_TERMS = 3
+SourceKind = Literal["mcp", "plugin", "connectors", "other"]
 
 
 @dataclass
@@ -30,11 +38,27 @@ class CatalogEntry:
     name: str
     description: str
     schema: dict[str, Any]  # the full {"type":"function", "function": {...}} entry
-    source: str  # "mcp" | "plugin" | "other"
+    source: SourceKind
     source_name: str  # toolset name, e.g. "mcp-github" or "kanban"
-    _tokens: list[str] = field(default_factory=list)  # pre-tokenized for BM25
+    search_hint: str = ""
+    display_name: str = ""
+    semantic: bool = False
+    fields: dict[str, int] = field(init=False, repr=False)
+    actions: set[str] = field(init=False, repr=False)
+
+    @property
+    def service(self) -> str:
+        return self.source_name.removeprefix("mcp-") if self.source in ("mcp", "connectors") else ""
+
+    def __post_init__(self) -> None:
+        text = _entry_search_text(self.schema, self.source_name.removeprefix("mcp-"))
+        self.fields = dict.fromkeys(_tokenize(f"{text} {self.display_name}"), _TEXT_WEIGHT)
+        self.fields.update(dict.fromkeys(_tokenize(self.search_hint), _HINT_WEIGHT))
+        self.fields.update(dict.fromkeys(_tokenize(self.name.rsplit("__", 1)[-1]), _NAME_WEIGHT))
+        self.actions = {t for t, weight in self.fields.items() if weight > _TEXT_WEIGHT and t in _ACTIONS}
 
 
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _thread_local = threading.local()
 
@@ -49,15 +73,18 @@ def _stem(token: str) -> str:
     return _thread_local.stemmer.stemWord(token)
 
 
+def _words(text: str) -> list[str]:
+    return _TOKEN_RE.findall(_CAMEL.sub(" ", text).lower())
+
+
 def _tokenize(text: str) -> list[str]:
-    """Lowercase alphanumeric tokens, Snowball-stemmed (English); shared by the index and
-    query paths so "issues" matches ``create_issue``."""
-    return [_stem(token.lower()) for token in _TOKEN_RE.findall(text)] if text else []
+    return [_stem(word) for word in _words(text)] if text else []
 
 
 def _fn(td: dict[str, Any]) -> dict[str, Any]:
     """The ``function`` block of a tool-def (``{}`` when absent/None)."""
-    return td.get("function") or {}
+    fn = td.get("function")
+    return fn if isinstance(fn, dict) else {}
 
 
 def _registry_entry(name: str) -> Any:
@@ -82,15 +109,16 @@ def _entry_search_text(td: dict[str, Any], source_label: str = "") -> str:
     is in every MCP document, so its IDF is ~0. The source label lets a service-name query
     ("linear") reach a tool whose own name omits the vendor."""
     fn = _fn(td)
-    name = fn.get("name", "")
-    name = name.removeprefix("mcp__")
+    name = fn.get("name", "").removeprefix("mcp__")
     name_words = re.sub(r"[_.:-]", " ", name)
     extra = source_label if source_label and source_label not in name_words.split() else ""
-    param_names = " ".join(((fn.get("parameters") or {}).get("properties") or {}).keys())
+    params = fn.get("parameters")
+    props = params.get("properties") if isinstance(params, dict) else None
+    param_names = " ".join(props) if isinstance(props, dict) else ""
     return f"{name_words} {extra} {fn.get('description', '') or ''} {param_names}"
 
 
-def _classify_source(name: str) -> tuple[str, str]:
+def _classify_source(name: str) -> tuple[SourceKind, str]:
     """Return (source_kind, source_name) for a registered tool name."""
     toolset = _registry_toolset(name)
     if toolset is None:
@@ -98,117 +126,251 @@ def _classify_source(name: str) -> tuple[str, str]:
     return ("mcp" if toolset.startswith("mcp-") else "plugin", toolset)
 
 
+def _mcp_hints(server: str) -> dict[str, str]:
+    store = get_runtime_store()
+    with store.lock:
+        task = store.servers.get(_resolve_server_key(server))
+        tools = tuple(getattr(task, "_tools", ()))
+    hints = {}
+    for tool in tools:
+        meta = mcp_field(tool, "meta", "_meta")
+        hint = meta.get("anthropic/searchHint") if isinstance(meta, dict) else None
+        if isinstance(hint, str):
+            hints[mcp_prefixed_tool_name(server, tool.name)] = " ".join(hint.split())
+    return hints
+
+
 def build_catalog(tool_defs: list[dict[str, Any]]) -> list[CatalogEntry]:
-    """Build the deferred-tool catalog from the deferrable subset of tool-defs."""
-    catalog: list[CatalogEntry] = []
+    catalog = []
+    hints: dict[str, dict[str, str]] = {}
     for td in tool_defs:
         fn = _fn(td)
-        name = fn.get("name", "")
-        if not name:
+        if not (name := fn.get("name")):
             continue
         source, source_name = _classify_source(name)
-        # Index the human-facing label ("linear", not "mcp-linear").
-        source_label = _listing_group_label(source_name) if source_name else ""
-        catalog.append(CatalogEntry(
-            name=name, description=fn.get("description", "") or "", schema=td, source=source,
-            source_name=source_name, _tokens=_tokenize(_entry_search_text(td, source_label))))
+        label = source_name.removeprefix("mcp-")
+        hint = getattr(_registry_entry(name), "search_hint", "")
+        if source == "mcp" and not hint:
+            if label not in hints:
+                hints[label] = _mcp_hints(label)
+            hint = hints[label].get(name, "")
+        catalog.append(CatalogEntry(name, fn.get("description") or "", td, source, source_name,
+                                    search_hint=hint))
     return catalog
 
 
-def _bm25_score(query_tokens: list[str], doc_tokens: list[str], doc_lengths: list[int],
-                avg_dl: float, doc_freq: dict[str, int], n_docs: int, k1: float = 1.5,
-                b: float = 0.75) -> float:
-    """Standard BM25 for one query against one document (inlined; the catalog is bounded —
-    typically < 500 tools — so a dependency is not worth it)."""
-    score = 0.0
-    dl = len(doc_tokens)
-    doc_tf = Counter(doc_tokens)
-    for q in query_tokens:
-        df, tf = doc_freq.get(q, 0), doc_tf.get(q, 0)
-        if df and tf:
-            idf = math.log(1 + (n_docs - df + 0.5) / (df + 0.5))
-            score += idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / max(avg_dl, 1.0)))
-    return score
+_STOP = set("a an the my our your this that these those to of for in on at with from by and or me i it is are "
+            "be please can how what which into about some via using use need want do does mcp tool tools".split())
+_ACTIONS = {word: group for words in (
+    "list show enumerate browse", "get fetch read retrieve view open info details", "find search query lookup",
+    "create add new make insert generate compose", "update edit modify change patch rename", "delete remove trash",
+    "send post deliver", "run execute exec invoke", "download pull export save", "upload push import attach",
+    "publish host deploy share",
+) for group in [frozenset(_tokenize(words))] for word in group}
 
 
-_CorpusStats = tuple[list[int], float, dict[str, int], int]  # doc_lengths, avg_dl, df, n_docs
+@dataclass(frozen=True)
+class Service:
+    name: str
+    display_name: str = ""
+    connected: bool | None = None
+
+    def aliases(self) -> set[tuple[str, ...]]:
+        aliases = set()
+        for label in (self.name, self.display_name):
+            parts = tuple(w for w in _words(label) if w not in {"mcp", "bot", "official", "server", "api"})
+            joined = "".join(parts)
+            if joined and joined not in _STOP and _stem(joined) not in _ACTIONS:
+                aliases.update((parts, (joined,)))
+                if joined.endswith("bot") and len(joined) > 4:
+                    aliases.add((joined[:-3],))
+        return aliases
 
 
-def _corpus_stats(catalog: list[CatalogEntry]) -> _CorpusStats:
-    """Compute the BM25 statistics shared by every query over a catalog."""
-    doc_lengths = [len(entry._tokens) for entry in catalog]
-    avg_dl = sum(doc_lengths) / max(len(doc_lengths), 1)
-    doc_freq = Counter(tok for entry in catalog for tok in set(entry._tokens))
-    return doc_lengths, avg_dl, dict(doc_freq), len(catalog)
+@dataclass(frozen=True)
+class Match:
+    entry: CatalogEntry
+    tier: Literal["strong", "partial"] = "strong"
+    missing: tuple[str, ...] = ()
+    coverage: float = 1.0
+    relevance: float = 0.0
 
 
-def _gate_tokens(query_tokens: list[str], doc_freq: dict[str, int]) -> frozenset[str]:
-    """The query tokens with the highest IDF: the words that name the intent. ``send``,
-    ``read``, ``create`` sit in dozens of tool documents and separate nothing; ``gmail``,
-    ``github``, ``incident`` sit in a few and separate everything. A document without one of
-    them answered a different question, however many common tokens it shares. Equally rare
-    tokens all gate: on a small catalog "owned echo" has both words in one tool each, and
-    picking the first would hide the echo tool behind whichever tool says "owned"."""
-    rarest = min(doc_freq.get(token, 0) for token in query_tokens)
-    return frozenset(token for token in query_tokens if doc_freq.get(token, 0) == rarest)
+@dataclass(frozen=True)
+class Resolution:
+    outcome: Literal["found", "partial", "loaded", "not_connected", "none"]
+    hits: tuple[Match, ...] = ()
+    loaded: tuple[str, ...] = ()
+    apps: tuple[str, ...] = ()
+    unmatched: tuple[str, ...] = ()
 
 
-# Relevance floor. The rarest-token gate stops queries whose intent word no tool carries; it
-# does not stop a long hunt whose every word exists SOMEWHERE in the catalog while no single
-# tool carries more than one of them (observed: "run shell command execute code python" -> a
-# workflow-rerun tool sharing only "run"; the model read "results exist" as "it is in here"
-# and re-searched 216 times). A document must also match MIN_QUERY_TERM_COVERAGE of the
-# query's ANSWERABLE terms (present in at least one document) before it is offered. Coverage
-# only engages from MIN_ANSWERABLE_TERMS_FOR_COVERAGE terms up: short queries ("list issues")
-# legitimately differ from a tool by a word, and are where a coverage rule costs real recall.
-MIN_QUERY_TERM_COVERAGE = 0.5
-MIN_ANSWERABLE_TERMS_FOR_COVERAGE = 4
+def _anchors(words: set[str], services: set[Service]) -> set[str]:
+    aliases: dict[tuple[str, ...], set[str]] = {}
+    for service in services:
+        for parts in service.aliases():
+            aliases.setdefault(parts, set()).add(service.name)
+    names = set()
+    candidates = {w for w in words - _STOP if len(w) >= 3 and _stem(w) not in _ACTIONS}
+    for parts, labels in list(aliases.items()):
+        if len(parts) == 1:
+            for first in candidates:
+                second = parts[0].removeprefix(first)
+                if second != parts[0] and second in candidates:
+                    aliases.setdefault((first, second), set()).update(labels)
+    for parts in sorted(aliases, key=lambda p: (-len(p), p)):
+        if words.issuperset(parts):
+            names.update(aliases[parts])
+            words.difference_update(parts)
+    return names
 
 
-def _required_term_coverage(answerable_term_count: int) -> int:
-    """How many of a query's ANSWERABLE unique terms a document must match to be offered:
-    one below the engagement floor, else at least half, rounded up."""
-    if answerable_term_count < MIN_ANSWERABLE_TERMS_FOR_COVERAGE:
-        return 1
-    return math.ceil(answerable_term_count * MIN_QUERY_TERM_COVERAGE)
+@dataclass(frozen=True)
+class _Term:
+    word: str
+    stem: str
+    alternatives: frozenset[str]
+    weight: float
+    known: bool
+
+
+def _terms(words: set[str], frequencies: Counter[str], size: int) -> list[_Term]:
+    terms = {}
+    for word in sorted(words - _STOP):
+        stem = _stem(word)
+        options = _ACTIONS.get(stem, frozenset({stem}))
+        count = max(frequencies[t] for t in options)
+        weight = max(0.25, math.log((size + 1) / (count + 0.5)) / math.log((size + 1) / 1.5)) \
+            if count and size > 1 else 1.0
+        terms.setdefault(options, _Term(word, stem, options, weight, bool(count)))
+    return list(terms.values())
+
+
+def _score(entry: CatalogEntry, terms: list[_Term], anchored: bool, personal: bool) -> Match | None:
+    score = relevance = 0.0
+    missing = []
+    content = False
+    hint_matches = 0
+    for term in terms:
+        weight = max(entry.fields.get(t, 0) for t in term.alternatives)
+        if not weight or (term.stem in _ACTIONS and weight == _TEXT_WEIGHT and entry.actions
+                          and term.alternatives.isdisjoint(entry.actions)):
+            missing.append(term.word)
+            continue
+        content |= term.stem not in _ACTIONS
+        hint_matches += entry.fields.get(term.stem) == _HINT_WEIGHT
+        score += term.weight
+        relevance += term.weight * weight * (1 if term.stem in entry.fields else 0.7)
+    coverage = score / sum(t.weight for t in terms) if terms else 1.0
+    if not anchored and (coverage < _PARTIAL_COVERAGE or (not content and any(t.stem not in _ACTIONS for t in terms))):
+        return None
+    strong = coverage >= _STRONG_COVERAGE and all(t.known for t in terms)
+    if hint_matches >= 2 and len(missing) == 1 and content:
+        strong = True
+    if any(_stem(word) in _ACTIONS for word in missing):
+        strong = False
+    if not anchored and entry.source == "mcp":
+        if personal and not {"my", "mine", "own", "your"}.intersection(entry.fields):
+            missing.append("my")
+        strong &= not missing
+    return Match(entry, "strong" if strong else "partial", tuple(missing), coverage, relevance)
+
+
+def _corpus_stats(catalog: list[CatalogEntry]) -> Counter[str]:
+    return Counter(t for entry in catalog for t in entry.fields)
+
+
+def _rank(pool: list[CatalogEntry], words: set[str], anchored: bool,
+          stats: Counter[str] | None = None) -> list[Match]:
+    terms = _terms(words, stats or _corpus_stats(pool), len(pool))
+    if not terms and not anchored:
+        return []
+    personal = "my" in words and any(t.stem in _ACTIONS["list"] for t in terms)
+    hits = [hit for entry in pool if (hit := _score(entry, terms, anchored, personal))]
+    return sorted(hits, key=lambda h: (h.tier != "strong", -h.coverage, -h.relevance, len(h.entry.name), h.entry.name))
+
+
+def _states_purpose(entry: CatalogEntry, stems: set[str]) -> bool:
+    """True when the tool's name or hint carries one of ``stems``, or its opening sentence carries one that
+    is not a verb."""
+    own = {token for token, weight in entry.fields.items() if weight > _TEXT_WEIGHT}
+    opening = set(_tokenize(_first_sentence(entry.description)))
+    return bool(stems & own or (stems - _ACTIONS.keys()) & opening)
+
+
+_PUBLISH_STEMS = frozenset(_tokenize("publish host share upload deploy"))
+
+
+def asks_to_publish(query: str) -> bool:
+    return not _PUBLISH_STEMS.isdisjoint(_tokenize(query))
+
+
+def _exact(entries: list[CatalogEntry], query: str) -> CatalogEntry | None:
+    wanted = query.strip().lower()
+    tails = []
+    for entry in entries:
+        if entry.name.lower() == wanted:
+            return entry
+        if entry.name.rsplit("__", 1)[-1].lower() == wanted:
+            tails.append(entry)
+    return tails[0] if len(tails) == 1 else None
+
+
+def resolve_search(catalog: list[CatalogEntry], query: str, limit: int, *,
+                   loaded: list[CatalogEntry], services: set[Service], degraded: bool = False,
+                   stats: Counter[str] | None = None) -> Resolution:
+    exact = _exact(catalog, query)
+    if not exact and (direct := _exact(loaded, "_".join(query.split()))):
+        return Resolution("loaded", loaded=(direct.name,))
+    words = set(_words(query))
+    services = services | {Service(e.service) for e in catalog if e.service}
+    anchors = _anchors(words, services)
+    pool = [e for e in catalog if not anchors or e.service in anchors]
+    if anchors and not exact:
+        tail = "_".join(w for w in _words(query) if w in words)
+        exact = _exact(pool, tail)
+    if not exact and anchors and not pool and not degraded:
+        offline = {s.name for s in services if s.connected is False} - {s.name for s in services if s.connected}
+        if anchors <= offline:
+            return Resolution("not_connected", apps=tuple(sorted(anchors)))
+    vendor = [Match(e) for e in pool if e.semantic]
+    local = [e for e in pool if not e.semantic]
+    ranked = _rank(local, words, bool(anchors), None if anchors else stats)
+    strong = [h for h in ranked if h.tier == "strong"]
+    partial = [h for h in ranked if h.tier == "partial"][:3]
+    if not (exact or strong or vendor or anchors):
+        stems, query_tokens = set(map(_stem, words - _STOP)), set(_tokenize(query))
+        direct_hits = [h.entry.name for h in _rank(loaded, words, False)
+                       if (h.tier == "strong" and _states_purpose(h.entry, stems))
+                       or set(_tokenize(h.entry.name)) <= query_tokens]
+        if direct_hits:
+            return Resolution("loaded", loaded=tuple(direct_hits[:2]))
+    merged = [h for pair in zip_longest(strong, vendor) for h in pair if h]
+    hits = {h.entry.name: h for h in ([Match(exact)] if exact else [])}
+    for hit in merged + partial:
+        hits.setdefault(hit.entry.name, hit)
+    matches = tuple(hits.values())[:limit]
+    if exact or merged:
+        return Resolution("found", matches)
+    if partial or degraded:
+        return Resolution("partial", matches, unmatched=partial[0].missing if partial else ())
+    return Resolution("none", unmatched=tuple(sorted(words - _STOP)))
 
 
 def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
-                   corpus_stats: Optional[_CorpusStats] = None) -> list[CatalogEntry]:
-    """Top-``limit`` catalog entries for ``query`` by BM25 (exact name match ranks first).
-
-    Admission is by the query's rarest token (:func:`_gate_tokens`), not by ``score > 0``:
-    BM25 is additive over the tokens a document shares with the query, so on a large catalog
-    ``score > 0`` admits one-token matches and fills every slot with them (measured: "send
-    gmail email" returned 5 incident tools that only shared ``email``). A token no document
-    carries admits nothing; the caller's empty-group hint tells the model to retry without it.
-    Long queries additionally need :func:`_required_term_coverage` of their answerable terms."""
-    query_tokens = _tokenize(query) if catalog and limit > 0 else []
-    if not query_tokens:
+                   corpus_stats: Counter[str] | None = None) -> list[CatalogEntry]:
+    if limit <= 0:
         return []
-    corpus_stats = corpus_stats or _corpus_stats(catalog)
-    doc_freq = corpus_stats[2]
-    gates = _gate_tokens(query_tokens, doc_freq)
-    answerable = {t for t in query_tokens if doc_freq.get(t, 0) > 0}
-    required_terms = _required_term_coverage(len(answerable))
-    exact_name = query.strip().lower()
-
-    def _admitted(entry: CatalogEntry) -> bool:
-        """Carries the intent word AND enough of the answerable terms (exact name is exempt)."""
-        if entry.name.lower() == exact_name:
-            return True
-        tokens = set(entry._tokens)
-        return not gates.isdisjoint(tokens) and sum(1 for t in answerable if t in tokens) >= required_terms
-
-    scored = [
-        (float("inf") if entry.name.lower() == exact_name
-         else _bm25_score(query_tokens, entry._tokens, *corpus_stats), entry)
-        for entry in catalog if _admitted(entry)]
-    scored.sort(key=lambda x: x[0], reverse=True)
-    return [e for _, e in scored[:limit]]
+    result = resolve_search(catalog, query, limit, loaded=[], services=set(), stats=corpus_stats)
+    if result.outcome == "found":
+        return [h.entry for h in result.hits if h.tier == "strong"]
+    tokens = set(_tokenize(query))
+    stats = corpus_stats or _corpus_stats(catalog)
+    if not tokens <= stats.keys() or len(tokens) > _SHORT_QUERY_TERMS:
+        return []
+    return [h.entry for h in result.hits if h.coverage == result.hits[0].coverage]
 
 
-# Sentence end: ., !, ? followed by whitespace/EOS, not inside e.g./i.e./etc.
 _SENTENCE_END_RE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)[.!?](?=\s|$)")
 
 
@@ -217,24 +379,27 @@ _SENTENCE_END_RE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)[.!?](?=\s|$)")
 CATALOG_SUMMARY_MAX_CHARS = 80
 
 
-def _short_desc(description: str, max_chars: int = CATALOG_SUMMARY_MAX_CHARS) -> str:
-    """First sentence of a tool description, clipped to ``max_chars`` on a word boundary.
-    ``e.g.``/``i.e.``/``etc.`` do not end a sentence; whitespace normalization and the regex
-    search stay linear-time on hostile input."""
+def _first_sentence(description: str) -> str:
+    """``e.g.``/``i.e.``/``etc.`` do not end a sentence; whitespace normalization and the regex search stay
+    linear-time on hostile input."""
     text = " ".join((description or "").split())
     m = _SENTENCE_END_RE.search(text)
-    text = text[:m.end()] if m else text
-    if len(text) <= max_chars:
+    return text[:m.end()] if m else text
+
+
+def _short_desc(description: str) -> str:
+    """First sentence of a tool description, clipped to ``CATALOG_SUMMARY_MAX_CHARS`` on a word boundary."""
+    text = _first_sentence(description)
+    if len(text) <= CATALOG_SUMMARY_MAX_CHARS:
         return text
-    clipped = text[:max_chars]
+    clipped = text[:CATALOG_SUMMARY_MAX_CHARS]
     clipped = clipped.rsplit(" ", 1)[0] if " " in clipped else clipped
     return clipped.rstrip(",;: ") + "…"
 
 
 def _listing_group_label(source_name: str) -> str:
     """Human-facing group heading for a toolset, e.g. ``mcp-github`` -> ``github``."""
-    label = source_name or "other"
-    return label.removeprefix("mcp-")
+    return (source_name or "other").removeprefix("mcp-")
 
 
 def hidden_declared_sources() -> list[dict[str, Any]]:
@@ -275,7 +440,6 @@ def build_catalog_listing_with_form(
         fn = _fn(td)
         name = fn.get("name", "")
         if name:
-            # _classify_source gives ("other", "") when unregistered; the label of "" is "other".
             label = _listing_group_label(_classify_source(name)[1])
             groups.setdefault(label, []).append((name, _short_desc(fn.get("description", ""))))
     unavailable = hidden_declared_sources()
@@ -306,13 +470,8 @@ def build_catalog_listing_with_form(
         available_blocks = {label: render_group(label, modes[label]) for label in groups
                             if len(groups[label]) > 1 or modes[label] == "summary"}
         unavailable_blocks = {
-            row["name"]: (
-                f"{row['name']} ({row['tool_count']} tools unavailable: {row['unavailable']})"
-                if row.get("tool_count") is not None
-                else f"{row['name']} (tools unavailable: {row['unavailable']})"
-            )
-            for row in unavailable
-        }
+            row["name"]: f"{row['name']} ({row['tool_count']} tools unavailable: {row['unavailable']})"
+            for row in unavailable}
         blocks = [
             available_blocks[label] if label in available_blocks else unavailable_blocks[label]
             for label in sorted(available_blocks | unavailable_blocks)

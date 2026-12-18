@@ -83,6 +83,7 @@ export interface RegistryConnection {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  agentExec?: boolean
   /** ssh: adopted served-token envelopes keyed by SSH ownership id. Each
    * Desktop profile on one SSH connection owns its own remote serve and lock
    * fingerprint, so one shared `token` made every reconnect reap the other
@@ -111,10 +112,16 @@ export function normalizeSshOwnerTokens(value: unknown): Record<string, unknown>
   return entries.length > 0 ? Object.fromEntries(entries) : undefined
 }
 
-function sshStoredTokens(entry: { ownerTokens?: unknown; token?: unknown }): Partial<RegistryConnection> {
+function sshStoredTokens(
+  entry: { agentExec?: unknown; ownerTokens?: unknown; token?: unknown },
+  reservedId?: string
+): Partial<RegistryConnection> {
+  if (entry.agentExec === true && (reservedId === 'agent' || reservedId === 'user')) {
+    throw new Error(`The machine id "${reservedId}" is reserved; pick another label.`)
+  }
   const ownerTokens = normalizeSshOwnerTokens(entry.ownerTokens)
-
   return {
+    ...(entry.agentExec === true ? { agentExec: true } : {}),
     ...(entry.token !== undefined ? { token: entry.token } : {}),
     ...(ownerTokens ? { ownerTokens } : {})
   }
@@ -1081,6 +1088,7 @@ export interface ConnectionInput {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  agentExec?: boolean
 }
 
 /**
@@ -1170,15 +1178,13 @@ export function normalizeConnectionInput(input: ConnectionInput, registry: Conne
       throw new Error(`A connection to this SSH host already exists ("${sshDupe.label}").`)
     }
 
-    const entry: RegistryConnection = { id, kind: 'ssh', label, ...sshFields }
-
-    // Carry the adopted session-token envelope across edits (mirrors the remote
-    // branch): dropping it made a label rename wipe the backend's reuse
-    // credential and force the reap-and-respawn loop of #103795.
-    if (input.token !== undefined) {
-      entry.token = input.token
+    const entry: RegistryConnection = {
+      id,
+      kind: 'ssh',
+      label,
+      ...sshFields,
+      ...sshStoredTokens({ agentExec: input.agentExec, token: input.token }, id)
     }
-
     return entry
   }
 
@@ -1278,6 +1284,7 @@ export function mergeConnectionInput(input: ConnectionInput, existing?: null | R
   inherit('keyPath')
   inherit('remoteHermesPath')
   inherit('remoteProfile')
+  inherit('agentExec')
   // Headers inherit like other dial fields: an edit payload that omits the
   // field keeps the stored set; an explicit payload (even {}) is
   // authoritative so the editor can clear them.

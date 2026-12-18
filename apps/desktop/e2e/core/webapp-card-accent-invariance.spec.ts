@@ -31,6 +31,12 @@ async function readPaintedColors(page: Page) {
       return getComputedStyle(probe).backgroundColor
     }
 
+    const resolveImage = (cssVar: string) => {
+      probe.style.backgroundImage = ''
+      probe.style.backgroundImage = `var(${cssVar})`
+
+      return getComputedStyle(probe).backgroundImage
+    }
     const themeControls = document.querySelector<HTMLElement>('.appearance-mode-section .global-settings-card')
     const settingsCard = document.querySelector<HTMLElement>('.global-settings-card')
     const checkedSwitch = document.querySelector<HTMLElement>('[role="switch"][aria-checked="true"]')
@@ -41,7 +47,7 @@ async function readPaintedColors(page: Page) {
       checkedSwitchBg: checkedSwitch ? getComputedStyle(checkedSwitch).backgroundColor : null,
       settingsCardBg: settingsCard ? getComputedStyle(settingsCard).backgroundColor : null,
       settingsCardToken: resolveColor('--portal-settings-card'),
-      sidebarAgentFillToken: resolveColor('--portal-sidebar-agent-fill'),
+      sidebarAgentFillToken: resolveImage('--portal-sidebar-agent-fill'),
       sidebarAgentRuleToken: resolveColor('--portal-sidebar-agent-rule'),
       surfaceCardToken: resolveColor('--portal-surface-card'),
       themeControlsBg: themeControls ? getComputedStyle(themeControls).backgroundColor : null

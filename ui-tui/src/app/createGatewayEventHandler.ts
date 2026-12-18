@@ -48,6 +48,7 @@ import { getOverlayState, patchOverlayState, SENSITIVE_PROMPTS } from './overlay
 import { takePastes } from './pasteStore.js'
 import { markBubbleShown, newlyStartedRows } from './pendingBubbles.js'
 import { flashGoodVibes, flashPet } from './petFlashStore.js'
+import { notePromptSuggestionFrame } from './promptSuggestionStore.js'
 import { forgetServerRequest } from './serverRequestStore.js'
 import { noteCanonicalCompletion } from './slash/canonicalSessionCommands.js'
 import {
@@ -71,6 +72,7 @@ import {
   stderrLooksLikeProblem,
   stderrProblemActivity
 } from './userMessages.js'
+import { writeActiveSessionFile } from './useSessionLifecycle.js'
 import { handleVoiceCapture } from './voicePartialStore.js'
 import { readReplyAloud } from './voiceReadAloud.js'
 import { isWakeUserDisabled } from './wakeState.js'
@@ -122,6 +124,19 @@ export const mergeUsageStable = (prev: Usage, patch: Partial<Usage> | undefined)
 // review: …"). plugin.card: a plugin posted a card (ctx.post_card, no model
 // turn); the terminal shows its text.
 const SYSTEM_LINE_EVENTS: ReadonlySet<string> = new Set(['review.summary', 'plugin.card'])
+
+// The turn's warning line; a reply the store did not take also marks the session for the shell
+// epilogue (no resume command). Sticky: the next turn reloads history from the store, so a lost
+// reply never comes back.
+const noteCompletionWarning = (payload?: { unsaved?: null | string; warning?: null | string } | null) => {
+  if (payload?.warning) {
+    turnController.pushActivity(payload.warning, 'warn')
+  }
+
+  if (payload?.unsaved) {
+    writeActiveSessionFile(getUiState().storedSid, undefined, payload.unsaved)
+  }
+}
 
 const statusFromBusy = () => (getUiState().busy ? 'running…' : 'ready')
 
@@ -604,6 +619,12 @@ function applyUsageTick(payload: Extract<AnyGatewayEvent, { type: 'session.usage
   }
 }
 
+function reportDeferredEffort(update: Record<string, unknown> | undefined, sys: (text: string) => void) {
+  if (update?.operation === 'reasoning' && update.status === 'refused') {
+    sys(`error: ${String(update.detail ?? update.reason ?? 'refused')}`)
+  }
+}
+
 /** A model pick made during a turn resolves at the next turn boundary. The owner announces a pick
  *  that did not apply on `session.updated`: a refusal is named and the committed model shown again;
  *  a guarded target asks with the same dialog as `/model`. Applied picks arrive as session.info. */
@@ -614,6 +635,8 @@ function applyDeferredPickOutcome(
   sys: (text: string) => void
 ): void {
   if (update?.operation !== 'model' || !sid) {
+    reportDeferredEffort(update, sys)
+
     return
   }
 
@@ -643,7 +666,7 @@ function applyDeferredPickOutcome(
             sys(t('slashCmd.session.model.confirmStale'))
           }
         },
-        (error: unknown) => sys(`error: ${error instanceof Error ? error.message : String(error)}`)
+        (error: unknown) => sys(`error: ${rpcErrorMessage(error)}`)
       )
     )
   }
@@ -1195,9 +1218,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     })
   }
 
-  // Shared-control settles and the skills.changed catalog refetch need no per-event state.
-  const handledBeforeSwitch = (ev: AnyGatewayEvent) =>
-    settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
+  // Shared-control settles and the skills.changed catalog refetch need no per-event state. The
+  // next-prompt suggestion track only watches the frames, so nothing here stops on it.
+  const handledBeforeSwitch = (ev: AnyGatewayEvent, sid: null | string) => {
+    notePromptSuggestionFrame(ev, sid)
+
+    return settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
+  }
 
   return (ev: AnyGatewayEvent) => {
     const sid = getUiState().sid
@@ -1213,7 +1240,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       return
     }
 
-    if (handledBeforeSwitch(ev)) {
+    if (handledBeforeSwitch(ev, sid)) {
       return
     }
 
@@ -1903,9 +1930,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
         setStatus('ready')
 
-        if (ev.payload?.warning) {
-          turnController.pushActivity(ev.payload.warning, 'warn')
-        }
+        noteCompletionWarning(ev.payload)
 
         if (ev.payload?.usage) {
           patchUiState(state => ({ ...state, usage: mergeUsageStable(state.usage, ev.payload!.usage ?? undefined) }))

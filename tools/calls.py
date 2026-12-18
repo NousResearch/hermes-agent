@@ -307,6 +307,17 @@ def _approval_observability(ids: CallIds):
             pass
 
 
+def dispatch_registry(function_name: str, args: dict, ids: CallIds, kwargs: dict) -> Any:
+    record = tool_context.before_tool_handler.get()
+    if record is None:
+        return registry.dispatch(function_name, args, **kwargs)
+    token = tool_context.before_tool_handler.set(None)
+    try:
+        return registry.dispatch(function_name, args, _before_handler=lambda: record(ids), **kwargs)
+    finally:
+        tool_context.before_tool_handler.reset(token)
+
+
 def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: CallIds,
                   *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool,
                   enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
@@ -349,9 +360,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             if probe_err := ts.validate_deferred_call_args(function_name, next_args):
                 return probe_err
             next_args = coerce_tool_args(function_name, next_args)
-        # ``device="user"`` runs the same handler on the user's computer (tools/user_device).
         return device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
-                               lambda args, kwargs: registry.dispatch(function_name, args, **kwargs))
+                               lambda args, kwargs: dispatch_registry(function_name, args, ids, kwargs))
 
     with _approval_observability(ids):
         if skip_tool_execution_middleware:

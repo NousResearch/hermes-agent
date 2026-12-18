@@ -15,14 +15,16 @@ from typing import Any, Callable
 
 from persistence.authority.coordination import (
     COMPLETION_DELIVERIES, DELEGATION_COMPLETION_STATUSES, DELEGATION_EVENT_KEYS,
-    DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORIGIN_SOURCES, DELEGATION_ROUTE_KEYS, DELEGATION_TASK_KEYS,
+    DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORIGIN_SOURCES, DELEGATION_ROUTE_KEYS,
 )
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
+from persistence.workers.delegations import dispatch_units
 from persistence.workers.vocabulary import CHILD_SEPARATOR
 from session_rules.legacy_local import same_owner
 
-from ..authority._runtime import _admission, _epoch, _secret_digest, _session
+from ..authority._runtime import _admission, _epoch, _execution_rows, _secret_digest, _session
+from ..authority.coordination import _claim_pending_delivery
 from ._receipt import apply_worker_receipt
 from ._runtime_workers import compact_terminal_receipts, descendant_range
 
@@ -75,8 +77,11 @@ def reserve_admission_worker(holder, *, epoch, admission_id, principal_id, profi
         # generation and identity remain on the logical owner.
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation, sid))
         if sid != owner:
-            conn.execute("UPDATE session_admissions SET lineage_json=json_insert(lineage_json,'$[#]',?) "
-                         "WHERE admission_id=?", (sid, admission_id))
+            # Every member of a grouped execution follows the worker, so any member's settle,
+            # Discard or later compression step finds it on the physical transcript.
+            for member in _execution_rows(conn, admission):
+                conn.execute("UPDATE session_admissions SET lineage_json=json_insert(lineage_json,'$[#]',?) "
+                             "WHERE admission_id=?", (sid, member['admission_id']))
         scope = dict(profile_id=profile_id, session_id=sid, execution_id=execution_id,
                      generation=generation, pid=pid, birth=birth, secret=secret)
         claim = admission_fingerprint(canonical_target=sid, payload=scope | {'principal': worker_subject or principal_id})
@@ -93,6 +98,7 @@ def lose_admission_worker(holder, row, scope):
 
     This also fences a result already in the pipe at loss/shutdown. Retention
     requires a still-started admission even when the generation has not changed.
+    Every started member of the admission's execution (a grouped claim) goes ``unknown`` with it.
     """
     def write(conn):
         _epoch(conn, scope['epoch'])
@@ -106,7 +112,10 @@ def lose_admission_worker(holder, row, scope):
             raise AuthorityRefusal('stale_generation')
         conn.execute("UPDATE worker_executions SET status='terminal' WHERE execution_id=?", (scope['execution_id'],))
         compact_terminal_receipts(conn, scope['execution_id'])
-        conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=?", (row['admission_id'],))
+        # The worker ran every member of its execution: none may stay started behind the loss.
+        for member in _execution_rows(conn, current):
+            conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? AND status='started'",
+                         (member['admission_id'],))
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (current['target_session_id'],))
     holder._execute_write(write)
 
@@ -200,11 +209,8 @@ def _owned(conn, session_id, execution_id, delegation_id):
 
 # ``delegation.dispatch``: record a running delegation of this worker, its route checked against the session.
 def _dispatch(holder, conn, session_id, payload, *, execution_id, worker_pid, owner_started_at, probe_refused):
-    _shape(payload, {'delegation_id', 'task', 'dispatched_at', *_ROUTE})
-    _text(payload['delegation_id'])
+    units = dispatch_units(payload)
     _number(payload['dispatched_at'])
-    if not isinstance(payload['task'], dict) or set(payload['task']) - DELEGATION_TASK_KEYS:
-        raise AuthorityRefusal('invalid_params')
     session = conn.execute('SELECT source,session_key FROM sessions WHERE id=?', (session_id,)).fetchone()
     # Only compute registrations are currently enabled. Native/child origins need
     # an owner-reserved source envelope, not worker-selected transport identities.
@@ -215,22 +221,21 @@ def _dispatch(holder, conn, session_id, payload, *, execution_id, worker_pid, ow
             or payload['origin_ui_session_id'] not in ('', session_id)
             or payload['origin_session_id'] not in ('', session_id)):
         raise AuthorityRefusal('permission_denied')
-    old = conn.execute('SELECT 1 FROM async_delegations WHERE delegation_id=?', (payload['delegation_id'],)).fetchone()
-    if old is not None:
-        _owned(conn, session_id, execution_id, payload['delegation_id'])
-        # Exact network retries are resolved by worker_receipts before this handler.
-        raise AuthorityRefusal('admission_conflict')
+    for did in units:
+        if conn.execute('SELECT 1 FROM async_delegations WHERE delegation_id=?', (did,)).fetchone():
+            _owned(conn, session_id, execution_id, did)
+            raise AuthorityRefusal('admission_conflict')
     # The caller probed the verified worker process before the call.
     if probe_refused is not None:
         raise AuthorityRefusal(probe_refused)
     now = time.time()
-    conn.execute('''INSERT INTO async_delegations
+    conn.executemany('''INSERT INTO async_delegations
         (delegation_id,origin_session,origin_ui_session_id,parent_session_id,state,dispatched_at,
          updated_at,owner_pid,owner_started_at,task_json,origin_session_id,owner_execution_id)
         VALUES(?,?,?,?,'running',?,?,?,?,?,?,?)''',
-        (payload['delegation_id'], payload['session_key'], payload['origin_ui_session_id'], session_id,
-         payload['dispatched_at'], now, worker_pid, owner_started_at, json.dumps(payload['task']),
-         payload['origin_session_id'], execution_id))
+        [(did, payload['session_key'], payload['origin_ui_session_id'], session_id, payload['dispatched_at'],
+          now, worker_pid, owner_started_at, json.dumps(task), payload['origin_session_id'], execution_id)
+         for did, task in units.items()])
     return {'value': None}
 
 
@@ -281,7 +286,8 @@ def _read(holder, conn, session_id, payload, *, execution_id):
         {'result': json.loads(row['result_json']) if row['result_json'] else None}}
 
 
-# ``delegation.claim``: claim a finished delegation's pending delivery; each claim spends one attempt.
+# ``delegation.claim``: claim a finished delegation's pending delivery; each claim spends one attempt, and with
+# none left the delivery is dropped.
 def _claim(holder, conn, session_id, payload, *, execution_id):
     _shape(payload, {'delegation_id', 'claim_id'})
     row = _owned(conn, session_id, execution_id, payload['delegation_id'])
@@ -289,11 +295,8 @@ def _claim(holder, conn, session_id, payload, *, execution_id):
     now = time.time()
     if row['state'] == 'running':
         return {'value': False}
-    changed = conn.execute('''UPDATE async_delegations SET delivery_claim=?,delivery_claimed_at=?,
-        delivery_attempts=delivery_attempts+1,updated_at=? WHERE delegation_id=? AND delivery_state='pending'
-        AND (delivery_claim IS NULL OR delivery_claimed_at < ?)''',
-        (payload['claim_id'], now, now, payload['delegation_id'], now - 300)).rowcount
-    return {'value': changed == 1}
+    return {'value': _claim_pending_delivery(conn, payload['delegation_id'], payload['claim_id'],
+                                              row['delivery_attempts'], now)}
 
 
 # The ``delegation.ack``, ``drop``, ``defer`` and ``release`` updates of a claimed delivery.

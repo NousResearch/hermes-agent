@@ -126,8 +126,10 @@ authentication; manage sign-in from the registered connection controls.
    - **Name** — required, unique; the "device name" shown everywhere this
      instance appears (placeholder: `Homelab`). Max 64 characters.
    - *Remote machine only:*
-     - **Machine URL** — the base URL of a running `hermes serve` backend,
-       e.g. `http://homelab.lan:9119`. Reverse-proxy path prefixes work.
+     - **Machine URL** — the base URL of a running Hermes gateway Webapp
+       listener (default port `9120`, or an HTTPS URL fronted by Tailscale
+       Serve / Cloudflare Tunnel — e.g. `https://homelab.tailnet.ts.net` or
+       `http://homelab.lan:9120`). Reverse-proxy path prefixes work.
      - **Authentication** — choose **Session token** (the default) or **Sign in**:
        - **Session token** — paste the dashboard session token from the
          remote machine. When editing, *"Leave blank to keep the saved
@@ -178,15 +180,16 @@ Edit any non-local entry later with the pencil button, or remove it with the
 trash button — removal asks for confirmation and reminds you that *"The
 instance itself is not touched — you can add it again any time."*
 
-:::info[The remote backend is a running `hermes serve` process]
-Nothing here works unless the backend is actually up and reachable on the
-other machine. The desktop app attaches to it; it does not start it for you
-(except for SSH connections, where the app opens the tunnel and attaches to
-the host's gateway, or starts a private dashboard on hosts that cannot attach,
-when Desktop launches, since every machine stays connected). See
+:::info[The remote backend is a running Hermes gateway]
+Nothing here works unless the remote **Hermes gateway** is running with its
+Webapp listener enabled (`hermes webapp --no-open`, default port `9120`,
+fronted by **Tailscale Serve** or **Cloudflare Tunnel** for HTTPS). The desktop
+app attaches to it; it does not start it for you (except for SSH connections,
+where the app opens the tunnel and attaches to the host's gateway when Desktop
+launches, since every machine stays connected). See
 [Connecting to a remote backend](./desktop.md#connecting-to-a-remote-backend)
-for backend-side setup — auth providers, binding to a non-loopback address,
-and Tailscale guidance.
+for backend-side setup — **Nous Portal OAuth**, **Tailscale Serve**, and
+**Cloudflare Tunnel** guidance.
 :::
 
 ### Migrating from the single-connection settings
@@ -370,9 +373,21 @@ reads **Version unknown** until you open it, or until **Update all** or its
 **Update** asks it directly. This device's row follows the app's own updater,
 which is what updates it.
 
-**Settings → About & Updates** keeps the machine this window is on in its
-Version card (with its own **Check for updates**) and lists every other saved
-machine below, each with its version and status. When an update waits on any saved machine — not only the one the
+**Settings → About & Updates** lists every saved machine once, in the same
+order as Settings → Machines, whichever machine the window is on: each row
+shows the machine's name, its version and its status (**Up to date**,
+**Update available (v1.0.2 → v1.0.3)**, **Version unknown** or **Updated by
+Hermes Cloud**), and its own **Update** button when it is behind. The machine
+this window is on wears a **This window** tag; switching windows moves the
+tag, never the row. **This device** is the desktop app and the Hermes agent it
+runs: its version is the app's, and its **Update** is the app's own update,
+which brings the local agent current too (a packaged app ships the agent
+inside it; a source checkout's update runs `hermes update` on the tree the app
+is built from). Its row also keeps **What's new**. Above the list,
+**Check for updates** asks every machine again, and **Update all** updates
+every machine that is behind (the same plan as Settings → Machines). The
+update channel and background-download rows sit under **Updates** below the
+list. When an update waits on any saved machine — not only the one the
 window is on — the **Update available** row at the bottom of the left rail
 appears (hover it to see which machine) and opens Settings → Machines. When the
 window is on the machine that is behind, the updates window names it: *Cloud
@@ -454,10 +469,11 @@ plugin's multi-machine roster is the reference consumer.
 
 ## Troubleshooting
 
-- **"Connection test failed"** — the backend isn't reachable at that URL from
-  this machine. Check that `hermes serve` is running on the remote host, the
-  port is open, and (for token auth) the token is current. Re-run **Test**
-  after fixing.
+- **"Connection test failed"** — the gateway Webapp isn't reachable at that URL
+  from this machine. Check that the Hermes gateway is running with the Webapp
+  listener enabled (`hermes webapp --status`) on the remote host, your
+  Tailscale Serve / Cloudflare Tunnel / TLS reverse proxy is forwarding to it,
+  and (for token auth) the token is current. Re-run **Test** after fixing.
 - **An agent shows but won't open** — run **Test** on its connection. The
   WebSocket leg failing while HTTP passes usually means a proxy, firewall, or
   gateway auth/origin guard is blocking `/api/ws`.

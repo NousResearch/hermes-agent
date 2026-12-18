@@ -24,7 +24,7 @@ Lanes:
   suites run only on a release run or a manual dispatch.
 * ``frontend``    — TS typecheck matrix + desktop build, and the WhatsApp
   bridge's ``node --test`` suites.
-* ``site``        — docs app (Next static export) + generated skill docs.
+* ``site``        — docs app (Next.js server build) + generated skill docs.
 * ``scan``        — supply-chain scan (Python files, .pth, setup hooks).
 * ``deps``        — pyproject.toml dependency bounds check.
 * ``uv_lock``     — ``PM lock check``. Re-resolves the whole graph against
@@ -79,8 +79,8 @@ must never skip one a change could break:
   Client ID Metadata Document that ``tests/tools/mcp/test_mcp_cimd.py`` checks
   against the pinned callback ports in ``tools/mcp/oauth.py``.
 * ``apps/docs/content/`` and ``apps/docs/scripts/`` are python-relevant for
-  the same reason: the docs tree generates ``llms.txt``, and
-  ``tests/docs_site/test_generate_llms_txt.py`` asserts every page reaches it.
+  the same reason: ``tests/docs_site/`` checks the generated skill pages,
+  cross-page links and content syntax against them.
 * The docs app under ``apps/docs/`` runs its OWN lane (``site`` →
   docs-site-checks.yml), never the whole-product ``frontend`` matrix: that
   lane builds desktop/TUI/web and cannot fail on a docs change. The legacy
@@ -147,11 +147,9 @@ _PY_SKIP = ("docs/", "website/", "apps/docs/") + _FRONTEND
 # callback ports in tools/mcp/oauth.py, so editing it alone must still run the
 # Python lane — otherwise dropping a redirect URI goes green here and breaks
 # every CIMD login on main.
-# apps/docs/content/ and apps/docs/scripts/ are asserted about the same way. The
-# docs tree generates llms.txt — the index every LLM (Hermes included, via the
-# hermes-agent skill) reads to learn what Hermes can do — and
-# tests/docs_site/test_generate_llms_txt.py holds every page to appearing in it.
-# Skipping Python on a docs-only PR is how the index drifted to 53% coverage.
+# apps/docs/content/ and apps/docs/scripts/ are asserted about the same way:
+# tests/docs_site/ checks the generated skill pages, cross-page links and
+# content syntax against them.
 _PY_RELEVANT_SITE = (
     "apps/docs/public/oauth/",
     "apps/docs/content/",
@@ -441,6 +439,7 @@ _UPDATE_DEPENDENCIES = (
     "gateway/runtime_ownership.py",  # the guard holds the maintenance reservation across copy + restore
     original_path("sqlite_support.py"),  # the guard opens the restored state.db read-only to check its tables
     "hermes_cli/config_backend.py",  # update_channel writes the channel key through the seam
+    "hermes_cli/config_backend_selection.py",  # venv_sync's launch check names the config backend
     "hermes_cli/env_loader.py",  # update_proxy_env keeps proxy keys a .env load wrote
     "agent/proxy_bypass.py",  # update_proxy_env reads NO_PROXY entries with it
     "hermes_cli/relay_plugin_migrate.py",

@@ -207,6 +207,8 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
         return
       }
 
+      this.handlers.onMicStream?.(this.mic.stream)
+
       if (!minted.token || !minted.url || !minted.session_update) {
         throw new Error(`${this.vendor.label} session creation failed`)
       }
@@ -318,6 +320,12 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
   private readonly eventHandlers: Readonly<Record<string, (event: RealtimeServerEvent) => void>> = {
     'conversation.item.input_audio_transcription.completed': event => this.onUserTranscript(event),
+    // xAI's cumulative live hypothesis (grok-transcribe); display only, the `completed` text is the words.
+    'conversation.item.input_audio_transcription.updated': event => {
+      if (typeof event.transcript === 'string') {
+        this.handlers.onUserHearing?.(event.transcript)
+      }
+    },
     error: event => this.handlers.onError(errorText(event, this.vendor.label), false),
     'input_audio_buffer.speech_started': () => this.onUserSpeechStarted(),
     'input_audio_buffer.speech_stopped': () => this.onUserSpeechStopped(),
@@ -346,7 +354,11 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       return
     }
 
-    this.eventHandlers[String(event.type ?? '')]?.(event)
+    const type = event?.type
+
+    if (typeof type === 'string' && Object.hasOwn(this.eventHandlers, type)) {
+      this.eventHandlers[type]?.(event)
+    }
   }
 
   private onConfigured(): void {

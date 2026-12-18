@@ -45,6 +45,8 @@ function ComposerHarness({ profile, scope }: { profile?: null | string; scope: C
               conversation={{
                 active: false,
                 levelStore: atom(0),
+                micLevelStore: atom(0),
+                wordsStore: atom(''),
                 muted: false,
                 onEnd: vi.fn(),
                 onStart: vi.fn(),

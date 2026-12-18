@@ -250,7 +250,7 @@ class TestNamedProviderKeyEnv:
         entry = ("groq", {"name": "groq", field: self.KEY_ENV, **(extra or {})})
         with patch("agent.credential_pool.load_pool", return_value=_fake_pool("")), \
                 patch("agent.credential_pool._load_auth_store", return_value={}), \
-                patch("agent.credential_pool._iter_custom_providers", side_effect=lambda *_: iter([entry])):
+                patch("agent.credential_pool.providers._iter_custom_providers", side_effect=lambda *_: iter([entry])):
             return resolve_provider_secret(env_var, provider_id)
 
     @pytest.mark.parametrize("field", ["key_env", "api_key_env"])

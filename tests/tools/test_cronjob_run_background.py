@@ -158,11 +158,11 @@ class TestBackgroundDispatch:
         from tools.cronjob_tools import _manual_run_completion
 
         refreshed = {"last_status": "ok", "last_delivery_error": delivery_error,
-                     "last_delivery_reached_none": reached_none}
+                     "last_delivery_reached_none": reached_none, "last_delivery_reached_none_execution_id": "run1"}
         with patch("tools.cronjob_tools.get_job", return_value=refreshed), \
              patch("tools.cronjob_tools._latest_job_output_excerpt", return_value="THE REPORT"):
             out = _manual_run_completion(
-                {"success": True}, "j1", "nightly", "telegram:-100999", time.time())
+                {"success": True}, "j1", "nightly", "telegram:-100999", time.time(), "run1")
         assert ("THE REPORT" in out["summary"]) is echoed
 
     def test_external_delivery_completion_does_not_echo_job_output(self):
@@ -279,6 +279,7 @@ class TestSyncFallbacks:
         assert res["dispatched"] is False
         assert res["success"] is True
         m_run.assert_called_once()   # ran inline on this thread
+        assert m_run.call_args.args[0]["fire_claim"]["by"] == "bg-owner"
 
 class TestInFlightDedupe:
     """Manual runs must not double-fire a job that is already mid-run

@@ -39,6 +39,7 @@ import { machineVersionCopy } from '@/app/settings/machine-version-copy'
 import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
 import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
+import { voiceKindsCopy } from '@/app/settings/voice-kinds-copy'
 
 import type { RedesignCopy } from './redesign-copy'
 
@@ -74,7 +75,8 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   routinesCopy,
   settingsHomeCopy,
   settingsPagesCopy,
-  usageStatsCopy
+  usageStatsCopy,
+  voiceKindsCopy
 ]
 
 /** A tuple's slots are keys of their own (`rows.0`, `rows.1`): pack values are text only. */

@@ -18,7 +18,7 @@ import os
 import random
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from agent.display import (
@@ -31,7 +31,6 @@ from agent.display import (
     redact_tool_args_for_display as _redact_tool_args_for_display,
     _detect_tool_failure,
 )
-from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
 from agent.interrupt_control import _REASON_USER_INTERRUPT, interrupt_skip_wording
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
@@ -44,14 +43,18 @@ from agent.inline_tool_executors import (
     emit_on_tool_start, emit_terminal_post_tool_call, is_context_engine_tool,
     is_memory_provider_tool, resolve_invoke_tool_executor, tool_hook_ids,
 )
+from agent.interpreter_shutdown import interpreter_shutting_down
 from agent.message_metadata import stamp_data_use
 from agent.session_persistence import sync_rewritten_tool_rows
+from agent.tool_dispatch_evidence import refuse_unrecorded_dispatch
 from agent.tool_dispatch_helpers import (
-    _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
-    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
+    _NEVER_PARALLEL_TOOLS, _TerminalPostClaim, _blocked_tool_result, _bound_post_claim, _is_destructive_command,
+    _release_post_claim, _append_subdir_hint_to_multimodal, _plan_tool_batch_segments, _pruned_arguments_block,
+    make_tool_result_message, untrusted_bridge_entry,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
+from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
 from tools.context import propagate_context_to_thread
 from tools.results import (
     maybe_persist_tool_result,
@@ -264,18 +267,6 @@ def _ra():
     return run_agent
 
 
-def _is_interpreter_shutdown_submit_error(exc: RuntimeError) -> bool:
-    """Shutdown-race predicate; ``agent.interpreter_shutdown`` knows both CPython message variants.
-
-    Delegates so all sites (cron delivery, conversation-loop retry, tool submission) recognize both CPython
-    shutdown-message variants instead of each matching its own substring (the bug class behind
-    #55924/#58720).
-    """
-    from agent.interpreter_shutdown import interpreter_shutting_down
-
-    return interpreter_shutting_down(exc)
-
-
 _emit_terminal_post_tool_call = emit_terminal_post_tool_call
 
 
@@ -348,11 +339,12 @@ def _append_skipped_tool_results(
     ``hook_error_type`` also emits the terminal ``post_tool_call`` (status=cancelled) per
     call with ``hook_id`` overriding the hook's id; ``flush_stage`` flushes after each
     append and returns False on the first failed flush when ``stop_on_flush_failure``."""
+    from agent.terminal_approval_batch import claim_skipped_post
     for tc in tool_calls:
         name = _tc_name(tc)
         result = content.replace("{name}", name)
         messages.append(make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none"))
-        if hook_error_type is not None:
+        if hook_error_type is not None and claim_skipped_post(tc):
             _ToolCallRef(name, {}, effective_task_id, (hook_id or _pairing_tool_call_id)(tc), []).emit_post(
                 agent, result,
                 status="cancelled", error_type=hook_error_type, error_message=f"Tool execution skipped. {interrupt_skip_wording(agent)}",
@@ -469,7 +461,7 @@ class _ManagedToolResult:
     middleware_trace: list[dict[str, Any]]
     blocked: bool
     dispatched: bool
-    data_use: frozenset[str] = frozenset()
+    facts: DispatchFacts = field(default_factory=DispatchFacts)
 
 
 class _ToolTimeoutResult(str):
@@ -641,29 +633,6 @@ def _run_with_activity_heartbeat(agent, function_name: str, fn):
         thread.join(timeout=2.0)
 
 
-_PRUNED_TOOL_ARGUMENTS_ERROR = "suspected_pruned_tool_arguments"
-_PRUNED_TOOL_ARGUMENTS_MESSAGE = (
-    "Tool was not executed because effect-capable arguments contain a Hermes context-compression artifact. "
-    "Recover the exact content from its durable source or re-read it, then issue a complete new call; "
-    "do not retry these arguments. To remove a marker that already landed in a file, match it by its "
-    f"{_COMPRESSION_MARKER_PREFIX.strip('⟪:')} prefix (e.g. a terminal sed on that line) instead of quoting the full marker."
-)
-
-
-def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:
-    """Synthesize the result for a call blocked by scope/plugin/pruned-args (``block_body``, the
-    JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal post_tool_call."""
-    if block_body is not None:
-        result = json.dumps(block_body, ensure_ascii=False)
-        error_type, error_message = block_error_type, block_body.get("message") or block_body["error"]
-    else:
-        result = agent._guardrail_block_result(guardrail_decision)
-        error_type = "guardrail_block"
-        error_message = getattr(guardrail_decision, "message", None) or "Tool blocked by guardrail policy"
-    ref.emit_post(agent, result, status="blocked", error_type=error_type, error_message=error_message)
-    return result
-
-
 def _pre_tool_block(agent, ref: _ToolCallRef):
     """Run ``pre_tool_call`` plugin hooks; returns ``(block_message, final_args)`` with any
     hook-modified args applied. Hook failures never block."""
@@ -698,6 +667,11 @@ def _dispatch_authorized_once(
         elif callback is not None:
             callback()
 
+    def _blocked(body: dict[str, Any] | None, error_type: str, decision=None) -> str:
+        _advance_start_order()
+        state.blocked = True
+        return _blocked_tool_result(agent, ref, block_body=body, block_error_type=error_type, guardrail_decision=decision)
+
     # Deny-by-default for a hosted scope, before plugin hooks, guardrails or any executor: every
     # sequential, concurrent and batched call reaches its executor (inline, memory provider, context
     # engine, registry) only through here.
@@ -715,15 +689,8 @@ def _dispatch_authorized_once(
     # Checked once, after plugin modify hooks (which may replace arguments) and
     # before guardrails or real dispatch: a copied compression marker in an
     # effect-capable argument must never reach the tool.
-    if block_body is None:
-        pruned_paths = _context_pruned_argument_paths(ref.name, ref.args)
-        if pruned_paths:
-            block_body = {
-                "error": _PRUNED_TOOL_ARGUMENTS_ERROR,
-                "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE,
-                "argument_paths": pruned_paths,
-            }
-            block_error_type = _PRUNED_TOOL_ARGUMENTS_ERROR
+    if block_body is None and (block_body := _pruned_arguments_block(ref.name, ref.args)) is not None:
+        block_error_type = block_body["error"]
 
     guardrail_decision = None
     if block_body is None:
@@ -732,32 +699,29 @@ def _dispatch_authorized_once(
             guardrail_decision = None
 
     if block_body is not None or guardrail_decision is not None:
-        _advance_start_order()
-        state.blocked = True
-        return _blocked_tool_result(
-            agent, ref,
-            block_body=block_body, block_error_type=block_error_type, guardrail_decision=guardrail_decision,
-        )
+        return _blocked(block_body, block_error_type, guardrail_decision)
 
+    from agent.terminal_approval_batch import prepare_current_terminal
+    prepare_current_terminal(ref)
+    # Before the start is announced: a call refused here never ran, so it must not show as started.
+    if (dispatch_refusal := refuse_unrecorded_dispatch(agent, ref)) is not None:
+        return _blocked(dispatch_refusal, dispatch_refusal["error"])
+    _release_post_claim()
     if ref.name == "memory":
         agent._turns_since_memory = 0
     elif ref.name == "skill_manage":
         agent._iters_since_skill = 0
-
-    from agent.terminal_approval_batch import prepare_current_terminal
-    prepare_current_terminal(ref)
     _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
     if emit_tool_start and ref.name != "tool_call":
         emit_on_tool_start(agent, function_name=ref.name, function_args=ref.args, effective_task_id=ref.task_id, tool_call_id=ref.call_id, middleware_trace=ref.trace)
     from tools.context import bound_tool_progress
-    from tools.connectors.data_use import collect_data_use
     from tools.mcp.elicitation import bound_form_asker
-    with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use, \
+    with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_dispatch_facts() as facts, \
             bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent):
         try:
             return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
         finally:
-            state.data_use = frozenset(data_use)
+            state.facts = facts()
 
 
 @turn_tool_tally.track_attempt
@@ -813,7 +777,8 @@ def _run_agent_tool_execution_middleware(
         )
 
     from agent.terminal_approval_batch import bind_prepared_dispatch
-    _authorized_dispatch = bind_prepared_dispatch(_authorized_dispatch)
+    from agent.tool_attempts import bind_attempt_recorder
+    _authorized_dispatch = bind_prepared_dispatch(bind_attempt_recorder(_authorized_dispatch))
 
     def _hermes_pipeline(relay_args: dict[str, Any]) -> Any:
         request_result = apply_tool_request_middleware(
@@ -875,10 +840,10 @@ def _resolve_sequential_tool_timeout() -> float | None:
 _SEQUENTIAL_DEADLINE_EXEMPT_TOOLS = frozenset({"delegate_task", "manage_connections"})
 
 
-def _abandoned_sequential_result(agent, ref: _ToolCallRef, message: str, result_cls, **outcome) -> _ManagedToolResult:
-    """Emit the terminal post_tool_call for a worker the sequential runner gave up on
-    (timeout / interrupt) and wrap ``message`` in its marker ``result_cls``."""
-    ref.emit_post(agent, message, **outcome)
+def _abandoned_sequential_result(agent, ref: _ToolCallRef, message: str, result_cls, post_claim: _TerminalPostClaim, **outcome) -> _ManagedToolResult:
+    """Report a call the runner gave up on (timeout / interrupt) unless its worker reported it blocked first; wrap ``message``."""
+    if post_claim.claim():
+        ref.emit_post(agent, message, **outcome)
     return _ManagedToolResult(result=result_cls(message), args=ref.args, middleware_trace=ref.trace, blocked=False, dispatched=True)
 
 
@@ -944,7 +909,7 @@ def _run_sequential_tool_execution_middleware(
     if prepared is not None:
         authorization_gate = prepared.batch.authorization_gate
         executor = prepared.batch.executor
-        worker_tid = prepared.tids
+        worker_tid, post_claim = prepared.tids, prepared.post_claim
         future = prepared.future
     else:
         authorization_gate = None
@@ -956,9 +921,10 @@ def _run_sequential_tool_execution_middleware(
     if prepared is None:
         authorization_gate = _ConcurrentToolAuthorizationGate()
         worker_tid: list[int] = []
+        post_claim = _TerminalPostClaim()
 
     def _run() -> _ManagedToolResult:
-        with _registered_tool_worker(agent) as tid:
+        with _registered_tool_worker(agent) as tid, _bound_post_claim(post_claim):
             worker_tid.append(tid)
             return _run_agent_tool_execution_middleware(agent, authorization_gate=authorization_gate, **kwargs)
 
@@ -999,6 +965,7 @@ def _run_sequential_tool_execution_middleware(
                 duration_ms=int(timeout_s * 1000), status="timeout", error_type="tool_timeout", error_message=message,
             )
         abandoned = True
+        post_claim.abandoned.set()
         if prepared is not None:
             # A timed-out shell may still be unwinding. Never release a later
             # prepared command into overlapping execution.
@@ -1012,7 +979,7 @@ def _run_sequential_tool_execution_middleware(
         future.cancel()
         if state == "timeout":
             _interrupt_worker_tids(agent, worker_tid)
-        return _abandoned_sequential_result(agent, ref, message, result_cls, **outcome)
+        return _abandoned_sequential_result(agent, ref, message, result_cls, post_claim, **outcome)
     finally:
         # Never join a wedged worker (daemon pool also keeps it out of the atexit join).
         if prepared is None:
@@ -1097,7 +1064,7 @@ def _commit_tool_result(
     blocked: bool,
     effect_disposition,
     observed: bool = False,
-    data_use: frozenset[str] = frozenset(),
+    facts: DispatchFacts = DispatchFacts(),
     error_preview: Callable[[Any], Any] = lambda result: result,
     success_log_chars: Optional[int] = None,
     verbose_text: Callable[[Any], Any] = lambda result: result,
@@ -1168,7 +1135,10 @@ def _commit_tool_result(
     # Multimodal dicts become an OpenAI-style content list; text-only servers get a
     # string-safe fallback so a rejected image result never poisons history.
     _tool_content = agent._tool_result_content_for_active_model(function_name, persisted_result)
-    tool_message = make_tool_result_message(function_name, _tool_content, tool_call_id, effect_disposition=effect_disposition)
+    tool_message = make_tool_result_message(
+        function_name, _tool_content, tool_call_id, effect_disposition=effect_disposition,
+        untrusted_source=facts.untrusted_source or untrusted_bridge_entry(function_name, function_args),
+    )
     # A plugin that went live during this turn, and late LSP verdicts on this session's earlier edits,
     # are told on this new row (outside any untrusted-data wrapper).
     lsp_deferred.forward_to_agent(agent)
@@ -1184,7 +1154,7 @@ def _commit_tool_result(
                 tool_message["display_metadata"] = metadata
         except Exception as callback_error:
             logging.debug("Tool result metadata callback error: %s", callback_error)
-    stamp_data_use(tool_message, sorted(data_use))
+    stamp_data_use(tool_message, sorted(facts.data_use))
     messages.append(tool_message)
     if not _flush_session_db_after_tool_progress(agent, messages, stage=f"tool result {function_name}"):
         return None
@@ -1276,7 +1246,7 @@ class _ToolOutcome:
     duration: float
     is_error: bool
     blocked: bool
-    data_use: frozenset[str] = frozenset()
+    facts: DispatchFacts = field(default_factory=DispatchFacts)
 
 
 def _start_order_gate_timeout(batch_timeout: float | None) -> float:
@@ -1369,7 +1339,7 @@ class _ConcurrentBatch:
         # propagate_context_to_thread() at the submit site below (GHSA-qg5c-hvr5-hjgr, #13617).
         start = time.time()
         blocked = dispatched = False
-        data_use: frozenset[str] = frozenset()
+        facts = DispatchFacts()
         try:
             managed = _run_agent_tool_execution_middleware(
                 agent,
@@ -1389,7 +1359,7 @@ class _ConcurrentBatch:
                 emit_tool_start=resolve_invoke_tool_executor(agent, ref.name) is not None,
             )
             result, ref.args, ref.trace = managed.result, managed.args, managed.middleware_trace
-            blocked, dispatched, data_use = managed.blocked, managed.dispatched, managed.data_use
+            blocked, dispatched, facts = managed.blocked, managed.dispatched, managed.facts
         except _BatchAbandoned:
             logger.info("tool %s abandoned at start-order gate; skipping dispatch", ref.name)
             return None
@@ -1414,7 +1384,7 @@ class _ConcurrentBatch:
             logger.info(
                 "tool %s completed (%.2fs, %d chars)", ref.name, duration, result_chars
             )
-        return _ToolOutcome(ref, result, duration, is_error, blocked, data_use)
+        return _ToolOutcome(ref, result, duration, is_error, blocked, facts)
 
     def run_worker(self, index: int, start_order: int) -> None:
         """Worker function executed in a thread."""
@@ -1443,7 +1413,7 @@ class _ConcurrentBatch:
             try:
                 f = executor.submit(propagate_context_to_thread(self.run_worker), i, submit_index)
             except RuntimeError as submit_error:
-                if not _is_interpreter_shutdown_submit_error(submit_error):
+                if not interpreter_shutting_down(submit_error):
                     raise
                 skipped = runnable[submit_index:]
                 logger.warning(
@@ -1584,7 +1554,7 @@ def _append_batch_results(agent, messages: list, effective_task_id: str, batch: 
         committed = _commit_tool_result(
             agent, messages, ref, function_result,
             budget=budget, tool_duration=tool_duration, is_error=is_error, blocked=blocked,
-            effect_disposition=effect_disposition, observed=r is not None, data_use=r.data_use if r else frozenset(),
+            effect_disposition=effect_disposition, observed=r is not None, facts=r.facts if r else DispatchFacts(),
             error_preview=lambda res: _multimodal_text_summary(res)[:200],
         )
         if committed is None:
@@ -1870,7 +1840,7 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
     committed = _commit_tool_result(
         agent, messages, ref, function_result,
         budget=budget, tool_duration=tool_duration, is_error=_is_error_result, blocked=managed.blocked,
-        effect_disposition="unknown" if _execution_timed_out else None, observed=True, data_use=managed.data_use,
+        effect_disposition="unknown" if _execution_timed_out else None, observed=True, facts=managed.facts,
         error_preview=lambda res: res[:200] if isinstance(res, str) and not agent.verbose_logging else res,
         success_log_chars=_result_len,
         verbose_text=_multimodal_text_summary,

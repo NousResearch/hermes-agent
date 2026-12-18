@@ -19,6 +19,7 @@ import {
   normalizeGatewayUrl,
   sshCompositeKey
 } from './connections-registry'
+import { machineVersionCopy } from './machine-version-copy'
 import { SettingsPageHeaderActionsHost, SettingsPageHeaderSlot } from './page-header-slot'
 
 // Each machine's own update check: Homelab is behind, This device is current.
@@ -337,6 +338,40 @@ describe('ConnectionsRegistrySection', () => {
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
     expect(save.mock.calls[0][0]).toMatchObject({ id: 'build-host', remoteHermesPath: '' })
+  })
+
+  it('toggles Allow agent tools on an SSH connection and shows Agent tools on the saved row', async () => {
+    const sshRegistry: DesktopConnectionsRegistry = {
+      ...registry,
+      connections: [
+        registry.connections[0],
+        {
+          agentExec: true,
+          host: 'rtx.ts.net',
+          id: 'rtx',
+          kind: 'ssh',
+          label: 'RTX Box',
+          tokenPreview: null,
+          tokenSet: false,
+          user: 'dev'
+        }
+      ]
+    }
+
+    list.mockResolvedValueOnce(sshRegistry)
+    render(<ConnectionsRegistrySection />)
+
+    await screen.findByText('RTX Box')
+    expect(screen.getByText(/Agent tools/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const toggle = screen.getByRole('switch', { name: 'Allow agent tools' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByText('Save connection').closest('button')!)
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toMatchObject({ agentExec: false, id: 'rtx' })
   })
 
   it('disables Local on create while the managed entry exists', async () => {
@@ -766,12 +801,12 @@ describe('saved connection status in the redesign', () => {
     await waitFor(() => expect(statusTextFor('This device')).toBe(en.shell.gatewayMenu.offline))
     expect(statusTextFor('Homelab')).toBe(en.shell.gatewayMenu.connected)
 
-    // The state is the dot's, and the name keeps only its one "Current" tag.
+    // The state is the dot's, and the name keeps only its one "This window" tag.
     expect(statusIn('This device')!.dataset.tone).toBe('destructive')
     expect(statusIn('Homelab')!.dataset.tone).toBe('success')
     expect(statusIn('Homelab')!.querySelector('.gateway-connection-status-dot')).toBeTruthy()
     const title = screen.getByText('Homelab').closest('[data-slot="connection-title"]') as HTMLElement
-    expect(within(title).getByText(en.settings.connections.currentPill)).toBeTruthy()
+    expect(within(title).getByText(machineVersionCopy('en').thisWindow)).toBeTruthy()
     expect(within(title).queryByText(en.shell.gatewayMenu.connected)).toBeNull()
 
     // An unreachable connection's agent count is not known, so none is claimed.

@@ -294,7 +294,8 @@ def test_gateway_stop_hands_off_without_waiting_for_a_blocked_control_write(tmp_
         wait_until(worker.write_lock.locked, timeout=10, what='the control writer to block mid-write')
         worker.control({'type': 'queued_behind_it'})
         live = SimpleNamespace(event_stream=SimpleNamespace(execution={'execution_generation': 3}))
-        authority = SimpleNamespace(_managed_workers={'s': worker}, sessions={'s': live}, _managed_spawning={})
+        authority = SimpleNamespace(_managed_workers={'s': worker}, sessions={'s': live}, _managed_spawning={},
+                                    _stop_hands_off=True)
         stopping = threading.Thread(target=stop_authority_turns, args=(authority,), daemon=True)
         stopping.start()
         stopping.join(5)
@@ -315,6 +316,95 @@ def test_gateway_stop_hands_off_without_waiting_for_a_blocked_control_write(tmp_
             child.kill()
         child.wait(timeout=10)
         child.stdout.close()
+
+
+@pytest.mark.platforms('linux')
+def test_a_stop_without_a_successor_stops_a_detachable_worker(tmp_path):
+    """Profile unserve, delete or park retires the authority with no owner to follow it: a detachable
+    worker gets the ordinary Stop, not a hand-off that leaves it running tools until its grace ends."""
+    from gateway.run_runtime import stop_authority_turns
+    seen = tmp_path / 'controls'
+    child = subprocess.Popen([sys.executable, '-c', 'import sys; open(sys.argv[1], "wb").write(sys.stdin.buffer.readline())',
+                              str(seen)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    worker = managed.ManagedWorker(child)
+    try:
+        worker.detachable = True
+        worker.writer.start()
+        live = SimpleNamespace(event_stream=SimpleNamespace(execution={'execution_generation': 3}))
+        authority = SimpleNamespace(_managed_workers={'s': worker}, sessions={'s': live}, _managed_spawning={},
+                                    _managed_reattaching={'r': False})
+        assert stop_authority_turns(authority) == 1
+        assert child.wait(timeout=10) == 0
+        assert seen.read_bytes() == b'{"type":"stop"}\n'
+        assert not worker.handed_off and not hasattr(live, 'handed_off_generation')
+        assert authority._managed_reattaching == {'r': False}
+    finally:
+        worker.close()
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=10)
+        child.stdout.close()
+
+
+# Records the first control line it reads (empty when the owner hung up instead), then exits.
+FIRST_CONTROL_RECORDER = 'import sys; open(sys.argv[1], "wb").write(sys.stdin.buffer.readline())'
+
+
+def _detachable_worker(seen):
+    child = subprocess.Popen([sys.executable, '-c', FIRST_CONTROL_RECORDER, str(seen)],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    worker = managed.ManagedWorker(child)
+    worker.detachable = True
+    worker.writer.start()
+    return child, worker
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop', ['whole_runtime', 'profile_unserve'])
+async def test_the_stop_entrypoint_decides_hand_off_or_stop_for_every_detachable_worker(tmp_path, monkeypatch,
+                                                                                       stop):
+    """A whole-runtime stop (a successor owner follows) hands each detachable worker on, without a
+    Stop; a profile unserve (none follows) Stops each one. A worker registered after the first stop
+    is met by the join's next poll and gets the same treatment."""
+    from gateway import run_runtime
+    children, workers = {}, {}
+    for sid in ('first', 'late'):
+        children[sid], workers[sid] = _detachable_worker(tmp_path / sid)
+    registered = {'first': workers['first']}
+
+    async def register_late_worker():
+        registered['late'] = workers['late']
+
+    lives = {sid: SimpleNamespace(event_stream=SimpleNamespace(execution={'execution_generation': 3}), task=None,
+                                  route=sid) for sid in workers}
+    authority = SimpleNamespace(sessions=lives, _managed_workers=registered, _managed_spawning={},
+                                _managed_reattaching={}, pending_stops={}, adopted={}, profile_id='p', retiring=False,
+                                waiters={}, native_waiters={}, admission_raw={})
+    authority.runner = SimpleNamespace(session_authority=authority, _running_agents={})
+    monkeypatch.setattr('gateway.session_cron.unbind_owner', lambda _authority: None)
+    try:
+        # Runs at the stop's first suspension, after its first pass over the workers.
+        lives['late'].task = asyncio.create_task(register_late_worker())
+        if stop == 'whole_runtime':
+            budget = 5 + run_runtime.STOP_TAIL_RESERVE_SECONDS
+            await asyncio.wait_for(run_runtime.settle_gateway_runtime(authority.runner, budget=budget), 30)
+        else:
+            assert await asyncio.wait_for(run_runtime._retire_profile_authority(authority, timeout=5), 30) is True
+        assert registered.keys() == {'first', 'late'}
+        handed_off = stop == 'whole_runtime'
+        for sid, child in children.items():
+            assert await asyncio.to_thread(child.wait, 10) == 0
+            assert (tmp_path / sid).read_bytes() == (b'' if handed_off else b'{"type":"stop"}\n'), sid
+            assert workers[sid].handed_off is handed_off, sid
+            assert getattr(lives[sid], 'handed_off_generation', None) == (3 if handed_off else None), sid
+    finally:
+        for sid, child in children.items():
+            workers[sid].closed.set()
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=10)
+            child.stdout.close()
 
 
 @pytest.mark.platforms('linux')

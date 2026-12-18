@@ -352,14 +352,18 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
     executing in-process turn, or latches the generation ``adopt_agent`` consumes before it exists.
     ``reason`` (a gateway restart/shutdown) is recorded on each worker it signals, so the turn settles
     with that cause; a worker already stopped (the user's Stop came first) keeps none. A worker
-    still being spawned gets the same Stop and cause through latches (``_stop_spawning_managed``)."""
+    still being spawned gets the same Stop and cause through latches (``_stop_spawning_managed``).
+    ``authority._stop_hands_off`` marks a stop a successor owner follows (whole-runtime shutdown or
+    restart, a hot re-serve of the profile): a ``gateway.detached_workers`` worker keeps running for
+    it to re-adopt. Any other stop (profile unserve, delete, park) has no successor, so it Stops that
+    worker too."""
+    hand_off = getattr(authority, '_stop_hands_off', False)
     signalled = 0
     workers = getattr(authority, '_managed_workers', {})
     for sid, worker in list(workers.items()):
         if worker.closed.is_set() or (getattr(worker, 'stop', None) is not None and worker.stop.is_set()):
             continue
-        if getattr(worker, 'detachable', False):
-            # gateway.detached_workers: the turn keeps running and the next owner re-adopts it.
+        if hand_off and getattr(worker, 'detachable', False):
             if not worker.handed_off:
                 live = authority.sessions.get(sid)
                 if live is not None:
@@ -370,10 +374,12 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
         signalled += _stop_managed_worker(worker, reason)
     signalled += _stop_spawning_managed(authority, workers, reason)
     reattaching = getattr(authority, '_managed_reattaching', {})
-    # Do not turn a shutdown during a live worker handshake into a user Stop.
-    for sid in reattaching:
-        reattaching[sid] = True
-        signalled += 1
+    if hand_off:
+        # A handshake in flight hands its worker on too, instead of turning the shutdown into a Stop.
+        # Without a successor the handshake finishes and the next poll Stops the adopted worker.
+        for sid in reattaching:
+            reattaching[sid] = True
+            signalled += 1
     if not in_process:
         return signalled
     from gateway.run import _AGENT_PENDING_SENTINEL
@@ -463,8 +469,14 @@ def _stop_spawning_managed(authority, workers, reason):
 
 
 def stop_managed_turns(runner, reason=None):
-    """``stop_authority_turns`` across every served authority (whole-runtime shutdown)."""
-    return sum(stop_authority_turns(authority, reason=reason) for authority in _authorities(runner))
+    """``stop_authority_turns`` across every served authority (whole-runtime shutdown). Every later
+    stop of those authorities (the settle join's polls) hands off too, unless a retire reassigns
+    ``_stop_hands_off`` (see ``_retire_profile_authority``)."""
+    signalled = 0
+    for authority in _authorities(runner):
+        authority._stop_hands_off = True
+        signalled += stop_authority_turns(authority, reason=reason)
+    return signalled
 
 
 def interrupt_side_agents(runner, reason):
@@ -473,7 +485,7 @@ def interrupt_side_agents(runner, reason):
     return interrupt(runner, reason)
 
 
-async def _retire_profile_authority(authority, timeout=None):
+async def _retire_profile_authority(authority, timeout=None, *, hand_off=False):
     """Stop profile-local services and turns before its ownership is released.
 
     Claims are refused from here on; every executing turn gets a cooperative Stop, and its session
@@ -482,11 +494,18 @@ async def _retire_profile_authority(authority, timeout=None):
     never interrupts accepted turns and its room threads wait for the member turns they observe, so
     those turns must be signalled first or the room stop cannot finish. False when a turn or room
     thread misses *timeout* (default TURN_SETTLE_SECONDS): it may still call tools and write
-    history, so the caller must keep the profile's reservation and store handles."""
+    history, so the caller must keep the profile's reservation and store handles. ``hand_off`` sets
+    ``_stop_hands_off`` (``stop_authority_turns``): only a caller that serves the profile again right
+    after passes it. Each retire and each whole-runtime stop assigns that field, so it governs only
+    workers that turn up after it: a shutdown overlapping an unserve gives the unserve's later join
+    polls a hand-off (and an unserve during a shutdown gives the shutdown's a Stop), and a hot re-serve
+    refused here (``ProfileOwnershipRetained``) has already marked any in-flight reattach handshake
+    handed off."""
     from gateway.session_cron import unbind_owner
     from gateway.session_runtime_workers import join_authority_work, stop_authority_work
     timeout = TURN_SETTLE_SECONDS if timeout is None else timeout
     authority.retiring = True
+    authority._stop_hands_off = hand_off
     if getattr(authority.runner, 'session_ticket_store', None) is not None:
         _publish_served_set(authority.runner)  # discovery and tickets stop naming it now
     stop_authority_work(authority)
@@ -550,7 +569,7 @@ async def serve_profile_runtime(runner, name, home):
         # An earlier failed attempt kept this authority because its writer outlived Stop. It refuses
         # every admission, so serving it would start adapters on a dead profile: finish its
         # retirement without waiting, or refuse (the caller parks and keeps the reservation).
-        if not await _retire_profile_authority(existing, timeout=0):
+        if not await _retire_profile_authority(existing, timeout=0, hand_off=True):
             raise ProfileOwnershipRetained(f'an earlier serve of {home} is still stopping')
         registry.remove(home)
     elif existing is not None:

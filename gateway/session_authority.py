@@ -231,7 +231,7 @@ class SessionAuthority:
         # session -> (generation, reason): a gateway restart/shutdown Stop latched before that generation's agent
         # or managed worker existed; it labels the adopted agent's interrupt, or a pre-bootstrap result (GW-22).
         self.pending_stop_causes = {}
-        # session -> (generation, [steer text]) accepted before that generation adopted an agent;
+        # session -> (generation, [(text, voice, client)]) accepted before that generation adopted an agent;
         # adopt_agent hands it to that agent (never a later generation's), the drain drops the rest.
         self.pending_steers = {}
         # session -> (generation, {admission_id: delivered}): queued admissions prompt.steer_queued handed
@@ -1399,7 +1399,7 @@ class SessionAuthority:
         agent = running.get(running_key(self.runner, live.route, ref.session_id))
         return agent is not None and agent is not _AGENT_PENDING_SENTINEL
 
-    def steer_agent(self, ref, generation, text, voice=None):
+    def steer_agent(self, ref, generation, text, voice=None, *, client=None):
         """The agent a steer for this running generation reaches; the caller holds the session's
         event_stream.lock after check_approval_generation. Before the turn adopts its agent the
         resident one is the previous turn's cached agent, which this turn may replace, so *text* is
@@ -1414,7 +1414,7 @@ class SessionAuthority:
         if agent is not None or text is None or not adopts_owner_agent(self, ref):
             return agent, False
         latched, texts = self.pending_steers.get(ref.session_id, (None, []))
-        steer = (text, voice)  # ``voice``: the mode the client heard it said in (voice_turn_route)
+        steer = (text, voice, dict(client) if isinstance(client, dict) else client)  # ``voice``: voice_turn_route
         self.pending_steers[ref.session_id] = (generation, [*texts, steer] if latched == generation else [steer])
         return None, True
 
@@ -1436,8 +1436,9 @@ class SessionAuthority:
                 from gateway.run_runtime import fire_latched_stop
                 fire_latched_stop(self, session_id, generation, agent)
             latched, steers = self.pending_steers.pop(session_id, (None, ()))
-            for text, voice in steers if latched == generation else ():
-                agent.steer(text, **({'voice': voice} if voice else {}))
+            if latched == generation and steers:
+                from gateway.session_busy_controls import deliver_latched_steers
+                deliver_latched_steers(self, session_id, agent, steers)
 
     def check_approval_generation(self, session_id, generation):
         handle = self._handle(SessionRef(self.profile_id, session_id))

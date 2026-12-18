@@ -1075,3 +1075,74 @@ async def test_capabilities_and_hello_offload_desktop_boot_after_sync_state(monk
         res = await asyncio.wait_for(hello_task, timeout=2.0)
     assert 'capabilities_result' in res
     assert len(boot_tids) == 2
+
+
+@pytest.mark.asyncio
+async def test_latched_steer_preserves_client_across_adopt_agent_and_drops_stale_gen(tmp_path):
+    from gateway.session_busy_controls import correct
+    from gateway.session_contract import SessionRef
+
+    class _Agent:
+        def __init__(self):
+            self.steered: list[tuple[str, str | None]] = []
+
+        def steer(self, text, *, voice=None):
+            self.steered.append((text, voice))
+            return True
+
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, 's', 'gui')
+        slot = SimpleNamespace(turn=TurnState(event=None))
+        runner = SimpleNamespace(_draining=False, _peek_session_state=lambda key: slot if key == 's' else None,
+                                 _adapter_for_source=lambda source: None)
+        authority = SessionAuthority(runner, profile_id='default', instance_id='owner',
+                                     epoch=db.runtime.begin_epoch(instance_id='owner'), persistence=db)
+        authority.sessions['s'] = LiveSession(SessionSource(platform=Platform.LOCAL, chat_id='s'), 's')
+        authority.executing['s'] = 1
+        authority.sessions['s'].event_stream.execution = {'execution_generation': 1, 'admission_id': 'a1'}
+        desktop_conn = AuthorityConnection(authority, SimpleNamespace(client_identity=DESKTOP), {'user_id': 'owner'}, operator=True)
+        mobile_conn = AuthorityConnection(authority, SimpleNamespace(client_identity=MOBILE), {'user_id': 'owner'}, operator=True)
+        try:
+            # 1. Steer latches while running_event() is still None (e.g. during on_session_open).
+            res = await correct(desktop_conn, SessionRef('default', 's'),
+                                {'session_id': 's', 'text': 'early', 'execution_generation': 1}, verb='steer')
+            assert res['status'] == 'queued', res
+            assert 's' in authority.pending_steers
+
+            # Runner installs the turn event and adopts the agent; client and turn_origin update must apply.
+            event1 = _make_event('opening')
+            event1.set_turn_origin('delegation_result')
+            slot.turn.event = event1
+            agent1 = _Agent()
+            authority.adopt_agent('s', 1, agent1)
+            assert agent1.steered == [('early', None)]
+            assert not authority.pending_steers
+            tokens = set_session_vars(platform='local', chat_id='s', session_key='s', session_id='s', turn_event=event1)
+            try:
+                with surface_turn_scope({'client': MOBILE}):
+                    assert turn_client() == DESKTOP
+                    assert turn_origin() is None
+            finally:
+                clear_session_vars(tokens)
+
+            # 2. Stale-generation latched steer is dropped on adopt_agent without altering the new generation.
+            authority.adopted.pop('s', None)
+            slot.turn.event = None
+            res2 = await correct(mobile_conn, SessionRef('default', 's'),
+                                 {'session_id': 's', 'text': 'stale', 'execution_generation': 1}, verb='steer')
+            assert res2['status'] == 'queued', res2
+            authority.executing['s'] = 2
+            authority.sessions['s'].event_stream.execution = {'execution_generation': 2, 'admission_id': 'a2'}
+            event2 = _make_event('next')
+            event2.set_turn_client(DESKTOP)
+            event2.set_turn_origin('process_notification')
+            slot.turn.event = event2
+            agent2 = _Agent()
+            authority.adopt_agent('s', 2, agent2)
+            assert agent2.steered == []
+            assert not authority.pending_steers
+            assert event2.turn_client() == DESKTOP
+            assert event2.turn_origin() == 'process_notification'
+        finally:
+            await desktop_conn.close()
+            await mobile_conn.close()

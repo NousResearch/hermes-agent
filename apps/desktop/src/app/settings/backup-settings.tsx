@@ -562,8 +562,12 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
       )
   }
 
+  const signingIn = phase.kind === 'working' || phase.kind === 'confirm'
+
   if (redesign) {
     // "Choose the cloud machine" is the machine list's own heading, not the help's last sentence.
+    // The pick step connects to the machine already (to read its agents' names): a Webapp sign-in
+    // it starts must be finishable there too, not only while copying.
     return (
       <SettingsGroup description={copy.transferHelp} title={copy.transferTitle}>
         <SettingsCard>
@@ -571,7 +575,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         </SettingsCard>
         <SettingsCard>
           {views[phase.kind]()}
-          {phase.kind === 'working' && (
+          {signingIn && (
             <div className="global-settings-card-body pt-3">
               <WebappOauthPasteField />
             </div>
@@ -586,7 +590,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
       <p className="mb-3 text-xs text-muted-foreground">{copy.transferHelp}</p>
       <PitchCard copy={copy} />
       {views[phase.kind]()}
-      {phase.kind === 'working' && <WebappOauthPasteField />}
+      {signingIn && <WebappOauthPasteField />}
     </SettingsSection>
   )
 }

@@ -142,9 +142,20 @@ def undo_superseded(home: Path, archive: str) -> bool:
     return True
 
 
+def _undo_outstanding(entry: ImportEntry) -> bool:
+    """A copy of agents (``kind="profiles"``) with an agent its Undo has not removed: its entry is
+    that Undo's only record, so it is never pruned like replacement history."""
+    if entry.kind != "profiles" or not isinstance(entry.result, dict):
+        return False
+    undone = {str(name) for name in entry.result.get("undone") or []}
+    return any(isinstance(item, dict) and str(item.get("name")) not in undone
+               for item in entry.result.get("created") or [])
+
+
 def _write(home: Path, entries: list[ImportEntry]) -> None:
-    # A burst of direct CLI starts must not evict an active dashboard reservation.
-    retained = [entry for entry in entries[:-_KEPT] if entry.live()] + entries[-_KEPT:]
+    # A burst of direct CLI starts must not evict an active dashboard reservation, nor the record a
+    # copy of agents still needs for its Undo.
+    retained = [entry for entry in entries[:-_KEPT] if entry.live() or _undo_outstanding(entry)] + entries[-_KEPT:]
     atomic_json_write(record_path(home), [asdict(entry) for entry in retained])
 
 

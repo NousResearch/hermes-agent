@@ -95,7 +95,8 @@ def enabled_bots(home: Path) -> dict[str, str]:
     from hermes_cli._startup_fast import project_root_str
     root = project_root_str()
     done = subprocess.run([sys.executable, "-m", "hermes_cli.profile_transfer_receive", "--enabled-bots", str(home)],
-                          cwd=root, capture_output=True, text=True, timeout=180, check=False)
+                          cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=180, check=False)
     lines = done.stdout.strip().splitlines()
     if done.returncode != 0 or not lines:
         raise ValueError(f"Could not read which messaging bots it runs: {(done.stderr or '').strip()[-300:]}")

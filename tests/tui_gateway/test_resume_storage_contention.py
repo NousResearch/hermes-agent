@@ -19,11 +19,11 @@ def _contend_once(monkeypatch, repository, name: str, then=None) -> list:
     real = getattr(type(repository), name)
     calls = []
 
-    def contended_once(self, session_id):
+    def contended_once(self, session_id, **kwargs):
         calls.append(session_id)
         if len(calls) == 1:
             raise StoreContention("database is locked")
-        return real(self, session_id) if then is None else then
+        return real(self, session_id, **kwargs) if then is None else then
 
     monkeypatch.setattr(type(repository), name, contended_once)
     return calls

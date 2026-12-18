@@ -2,11 +2,11 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from inspect import Parameter, getdoc, isasyncgenfunction, iscoroutinefunction, isgeneratorfunction, signature
+from inspect import Parameter, getdoc, isasyncgenfunction, iscoroutinefunction, isgeneratorfunction
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeVar, overload
 
-from .tools import Tool, availability_check, declare_tool, parameters
+from .tools import Tool, availability_check, declaration, declare_tool, parameters
 from . import surface
 from .commands import (
     AuxiliaryTask,
@@ -121,7 +121,7 @@ class Plugin:
 
     def model_provider(self, factory: ModelFactory) -> None:
         """Build a model profile with package storage in a model-provider plugin."""
-        signature(factory).bind(None)
+        declaration(factory).bind(None)
         self._models.append(factory)
 
     @property
@@ -130,7 +130,7 @@ class Plugin:
 
     def speech(self, factory: SpeechFactory) -> None:
         """Build a TTSProvider or TranscriptionProvider with this activation's Services."""
-        signature(factory).bind(None)
+        declaration(factory).bind(None)
         self._speech.append(factory)
 
     @property
@@ -141,7 +141,7 @@ class Plugin:
         """Give each memory manager its own provider instead of sharing a session-bound instance."""
         if self._memory is not None:
             raise ValueError("Only one memory factory is allowed")
-        signature(factory).bind()
+        declaration(factory).bind()
         self._memory = factory
 
     @property
@@ -177,7 +177,7 @@ class Plugin:
         """Handle a slash command with (CommandContext, raw_args), even when tools are hidden."""
 
         def declare(fn: SlashHandler) -> SlashHandler:
-            signature(fn).bind(None, "")
+            declaration(fn).bind(None, "")
             self._add(
                 SlashCommand(
                     name.removeprefix("/").lower(),
@@ -207,7 +207,7 @@ class Plugin:
         """
 
         def declare(fn: CliHandler) -> CliHandler:
-            signature(fn).bind(None, {})
+            declaration(fn).bind(None, {})
             if (
                 iscoroutinefunction(fn)
                 or isgeneratorfunction(fn)
@@ -233,7 +233,7 @@ class Plugin:
         """Serve a session RPC under plugin.<plugin_id>.<name>."""
 
         def declare(fn: RpcHandler) -> RpcHandler:
-            signature(fn).bind(None, {})
+            declaration(fn).bind(None, {})
             self._add(Rpc(name, fn))
             return fn
 
@@ -293,8 +293,8 @@ class Plugin:
         def subscribe(fn: DirectHandler | GraphHandler) -> DirectHandler | GraphHandler:
             if not iscoroutinefunction(fn):
                 raise TypeError("Expected an async platform handler")
-            signature(fn).bind(None)
-            handler = PlatformHandler(action, fn)
+            declaration(fn).bind(None)
+            handler = PlatformHandler(action=action, callback=fn)
             if handler in self._platform_handlers:
                 raise ValueError("Duplicate platform handler")
             self._platform_handlers.append(handler)
@@ -353,7 +353,8 @@ class Plugin:
             SetupContext,
         ):
             raise TypeError(f"{name}: setup expects (ctx: SetupContext)")
-        signature(fn).bind(None)
+        if fields[0].kind not in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD):
+            raise TypeError(f"{name}: setup expects one positional context")
         self._setup = fn
         return fn
 

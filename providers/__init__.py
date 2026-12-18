@@ -515,6 +515,8 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
         # look settled afterwards and get remembered over an install that landed mid-scan.
         settled = _plugin_dir_stamps_settled(stamps)
         layer.gates = None  # populated only for homes with provider plugins
+        if os.path.normcase(os.path.realpath(home)) != key:
+            return False
         _scan_home_layer(layer, key)
         layer.misses.clear()
         # A stamp still inside its mtime tick may not move for an install landing in that same

@@ -75,14 +75,8 @@ class TestHandleFunctionCall:
     def test_tool_request_and_execution_middleware_wrap_registry_dispatch(self, monkeypatch):
         seen = {}
 
-        def fake_invoke_middleware(kind, **kwargs):
-            if kind == "tool_request":
-                return [{
-                    "args": {**kwargs["args"], "rewritten": True},
-                    "source": "test-middleware",
-                    "reason": "rewrite",
-                }]
-            return []
+        def rewrite(**kwargs):
+            return {"args": {**kwargs["args"], "rewritten": True}, "source": "test-middleware", "reason": "rewrite"}
 
         def execution_middleware(**kwargs):
             seen["execution_args"] = kwargs["args"]
@@ -92,13 +86,13 @@ class TestHandleFunctionCall:
             seen["dispatch"] = (tool_name, args, kwargs)
             return json.dumps({"ok": True, "args": args})
 
-        manager = type(
-            "Manager",
-            (),
-            {"_middleware": {"tool_request": [fake_invoke_middleware], "tool_execution": [execution_middleware]}},
-        )()
-        monkeypatch.setattr("hermes_cli.plugins.invoke_middleware", fake_invoke_middleware)
-        monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: manager)
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+        manager = PluginManager()
+        ctx = PluginContext(PluginManifest(name="execution-probe"), manager)
+        ctx.register_middleware("tool_request", rewrite)
+        ctx.register_middleware("tool_execution", execution_middleware)
+        monkeypatch.setattr("hermes_cli.plugins._delivery_manager", lambda: manager)
         hook_calls = []
         monkeypatch.setattr(
             "hermes_cli.plugins.invoke_hook",
@@ -125,6 +119,12 @@ class TestHandleFunctionCall:
         post_call = next(call for call in hook_calls if call[0] == "post_tool_call")
         assert pre_call[1]["middleware_trace"] == expected_trace
         assert post_call[1]["middleware_trace"] == expected_trace
+
+        ctx.register_hook("pre_tool_call", lambda **kwargs: None)
+        seen.clear()
+        refused = json.loads(handle_function_call("web_search", {"q": "test"}))
+        assert "changed after authorization" in refused["error"]
+        assert "dispatch" not in seen
 
     def test_registry_exception_emits_terminal_tool_hook(self, monkeypatch):
         from hermes_cli import lifecycle

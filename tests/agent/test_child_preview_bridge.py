@@ -61,6 +61,23 @@ def test_typed_worker_drives_the_parent_preview_after_the_parent_turn():
     assert _call(worker, "drive_preview", {"action": "elements"}) == {"ok": True, "action": "elements"}
 
 
+def test_worker_uploads_only_by_staged_id_through_the_parent_preview():
+    sent = []
+
+    def drive(payload):
+        sent.append(payload)
+        return json.dumps({"ok": True})
+
+    worker = _worker(_desktop_parent(drive, None))
+    # The worker names a file the person staged; the Desktop resolves it, re-checks it and asks the person.
+    assert _call(worker, "drive_preview", {"action": "upload", "ref": "file-resume", "file": "f-1a2b"}) == {"ok": True}
+    assert _call(worker, "drive_preview", {"action": "upload"}) == {"ok": True}
+    assert sent == [{"action": "upload", "ref": "file-resume", "file": "f-1a2b"}, {"action": "upload"}]
+    # A path is not something the tool can carry: only a staged id reaches the Desktop.
+    _call(worker, "drive_preview", {"action": "upload", "ref": "file-resume", "path": "/home/someone/.ssh/id_ed25519"})
+    assert "path" not in sent[-1] and "/home/someone" not in json.dumps(sent[-1])
+
+
 def test_parallel_workers_take_turns_on_the_one_preview_pane():
     inside, overlap, results = threading.Semaphore(1), [], []
 

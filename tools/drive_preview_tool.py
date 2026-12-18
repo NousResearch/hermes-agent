@@ -14,7 +14,7 @@ from tools.desktop_ui import passthrough_json
 from tools.browser_vault_preview import redact_preview_result
 from tools.registry import registry, tool_error
 
-ACTIONS = ("elements", "click", "hover", "type", "scroll", "press", "strobe", "back", "forward", "reload")
+ACTIONS = ("elements", "click", "hover", "type", "scroll", "press", "strobe", "back", "forward", "reload", "upload")
 SCROLL_TO = ("top", "bottom")
 
 # Verbs that need something to act on — a ref from the last inventory, or a
@@ -26,7 +26,7 @@ def drive_preview_tool(
     action: str = "", ref: Optional[str] = None, selector: Optional[str] = None, text: Optional[str] = None,
     key: Optional[str] = None, submit: Optional[bool] = None, amount: Optional[int] = None,
     to: Optional[str] = None, limit: Optional[int] = None, full: Optional[bool] = None,
-    allow_shortcut: Optional[bool] = None,
+    allow_shortcut: Optional[bool] = None, file: Optional[str] = None,
     callback: Optional[Callable] = None) -> str:
     """Dispatch one interaction to the desktop renderer and return its outcome."""
     if callback is None:
@@ -36,6 +36,8 @@ def drive_preview_tool(
         return tool_error(f"action must be one of: {', '.join(ACTIONS)}.")
     if verb in NEEDS_TARGET and not (ref or selector):
         return tool_error(f"{verb} needs a ref from action='elements' (e.g. 'btn-sign-in') or a CSS selector.")
+    if verb == "upload" and file and not (ref or selector):
+        return tool_error("upload needs the file input's ref from action='elements' (or a CSS selector).")
     if verb == "type" and text is None:
         return tool_error("type needs the text to enter.")
     if verb == "press" and not key:
@@ -45,7 +47,7 @@ def drive_preview_tool(
     try:
         fields = (
             ("action", verb), ("ref", ref), ("selector", selector), ("text", text), ("key", key),
-            ("submit", submit), ("full", full), ("to", to), ("allow_shortcut", allow_shortcut),
+            ("submit", submit), ("full", full), ("to", to), ("allow_shortcut", allow_shortcut), ("file", file),
             ("amount", None if amount is None else int(amount)), ("max", None if limit is None else int(limit)),
         )
     except (TypeError, ValueError):
@@ -84,7 +86,8 @@ ACT_PREVIEW_SCHEMA = {
         "pointer — opens dropdowns before clicking in), type (submit=true "
         "also presses Enter), scroll, press, strobe (visual flourish only — "
         "one call runs a multi-second burst; never loop it), back/forward/"
-        "reload. Moves draw live and fade; annotate_preview leaves a lasting "
+        "reload, upload (file=an id the person staged in the Browser bar; omit file to list them — you "
+        "cannot pick files, and the person confirms each file and site). Moves draw live and fade; annotate_preview leaves a lasting "
         "mark. A printable press on body/html is refused unless allow_shortcut "
         "is true. Page text only: desktop_preview action=read. Separate automated "
         "browser: browser_* tools."
@@ -128,6 +131,10 @@ ACT_PREVIEW_SCHEMA = {
                 "enum": list(SCROLL_TO),
                 "description": "scroll: jump to top/bottom instead.",
             },
+            "file": {
+                "type": "string",
+                "description": "upload: id of a file the person staged.",
+            },
             "max": {
                 "type": "integer",
                 "description": "elements: cap the inventory.",
@@ -149,6 +156,6 @@ registry.register(
     handler=lambda args, **kw: drive_preview_tool(
         action=args.get("action", ""), limit=args.get("max"), callback=kw.get("callback"),
         **{k: args.get(k) for k in (
-            "ref", "selector", "text", "key", "submit", "amount", "to", "full", "allow_shortcut")},
+            "ref", "selector", "text", "key", "submit", "amount", "to", "full", "allow_shortcut", "file")},
     ),
     emoji="🖱️")

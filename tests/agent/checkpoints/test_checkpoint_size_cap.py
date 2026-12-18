@@ -184,3 +184,35 @@ def test_restore_keeps_its_target_alive_while_taking_the_safety_snapshot(history
     result = manager.restore(str(project), target)
     assert result["success"], result
     assert (project / "old.bin").stat().st_size == 1_300_000
+
+
+def test_takes_stop_growing_the_store_while_a_failing_gc_leaves_it_far_over_the_cap(history):
+    """While ``.gc-pending`` is set the take path drops nothing (#138039), so a gc that keeps
+    failing, such as one too slow for its timeout, left nothing bounding the store: one report
+    grew to 27 GB against a 500 MB cap and filled the disk (#162404). Past twice the cap a take
+    adds nothing until a prune reclaims; then takes resume."""
+    from agent.checkpoints.pruning import GC_PENDING_NAME
+
+    base, project, manager = history
+    store = checkpoints._store_path(base)
+    big = project / "big.bin"
+    big.write_bytes(os.urandom(2_600_000))
+    manager.new_turn()
+    assert manager.ensure_checkpoint(str(project), "big")
+    big.unlink()
+    manager.new_turn()
+    assert manager.ensure_checkpoint(str(project), "after-big")
+    manager.max_total_size_mb = 1
+    (store / GC_PENDING_NAME).touch()
+    assert checkpoints._dir_size_bytes(store) > 2 * 1024 * 1024
+    taken = [row["reason"] for row in manager.list_checkpoints(str(project))]
+
+    (project / "new.txt").write_text("new", encoding="utf-8")
+    manager.new_turn()
+    assert not manager.ensure_checkpoint(str(project), "while-runaway")
+    assert [row["reason"] for row in manager.list_checkpoints(str(project))] == taken
+
+    result = checkpoint_maintenance.prune_checkpoints(retention_days=0, checkpoint_base=base, max_total_size_mb=1)
+    assert result["errors"] == 0
+    manager.new_turn()
+    assert manager.ensure_checkpoint(str(project), "after-prune")

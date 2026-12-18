@@ -125,6 +125,12 @@ class Pruner:
                 changed = True
         return changed
 
+    def runaway(self, cap_bytes: int) -> bool:
+        """A pending gc with the store past twice its cap. ``drop_one_round`` waits for that gc,
+        so while it keeps failing (a repack too slow for its timeout) nothing else bounds the
+        store; a take stops adding objects here until a prune reclaims (#162404)."""
+        return cap_bytes > 0 and self.gc_pending() and self.dir_size(self.store) > 2 * cap_bytes
+
     def enforce_size(self, cap_bytes: int) -> bool:
         """Periodic prune: gc per round (the measurement only moves after a repack) until the
         store fits. Returns whether it did; a failed Git step raises immediately."""

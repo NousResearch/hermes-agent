@@ -59,6 +59,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path, PurePosixPath
+from agent.checkpoints.pruning import Pruner, store_lock
 from agent.deadline import kill_process_tree
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
@@ -1074,9 +1075,14 @@ class CheckpointManager:
         self._checkpointed_dirs.add(abs_dir)
 
         try:
-            from agent.checkpoints.pruning import store_lock
-
             with store_lock(_resolve_checkpoint_base()):
+                store = _store_path()
+                pruner = Pruner(_run_git, store, abs_dir, _GIT_TIMEOUT, _dir_size_bytes, _REFS_PREFIX)
+                if pruner.runaway(self.max_total_size_mb * 1024 * 1024):
+                    logger.warning("Checkpoint skipped: the store is past twice checkpoints.max_total_size_mb "
+                                   "(%d MB) and its gc has not completed; the next prune reclaims first",
+                                   self.max_total_size_mb)
+                    return False
                 return self._take(abs_dir, reason)
         except Exception as e:
             logger.debug("Checkpoint failed (non-fatal): %s", e)

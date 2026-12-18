@@ -226,7 +226,8 @@ export function MemorySourceDialog({ onClose, onCorrected, view: opened }: Memor
       return
     }
 
-    const base = { ...view, content: next.content, nodeId: next.nodeId }
+    // The heading names the memory as it reads now, the way the graph labels it.
+    const base = { ...view, content: next.content, label: next.content.split('\n')[0].slice(0, 80), nodeId: next.nodeId }
     setCorrected(base)
     onCorrected?.()
 

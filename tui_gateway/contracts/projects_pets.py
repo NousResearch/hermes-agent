@@ -148,6 +148,44 @@ method("projects.set_active", params=ProjectsSetActiveParams, result=ActiveIdRes
        doc="Switch (or clear) the active project for the profile.")
 
 
+class ProjectsSaveReplyParams(Params):
+    """One reply of a live chat. No ``message_id`` = the newest assistant reply with text; no
+    ``project_id`` = the project owning the chat's folder (``5062`` when there is none)."""
+
+    session_id: str
+    message_id: str | int | None = None
+    project_id: str | None = None
+    label: str | None = None
+
+
+class ProjectSourceInfo(Result):
+    """``hermes_cli/projects_db.py::ProjectSource.to_dict`` for a saved reply."""
+
+    id: str
+    project_id: str
+    kind: str
+    label: str
+    added_at: int
+    updated_at: int
+    path: str | None = None
+    body: str | None = None
+    origin_session_id: str | None = None
+    origin_message_id: str | None = None
+    origin_folder: str | None = None
+    available: bool = True
+    modified_at: int | None = None
+    size: int | None = None
+
+
+class ProjectsSaveReplyResult(Result):
+    source: ProjectSourceInfo
+    project: ProjectInfo
+
+
+method("projects.save_reply", params=ProjectsSaveReplyParams, result=ProjectsSaveReplyResult,
+       doc="Save one assistant reply's text (never its tool calls or results) as an editable project source.")
+
+
 class ProjectsForCwdParams(ProfileParams):
     """Absent ``cwd`` resolves the gateway's default completion cwd."""
 

@@ -2793,6 +2793,34 @@ export interface ProjectsSetActiveParams {
 export interface ActiveIdResult {
   active_id?: string | null
 }
+/** One reply of a live chat. No ``message_id`` = the newest assistant reply with text; no ``project_id`` = the project owning the chat's folder (``5062`` when there is none). */
+export interface ProjectsSaveReplyParams {
+  session_id: string
+  message_id?: string | number | null
+  project_id?: string | null
+  label?: string | null
+}
+export interface ProjectsSaveReplyResult {
+  source: ProjectSourceInfo
+  project: ProjectInfo
+}
+/** ``hermes_cli/projects_db.py::ProjectSource.to_dict`` for a saved reply. */
+export interface ProjectSourceInfo {
+  id: string
+  project_id: string
+  kind: string
+  label: string
+  added_at: number
+  updated_at: number
+  path?: string | null
+  body?: string | null
+  origin_session_id?: string | null
+  origin_message_id?: string | null
+  origin_folder?: string | null
+  available?: boolean
+  modified_at?: number | null
+  size?: number | null
+}
 /** Absent ``cwd`` resolves the gateway's default completion cwd. */
 export interface ProjectsForCwdParams {
   profile?: string | null
@@ -7216,6 +7244,8 @@ export interface RpcMethods {
   'projects.record_repos': { params: ProjectsRecordReposParams; result: ProjectsRecordReposResult }
   /** Detach a folder from a project. */
   'projects.remove_folder': { params: ProjectFolderParams; result: ProjectResult }
+  /** Save one assistant reply's text (never its tool calls or results) as an editable project source. */
+  'projects.save_reply': { params: ProjectsSaveReplyParams; result: ProjectsSaveReplyResult }
   /** Switch (or clear) the active project for the profile. */
   'projects.set_active': { params: ProjectsSetActiveParams; result: ActiveIdResult }
   /** Make one attached folder the project's primary path. */
@@ -7593,6 +7623,7 @@ export const RPC_METHODS = [
   'projects.project_sessions',
   'projects.record_repos',
   'projects.remove_folder',
+  'projects.save_reply',
   'projects.set_active',
   'projects.set_primary',
   'projects.tree',

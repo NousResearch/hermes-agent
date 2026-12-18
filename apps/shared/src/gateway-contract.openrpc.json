@@ -3031,6 +3031,24 @@
       }
     },
     {
+      "name": "projects.save_reply",
+      "summary": "Save one assistant reply's text (never its tool calls or results) as an editable project source.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectsSaveReplyParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectsSaveReplyResult"
+        }
+      }
+    },
+    {
       "name": "projects.set_active",
       "summary": "Switch (or clear) the active project for the profile.",
       "params": [
@@ -34994,6 +35012,135 @@
         "title": "ProjectResult",
         "type": "object"
       },
+      "ProjectSourceInfo": {
+        "additionalProperties": false,
+        "description": "``hermes_cli/projects_db.py::ProjectSource.to_dict`` for a saved reply.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "added_at": {
+            "title": "Added At",
+            "type": "integer"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "integer"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Path"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Body"
+          },
+          "origin_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Origin Session Id"
+          },
+          "origin_message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Origin Message Id"
+          },
+          "origin_folder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Origin Folder"
+          },
+          "available": {
+            "default": true,
+            "title": "Available",
+            "type": "boolean"
+          },
+          "modified_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Modified At"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Size"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "kind",
+          "label",
+          "added_at",
+          "updated_at"
+        ],
+        "title": "ProjectSourceInfo",
+        "type": "object"
+      },
       "ProjectTreeLane": {
         "additionalProperties": false,
         "description": "One branch / worktree / kanban lane inside a repo; ``sessions`` is empty unless hydrated.",
@@ -36152,6 +36299,77 @@
           "accepted"
         ],
         "title": "ProjectsRecordReposResult",
+        "type": "object"
+      },
+      "ProjectsSaveReplyParams": {
+        "additionalProperties": false,
+        "description": "One reply of a live chat. No ``message_id`` = the newest assistant reply with text; no\n``project_id`` = the project owning the chat's folder (``5062`` when there is none).",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Id"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "ProjectsSaveReplyParams",
+        "type": "object"
+      },
+      "ProjectsSaveReplyResult": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/ProjectSourceInfo"
+          },
+          "project": {
+            "$ref": "#/components/schemas/ProjectInfo"
+          }
+        },
+        "required": [
+          "source",
+          "project"
+        ],
+        "title": "ProjectsSaveReplyResult",
         "type": "object"
       },
       "ProjectsSetActiveParams": {

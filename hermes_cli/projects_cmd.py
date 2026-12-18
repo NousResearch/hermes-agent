@@ -290,11 +290,8 @@ def _final_assistant_reply(session_ref: str) -> tuple[str, str, str]:
         if not sid:
             raise ValueError(f"no session matching '{session_ref}'")
         rows = store.messages.read_transcript(sid)
-    for row in reversed([r.as_wire_row() for r in rows]):
-        content = row.get("content")
-        if row.get("role") == "assistant" and isinstance(content, str) and content.strip():
-            return sid, str(row.get("id") or ""), content.strip()
-    raise ValueError(f"session {sid} has no assistant reply with text")
+    mid, text = pdb.pick_reply([r.as_wire_row() for r in rows])
+    return sid, mid, text
 
 
 @_with_project

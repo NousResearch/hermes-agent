@@ -182,7 +182,7 @@ afterEach(() => {
 
 describe('background remote turn reconnect', () => {
   it('keeps a retained secondary closed after sign-out without disturbing the primary', async () => {
-    let end!: (id: string, paused: boolean) => void
+    let end!: (id: string) => void
     const getGatewayWsUrlFor = vi.fn(async () => `${remoteUrl}&desktop_login=secondary`)
     Object.assign(window.hermesDesktop, {
       getGatewayWsUrlFor,
@@ -192,12 +192,17 @@ describe('background remote turn reconnect', () => {
     await vi.advanceTimersByTimeAsync(10)
     await opened
     expect(sockets[1].readyState).toBe(NetworkSocket.OPEN)
-    end('secondary', true)
+    end('secondary')
     reconnectSecondaryGateways()
     await vi.advanceTimersByTimeAsync(5000)
     expect(sockets.map(socket => socket.readyState)).toEqual([NetworkSocket.OPEN, NetworkSocket.CLOSED])
-    await expect(openGatewayForAgent(owner.connectionId, owner.profile, { spawnPriority: 'foreground' })).rejects.toMatchObject({ needsOauthLogin: true })
     expect(getGatewayWsUrlFor).toHaveBeenCalledOnce()
+    await expect(openGatewayForAgent(owner.connectionId, owner.profile, { spawnPriority: 'foreground' })).rejects.toMatchObject({ needsOauthLogin: true })
+    getGatewayWsUrlFor.mockResolvedValue(`${remoteUrl}&desktop_login=fresh`)
+    const fresh = openGatewayForAgent(owner.connectionId, owner.profile, { spawnPriority: 'foreground' })
+    await vi.advanceTimersByTimeAsync(10)
+    await fresh
+    expect(sockets.at(-1)?.readyState).toBe(NetworkSocket.OPEN)
   })
 
   it.each([

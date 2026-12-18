@@ -1,17 +1,18 @@
 import { expect, it, vi } from 'vitest'
 
-import { RemoteLogins } from './remote-logins'
+import { RemoteLogins, windowLogins } from './remote-logins'
 
 const url = 'https://example.test/gateway'
-const tokens = { accessToken: 'access-test', refreshToken: 'refresh-test', expiresAt: 12, provider: '', userId: '' }
+const tokens = { loginId: 'native:A', accessToken: 'access-test', refreshToken: 'refresh-test', expiresAt: 12, provider: '', userId: '' }
 
 function setup() {
   const ended = vi.fn()
-  const logins = new RemoteLogins(ended)
+  const load = vi.fn().mockReturnValue(tokens)
+  const logins = new RemoteLogins(ended, { load })
   const deps = {
     cloud: () => false,
-    load: vi.fn().mockReturnValueOnce(tokens).mockReturnValue(null),
-    clear: vi.fn(),
+    load,
+    clear: vi.fn(() => { load.mockReturnValue(null) }),
     clearCookies: vi.fn().mockResolvedValue(true),
     liveCookies: vi.fn().mockResolvedValue(false),
     post: vi.fn().mockResolvedValue({ revoked: true })
@@ -28,16 +29,18 @@ it('stops only the selected login before waiting for a gateway reply', async () 
   const pending = logins.mint(url, async () => 'late')
   const logout = logins.logout(url, deps)
 
-  expect(ended).toHaveBeenCalledWith({ id: first, paused: true })
-  expect(deps.clear).toHaveBeenCalledWith(url)
-  expect(deps.clearCookies).toHaveBeenCalledWith(url)
-  expect(deps.post).toHaveBeenCalledWith(url + '/auth/native/logout', { token: tokens.refreshToken, access_token: tokens.accessToken }, { timeoutMs: 5000 })
+  expect(ended).toHaveBeenCalledWith(first)
+  expect(deps.clear).toHaveBeenCalledWith(url, 'login:native:A')
+  expect(deps.clearCookies).not.toHaveBeenCalled()
+  expect(deps.post).toHaveBeenCalledWith(url + '/auth/native/logout', { token: tokens.refreshToken, access_token: tokens.accessToken, login_id: tokens.loginId }, { timeoutMs: 5000 })
   expect(() => id(url)).toThrow()
   await expect(logins.mint(url, async () => 'again')).rejects.toMatchObject({ needsOauthLogin: true })
+  deps.load.mockImplementation((key: string) => key === url ? null : tokens)
   expect(id(url + '/other')).toBe(other)
   await expect(logout).resolves.toMatchObject({ remoteConfirmed: true, connected: false })
-  logins.change(url, true)
-  expect(ended).toHaveBeenLastCalledWith({ id: first, paused: false })
+  deps.load.mockReturnValue(tokens)
+  logins.signIn(url)
+  expect(ended).toHaveBeenCalledOnce()
   expect(id(url)).not.toBe(first)
   await expect(pending).rejects.toMatchObject({ needsOauthLogin: true })
 })
@@ -45,30 +48,91 @@ it('stops only the selected login before waiting for a gateway reply', async () 
 it.each(['offline', 'older', 'legacy', 'cloud'])('finishes local cleanup: %s', async mode => {
   const { logins, deps } = setup()
   deps.cloud = () => mode === 'cloud'
+  if (mode === 'legacy') {
+    deps.load.mockReturnValue({ ...tokens, loginId: undefined })
+  }
+  logins.capture(url)
   if (mode === 'offline') {
     deps.post.mockRejectedValue(new Error('offline'))
   } else {
-    deps.post.mockResolvedValue(mode === 'legacy' ? { revoked: false } : { ok: true })
+    deps.post.mockResolvedValue({ ok: true })
   }
   await expect(logins.logout(url, deps)).resolves.toMatchObject({ remoteConfirmed: false })
-  expect(deps.clear).toHaveBeenCalledWith(url)
-  expect(deps.clearCookies).toHaveBeenCalledWith(url)
-  expect(deps.post).toHaveBeenCalledTimes(mode === 'cloud' ? 0 : 1)
+  expect(deps.clear).toHaveBeenCalledOnce()
+  expect(deps.post).toHaveBeenCalledTimes(['cloud', 'legacy'].includes(mode) ? 0 : 1)
 })
 
-it('still clears local state when the native store cannot be read', async () => {
+it('targets only the requesting sender, even for the same login and URL', async () => {
+  const { deps } = setup()
+  const forWindow = windowLogins(deps)
+  const first = { send: vi.fn() }
+  const other = { send: vi.fn() }
+  const a = forWindow(first).capture(url)
+  const b = forWindow(other).capture(url)
+  await forWindow(first).logout(url, deps)
+  expect(first.send).toHaveBeenCalledWith('hermes:remote-logout', a.id)
+  expect(other.send).not.toHaveBeenCalled()
+  expect(b.ended).toBe(false)
+  expect(a.ended).toBe(true)
+  expect(() => forWindow(first).dial(url, 'late')).toThrow()
+})
+
+it('never selects a replacement from the shared cache on logout or redial', async () => {
   const { logins, deps, ended } = setup()
-  logins.dial(url, 'test')
-  deps.load.mockReset().mockImplementationOnce(() => { throw new Error('unavailable') })
-  await expect(logins.logout(url, deps)).resolves.toMatchObject({ remoteConfirmed: false })
-  expect(ended).toHaveBeenCalledOnce()
-  expect(deps.clear).toHaveBeenCalledWith(url)
-  expect(deps.clearCookies).toHaveBeenCalledWith(url)
+  const first = logins.capture(url)
+  deps.load.mockReturnValue({ ...tokens, loginId: 'native:B' })
+  const issue = vi.fn(async () => 'ticket')
+  await expect(logins.mint(url, issue)).rejects.toMatchObject({ needsOauthLogin: true })
+  expect(issue).not.toHaveBeenCalled()
+  await logins.logout(url, deps)
+  expect(ended).toHaveBeenCalledWith(first.id)
+  expect(deps.post.mock.calls[0][1].login_id).toBe('native:A')
+})
+
+it('does not revoke a login this window never selected', async () => {
+  const { logins, deps } = setup()
+  await logins.logout(url, deps)
+  expect(deps.post).not.toHaveBeenCalled()
+  expect(deps.clear).not.toHaveBeenCalled()
+  expect(deps.clearCookies).not.toHaveBeenCalled()
+})
+
+it('allows a deliberate sign-out of an observed replacement before the first reply', async () => {
+  const { logins, deps } = setup()
+  const reply = Promise.withResolvers<{ revoked: boolean }>()
+  deps.post.mockReturnValueOnce(reply.promise)
+  logins.capture(url)
+  const first = logins.logout(url, deps)
+  deps.load.mockReturnValue({ ...tokens, loginId: 'native:B' })
+  logins.signIn(url)
+  await expect(logins.logout(url, deps)).resolves.toMatchObject({ remoteConfirmed: true })
+  expect(deps.post).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ login_id: 'native:B' }), expect.anything())
+  reply.resolve({ revoked: true })
+  await first
+  expect(() => logins.dial(url, 'again')).toThrow()
 })
 
 it('discards a mint that crossed a replacement login', async () => {
   const { logins } = setup()
   const pending = logins.mint(url, async () => 'late')
-  logins.change(url, true)
+  logins.signIn(url)
   await expect(pending).rejects.toMatchObject({ needsOauthLogin: true })
+})
+it.each(['cookies', 'confirmation'])('reports the replacement login during %s', async phase => {
+  const { logins, deps } = setup()
+  const reply = Promise.withResolvers<{ revoked: boolean }>()
+  const cookies = Promise.withResolvers<boolean>()
+  deps.post.mockReturnValue(reply.promise)
+  deps.clearCookies.mockReturnValue(cookies.promise)
+  logins.signIn(url, phase === 'cookies' ? null : tokens)
+  const result = logins.logout(url, deps)
+  if (phase === 'confirmation') {
+    cookies.resolve(true)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  deps.load.mockReturnValue(tokens)
+  logins.signIn(url)
+  cookies.resolve(true)
+  reply.resolve({ revoked: true })
+  await expect(result).resolves.toMatchObject({ connected: true, replaced: true, remoteConfirmed: phase === 'confirmation' })
 })

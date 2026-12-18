@@ -210,12 +210,12 @@ afterEach(() => {
 describe('useGatewayBoot primary request recovery', () => {
   it('does not re-mint after sign-out, including on focus', async () => {
     const fixture = mountBootWithRequesters({ onMint: async () => `${oauthConn.wsUrl}&desktop_login=primary` })
-    let end!: (id: string, paused: boolean) => void
+    let end!: (id: string) => void
     Object.assign(window.hermesDesktop, { onRemoteLogout: (callback: typeof end) => { end = callback } })
     await flushAsync()
     expect($gatewayState.get()).toBe('open')
     await act(async () => {
-      end('primary', true)
+      end('primary')
       await vi.advanceTimersByTimeAsync(5000)
       dispatchPairedTabWake()
       await vi.advanceTimersByTimeAsync(5000)

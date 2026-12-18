@@ -112,6 +112,7 @@ def parse_token_response(body: Any) -> dict:
     except (TypeError, ValueError):
         expires_at = 0
     return {"accessToken": access, "refreshToken": str(body.get("refresh_token") or ""),
+            **({"loginId": body["login_id"]} if body.get("login_id") else {}),
             "expiresAt": int(expires_at), "provider": str(body.get("provider") or ""),
             "userId": str(body.get("user_id") or "")}
 

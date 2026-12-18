@@ -57,7 +57,7 @@ import {
 } from './connection-registry'
 import { tightenSecretFileMode } from './hardening'
 import { NativeAuthChangedError } from './native-access-token'
-import { type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
+import { nativeLoginKey, type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
 import type { NativeTokenStoreIo } from './native-token-store'
 import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
@@ -609,6 +609,14 @@ const safeUrl = (url: unknown) => {
   }
 }
 
+function removeSelectedLogin(doc: TokensDoc, url: string, id: string | null) {
+  if (id) {
+    delete doc.tokens[id]
+    return
+  }
+  delete (doc.unbound[url] ? doc.unbound : doc.undecrypted)[url]
+}
+
 function replaceUrlTokens(doc: TokensDoc, url: string, id: string | null, next: NativeTokenSet | null) {
   delete doc.unbound[url]
   delete doc.undecrypted[url]
@@ -1018,7 +1026,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
 
     // Use the import lock order. Neither the watcher cache nor lastRead
     // describes the sign-in that started a network round trip.
-    function commitRefresh(url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) {
+    function commitRefresh(url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null, logout?: string) {
       return withStoreLockSync(file, registryOurs => withStoreLockSync(tokensFile, tokensOurs => {
         const registry = readDoc<StoreDoc>(file).doc
         const read = readDoc<TokensDoc>(tokensFile)
@@ -1039,14 +1047,21 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
           stored = JSON.parse(deps.decrypt(doc.undecrypted[url]))
         }
 
+        if (logout !== undefined && nativeLoginKey(stored) !== logout) {
+          return false
+        }
         if (
-          !sameJson(stored && parseStoredTokenSet(stored), expected && parseStoredTokenSet(expected)) ||
+          (logout === undefined && !sameJson(stored && parseStoredTokenSet(stored), expected && parseStoredTokenSet(expected))) ||
           (next && !matchesMachine(next, entry))
         ) {
           throw new NativeAuthChangedError()
         }
 
-        replaceUrlTokens(doc, url, id, next)
+        if (logout === undefined) {
+          replaceUrlTokens(doc, url, id, next)
+        } else {
+          removeSelectedLogin(doc, url, usable ? id : null)
+        }
         doc.revision += 1
         const ownsBoth = () => registryOurs() && tokensOurs()
 

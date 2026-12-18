@@ -1,4 +1,4 @@
-import type { NativeTokenSet } from './native-oauth'
+import { nativeLoginKey, type NativeTokenSet } from './native-oauth'
 
 export interface NativeAccessTokenOptions {
   forceRefresh?: boolean
@@ -21,7 +21,7 @@ export interface NativeAccessTokenCoordinatorDeps {
   bootstrapTokens?: (baseUrl: string) => Promise<NativeTokenSet | null>
   clearTokens: (baseUrl: string) => void
   /** Shared stores must compare the flight's original set under the writer lock. */
-  commitRefresh?: (baseUrl: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) => void
+  commitRefresh?: (baseUrl: string, expected: NativeTokenSet | null, next: NativeTokenSet | null, logout?: string) => void
   isRefreshAuthRejection: (error: unknown) => boolean
   /** An auth rejection the caller must see as itself rather than as "not signed in" (a Cloud
    *  machine's refused Nous login names its reason): cleared like any other, then thrown. */
@@ -178,9 +178,14 @@ export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordi
       beginExplicitAuthChange(baseUrl)
       deps.storeTokens(baseUrl, tokens)
     },
-    clearTokens: (rawBaseUrl: string) => {
+    clearTokens: (rawBaseUrl: string, logout?: string) => {
       const baseUrl = deps.normalizeBaseUrl(rawBaseUrl)
-      beginExplicitAuthChange(baseUrl)
+      if (logout === undefined || nativeLoginKey(deps.loadTokens(baseUrl)) === logout) {
+        beginExplicitAuthChange(baseUrl)
+      }
+      if (logout !== undefined) {
+        return deps.commitRefresh?.(baseUrl, null, null, logout)
+      }
       deps.clearTokens(baseUrl)
     }
   }

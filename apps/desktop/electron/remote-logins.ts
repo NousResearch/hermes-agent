@@ -2,26 +2,35 @@ import { randomUUID } from 'node:crypto'
 
 import { makeReauthRequiredError } from './backend-health'
 import { buildGatewayWsUrlWithTicket, normalizeRemoteBaseUrl } from './connection-config'
-import { nativeRefreshUrl, type NativeTokenSet } from './native-oauth'
+import { nativeLoginKey, nativeRefreshUrl, type NativeTokenSet } from './native-oauth'
 
-// One opaque generation per native store slot, independent of token rotation. Windows
-// remember the generation they dialed, not the current registry or Settings draft.
+// One instance per WebContents. A cache reload is not a sign-in in this window.
 export class RemoteLogins {
-  private readonly slots = new Map<string, string>()
-  private readonly paused = new Set<string>()
+  private readonly slots = new Map<string, { id: string; tokens: NativeTokenSet | null; ended: boolean }>()
 
-  constructor(private readonly ended: (event: { id: string; paused: boolean }) => void) {}
+  constructor(
+    private readonly closeChats: (id: string) => void,
+    private readonly cache: { load(url: string): NativeTokenSet | null }
+  ) {}
+
+  signIn(url: string, tokens = this.cache.load(url)) {
+    const slot = { id: randomUUID(), tokens, ended: false }
+    this.slots.set(normalizeRemoteBaseUrl(url), slot)
+    return slot
+  }
+
+  capture(url: string) {
+    return this.slots.get(normalizeRemoteBaseUrl(url)) ?? this.signIn(url)
+  }
 
   private current(url: string) {
-    const key = normalizeRemoteBaseUrl(url)
-    if (!this.slots.has(key)) {
-      this.slots.set(key, randomUUID())
-    }
-    const id = this.slots.get(key)
-    if (!id || this.paused.has(key)) {
+    const slot = this.capture(url)
+    const tokens = this.cache.load(normalizeRemoteBaseUrl(url))
+    if (slot.ended || nativeLoginKey(tokens) !== nativeLoginKey(slot.tokens)) {
       throw makeReauthRequiredError()
     }
-    return id
+    slot.tokens = tokens
+    return slot.id
   }
 
   async mint(url: string, issue: () => Promise<string>) {
@@ -38,66 +47,54 @@ export class RemoteLogins {
 
   async logout(baseUrl: string, deps: {
     cloud: (url: string) => boolean
-    load: (url: string) => NativeTokenSet | null
-    clear: (url: string) => void
+    clear: (url: string, login?: string) => void
     clearCookies: (url: string) => Promise<boolean>
     liveCookies: (url: string) => Promise<boolean>
-    post: Parameters<typeof endNativeLogin>[2]
+    post: (url: string, body: unknown, options: { timeoutMs: number }) => Promise<unknown>
   }) {
-    const cloud = deps.cloud(baseUrl)
-    const confirmed = !cloud && endNativeLogin(baseUrl, deps.load, deps.post)
-    // Also drop any native (RFC 8252) bearer tokens for this gateway so a
-    // logout clears BOTH auth shapes.
-    // Clear before awaiting cookie I/O: a pending login/refresh cannot restore
-    // logout, and a later login must not be erased when cookie clearing settles.
+    const key = normalizeRemoteBaseUrl(baseUrl)
+    const cloud = deps.cloud(key)
+    const slot = this.slots.get(key)
+    const tokens = slot?.tokens
+    let confirmed: Promise<boolean> | false = false
+    if (!cloud && slot) {
+      slot.ended = true
+      this.closeChats(slot.id)
+    }
     try {
-      if (!cloud) {
-        this.change(baseUrl, false)
+      if (!cloud && tokens?.loginId) {
+        const endpoint = new URL('logout', nativeRefreshUrl(key)).href
+        const body = { token: tokens.refreshToken || tokens.accessToken, access_token: tokens.accessToken, login_id: tokens.loginId }
+        confirmed = deps.post(endpoint, body, { timeoutMs: 5000 })
+          .then(result => (result as { revoked?: boolean })?.revoked === true, () => false)
       }
     } finally {
-      try {
-        deps.clear(baseUrl)
-      } finally {
-        await deps.clearCookies(baseUrl)
+      if (cloud || tokens) {
+        deps.clear(key, cloud ? undefined : nativeLoginKey(tokens))
+      }
+      if (cloud || (slot && !tokens)) {
+        await deps.clearCookies(key)
       }
     }
-    // Report against the SAME liveness notion the Settings indicator uses
-    // (AT-or-RT cookie, or a native token) so a logout that left any session
-    // behind is reflected as still-connected rather than silently signed-out.
-    const connected = (await deps.liveCookies(baseUrl)) || Boolean(deps.load(baseUrl))
-    return { ok: true, connected, remoteConfirmed: await confirmed }
-  }
-
-  change(url: string, connected: boolean) {
-    const key = normalizeRemoteBaseUrl(url)
-    const old = this.slots.get(key)
-    if (connected) {
-      this.paused.delete(key)
-      this.slots.set(key, randomUUID())
-    } else {
-      this.paused.add(key)
-    }
-    if (old) {
-      this.ended({ id: old, paused: !connected })
-    }
+    const remoteConfirmed = await confirmed
+    const cookies = await deps.liveCookies(key)
+    const saved = this.cache.load(key)
+    const connected = cookies || !!saved
+    const replaced = connected && !cloud && (this.slots.get(key) !== slot || Boolean(saved && nativeLoginKey(saved) !== nativeLoginKey(tokens)))
+    return { ok: true, connected, remoteConfirmed, replaced }
   }
 }
 
-async function endNativeLogin(
-  url: string,
-  load: (url: string) => NativeTokenSet | null,
-  post: (url: string, body: unknown, options: { timeoutMs: number }) => Promise<unknown>
-): Promise<boolean> {
-  try {
-    const tokens = load(url)
-    if (!tokens) {
-      return false
+interface Sender { send(channel: string, id: string): void }
+
+export function windowLogins(cache: { load(url: string): NativeTokenSet | null }) {
+  const windows = new WeakMap<Sender, RemoteLogins>()
+  return (sender: Sender) => {
+    let logins = windows.get(sender)
+    if (!logins) {
+      logins = new RemoteLogins(id => sender.send('hermes:remote-logout', id), cache)
+      windows.set(sender, logins)
     }
-    const endpoint = new URL('logout', nativeRefreshUrl(url)).href
-    const body = { token: tokens.refreshToken || tokens.accessToken, access_token: tokens.accessToken }
-    const result = await post(endpoint, body, { timeoutMs: 5000 })
-    return (result as { revoked?: boolean })?.revoked === true
-  } catch {
-    return false
+    return logins
   }
 }

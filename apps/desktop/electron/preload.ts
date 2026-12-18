@@ -31,16 +31,16 @@ const localSkin = ipcRenderer.sendSync('hermes:skin:local')
 const uiPreferencesSnapshot = ipcRenderer.sendSync('hermes:ui-preferences:snapshot')
 
 // Remember notifications even while the renderer is still booting with an old descriptor.
-const endedLogins = new Map<string, boolean>()
-const logoutListeners = new Set<(id: string, paused: boolean) => void>()
-ipcRenderer.on('hermes:remote-logout', (_event, { id, paused }) => {
-  endedLogins.set(id, paused)
-  logoutListeners.forEach(listener => listener(id, paused))
+const endedLogins = new Set<string>()
+const logoutListeners = new Set<(id: string) => void>()
+ipcRenderer.on('hermes:remote-logout', (_event, id) => {
+  endedLogins.add(id)
+  logoutListeners.forEach(listener => listener(id))
 })
 
 contextBridge.exposeInMainWorld('hermesDesktop', {
   onRemoteLogout: callback => {
-    endedLogins.forEach((paused, id) => callback(id, paused))
+    endedLogins.forEach(id => callback(id))
     logoutListeners.add(callback)
 
     return () => logoutListeners.delete(callback)

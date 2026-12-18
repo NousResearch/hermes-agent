@@ -23,6 +23,8 @@ from .hooks import (
 from .plugin import Plugin, ToolError, ToolParams
 from .services import (
     LlmService,
+    NavigationDecision,
+    PolicyService,
     RedactionService,
     SecretsService,
     Services,
@@ -39,7 +41,9 @@ __all__ = [
     "HookContext",
     "LlmService",
     "ModelOutput",
+    "NavigationDecision",
     "Plugin",
+    "PolicyService",
     "RedactionService",
     "SecretsService",
     "Services",

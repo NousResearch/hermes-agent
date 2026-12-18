@@ -8,18 +8,93 @@ from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote
 
 from hermes_cli.plugin_host_wire import PluginHostUnsupported
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_host_child import RemotePluginContext
     from hermes_cli.plugins_context import PluginContext
-    from hermes_sdk import Plugin, SessionService
+    from hermes_sdk import NavigationDecision, Plugin, SessionService
     from hermes_sdk.commands import CliCommand, Rpc, SlashCommand
     from hermes_sdk.providers import ContextEngine, Provider, ProviderProfile
     from hermes_sdk.plugin import Subscription, Tool
 
     _Registrar = PluginContext | RemotePluginContext
+
+
+class HostPolicy:
+    """Host-only operations. RPC carries plain decisions, never a matcher or config tree."""
+
+    def __init__(self, home: Callable[[], Path]) -> None:
+        self._home = home
+
+    def version(self) -> str:
+        from hermes_cli.version_info import get_version_info
+
+        return get_version_info().base_version
+
+    def is_managed(self, key: str) -> bool:
+        from hermes_cli.managed_scope import managed_config_keys
+
+        if not all(key.split(".")):
+            raise ValueError("Expected a dotted configuration key")
+        return any(
+            key == pin or key.startswith(pin + ".") or pin.startswith(key + ".")
+            for pin in managed_config_keys()
+        )
+
+    def redact_registered(self, text: str) -> str:
+        from agent.redact import redact_registered_vault_values
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        with _plugin_home_scope(self._home()):
+            return redact_registered_vault_values(text)
+
+    def cache_path(self, path: str) -> str:
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from terminal_backends.credential_files import to_agent_visible_cache_path
+
+        with _plugin_home_scope(self._home()):
+            return to_agent_visible_cache_path(path)
+
+    def check_navigation(self, url: str) -> "NavigationDecision":
+        from agent.redact import contains_secret_prefix
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from tools.website_policy import check_website_access
+        from utils.url_safety import is_always_blocked_url, normalize_url_for_request
+
+        target = normalize_url_for_request(url)
+        result: NavigationDecision = {
+            "url": None,
+            "error": None,
+            "host": None,
+            "rule": None,
+            "source": None,
+        }
+        if any(
+            contains_secret_prefix(s)
+            for s in (url, unquote(url), target, unquote(target))
+        ):
+            result["error"] = (
+                "Blocked: URL contains what appears to be an API key or token. "
+                "Secrets must not be sent in URLs."
+            )
+        elif is_always_blocked_url(target):
+            result["error"] = "Blocked: URL targets a cloud metadata endpoint"
+        else:
+            with _plugin_home_scope(self._home()):
+                denied = check_website_access(target)
+            if denied:
+                result.update(
+                    error=denied["message"],
+                    host=denied["host"],
+                    rule=denied["rule"],
+                    source=denied["source"],
+                )
+            else:
+                result["url"] = target
+        return result
 
 
 class _Settings:
@@ -47,6 +122,9 @@ class _Redaction:
 
     def redact(self, text: str) -> str:
         return self._ctx.redact_text(text, force=True)
+
+    def redact_registered(self, text: str) -> str:
+        return self._ctx.policy.redact_registered(text)
 
 
 class _Llm:
@@ -89,6 +167,7 @@ class _Activation:
             _Secrets(ctx),
             _Llm(ctx),
             _Redaction(ctx),
+            ctx.policy,
             lambda: Path(ctx.state.data_dir),
             _media_dir,
             ctx.has_provider,

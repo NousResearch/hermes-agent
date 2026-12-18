@@ -39,6 +39,7 @@ from hermes_cli.archive_safe import (
     make_targz,
     safe_extract_targz,
 )
+from hermes_cli.kanban_constants import task_path_segment
 
 ARCHIVE_FORMAT = "hermes-kanban-board"
 ARCHIVE_FORMAT_VERSION = 1
@@ -241,6 +242,30 @@ def _copy_archive_rows(conn: sqlite3.Connection) -> None:
             conn.execute(f"INSERT INTO main.{table} ({cols}) SELECT {cols} FROM archive.{table}")
 
 
+def _validate_imported_task_ids(conn: sqlite3.Connection) -> None:
+    """Validate copied task ids in ``main`` before any per-task path join."""
+    for row in conn.execute(
+        "SELECT id FROM main.tasks UNION SELECT task_id FROM main.task_attachments"
+    ).fetchall():
+        task_path_segment(row[0])
+
+
+def _stage_validated_db(staged_db: Path, staging: Path) -> Path:
+    """Copy archive rows into a private fresh database and validate task ids
+    before claiming any public board slug or directory."""
+    validated_db = staging / "validated.db"
+    kb.init_db(db_path=validated_db)
+    with kbc.connect_closing(db_path=validated_db) as conn:
+        conn.execute("ATTACH DATABASE ? AS archive", (str(staged_db),))
+        try:
+            with kb.write_txn(conn):
+                _copy_archive_rows(conn)
+                _validate_imported_task_ids(conn)
+        finally:
+            conn.execute("DETACH DATABASE archive")
+    return validated_db
+
+
 def _relocate_imported_rows(conn: sqlite3.Connection, slug: str) -> tuple[dict[str, int], list[str]]:
     """Fill an imported board from the attached ``archive`` DB and re-anchor
     its rows to this machine, in one transaction; returns ``(stats, warnings)``.
@@ -336,13 +361,14 @@ def import_board(
                 "cannot determine a board name from the archive — pass one "
                 "explicitly with --as <slug>"
             )
-        target = _available_slug(requested)
 
         staged_meta = _read_board_metadata(extracted / "board.json")
         # Bring the archive's schema up to this install's version, in staging,
         # so its rows can be copied across column by column.
         kb.init_db(db_path=staged_db)
+        validated_db = _stage_validated_db(staged_db, staging)
 
+        target = _available_slug(requested)
         board_root = kb.board_dir(target)
         if kb.kanban_db_path(board=target) != board_root / "kanban.db":
             raise ValueError("cannot import a new board while the database is pinned elsewhere")
@@ -367,7 +393,7 @@ def import_board(
         kb.init_db(board=target)
 
         with kbc.connect_closing(board=target) as conn:
-            conn.execute("ATTACH DATABASE ? AS archive", (str(staged_db),))
+            conn.execute("ATTACH DATABASE ? AS archive", (str(validated_db),))
             try:
                 stats, warnings = _relocate_imported_rows(conn, target)
             finally:

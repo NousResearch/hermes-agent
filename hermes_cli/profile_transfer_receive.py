@@ -86,10 +86,30 @@ def _taken(canon: str) -> NameTaken:
 
 def enabled_bots(home: Path) -> dict[str, str]:
     """``{platform id: label}`` for every messaging bot the gateway would start for the profile at
-    *home*: its own config loader (``load_gateway_config``), run in that profile's scope (its home,
-    its ``.env`` as the secret source, its plugins), so built-in platforms, platform plugins and
-    every env rule (tokens, ``env_enable_credentials``, legacy ``gateway.json``) count exactly as
-    the gateway counts them. Inbound endpoints (``api_server``, ``webhook`` ...) are not bots."""
+    *home* (:func:`_enabled_bots_here`), judged in a short-lived child process: loading the profile
+    imports its plugins (and may start a plugin host), none of which may outlive the judgment in
+    this dashboard, nor leave plugin platforms registered process-wide."""
+    import subprocess
+    import sys
+
+    from hermes_cli._startup_fast import project_root_str
+    root = project_root_str()
+    done = subprocess.run([sys.executable, "-m", "hermes_cli.profile_transfer_receive", "--enabled-bots", str(home)],
+                          cwd=root, capture_output=True, text=True, timeout=180, check=False)
+    lines = done.stdout.strip().splitlines()
+    if done.returncode != 0 or not lines:
+        raise ValueError(f"Could not read which messaging bots it runs: {(done.stderr or '').strip()[-300:]}")
+    found = json.loads(lines[-1])
+    if not isinstance(found, dict):
+        raise ValueError("Could not read which messaging bots it runs.")
+    return {str(pid): str(label) for pid, label in found.items()}
+
+
+def _enabled_bots_here(home: Path) -> dict[str, str]:
+    """:func:`enabled_bots` in this process: the gateway's own config loader (``load_gateway_config``)
+    in that profile's scope (its home, its ``.env`` as the secret source, its plugins), so built-in
+    platforms, platform plugins and every env rule (tokens, ``env_enable_credentials``, legacy
+    ``gateway.json``) count exactly as the gateway counts them. Inbound endpoints are not bots."""
     from agent.runtime_scope import bind_state, scope_for_profile
     from gateway.config import load_gateway_config
     from hermes_cli.backup_keep_host.messaging import _NOT_BOTS
@@ -389,3 +409,11 @@ def remove_profiles(created: list[dict[str, Any]], log: Log, run_id: str = "") -
             failed.append({"name": name, "error": str(exc)})
             log(f"Could not remove {name}: {exc}")
     return removed, failed
+
+
+if __name__ == "__main__":  # the child :func:`enabled_bots` runs: ``--enabled-bots <home>``
+    import sys as _sys
+    if len(_sys.argv) == 3 and _sys.argv[1] == "--enabled-bots":
+        print(json.dumps(_enabled_bots_here(Path(_sys.argv[2]))))
+    else:
+        raise SystemExit("usage: python -m hermes_cli.profile_transfer_receive --enabled-bots <home>")

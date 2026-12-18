@@ -561,3 +561,61 @@ def test_the_pack_leaves_out_the_names_the_cloud_provisions_itself(homes):
             env = packed.extractfile("default/.env").read().decode()
 
     assert "OPENROUTER_API_KEY=sk-or-here" in env and "NOUS_API_KEY" not in env
+
+
+def test_judging_the_bots_leaves_no_plugin_loaded_in_the_dashboard(tmp_path, monkeypatch):
+    """The loader runs in a short-lived child: the staged agent's plugin is never imported (nor its
+    platform registered, nor a plugin host started) in the receiving dashboard's own process."""
+    from hermes_cli.profile_transfer_receive import enabled_bots
+    root = tmp_path / "root"
+    staged = root / "profiles" / "staged"
+    (staged / "plugins" / "leakcheck").mkdir(parents=True)
+    (root / "config.yaml").write_text("model:\n  default: m\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    (staged / "plugins" / "leakcheck" / "plugin.yaml").write_text("name: leakcheck\nkind: platform\n", encoding="utf-8")
+    (staged / "plugins" / "leakcheck" / "__init__.py").write_text(
+        _BRIDGE_PLUGIN.replace("testbridge", "leakcheck").replace("TESTBRIDGE", "LEAKCHECK"), encoding="utf-8")
+    (staged / "config.yaml").write_text("plugins:\n  enabled: [leakcheck]\n", encoding="utf-8")
+    (staged / ".env").write_text("LEAKCHECK_TOKEN=secret\n", encoding="utf-8")
+
+    import sys
+
+    from gateway.config import Platform
+    from hermes_cli import plugins
+
+    assert "leakcheck" in enabled_bots(staged)
+    assert not [name for name in sys.modules if "leakcheck" in name]  # its code never ran here
+    assert "leakcheck" not in Platform._value2member_map_  # no process-wide platform member
+    assert not [home for home in plugins._plugin_managers_by_home if "staged" in str(home)]  # no manager kept
+
+
+def test_a_replay_resending_the_runs_own_upload_never_deletes_it(http, homes, monkeypatch):
+    """A retry resends the start with the SAME upload while the accepted run has not opened it yet:
+    the run's input is kept (only a different, redundant upload is deleted)."""
+    import threading
+
+    from hermes_cli.profile_transfer import pack_profiles
+    from hermes_cli.web_routers import transfer
+    release, seen = threading.Event(), []
+
+    def slow_run(home, action_id, path, wanted):
+        release.wait(30)
+        seen.append(path.is_file())
+        path.unlink(missing_ok=True)
+
+    monkeypatch.setattr(transfer, "_run_receive", slow_run)
+    homes.use(homes.source)
+    archive = homes.source / "backups" / "pack.tar"
+    pack_profiles(["beta"], archive)
+    homes.use(homes.target)
+    size, upload_id = _upload(http, archive)
+    body = {"size": size, "upload_id": upload_id, "request_key": "same-upload",
+            "profiles": [{"archive_root": "beta", "name": "beta"}]}
+    first = http.post("/api/ops/transfer/profiles", json=body).json()
+
+    replay = http.post("/api/ops/transfer/profiles", json=body).json()
+    release.set()
+    wait_until(lambda: seen, timeout=30, what="the run to open its upload")
+
+    assert replay["replayed"] is True and replay["action_id"] == first["action_id"]
+    assert seen == [True]

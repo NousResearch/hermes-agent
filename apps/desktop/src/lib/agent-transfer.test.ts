@@ -339,6 +339,10 @@ it('keeps the request key of a start whose replies were all lost: Undo knows the
         throw new Error('502: the reply was lost')
       }
     }
+    if (req.path === '/api/ops/transfer/pack') {
+      await backend.request(owner, req)
+      return { archive: '/home/u/.hermes/backups/b.zip', profiles: [{ name: 'coder', sign_ins: ['openai-codex'] }] }
+    }
     return backend.request(owner, req)
   })
   vi.useFakeTimers()
@@ -363,6 +367,10 @@ it('keeps the request key of a start whose replies were all lost: Undo knows the
     expect(retried).not.toContain('/api/ops/transfer/pack')
     expect(retried).not.toContain('/api/ops/transfer/chunk')
     expect(current().status.kind).toBe('done')
+    // The resumed run still lists the sign-ins to redo, from the first attempt's pack.
+    expect((current().status as { result: { signIns: Record<string, string[]> } }).result.signIns).toEqual({
+      coder: ['openai-codex']
+    })
   } finally {
     vi.unstubAllGlobals()
     vi.useRealTimers()

@@ -184,13 +184,21 @@ export async function runIdFor(requestKey: string): Promise<string> {
     .slice(0, 32)
 }
 
+/** One agent of a pack: its name here and the sign-ins that stay behind. */
+export interface PackedAgent {
+  name: string
+  sign_ins?: string[]
+}
+
 export interface AgentsTransferOptions {
   /** The run's id once the cloud machine accepted it: what Undo removes. */
   onAccepted?: (actionId: string) => void
   /** Before the start is sent: its request key and the run id it gets, kept so a retry after a
    *  lost reply reuses the key (the cloud machine answers with that run) and Undo finds the run
    *  by it (`runIdFor`). */
-  onPending?: (requestKey: string) => void
+  onPending?: (requestKey: string, packed: PackedAgent[]) => void
+  /** What the pending start's pack held (each agent's sign-ins left behind), for its resumed run. */
+  packed?: PackedAgent[]
   /** A key an earlier attempt sent and never heard back about. */
   requestKey?: string
   /** Honoured until the cloud machine accepts the run. */
@@ -207,14 +215,14 @@ export async function transferAgents(
   target: TransferEndpoint,
   choices: AgentChoice[],
   onProgress: (progress: TransferProgress) => void,
-  { onAccepted, onPending, requestKey, signal, timing = realTiming }: AgentsTransferOptions = {}
+  { onAccepted, onPending, packed, requestKey, signal, timing = realTiming }: AgentsTransferOptions = {}
 ): Promise<AgentsResult> {
   signal?.throwIfAborted()
   await cloudAgentNames(request, target)
   if (requestKey) {
     // A start sent before whose reply never came: if the machine has that run, follow it to its
     // end instead of packing and uploading everything again.
-    const resumed = await resumeRun(request, target, requestKey, choices, onProgress, onAccepted, timing)
+    const resumed = await resumeRun(request, target, requestKey, { choices, onAccepted, onProgress, packed, timing })
     if (resumed) {
       return resumed
     }
@@ -249,7 +257,7 @@ export async function transferAgents(
     upload_id: uploaded.uploadId
   }
   // A request key: a retry after a lost reply answers with the run it already started.
-  onPending?.(requestKey)
+  onPending?.(requestKey, pack.profiles)
   let started: { action_id: string } | undefined
   for (let attempt = 0; !started; attempt += 1) {
     try {
@@ -270,7 +278,7 @@ function agentsResult(
   actionId: string,
   done: RunStatus,
   choices: AgentChoice[],
-  packed: { name: string; sign_ins?: string[] }[]
+  packed: PackedAgent[]
 ): AgentsResult {
   const created = (done.result?.created ?? []).filter(row => !row.pending).map(row => row.name)
   const signIns: Record<string, string[]> = {}
@@ -296,10 +304,13 @@ async function resumeRun(
   request: TransferRequestFn,
   target: TransferEndpoint,
   requestKey: string,
-  choices: AgentChoice[],
-  onProgress: (progress: TransferProgress) => void,
-  onAccepted: ((actionId: string) => void) | undefined,
-  timing: TransferTiming
+  { choices, onAccepted, onProgress, packed = [], timing }: {
+    choices: AgentChoice[]
+    onAccepted?: (actionId: string) => void
+    onProgress: (progress: TransferProgress) => void
+    packed?: PackedAgent[]
+    timing: TransferTiming
+  }
 ): Promise<AgentsResult | undefined> {
   const actionId = await runIdFor(requestKey)
   try {
@@ -313,8 +324,8 @@ async function resumeRun(
   onAccepted?.(actionId)
   onProgress({ phase: 'restore' })
   const done = await waitForRun(request, target, actionId, line => onProgress({ line, phase: 'restore' }), timing)
-  // No pack was made for this attempt, so it has no sign-in list to show (the pack carries it).
-  return agentsResult(actionId, done, choices, [])
+  // The sign-ins left behind come from the pending start's own pack, kept with its key.
+  return agentsResult(actionId, done, choices, packed)
 }
 
 /** Remove exactly the agents the run `actionId` created on the cloud machine. A run the machine has

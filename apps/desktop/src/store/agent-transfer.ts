@@ -15,6 +15,7 @@ import {
 import {
   type AgentChoice,
   type AgentsResult,
+  type PackedAgent,
   runIdFor,
   transferAgents,
   undoAgentsTransfer
@@ -37,6 +38,8 @@ export interface RunsPoint {
   archive: string
   /** A start whose reply never came: a retry resends this key, so the machine answers with that run. */
   pendingKey?: string
+  /** The pending start's pack (sign-ins left behind), shown when its run is resumed. */
+  pendingPacked?: PackedAgent[]
   runs: string[]
   target: TransferEndpoint
 }
@@ -49,8 +52,15 @@ export function createRunLedger() {
   return {
     get: (agentId: string): RunsPoint | undefined => points.get(agentId),
     /** A start sent and not answered yet: its key, which a retry resends and Undo resolves. */
-    pending(agentId: string, requestKey: string, target: TransferEndpoint) {
-      points.set(agentId, { archive: '', runs: [], ...points.get(agentId), pendingKey: requestKey, target })
+    pending(agentId: string, requestKey: string, target: TransferEndpoint, packed: PackedAgent[] = []) {
+      points.set(agentId, {
+        archive: '',
+        runs: [],
+        ...points.get(agentId),
+        pendingKey: requestKey,
+        pendingPacked: packed,
+        target
+      })
     },
     /** A run the machine accepted. */
     record(agentId: string, runId: string, target: TransferEndpoint) {
@@ -58,7 +68,7 @@ export function createRunLedger() {
       if (!point.runs.includes(runId)) {
         point.runs.push(runId)
       }
-      points.set(agentId, { ...point, archive: point.runs[0], pendingKey: undefined })
+      points.set(agentId, { ...point, archive: point.runs[0], pendingKey: undefined, pendingPacked: undefined })
     }
   }
 }
@@ -319,7 +329,8 @@ async function run(flow: Flow, previous?: TransferStatus) {
       progress => publish(operation, { kind: 'working', progress }),
       {
         onAccepted: actionId => record(actionId),
-        onPending: requestKey => active() && points.pending(agent.id, requestKey, target),
+        onPending: (requestKey, packed) => active() && points.pending(agent.id, requestKey, target, packed),
+        packed: points.get(agent.id)?.pendingPacked,
         requestKey: points.get(agent.id)?.pendingKey,
         signal: controller.signal
       }

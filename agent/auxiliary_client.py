@@ -3530,8 +3530,7 @@ def _prepare_same_provider_retry(
     if extra_headers:
         retry_kwargs["extra_headers"] = dict(extra_headers)
     retry_kwargs = reapply_repairs(retry_kwargs, repairs)  # a stripped field stays stripped
-    if _is_anthropic_compat_endpoint(resolved_provider, retry_base):
-        retry_kwargs["messages"] = _convert_openai_images_to_anthropic(retry_kwargs["messages"])
+    _prepare_aux_media(retry_kwargs, request_provider, retry_base)
     return retry_client, retry_kwargs, request_provider
 
 
@@ -6227,6 +6226,11 @@ def _is_anthropic_compat_endpoint(provider: str, base_url: str) -> bool:
     return provider in _ANTHROPIC_COMPAT_PROVIDERS or "/anthropic" in (base_url or "").lower()
 
 
+def _prepare_aux_media(kwargs: dict, provider: str, base_url: str) -> None:
+    if _is_anthropic_compat_endpoint(provider, base_url):
+        kwargs["messages"] = _convert_openai_images_to_anthropic(kwargs["messages"])
+
+
 # OpenAI block type → (Anthropic block type, default media type for data: URLs). MiniMax's
 # Anthropic-compatible endpoint wants type="video" (not "video_url"/"input_video") with the same
 # ``source`` shape as "image".
@@ -7220,14 +7224,11 @@ def _prepare_aux_request(
         )
     _set_relay_auxiliary_route(request_provider, final_model, resolved_api_mode)
     _record_route_info(route_info, _fallback_provider_from_label(request_provider), final_model)
-    if async_mode:
-        base_info = str(getattr(client, "base_url", "") or "")
-    else:
-        base_info = str(getattr(client, "base_url", resolved_base_url) or "")
-        if task:
-            logger.info("Auxiliary %s: using %s (%s)%s",
-                         task, request_provider or "auto", final_model or "default",
-                         f" at {base_info}" if base_info and "openrouter" not in base_info else "")
+    base_info = str(getattr(client, "base_url", "" if async_mode else resolved_base_url) or "")
+    if task and not async_mode:
+        logger.info("Auxiliary %s: using %s (%s)%s",
+                    task, request_provider or "auto", final_model or "default",
+                    f" at {base_info}" if base_info and "openrouter" not in base_info else "")
     # Client's actual base_url so endpoint-specific temperature overrides work on
     # auto-detected routes (api.moonshot.ai vs api.kimi.com/coding).
     kwargs = _build_call_kwargs(
@@ -7239,8 +7240,7 @@ def _prepare_aux_request(
         kwargs["extra_headers"] = dict(extra_headers)
     # Convert image blocks for Anthropic-compatible endpoints (e.g. MiniMax)
     client_base = str(getattr(client, "base_url", "") or "")
-    if _is_anthropic_compat_endpoint(request_provider, client_base):
-        kwargs["messages"] = _convert_openai_images_to_anthropic(kwargs["messages"])
+    _prepare_aux_media(kwargs, request_provider, client_base)
     return _PreparedAuxRequest(
         client, final_model, kwargs, resolved_provider, request_provider, resolved_model,
         resolved_base_url, resolved_api_key, resolved_api_mode, effective_timeout,

@@ -230,6 +230,142 @@ def unique_parent_dirs(files: list[tuple[str, str]]) -> list[str]:
     return sorted({posixpath.dirname(remote) for _, remote in files})
 
 
+# Host-authored tool-result archive directories: uploaded for sandbox read-only access
+# (see ``tools/results.py`` and ``credential_files._CACHE_DIRS``), never authored remotely.
+# Excluding them avoids downloading gigabytes of archived outputs and prevents aged-out or
+# retired remote copies from resurrecting host files on sync-back.
+_SYNC_BACK_EXCLUDED_SUBDIRS = ("cache/pruned", "cache/spillover")
+
+
+def sync_back_tar_excludes(rel_base: str) -> str:
+    """Shell-quoted ``tar --exclude=...`` flags shared by remote sync-back downloads."""
+    base = rel_base.rstrip("/")
+    patterns = ("*.sock", *(f"{base}/{sub}" if base else sub for sub in _SYNC_BACK_EXCLUDED_SUBDIRS))
+    return " ".join(f"--exclude={shlex.quote(p)}" for p in patterns)
+
+
+@dataclass(frozen=True)
+class _SyncBackIndex:
+    """Precomputed lookup tables for one sync-back pass (avoids O(N*M) scans and resolve() calls)."""
+
+    by_remote_path: dict[str, SyncEntry]
+    writable_by_remote_dir: dict[str, tuple[int, SyncEntry]]
+    mapped_dirs: frozenset[Path]
+    resolved_mapped_dirs: dict[Path, Path]
+    upload_only_dirs: frozenset[Path]
+    resolved_parents: dict[str, Path]
+    parent_upload_only: dict[str, bool]
+
+
+def _is_under_any(path: Path, dirs: frozenset[Path]) -> bool:
+    return any(path.is_relative_to(d) for d in dirs)
+
+
+def _resolve_with_parent_cache(host_path: str, resolved_parents: dict[str, Path]) -> Path:
+    """Resolve *host_path* using a per-pass cache of resolved parent directories."""
+    if os.name == "nt":
+        return Path(_resolve_host_path_str(host_path))
+    expanded = os.path.expanduser(host_path)
+    parent_str, name = os.path.split(expanded)
+    if name in ("", ".", ".."):
+        return Path(_resolve_host_path_str(host_path))
+    parent_key = parent_str or "."
+    resolved_parent = resolved_parents.get(parent_key)
+    if resolved_parent is None:
+        resolved_parent = Path(_resolve_host_path_str(parent_key))
+        resolved_parents[parent_key] = resolved_parent
+    try:
+        if os.path.islink(expanded):
+            return Path(_resolve_host_path_str(host_path))
+    except OSError:
+        return Path(_resolve_host_path_str(host_path))
+    return resolved_parent / name
+
+
+def _parent_is_upload_only(
+    host_path: str, upload_only_dirs: frozenset[Path],
+    resolved_parents: dict[str, Path], parent_upload_only: dict[str, bool],
+) -> bool:
+    if not upload_only_dirs or os.name == "nt":
+        return False
+    expanded = os.path.expanduser(host_path)
+    parent_str, name = os.path.split(expanded)
+    if name in ("", ".", ".."):
+        return False
+    parent_key = parent_str or "."
+    cached = parent_upload_only.get(parent_key)
+    if cached is not None:
+        return cached
+    resolved_parent = resolved_parents.get(parent_key)
+    if resolved_parent is None:
+        resolved_parent = Path(_resolve_host_path_str(parent_key))
+        resolved_parents[parent_key] = resolved_parent
+    flag = _is_under_any(resolved_parent, upload_only_dirs)
+    parent_upload_only[parent_key] = flag
+    return flag
+
+
+def _build_sync_back_index(
+    file_mapping: list[SyncEntry], upload_only_host_paths: set[str], upload_only_dirs: frozenset[Path],
+) -> _SyncBackIndex:
+    """Build O(1)/O(depth) lookup tables once per sync-back pass."""
+    by_remote_path: dict[str, SyncEntry] = {}
+    writable_by_remote_dir: dict[str, tuple[int, SyncEntry]] = {}
+    mapped_dir_set: set[Path] = set()
+    resolved_parents: dict[str, Path] = {}
+    parent_upload_only: dict[str, bool] = {}
+    check_upload_only = bool(upload_only_host_paths or upload_only_dirs)
+    for idx, entry in enumerate(file_mapping):
+        by_remote_path.setdefault(entry.remote_path, entry)
+        if check_upload_only:
+            if _parent_is_upload_only(entry.host_path, upload_only_dirs, resolved_parents, parent_upload_only):
+                continue
+            resolved = _resolve_with_parent_cache(entry.host_path, resolved_parents)
+            if str(resolved) in upload_only_host_paths or (upload_only_dirs and _is_under_any(resolved, upload_only_dirs)):
+                continue
+        writable_by_remote_dir.setdefault(posixpath.dirname(entry.remote_path), (idx, entry))
+        mapped_dir_set.add(Path(entry.host_path).parent)
+    mapped_dirs = frozenset(mapped_dir_set)
+    resolved_mapped_dirs = {d: Path(_resolve_host_path_str(str(d))) for d in mapped_dirs}
+    return _SyncBackIndex(
+        by_remote_path, writable_by_remote_dir, mapped_dirs, resolved_mapped_dirs,
+        upload_only_dirs, resolved_parents, parent_upload_only)
+
+
+def _is_upload_only_indexed(host_path: str, upload_only_host_paths: set[str], index: _SyncBackIndex) -> bool:
+    if not upload_only_host_paths and not index.upload_only_dirs:
+        return False
+    if _parent_is_upload_only(host_path, index.upload_only_dirs, index.resolved_parents, index.parent_upload_only):
+        return True
+    resolved = _resolve_with_parent_cache(host_path, index.resolved_parents)
+    if str(resolved) in upload_only_host_paths:
+        return True
+    return bool(index.upload_only_dirs) and _is_under_any(resolved, index.upload_only_dirs)
+
+
+def _infer_host_path_indexed(
+    remote_path: str, writable_by_remote_dir: dict[str, tuple[int, SyncEntry]],
+) -> SyncEntry | None:
+    """O(depth) prefix lookup preserving file_mapping order for a new remote file."""
+    if not writable_by_remote_dir:
+        return None
+    best: tuple[int, str, SyncEntry] | None = None
+    idx = remote_path.find("/")
+    while idx != -1:
+        prefix = remote_path[:idx]
+        hit = writable_by_remote_dir.get(prefix)
+        if hit is not None and (best is None or hit[0] < best[0]):
+            best = (hit[0], prefix, hit[1])
+        idx = remote_path.find("/", idx + 1)
+    if best is None:
+        return None
+    _, remote_dir, entry = best
+    relative = remote_path[len(remote_dir) + 1:]
+    skill_path = (None if entry.skill_path is None
+                  else posixpath.join(posixpath.dirname(entry.skill_path), relative))
+    return SyncEntry(str(Path(entry.host_path).parent / relative), remote_path, skill_path)
+
+
 def _sha256_file(path: str) -> str:
     """Return hex SHA-256 digest of a file."""
     h = hashlib.sha256()
@@ -266,6 +402,7 @@ class FileSyncManager:
         self._synced_files: dict[str, tuple[int, int, int, int]] = {}  # remote_path -> file_signature
         self._pushed_hashes: dict[str, str] = {}  # remote_path -> sha256 hex digest
         self._upload_only_host_paths: set[str] = set()
+        self._sync_back_home: Path | None = None
         self._last_sync_time: float = 0.0  # monotonic; 0 ensures first sync runs
         self._sync_interval = sync_interval
 
@@ -275,7 +412,9 @@ class FileSyncManager:
         state is committed only if ALL operations succeed; on failure it rolls back so the
         next cycle retries everything. Skipped (returning normally) while the owning profile's
         config is unavailable: another profile's files are never uploaded in its place."""
-        with self._transaction_lock, self._owner_scope() as in_owner:
+        # teardown_in_progress: GC inside sync() must hand off instead of running another env's
+        # sync_back() inline while this thread holds _transaction_lock.
+        with teardown_in_progress(), self._transaction_lock, self._owner_scope() as in_owner:
             if in_owner:
                 self._skip_warned = False
                 self._sync_transaction(force=force)
@@ -392,9 +531,9 @@ class FileSyncManager:
         """Pull remote changes back to the host: download the remote ``.hermes/`` as a tar and
         apply only files whose SHA-256 differs from what was pushed. SIGINT is deferred until
         complete; concurrent gateway sandboxes are serialized via a file lock."""
-        # teardown_in_progress: a GC pass inside this sync-back hands another env's cleanup off
-        # instead of re-taking the .sync.lock flock this thread holds (#158591).
-        with self._transaction_lock, self._owner_scope(teardown=True), teardown_in_progress():
+        # teardown_in_progress: enter before locking or binding profile scope so any GC pass
+        # inside sync-back sees the teardown state (#158591).
+        with teardown_in_progress(), self._transaction_lock, self._owner_scope(teardown=True):
             # The home in effect (the owner's once bound): the same home get_files_fn maps into.
             self._sync_back_transaction(hermes_home=hermes_home or get_hermes_home())
 
@@ -409,22 +548,27 @@ class FileSyncManager:
             logger.debug("sync_back: no prior push state — skipping")
             return
 
-        lock_path = (hermes_home or get_hermes_home()) / ".sync.lock"
+        active_home = hermes_home or get_hermes_home()
+        lock_path = active_home / ".sync.lock"
         lock_path.parent.mkdir(parents=True, exist_ok=True)
+        prev_home = self._sync_back_home
+        self._sync_back_home = active_home
+        try:
+            last_exc: Exception | None = None
+            for attempt in range(_SYNC_BACK_MAX_RETRIES):
+                try:
+                    self._sync_back_once(lock_path)
+                    return
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt < _SYNC_BACK_MAX_RETRIES - 1:
+                        delay = _SYNC_BACK_BACKOFF[attempt]
+                        logger.warning("sync_back: attempt %d failed (%s), retrying in %ds", attempt + 1, exc, delay)
+                        _sleep(delay)
 
-        last_exc: Exception | None = None
-        for attempt in range(_SYNC_BACK_MAX_RETRIES):
-            try:
-                self._sync_back_once(lock_path)
-                return
-            except Exception as exc:
-                last_exc = exc
-                if attempt < _SYNC_BACK_MAX_RETRIES - 1:
-                    delay = _SYNC_BACK_BACKOFF[attempt]
-                    logger.warning("sync_back: attempt %d failed (%s), retrying in %ds", attempt + 1, exc, delay)
-                    _sleep(delay)
-
-        logger.warning("sync_back: all %d attempts failed: %s", _SYNC_BACK_MAX_RETRIES, last_exc)
+            logger.warning("sync_back: all %d attempts failed: %s", _SYNC_BACK_MAX_RETRIES, last_exc)
+        finally:
+            self._sync_back_home = prev_home
 
     def _sync_back_once(self, lock_path: Path) -> None:
         """Single sync-back attempt with SIGINT protection and file lock."""
@@ -474,25 +618,16 @@ class FileSyncManager:
         """Download, diff, and apply remote changes to host."""
         if self._bulk_download_fn is None:
             raise RuntimeError("_sync_back_impl called without bulk_download_fn")
-
-        # Cache file mapping once to avoid O(n*m) from repeated iteration
         try:
             file_mapping = self._current_files()
         except Exception:
             file_mapping = []
-
-        # A hard kill bypasses the finally below. Reclaim only old entries carrying our
-        # prefix before allocating another full-tree download.
         _cleanup_stale_sync_back_temp()
-
-        # mkstemp + close: NamedTemporaryFile keeps an exclusive handle on Windows, so the
-        # backend's open(dest, "wb") / write_bytes on the same path raised PermissionError.
+        # mkstemp + close: NamedTemporaryFile holds an exclusive handle on Windows.
         fd, tar_path = tempfile.mkstemp(prefix=_sync_back_temp_prefix(), suffix=".tar")
         os.close(fd)
         try:
             self._bulk_download_fn(Path(tar_path))
-
-            # A misbehaving sandbox could produce an arbitrarily large tar.
             try:
                 tar_size = os.path.getsize(tar_path)
             except OSError:
@@ -503,28 +638,24 @@ class FileSyncManager:
                     "sync_back: remote tar is %d bytes (cap %d, override with terminal.%s) — skipping extraction",
                     tar_size, max_bytes, _SYNC_BACK_MAX_BYTES_KEY)
                 return
-
             with tempfile.TemporaryDirectory(prefix=_sync_back_temp_prefix()) as staging:
                 with tarfile.open(tar_path) as tar:
                     tar.extractall(staging, members=_extractable_members(tar), filter="data")
-
                 upload_only = self._upload_only_host_paths | _credential_host_paths()
-                # Directories holding a mapped, writable host file: the only places a write may land.
-                mapped_dirs = frozenset(Path(entry.host_path).parent for entry in file_mapping
-                                        if not self._is_upload_only_host_path(entry.host_path, upload_only))
+                active_home = self._sync_back_home or get_hermes_home()
+                upload_only_dirs = frozenset(
+                    Path(_resolve_host_path_str(str(active_home / sub))) for sub in _SYNC_BACK_EXCLUDED_SUBDIRS)
+                index = _build_sync_back_index(file_mapping, upload_only, upload_only_dirs)
                 applied = 0
                 for dirpath, _dirnames, filenames in os.walk(staging):
                     for fname in filenames:
                         staged_file = os.path.join(dirpath, fname)
-                        # Hash and copy follow links: only a regular file's own bytes may reach the host.
                         if not stat.S_ISREG(os.lstat(staged_file).st_mode):
                             logger.debug("sync_back: skipping %s (not a regular file)", staged_file)
                             continue
-                        # Remote keys are POSIX; relpath uses host separators (backslashes on Windows).
                         remote_path = "/" + Path(os.path.relpath(staged_file, staging)).as_posix()
-                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only,
-                                                           mapped_dirs)
-
+                        applied += self._apply_staged_file(
+                            staged_file, remote_path, file_mapping, upload_only, index.mapped_dirs, index=index)
                 if applied:
                     logger.info("sync_back: applied %d changed file(s)", applied)
                 else:
@@ -537,17 +668,23 @@ class FileSyncManager:
 
     def _apply_staged_file(
         self, staged_file: str, remote_path: str, file_mapping: list[SyncEntry], upload_only_host_paths: set[str],
-        mapped_dirs: frozenset[Path],
+        mapped_dirs: frozenset[Path], *, index: _SyncBackIndex | None = None,
     ) -> int:
         """Copy one extracted remote file onto the host if it changed since push. Returns 1 if
-        applied, 0 if skipped (unchanged, unmapped, or an upload-only credential). A host file
-        modified since push is overwritten with the remote version (last-write-wins) with a warning."""
+        applied, 0 if skipped (unchanged, unmapped, or upload-only). A host file modified since
+        push is overwritten with the remote version (last-write-wins) with a warning."""
         pushed_hash = self._pushed_hashes.get(remote_path)
         if pushed_hash is not None and _sha256_file(staged_file) == pushed_hash:
             return 0  # unchanged from push
 
-        destination = (self._resolve_host_path(remote_path, file_mapping)
-                       or self._infer_host_path(remote_path, file_mapping, upload_only_host_paths=upload_only_host_paths))
+        if index is not None:
+            destination = (index.by_remote_path.get(remote_path)
+                           or _infer_host_path_indexed(remote_path, index.writable_by_remote_dir))
+            resolved_mapped_dirs = index.resolved_mapped_dirs
+        else:
+            destination = (self._resolve_host_path(remote_path, file_mapping)
+                           or self._infer_host_path(remote_path, file_mapping, upload_only_host_paths=upload_only_host_paths))
+            resolved_mapped_dirs = None
         if destination is None:
             logger.debug("sync_back: skipping %s (no host mapping)", remote_path)
             return 0
@@ -556,16 +693,16 @@ class FileSyncManager:
         if _is_pruned_skill_path(destination.skill_path):
             logger.debug("sync_back: skipping %s (a skill tree the upload prunes)", remote_path)
             return 0
-
-        if self._is_upload_only_host_path(host_path, upload_only_host_paths):
-            logger.debug("sync_back: skipping upload-only credential file %s", remote_path)
+        is_upload_only = (_is_upload_only_indexed(host_path, upload_only_host_paths, index)
+                          if index is not None
+                          else self._is_upload_only_host_path(host_path, upload_only_host_paths))
+        if is_upload_only:
+            logger.debug("sync_back: skipping upload-only file %s", remote_path)
             return 0
-
-        if not self._stays_in_mapped_dir(host_path, mapped_dirs):
+        if not self._stays_in_mapped_dir(host_path, mapped_dirs, resolved_mapped_dirs):
             logger.warning("sync_back: skipping %s (host path %s leaves its mapped directory)", remote_path, host_path)
             return 0
         if os.path.isdir(host_path):
-            # copy2 would write a child named after the staged file inside it, a path never checked.
             logger.warning("sync_back: skipping %s (host path %s is a directory)", remote_path, host_path)
             return 0
 
@@ -602,21 +739,29 @@ class FileSyncManager:
         return None
 
     @staticmethod
-    def _is_upload_only_host_path(host_path: str, upload_only_host_paths: set[str]) -> bool:
-        return _resolve_host_path_str(host_path) in upload_only_host_paths
+    def _is_upload_only_host_path(
+        host_path: str,
+        upload_only_host_paths: set[str],
+        upload_only_dirs: frozenset[Path] = frozenset(),
+    ) -> bool:
+        if not upload_only_host_paths and not upload_only_dirs:
+            return False
+        resolved = _resolve_host_path_str(host_path)
+        if resolved in upload_only_host_paths:
+            return True
+        return bool(upload_only_dirs) and _is_under_any(Path(resolved), upload_only_dirs)
 
     @staticmethod
-    def _stays_in_mapped_dir(host_path: str, mapped_dirs: frozenset[Path]) -> bool:
+    def _stays_in_mapped_dir(
+        host_path: str,
+        mapped_dirs: frozenset[Path],
+        resolved_mapped_dirs: dict[Path, Path] | None = None,
+    ) -> bool:
         """True when *host_path*, with ``..`` and every symlink resolved (a directory on the way or
-        the file itself), still lies under the *mapped_dirs* entry it sits in.
-
-        The upload walk never descends a symlinked directory or reads a symlinked file, so a link
-        under a mapped directory was never part of the synced tree: ``makedirs``/``copy2`` would
-        follow it and write wherever it points. The deepest mapped directory lexically containing
-        *host_path* is the anchor, resolved too, so a mapped tree that itself lives behind a link
-        still receives writes. Resolving (not ``is_symlink`` per component) also covers Windows
-        junctions.
-        """
+        the file itself), still lies under the *mapped_dirs* entry it sits in."""
         target = Path(host_path)
         anchor = next((parent for parent in target.parents if parent in mapped_dirs), None)
-        return anchor is not None and target.resolve().is_relative_to(anchor.resolve())
+        if anchor is None:
+            return False
+        resolved_anchor = resolved_mapped_dirs.get(anchor) if resolved_mapped_dirs is not None else None
+        return target.resolve().is_relative_to(resolved_anchor if resolved_anchor is not None else anchor.resolve())

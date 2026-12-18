@@ -108,6 +108,8 @@ class TestSSHBulkDownload:
         assert "tar cf -" in cmd_str
         assert "-C /" in cmd_str
         assert "home/testuser/.hermes" in cmd_str
+        assert "--exclude=home/testuser/.hermes/cache/pruned" in cmd_str
+        assert "--exclude=home/testuser/.hermes/cache/spillover" in cmd_str
         assert "ssh" in cmd_str
         assert "testuser@example.com" in cmd_str
 
@@ -204,8 +206,10 @@ class TestModalBulkDownload:
         assert args[1] == "-c"
         assert "tar cf -" in args[2]
         assert "-C / root/.hermes" in args[2]
-        # Live sockets cannot be archived; exclude them like the SSH backend.
+        # Live sockets and host-canonical archive dirs are excluded up front.
         assert "--exclude='*.sock'" in args[2]
+        assert "--exclude=root/.hermes/cache/pruned" in args[2]
+        assert "--exclude=root/.hermes/cache/spillover" in args[2]
 
 class TestModalCleanup:
     """Verify Modal cleanup() calls sync_back() before terminate."""
@@ -254,8 +258,10 @@ class TestDaytonaBulkDownload:
         assert env._sandbox.process.exec.call_count == 2
         tar_cmd = env._sandbox.process.exec.call_args_list[0][0][0]
         assert "tar cf" in tar_cmd
-        # Live sockets cannot be archived; exclude them like the SSH backend.
+        # Live sockets and host-canonical archive dirs are excluded up front.
         assert "--exclude='*.sock'" in tar_cmd
+        assert "--exclude=root/.hermes/cache/pruned" in tar_cmd
+        assert "--exclude=root/.hermes/cache/spillover" in tar_cmd
         # PID-suffixed temp path avoids collisions on sync_back retry
         assert "/tmp/.hermes_sync." in tar_cmd
         assert ".tar" in tar_cmd

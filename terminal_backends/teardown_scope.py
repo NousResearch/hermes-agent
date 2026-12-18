@@ -119,9 +119,13 @@ def owner_scope(env):
 def finalizer_must_hand_off(env) -> bool:
     """True when a finalizer must not run *env*'s cleanup on the current thread: an asyncio loop
     runs here (the gateway, the TUI and dashboard servers, the CLI's prompt loop), the thread is
-    inside a teardown (see :func:`teardown_in_progress`), or *env* belongs to another profile
-    (binding it would build that profile's state from an arbitrary allocation site)."""
-    if getattr(_TEARDOWN_STATE, "depth", 0) > 0 or asyncio._get_running_loop() is not None:
+    a non-main worker (tool executor, deadline runner, idle reaper — which may hold backend,
+    file-sync, or profile locks), the thread is inside a teardown or sync (see
+    :func:`teardown_in_progress`), or *env* belongs to another profile (binding it would build
+    that profile's state from an arbitrary allocation site)."""
+    if (getattr(_TEARDOWN_STATE, "depth", 0) > 0
+            or asyncio._get_running_loop() is not None
+            or threading.current_thread() is not threading.main_thread()):
         return True
     owner = getattr(env, "_owner_hermes_home", None)
     return owner is not None and Path(owner) != get_hermes_home()

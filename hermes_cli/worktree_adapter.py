@@ -114,7 +114,7 @@ def remove_workspace(path: str, settings: Optional[dict]) -> str:
     real = os.path.realpath(path)
     rec_file = _record_path(real)
     try:
-        record = json.loads(rec_file.read_text(encoding="utf-8"))
+        record = json.loads(rec_file.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         raise AdapterError(f"refusing to clean up {real}: Hermes did not create it") from None
     if record.get("path") != real:

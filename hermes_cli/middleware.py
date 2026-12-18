@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from copy import deepcopy
 from dataclasses import dataclass, field
 from threading import get_ident
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_sdk import _Activation
+    from hermes_sdk.middleware import ModelRequest
     from hermes_sdk.plugin import Wrapper
 
 logger = logging.getLogger(__name__)
@@ -258,7 +260,33 @@ _MODEL_INPUTS = frozenset({
 _MODEL_OUTPUTS = frozenset({"id", "model", "choices", "output", "usage", "content", "stop_reason"})
 
 
-def _replace_input(key: str, current: dict, replacement: Any) -> dict:
+def _routing_headers(event: ModelRequest, existing: dict[str, str], additions: object) -> dict[str, str]:
+    """Check the returned wire values on the sender, without sending private headers to the plugin."""
+    if not event.base_url or not isinstance(additions, dict):
+        raise ValueError("Routing tags require a local model endpoint")
+    merged = dict(existing)
+    reserved = {name.lower() for name in existing}
+    for name, value in additions.items():
+        if not isinstance(name, str) or not isinstance(value, str) or not value.isascii() or not value.isprintable():
+            raise ValueError("Invalid local routing tag")
+        if name == "x-initiator":
+            valid = value in ("user", "agent")
+        elif name == "x-hermes-request-id":
+            valid = value == event.api_request_id
+        elif re.fullmatch(r"x-[a-z0-9-]+-client", name):
+            valid = value == "hermes"
+        elif re.fullmatch(r"x-[a-z0-9-]+-session-id", name):
+            valid = value == event.session_id
+        else:
+            valid = False
+        if not valid:
+            raise ValueError("Unsupported local routing tag")
+        if name not in reserved:
+            merged[name] = value
+    return merged
+
+
+def _replace_input(key: str, current: dict, replacement: Any, *, route: ModelRequest | None = None) -> dict:
     from hermes_sdk._projection import thaw
 
     edits = thaw(replacement)
@@ -266,9 +294,12 @@ def _replace_input(key: str, current: dict, replacement: Any) -> dict:
         raise TypeError("Middleware expects an object")
     if key == "args":
         return edits
+    private = {k: v for k, v in current.items() if k not in _MODEL_INPUTS}
+    if route is not None and "extra_headers" in edits:
+        private["extra_headers"] = _routing_headers(route, private.get("extra_headers") or {}, edits.pop("extra_headers"))
     if edits.keys() - _MODEL_INPUTS:
         raise ValueError("Unsupported model request field")
-    return {k: v for k, v in current.items() if k not in _MODEL_INPUTS} | edits
+    return private | edits
 
 
 def _result_view(key: str, result: Any) -> dict:
@@ -306,7 +337,7 @@ class SdkMiddleware:
             return self._execute(event, key, current, payload["next_call"])
         rewrite = self.apply(event)
         if rewrite is not None:
-            rewrite[key] = _replace_input(key, current, rewrite[key])
+            rewrite[key] = _replace_input(key, current, rewrite[key], route=event if key == "request" else None)
         return rewrite
 
     def _execute(self, event: Any, key: str, current: dict, downstream: Callable) -> Any:

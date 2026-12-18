@@ -8,6 +8,7 @@ from inspect import get_annotations
 from math import isfinite
 from types import MappingProxyType, UnionType
 from typing import Literal, NewType, TypeAlias, Union, get_args, get_origin
+from urllib.parse import urlsplit
 
 Json: TypeAlias = (
     bool | int | float | str | None | tuple["Json", ...] | Mapping[str, "Json"]
@@ -178,7 +179,31 @@ def freeze_event(event):
         object.__setattr__(event, field.name, value)
 
 
+def local_model_url(value: object) -> str | None:
+    """Limit route recognition to local HTTP endpoints, never remote provider URLs."""
+    if not isinstance(value, str):
+        return None
+    try:
+        url = urlsplit(value)
+        if url.scheme not in ("http", "https") or url.username is not None:
+            return None
+        if url.hostname not in {
+            "127.0.0.1",
+            "::1",
+            "localhost",
+            "host.openshell.internal",
+        }:
+            return None
+        host = "[::1]" if url.hostname == "::1" else url.hostname
+        port = f":{url.port}" if url.port is not None else ""
+    except ValueError:
+        return None
+    return f"{url.scheme}://{host}{port}{url.path}"
+
+
 def _project_field(kind, key, raw):
+    if key == "base_url":
+        return local_model_url(raw)
     if key == "assistant_message":
         return _assistant(raw)
     if key == "result" and kind == "DispatchTick":

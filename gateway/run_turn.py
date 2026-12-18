@@ -142,7 +142,7 @@ def hygiene_no_commit_reason(agent) -> str:
 from gateway.run_turn_prepare import GatewayTurnPrepareMixin
 from gateway.run_background import GatewayBackgroundMixin
 from gateway.run_turn_hygiene import GatewayTurnHygieneMixin
-from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
+from gateway.run_turn_persistence import GatewayTurnPersistenceMixin, reply_for_author
 
 
 class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayTurnHygieneMixin, GatewayTurnPersistenceMixin):
@@ -249,9 +249,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure = (
                 self._hmwa_classify_turn_failure(agent_result, history, session_entry)
             )
-            # Retry guidance answers the chain's terminal sender, not the opener (#137027).
-            if agent_failed_early and not is_context_overflow_failure and automatic_notices_allowed(
-                    agent_result.get("queued_terminal_source", source)):
+            if agent_failed_early and not is_context_overflow_failure and automatic_notices_allowed(agent_result.get("queued_terminal_source", source)):
                 response = self._hmwa_add_failed_turn_notice(response, self._hmwa_failed_turn_notice(agent_result))
             response, session_entry = await self._hmwa_compression_exhaustion_reset(
                 agent_result, response, session_entry, session_key, source, event=event,
@@ -1486,17 +1484,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 logger.debug("Stream consumer wait before queued message failed: %s", e)
         # Delivery uses the finalized task result (empty/failure normalization), not raw ``result``.
         _delivery_result = response if isinstance(response, dict) else (result or {})
-        first_response = _delivery_result.get("final_response", "")
-        # This reply answers the ORIGINAL author (``turn_ctx.source``), not the queued next sender: a bot
-        # gets no runtime copy, a human gets the same localized empty-turn notice as a final reply.
-        if runtime_copy_withheld(turn_ctx.source, _delivery_result, first_response):
-            first_response = ""
+        first_response = reply_for_author(turn_ctx.source, _delivery_result, _delivery_result.get("final_response", ""))
         _already_streamed = self._run_agent_stream_confirmed_final_delivery(
-            _sc, first_response, previewed=bool(_delivery_result.get("response_previewed")),
+            _sc, _delivery_result.get("final_response", ""), previewed=bool(_delivery_result.get("response_previewed")),
         )
-        if first_response and automatic_notices_allowed(turn_ctx.source):
-            from gateway.run_turn_persistence import _present_empty_turn
-            first_response = _present_empty_turn(_delivery_result, first_response)
         # Same silence predicate as the normal path, else this branch leaks the literal marker.
         _silent = False
         if self._is_intentional_silence(_delivery_result, first_response):
@@ -1776,9 +1767,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         if not isinstance(response, dict) or response.get("failed") or finite_turn_required() is True:
             return
         _final = response.get("final_response") or ""
-        # The final's author is the queued chain's terminal sender when there is one (#137027).
-        _is_empty_sentinel = not _final or runtime_copy_withheld(
-            response.get("queued_terminal_source", source), response, _final) or _final == "(empty)"
+        _is_empty_sentinel = not _final or _final == "(empty)" or runtime_copy_withheld(response.get("queued_terminal_source", source), response, _final)
         # response_previewed: only suppress if that EXACT text was delivered, not unrelated commentary.
         # Unrelated commentary/progress must not be mistaken for the final response (#14238).
         _previewed = bool(response.get("response_previewed"))

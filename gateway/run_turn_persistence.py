@@ -1012,6 +1012,16 @@ class GatewayTurnPersistenceMixin:
         self._pop_post_delivery_callback(self._delivery_adapter_for(source), _quick_key, run_generation)
 
 
+def reply_for_author(source, agent_result, text: str) -> str:
+    """The queued first reply as its ORIGINAL author (``source``, never the queued next sender) gets it:
+    nothing for a bot when it is runtime copy (#137027), the same localized empty-turn notice as a final
+    reply for a human. The failed-turn guidance and the streamed reconcile follow the chain's terminal
+    sender (``queued_terminal_source``) instead, since that is whose message the final text answers."""
+    if runtime_copy_withheld(source, agent_result, text):
+        return ""
+    return _present_empty_turn(agent_result, text) if text and automatic_notices_allowed(source) else text
+
+
 def _present_empty_turn(agent_result, response: str) -> str:
     """Chat notice for a turn that ended without a final answer; any other text passes through.
 

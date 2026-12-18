@@ -58,6 +58,7 @@ from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
 from session_rules import turns as _turns
+from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
 from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
@@ -447,25 +448,6 @@ def stamp_db_persisted_markers(messages: list[dict[str, Any]]) -> None:
             msg[_DB_PERSISTED_MARKER] = True
 
 
-def _is_checkpoint_item(item: Any) -> bool:
-    return isinstance(item, dict) and item.get("type") == "compaction"
-
-
-def _newest_checkpoint_carrier(messages: list[dict[str, Any]], key: str) -> int:
-    """Index of the last assistant message carrying a ``type: "compaction"`` item under *key*, or -1.
-    Transcript-side mirror of ``native_compaction.prune_pre_checkpoint_items``' newest-run-wins rule:
-    the wire builder drops every checkpoint before the last one, so this is the only carrier whose
-    checkpoint can still reach a request."""
-    for i in range(len(messages) - 1, -1, -1):
-        msg = messages[i]
-        if not isinstance(msg, dict) or msg.get("role") != "assistant":
-            continue
-        items = msg.get(key)
-        if isinstance(items, list) and any(_is_checkpoint_item(item) for item in items):
-            return i
-    return -1
-
-
 def _set_sidecar(msg: dict[str, Any], key: str, kept: list[Any]) -> None:
     """Filter items, never leave an empty sidecar behind."""
     if kept:
@@ -482,7 +464,7 @@ def drop_shadowed_checkpoints(
     ``prune_pre_checkpoint_items`` rebuilds each request around the newest checkpoint run and the replay
     gate drops checkpoints wholesale once native compaction is ineligible. Non-checkpoint items stay.
     In place; returns the indices rewritten."""
-    newest = _newest_checkpoint_carrier(messages, key)
+    newest = newest_checkpoint_carrier(messages, key)
     stop = newest if before is None else min(newest, before)
     rewritten: list[int] = []
     for i in range(max(stop, 0)):
@@ -490,9 +472,10 @@ def drop_shadowed_checkpoints(
         if not isinstance(msg, dict) or msg.get("role") != "assistant":
             continue
         items = msg.get(key)
-        if not isinstance(items, list) or not any(_is_checkpoint_item(item) for item in items):
+        kept = without_checkpoints(items)
+        if kept is None:
             continue
-        _set_sidecar(msg, key, [item for item in items if not _is_checkpoint_item(item)])
+        _set_sidecar(msg, key, kept)
         rewritten.append(i)
     return rewritten
 

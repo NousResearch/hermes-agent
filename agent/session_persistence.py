@@ -10,9 +10,10 @@ from contextlib import nullcontext
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.context_compressor import (
-    COMPRESSED_SUMMARY_METADATA_KEY, _DB_PERSISTED_MARKER, ContextCompressor, _newest_checkpoint_carrier,
+    COMPRESSED_SUMMARY_METADATA_KEY, _DB_PERSISTED_MARKER, ContextCompressor,
     _strip_persistence_markers, drop_shadowed_checkpoints,
 )
+from session_rules.checkpoints import newest_checkpoint_carrier
 from session_rules.turns import user_originated_turn_view, sanitize_context
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 
@@ -414,7 +415,7 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
         if (uid := message_uid_or_none(msg)) is not None:
             issued.add(uid)
             pending.discard(uid)
-    if _newest_checkpoint_carrier(batch_msgs, "codex_reasoning_items") >= 0:
+    if newest_checkpoint_carrier(batch_msgs, "codex_reasoning_items") >= 0:
         # The insert already rewrote the older rows (SessionDB._drop_shadowed_checkpoint_rows); mirror it on
         # the live transcript so forks/compaction built from memory carry one checkpoint too. Markers stay:
         # the rows are durable exactly as the dicts now read.

@@ -55,26 +55,6 @@ def stamp_message_uid(msg: MutableMapping[str, Any]) -> str:
 ABSORBED_ROW_IDS = "_absorbed_row_ids"
 
 
-# Checkpoint carriers, as agent.context_compressor finds them.
-def _is_checkpoint_item(item: Any) -> bool:
-    return isinstance(item, dict) and item.get("type") == "compaction"
-
-
-def _newest_checkpoint_carrier(messages: list[dict[str, Any]], key: str) -> int:
-    """Index of the last assistant message carrying a ``type: "compaction"`` item under *key*, or -1.
-    Transcript-side mirror of ``native_compaction.prune_pre_checkpoint_items``' newest-run-wins rule:
-    the wire builder drops every checkpoint before the last one, so this is the only carrier whose
-    checkpoint can still reach a request."""
-    for i in range(len(messages) - 1, -1, -1):
-        msg = messages[i]
-        if not isinstance(msg, dict) or msg.get("role") != "assistant":
-            continue
-        items = msg.get(key)
-        if isinstance(items, list) and any(_is_checkpoint_item(item) for item in items):
-            return i
-    return -1
-
-
 # Lone surrogates, as agent.message_sanitization replaces them.
 _SURROGATE_RE = re.compile(r'[\ud800-\udfff]')
 

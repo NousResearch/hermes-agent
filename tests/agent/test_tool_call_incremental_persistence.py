@@ -1494,7 +1494,8 @@ def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("answer_on_retry", [False, True])
-def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeypatch, answer_on_retry):
+@pytest.mark.parametrize("first, last", [("A", "B"), ("A", " "), (" ", "B")])
+def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeypatch, answer_on_retry, first, last):
     # The commit prunes the request's checkpoint A once answer B lands; the retry still carries A.
     from agent.turn_context import _stage_turn_user_message
 
@@ -1514,9 +1515,9 @@ def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeyp
     user, _ = _stage_turn_user_message(agent, "go", None, None, None, None, None)
     call = {"id": "c1", "type": "function", "function": {"name": "nope", "arguments": "{}"}}
     messages = [user, {"role": "assistant", "content": None, "tool_calls": [call],
-                       "codex_reasoning_items": [reasoning, checkpoint("A")]},
+                       "codex_reasoning_items": [reasoning, checkpoint(first)]},
                 make_tool_result_message("nope", "Unknown tool", "c1")]
-    answer = {"role": "assistant", "content": "done", "codex_reasoning_items": [checkpoint("B")]}
+    answer = {"role": "assistant", "content": "done", "codex_reasoning_items": [checkpoint(last)]}
     if not answer_on_retry:
         messages.append(answer)
     with monkeypatch.context() as scoped:
@@ -1528,7 +1529,7 @@ def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeyp
     assert [row["role"] for row in transcript_rows(db, sid)] == ["user", "assistant", "tool", "assistant"]
     saved = _durable_messages(tmp_path / "state.db", sid)
     assert [msg.get("codex_reasoning_items") for msg in saved if msg["role"] == "assistant"] == [
-        [reasoning], [checkpoint("B")]]
+        [reasoning] if last.strip() else [reasoning, checkpoint(first)], [checkpoint(last)]]
 
 
 def _checkpoint(tag):

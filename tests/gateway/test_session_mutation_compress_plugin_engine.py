@@ -51,15 +51,49 @@ def register(ctx):
     ctx.register_context_engine(RecordingEngine())
 '''
 
+# A plugin engine may extend the built-in compressor instead of the bare ABC; it is still the
+# plugin's engine, not the native one.
+SUBCLASS_ENGINE = '''
+import json, os
+from agent.context_compressor import ContextCompressor
+
+def _record(event, **fields):
+    with open(os.environ["ENGINE_LOG"], "a") as log:
+        log.write(json.dumps({"event": event, **fields}) + "\\n")
+
+class RecordingCompressor(ContextCompressor):
+    @property
+    def name(self):
+        return "recording_engine"
+
+    def compress(self, messages, current_tokens=None, focus_topic=None, force=False, memory_context=""):
+        _record("compress", count=len(messages), focus_topic=focus_topic, force=force)
+        return [messages[0], {"role": "assistant", "content": "ENGINE_SUMMARY"}, *messages[-2:]]
+
+    def on_session_start(self, session_id, **kwargs):
+        _record("start", session_id=session_id, boundary_reason=kwargs.get("boundary_reason"),
+                old_session_id=kwargs.get("old_session_id"))
+
+    def on_session_end(self, session_id, messages):
+        _record("end", session_id=session_id)
+
+    def clone_for_agent(self):
+        return RecordingCompressor(model="", quiet_mode=True)
+
+def register(ctx):
+    ctx.register_context_engine(RecordingCompressor(model="", quiet_mode=True))
+'''
+
 
 @pytest.mark.parametrize('resident', [True, False], ids=['resident-agent', 'cold-session'])
-def test_manual_compress_uses_configured_plugin_engine(tmp_path, resident):
+@pytest.mark.parametrize('plugin', [ENGINE, SUBCLASS_ENGINE], ids=['context-engine', 'compressor-subclass'])
+def test_manual_compress_uses_configured_plugin_engine(tmp_path, plugin, resident):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
     user.mkdir()
     (home / 'plugins' / 'recording_engine').mkdir(parents=True)
-    (home / 'plugins' / 'recording_engine' / '__init__.py').write_text(ENGINE)
+    (home / 'plugins' / 'recording_engine' / '__init__.py').write_text(plugin)
     log = tmp_path / 'engine.jsonl'
     peer = ThreadingHTTPServer(('127.0.0.1', 0), SummaryModel)
     peer.requests = []
@@ -127,6 +161,8 @@ def test_manual_compress_uses_configured_plugin_engine(tmp_path, resident):
     boundary = [e for e in events if e['event'] == 'start' and e['boundary_reason'] == 'compression']
     assert boundary == [{'event': 'start', 'session_id': result['target_session_id'],
                          'boundary_reason': 'compression', 'old_session_id': result['previous_target_session_id']}]
+    if not resident:  # the engine built for this one compression is ended, not leaked
+        assert {'event': 'end', 'session_id': result['target_session_id']} in events[events.index(compresses[-1]):]
 
 
 @pytest.mark.parametrize('resident_mode', [True, False], ids=['resident-agent', 'cold-session'])

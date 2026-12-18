@@ -1098,15 +1098,27 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
   }
 }
 
+// Cold same-name installs have no imported id. Never revoke a different row's grants.
+function diskGrantId(record: DiskPlugin) {
+  const id = record.id ?? record.origin
+  const owner = $pluginRecords.get()[id]
+
+  return owner?.file === record.file ? id : null
+}
+
 /** Forget a disk entry whose folder is gone: unload its registration, drop
  *  its inventory rows and its preview-script grants, stop its file watch. */
 function retireDiskPlugin(file: string, record: DiskPlugin): void {
+  if (disk.get(file) !== record) {
+    return
+  }
+  const grantId = diskGrantId(record)
   const row = diskRow(file)
   if (row) {
     unloadRuntimePlugin(row.id)
     dropPlugin(row.id)
-    if (record.id === row.id) {
-      forgetPluginPreviewAccess(record.id)
+    if (grantId) {
+      forgetPluginPreviewAccess(grantId)
     }
   }
 
@@ -1145,6 +1157,7 @@ export async function uninstallDiskPlugin(
     return { ok: false, error: 'this Hermes Desktop build cannot remove desktop plugins — delete the folder by hand' }
   }
 
+  const grantId = diskGrantId(record)
   const result = await remove({ name: record.origin })
 
   if (!result?.ok) {
@@ -1156,9 +1169,9 @@ export async function uninstallDiskPlugin(
   // A reinstall under the same id must ask for its folders again (ctx.files).
   // A revoke that fails is reported: the plugin's row is gone, so the user
   // could not revoke it there any more.
-  if (record.id) {
+  if (grantId) {
     try {
-      await window.hermesDesktop?.pluginFiles?.revoke(record.id)
+      await window.hermesDesktop?.pluginFiles?.revoke(grantId)
     } catch (error) {
       return {
         ok: false,

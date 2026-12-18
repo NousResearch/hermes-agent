@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesReadDirResult } from '@/global'
+import { grantPreviewScript, hasPreviewScriptGrant } from '@/store/plugin-preview-grants'
 
 import {
   $pluginDecisions,
@@ -433,5 +434,42 @@ describe('disk plugins that are off', () => {
     await discoverRuntimePlugins()
     expect($pluginRecords.get().ruby).toMatchObject({ kind: 'bundled', status: 'disabled' })
     expect(Object.keys($pluginRecords.get())).toHaveLength(2)
+  })
+
+  it.each([false, true])('clears cold same-name grants on uninstall (watcher first: %s)', async watcher => {
+    const revoke = vi.fn()
+    Object.assign(window.hermesDesktop!, { pluginFiles: { revoke } })
+    grantPreviewScript('pear', 'https://example.com')
+    $pluginDecisions.set({ pear: false })
+    const folders: Folders = { pear: { 'plugin.js': countingPlugin('pear') } }
+    stubDisk(folders)
+    await discoverRuntimePlugins()
+    expect(evaluated('pear')).toBe(0)
+    await uninstallDiskPlugin('pear', async () => {
+      delete folders.pear
+      if (watcher) {
+        await discoverRuntimePlugins()
+      }
+
+      return { ok: true }
+    })
+    expect(revoke.mock.calls).toEqual([['pear']])
+    expect(hasPreviewScriptGrant('pear', 'https://example.com')).toBe(false)
+  })
+
+  it('removing a cold namesake leaves the loaded export and its grants alone', async () => {
+    const revoke = vi.fn()
+    Object.assign(window.hermesDesktop!, { pluginFiles: { revoke } })
+    grantPreviewScript('peach', 'https://example.com')
+    $pluginDecisions.set({ peach: false })
+    stubDisk({ peach: { 'plugin.js': countingPlugin('cold') }, yellow: { 'plugin.js': countingPlugin('peach') } })
+    await discoverRuntimePlugins()
+    const row = Object.values($pluginRecords.get()).find(record => record.folder === 'peach')!
+    const remove = vi.fn(async () => ({ ok: true }))
+    await uninstallDiskPlugin(row.id, remove)
+    expect(remove).toHaveBeenCalledWith({ name: 'peach' })
+    expect($pluginRecords.get().peach.status).toBe('loaded')
+    expect(hasPreviewScriptGrant('peach', 'https://example.com')).toBe(true)
+    expect(revoke).not.toHaveBeenCalled()
   })
 })

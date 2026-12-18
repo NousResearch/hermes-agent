@@ -741,6 +741,13 @@ def test_review_requested_wakes_the_origin_session(tmp_path, monkeypatch):
         "the worker's handoff must ride the wake turn like it does for "
         "`completed`, otherwise the woken reviewer has to re-read the board"
     )
+    # Role clarity: the woken session is the ORIGIN chat, not the reviewer.
+    # The real review is a separate dispatcher-spawned reviewer run; without
+    # this note the woken chat mistakes itself for the reviewer.
+    assert "NOT the reviewer" in wake
+    assert "sdlc-review" in wake
+    assert "not a request to decompose" in wake.lower()
+    assert "do not recreate" in wake.lower()
 
 
 def test_block_loop_detected_wakes_the_origin_session(tmp_path, monkeypatch):

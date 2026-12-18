@@ -618,6 +618,11 @@ class _KanbanNotification:
             synth += "\n" + t("gateway.kanban.wake.handoff", summary=self.wake_handoff)
         if self.wake_review_detail:
             synth += "\n" + t("gateway.kanban.wake.review_detail", reason=self.wake_review_detail)
+        # The woken session is the ORIGIN chat; the review itself is a
+        # separate dispatcher-spawned reviewer run. Say so, or the woken
+        # chat mistakes itself for the reviewer and duplicates the run.
+        if "review_requested" in self.wake_kinds:
+            synth += "\n" + t("gateway.kanban.wake.review_requested_role")
         self.synth = synth + "\n\n" + t("gateway.kanban.wake.guidance")
 
     def _log_woke(self) -> None:

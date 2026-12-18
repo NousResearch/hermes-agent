@@ -10,6 +10,13 @@ import hermes_dir_acl
 from hermes_cli import update_windows_acl as maint
 
 
+@pytest.fixture(autouse=True)
+def _full_token(monkeypatch):
+    """These contracts are a UAC-elevated (Full token) session's. A Default token (UAC off, the
+    built-in Administrator) skips the repair (#143124 ruling), and some runners have one."""
+    monkeypatch.setattr(hermes_dir_acl, "process_elevation_type", lambda: 2)
+
+
 def _fake_elevated(monkeypatch, tmp_path, elevated=True):
     granted, runs = [], []
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))

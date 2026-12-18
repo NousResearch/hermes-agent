@@ -96,10 +96,11 @@ sign-in click opens at most one window.
 - **Terminal expiry**: if the refresh token is dead (expired / revoked /
   reuse-detected), the app clears its stored tokens and prompts a fresh
   sign-in.
-- **Sign out** clears the saved tokens and legacy cookie for that machine. Every Desktop
-  window using that login closes its chats and stops reconnecting until you sign in again.
-  A gateway running the updated Webapp sign-in gate also ends that native login, including
-  renewed tokens and open connections. Other logins stay active. If the gateway is offline,
+- **Sign out** closes the selected login’s chats in this Desktop window and prevents
+  reconnects until you sign in again here. It removes the saved native login only if it
+  still matches, or clears the session cookie for a cookie-only login. Desktop does not
+  close chats in other windows. The updated gateway ends the named native login,
+  including renewed tokens and open connections. Other logins stay active. If the gateway is offline,
   older, or lacks a login record from before the update, Desktop reports that it could not
   confirm remote sign-out. You don't need to sign in again just to upgrade.
 

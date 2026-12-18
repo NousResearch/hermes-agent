@@ -42,7 +42,12 @@ export interface NativePkcePair {
   method: 'S256'
 }
 
+// Only for comparisons in the main process. Unlinked credentials have no stable login ID.
+export const nativeLoginKey = (tokens?: NativeTokenSet | null) =>
+  tokens?.loginId ? `login:${tokens.loginId}` : tokens ? `legacy:${tokens.accessToken}` : ''
+
 export interface NativeTokenSet {
+  loginId?: string
   accessToken: string
   refreshToken: string
   expiresAt: number
@@ -246,6 +251,7 @@ export function parseTokenResponse(body: any): NativeTokenSet {
   return {
     accessToken,
     refreshToken: String(body?.refresh_token || ''),
+    ...(body?.login_id && { loginId: String(body.login_id) }),
     expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
     provider: DESKTOP_RESERVED_PROVIDERS.has(provider) ? '' : provider,
     userId: String(body?.user_id || '')
@@ -271,6 +277,7 @@ export function parseStoredTokenSet(body: any): NativeTokenSet {
   return {
     accessToken,
     refreshToken: String(body?.refreshToken || ''),
+    ...(body?.loginId && { loginId: String(body.loginId) }),
     expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
     provider: String(body?.provider || ''),
     userId: String(body?.userId || ''),

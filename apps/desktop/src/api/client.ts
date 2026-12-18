@@ -150,7 +150,7 @@ export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launche
 export const reachesOtherMachine = (target: GatewayDialTarget) => target.mode === 'remote' && !target.launcher
 
 // Shared by the primary and pool. Keep ended generations fenced even after a fresh login.
-const endedLogins = new Map<string, boolean>()
+const endedLogins = new Set<string>()
 const remoteChats = new Map<HermesGateway, string>()
 let stopWatchingLogouts: (() => void) | undefined
 
@@ -158,7 +158,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private loginId = ''
 
   get signedOut(): boolean {
-    return endedLogins.get(this.loginId) === true
+    return endedLogins.has(this.loginId)
   }
 
   private canonical = false
@@ -574,8 +574,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const params = new URL(wsUrl).searchParams
     this.loginId = params.get('desktop_login') ?? ''
     if (this.loginId) {
-      stopWatchingLogouts ??= window.hermesDesktop?.onRemoteLogout?.((id, paused) => {
-        endedLogins.set(id, paused)
+      stopWatchingLogouts ??= window.hermesDesktop?.onRemoteLogout?.(id => {
+        endedLogins.add(id)
         for (const [chat, login] of remoteChats) {
           if (login === id) {
             chat.close()

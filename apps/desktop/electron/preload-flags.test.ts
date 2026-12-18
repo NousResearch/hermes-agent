@@ -36,18 +36,16 @@ it('forwards full renderer error lines through the exposed bridge', async (): Pr
   expect(host.send).toHaveBeenCalledExactlyOnceWith('hermes:logs:renderer-line', line)
 })
 
-it('delivers sign-out that preceded renderer startup and the subsequent sign-in', async () => {
+it('delivers a window sign-out that preceded renderer startup', async () => {
   await import('./preload')
   const listener = host.on.mock.calls.find(([channel]) => channel === 'hermes:remote-logout')![1]
   const bridge = host.exposeInMainWorld.mock.calls.find(([name]) => name === 'hermesDesktop')![1]
   const observe = vi.fn()
 
-  listener({}, { id: 'one', paused: true })
+  listener({}, 'one')
   const stop = bridge.onRemoteLogout(observe)
-  expect(observe).toHaveBeenCalledWith('one', true)
-  listener({}, { id: 'one', paused: false })
-  expect(observe).toHaveBeenLastCalledWith('one', false)
+  expect(observe).toHaveBeenCalledWith('one')
   stop()
-  listener({}, { id: 'two', paused: true })
-  expect(observe).toHaveBeenCalledTimes(2)
+  listener({}, 'two')
+  expect(observe).toHaveBeenCalledTimes(1)
 })

@@ -23,9 +23,9 @@ it('closes every chat for the signed-out login and rejects a late dial until a f
       this.dispatchEvent(new CloseEvent('close'))
     }
   }
-  const listeners = new Set<(login: string, paused: boolean) => void>()
+  const listeners = new Set<(login: string) => void>()
   const original = window.hermesDesktop
-  const onRemoteLogout = (callback: (login: string, paused: boolean) => void) => {
+  const onRemoteLogout = (callback: (login: string) => void) => {
     listeners.add(callback)
     return () => listeners.delete(callback)
   }
@@ -36,16 +36,12 @@ it('closes every chat for the signed-out login and rejects a late dial until a f
   try {
     await Promise.all(clients.map((client, i) => client.connect(url + (i === 2 ? 'other' : 'first'))))
     for (const callback of listeners) {
-      callback('first', true)
+      callback('first')
     }
     expect(sockets.map(socket => socket.readyState)).toEqual([3, 3, 1])
     await expect(clients[0].connect(url + 'first')).rejects.toMatchObject({ needsOauthLogin: true })
     expect(sockets).toHaveLength(3)
     expect(clients.map(client => client.signedOut)).toEqual([true, true, false])
-    for (const callback of listeners) {
-      callback('first', false)
-    }
-    expect(clients[0].signedOut).toBe(false)
     await expect(new HermesGateway().connect(url + 'first')).rejects.toMatchObject({ needsOauthLogin: true })
     await clients[0].connect(url + 'next')
     expect(sockets).toHaveLength(4)

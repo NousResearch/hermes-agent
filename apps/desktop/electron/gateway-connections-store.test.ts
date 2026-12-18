@@ -50,8 +50,10 @@ import {
   withStoreLockSync
 } from './gateway-connections-store'
 import { createNativeAccessTokenCoordinator, NativeAuthChangedError } from './native-access-token'
+import { parseTokenResponse } from './native-oauth'
 import { createNativeTokenCache, loadNativeTokenSet, persistNativeTokenSet } from './native-token-store'
 import { parseAgentTokenResponse } from './portal-oauth'
+import { RemoteLogins } from './remote-logins'
 
 // Desktop (this module) and the Webapp's Python server (hermes_cli/gateway_connections.py)
 // keep ONE saved-gateways list. Existing Desktop users must keep everything on the move.
@@ -124,6 +126,97 @@ const hand = {
   id: 'hand', kind: 'remote', label: 'Hand', url: 'https://hand.example', authMode: 'oauth',
   cloudAccountId: link.accountId, cloudMachineId: link.machineId
 }
+
+test.each(['replacement', 'replacement reloaded', 'rotation', 'contention', 'failed save', 'failed save then reload'])('cached sign-out: %s', async mode => {
+  const { dir, root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const { url } = hand
+  writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
+  const desktop = createNativeTokenCache(store.nativeTokenIo(), u => u)
+  const coordinator = createNativeAccessTokenCoordinator({
+    loadTokens: desktop.load, clearTokens: desktop.clear, storeTokens: desktop.store,
+    commitRefresh: desktop.commitRefresh, normalizeBaseUrl: u => u, tokenNeedsRefresh: () => false,
+    isRefreshAuthRejection: () => false, refreshTokens: async (_, tokens) => tokens
+  })
+  const events: string[] = []
+  const logins = new RemoteLogins(event => events.push(event), desktop)
+  const id = () => new URL(logins.dial(url, 'test')).searchParams.get('desktop_login')
+  const disk = () => loadNativeTokenSet(url, store.nativeTokenIo())?.accessToken
+  const web = (name: string, hold = false) => promisify(execFile)(python, ['-c', `
+from hermes_cli import gateway_connections as store, gateway_connections_oauth as oauth
+from contextlib import contextmanager
+import os, pathlib, time
+original = store._locked
+@contextmanager
+def locked(file):
+    with original(file) as owns:
+        (pathlib.Path(os.environ['HOME']) / 'ready').touch()
+        time.sleep(0.5)
+        yield owns
+${hold ? 'store._locked = locked' : ''}
+oauth._store_tokens('hand', '${url}', ${JSON.stringify({ ...tokenSet(name), loginId: `native:${name}` })})`], {
+    env: { HERMES_HOME: root, HOME: dir, PATH: process.env.PATH, PYTHONPATH: repo }
+  })
+  if (mode.startsWith('failed save')) {
+    id()
+    await web('older')
+    desktop.forgetMemory()
+    logins.signIn(url)
+    id()
+  }
+  const rename = fs.renameSync
+  const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (mode.startsWith('failed save') && to === store.tokensFile) {
+      throw new Error('test rename failure')
+    }
+    rename(from, to)
+  })
+  try {
+    coordinator.storeTokens(url, parseTokenResponse({ access_token: 'A', refresh_token: 'rt-A', login_id: 'native:A' }))
+    logins.signIn(url)
+  } finally {
+    spy.mockRestore()
+  }
+  const first = id()
+  const writer = mode === 'contention' ? web('B', true) : null
+  if (writer) {
+    await vi.waitFor(() => assert.ok(fs.existsSync(path.join(dir, 'ready'))), { timeout: 4000 })
+  } else if (mode.startsWith('replacement')) {
+    await web('B')
+    if (mode === 'replacement reloaded') {
+      desktop.forgetMemory()
+      assert.equal(desktop.load(url)?.loginId, 'native:B')
+    }
+  } else if (mode === 'rotation') {
+    desktop.store(url, { ...tokenSet('rotated'), loginId: 'native:A' })
+  }
+  if (mode === 'failed save then reload') {
+    desktop.forgetMemory()
+    assert.equal(desktop.load(url)?.accessToken, 'older')
+  }
+  const reply = Promise.withResolvers<{ revoked: boolean }>()
+  const post = vi.fn((_url: string, _body: unknown) => reply.promise)
+  const logout = () => logins.logout(url, {
+    clear: coordinator.clearTokens, cloud: () => false, post,
+    clearCookies: async () => true, liveCookies: async () => false
+  })
+  const one = logout()
+  reply.resolve({ revoked: true })
+  await writer
+  const result = await one
+  assert.deepEqual(post.mock.calls.map(call => call[1]), [{ token: 'rt-A', access_token: 'A', login_id: 'native:A' }])
+  assert.deepEqual(events, [first])
+  assert.equal(result.remoteConfirmed, true)
+  const expected = mode.startsWith('failed save') ? 'older' : mode === 'rotation' ? undefined : 'B'
+  assert.equal(disk(), expected)
+  assert.equal(result.connected, Boolean(expected))
+  desktop.forgetMemory()
+  assert.throws(id)
+  desktop.store(url, { ...tokenSet('fresh'), loginId: 'native:fresh' })
+  logins.signIn(url)
+  assert.notEqual(id(), first)
+}, 10000)
+
 const machinePass = () =>
   parseAgentTokenResponse({ access_token: 'fixture', expires_in: 900 }, 'm1', Math.floor(Date.now() / 1000))
 

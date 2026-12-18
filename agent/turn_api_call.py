@@ -145,6 +145,8 @@ def perform_api_call(
         )
         from hermes_cli.middleware import LocalReply
 
+        # A held call ends the turn: remember why, so the result says it did not run.
+        agent._turn_held_reply = response if isinstance(response, LocalReply) else None
         if isinstance(response, LocalReply):  # middleware ended the call without the provider
             response = agent._get_transport().local_reply(response.text, str(agent.model or ""))
     finally:

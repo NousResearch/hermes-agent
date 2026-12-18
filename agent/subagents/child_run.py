@@ -730,6 +730,15 @@ def _build_result_entry(
             status = exit_reason = "timeout"
             interrupt_note = (f"Subagent stopped making progress — no activity for {stale_after:g}s "
                               "(heartbeat stale threshold); it was stopped.")
+    elif result.get("held_reason"):
+        # Middleware held the child's LAST call locally (spend limit, review hold): the final text is the hold
+        # notice, never "completed". Earlier calls may have done real work: keep its last assistant text as the
+        # summary (the tool trace keeps the rest) and the notice as the error.
+        status, exit_reason = "failed", "held"
+        from session_rules.turns import flatten_message_text
+        held_text = summary.strip()
+        summary = next((t for m in reversed(result.get("messages") or []) if m.get("role") == "assistant"
+                        and (t := flatten_message_text(m.get("content")).strip()) not in ("", held_text)), "")
     elif result.get("failed") or result.get("error"):
         # The loop returns the error text as final_response, which would otherwise read as "completed". Never report a
         # provider rejection as "max_iterations" — that is only truthful for real budget exhaustion.
@@ -775,7 +784,11 @@ def _build_result_entry(
     _route = _route_report(child)
     if _route is not None:
         entry["route"] = _route
-    if status == "failed":
+    if exit_reason == "held":
+        entry["error"], entry["held_reason"] = held_text, result["held_reason"]
+        # The held attempt never reached the provider: count only the calls sent before it.
+        entry["api_calls"] = max(0, int(entry["api_calls"] or 0) - 1)
+    elif status == "failed":
         entry["error"] = result.get("error", "Subagent did not produce a response.")
         # Classified reason from the child loop (e.g. "rate_limit", "billing")
         # lets the parent tell a quota wall from a task error without parsing prose.

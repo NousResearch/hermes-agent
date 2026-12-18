@@ -212,6 +212,23 @@ def _failure_recovery_lines(r: dict) -> list[str]:
     return []
 
 
+def _held_lines(r: dict) -> list[str]:
+    """A child whose last call middleware held locally (``exit_reason='held'``): the hold notice, plus the
+    work it did before the hold (its last assistant text; the tool trace counts its tool calls). Whether a
+    re-dispatch is held again depends on the limit at that time, so the line says how to check, not that it
+    will be."""
+    tools, summary = len(r.get("tool_trace") or []), str(r.get("summary") or "").strip()
+    before = (f"before the hold it made {r.get('api_calls') or 0} model call(s) and {tools} tool call(s)"
+              if (r.get("api_calls") or tools or summary) else "no work was done before the hold")
+    lines = [f"Held locally before its last model call was sent (held_reason={r.get('held_reason') or 'held'}); "
+             f"{before}. {str(r.get('error') or '').strip()}",
+             "A re-dispatch is checked against the limit again when it runs; tell the user, or re-dispatch only "
+             "once the limit leaves room."]
+    if summary:
+        lines += ["Output before the hold:", summary]
+    return lines
+
+
 def _auto_resume_lines(r: dict) -> list[str]:
     """A mixed unit's line for a child ``delegation.auto_resume`` will continue (``auto_resume``); a give-up's
     terminal failure carries its own reason in ``error``."""
@@ -261,7 +278,8 @@ def _format_task_failure_notice(evt: dict, deleg_id: str) -> str:
         "The batch's consolidated results will still arrive when the last sibling finishes; this is an early "
         "warning so you can re-dispatch or investigate now instead of then.",
         f"Task: {goal}" if goal else "",
-        f"Status: {r.get('status', '?')}   Duration: {r.get('duration_seconds', '?')}s" + (f"\nError: {err}" if err else ""),
+        f"Status: {r.get('status', '?')}   Duration: {r.get('duration_seconds', '?')}s"
+        + (f"\n{_held_lines(r)[0]}" if r.get("held_reason") else f"\nError: {err}" if err else ""),
     ]
     if r.get("live_transcript"):
         lines.append(f"Live transcript: {r['live_transcript']}")
@@ -321,7 +339,9 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
                   + (f", {r['duration_seconds']}s" if r.get("duration_seconds") is not None else "")
                   + (", TRUNCATED: hit max_iterations — work may be incomplete" if r_truncated else ""))
         lines += ["", header + ") ---"]
-        if r_status in _DONE and r_summary:
+        if r.get("held_reason"):
+            lines += _held_lines(r)
+        elif r_status in _DONE and r_summary:
             if r_truncated:
                 lines.append(_TRUNCATED_SUMMARY_NOTE)
             lines.append(r_summary)
@@ -382,7 +402,9 @@ def _format_async_delegation(evt: dict) -> str:
         + f"   Duration: {evt.get('duration_seconds', '?')}s"
         + (" [TRUNCATED: hit max_iterations — work may be incomplete]" if truncated else ""),
         "--- RESULT ---"]
-    if status in _DONE and summary:
+    if evt.get("held_reason"):
+        lines += _held_lines(evt)
+    elif status in _DONE and summary:
         if truncated:
             lines.append(_TRUNCATED_SUMMARY_NOTE)
         lines.append(summary)

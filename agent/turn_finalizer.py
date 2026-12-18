@@ -681,6 +681,13 @@ def _settle_leftover_steer(agent, result) -> bool:
     return user_stop
 
 
+def _held_fields(agent: Any) -> dict[str, str]:
+    """``held_reason`` when middleware held the turn's last call (``LocalReply``): the final text is
+    then a hold notice, not model output, and the provider never ran."""
+    held = getattr(agent, "_turn_held_reply", None)
+    return {} if held is None else {"held_reason": held.reason or "held"}
+
+
 def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
@@ -889,6 +896,7 @@ def finalize_turn(
             (getattr(agent, "request_overrides", {}) or {}).get("extra_body") or {}
         ).get("service_tier"),
         "session_id": agent.session_id,
+        **_held_fields(agent),
     }
     if agent._tool_guardrail_halt_decision is not None:
         result["guardrail"] = agent._tool_guardrail_halt_decision.to_metadata()

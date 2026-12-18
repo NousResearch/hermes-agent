@@ -8,7 +8,6 @@ start-POST -> {job_id} -> GET poll with byte progress.
 
 from __future__ import annotations
 
-import asyncio
 import collections
 import contextlib
 import json
@@ -40,6 +39,8 @@ from hermes_cli.local_runtime import (
 )
 from agent.memory_provider import spawn_context_thread
 from pm.downloader import Download, DownloadPaused, Source
+from pm.filesystem import lock_path
+from utils import atomic_write_text
 
 from hermes_cli.local_runtime.endpoint import _state_endpoint, child_query
 from hermes_cli.local_runtime.gguf import SPLIT_PART_RE, split_parts
@@ -62,7 +63,7 @@ _DOWNLOAD_PHASES = frozenset({"starting", "installing-runtime", "downloading-run
 # enough that the number tracks what the link is doing NOW.
 _RATE_WINDOW = 8.0
 _RATE_MIN_ELAPSED = 0.5  # below this a two-sample slope is noise, not a rate
-_SERVER_START_FAILED = "The local server could not start — check the runtime is installed"
+_SERVER_START_FAILED = "The local server could not start — check the local runtime logs"
 
 
 class RuntimeInstallBody(BaseModel):
@@ -190,6 +191,7 @@ def _record_rate(job: dict[str, Any], done: int) -> None:
 
 def _job_view(job: dict[str, Any]) -> dict[str, Any]:
     out = dict(job)
+    out.pop("_stop_generation", None)
     running = _RUNNING.get(job["job_id"], {})
     pause = running.get("pause")
     out["pause_requested"] = bool(pause is not None and pause.is_set() and out["status"] == "running")
@@ -289,10 +291,16 @@ def _spawn_job(job: dict[str, Any], name: str, body: Callable[[], None], *, fail
 
 
 # ── runtime / router plumbing ────────────────────────────────
-def _refresh_runtime(skip_msg: str) -> None:
+def _refresh_runtime(skip_msg: str, profile: Optional[str] = None) -> None:
     """Bounce a running router so it rescans the models dir (it only scans at spawn).
     Never raises — the file operation already succeeded."""
-    _quiet(bootstrap.refresh_local_runtime, None, debug=skip_msg)
+    def refresh() -> None:
+        # A resumed download may finish on a different request's worker.
+        # Stop must not land between the refresh's shutdown and forced restart.
+        with _config_profile_scope(profile), _server_control():
+            bootstrap.refresh_local_runtime()
+
+    _quiet(refresh, None, debug=skip_msg)
 
 
 def _router_request(endpoint: dict[str, Any], path: str, *, timeout: float, payload: dict | None = None) -> Any:
@@ -363,6 +371,8 @@ def _start_local_server(config: dict, fail_detail: str):
     """Force-start the local server; raise ``fail_detail`` when neither we nor another process ended up serving."""
     sup = bootstrap.ensure_local_runtime(config, force=True)
     if sup is None and _state_endpoint() is None:
+        if hint := binaries.missing_engine_hint(config):
+            raise binaries.BinaryResolutionError(hint)
         raise RuntimeError(fail_detail)
     return sup
 
@@ -546,7 +556,12 @@ def _active_llamacpp_model_id() -> str | None:
 
 
 @router.get("/api/local-models/status")
-def local_models_status():
+def local_models_status(profile: Optional[str] = None):
+    with _config_profile_scope(profile):
+        return _local_models_status()
+
+
+def _local_models_status():
     """Cheap, immediate: config state + installed runtime + staged models + supervisor state (GPU facts live
     in /hardware). Sync def on purpose: blocking urlopen/scans run in the threadpool."""
     section = _runtime_section()
@@ -598,9 +613,11 @@ def _nvidia_smi_facts() -> dict:
 
 
 @router.get("/api/local-models/hardware")
-def local_models_hardware():
+def local_models_hardware(profile: Optional[str] = None):
     """The budget as plain facts, polled by the pane and statusbar. Sync def: shells out to nvidia-smi — threadpool."""
-    budget = hardware.probe_budget()
+    # The device is shared, but a profile pinned to CPU budgets against RAM.
+    with _config_profile_scope(profile):
+        budget = hardware.probe_budget()
     ram_total, ram_avail = hardware._ram_bytes()
     out = {
         "uma": budget.uma, "vram_total_bytes": budget.total_device_bytes, "vram_usable_bytes": budget.usable_vram_bytes,
@@ -679,7 +696,12 @@ def _catalog_row(entry, budget, recommended, recommended_reason, staged_ids) -> 
 
 
 @router.get("/api/local-models/catalog")
-def local_models_catalog():
+def local_models_catalog(profile: Optional[str] = None):
+    with _config_profile_scope(profile):
+        return _local_models_catalog()
+
+
+def _local_models_catalog():
     """Every entry answers up front: how big is the download, will it fit, what context/speed shape will I
     get. The row advertises the BEST build for this machine (highest quality fully on GPU at the 64K floor;
     else the smallest that works, spilled and priced). No entry is hidden; unaffordable models show WHY.
@@ -724,22 +746,67 @@ def _install_engine_job(job: dict[str, Any], backend: str):
     )
 
 
+@contextlib.contextmanager
+def _server_control():
+    # CLI and Desktop can race in separate processes. Serialize the decision through
+    # supervisor publication, never the download or a wait under the config lock.
+    fd = lock_path(supervisor.state_path().with_suffix(".control.lock"), timeout=130, create_dir=True)
+    if fd is None:
+        raise RuntimeError("The local server is still changing state. Try again in a moment.")
+    try:
+        yield
+    finally:
+        os.close(fd)
+
+
+def _stop_generation() -> str:
+    # The server is shared across profiles and processes; enabled is profile-local.
+    try:
+        return supervisor.state_path().with_suffix(".stop").read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return ""
+
+
+@_server_control()
+def _resume_after_install(job: dict[str, Any], engine: binaries.Engine) -> None:
+    # An upgrade can remove the bundled engine but leave the user's setup intact.
+    # Re-read their intent after the download; never turn a stopped runtime back on.
+    config = config_mod.load_config_readonly()
+    section = config.get("local_runtime") or {}
+    if job["_stop_generation"] != _stop_generation() or not section.get("enabled") or not bootstrap.staged_models():
+        return
+    if bootstrap.get_supervisor() is not None or _state_endpoint() is not None:
+        return
+    if binaries.installed_engine(section.get("backend") or "auto") != engine:
+        return
+    _step(job, "starting-server", "Starting the local server")
+    if bootstrap.ensure_local_runtime(config) is None and _state_endpoint() is None:
+        raise RuntimeError("The runtime is installed, but the local server could not start. Try Turn on in Local models.")
+
+
 @router.post("/api/local-models/runtime/install")
 def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str] = None):
-    tag, backend = _runtime_target(body.backend)
+    # One snapshot covers preflight, pause/resume and the CLI's subsequent activation.
+    with _http_error(502):
+        stop_generation = _stop_generation()
+    with _config_profile_scope(profile):
+        # Match status: auto may already serve a fallback, not the preferred build we're installing.
+        requested = body.backend or _runtime_section().get("backend") or "auto"
+        tag, backend = _runtime_target(requested)
+        previous = binaries.installed_engine(requested)
+
     job = _job("runtime-install", f"llama.cpp {tag} ({backend})")
+    job["_stop_generation"] = stop_generation
     owed = {"restart": False}  # survives a pause: resume runs this job's ``run`` again
 
-    def run():
-        with _config_profile_scope(profile):
-            previous = binaries.installed_engine(backend)
-            engine = _install_engine_job(job, backend)
-            drafts = _missing_drafts(engine.tag)
-            if drafts:
-                before, owed["restart"] = owed["restart"], True  # the restart is what loads them
-                _step(job, "downloading", "Downloading draft models that speed up generation")
-                if not _download_optional(job, drafts) and len(_missing_drafts(engine.tag)) == len(drafts):
-                    owed["restart"] = before  # nothing new landed for a restart to load
+    def update(engine: binaries.Engine):
+        drafts = _missing_drafts(engine.tag)
+        if drafts:
+            before, owed["restart"] = owed["restart"], True  # the restart is what loads them
+            _step(job, "downloading", "Downloading draft models that speed up generation")
+            if not _download_optional(job, drafts) and len(_missing_drafts(engine.tag)) == len(drafts):
+                owed["restart"] = before  # nothing new landed for a restart to load
+        with _server_control():
             running = bootstrap.get_supervisor()
             serving = bootstrap.serving_engine()
             stale = previous != engine or (serving is not None and serving.tag != engine.tag)
@@ -748,6 +815,15 @@ def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str
                       if stale else "Restarting the local server")
                 bootstrap.refresh_local_runtime()
                 owed["restart"] = False
+
+    def run():
+        with _config_profile_scope(profile):
+            engine = _install_engine_job(job, backend)
+            # A first install restores only the engine. Keep that decision across pause/resume.
+            if previous is None:
+                _resume_after_install(job, engine)
+            else:
+                update(engine)
         _finish(job, f"llama.cpp {tag} ready ({backend})")
 
     _spawn_job(job, "lr-runtime-install", run, fail_msg="runtime install failed: %s", resumable=True)
@@ -771,9 +847,10 @@ def _download_target(model_id: str):
 
 
 @router.post("/api/local-models/download")
-def local_models_download(body: ModelDownloadBody):
+def local_models_download(body: ModelDownloadBody, profile: Optional[str] = None):
     """Accepts either a family id (downloads this machine's selected variant) or an exact variant model_id."""
-    entry, variant = _download_target(body.model_id)
+    with _config_profile_scope(profile):
+        entry, variant = _download_target(body.model_id)
     plan = _download_plan(entry, variant)
     if plan and all(dest.is_file() for _, dest, _ in plan):
         return {"job_id": None, "already_downloaded": True, "model_id": variant.model_id}
@@ -781,7 +858,7 @@ def local_models_download(body: ModelDownloadBody):
     def _run():
         _run_download_plan(job, plan, entry.display_name, entry)
         _finish(job, f"{entry.display_name} ready")
-        _refresh_runtime("post-download runtime refresh skipped")
+        _refresh_runtime("post-download runtime refresh skipped", profile)
 
     _spawn_job(job, "lr-model-download", _run, fail_msg="model download failed: %s", resumable=True)
     return {"job_id": job["job_id"], "model_id": variant.model_id}
@@ -873,9 +950,9 @@ def local_models_quickstart(body: QuickstartBody, profile: Optional[str] = None)
         # Refuse before the job can install an engine, download a model or bounce the
         # server; queuing first left all that work done behind a failed config write.
         config_write_allowed_or_409("set up the local model")
-    entry, variant = _quickstart_target(body, hardware.probe_budget(planning=True))
-    _tag, backend = _runtime_target()
-    need_runtime = binaries.installed_engine(backend) is None
+        entry, variant = _quickstart_target(body, hardware.probe_budget(planning=True))
+        _tag, backend = _runtime_target()
+        need_runtime = binaries.installed_engine(backend) is None
     download_plan = _download_plan(entry, variant)
     need_download = any(not dest.is_file() for _, dest, _ in download_plan)
     if not need_download:
@@ -888,7 +965,8 @@ def local_models_quickstart(body: QuickstartBody, profile: Optional[str] = None)
         nonlocal entry, variant, download_plan
         if need_runtime and binaries.installed_engine(backend) is None:
             _install_engine_job(job, backend)
-            entry, variant, download_plan = _repriced_quickstart(job, body, variant)
+            with _config_profile_scope(profile):
+                entry, variant, download_plan = _repriced_quickstart(job, body, variant)
         if download_plan:
             # Each phase has its own complete download plan. Resume within a
             # phase retains counters until PM reports the durable bytes.
@@ -920,33 +998,43 @@ def _terminate_state_pid() -> None:
             "Another Hermes process owns this server, or its ownership could not be verified"))
 
 
+@_server_control()
 def _stop_server() -> None:
     if bootstrap.get_supervisor() is not None:
         bootstrap.shutdown_local_runtime()
     else:
         _terminate_state_pid()
+    atomic_write_text(supervisor.state_path().with_suffix(".stop"), uuid.uuid4().hex)
     _set_runtime_enabled(False)
 
 
+@_server_control()
 def _start_server() -> None:
-    _start_local_server(_set_runtime_enabled(True), _SERVER_START_FAILED)
+    _start_local_server(config_mod.load_config(), _SERVER_START_FAILED)
+    _set_runtime_enabled(True)
 
 
 _SERVER_ACTIONS = {"stop": _stop_server, "start": _start_server}
 
 
 @router.post("/api/local-models/server")
-async def local_models_server(body: ServerActionBody):
+async def local_models_server(body: ServerActionBody, profile: Optional[str] = None):
     """Turn the local engine off (stop the server, free ALL GPU memory, disable auto-start) or back on. Unlike
     per-model eject the off switch IS durable: the user said off, so boots stay off until they say on."""
     action = (body.action or "").strip().lower()
     if action not in _SERVER_ACTIONS:
         raise HTTPException(status_code=400, detail="action must be 'stop' or 'start'")
-    # Refuse before touching the runtime: stopping/starting first left a managed
-    # install's server down (or up) and only then answered 409 for the config write.
-    config_write_allowed_or_409("change the local server state")
+
+    def apply_action() -> None:
+        # Refuse before touching the runtime: stopping/starting first left a managed
+        # install's server down (or up) and only then answered 409 for the config write.
+        config_write_allowed_or_409("change the local server state")
+        _SERVER_ACTIONS[action]()
+
     try:
-        await asyncio.to_thread(_SERVER_ACTIONS[action])
+        await config_scoped_to_thread(profile, apply_action)
+    except binaries.BinaryResolutionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -980,22 +1068,31 @@ async def local_models_activate(body: ModelActivateBody, profile: Optional[str] 
     inference; an empty router costs nothing). Kept as a job for UI continuity."""
     # Refuse before queuing the job: it starts the server and writes the default.
     await config_scoped_to_thread(profile, lambda: config_write_allowed_or_409("activate a local model"))
+    return _activate_model(body.model_id, profile)
+
+
+def _activate_model(model_id: str, profile: str | None = None, *, require_enabled: bool = False,
+                    stop_generation: str | None = None):
     # Split variants stage under their first part — resolve like the other routes.
-    if body.model_id not in bootstrap.staged_model_ids():
-        raise HTTPException(status_code=404, detail=f"{body.model_id} is not downloaded")
-    job = _job("model-activate", body.model_id, model_id=body.model_id)
+    if model_id not in bootstrap.staged_model_ids():
+        raise HTTPException(status_code=404, detail=f"{model_id} is not downloaded")
+    job = _job("model-activate", model_id, model_id=model_id)
 
     def _run():
         # The llama runtime is one host-wide process, but "my default model" is a
         # config.yaml write — scope it to the profile the request names, inside the job
         # thread (the contextvar override must be set where the write happens).
-        with _config_profile_scope(profile):
-            _ensure_server(job, config_mod.load_config(), body.model_id,
+        with _config_profile_scope(profile), _server_control():
+            config = config_mod.load_config()
+            if ((stop_generation is not None and stop_generation != _stop_generation())
+                    or (require_enabled and not (config.get("local_runtime") or {}).get("enabled"))):
+                raise RuntimeError("The local server was turned off during installation. The default model is unchanged.")
+            _ensure_server(job, config, model_id,
                            fail_detail=_SERVER_START_FAILED, skip_msg="activate rescan check skipped")
             _step(job, "setting-default", "Making it your default")
             _set_runtime_enabled(True)
-            _assign_default(job, body.model_id)
-            _finish(job, f"{body.model_id} is the default for new chats")
+            _assign_default(job, model_id)
+            _finish(job, f"{model_id} is the default for new chats")
 
     _spawn_job(job, "lr-model-activate", _run, fail_msg="model activate failed: %s")
     return {"job_id": job["job_id"]}
@@ -1081,5 +1178,5 @@ async def local_models_sideload(body: SideloadBody):
             os.symlink(src, dest)   # cross-volume fallback
         except OSError:
             await run_in_threadpool(shutil.copyfile, src, dest)
-    _refresh_runtime("post-sideload runtime refresh skipped")
+    await run_in_threadpool(_refresh_runtime, "post-sideload runtime refresh skipped")
     return {"ok": True, "model_id": dest.stem}

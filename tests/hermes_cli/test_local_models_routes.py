@@ -63,6 +63,64 @@ def test_status_shape_and_defaults(client):
     assert isinstance(data["models"], list)
 
 
+@pytest.fixture
+def recovery_profile(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    home = tmp_path / ".hermes"
+    work = home / "profiles" / "work"
+    work.mkdir(parents=True)
+    for folder, backend in ((home, "cpu"), (work, "cuda")):
+        (folder / "config.yaml").write_text(
+            f"local_runtime:\n  backend: {backend}\n  enabled: true\n", encoding="utf-8")
+    return work
+
+
+def test_recovery_status_matches_the_selected_engine(client, recovery_profile, monkeypatch):
+    from hermes_cli.web_routers import local_models as lm
+
+    cpu = lm.binaries.Engine("cpu", "b12969", Path("unused"))
+    monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend: cpu if backend == "cpu" else None)
+    monkeypatch.setattr(lm.binaries, "resolve_backend", lambda backend: backend)
+    monkeypatch.setattr(lm.binaries, "pinned_tag", lambda backend: "b12969")
+    monkeypatch.setattr(lm, "_install_engine_job", lambda job, backend: lm.binaries.Engine(backend, "b12969", cpu.binary))
+    monkeypatch.setattr(lm.bootstrap, "staged_models", list)
+    status = client.get("/api/local-models/status?profile=work").json()
+    install = client.post("/api/local-models/runtime/install?profile=work", json={}).json()
+    assert _poll_job(client, install["job_id"])["status"] == "done"
+    assert (status["runtime_installed"], install["backend"]) == (False, "cuda")
+    assert client.get("/api/local-models/status").json()["runtime_backend"] == "cpu"
+
+
+def test_named_catalog_and_setup_use_the_same_engine_budget(client, recovery_profile, monkeypatch):
+    from hermes_cli.local_runtime.estimator import HardwareBudget
+    from hermes_cli.web_routers import local_models as lm
+
+    def budget(**kwargs):
+        size = (64 if lm._runtime_section()["backend"] == "cuda" else 1) << 30
+        return HardwareBudget(size, size, 0)
+
+    monkeypatch.setattr(lm.hardware, "probe_budget", budget)
+    monkeypatch.setattr(lm, "_nvidia_smi_facts", dict)
+    monkeypatch.setattr(lm, "_engine_too_old", lambda minimum: False)
+    monkeypatch.setattr(lm, "_run_download_plan", lambda *args: None)
+    monkeypatch.setattr(lm.bootstrap, "refresh_local_runtime", lambda: False)
+    monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend: None)
+    monkeypatch.setattr(lm.binaries, "resolve_backend", lambda backend: backend)
+    monkeypatch.setattr(lm.binaries, "pinned_tag", lambda backend: "b12969")
+    installs = []
+    monkeypatch.setattr(lm, "_install_engine_job", lambda job, backend: installs.append(backend))
+    monkeypatch.setattr(lm, "_ensure_server", lambda *args, **kwargs: None)
+    monkeypatch.setattr(lm, "_assign_default", lambda job, model_id: None)
+    assert client.get("/api/local-models/hardware?profile=work").json()["vram_total_bytes"] == 64 << 30
+    rows = client.get("/api/local-models/catalog?profile=work").json()["models"]
+    model = next(row["id"] for row in rows if row["fits"])
+    for path in ("download", "quickstart"):
+        response = client.post(f"/api/local-models/{path}?profile=work", json={"model_id": model})
+        assert response.status_code == 200, response.text
+        assert _poll_job(client, response.json()["job_id"])["status"] == "done"
+    assert installs == ["cuda"]
+
+
 def test_status_renders_degraded_when_config_cannot_be_read(client, monkeypatch):
     """The status pane is garnish: an unreadable/uninitialized config renders defaults, never a 500."""
     from hermes_cli import config as config_mod
@@ -332,6 +390,81 @@ class _FakeRangeOpener:
         return _Resp(parent._body)
 
 
+@pytest.mark.parametrize("pause", [False, True])
+def test_catalog_download_restarts_the_selected_engine(client, recovery_profile, monkeypatch, pause):
+    from hermes_cli.web_routers import local_models as lm
+
+    _pin_budget(monkeypatch)
+    events = []
+    attempts = iter((pause, False))
+
+    def download(*args):
+        if next(attempts):
+            raise lm.DownloadPaused()
+
+    def restart(config, force):
+        events.append(config["local_runtime"]["backend"])
+        return object() if events[-1] == "cuda" else None
+
+    monkeypatch.setattr(lm, "_run_download_plan", download)
+    monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", object())
+    monkeypatch.setattr(lm.bootstrap, "shutdown_local_runtime", lambda: events.append("stop"))
+    monkeypatch.setattr(lm.bootstrap, "ensure_local_runtime", restart)
+    response = client.post("/api/local-models/download?profile=work", json={"model_id": lm.catalog.CATALOG[0].id})
+    job_id = response.json()["job_id"]
+    status = _poll_job(client, job_id)
+    if pause:
+        assert status["status"] == "paused"
+        assert not events
+        assert client.post("/api/local-models/download/resume", json={"job_id": job_id}).json()["resumed"]
+        status = _poll_job(client, job_id)
+    assert status["status"] == "done"
+    assert events == ["stop", "cuda"]
+
+
+def test_stop_during_catalog_refresh_leaves_the_shared_server_off(client, recovery_profile, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from hermes_cli.web_routers import local_models as lm
+    from pm.filesystem import lock_path
+
+    # Pause the restart until Stop has either finished or queued behind the refresh.
+    attempted = Event()
+    stops = []
+    restarts = []
+
+    def observe_contention(path, *, timeout, create_dir):
+        fd = lock_path(path, timeout=0, create_dir=create_dir)
+        if fd is not None:
+            return fd
+        attempted.set()
+        return lock_path(path, timeout=timeout, create_dir=create_dir)
+
+    def stop():
+        response = client.post("/api/local-models/server?profile=work", json={"action": "stop"})
+        attempted.set()
+        return response.status_code
+
+    def restart(config, force):
+        stops.append(pool.submit(stop))
+        if attempted.wait(5):
+            restarts.append(config["local_runtime"]["backend"])
+            monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", object())
+        return lm.bootstrap.get_supervisor()
+
+    monkeypatch.setattr(lm, "lock_path", observe_contention)
+    monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", object())
+    monkeypatch.setattr(lm.bootstrap, "shutdown_local_runtime", lambda: setattr(lm.bootstrap, "_SUPERVISOR", None))
+    monkeypatch.setattr(lm.bootstrap, "ensure_local_runtime", restart)
+    monkeypatch.setattr(lm, "_terminate_state_pid", lambda: None)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        lm._refresh_runtime("catalog refresh failed", "work")
+        assert stops[0].result(timeout=5) == 200
+    assert restarts == ["cuda"]
+    assert lm.bootstrap.get_supervisor() is None
+
+
 def test_download_unknown_model_404s(client):
     r = client.post("/api/local-models/download", json={"model_id": "nope"})
     assert r.status_code == 404
@@ -437,6 +570,57 @@ def test_runtime_install_rejects_impossible_combo(client, monkeypatch):
     r = client.post("/api/local-models/runtime/install", json={"backend": "cpu"})
     assert r.status_code == 400
     assert "not pinned" in r.json()["detail"]
+
+
+def test_missing_engine_guides_activation_and_start_without_installing(client, monkeypatch):
+    import pm
+    from hermes_cli.local_runtime import binaries, bootstrap
+
+    _write_fake_gguf(bootstrap.models_dir() / "mine.gguf")
+    installs = []
+    monkeypatch.setattr(binaries, "installed_engine", lambda *a, **kw: None)
+    monkeypatch.setattr(pm, "ensure", lambda name, **kw: installs.append(name))
+    job = client.post("/api/local-models/activate", json={"model_id": "mine"}).json()
+    result = _poll_job(client, job["job_id"])
+    assert result["status"] == "error"
+    assert "Install runtime" in result["error"]
+    response = client.post("/api/local-models/server", json={"action": "start"})
+    assert response.status_code == 409
+    assert "Install runtime" in response.json()["detail"]
+    status = client.get("/api/local-models/status").json()
+    assert not status["enabled"] and not status["active_model_id"]
+    assert not installs
+
+
+def test_server_controls_only_toggle_recovered_profile(client, recovery_profile, monkeypatch):
+    from hermes_cli.web_routers import local_models as lm
+
+    starts = []
+    monkeypatch.setattr(lm.bootstrap, "get_supervisor", lambda: None)
+    monkeypatch.setattr(lm, "_terminate_state_pid", lambda: None)
+    monkeypatch.setattr(lm, "_start_local_server", lambda config, detail: starts.append(config["local_runtime"]["backend"]))
+    url = "/api/local-models/server?profile=work"
+    assert client.post(url, json={"action": "stop"}).status_code == 200
+    assert lm._runtime_section()["enabled"] is True
+    with lm._config_profile_scope("work"):
+        assert lm._runtime_section()["enabled"] is False
+    assert client.post(url, json={"action": "start"}).status_code == 200
+    assert starts == ["cuda"]
+    with lm._config_profile_scope("work"):
+        assert lm._runtime_section()["enabled"] is True
+
+
+@pytest.mark.parametrize("action", ["stop", "start"])
+def test_managed_recovery_profile_refuses_server_actions(client, recovery_profile, monkeypatch, action):
+    from hermes_cli.web_routers import local_models as lm
+
+    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+    (recovery_profile / ".managed").write_text("nixos", encoding="utf-8")
+    calls = []
+    monkeypatch.setitem(lm._SERVER_ACTIONS, action, lambda: calls.append(action))
+    response = client.post("/api/local-models/server?profile=work", json={"action": action})
+    assert response.status_code == 409
+    assert not calls
 
 
 def test_job_poll_unknown_404s(client):

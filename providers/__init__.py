@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from hermes_cli.plugin_sdk import publish_profiles
 from hermes_cli.plugins import get_bundled_plugins_dir
 from providers.base import ProviderProfile
 from providers.model import ApiEndpoint, ExternalProcess, ModelProvider
@@ -95,7 +96,7 @@ class _HomeLayer:
     registry: dict[str, ProviderProfile] = field(default_factory=dict)
     aliases: dict[str, str] = field(default_factory=dict)
     stamps: tuple = ()
-    # ``plugins.disabled`` when the last scan skipped a plugin it names, else None: enabling it changes no dir
+    # A config-only disable or re-enable changes no plugin directory stamp.
     disabled: frozenset | None = None
     stamp_checked_at: float | None = None
     # name -> when its miss last forced a stamp check (see ``_miss_recheck_due``)
@@ -495,11 +496,11 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
     ):
         return False
     stamps = _plugin_dir_stamps(home)
-    if rescan or stamps != layer.stamps or _skipped_plugin_enabled(layer):
+    if rescan or stamps != layer.stamps or _disabled_plugins_changed(layer):
         # Judge the stamps' age before scanning: a slow scan must not let a stamp read before it
         # look settled afterwards and get remembered over an install that landed mid-scan.
         settled = _plugin_dir_stamps_settled(stamps)
-        layer.disabled = None  # the scan records it again if it still skips a plugin
+        layer.disabled = None  # populated only for homes with provider plugins
         _scan_home_layer(layer, key)
         # A stamp still inside its mtime tick may not move for an install landing in that same
         # tick, which would hide the plugin until some later change: keep it unremembered so the
@@ -516,8 +517,8 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
     return True
 
 
-def _skipped_plugin_enabled(layer: _HomeLayer) -> bool:
-    """Whether ``plugins.disabled`` moved since a scan skipped a plugin; config is read only in that case."""
+def _disabled_plugins_changed(layer: _HomeLayer) -> bool:
+    """Whether the last scan of user providers predates a change to ``plugins.disabled``."""
     if layer.disabled is None:
         return False
     from hermes_cli.plugins_discovery import _get_disabled_plugins
@@ -646,15 +647,13 @@ def _plugin_disabled(plugin_dir: Path) -> bool:
     from hermes_cli.plugins import _get_disabled_plugins
 
     disabled = _get_disabled_plugins()
-    if not disabled:
-        return False
-    names = {plugin_dir.name, f"model-providers/{plugin_dir.name}", _manifest_field(plugin_dir, "name")}
-    if not names & disabled:
-        return False
     layer = _REGISTRATION_TARGET.get()
     if layer is not None:
         layer.disabled = frozenset(disabled)
-    return True
+    if not disabled:
+        return False
+    names = {plugin_dir.name, f"model-providers/{plugin_dir.name}", _manifest_field(plugin_dir, "name")}
+    return bool(names & disabled)
 
 
 def _plugin_recalled(plugin_dir: Path) -> bool:
@@ -686,10 +685,12 @@ def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "") -> 
 
     ``source`` is "bundled" or "user"; it is recorded per registered profile (``_SOURCES``).
     """
-    if not (plugin_dir / "__init__.py").exists():
-        return
     if source != "bundled" and _plugin_disabled(plugin_dir):
-        logger.debug("Skipping disabled provider plugin %s (plugins.disabled)", plugin_dir.name)
+        if (layer := _REGISTRATION_TARGET.get()) is not None:
+            from providers.plugin_reload import withdraw
+            withdraw(layer, _user_module_name(plugin_dir, home_key), plugin_dir.name)
+        return
+    if not (plugin_dir / "__init__.py").exists():
         return
     if source != "bundled" and _plugin_recalled(plugin_dir):
         return
@@ -775,6 +776,7 @@ def _exec_plugin_module(plugin_dir: Path, source: str, module_name: str) -> None
         module = importlib.util.module_from_spec(spec)
         sys.modules[module_name] = module
         spec.loader.exec_module(module)
+        publish_profiles(module, register_provider)
         _note_load_result(plugin_dir, None)
     except Exception as exc:  # health: allow BLE001 -- plugin import boundary (moved from _import_plugin_dir): one broken plugin never breaks discovery
         logger.warning(

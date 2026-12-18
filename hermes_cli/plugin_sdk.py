@@ -1,15 +1,21 @@
 """Bind public declarations to the existing native plugin host."""
 
 import json
+import logging
 from collections.abc import Callable, Mapping, Sequence
+from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
+
+from hermes_cli.plugin_host_wire import PluginHostUnsupported
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_host_child import RemotePluginContext
     from hermes_cli.plugins_context import PluginContext
     from hermes_sdk import Plugin, SessionService
+    from hermes_sdk.commands import CliCommand, Rpc, SlashCommand
+    from hermes_sdk.providers import ContextEngine, Provider, ProviderProfile
     from hermes_sdk.plugin import Subscription, Tool
 
     _Registrar = PluginContext | RemotePluginContext
@@ -111,7 +117,164 @@ class _Activation:
 
         return apply
 
+    def command_handler(self, command: "SlashCommand") -> Callable[..., object]:
+        from hermes_sdk import CommandContext
+
+        def invoke(
+            raw_args: str,
+            *,
+            session_id: str = "",
+            session_key: str = "",
+            platform: str = "",
+            source: str = "",
+        ) -> object:
+            ctx = CommandContext(
+                session_id or "",
+                session_key or "",
+                platform or "",
+                source or "",
+                _services=self.services,
+                _session=self.session(session_id or ""),
+            )
+            return command.callback(ctx, raw_args)
+
+        if not iscoroutinefunction(command.callback):
+            return invoke
+
+        async def run(
+            raw_args: str,
+            *,
+            session_id: str = "",
+            session_key: str = "",
+            platform: str = "",
+            source: str = "",
+        ) -> object:
+            result = invoke(
+                raw_args,
+                session_id=session_id,
+                session_key=session_key,
+                platform=platform,
+                source=source,
+            )
+            return await result if isawaitable(result) else result
+
+        return run
+
+    def cli_handler(self, command: "CliCommand") -> Callable[..., str | None]:
+        from hermes_sdk import CliContext
+
+        def invoke(values: Mapping[str, str | bool | None]) -> str | None:
+            return command.callback(
+                CliContext(self.ctx.plugin_id, self.services), values
+            )
+
+        return invoke
+
+    def rpc_handler(self, rpc: "Rpc") -> Callable[..., object]:
+        from hermes_sdk.commands import RpcContext
+
+        def invoke(
+            params: Mapping[str, object], *, session_id: str | None = None
+        ) -> object:
+            return rpc.callback(RpcContext(session_id or "", self.services), params)
+
+        return invoke
+
+    def bind_extensions(self, declaration: "Plugin") -> None:
+        from hermes_sdk.commands import AuxiliaryTask, CliCommand, Rpc, SlashCommand
+
+        for item in declaration.extensions:
+            if isinstance(item, SlashCommand):
+                registered = self.ctx.register_command(
+                    item.name,
+                    self.command_handler(item),
+                    description=item.description,
+                    args_hint=item.args_hint,
+                    argument_mode=item.argument_mode,
+                    busy_policy=item.busy_policy,
+                )
+                if registered is None:
+                    raise ValueError(f"Cannot register slash command /{item.name}")
+            elif isinstance(item, AuxiliaryTask):
+                self.ctx.register_auxiliary_task(
+                    item.name,
+                    display_name=item.display_name,
+                    description=item.description,
+                    defaults=item.defaults,
+                    inherit_from=item.inherit_from,
+                )
+            elif isinstance(item, Rpc):
+                self.ctx.register_rpc(item.name, self.rpc_handler(item))
+            elif isinstance(item, CliCommand):
+                fields = [(arg.name, arg.help, arg.flag) for arg in item.arguments]
+                self.ctx.register_cli_action(
+                    item.name, item.description, fields, self.cli_handler(item)
+                )
+            else:
+                root = self.ctx.manifest.path
+                if not root:
+                    raise ValueError("A packaged skill needs a plugin directory")
+                self.ctx.register_skill(
+                    item.name, item.resolve(Path(root)), description=item.description
+                )
+
+    def bind_provider(self, provider: "Provider") -> None:
+        from hermes_sdk import providers as spi
+
+        match provider:
+            case spi.DelegationProvider():
+                handle = self.ctx.register_delegation_provider(provider)
+            case spi.WebSearchProvider():
+                handle = self.ctx.register_web_search_provider(provider)
+            case spi.SecretSource():
+                handle = self.ctx.register_secret_source(provider)
+            case spi.ContextEngine():
+                handle = self.ctx.register_context_engine(provider)
+            case spi.ContextReferenceProvider():
+                self.ctx.register_context_reference(provider)
+                return
+            case spi.TTSProvider():
+                handle = self.ctx.register_tts_provider(provider)
+            case spi.TranscriptionProvider():
+                handle = self.ctx.register_transcription_provider(provider)
+            case spi.ImageGenProvider():
+                handle = self.ctx.register_image_gen_provider(provider)
+            case spi.VideoGenProvider():
+                handle = self.ctx.register_video_gen_provider(provider)
+            case spi.BrowserPageBackend():
+                # Vault fills must stay local. Refusing fills must not hide the browser tools.
+                try:
+                    self.ctx.register_browser_page_backend(provider)
+                except PluginHostUnsupported:
+                    logging.getLogger(__name__).warning(
+                        "Browser page fills unavailable in plugin isolation"
+                    )
+                return
+            case spi.BrowserProvider():
+                handle = self.ctx.register_browser_provider(provider)
+            case spi.TerminalEnvironmentProvider():
+                handle = self.ctx.register_terminal_environment_provider(provider)
+            case spi.ProviderProfile():
+                raise ValueError(
+                    "A model profile requires kind: model-provider in plugin.yaml"
+                )
+            case _:
+                raise TypeError("Unknown provider family")
+        if handle is None:
+            raise ValueError(f"Registration refused for provider {provider.name}")
+
     def bind(self, declaration: "Plugin") -> None:
+        if declaration.surfaces:
+            from hermes_cli.plugin_surface import bind_surfaces
+
+            bind_surfaces(self.ctx, declaration)
+        if declaration.platforms or declaration.platform_handlers:
+            from hermes_cli.plugin_platform import bind_platforms
+
+            bind_platforms(self.ctx, declaration)
+        self.bind_extensions(declaration)
+        for provider in declaration.providers:
+            self.bind_provider(provider)
         for tool in declaration.tools:
             self.ctx.register_tool(
                 name=tool.name,
@@ -130,6 +293,11 @@ class _Activation:
                 sdk_phase=sub.hook.phase,
             )
 
+        if declaration.wrappers:
+            from hermes_cli.middleware import bind_middleware
+
+            bind_middleware(self, declaration.wrappers)
+
     def start(self, declaration: "Plugin") -> None:
         from hermes_sdk import SetupContext
 
@@ -143,21 +311,87 @@ class _Activation:
         self.bind(declaration)
 
 
+def _declaration(module: object) -> "Plugin | None":
+    declaration = vars(module).get("plugin") if isinstance(module, ModuleType) else None
+    if declaration is None:
+        return None
+    from hermes_sdk import Plugin
+
+    if not isinstance(declaration, Plugin):
+        return None
+    legacy = vars(module).get("register")
+    return None if callable(legacy) and not declaration.owns(legacy) else declaration
+
+
+def publish_profiles(
+    module: object, publish: Callable[["ProviderProfile"], None]
+) -> None:
+    """Replay a model package into its caller's existing staging or capture layer."""
+    declaration = _declaration(module)
+    if declaration is None:
+        return
+    from hermes_sdk.providers import ProviderProfile
+
+    if (
+        declaration.tools
+        or declaration.subscriptions
+        or declaration.wrappers
+        or declaration.platforms
+        or declaration.platform_handlers
+        or declaration.surfaces
+        or declaration.extensions
+        or declaration.initializer
+        or declaration.memory_factory
+    ):
+        raise ValueError("A model-provider package may declare only model profiles")
+    for profile in declaration.providers:
+        if not isinstance(profile, ProviderProfile):
+            raise TypeError("Expected a ProviderProfile in a model-provider package")
+        publish(profile)
+
+
+def declared_engine(module: object) -> "ContextEngine | None":
+    """A category lookup needs only a fresh engine, never unrelated tools or profile setup."""
+    declaration = _declaration(module)
+    if declaration is None:
+        return None
+    from hermes_sdk.providers import ContextEngine
+
+    engines = [p for p in declaration.providers if isinstance(p, ContextEngine)]
+    if len(engines) != 1:
+        raise ValueError("Expected one declared context engine")
+    return engines[0].clone_for_agent()
+
+
+def memory_registration(module: object) -> Callable[[Any], None] | None:
+    """Memory managers request fresh instances without repeating profile setup or tool registration."""
+    declaration = _declaration(module)
+    if declaration is None:
+        return None
+    factory = declaration.memory_factory
+
+    if factory is None:
+        raise ValueError("A memory package must declare plugin.memory(factory)")
+
+    def collect(ctx: Any) -> None:
+        from hermes_sdk.providers import MemoryProvider
+
+        provider = factory()
+        if not isinstance(provider, MemoryProvider):
+            raise TypeError("A memory factory must return a MemoryProvider")
+        ctx.register_memory_provider(provider)
+
+    return collect
+
+
 def _resolve(
     module: object, bind: Callable[[_Activation, "Plugin"], None]
 ) -> Callable[["_Registrar"], object] | None:
     """A native entry point wins unless it is itself one of the exported declarations."""
     legacy = getattr(module, "register", None)
-    declaration = vars(module).get("plugin") if isinstance(module, ModuleType) else None
+    declaration = _declaration(module)
     if declaration is None:
         return legacy if callable(legacy) else None
-
-    from hermes_sdk import Plugin
-
-    if not isinstance(declaration, Plugin):
-        return legacy if callable(legacy) else None
-    if callable(legacy) and not declaration.owns(legacy):
-        return legacy
 
     def register(ctx: "_Registrar") -> None:
         bind(_Activation(ctx), declaration)
@@ -170,4 +404,15 @@ def registration(module: object) -> Callable[["_Registrar"], object] | None:
 
 
 def inspection(module: object) -> Callable[["_Registrar"], object] | None:
-    return _resolve(module, _Activation.bind)
+    bind = _resolve(module, _Activation.bind)
+    declaration = _declaration(module)
+    if bind is None or declaration is None or declaration.memory_factory is None:
+        return bind
+    collect = memory_registration(module)
+
+    def inspect(ctx: "_Registrar") -> None:
+        bind(ctx)
+        if collect is not None:
+            collect(ctx)
+
+    return inspect

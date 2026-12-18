@@ -256,6 +256,7 @@ class RecordingContext:
     plugin_config = {}
     profile_name = "default"
     plugin_id = "hermes_validate_probe_plugin"
+    manifest = type("Manifest", (), {"path": plugin_dir})()
 
     def register_tool(self, name, *args, **kwargs):
         recorded["tools"].append(str(name))
@@ -272,6 +273,9 @@ class RecordingContext:
     def register_command(self, name, *args, **kwargs):
         recorded["commands"].append(str(name))
         return _registration("register_command", name)
+
+    def register_cli_action(self, name, *args, **kwargs):
+        return self.register_cli_command(name)
 
     def register_cli_command(self, name, *args, **kwargs):
         recorded["commands"].append(str(name))
@@ -381,6 +385,9 @@ try:
     module.__path__ = [plugin_dir]
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
+    if provider_kind:
+        from hermes_cli.plugin_sdk import publish_profiles
+        publish_profiles(module, _recording_register_provider)
 except Exception as exc:
     emit({"error": "import failed: %s" % exc})
     sys.exit(0)

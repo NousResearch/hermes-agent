@@ -28,6 +28,7 @@ import importlib
 import itertools
 import logging
 import os
+import secrets
 import subprocess
 import sys
 import threading
@@ -36,6 +37,7 @@ import weakref
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
+from hermes_cli.middleware import SdkMiddleware
 from hermes_cli.plugin_host_wire import (
     Channel, HostCallableReleased, Opaque, PluginHostUnavailable, PluginHostUnsupported, declared_return,
     decode, encode, is_async_callable, restore, restore_callback_arguments, signature_from,
@@ -486,8 +488,9 @@ class PluginHost:
             return self._call("invoke", {"ref": ref, "args": encode(list(args)), "kwargs": encode(kwargs)},
                               generation=generation)
         # Only the middleware continuation crosses the wire, only during this invocation.
-        callback_id = next(self._host_callable_ids)
-        self._host_callables[callback_id] = _StrongRef(continuation)
+        # A continuation must not be guessable from a provider callback's sequential ref.
+        callback_id = -1 - secrets.randbits(128)
+        self._host_callables[callback_id] = _ContinuationRef(continuation, self._channel)
         try:
             def encode_continuation(value: Any) -> Optional[dict]:
                 return {"__callable__": callback_id, "name": "next_call"} if value is continuation else None
@@ -572,14 +575,16 @@ class PluginHost:
                 handle.dispose()
             return None
         if method == "host_invoke":
-            return self._serve_host_invoke(params)
+            return self._serve_host_invoke(params, _origin)
         raise ValueError(f"unknown plugin host request {method!r}")
 
-    def _serve_host_invoke(self, params: dict[str, Any]) -> Any:
+    def _serve_host_invoke(self, params: dict[str, Any], origin: Optional[int] = None) -> Any:
         """A hosted provider calling a host-side callable that crossed inside a call's arguments
         (``notice_callback``). Arguments are rebuilt as the callback's declared parameter types, so
         the ``AgentNotice`` a provider sent arrives as the real dataclass, not a ``Record``."""
         entry = self._host_callables.get(int(params["ref"]))
+        if isinstance(entry, _ContinuationRef) and not entry.belongs_to(self._channel, origin):
+            raise HostCallableReleased("unrelated middleware invocation")
         fn = entry() if entry is not None else None
         if fn is None:
             raise HostCallableReleased("plugin host callable was released")
@@ -697,6 +702,8 @@ class PluginHost:
         def sync_proxy(*args: Any, **kwargs: Any) -> Any:
             return self.invoke(ref_id, args, kwargs, generation=generation)
 
+        if "sdk_middleware" in ref:
+            return SdkMiddleware(ref["sdk_middleware"], sync_proxy)
         proxy: Any = async_proxy if ref.get("async") else sync_proxy
         signature = signature_from(ref.get("sig"))
         if signature is not None:
@@ -787,6 +794,18 @@ class _StrongRef:
 
     def __call__(self) -> Any:
         return self._obj
+
+
+class _ContinuationRef(_StrongRef):
+    """The sender is blocked on exactly one call for the lifetime of this ref."""
+
+    def __init__(self, fn: Callable, channel: Optional[Channel]):
+        super().__init__(fn)
+        self.channel = channel
+        self.sender = threading.get_ident()
+
+    def belongs_to(self, channel: Optional[Channel], origin: Optional[int]) -> bool:
+        return channel is not None and channel is self.channel and channel.thread_of(origin) == self.sender
 
 
 def _holds_live_handle(value: Any) -> bool:

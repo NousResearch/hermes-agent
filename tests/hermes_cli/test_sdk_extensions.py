@@ -1,0 +1,267 @@
+"""SDK extension declarations reach the native readers in either isolation mode."""
+
+import argparse
+import asyncio
+import json
+import os
+from typing import Any
+
+import pytest
+
+from agent import (
+    browser_page_registry,
+    context_references,
+    delegation_registry,
+    memory_manager,
+    tts_registry,
+    web_search_registry,
+)
+from agent.secret_sources.registry import get_source
+from hermes_cli import plugins
+from hermes_cli.main import _attach_plugin_cli_command
+from hermes_cli.plugin_command_dispatch import invoke_plugin_command
+from hermes_cli.plugin_rpc import plugin_rpc_handler
+from hermes_cli.plugin_validate import validate_plugin_dir
+from plugins import context_engine, memory
+from tools.registry import registry
+
+# The TTS registry exports its methods dynamically.
+voices: Any = tts_registry
+
+
+@pytest.fixture(params=["in_process", "host"])
+def package(tmp_path, monkeypatch, request):
+    folder = tmp_path / "plugins" / "soundcheck"
+    folder.mkdir(parents=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    (tmp_path / "config.yaml").write_text(
+        f"plugins:\n  enabled: [soundcheck]\n  isolation: {request.param}\nmemory:\n  provider: soundcheck\nweb:\n  search_backend: sdk-web\n"
+    )
+
+    def activate(source: str, manifest: str = "") -> None:
+        (folder / "plugin.yaml").write_text(
+            "name: soundcheck\nversion: 1.0.0\ndescription: Check audio\n" + manifest
+        )
+        (folder / "__init__.py").write_text(source)
+        report = validate_plugin_dir(folder)
+        assert report.ok and not report.warnings, report.to_dict()
+        plugins.discover_plugins(force=True)
+        manager = plugins.get_plugin_manager()
+        assert not manager.failed_loads()
+
+    def expected_pid() -> int:
+        manager = plugins.get_plugin_manager()
+        if request.param == "in_process":
+            return os.getpid()
+        pid = manager._plugin_host().pid
+        assert pid and pid != os.getpid()
+        return pid
+
+    yield folder, activate, expected_pid
+    plugins.get_plugin_manager().unload()
+
+
+_SOUND = """
+import json, os
+from pathlib import Path
+from hermes_sdk import Plugin, CliArgument, CommandContext
+from hermes_sdk.providers import BrowserPageBackend, TTSProvider
+
+plugin = Plugin()
+controls = Plugin()
+
+@controls.command('voice-login', args_hint='<user>')
+async def login(ctx: CommandContext, raw: str):
+    ctx.services.settings.set('speaker', raw)
+    return json.dumps([os.getpid(), ctx.session_id, ctx.session_key, ctx.platform, ctx.source, raw])
+
+@controls.cli_command('voice-info', arguments=(CliArgument('user'), CliArgument('--verbose', flag=True)))
+def info(ctx, args):
+    return json.dumps([os.getpid(), ctx.services.settings.get('speaker'), args])
+
+controls.skill('listen', 'guide/SKILL.md', 'Check speaker settings')
+
+class Voice(TTSProvider):
+    name = 'sdk-voice'
+    def synthesize(self, text, output_path, **options):
+        Path(output_path).write_text(f'{os.getpid()}:{text}')
+        return output_path
+
+class Page(BrowserPageBackend):
+    name = 'sdk-page'
+    def has_page(self, task_id): return task_id == "sdk-demo"
+    def evaluate(self, task_id, expression, *, secret): raise AssertionError('no live page')
+
+controls.provider(Page())
+controls.provider(Voice())
+plugin.include(controls)
+
+@plugin.tool(available=lambda: False)
+def unavailable_voice():
+    return 'not signed in'
+"""
+
+
+def test_commands_provider_and_skill_survive_hidden_tool(package, capsys):
+    folder, activate, expected_pid = package
+    skill = folder / "guide" / "SKILL.md"
+    skill.parent.mkdir()
+    skill.write_text(
+        "---\nname: listen\ndescription: Check speaker settings\n---\nTest sound"
+    )
+    activate(_SOUND, "provides_tools: [unavailable_voice]\n")
+    pid = expected_pid()
+    manager = plugins.get_plugin_manager()
+    assert registry.get_definitions({"unavailable_voice"}) == []
+    handler = plugins.get_plugin_command_handler("voice-login")
+    assert handler is not None
+    reply = asyncio.run(
+        invoke_plugin_command(
+            handler,
+            "Ada",
+            session_id="chat",
+            session_key="k",
+            platform="cli",
+            source="tui",
+        )
+    )
+    assert json.loads(reply) == [pid, "chat", "k", "cli", "tui", "Ada"]
+    parser = argparse.ArgumentParser()
+    _attach_plugin_cli_command(
+        parser.add_subparsers(dest="command"), manager._cli_commands["voice-info"]
+    )
+    parsed = parser.parse_args(["voice-info", "Sid", "--verbose"])
+    capsys.readouterr()
+    parsed.func(parsed)
+    assert json.loads(capsys.readouterr().out) == [
+        pid,
+        "Ada",
+        {"user": "Sid", "verbose": True},
+    ]
+    assert manager.find_plugin_skill("soundcheck:listen") == skill
+    assert browser_page_registry.backend_for_task("sdk-demo") is None
+    voice = voices.get_provider("sdk-voice")
+    assert voice is not None
+    audio = folder / "result"
+    voice.synthesize("hi", str(audio))
+    assert audio.read_text() == f"{pid}:hi"
+    assert manager.unload("soundcheck")
+    assert voices.get_provider("sdk-voice") is None
+    assert manager.find_plugin_skill("soundcheck:listen") is None
+    assert "voice-info" not in manager._cli_commands
+    assert plugins.get_plugin_command_handler("voice-login") is None
+
+
+def test_memory_instances_belong_to_the_selecting_manager(package):
+    _, activate, expected_pid = package
+    activate(
+        """
+import os
+from hermes_sdk import Plugin
+from hermes_sdk.providers import MemoryProvider
+
+class Notes(MemoryProvider):
+    name = 'soundcheck'
+    def is_available(self): return True
+    def initialize(self, session_id, **kwargs): self.chat = session_id
+    def get_tool_schemas(self):
+        return [dict(name='read_label', description='Read the label', parameters={'type': 'object', 'properties': {}})]
+    def handle_tool_call(self, tool_name, args, **kwargs): return f'{os.getpid()}:{self.chat}'
+
+plugin = Plugin()
+plugin.memory(Notes)
+""",
+        "provides_tools: [read_label]\n",
+    )
+    owners = []
+    try:
+        for chat in ("a", "b"):
+            owner = memory_manager.MemoryManager()
+            owners.append(owner)
+            provider = memory.load_memory_provider("soundcheck")
+            assert provider is not None
+            owner.add_provider(provider)
+            owner.initialize_all(session_id=chat)
+        pid = expected_pid()
+        assert plugins.get_plugin_manager().unload("soundcheck")
+        assert [m.handle_tool_call("read_label", {}) for m in owners] == [
+            f"{pid}:a",
+            f"{pid}:b",
+        ]
+    finally:
+        for owner in owners:
+            owner.release_soft()
+
+
+def test_registered_extensions_reach_their_native_readers(package, monkeypatch):
+    folder, activate, expected_pid = package
+    monkeypatch.setattr(context_references, "_context_reference_providers", {})
+    monkeypatch.setattr(context_references, "_context_reference_owners", {})
+    activate("""
+import os
+from hermes_sdk import Plugin
+from hermes_sdk.providers import (ContextCompletionItem, ContextEngine, ContextReferenceProvider,
+    DelegationProvider, FetchResult, SecretSource, WebSearchProvider)
+
+class Route(DelegationProvider):
+    name = 'sdk-route'
+    def route_task(self, task, config): return {'model': task['option'], 'pid': os.getpid()}
+
+class Web(WebSearchProvider):
+    name = 'sdk-web'
+    def is_available(self): return True
+    def search(self, query, limit=5): return {'text': query, 'pid': os.getpid()}
+
+class Engine(ContextEngine):
+    name = 'soundcheck'
+    def update_from_response(self, usage): self.last_prompt_tokens = usage['prompt_tokens']
+    def should_compress(self, prompt_tokens=None): return self.last_prompt_tokens > 5
+    def compress(self, messages, **kwargs): return [{'role': 'user', 'content': str(os.getpid())}]
+
+class Note(ContextReferenceProvider):
+    prefix = 'sdkref'
+    async def autocomplete(self, query, *, limit=10): return [ContextCompletionItem(text=query)]
+    async def expand(self, target): return f'Note {target} by {os.getpid()}'
+
+class Source(SecretSource):
+    name = 'sdk_source'
+    def fetch(self, cfg, home_path): return FetchResult(warnings=[str(os.getpid())])
+
+plugin = Plugin()
+for instance in (Route(), Web(), Engine(), Note(), Source()): plugin.provider(instance)
+plugin.auxiliary_task('sdk_audio', display_name='Audio', description='Choose a voice', defaults={'timeout': 37})
+
+@plugin.rpc('voice.name')
+def voice(ctx, params): return [ctx.session_id, params['name'], os.getpid()]
+""")
+    pid = expected_pid()
+    router = delegation_registry.get_active_provider({"backend": "sdk-route"})
+    assert router.route_task({"option": "fast"}, {}) == {"model": "fast", "pid": pid}
+    web = web_search_registry.get_active_search_provider()
+    assert web and web.search("abc") == {"text": "abc", "pid": pid}
+    engine = plugins.get_plugin_context_engine()
+    copy = context_engine.load_context_engine("soundcheck")
+    assert engine and copy
+    engine.update_from_response({"prompt_tokens": 6})
+    assert engine.should_compress() and not copy.should_compress()
+    assert copy.compress([]) == [{"role": "user", "content": str(pid)}]
+    expanded = context_references.preprocess_context_references(
+        "@sdkref:abc", cwd=folder, context_length=16384
+    )
+    assert f"Note abc by {pid}" in expanded.message
+    reference = context_references.get_context_reference_providers()["sdkref"]
+    assert asyncio.run(reference.autocomplete("demo"))[0].text == "demo"
+    source = get_source("sdk_source")
+    assert source and source.fetch({}, folder).warnings == [str(pid)]
+    rpc = plugin_rpc_handler("plugin.soundcheck.voice.name")
+    assert rpc and rpc({"name": "Ada"}, session_id="sid") == ["sid", "Ada", pid]
+    tasks = {t["key"]: t for t in plugins.get_plugin_auxiliary_tasks()}
+    assert tasks["sdk_audio"]["defaults"]["timeout"] == 37
+    assert plugins.get_plugin_manager().unload("soundcheck")
+    assert plugins.get_plugin_context_engine() is None
+    assert get_source("sdk_source") is None
+    assert plugin_rpc_handler("plugin.soundcheck.voice.name") is None
+    assert not plugins.get_plugin_auxiliary_tasks()

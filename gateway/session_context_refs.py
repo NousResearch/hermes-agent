@@ -16,15 +16,18 @@ from gateway.config import Platform
 logger = logging.getLogger(__name__)
 
 
-async def expand_references(text, *, cwd, context_length, plugins=True, own_home=None):
+async def expand_references(text, *, cwd, context_length, plugins=True, own_home=None, honor_profile_config=True):
     """``(text, refusal)``: the expanded text, or the refusal when the injection was refused. A failed
-    expansion leaves the text as typed. ``own_home`` refuses other profiles' files."""
+    expansion leaves the text as typed. ``own_home`` refuses other profiles' files.
+    ``honor_profile_config=False``: the caller applied ``context_references.enabled`` from the session's
+    own config, so the profile in scope is not read."""
     from agent.i18n import t
     try:
         from agent.context_references import preprocess_context_references_async
         expand = partial(preprocess_context_references_async, cwd=cwd, context_length=context_length, allowed_root=cwd,
                          own_home=own_home)
-        result = await (expand(text) if plugins else expand(text, plugins=False))
+        result = await (expand(text) if plugins and honor_profile_config
+                        else expand(text, plugins=plugins, honor_profile_config=honor_profile_config))
     except Exception as exc:
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
@@ -107,16 +110,21 @@ async def authored_reference_context(runner, event, source, session_key):
 
 async def managed_turn_text(authority, row, policy):
     """``(text, refusal)`` for a managed worker's admitted text, expanded against the session's
-    workspace. Built-in kinds only for a bypass session, which loads no plugins; the context length
-    is the frozen policy's, never the profile file a bypass session must not read. ``None`` text means
-    the admitted text as committed."""
+    workspace. Built-in kinds only for a bypass session, which loads no plugins; the context length and
+    ``context_references.enabled`` are the session's own policy config (what its worker reads), never
+    the profile in scope, whose file a bypass session must not read. ``None`` text means the admitted
+    text as committed."""
     text = (row.get('payload') or {}).get('text')
     if not isinstance(text, str) or "@" not in text:
         return None, None
     try:
+        from agent.context_references import context_references_enabled
         from agent.model_metadata import get_model_context_length_async
+        config = policy.config(authority)
+        if not context_references_enabled(config):
+            return None, None
         own_home = _managed_own_home(authority, policy)
-        model_config = policy.config(authority).get('model') or {}
+        model_config = config.get('model') or {}
         pinned = model_config.get('context_length') if isinstance(model_config, dict) else None
         with suppress(TypeError, ValueError):
             pinned = int(pinned) if pinned is not None else None
@@ -127,7 +135,8 @@ async def managed_turn_text(authority, row, policy):
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
     return await expand_references(text, cwd=policy.cwd, context_length=context_length,
-                                   plugins=not policy.ignore_user_config, own_home=own_home)
+                                   plugins=not policy.ignore_user_config, own_home=own_home,
+                                   honor_profile_config=False)
 
 
 def _managed_own_home(authority, policy):

@@ -20,6 +20,7 @@ import sys
 from typing import Optional, Tuple
 
 from agent.i18n import t
+from gateway import slash_access
 from gateway.platforms.event import MessageEvent
 from gateway.run_compression_hold import hold_for_inflight_compression
 from gateway.session import SessionSource, build_session_context
@@ -313,6 +314,8 @@ class GatewayInboundHooksMixin:
             # The early gate above only fires for registry-known commands, so quick commands (never in the
             # registry) would otherwise reach this dispatch sink unchecked. (#44727)
             _denied = self._check_slash_access(source, command.lower())  # the allowlist is stored lowercase
+            if _denied is None and qcmd.get("type") == "exec":  # a governed server's admin runs no host shell
+                _denied = slash_access.host_command_refusal(self, source, command)
             if _denied is not None:
                 return True, _denied, command
             qtype = qcmd.get("type")

@@ -20,6 +20,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from agent.i18n import t
+from gateway import access_groups, slash_access
 from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
@@ -214,8 +215,8 @@ class GatewayInboundMixin(
             self._queue_startup_restore_event(event)
             return None
 
-        if is_internal:
-            return event, source, True
+        if is_internal:  # a governed server's pause or withdrawn group also stops its internal events
+            return (event, source, True) if access_groups.admits_internal(self, source) else None
         if getattr(event, "_fifo_only", False):  # a slash command's queued turn: its command passed ingress
             return event, source, False
 
@@ -544,10 +545,8 @@ class GatewayInboundMixin(
         if _confirm_choice is not None:
             if _refusal := self._refused_slash_confirm(event, _quick_key, _pending_confirm.get("confirm_id") or ""):
                 return _refusal  # left pending for its requester
-            _resolved = await _slash_confirm_mod.resolve(
-                _quick_key, _pending_confirm.get("confirm_id"), _confirm_choice,
-            )
-            return _resolved or ""
+            return await _slash_confirm_mod.resolve(
+                _quick_key, _pending_confirm.get("confirm_id"), _confirm_choice, actor_id=event.sender_id()) or ""
         # Stale pending + unrelated command: the user moved on, so drop the pending state rather
         # than let the confirm block normal usage indefinitely.
         _slash_confirm_mod.clear_if_stale(_quick_key)
@@ -1146,8 +1145,9 @@ class GatewayInboundMixin(
         """Rewrite ``/<bundle>`` / ``/<skill>`` invocations into the skill prompt on ``event.text``;
         returns a reply string when the command is disabled/unknown/failed, else None.
         resolve_skill_command_key() handles the Telegram underscore/hyphen round-trip (/claude_code)."""
-        if not command or self._hm_bundle_slash_rewrite(event, source, _quick_key, command):
-            return None
+        refused = slash_access.skill_command_refusal(self, source, command) if command else None
+        if refused or not command or self._hm_bundle_slash_rewrite(event, source, _quick_key, command):
+            return refused
         try:
             from agent.skill_commands import (
                 get_skill_commands, build_skill_invocation_message, resolve_skill_command_key

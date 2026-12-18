@@ -232,6 +232,7 @@ class GatewaySessionAgentMixin:
         ctx = self._ctx
         runner = self._runner
         skip_context_files = self._skip_context_files(platform_key)
+        from agent.agent_init_memory_provider import access_signature
         # The session's user computer (gateway/user_device_bridge.py): its tools and prompt block are
         # built into the agent, so turning it on/off or another device attaching rebuilds it.
         device = turn_device(self)
@@ -243,7 +244,7 @@ class GatewaySessionAgentMixin:
             cache_keys=cache_keys,
             user_id=getattr(ctx.source, "user_id", None),
             user_id_alt=getattr(ctx.source, "user_id_alt", None),
-            skip_context_files=skip_context_files,
+            skip_context_files=skip_context_files, access=access_signature(),
         )
         cache_lock = getattr(runner, "_agent_cache_lock", None)
         cache = getattr(runner, "_agent_cache", None)

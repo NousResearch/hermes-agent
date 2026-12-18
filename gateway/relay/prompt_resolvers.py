@@ -67,7 +67,8 @@ async def resolve_slash_confirm(adapter, state, option_id, chat_id, ack_meta) ->
 
     choice = option_id if option_id in _relay._SLASH_CONFIRM_LABELS else "cancel"
     result_text = await slash_confirm_mod.resolve(
-        str(state.get("session_key") or ""), str(state.get("confirm_id") or ""), choice
+        str(state.get("session_key") or ""), str(state.get("confirm_id") or ""), choice,
+        actor_id=(state.get("actor") or {}).get("actor_id"),
     )
     adapter._send_lifecycle_ack(chat_id, _relay._SLASH_CONFIRM_LABELS[choice], ack_meta)
     if result_text:

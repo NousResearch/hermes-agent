@@ -257,8 +257,21 @@ def resolve_identity(
     transport_name = _name(transport_profile) or _name(owner_profile) or primary_profile
     transport_inferred = adapter is None and _name(transport_profile) is None and _name(owner_profile) is None
     transport_ref = weakref.ref(adapter) if adapter is not None else None
+    where = f"{getattr(platform, 'value', platform)}/{getattr(source, 'chat_id', '')}"
 
     if not multiplexed:
+        # No routes run here: a platform in ``gateway.require_profile_route`` refuses an unrouted
+        # source on every path that resolves it, as under multiplexing (voice, relay, the busy path).
+        if getattr(source, "profile_route_rejected", False) is not True and _name(getattr(source, "profile", None)) is None:
+            from gateway.profile_routing import unrouted
+            try:
+                unrouted(getattr(runner, "config", None), source,
+                         None if transport_name == primary_profile else transport_name,
+                         "gateway.multiplex_profiles is off")
+            except ProfileRouteRejected:
+                source.profile_route_rejected = True
+        if getattr(source, "profile_route_rejected", False) is True:
+            raise IdentityUnresolved(f"{where}: profile route rejected")
         home = Path(get_hermes_home())
         identity = RoutingIdentity(
             transport_profile=primary_profile, runtime_profile=primary_profile,
@@ -273,7 +286,6 @@ def resolve_identity(
         authorization_home = get_profile_dir(transport_name)
     source._authorization_profile_home = authorization_home
 
-    where = f"{getattr(platform, 'value', platform)}/{getattr(source, 'chat_id', '')}"
     if getattr(source, "profile_route_rejected", False) is True:
         raise IdentityUnresolved(f"{where}: profile route rejected")
     if _name(getattr(source, "profile", None)) is None:

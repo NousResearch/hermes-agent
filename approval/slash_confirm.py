@@ -86,8 +86,10 @@ def clear_if_stale(session_key: str, timeout: float = DEFAULT_TIMEOUT_SECONDS) -
 
 
 async def resolve(session_key: str, confirm_id: str, choice: str,
-                  timeout: float = DEFAULT_TIMEOUT_SECONDS) -> Optional[str]:
-    """Run the pending handler with ``choice`` ("once" / "always" / "cancel").
+                  timeout: float = DEFAULT_TIMEOUT_SECONDS, *, actor_id: Any = None) -> Optional[str]:
+    """Run the pending handler with ``choice`` ("once" / "always" / "cancel"). *actor_id*: who answered;
+    in a governed server only a bot owner's "always" turns the confirmation off, anyone else's runs
+    once (``gateway.approval_actor.slash_confirm_choice``).
 
     Returns the handler's output string, or None if the confirm was stale, already resolved,
     or the confirm_id doesn't match (superseded prompt).
@@ -105,6 +107,10 @@ async def resolve(session_key: str, confirm_id: str, choice: str,
 
     if not handler:
         return None
+    if choice == "always":
+        # health: allow PLC0415 -- gateway.approval_actor reads this module's pending confirms (a cycle at module top)
+        from gateway.approval_actor import slash_confirm_choice
+        choice = slash_confirm_choice(entry.get("authority"), actor_id, choice)
     try:
         result = await handler(choice)
     except Exception as exc:

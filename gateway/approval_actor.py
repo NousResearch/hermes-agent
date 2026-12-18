@@ -30,11 +30,15 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Optional
 
+from gateway.slash_access import govern_prompt_authority
+
 
 # Refusal "name" of an entry with no requester recorded; ``refusal_text`` words it as admins-only.
 _NO_REQUESTER = "\0no-requester"
 # Refusal "name" prefix when the chat's slash policy refused the answer's command (``+ command``).
 _ADMIN_ONLY = "\0admin-only:"
+# Marks a permanent approval among an answer's commands (``approval_commands("always")``).
+_PERMANENT = "\0approve-always"
 
 
 def may_answer(authority: dict, actor_id: Any, admin_ids: Any = (), extra: Any = None,
@@ -68,7 +72,14 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
     from gateway.slash_access import SlashAccessPolicy, _coerce_id_list, policy_for_chat_type
 
     actor = str(actor_id or "").strip()
-    if extra is not None:
+    if isinstance(authority.get("admins"), list):
+        # Raised in a governed server (``slash_access.govern_prompt_authority``): the admins recorded
+        # with the prompt answer on every surface, in place of the platform's admin lists; only the
+        # bot's owners approve permanently (that writes the host's allowlist).
+        if _PERMANENT in commands and actor not in map(str, authority.get("owners") or ()):
+            return _ADMIN_ONLY + "approve always"
+        policy = SlashAccessPolicy(True, frozenset(map(str, authority["admins"])), frozenset())
+    elif extra is not None:
         policy = policy_for_chat_type(extra, authority.get("chat_type"))
     elif isinstance(admin_ids, SlashAccessPolicy):
         policy = admin_ids
@@ -102,10 +113,11 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
 def approval_commands(choice: Optional[str] = None) -> tuple[str, ...]:
     """The slash command an exec-approval answer is: ``deny`` for a deny, else ``approve``; either
     when the choice is not known yet (a pre-check before the settle rechecks the exact one).
-    ``SlashAccessPolicy.can_run`` lets an ``approve`` holder run ``deny`` too."""
+    ``SlashAccessPolicy.can_run`` lets an ``approve`` holder run ``deny`` too. An ``always`` answer
+    also carries :data:`_PERMANENT`, which only a governed server's prompt reads."""
     if choice is None:
         return ("approve", "deny")
-    return ("deny",) if choice == "deny" else ("approve",)
+    return ("deny",) if choice == "deny" else ("approve", _PERMANENT) if choice == "always" else ("approve",)
 
 
 def _refusal_name(authority: dict, commands: tuple[str, ...]) -> str:
@@ -205,6 +217,17 @@ def slash_confirm_refusal(session_key: str, confirm_id: str, actor_id: Any, *, a
                               invocation_keys(cmd_def.name, args) if cmd_def else (name.lstrip("/"),), admitted)
 
 
+def slash_confirm_choice(authority: Any, actor_id: Any, choice: str) -> str:
+    """The answer a slash confirm runs with (``approval.slash_confirm.resolve``). "always" also turns the
+    confirmation off in the host's config; for a prompt raised in a governed server (``admins`` recorded)
+    only the bot's owners do that, as only they approve permanently, so anyone else's "always", or one
+    whose answerer the surface did not name, runs the command "once". Elsewhere *choice* as given."""
+    governed = isinstance(authority, dict) and isinstance(authority.get("admins"), list)
+    if choice == "always" and governed and str(actor_id or "") not in map(str, authority.get("owners") or ()):
+        return "once"
+    return choice
+
+
 def clarify_refusal(clarify_id: str, actor_id: Any, *, admin_ids: Any = (),
                     extra: Any = None, admitted: bool = True) -> Optional[str]:
     """:func:`approval_refusal` for the agent's clarify question a tap (choice or "Other") answers."""
@@ -237,9 +260,10 @@ def opener_authority(event: Any) -> Optional[dict]:
     actor = getattr(event, "user_id", None) or getattr(source, "user_id", None)
     if not actor:
         return None
-    return {"requester_id": str(actor),
-            "requester_name": str(getattr(event, "user_name", None) or getattr(source, "user_name", None) or actor),
-            "chat_type": str(getattr(source, "chat_type", "") or ""), "approvers": []}
+    return govern_prompt_authority({  # a governed server's admins in place of the platform's
+        "requester_id": str(actor),
+        "requester_name": str(getattr(event, "user_name", None) or getattr(source, "user_name", None) or actor),
+        "chat_type": str(getattr(source, "chat_type", "") or ""), "approvers": []}, source)
 
 
 def picker_refusal(on_selected: Any, actor_id: Any, *, extra: Any = None) -> Optional[str]:

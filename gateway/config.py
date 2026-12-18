@@ -752,6 +752,8 @@ class GatewayConfig:
     # Prune SessionEntry records older than this (a resumed chat gets a fresh session). 0 = off.
     session_store_max_age_days: int = 90
     profile_routes: list = field(default_factory=list)  # gateway/profile_routing.py
+    # Platforms whose messages to the default bot must match a route, else refused (profile_routing.py).
+    require_profile_route: frozenset = field(default_factory=frozenset)
     # Runtime-only, never serialized: True only when ``load_gateway_config()`` built this config from
     # the profile home's config.yaml/.env. Explicit ``gateway --config <file>`` and programmatic configs
     # leave it False so the home-file reconcile watcher never replaces their platforms.
@@ -769,7 +771,9 @@ class GatewayConfig:
     )
 
     def __post_init__(self) -> None:
+        from gateway.profile_routing import parse_required_route_platforms
         self.systemd_watchdog_seconds = coerce_systemd_watchdog_seconds(self.systemd_watchdog_seconds)
+        self.require_profile_route = parse_required_route_platforms(self.require_profile_route)
 
     def get_connected_platforms(self) -> list[Platform]:
         """Enabled + configured platforms, sorted by value so the rendered "Connected
@@ -812,6 +816,7 @@ class GatewayConfig:
                 if is_dataclass(r) and not isinstance(r, type) else r
                 for r in self.profile_routes
             ],
+            "require_profile_route": sorted(self.require_profile_route),
         }
 
     @classmethod
@@ -907,6 +912,7 @@ class GatewayConfig:
             streaming=StreamingConfig.from_dict(data.get("streaming", {})),
             session_store_max_age_days=session_store_max_age_days,
             profile_routes=parse_profile_routes(data.get("profile_routes") or []),
+            require_profile_route=pick("require_profile_route"),  # normalized in __post_init__
         )
 
     def _extra_choice(self, platform: Optional[Platform], key: str, choices: set, default: str) -> Optional[str]:
@@ -965,7 +971,7 @@ def _load_gateway_config_layers(_home: Path, gw_data: dict, strict: bool) -> Gat
 
     def legacy_only() -> dict:
         abort_yaml_env_refresh()
-        return gw_data
+        return config_loader.with_required_routes(_home, gw_data)
 
     config = GatewayConfig.from_dict(config_loader.with_yaml_fallback(_home, overlay, legacy_only, strict=strict))
     _apply_env_overrides(config)

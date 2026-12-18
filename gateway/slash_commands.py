@@ -1449,12 +1449,13 @@ class GatewaySlashCommandsMixin(
         from approval.gate import approve_gateway_text_requests
         # Args: "all", "all session", "all always", "session", "always" ("always" beats "session").
         args = event.get_command_args().strip().lower().split()
-        session_key, stale, request_ids = self._blocking_approval_or_stale(
-            event, "gateway.approval_expired", "gateway.approve.no_pending", resolve_all="all" in args)
-        if stale:
-            return stale
         choices = {_APPROVE_CHOICE_BY_ARG[a] for a in args if a in _APPROVE_CHOICE_BY_ARG}
         choice = "always" if "always" in choices else "session" if "session" in choices else "once"
+        # The sender is checked for the answer they give: "always" may need more than "once".
+        session_key, stale, request_ids = self._blocking_approval_or_stale(
+            event, "gateway.approval_expired", "gateway.approve.no_pending", resolve_all="all" in args, choice=choice)
+        if stale:
+            return stale
         # Exactly the approvals the sender was checked against, never "the oldest" again.
         count = approve_gateway_text_requests(session_key, choice, request_ids)
         if count is None:
@@ -1493,6 +1494,11 @@ class GatewaySlashCommandsMixin(
         key = "gateway.deny.denied" + ("_reason" if reason else "") + ("_plural" if count > 1 else "_singular")
         confirmation_text = t(key, count=count, reason=reason)
         return await self._deliver_approval_confirmation(event, confirmation_text, "deny")
+
+    async def _handle_policy_command(self, event: MessageEvent) -> str:
+        """Handle /policy — the access groups of a server (``gateway.slash_commands_policy``)."""
+        from gateway.slash_commands_policy import handle
+        return await handle(self, event)
 
     async def _handle_curator_command(self, event: MessageEvent) -> str:
         """Handle /curator — the ``hermes curator`` handler set (status by default), as main's CLI ran

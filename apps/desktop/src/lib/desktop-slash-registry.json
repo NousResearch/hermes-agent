@@ -59,6 +59,7 @@
   "/plan": null,
   "/platforms": "terminal",
   "/plugins": "terminal",
+  "/policy": "terminal",
   "/profile": null,
   "/prompt": "terminal",
   "/q": null,

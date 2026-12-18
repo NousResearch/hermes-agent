@@ -102,11 +102,25 @@ def drop_rejected_route(adapter, source):
     name = getattr(adapter, 'name', None) or getattr(getattr(source, 'platform', None), 'value', '?')
     chat_id = getattr(source, 'chat_id', '?')
     profile = getattr(source, '_rejected_route_profile', None)
+    if profile is None and _refused_by_access_groups(getattr(adapter, 'gateway_runner', None), source):
+        # Silent to the sender; gateway.access_groups logs each sender's and group's refusal once.
+        logger.debug('[%s] Dropping inbound event for %s: refused by its access groups', name, chat_id)
+        return
     if adapter is None or not profile_parked(getattr(adapter, 'gateway_runner', None), profile):
         logger.warning(
             '[%s] Dropping inbound event for %s: explicit profile route targets an unserved profile', name, chat_id)
         return
     refuse_parked_route(adapter, source, profile)
+
+
+def _refused_by_access_groups(runner, source):
+    """Whether *source*'s server is governed by access groups for the bot that received it: there a
+    rejected route without a target profile is an access-group refusal, never an unserved route."""
+    from gateway import access_groups
+    platform = getattr(getattr(source, 'platform', None), 'value', None)
+    if runner is None or access_groups.server_policy(runner, platform, getattr(source, 'scope_id', None)) is None:
+        return False
+    return access_groups.receiving_profile(runner, source) is None
 
 
 def refuse_parked_route(adapter, source, profile, reply_to=None):

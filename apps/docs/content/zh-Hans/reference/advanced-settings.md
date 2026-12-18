@@ -120,6 +120,7 @@ hermes config set cron.output_retention 100
 |---|---|---|
 | `local_runtime.models_max` | `4` | 本地路由器的常驻模型上限，运行时还会考虑可用内存。 |
 | `local_runtime.port` | `0` | 托管本地服务器端口。0 在启动时选择可用端口。 |
+| `local_runtime.model_idle_unload_after_seconds` | `900` | 已加载的本地模型空闲多少秒后卸载以释放 GPU 内存，下一次请求时会自动重新加载。0 或负数表示从不卸载空闲模型。 |
 | `mcp.auto_reload_on_config_change` | `true` | 经典命令行界面自动重新加载已更改的 MCP 连接。关闭后用 `/reload mcp`。 |
 | `mcp_discovery_timeout` | `1.5` | 交互式启动等待 MCP 发现的秒数，不是工具执行超时。 |
 | `mcp_single_query_discovery_timeout` | `15.0` | 单次查询等待 MCP 发现的秒数，让较慢的服务器有时间就绪。 |

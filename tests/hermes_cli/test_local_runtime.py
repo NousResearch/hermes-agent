@@ -533,6 +533,59 @@ def test_idle_sweep_unloads_idle_models(tmp_path, monkeypatch, stub_server):
     assert sorted(handler.unloaded) == ["model-a", "model-b"]
 
 
+def test_idle_sweep_honours_custom_threshold(tmp_path, monkeypatch, stub_server):
+    port, handler = stub_server
+    handler.models = {"data": [{"id": "model-a", "status": {"value": "loaded"}}]}
+    handler.slots = []
+    handler.requests_processing = 0
+    handler.unloaded = []
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+
+    sup = LlamaServerSupervisor(tmp_path / "i", tmp_path / "m", port=port, idle_unload_s=60)
+    assert sup.idle_unload_s == 60
+    assert sup.sweep_idle(now=0) == []
+    assert sup.sweep_idle(now=59) == []
+    assert sup.sweep_idle(now=61) == ["model-a"]
+
+
+def test_idle_sweep_disabled_when_threshold_not_positive(tmp_path, monkeypatch, stub_server):
+    port, handler = stub_server
+    handler.models = {"data": [{"id": "model-a", "status": {"value": "loaded"}}]}
+    handler.slots = []
+    handler.requests_processing = 0
+    handler.unloaded = []
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+
+    for value in (0, -1):
+        sup = LlamaServerSupervisor(tmp_path / "i", tmp_path / "m", port=port, idle_unload_s=value)
+        assert sup.sweep_idle(now=0) == []
+        assert sup.sweep_idle(now=10**9) == []
+    assert handler.unloaded == []
+
+
+def test_idle_unload_default_unchanged(tmp_path):
+    sup = LlamaServerSupervisor(tmp_path / "i", tmp_path / "m")
+    assert sup.idle_unload_s == LlamaServerSupervisor.IDLE_UNLOAD_S == 900
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (None, 900.0), (120, 120.0), ("300", 300.0), (0, 0.0), (-5, -5.0), (1.5, 1.5),
+    ("soon", 900.0), (True, 900.0), (float("nan"), 900.0), ([], 900.0),
+])
+def test_bootstrap_idle_unload_seconds_parsing(raw, expected):
+    from hermes_cli.local_runtime import bootstrap
+
+    section = {} if raw is None else {"model_idle_unload_after_seconds": raw}
+    assert bootstrap._idle_unload_seconds(section) == expected
+
+
+def test_idle_unload_config_default_matches_supervisor():
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    assert (DEFAULT_CONFIG["local_runtime"]["model_idle_unload_after_seconds"]
+            == LlamaServerSupervisor.IDLE_UNLOAD_S)
+
+
 def test_idle_sweep_counts_a_reply_between_polls(tmp_path, monkeypatch, stub_server):
     from types import SimpleNamespace
 

@@ -104,3 +104,43 @@ def test_boot_hands_the_router_the_derived_cap(tmp_path, monkeypatch, configured
     config = {"local_runtime": {"enabled": True, "models_max": configured}}
     assert bs.ensure_local_runtime(config) is not None
     assert captured["models_max"] == expected
+
+
+@pytest.mark.parametrize("section,expected", [
+    ({}, 900.0),
+    ({"model_idle_unload_after_seconds": 120}, 120.0),
+    ({"model_idle_unload_after_seconds": 0}, 0.0),
+    ({"model_idle_unload_after_seconds": "never"}, 900.0),
+])
+def test_boot_hands_the_supervisor_the_configured_idle_unload(tmp_path, monkeypatch, section, expected):
+    """``local_runtime.model_idle_unload_after_seconds`` reaches the supervisor as ``idle_unload_s``."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    import hermes_cli.local_runtime.bootstrap as bs
+    from hermes_cli.local_runtime import binaries, hardware, supervisor
+    from hermes_cli.local_runtime import endpoint
+
+    mdir = _staged(tmp_path, monkeypatch, {"nine-b": 6 * GIB})
+    monkeypatch.setattr(bs, "models_dir", lambda: mdir)
+    monkeypatch.setattr(hardware, "probe_budget", lambda **kw: TIGHT)
+    monkeypatch.setattr(bs, "_SUPERVISOR", None)
+    monkeypatch.setattr(bs, "_generate_presets", lambda mdir, preset_path, residents=1, engine_tag=None: None)
+    monkeypatch.setattr(bs, "_detect_gpu_vendor", lambda: None)
+    monkeypatch.setattr(binaries, "installed_engine",
+                        lambda backend="auto", **k: binaries.Engine("cpu", "build-1", tmp_path / "install" / "llama-server"))
+    monkeypatch.setattr(endpoint, "_state_endpoint", lambda: None)
+    monkeypatch.setattr(bs, "_start_idle_sweeper", lambda sup: None)
+
+    captured: dict = {}
+
+    class FakeSupervisor:
+        def __init__(self, install_dir, models_dir, **kwargs):
+            captured.update(kwargs)
+            self.proc = None
+            self.base_url = "http://127.0.0.1:1/v1"
+
+        def start(self) -> None:
+            return None
+
+    monkeypatch.setattr(supervisor, "LlamaServerSupervisor", FakeSupervisor)
+    assert bs.ensure_local_runtime({"local_runtime": {"enabled": True, **section}}) is not None
+    assert captured["idle_unload_s"] == expected

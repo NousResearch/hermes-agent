@@ -17,7 +17,8 @@ end this turn cleanly at a work boundary.
    one, re-run its acceptance command.
 3. Read every directive in {mission_dir}/directives/ numbered higher than
    the last directive you acknowledged in status.md. Directives override
-   your own reading of the plan.
+   your own reading of the plan. (Only validated directives ever appear
+   there: the supervisor promotes them from staging after checking them.)
 4. Execute the first unchecked checkpoint (or the work the evaluator's
    latest directive instructs). Verify with the checkpoint's acceptance
    command; only check the box in plan.md after the command exits 0.
@@ -62,8 +63,10 @@ EVALUATOR_PROMPT = """\
 You are the EVALUATOR of a persistent mission: {mission_dir}
 Cycle: {cycle}. Trigger for this evaluation: {trigger}
 (BOOTSTRAP = first run, no executor work yet; CYCLE_END = executor finished a
-cycle; CRASH = executor process died; STALL = executor made no progress and
-was killed by the watchdog; INBOX = the human left new input.)
+cycle; CRASH = executor process died; INBOX = the human left new input — this
+includes resumes after an interrupted cycle: the supervisor pauses on any
+interrupted turn because the gateway's settlement is unconfirmed, and the
+human has decided to continue.)
 
 You own this mission's goal. The executor session does the work; you judge
 progress, refine instructions, and decide what happens next. You have full
@@ -87,11 +90,12 @@ checked since your last directive. A checked box is a claim until its
 acceptance command exits 0 in your own terminal. If status.md claims work you
 cannot verify, say so in your assessment and treat it as unproven.
 
-Then write {mission_dir}/directives/{next_directive:04d}-<slug>.md with exactly this
+Then write your directive to the STAGING path the supervisor gave you:
+{mission_dir}/run/staging/d{next_directive:04d}.md with exactly this
 structure:
 
 # Directive {next_directive:04d} — <short slug>
-verdict: CONTINUE | REDIRECT | GOAL_MET | ESCALATE | BLOCKED
+verdict: <exactly one of CONTINUE, REDIRECT, GOAL_MET, ESCALATE, BLOCKED>
 cycle: {cycle}
 
 ## Assessment
@@ -103,6 +107,11 @@ each step must be verifiable>
 
 ## Plan changes
 <the checkpoint edits you applied to plan.md, or "none">
+
+The supervisor validates the staged file and promotes it into
+{mission_dir}/directives/ only when it carries exactly one unambiguous
+verdict; anything else is a failed evaluation. Never write into
+directives/ yourself.
 
 plan.md is yours: keep every checkpoint carrying a verifiable acceptance
 command; append or reorder rather than deleting history; a checked box may
@@ -118,12 +127,15 @@ Verdict semantics:
   {mission_dir}/run/ESCALATION.md stating exactly what you need and why
 - BLOCKED — external dependency missing; same handling as ESCALATE
 
-For trigger CRASH or STALL: diagnose from status.md and the supervisor log at
+For trigger CRASH: diagnose from status.md and the supervisor log at
 {mission_dir}/run/supervisor.log (tail). Decide retry, redirect, or
-escalate; consecutive failures are escalation candidates. For STALL you may
-also judge the threshold itself: if run/state.json's stall_minutes is
-misconfigured for this mission's real cycle length, set it to a sane value
-(the supervisor re-reads tunables from state.json before every cycle).
+escalate; consecutive failures are escalation candidates. An interrupted
+cycle (watchdog/hard-timeout stop) never reaches you directly — the
+supervisor paused it for a manual resume, and you see it as INBOX: check
+the supervisor log tail for "interrupted" and judge how to proceed. If
+run/state.json's stall_minutes is misconfigured for this mission's real
+cycle length, set it to a sane value (the supervisor re-reads tunables
+from state.json before every cycle).
 
 Finish your reply with one final line, exactly:
 MISSION-VERDICT: <verdict>

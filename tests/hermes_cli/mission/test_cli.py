@@ -200,3 +200,26 @@ def test_registry_wires_mission():
 
     names = {name for entry in SUBCOMMAND_ENTRIES for name in entry.names}
     assert "mission" in names
+
+
+def test_start_refuses_incompatible_yolo_retune_on_live_session(tmp_path, monkeypatch):
+    """yolo is frozen into the session's creation policy: --no-yolo on a
+    session created with yolo must be refused, not silently ignored."""
+    from hermes_cli.mission import spines
+    from hermes_cli.mission.store import MissionStore
+
+    monkeypatch.setattr(
+        spines, "start_systemd", lambda store, extra: "hermes-mission-fake.service"
+    )
+    run_cli(["init", "cli-goal", "--root", str(tmp_path)])
+    mission = _mission_dir(tmp_path)
+    _fill_goal(mission)
+    store = MissionStore(mission)
+    # a live session created with yolo enabled
+    state = store.load_state()
+    state.update({"executor_session": "local-y", "session_yolo": True, "yolo": True})
+    store.save_state(state)
+    with pytest.raises(SystemExit, match="cannot change a live executor session"):
+        run_cli(["start", str(mission), "--no-yolo"])
+    # a compatible re-start still works
+    assert run_cli(["start", str(mission), "--yolo"]) == 0

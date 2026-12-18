@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
+import shutil
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +24,13 @@ TUNABLE_KEYS = (
 )
 
 VERDICTS = ("CONTINUE", "REDIRECT", "GOAL_MET", "ESCALATE", "BLOCKED")
+
+# Operator-owned launch settings: like tunables, these are preserved from
+# disk by supervisor saves (an incumbent must not revert an operator's
+# `mission start` write made while it was running).
+OPERATOR_KEYS = ("profile", "spine")
+
+VERDICT_LINE_RE = re.compile(r"^verdict: (\S+)\s*$", re.MULTILINE)
 
 
 def default_plans_root() -> Path:
@@ -151,8 +160,11 @@ class MissionStore:
         return {
             "cycle": 0,
             "executor_session": None,
+            "session_yolo": None,
             "last_directive": None,
             "pending_eval": None,
+            "in_flight": None,
+            "last_stop": None,
             "consecutive_crashes": 0,
             "stall_minutes": 20,
             "max_turns": 40,
@@ -235,7 +247,9 @@ class MissionStore:
                         new.update(updates)
                 else:
                     new = dict(state)
-                    for key in TUNABLE_KEYS:
+                    # disk-owned keys survive supervisor saves: tunables
+                    # (operator/evaluator edits) and operator launch settings
+                    for key in (*TUNABLE_KEYS, *OPERATOR_KEYS):
                         if key in disk:
                             new[key] = disk[key]
                 tmp = self.state_file.with_suffix(
@@ -350,6 +364,57 @@ class MissionStore:
             None,
         )
         return first or self.directives / f"{number:04d}.md"
+
+    # --- directive staging (evaluators write here; only validated
+    # artifacts are promoted into directives/) -----------------------------
+    def staging_dir(self, number: int) -> Path:
+        return self.run / "staging" / f"d{number:04d}"
+
+    def discard_staging(self, number: int) -> None:
+        """Drop a staged (unvalidated) directive — a failed attempt's
+        artifact must never reach the executor's directive stream."""
+        with contextlib.suppress(OSError):
+            shutil.rmtree(self.staging_dir(number))
+
+    def validate_staged_directive(self, number: int) -> str | None:
+        """The staged verdict, or None when the artifact is not trustworthy.
+
+        Exactly one staged file; exactly one full-line ``verdict: WORD`` with
+        WORD a known verdict. Template lines ("CONTINUE | REDIRECT | ..."),
+        trailing junk, duplicated or conflicting lines all fail.
+        """
+        staging = self.staging_dir(number)
+        if not staging.is_dir():
+            return None
+        files = sorted(p for p in staging.iterdir() if p.is_file())
+        if len(files) != 1:
+            return None  # zero or multiple candidates: ambiguous authority
+        try:
+            text = files[0].read_text(encoding="utf-8-sig")
+        except OSError:
+            return None
+        matches = VERDICT_LINE_RE.findall(text)
+        if len(matches) != 1:
+            return None  # missing, duplicated, or template line
+        return matches[0] if matches[0] in VERDICTS else None
+
+    def promote_staged_directive(self, number: int) -> Path:
+        """Move the single validated staged file into directives/."""
+        staging = self.staging_dir(number)
+        staged = next(p for p in sorted(staging.iterdir()) if p.is_file())
+        slug = "directive"
+        title = (
+            staged.read_text(encoding="utf-8-sig").splitlines()[0]
+            if (staged.stat().st_size)
+            else ""
+        )
+        if "—" in title:
+            slug = title.split("—", 1)[1].strip().lower().replace(" ", "-")[:40] or slug
+        promoted = self.directives / f"{number:04d}-{slug}.md"
+        staged.replace(promoted)
+        with contextlib.suppress(OSError):
+            staging.rmdir()
+        return promoted
 
     def archive_escalation(self) -> None:
         """Retire a resolved escalation file so the reason cannot linger."""

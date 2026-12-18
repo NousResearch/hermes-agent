@@ -235,49 +235,39 @@ def start_daemon(store: MissionStore, extra: list[str]) -> int:
 def stop_daemon(store: MissionStore) -> bool:
     """Stop the daemon supervisor: TERM, verified wait, KILL fallback.
 
-    The pidfile stays until the end: deleting it first would make the
-    identity check read nothing and every poll report "gone" while the
-    process still lives (round-2 review).
+    The pidfile stays until the end, and signaling is gated on the SAME
+    identity check ``daemon_pid`` uses (pid + birth + argv): an
+    untrustworthy identity is never signaled, and the pidfile is kept with
+    a reported failure when death cannot be confirmed.
     """
-    entry = _pidfile_entry(store)
-    if not entry:
-        return False
-    pid = entry.get("pid")
-    if not isinstance(pid, int):
-        (store.run / "pid").unlink(missing_ok=True)
+    pid = daemon_pid(store)  # full identity verification
+    if pid is None:
+        # not verifiably ours: never signal, keep the pidfile for inspection
         return False
     import os
     import signal as signal_module
 
-    import psutil
-
-    def alive() -> bool:
-        try:
-            proc = psutil.Process(pid)
-            return proc.is_running() and (
-                entry.get("birth") is None or proc.create_time() == entry["birth"]
-            )
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            return False
-
     stopped = False
-    if alive():
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(pid, signal_module.SIGTERM)
+    for _ in range(30):
+        if daemon_pid(store) is None:
+            stopped = True
+            break
+        time.sleep(1)
+    if not stopped:
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(pid, signal_module.SIGTERM)
-        for _ in range(30):
-            if not alive():
+            os.kill(pid, signal_module.SIGKILL)
+        for _ in range(10):
+            if daemon_pid(store) is None:
+                stopped = True
                 break
             time.sleep(1)
-        if alive():
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(pid, signal_module.SIGKILL)
-            for _ in range(10):
-                if not alive():
-                    break
-                time.sleep(1)
-        stopped = True
-    (store.run / "pid").unlink(missing_ok=True)
-    return stopped
+    if stopped:
+        (store.run / "pid").unlink(missing_ok=True)
+        return True
+    # death unconfirmed: keep the pidfile so the operator can investigate
+    return False
 
 
 # --- tmux ---------------------------------------------------------------------

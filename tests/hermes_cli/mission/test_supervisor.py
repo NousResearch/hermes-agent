@@ -107,20 +107,29 @@ class FakeRunner:
             step = self.evaluator_steps.pop(0)
             directive = step.get("directive")
             if directive:
+                # stage, never write directives/ directly: the supervisor
+                # promotes only validated artifacts
                 no = self.store.next_directive_no()
+                staging = self.store.staging_dir(no)
+                staging.mkdir(parents=True, exist_ok=True)
+                verdict_line = step.get("verdict_line", f"verdict: {directive}")
                 body = (
-                    f"# Directive {no:04d} — test\nverdict: {directive}\ncycle: 0\n\n"
+                    f"# Directive {no:04d} — test\n{verdict_line}\ncycle: 0\n\n"
                     "## Assessment\n\n## Instructions\n1. x\n\n## Plan changes\nnone\n"
                 )
-                (self.store.directives / f"{no:04d}-test.md").write_text(
+                (staging / step.get("staged_name", "directive.md")).write_text(
                     body, encoding="utf-8"
                 )
-                if directive == "GOAL_MET":
+                for extra_name, extra_body in step.get("extra_staged", []):
+                    (staging / extra_name).write_text(extra_body, encoding="utf-8")
+                if directive == "GOAL_MET" and not step.get("skip_sleep"):
                     self.store.set_flag("SLEEP")
             out = step.get("out", "")
             if directive and not step.get("omit_marker"):
                 out = f"MISSION-VERDICT: {directive}\n{out}"
-            proc = FakePopen(step.get("rc", 0), out)
+            proc = FakePopen(
+                step.get("rc", 0), out, alive_ticks=step.get("alive_ticks", 0)
+            )
         if stdout is not None and out:
             stdout.write(out)
             stdout.flush()  # a real child's writes are visible immediately
@@ -286,28 +295,48 @@ def test_three_consecutive_crashes_escalate_and_inbox_resumes(tmp_path):
 
 
 @pytest.mark.platforms("posix")
-def test_stall_watchdog_stops_signal_first_then_reviews(tmp_path):
+def test_watchdog_stop_pauses_for_manual_resume(tmp_path):
+    """Any watchdog/hard-timeout stop interrupted the turn: the CLI's signal
+    path only REQUESTS a gateway interrupt, so settlement is unconfirmed and
+    the mission pauses durably — no evaluation, no successor cycle."""
     store = _mission(tmp_path, "s4")
     store.set_tunables({"stall_minutes": 1e-9})  # first poll always exceeds it
     runner = FakeRunner(
         store,
         executor_steps=[
             {"rc": 0, "alive_ticks": 10000},  # never appends status -> stall
-            {"rc": 0, "session": "local-c", "append_status": "recovered"},
         ],
+        # reached only after the manual resume below (INBOX evaluation)
         evaluator_steps=[
             {"directive": "CONTINUE"},  # bootstrap
-            {"directive": "REDIRECT"},  # STALL review
-            {"directive": "GOAL_MET"},
+            {"directive": "GOAL_MET"},  # INBOX after resume
         ],
     )
     sup = make_supervisor(store, runner)
-    rc = sup.run()
-    assert rc == 0
+    thread, result = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
     sup_log = _sup_log(store)
     assert "stall-kill" in sup_log
-    assert "trigger=STALL" in sup_log
-    assert "stall" in store.log.read_text(encoding="utf-8")
+    assert "uncertain-stop" in sup_log
+    assert "interrupted" in sup_log
+    # no evaluation and no successor cycle ran on the unconfirmed stop
+    assert (
+        "evaluator-start"
+        not in sup_log.replace("evaluator-start | directive 0000 trigger=BOOTSTRAP", "")
+        or sup_log.count("evaluator-start") == 1
+    )  # only the bootstrap
+    assert "executor-start | cycle 2" not in sup_log
+    # the stop disposition is durable for recovery
+    state = store.load_state()
+    assert state["last_stop"] == "interrupted"
+    assert state["in_flight"] is None
+    # manual resume: INBOX evaluation decides; then the mission can finish
+    store.clear_flag("PAUSE")
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert result["rc"] == 0
+    assert "trigger=INBOX" in _sup_log(store)
+    assert store.has_flag("SLEEP")
 
 
 @pytest.mark.platforms("posix")
@@ -358,95 +387,94 @@ def test_pending_evaluation_runs_before_next_cycle_after_restart(tmp_path):
 
 # --- verdict fail-closed matrix --------------------------------------------------
 @pytest.mark.platforms("posix")
-def test_verdict_matrix_fails_closed(tmp_path):
+def test_staged_directive_validation_fails_closed(tmp_path):
+    """Only exactly-one-file, exactly-one-clean-verdict-line staging counts.
+    Every ambiguity the round-3 review demonstrated must fail: template
+    lines, trailing junk, duplicated verdict lines, unknown words, multiple
+    staged files."""
     store = _mission(tmp_path, "s8")
-    sup = make_supervisor(store, FakeRunner(store, [], []))
 
-    def baseline() -> Path:
-        b = store.run / f"eval_baseline_d{store.next_directive_no():04d}_t"
-        b.touch()
-        return b
+    def staged(number: int, files: list[tuple[str, str]]) -> None:
+        store.discard_staging(number)
+        d = store.staging_dir(number)
+        d.mkdir(parents=True, exist_ok=True)
+        for name, body in files:
+            (d / name).write_text(body, encoding="utf-8")
 
-    def fresh_directive(verdict_lines: list[str], slug: str = "t") -> int:
-        no = store.next_directive_no()
-        lines = "\n".join(f"verdict: {v}" for v in verdict_lines)
-        (store.directives / f"{no:04d}-{slug}.md").write_text(
-            f"# Directive {no:04d} — {slug}\n{lines}\ncycle: 0\n", encoding="utf-8"
-        )
-        return no
-
-    # missing directive file entirely
     no = store.next_directive_no()
-    b = baseline()
-    assert sup._parse_verdict(0, "MISSION-VERDICT: CONTINUE", no, b) is None
-    # stale directive: predates this attempt's baseline
-    stale_no = fresh_directive(["CONTINUE"], "stale")
-    old = time.time() - 500
-    os.utime(store.directive_path(stale_no), (old, old))
-    b = baseline()  # created AFTER the stale directive
-    assert sup._parse_verdict(0, "", stale_no, b) is None
-    # unknown verdict word in the file
-    b = baseline()
-    unknown_no = fresh_directive(["MAYBE"], "unknown")
-    assert sup._parse_verdict(0, "", unknown_no, b) is None
-    # fresh directive for the cases below (baseline first: directive must
-    # be newer than the attempt baseline to count as this attempt's work)
-    b = baseline()
-    ok_no = fresh_directive(["CONTINUE"], "ok")
-    # contradictory stdout markers
-    assert (
-        sup._parse_verdict(
-            0, "MISSION-VERDICT: BLOCKED\nMISSION-VERDICT: CONTINUE", ok_no, b
-        )
-        is None
+    # nothing staged
+    assert store.validate_staged_directive(no) is None
+    # valid single file, single clean verdict line
+    staged(no, [("d.md", "# Directive — ok\nverdict: CONTINUE\ncycle: 0\n")])
+    assert store.validate_staged_directive(no) == "CONTINUE"
+    # template line ("CONTINUE | REDIRECT | ...") is NOT a verdict
+    staged(
+        no, [("d.md", "verdict: CONTINUE | REDIRECT | GOAL_MET | ESCALATE | BLOCKED\n")]
     )
-    # an unknown marker alongside a valid one
-    assert (
-        sup._parse_verdict(
-            0, "MISSION-VERDICT: UNKNOWN\nMISSION-VERDICT: CONTINUE", ok_no, b
-        )
-        is None
-    )
-    # conflicting stdout and file verdicts
-    assert sup._parse_verdict(0, "MISSION-VERDICT: GOAL_MET", ok_no, b) is None
-    # non-zero rc never yields a verdict
-    assert sup._parse_verdict(1, "MISSION-VERDICT: CONTINUE", ok_no, b) is None
-    # the accepting path: fresh file + matching stdout marker
-    assert sup._parse_verdict(0, "MISSION-VERDICT: CONTINUE", ok_no, b) == "CONTINUE"
-    # fresh file alone (stdout marker missing) still works
-    b = baseline()
-    file_no = fresh_directive(["REDIRECT"], "fileonly")
-    assert sup._parse_verdict(0, "", file_no, b) == "REDIRECT"
-    # ambiguous file: two different verdict lines
-    b = baseline()
-    amb_no = fresh_directive(["CONTINUE", "ESCALATE"], "ambiguous")
-    assert sup._parse_verdict(0, "", amb_no, b) is None
+    assert store.validate_staged_directive(no) is None
+    # trailing junk on the verdict line
+    staged(no, [("d.md", "verdict: CONTINUE BLOCKED\n")])
+    assert store.validate_staged_directive(no) is None
+    # unknown verdict word
+    staged(no, [("d.md", "verdict: MAYBE\n")])
+    assert store.validate_staged_directive(no) is None
+    # duplicated verdict lines (even identical)
+    staged(no, [("d.md", "verdict: CONTINUE\nverdict: CONTINUE\n")])
+    assert store.validate_staged_directive(no) is None
+    # two different verdict lines
+    staged(no, [("d.md", "verdict: CONTINUE\nverdict: ESCALATE\n")])
+    assert store.validate_staged_directive(no) is None
+    # multiple staged files (ambiguous authority)
+    staged(no, [("a.md", "verdict: CONTINUE\n"), ("b.md", "verdict: ESCALATE\n")])
+    assert store.validate_staged_directive(no) is None
+    # promotion moves the validated file and numbers it correctly
+    staged(no, [("d.md", "# Directive — ship it\nverdict: REDIRECT\ncycle: 0\n")])
+    promoted = store.promote_staged_directive(no)
+    assert promoted.name == f"{no:04d}-ship-it.md"
+    assert promoted.parent == store.directives
+    assert not store.staging_dir(no).exists()
+    # failed attempts are discarded, never promoted
+    staged(no + 1, [("bad.md", "verdict: NOPE\n")])
+    store.discard_staging(no + 1)
+    assert not store.staging_dir(no + 1).exists()
+    assert not list(store.directives.glob(f"{no + 1:04d}-*.md"))
 
 
 @pytest.mark.platforms("posix")
-def test_failed_attempt_directive_cannot_authorize_retry(tmp_path):
-    """Attempt 1 writes a valid directive but exits non-zero; attempt 2 exits
-    clean without writing. Attempt 1's directive must not authorize attempt 2
-    (round-2 review: retries reused the freshness baseline)."""
-    store = _mission(tmp_path, "s15")
-    runner = FakeRunner(
-        store,
-        executor_steps=[{"rc": 0, "session": "local-x"}],
-        evaluator_steps=[
-            {"rc": 1, "directive": "CONTINUE"},  # writes 0000, exits 1
-            {"rc": 0, "directive": None},  # exits 0, writes nothing
-        ],
+def test_supervisor_verdict_requires_staged_and_marker_agreement(tmp_path):
+    store = _mission(tmp_path, "s8b")
+    sup = make_supervisor(store, FakeRunner(store, [], []))
+    no = store.next_directive_no()
+
+    def staged(verdict_line: str) -> None:
+        store.discard_staging(no)
+        d = store.staging_dir(no)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "d.md").write_text(
+            f"# Directive — t\n{verdict_line}\ncycle: 0\n", encoding="utf-8"
+        )
+
+    # non-zero rc never yields a verdict
+    staged("verdict: CONTINUE")
+    assert sup._validated_verdict(1, "MISSION-VERDICT: CONTINUE", no) is None
+    # nothing staged
+    store.discard_staging(no)
+    assert sup._validated_verdict(0, "MISSION-VERDICT: CONTINUE", no) is None
+    # unknown marker on stdout
+    staged("verdict: CONTINUE")
+    assert sup._validated_verdict(0, "MISSION-VERDICT: UNKNOWN", no) is None
+    # contradictory stdout markers
+    assert (
+        sup._validated_verdict(
+            0, "MISSION-VERDICT: BLOCKED\nMISSION-VERDICT: CONTINUE", no
+        )
+        is None
     )
-    sup = make_supervisor(store, runner)
-    thread, _ = run_in_thread(sup)
-    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
-    log = _sup_log(store)
-    assert log.count("evaluator-failed") == 2
-    assert "escalated" in log
-    # the mission did NOT continue on attempt 1's directive
-    assert "verdict |" not in log
-    store.clear_flag("PAUSE")
-    thread.join(timeout=10)
+    # stdout marker disagrees with the staged verdict
+    assert sup._validated_verdict(0, "MISSION-VERDICT: GOAL_MET", no) is None
+    # the accepting paths: staged + matching marker; staged alone
+    assert sup._validated_verdict(0, "MISSION-VERDICT: CONTINUE", no) == "CONTINUE"
+    assert sup._validated_verdict(0, "", no) == "CONTINUE"
 
 
 # --- single-admission invariant ---------------------------------------------------
@@ -565,6 +593,15 @@ def test_executor_argv_freezes_session_settings_on_resume(monkeypatch):
     assert "--max-turns" not in argv and "--run-budget" not in argv
     assert argv[argv.index("--resume") + 1] == "local-zz"
     assert "-Q" in argv
+
+    # yolo is creation-only: a live session keeps its frozen policy even if
+    # the tunable changed (the gateway rejects policy mutation on resume)
+    yolo_resumed = dict(resumed, yolo=True)
+    argv = runner.executor_argv(yolo_resumed, Path("/tmp/q.md"))
+    assert "--yolo" not in argv
+    # ...but a fresh session launches with the flag
+    argv = runner.executor_argv(dict(fresh, yolo=True), Path("/tmp/q.md"))
+    assert "--yolo" in argv
 
 
 def test_evaluator_argv_is_quiet(monkeypatch):
@@ -693,9 +730,10 @@ def test_crash_between_blocked_verdict_and_escalation(tmp_path):
 
 
 @pytest.mark.platforms("posix")
-def test_uncertain_watchdog_stop_escalates_instead_of_continuing(tmp_path):
-    """When the stop ladder needs SIGKILL, gateway settlement is unknown:
-    the mission must pause for manual resume, not admit a successor cycle."""
+def test_signal_ignoring_child_still_pauses_cleanly(tmp_path):
+    """A child that ignores signals forces the ladder to SIGKILL; the mission
+    pauses the same way — the outcome policy does not depend on how the
+    child reacted to the interrupt request."""
     store = _mission(tmp_path, "s19")
     store.set_tunables({"stall_minutes": 1e-6})
 
@@ -720,17 +758,86 @@ def test_uncertain_watchdog_stop_escalates_instead_of_continuing(tmp_path):
     log = _sup_log(store)
     assert "uncertain-stop" in log
     assert "escalated" in log
-    # no STALL evaluation ran and no successor cycle was admitted
-    assert "trigger=STALL" not in log
     assert "executor-start | cycle 2" not in log
     store.clear_flag("PAUSE")
     thread.join(timeout=10)
 
 
 @pytest.mark.platforms("posix")
-def test_stop_daemon_signals_then_waits_before_kill(tmp_path):
-    """The daemon stop ladder must TERM, wait for verified death, and only
-    then KILL — with the pidfile intact throughout (round-2 review 2a)."""
+def test_interrupted_evaluator_does_not_retry(tmp_path, monkeypatch):
+    """A hard-timeout interrupt of the EVALUATOR must not be followed by a
+    second attempt on top of an unconfirmed turn (round-3 review)."""
+    store = _mission(tmp_path, "s21")
+    store.set_tunables({"eval_run_budget_seconds": 1e-9})
+    # shrink the grace margin so the hard timeout fires immediately
+    monkeypatch.setattr(supervisor_mod.Supervisor, "HARD_TIMEOUT_MARGIN", 0.001)
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-i"}],
+        # attempt 1 hangs until the hard timeout; a second attempt must
+        # never spawn
+        evaluator_steps=[
+            {"rc": 0, "directive": "CONTINUE", "alive_ticks": 100000},
+            {"directive": "GOAL_MET"},
+        ],
+    )
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    log = _sup_log(store)
+    # exactly one evaluator attempt ran, then the pause
+    assert log.count("evaluator-start") == 1
+    assert "uncertain-stop" in log
+    assert "evaluator was interrupted" in (store.run / "ESCALATION.md").read_text(
+        encoding="utf-8-sig"
+    )
+    store.clear_flag("PAUSE")
+    thread.join(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_in_flight_marker_pauses_recovery(tmp_path):
+    """A supervisor death while a child was running leaves the execution
+    unresolved: recovery pauses durably instead of re-running work whose
+    side effects may already be complete (round-3 review, window A)."""
+    store = _mission(tmp_path, "s22")
+    state = store.load_state()
+    state["in_flight"] = {"role": "executor", "cycle": 3}
+    store.save_state(state)
+    runner = FakeRunner(store, [], [])
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    log = _sup_log(store)
+    assert "unresolved in-flight execution" in log
+    # nothing was spawned on top of the unresolved execution
+    assert runner.spawned == []
+    store.clear_flag("PAUSE")
+    thread.join(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_operator_keys_survive_supervisor_saves(tmp_path):
+    """An operator's `mission start` write (profile/spine) made while an
+    incumbent supervisor holds stale in-memory state must not be reverted by
+    the supervisor's next save (round-3 review)."""
+    store = _mission(tmp_path, "s23")
+    # supervisor holds its own in-memory state...
+    sup = make_supervisor(store, FakeRunner(store, [], []))
+    sup.state["cycle"] = 5
+    # ...while the operator changes launch settings on disk
+    store.set_session_config({"profile": "work", "spine": "tmux"})
+    sup.store.save_state(sup.state)
+    merged = store.load_state()
+    assert merged["cycle"] == 5  # supervisor progress kept
+    assert merged["profile"] == "work"  # operator write not reverted
+    assert merged["spine"] == "tmux"
+
+
+@pytest.mark.platforms("posix")
+def test_stop_daemon_requires_identity_and_keeps_pidfile_on_refusal(tmp_path):
+    """Signaling is gated on full identity (pid+birth+argv): an unrelated
+    live process is never signaled, and the pidfile is kept for inspection."""
     import json as json_mod
 
     import psutil
@@ -738,21 +845,47 @@ def test_stop_daemon_signals_then_waits_before_kill(tmp_path):
     from hermes_cli.mission import spines
 
     store = _mission(tmp_path, "s20")
-    victim = subprocess.Popen(
-        # `wait` makes bash run the TERM trap immediately (a bare foreground
-        # sleep would defer it past the stop timeout)
+    # a live process that is NOT a mission supervisor (no mission/supervise
+    # argv tokens) with a pidfile claim
+    foreign = subprocess.Popen(
         ["bash", "-c", "trap 'exit 0' TERM; sleep 300 & wait $!"],
         start_new_session=True,
     )
     try:
         (store.run / "pid").write_text(
-            json_mod.dumps({"pid": victim.pid, "birth": None}) + "\n",
+            json_mod.dumps({"pid": foreign.pid, "birth": None}) + "\n",
+            encoding="utf-8",
+        )
+        assert spines.stop_daemon(store) is False  # refused, not signaled
+        assert foreign.poll() is None  # still alive — never touched
+        assert (store.run / "pid").exists()  # kept for inspection
+    finally:
+        with contextlib.suppress(Exception):
+            foreign.kill()
+            foreign.wait(timeout=10)
+
+    # a real supervisor-shaped victim (argv carries mission + supervise, real
+    # birth) IS stopped through the TERM->verified-wait ladder
+    victim = subprocess.Popen(
+        # argv tokens satisfy the identity check; `wait` runs the TERM trap
+        [
+            "bash",
+            "-c",
+            "trap 'exit 0' TERM; sleep 300 & wait $!",
+            "mission",
+            "supervise",
+        ],
+        start_new_session=True,
+    )
+    try:
+        birth = psutil.Process(victim.pid).create_time()
+        (store.run / "pid").write_text(
+            json_mod.dumps({"pid": victim.pid, "birth": birth}) + "\n",
             encoding="utf-8",
         )
         assert spines.stop_daemon(store) is True
         victim.wait(timeout=15)
-        # died from SIGTERM (the trap exits 0), and the pidfile is cleaned up
-        assert victim.returncode == 0
+        assert victim.returncode == 0  # the trap's exit, not SIGKILL
         assert not (store.run / "pid").exists()
     finally:
         with contextlib.suppress(Exception):

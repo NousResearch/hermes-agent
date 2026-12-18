@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { FieldHint } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
-import { readDesktopDir, setDesktopFsRemotePicker } from '@/lib/desktop-fs'
+import { createRemoteDir, type DesktopFsSessionScope, readDesktopDir, setDesktopFsRemotePicker } from '@/lib/desktop-fs'
+import { displayPath, pathLeaf } from '@/lib/display-path'
+import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 
 function clean(path: string) {
@@ -24,12 +28,25 @@ function parentDir(path: string) {
 }
 
 function pathName(path: string) {
-  return path.split('/').filter(Boolean).pop() || path
+  return pathLeaf(path) || path
+}
+
+// One path segment only: the new folder goes directly under the current one.
+function validFolderName(name: string) {
+  return Boolean(name) && name !== '.' && name !== '..' && !/[/\\]/.test(name)
+}
+
+function childPath(parent: string, name: string) {
+  const base = clean(parent)
+
+  return base === '/' ? `/${name}` : `${base}/${name}`
 }
 
 interface PendingSelection {
   defaultPath: string
   resolve: (paths: string[]) => void
+  /** Whose filesystem this pick browses (a machine's agent); absent = the window's. */
+  scope?: DesktopFsSessionScope
   title: string
 }
 
@@ -41,14 +58,31 @@ export function RemoteFolderPicker() {
   const [entries, setEntries] = useState<Array<{ name: string; path: string }>>([])
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  // null = not naming a new folder; a string is the name being typed.
+  const [newFolderName, setNewFolderName] = useState<string | null>(null)
+  const [newFolderError, setNewFolderError] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
+  // Bumped whenever a pick ends or is replaced: a New folder reply from an earlier pick is dropped.
+  const pickGeneration = useRef(0)
+  // The open pick's resolver, so a newer pick can settle (empty) the one it replaces.
+  const pendingResolve = useRef<((paths: string[]) => void) | null>(null)
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- holds the open pick's resolver; no reactive state is copied.
   useEffect(() => {
     setDesktopFsRemotePicker({
-      selectPaths: options =>
+      selectPaths: (options, scope) =>
         new Promise(resolve => {
           const defaultPath = clean(options?.defaultPath || '/')
+          // A newer pick replaces the open one: its caller gets an empty answer (never hangs
+          // busy) and its in-flight New folder can no longer move or relabel this pick.
+          pickGeneration.current += 1
+          pendingResolve.current?.([])
+          pendingResolve.current = resolve
           setCurrentPath(defaultPath)
-          setPending({ defaultPath, resolve, title: options?.title || r.remotePickerTitle })
+          setNewFolderName(null)
+          setNewFolderError(null)
+          setCreating(false)
+          setPending({ defaultPath, resolve, scope, title: options?.title || r.remotePickerTitle })
         })
     })
 
@@ -64,7 +98,7 @@ export function RemoteFolderPicker() {
     setLoading(true)
     setError(null)
 
-    void readDesktopDir(currentPath)
+    void (pending.scope ? readDesktopDir(currentPath, pending.scope) : readDesktopDir(currentPath))
       .then(result => {
         if (!active) {
           return
@@ -111,16 +145,79 @@ export function RemoteFolderPicker() {
     return out
   }, [currentPath])
 
+  const cancelNewFolder = () => {
+    setNewFolderName(null)
+    setNewFolderError(null)
+  }
+
+  const navigate = (path: string) => {
+    cancelNewFolder()
+    setCurrentPath(path)
+  }
+
   const close = (paths: string[] = []) => {
+    pickGeneration.current += 1
+
+    if (pending && pendingResolve.current === pending.resolve) {
+      pendingResolve.current = null
+    }
+
     pending?.resolve(paths)
     setPending(null)
     setEntries([])
     setError(null)
+    cancelNewFolder()
+  }
+
+  const createFolder = async () => {
+    const name = (newFolderName ?? '').trim()
+
+    if (creating) {
+      return
+    }
+
+    if (!validFolderName(name)) {
+      setNewFolderError(r.remotePickerInvalidFolderName)
+
+      return
+    }
+
+    setCreating(true)
+    setNewFolderError(null)
+    const generation = pickGeneration.current
+    const current = () => pickGeneration.current === generation
+    const target = childPath(currentPath, name)
+
+    try {
+      const created = await (pending?.scope ? createRemoteDir(target, pending.scope) : createRemoteDir(target))
+
+      if (current()) {
+        navigate(clean(created))
+      }
+    } catch (err) {
+      if (current()) {
+        setNewFolderError(r.remotePickerCreateFolderFailed(err instanceof Error ? err.message : String(err)))
+      }
+    } finally {
+      if (current()) {
+        setCreating(false)
+      }
+    }
   }
 
   return (
     <Dialog onOpenChange={open => !open && close()} open={Boolean(pending)}>
-      <DialogContent className="flex h-[min(36rem,calc(100vh-4rem))] max-w-lg flex-col gap-0 overflow-hidden p-0">
+      <DialogContent
+        bodyClassName="flex min-h-0 flex-col gap-0 overflow-hidden p-0"
+        className="h-[min(36rem,calc(100vh-4rem))] max-w-lg"
+        onEscapeKeyDown={event => {
+          // One cancel gesture does one thing: Escape abandons the name first.
+          if (newFolderName !== null) {
+            event.preventDefault()
+            cancelNewFolder()
+          }
+        }}
+      >
         <div className="shrink-0 border-b border-border/70 px-4 py-3">
           <DialogTitle className="text-sm">{pending?.title || r.remotePickerTitle}</DialogTitle>
           <DialogDescription className="mt-1 text-xs">{r.remotePickerDescription}</DialogDescription>
@@ -135,7 +232,7 @@ export function RemoteFolderPicker() {
                   index === crumbs.length - 1 && 'text-foreground'
                 )}
                 key={crumb.path}
-                onClick={() => setCurrentPath(crumb.path)}
+                onClick={() => navigate(crumb.path)}
                 type="button"
               >
                 {crumb.label}
@@ -144,11 +241,47 @@ export function RemoteFolderPicker() {
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
-            <FolderRow
-              disabled={currentPath === '/'}
-              name=".."
-              onClick={() => setCurrentPath(parentDir(currentPath))}
-            />
+            <FolderRow disabled={currentPath === '/'} name=".." onClick={() => navigate(parentDir(currentPath))} />
+            {newFolderName !== null && (
+              <div className="px-2 py-1">
+                <div className="flex items-center gap-2">
+                  <Codicon className="text-(--ui-text-secondary)" name="new-folder" size="0.875rem" />
+                  <Input
+                    aria-invalid={Boolean(newFolderError)}
+                    aria-label={r.remotePickerFolderName}
+                    autoFocus
+                    disabled={creating}
+                    onChange={event => {
+                      setNewFolderName(event.target.value)
+                      setNewFolderError(null)
+                    }}
+                    onKeyDown={event => {
+                      if (isSubmitEnter(event)) {
+                        event.preventDefault()
+                        void createFolder()
+                      }
+                    }}
+                    placeholder={r.remotePickerFolderName}
+                    size="sm"
+                    value={newFolderName}
+                  />
+                  <Button
+                    aria-label={r.remotePickerCreateFolder}
+                    disabled={creating}
+                    onClick={() => void createFolder()}
+                    size="icon-xs"
+                    variant="ghost"
+                  >
+                    <Codicon name={creating ? 'loading' : 'check'} size="0.875rem" spinning={creating} />
+                  </Button>
+                </div>
+                {newFolderError && (
+                  <div className="mt-1 pl-6">
+                    <FieldHint error>{newFolderError}</FieldHint>
+                  </div>
+                )}
+              </div>
+            )}
             {loading ? (
               <div className="flex items-center gap-2 px-2 py-3 text-xs text-muted-foreground">
                 <Codicon name="loading" size="0.8rem" spinning />
@@ -160,15 +293,24 @@ export function RemoteFolderPicker() {
               <div className="px-2 py-3 text-xs text-muted-foreground">{r.emptyBody}</div>
             ) : (
               entries.map(entry => (
-                <FolderRow key={entry.path} name={pathName(entry.path)} onClick={() => setCurrentPath(entry.path)} />
+                <FolderRow key={entry.path} name={pathName(entry.path)} onClick={() => navigate(entry.path)} />
               ))
             )}
           </div>
         </div>
 
         <div className="shrink-0 flex items-center justify-between gap-2 border-t border-border/70 px-4 py-3">
-          <div className="min-w-0 truncate text-xs text-muted-foreground">{currentPath}</div>
+          <div className="min-w-0 truncate text-xs text-muted-foreground">{displayPath(currentPath)}</div>
           <div className="flex shrink-0 items-center gap-2">
+            <Button
+              disabled={newFolderName !== null || Boolean(error)}
+              onClick={() => setNewFolderName('')}
+              size="sm"
+              variant="ghost"
+            >
+              <Codicon name="new-folder" size="0.875rem" />
+              {r.remotePickerNewFolder}
+            </Button>
             <Button onClick={() => close()} size="sm" variant="ghost">
               {t.common.cancel}
             </Button>

@@ -1,0 +1,16 @@
+name: hermes-toolsmith
+repo: https://github.com/Adolanium/hermes-toolsmith
+sha: 8f6718186433df09606c9435af4b8ab6f15c6ef3
+version: "1.0.2"
+image: https://raw.githubusercontent.com/Adolanium/hermes-toolsmith/8f6718186433df09606c9435af4b8ab6f15c6ef3/assets/catalog-banner.png
+description: Local developer tools, transformation recipes, and reviewed chat handoff inside Hermes Desktop.
+maintainer: Adolanium
+tier: community
+category: desktop
+requires_hermes: ">=0.21.3"
+docs_url: https://github.com/Adolanium/hermes-toolsmith#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

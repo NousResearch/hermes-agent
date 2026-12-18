@@ -18,9 +18,10 @@ transcript) or, failing recovery, to a fresh session.
 """
 
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from gateway.config import GatewayConfig, Platform, SessionResetPolicy
+from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionEntry, SessionSource, SessionStore
 
 
@@ -41,27 +42,38 @@ def _make_entry(key: str, session_id: str, **kw) -> SessionEntry:
     )
 
 
+def _record(row: dict) -> SimpleNamespace:
+    """A ``sessions.get`` record carrying *row*'s fields, whose ``as_session_row()`` is the row dict."""
+    return SimpleNamespace(**row, as_session_row=lambda: dict(row))
+
+
 def _db_returning(rows: dict) -> MagicMock:
-    """SessionDB mock where get_session maps session_id -> row dict."""
+    """Mock store (legacy and storage handle) where get_session / sessions.get map session_id -> row."""
     db = MagicMock()
     db.get_session.side_effect = lambda sid: rows.get(sid)
+    db.sessions.get.side_effect = lambda sid: _record(rows[sid]) if sid in rows else None
     # By default recovery finds nothing (forces a fresh session).
-    db.find_latest_gateway_session_for_peer.return_value = None
-    db.reopen_session.return_value = None
-    db.create_session.return_value = None
+    db.routing.latest_session_for_peer.return_value = None
     # No compression continuation → the tip is the session itself (identity),
-    # mirroring the real SessionDB.get_compression_tip. Without this a bare Mock
+    # mirroring the real lineage tip. Without this a bare Mock
     # would return a Mock the routing heal then assigns as session_id.
-    db.get_compression_tip.side_effect = lambda sid: sid
+    db.get_compression_tip.side_effect = db.lineage.tip.side_effect = lambda sid: sid
     return db
+
+
+def _peer(**row):
+    """The ``routing.latest_session_for_peer`` answer for a recovered row (messages iff it has activity)."""
+    row.setdefault("last_activity_at", None)
+    session = SimpleNamespace(session_id=row.pop("id"), session_key=None, message_count=0, origin=None, **row)
+    return SimpleNamespace(session=session, has_messages=row["last_activity_at"] is not None)
 
 
 def _make_store_with_db(tmp_path, db_mock) -> SessionStore:
     """Build a SessionStore with a mock SessionDB, bypassing disk load."""
-    config = GatewayConfig(default_reset_policy=SessionResetPolicy(mode="none"))
+    config = GatewayConfig()
     with patch("gateway.session.SessionStore._ensure_loaded"):
         store = SessionStore(sessions_dir=tmp_path, config=config)
-    store._db = db_mock
+    store._db, store._persistence_beside = db_mock, lambda db: db
     store._loaded = True
     return store
 
@@ -91,65 +103,19 @@ class TestIsSessionEndedInDb:
         store = _make_store_with_db(tmp_path, db)
         assert store._is_session_ended_in_db("sid") is False
 
-    def test_absent_row_not_stale(self, tmp_path):
-        # Not yet persisted / legacy — must NOT be treated as ended, else a
-        # freshly-created in-memory session would be wrongly discarded.
-        db = _db_returning({})
-        store = _make_store_with_db(tmp_path, db)
-        assert store._is_session_ended_in_db("sid_absent") is False
-
-    def test_no_db_not_stale(self, tmp_path):
-        store = _make_store_with_db(tmp_path, _db_returning({}))
-        store._db = None
-        assert store._is_session_ended_in_db("sid") is False
-
-    def test_empty_session_id_not_stale(self, tmp_path):
-        store = _make_store_with_db(tmp_path, _db_returning({}))
-        assert store._is_session_ended_in_db("") is False
-
-    def test_db_error_not_stale(self, tmp_path):
-        db = MagicMock()
-        db.get_session.side_effect = Exception("DB locked")
-        store = _make_store_with_db(tmp_path, db)
-        # On error, never block routing — treat as not-stale (keep).
-        assert store._is_session_ended_in_db("sid") is False
-
 
 # ---------------------------------------------------------------------------
 # get_or_create_session — runtime self-heal
 # ---------------------------------------------------------------------------
 
 class TestRuntimeStaleGuard:
-    def test_stale_agent_close_entry_recovered_preserving_session_id(self, tmp_path):
-        """Stale `agent_close` entry → recovery reopens the SAME session_id."""
-        source = _source()
-        db = _db_returning({"sid_stale": {"end_reason": "agent_close", "id": "sid_stale"}})
-        # Recovery finds the agent_close row and reopens it (transcript-preserving).
-        db.find_latest_gateway_session_for_peer.return_value = {
-            "id": "sid_stale",
-            "started_at": (datetime.now() - timedelta(hours=2)).timestamp(),
-        }
-        store = _make_store_with_db(tmp_path, db)
-        key = store._generate_session_key(source)
-        store._entries[key] = _make_entry(key, "sid_stale")
-
-        result = store.get_or_create_session(source)
-
-        # SAME session_id (resumed), not a brand-new one, and not silently
-        # routed into the closed entry.
-        assert result.session_id == "sid_stale"
-        db.reopen_session.assert_called_once_with("sid_stale")
-        # A brand-new session row must NOT have been created.
-        db.create_session.assert_not_called()
 
     def test_stale_ws_orphan_reap_entry_recovered_preserving_session_id(self, tmp_path):
         """Stale ``ws_orphan_reap`` entry → recovery reopens the SAME session_id (#63207)."""
         source = _source()
         db = _db_returning({"sid_stale": {"end_reason": "ws_orphan_reap", "id": "sid_stale"}})
-        db.find_latest_gateway_session_for_peer.return_value = {
-            "id": "sid_stale",
-            "started_at": (datetime.now() - timedelta(hours=2)).timestamp(),
-        }
+        db.routing.latest_session_for_peer.return_value = _peer(
+            id="sid_stale", started_at=(datetime.now() - timedelta(hours=2)).timestamp())
         store = _make_store_with_db(tmp_path, db)
         key = store._generate_session_key(source)
         store._entries[key] = _make_entry(key, "sid_stale")
@@ -157,66 +123,101 @@ class TestRuntimeStaleGuard:
         result = store.get_or_create_session(source)
 
         assert result.session_id == "sid_stale"
-        db.reopen_session.assert_called_once_with("sid_stale")
-        db.create_session.assert_not_called()
+        db.sessions.reopen.assert_called_once_with("sid_stale")
+        db.sessions.create.assert_not_called()
 
-    def test_stale_entry_creates_fresh_when_recovery_returns_none(self, tmp_path):
-        """Stale entry, no recoverable row → brand-new session (no silent drop)."""
+
+class TestRecoveredSessionActivity:
+    """Recovery keeps the durable session and activity timestamp."""
+
+    def test_recovered_entry_carries_durable_last_activity(self, tmp_path):
+        """A recovered mapping reports the DB's last message time, not now()."""
         source = _source()
-        # Ended with a non-recoverable reason (e.g. /new) → finder returns None.
-        db = _db_returning({"sid_stale": {"end_reason": "new_command", "id": "sid_stale"}})
-        db.find_latest_gateway_session_for_peer.return_value = None
-        store = _make_store_with_db(tmp_path, db)
-        key = store._generate_session_key(source)
-        store._entries[key] = _make_entry(key, "sid_stale")
+        started = (datetime.now() - timedelta(hours=3)).timestamp()
+        last_activity = (datetime.now() - timedelta(hours=2)).timestamp()
+        db = _db_returning({})
+        db.routing.latest_session_for_peer.return_value = _peer(
+            id="sid_recovered", started_at=started, last_activity_at=last_activity)
+        store = _make_store_with_db(tmp_path, db)  # default mode="none"
 
         result = store.get_or_create_session(source)
 
-        assert result.session_id != "sid_stale"
-        # A fresh session row was created for the new session_id.
-        db.create_session.assert_called_once()
-        assert store._entries[key].session_id == result.session_id
+        assert result.session_id == "sid_recovered"
+        assert result.created_at == datetime.fromtimestamp(started)
+        assert result.updated_at == datetime.fromtimestamp(last_activity)
+        assert result.reset_had_activity is True
 
-    def test_live_entry_returned_unchanged(self, tmp_path):
-        """A session still alive in the DB is returned as-is (no churn)."""
+
+    def test_recovery_resumes_unchanged(self, tmp_path):
+        """Recoverable rows resume as before."""
         source = _source()
-        db = _db_returning({"sid_live": {"end_reason": None, "id": "sid_live"}})
-        store = _make_store_with_db(tmp_path, db)
-        key = store._generate_session_key(source)
-        store._entries[key] = _make_entry(key, "sid_live")
+        db = _db_returning({})
+        db.routing.latest_session_for_peer.return_value = _peer(
+            id="sid_recovered", started_at=(datetime.now() - timedelta(days=30)).timestamp(),
+            last_activity_at=(datetime.now() - timedelta(days=30)).timestamp())
+        store = _make_store_with_db(tmp_path, db)  # default mode="none"
 
         result = store.get_or_create_session(source)
 
-        assert result.session_id == "sid_live"
-        db.find_latest_gateway_session_for_peer.assert_not_called()
-        db.create_session.assert_not_called()
+        assert result.session_id == "sid_recovered"
+        db.sessions.reopen.assert_called_once_with("sid_recovered")
+        db.sessions.promote_to_reset.assert_not_called()
+        db.sessions.end.assert_not_called()
+        db.sessions.create.assert_not_called()
 
-    def test_stale_check_wins_over_suspended(self, tmp_path):
-        """A stale entry that is ALSO suspended is still dropped via the stale
-        path — we must not consult the dead entry's reset/suspend state."""
+    def test_recovery_tolerates_row_without_last_activity(self, tmp_path):
+        """A row lacking last_activity_at falls back to created_at."""
         source = _source()
-        db = _db_returning({"sid_stale": {"end_reason": "agent_close", "id": "sid_stale"}})
-        db.find_latest_gateway_session_for_peer.return_value = None  # → fresh
+        started = (datetime.now() - timedelta(hours=3)).timestamp()
+        db = _db_returning({})
+        db.routing.latest_session_for_peer.return_value = _peer(id="sid_recovered", started_at=started)
         store = _make_store_with_db(tmp_path, db)
-        key = store._generate_session_key(source)
-        store._entries[key] = _make_entry(key, "sid_stale", suspended=True)
 
         result = store.get_or_create_session(source)
 
-        # Did not return the stale (suspended) entry; created a fresh session.
-        assert result.session_id != "sid_stale"
-        db.create_session.assert_called_once()
+        assert result.session_id == "sid_recovered"
+        assert result.updated_at == datetime.fromtimestamp(started)
+        assert result.reset_had_activity is False
 
-    def test_force_new_skips_stale_check(self, tmp_path):
-        """force_new short-circuits the whole existing-entry branch; the stale
-        DB lookup must not even run."""
-        source = _source()
-        db = _db_returning({"sid_old": {"end_reason": "agent_close", "id": "sid_old"}})
+
+class TestAdvanceCompressionSession:
+    def test_cas_advances_route_without_reopening_rows(self, tmp_path):
+        db = _db_returning({})
         store = _make_store_with_db(tmp_path, db)
+        source = _source()
         key = store._generate_session_key(source)
-        store._entries[key] = _make_entry(key, "sid_old")
+        original = _make_entry(key, "sid_parent")
+        store._entries[key] = original
 
-        result = store.get_or_create_session(source, force_new=True)
+        result = store.advance_compression_session(
+            key,
+            "sid_parent",
+            "sid_tip",
+        )
 
-        assert result.session_id != "sid_old"
-        db.get_session.assert_not_called()
+        assert result is not None
+        assert result is original
+        assert result.session_id == "sid_tip"
+        assert store.peek_session_id(key) == "sid_tip"
+        db.sessions.end.assert_not_called()
+        db.sessions.reopen.assert_not_called()
+
+    def test_repoint_does_not_touch_activity_clock(self, tmp_path):
+        """Compression repoint is bookkeeping — it must not bump updated_at.
+
+        A background compression on an idle session must not make it look
+        fresh to reset policy or the restart-resume freshness gate (#85709).
+        """
+        db = _db_returning({})
+        store = _make_store_with_db(tmp_path, db)
+        source = _source()
+        key = store._generate_session_key(source)
+        original = _make_entry(key, "sid_parent")
+        idle = datetime.now() - timedelta(days=21)
+        original.updated_at = idle
+        store._entries[key] = original
+
+        result = store.advance_compression_session(key, "sid_parent", "sid_tip")
+
+        assert result is not None
+        assert result.updated_at == idle

@@ -1,21 +1,21 @@
 'use client'
 
-import type { ReactNode } from 'react'
+import type { ThemedToken } from '@pierre/highlights'
 import * as React from 'react'
-import { useShikiHighlighter } from 'react-shiki'
-import { type BundledLanguage, codeToTokens, type ShikiTransformer, type ThemedToken } from 'shiki'
 
 import { chunkLines, type LineChunk, useFixedRowWindow } from '@/components/chat/fixed-row-window'
 import { exceedsHighlightBudget, SHIKI_THEME } from '@/components/chat/shiki-highlighter'
+import { ErrorBoundary } from '@/components/error-boundary'
+import { useSeenOnce } from '@/hooks/use-seen-once'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { cn } from '@/lib/utils'
 
 /**
  * Renders a unified diff for a tool's file edit. Two paths share one parse:
- *  - `SyntaxDiff` highlights the change *content* in the file's language via
- *    Shiki, then a per-line transformer paints the add/remove tint on top.
+ *  - `SyntaxDiff` highlights the change *content* in the file's language,
+ *    then paints the add/remove tint on each line.
  *  - `DiffLines` is the color-only fallback (no language, over budget, or while
- *    Shiki loads).
+ *    the highlighter loads).
  * Both drop git file-headers + `@@` hunk noise and the `+/-` gutter so changes
  * read by color + a 2px gutter accent, the way Cursor does.
  */
@@ -38,18 +38,18 @@ interface ParsedHunk {
 }
 
 // Tint + 2px gutter accent per change kind. Text color is included for the
-// plain renderer; the Shiki path omits it so syntax colors win, layering only
+// plain renderer; the highlighted path omits it so syntax colors win, layering only
 // the background + border.
 const DIFF_KIND_TINT: Record<DiffKind, string> = {
-  add: 'border-emerald-500 bg-emerald-500/12',
+  add: 'border-(--ui-diff-add-border) bg-(--ui-diff-add-background)',
   context: 'border-transparent',
-  remove: 'border-rose-500 bg-rose-500/12'
+  remove: 'border-(--ui-diff-remove-border) bg-(--ui-diff-remove-background)'
 }
 
 const DIFF_KIND_TEXT: Record<DiffKind, string> = {
-  add: 'text-emerald-800 dark:text-emerald-200',
+  add: 'text-(--ui-diff-add-foreground)',
   context: '',
-  remove: 'text-rose-800 dark:text-rose-200'
+  remove: 'text-(--ui-diff-remove-foreground)'
 }
 
 const DIFF_LINE_BASE = 'block min-w-max whitespace-pre border-l-2 px-2.5 py-px'
@@ -65,7 +65,7 @@ const PREVIEW_OVERSCAN_LINES = 400
 // the page (no scroll-trap); `overscroll-x-contain` keeps a trackpad's sideways
 // overscroll on long code lines from firing browser back/forward navigation.
 const DIFF_BOX_CLASS =
-  '-mx-1.5 -mb-1.5 max-h-[12rem] max-w-none min-w-0 overflow-auto overscroll-x-contain overscroll-y-auto font-mono text-[0.7rem] leading-relaxed text-(--ui-text-secondary)'
+  '-mx-1.5 -mb-1.5 max-h-[12rem] max-w-none min-w-0 overflow-auto overscroll-x-contain overscroll-y-auto font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)'
 
 function diffKind(line: string): DiffKind {
   if (line.startsWith('+') && !line.startsWith('+++')) {
@@ -276,7 +276,8 @@ function parseFullFileDiff(diff: string, fullText: string): DiffLine[] {
   return out
 }
 
-function DiffBody({ lines, syntax }: { lines: DiffLine[]; syntax?: boolean }) {
+/** Exported for the lazily-loaded SyntaxDiff (syntax-diff.tsx). */
+export function DiffBody({ lines, syntax }: { lines: DiffLine[]; syntax?: boolean }) {
   return (
     <>
       {lines.map((line, index) => (
@@ -291,7 +292,7 @@ function DiffBody({ lines, syntax }: { lines: DiffLine[]; syntax?: boolean }) {
   )
 }
 
-// shiki FontStyle is a bitmask: Italic=1, Bold=2, Underline=4.
+// Token fontStyle is a bitmask: Italic=1, Bold=2, Underline=4.
 function tokenStyle({ bgColor, color, fontStyle = 0 }: ThemedToken): React.CSSProperties | undefined {
   if (!color && !bgColor && !fontStyle) {
     return undefined
@@ -360,6 +361,13 @@ function PreviewDiffRows({
   )
 }
 
+interface TokenizedDiff {
+  code: string
+  language: string
+  theme: string
+  tokens: ThemedToken[][]
+}
+
 function TokenizedDiffBody({
   afterLines,
   beforeLines,
@@ -377,23 +385,26 @@ function TokenizedDiffBody({
 }) {
   const code = React.useMemo(() => lines.map(line => line.text).join('\n'), [lines])
   const theme = useThemeName()
-  const [tokens, setTokens] = React.useState<ThemedToken[][] | null>(null)
+  const [result, setResult] = React.useState<TokenizedDiff>()
+
+  // Tokens paint only on the text, language and theme they were made for:
+  // new props re-render this instance before the effect below runs.
+  const tokens =
+    result && result.code === code && result.language === language && result.theme === theme ? result.tokens : null
 
   React.useEffect(() => {
     let cancelled = false
+    const settle = (next: ThemedToken[][]) => {
+      if (!cancelled) {
+        setResult({ code, language, theme, tokens: next })
+      }
+    }
 
-    setTokens(null)
-    void codeToTokens(code, { lang: language as BundledLanguage, theme })
-      .then(result => {
-        if (!cancelled) {
-          setTokens(result.tokens)
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setTokens([])
-        }
-      })
+    // Dynamic import keeps the highlighter chunk off the cold-start path —
+    // this effect only runs once a highlightable diff is on screen.
+    void import('./highlight-engine')
+      .then(({ highlightTokens }) => settle(highlightTokens(code, language, theme)))
+      .catch(() => settle([]))
 
     return () => {
       cancelled = true
@@ -444,36 +455,33 @@ function TokenizedDiffBody({
   )
 }
 
-// Shiki transformer: tag each `.line` with the diff tint for its kind, so the
+// Classes for one highlighted `.line`: the diff tint for its kind, so the
 // syntax-highlighted output keeps add/remove backgrounds + the gutter accent.
-function diffLineTransformer(kinds: DiffKind[]): ShikiTransformer {
-  return {
-    line(node, line) {
-      const kind = kinds[line - 1] ?? 'context'
-
-      const existing = Array.isArray(node.properties.className)
-        ? (node.properties.className as string[])
-        : node.properties.className
-          ? [String(node.properties.className)]
-          : []
-
-      node.properties.className = [...existing, DIFF_LINE_BASE, DIFF_KIND_TINT[kind]]
-    }
-  }
+// Exported for the lazily-loaded SyntaxDiff (syntax-diff.tsx).
+export function diffLineClass(kind: DiffKind): string {
+  return cn('line', DIFF_LINE_BASE, DIFF_KIND_TINT[kind])
 }
 
 function SyntaxDiff({ language, lines }: { language: string; lines: DiffLine[] }) {
-  const code = React.useMemo(() => lines.map(line => line.text).join('\n'), [lines])
-  const transformers = React.useMemo(() => [diffLineTransformer(lines.map(line => line.kind))], [lines])
-
-  const highlighted = useShikiHighlighter(code, language, SHIKI_THEME, {
-    defaultColor: 'light-dark()',
-    transformers
-  })
-
-  // Until Shiki resolves, show the plain colored diff so there's no flash.
-  return (highlighted as ReactNode) ?? <DiffBody lines={lines} />
+  // The highlighter lives in a lazily-loaded module (syntax-diff.tsx) so its
+  // chunk stays off the cold-start path. Until it loads, show the plain
+  // colored diff — no flash.
+  //
+  // A rejected dynamic import (e.g. a packaged app whose renderer window is
+  // pointed at the asar copy of dist/ while the chunk only exists in
+  // app.asar.unpacked, #93479) throws past Suspense, which only covers the
+  // pending state. Without a local boundary that throw reaches the workspace
+  // ContribBoundary and blanks the whole pane instead of just this diff.
+  return (
+    <ErrorBoundary fallback={() => <DiffBody lines={lines} />} label="syntax-diff">
+      <React.Suspense fallback={<DiffBody lines={lines} />}>
+        <LazySyntaxDiff language={language} lines={lines} />
+      </React.Suspense>
+    </ErrorBoundary>
+  )
 }
+
+const LazySyntaxDiff = React.lazy(() => import('./syntax-diff'))
 
 interface DiffLinesProps extends Omit<React.ComponentProps<'pre'>, 'children'> {
   text: string
@@ -495,7 +503,7 @@ function overviewRuns(lines: DiffLine[]): { kind: 'add' | 'remove'; sizePct: num
   const total = lines.length || 1
   const runs: { kind: 'add' | 'remove'; sizePct: number; startPct: number }[] = []
 
-  for (let i = 0; i < lines.length; ) {
+  for (let i = 0; i < lines.length;) {
     const kind = lines[i].kind
 
     if (kind === 'context') {
@@ -537,7 +545,10 @@ function DiffOverviewRuler({ lines }: { lines: DiffLine[] }) {
       <div className="relative w-full" style={{ height: `min(100%, ${lines.length * PREVIEW_LINE_PX}px)` }}>
         {runs.map((run, index) => (
           <div
-            className={cn('absolute inset-x-0', run.kind === 'add' ? 'bg-(--ui-green)' : 'bg-(--ui-red)')}
+            className={cn(
+              'absolute inset-x-0',
+              run.kind === 'add' ? 'bg-(--ui-diff-add-border)' : 'bg-(--ui-diff-remove-border)'
+            )}
             key={index}
             style={{ height: `max(0.125rem, ${run.sizePct}%)`, top: `${run.startPct}%` }}
           />
@@ -559,9 +570,20 @@ interface FileDiffPanelProps {
   /** Render an old/new line-number gutter (the full preview diff). The compact
    *  tool-card + inline review diff leave this off. */
   showLineNumbers?: boolean
+  /** Window the rows (fixed-row virtualization) WITHOUT a gutter — for a large
+   *  diff in a scrolling pane (the review panel), so only visible rows mount
+   *  instead of highlighting every line. `showLineNumbers` implies windowing. */
+  virtualized?: boolean
 }
 
-export function FileDiffPanel({ className, diff, fullText, path, showLineNumbers = false }: FileDiffPanelProps) {
+export function FileDiffPanel({
+  className,
+  diff,
+  fullText,
+  path,
+  showLineNumbers = false,
+  virtualized = false
+}: FileDiffPanelProps) {
   const lines = React.useMemo(
     () => (fullText != null ? parseFullFileDiff(diff, fullText) : parseDiff(diff)),
     [diff, fullText]
@@ -580,66 +602,93 @@ export function FileDiffPanel({ className, diff, fullText, path, showLineNumbers
 
   const language = shikiLanguageForFilename(path)
   const canHighlight = Boolean(language) && !exceedsHighlightBudget(fullText ?? diff)
+  const windowed = showLineNumbers || virtualized
+  // Edit-tool cards open their diff by default, so a session full of file edits
+  // used to tokenize every diff in the loaded window on each switch (seconds of
+  // highlighting on the click path). The compact card keeps the plain colored rows
+  // until it is first on screen. Windowed panels are unchanged: they mount only
+  // the visible rows but still tokenize the whole diff.
+  const boxRef = React.useRef<HTMLDivElement>(null)
+  const seen = useSeenOnce(boxRef, canHighlight && !windowed)
 
-  // Full-file preview: we own the rows (tokens rendered inside) so blank lines
-  // can't collapse. Compact tool/review diffs let Shiki own the rows.
-  const body = !canHighlight ? (
-    showLineNumbers ? (
-      <PreviewDiffRows afterLines={afterRows} beforeLines={beforeRows} chunks={visibleLineChunks} />
-    ) : (
-      <DiffBody lines={lines} />
-    )
-  ) : fullText != null ? (
+  // Windowed: we own fixed-height rows and render only the visible chunks, so a
+  // large diff never mounts every line (TokenizedDiffBody still tokenizes the
+  // whole diff once). Compact tool cards
+  // are small/clamped, so they let the highlighter own the rows (SyntaxDiff).
+  const windowedBody = canHighlight ? (
     <TokenizedDiffBody
       afterLines={afterRows}
       beforeLines={beforeRows}
-      chunked={showLineNumbers}
+      chunked
       chunks={visibleLineChunks}
       language={language}
       lines={lines}
     />
   ) : (
+    <PreviewDiffRows afterLines={afterRows} beforeLines={beforeRows} chunks={visibleLineChunks} />
+  )
+
+  const compactBody = !canHighlight || !seen ? (
+    <DiffBody lines={lines} />
+  ) : fullText != null ? (
+    <TokenizedDiffBody language={language} lines={lines} />
+  ) : (
     <SyntaxDiff language={language} lines={lines} />
   )
 
-  if (!showLineNumbers) {
+  if (!windowed) {
     return (
-      <div className={cn(DIFF_BOX_CLASS, className)} data-slot="file-diff-panel">
-        {body}
+      <div className={cn(DIFF_BOX_CLASS, className)} data-slot="file-diff-panel" ref={boxRef}>
+        {compactBody}
       </div>
     )
   }
 
-  // A single line-number gutter (VS Code's inline-diff style): each row shows its
-  // own file's number — the new number for context/adds, the old number for
-  // removals — with an overview ruler pinned to the right edge. The inner div
-  // owns the scroll so the ruler (an absolute sibling) stays viewport-fixed.
+  // Windowed: a fixed-row scroller renders only the visible rows (killing the
+  // highlight-every-line freeze on large diffs). With `showLineNumbers` a
+  // VS Code-style gutter (new number for context/adds, old for removals) sits in
+  // a left column; the scroller owns scroll so the overview ruler (an absolute
+  // sibling) stays viewport-fixed.
   return (
     <div className={cn(DIFF_BOX_CLASS, 'relative overflow-hidden', className)} data-slot="file-diff-panel">
-      <div className="absolute inset-0 overflow-auto pr-2.5" onScroll={onScroll} ref={scrollerRef}>
-        <div className="grid min-w-max grid-cols-[auto_minmax(0,1fr)]">
-          <div className="sticky left-0 z-1 select-none bg-(--ui-editor-surface-background) py-3 text-muted-foreground/55">
-            {beforeRows > 0 && <div aria-hidden style={{ height: beforeRows * PREVIEW_LINE_PX }} />}
-            {visibleLineChunks.map(chunk => (
-              <div className="block" key={chunk.start}>
-                {chunk.lines.map((line, offset) => {
-                  const index = chunk.start + offset
+      <div
+        className={cn('absolute inset-0 overflow-auto', showLineNumbers && 'pr-2.5')}
+        onScroll={onScroll}
+        ref={scrollerRef}
+      >
+        {showLineNumbers ? (
+          <div className="grid min-w-max grid-cols-[auto_minmax(0,1fr)]">
+            <div
+              className="sticky left-0 z-1 select-none bg-(--ui-editor-surface-background) py-3 text-muted-foreground/55"
+              // Masks the code scrolling horizontally beneath it, so it has to
+              // stay opaque when window glass thins the field. See
+              // `[data-glass-opaque]` in styles.css.
+              data-glass-opaque=""
+            >
+              {beforeRows > 0 && <div aria-hidden style={{ height: beforeRows * PREVIEW_LINE_PX }} />}
+              {visibleLineChunks.map(chunk => (
+                <div className="block" key={chunk.start}>
+                  {chunk.lines.map((line, offset) => {
+                    const index = chunk.start + offset
 
-                  return (
-                    <div
-                      className="h-5 w-9 pr-2 text-right leading-5 tabular-nums"
-                      key={`${index}-${line.oldNo}-${line.newNo}`}
-                    >
-                      {line.newNo ?? ''}
-                    </div>
-                  )
-                })}
-              </div>
-            ))}
-            {afterRows > 0 && <div aria-hidden style={{ height: afterRows * PREVIEW_LINE_PX }} />}
+                    return (
+                      <div
+                        className="h-5 w-9 pr-2 text-right leading-5 tabular-nums"
+                        key={`${index}-${line.oldNo}-${line.newNo}`}
+                      >
+                        {line.newNo ?? ''}
+                      </div>
+                    )
+                  })}
+                </div>
+              ))}
+              {afterRows > 0 && <div aria-hidden style={{ height: afterRows * PREVIEW_LINE_PX }} />}
+            </div>
+            <div className="min-w-0">{windowedBody}</div>
           </div>
-          <div className="min-w-0">{body}</div>
-        </div>
+        ) : (
+          <div className="min-w-0">{windowedBody}</div>
+        )}
       </div>
       <DiffOverviewRuler lines={lines} />
     </div>

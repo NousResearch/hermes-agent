@@ -738,6 +738,7 @@
     "catalog.sortBy",
     "catalog.sortedBy",
     "catalog.source",
+    "catalog.starterChecking",
     "catalog.starterOff",
     "catalog.starterReady",
     "catalog.starterTitle",

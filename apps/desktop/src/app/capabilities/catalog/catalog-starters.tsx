@@ -4,7 +4,7 @@ import { useI18n } from '@/i18n'
 
 /** What the agent can do with the entry right now: a starter is staged the same way in every
  *  state, and the section says plainly when it would not work yet. */
-export type StarterReadiness = 'off' | 'ready' | 'uninstalled'
+export type StarterReadiness = 'checking' | 'off' | 'ready' | 'uninstalled'
 
 export interface CatalogStarters {
   readiness: StarterReadiness
@@ -23,9 +23,12 @@ export function CatalogStarterSection({
 }) {
   const { t } = useI18n()
   const c = t.catalog
-  const note = { off: c.starterOff(name), ready: c.starterReady, uninstalled: c.starterUninstalled(name) }[
-    starters.readiness
-  ]
+  const note = {
+    checking: c.starterChecking(name),
+    off: c.starterOff(name),
+    ready: c.starterReady,
+    uninstalled: c.starterUninstalled(name)
+  }[starters.readiness]
 
   return (
     <section className="space-y-2" data-catalog-starters={starters.readiness}>
@@ -34,7 +37,9 @@ export function CatalogStarterSection({
         className="flex items-start gap-1.5 text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-tertiary)"
         data-starter-readiness={starters.readiness}
       >
-        {starters.readiness !== 'ready' && <Codicon aria-hidden className="mt-0.5 shrink-0" name="warning" />}
+        {(starters.readiness === 'off' || starters.readiness === 'uninstalled') && (
+          <Codicon aria-hidden className="mt-0.5 shrink-0" name="warning" />
+        )}
         <span>{note}</span>
       </p>
       <div className="flex flex-col gap-1">

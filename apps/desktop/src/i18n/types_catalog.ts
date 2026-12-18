@@ -72,6 +72,7 @@ export interface CatalogTranslations {
   snapshotHint: string
   installHint: string
   starterTitle: string
+  starterChecking: (name: string) => string
   starterReady: string
   starterUninstalled: (name: string) => string
   starterOff: (name: string) => string

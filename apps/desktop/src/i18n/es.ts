@@ -39,6 +39,7 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 export const esOverrides = {
   catalog: {
     starterTitle: 'Prueba a preguntar',
+    starterChecking: (name: string) => `Comprobando si ${name} está instalado. Una sugerencia se abre solo como borrador.`,
     starterReady: 'Elige uno para abrir un chat nuevo con él como borrador. Edítalo antes de enviarlo; nada se ejecuta hasta entonces.',
     starterUninstalled: (name: string) => `${name} no está instalado. Una sugerencia solo se abre como borrador; instálalo primero para que el agente pueda usarlo.`,
     starterOff: (name: string) => `${name} está desactivado para este agente. Actívalo antes de enviar o el agente no podrá usarlo.`,

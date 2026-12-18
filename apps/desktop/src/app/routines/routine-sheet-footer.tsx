@@ -6,7 +6,7 @@ import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { firstRunText, nextFirstRun } from '@/lib/routine-first-run'
 import { useToastFloor } from '@/lib/toast-floor'
-import { seedFreshChatDraft } from '@/store/composer'
+import { seedFreshChatDraft } from '@/store/composer-seed'
 
 import { startSimplifiedAgentSession } from '../chat/sidebar/simplified-new-session-model'
 
@@ -75,8 +75,8 @@ function CreateFooter({ draft, ready, saving, source }: RoutineSheetFooterProps)
             disabled={saving}
             onClick={() => {
               closeRoutineSheet()
-              startSimplifiedAgentSession({ connectionId: source.connectionId, profile: draft.profile })
               seedFreshChatDraft(copy.askInChatPrompt)
+              startSimplifiedAgentSession({ connectionId: source.connectionId, profile: draft.profile })
             }}
             type="button"
             variant="secondary"

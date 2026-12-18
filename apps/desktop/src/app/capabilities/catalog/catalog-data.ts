@@ -105,7 +105,7 @@ export function parseStarterPrompts(value: unknown): string[] {
   return strings(value)
     .filter(prompt => !/[\r\n]/.test(prompt))
     .map(prompt => prompt.trim())
-    .filter(prompt => prompt.length > 0 && prompt.length <= MAX_STARTER_PROMPT_CHARS)
+    .filter(prompt => prompt.length > 0 && Array.from(prompt).length <= MAX_STARTER_PROMPT_CHARS)
     .slice(0, MAX_STARTER_PROMPTS)
 }
 

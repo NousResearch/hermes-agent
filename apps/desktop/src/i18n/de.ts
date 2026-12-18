@@ -39,6 +39,7 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 export const deOverrides = {
   catalog: {
     starterTitle: 'Probier mal',
+    starterChecking: (name: string) => `Es wird geprüft, ob ${name} installiert ist. Ein Vorschlag öffnet sich nur als Entwurf.`,
     starterReady: 'Wähle eins, um einen neuen Chat mit diesem Entwurf zu öffnen. Bearbeite ihn vor dem Senden; bis dahin läuft nichts.',
     starterUninstalled: (name: string) => `${name} ist nicht installiert. Ein Vorschlag öffnet sich nur als Entwurf; installiere es zuerst, damit der Agent es nutzen kann.`,
     starterOff: (name: string) => `${name} ist für diesen Agenten ausgeschaltet. Schalte es vor dem Senden ein, sonst kann der Agent es nicht nutzen.`,

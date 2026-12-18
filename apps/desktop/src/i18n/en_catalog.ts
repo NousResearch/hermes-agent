@@ -70,6 +70,7 @@ export const enCatalog: CatalogTranslations = {
   snapshotHint: 'From the Hermes catalog. Browsing never contacts source repositories.',
   installHint: 'Review the source before installing. Changes apply to new sessions.',
   starterTitle: 'Try asking',
+  starterChecking: (name: string) => `Checking whether ${name} is installed. A starter opens only as a draft.`,
   starterReady: 'Choose one to open a new chat with it as a draft. Edit it before you send; nothing runs until you do.',
   starterUninstalled: (name: string) => `${name} isn’t installed. A starter opens only as a draft; install it first so the agent can use it.`,
   starterOff: (name: string) => `${name} is turned off for this agent. Turn it on before you send, or the agent can’t use it.`,

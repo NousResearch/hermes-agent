@@ -68,6 +68,7 @@ export const jaCatalog = {
   snapshotHint: 'Hermesカタログの情報です。閲覧時に提供元のリポジトリへ接続することはありません。',
   installHint: 'インストール前にソースを確認してください。変更は新しいセッションに適用されます。',
   starterTitle: 'こんなふうに聞いてみましょう',
+  starterChecking: (name: string) => `${name} がインストールされているか確認しています。候補は下書きとしてのみ開きます。`,
   starterReady: '選ぶと、その文を下書きにした新しいチャットが開きます。送信前に編集できます。送信するまで何も実行されません。',
   starterUninstalled: (name: string) => `${name} はインストールされていません。下書きとして開くだけなので、エージェントが使えるよう先にインストールしてください。`,
   starterOff: (name: string) => `${name} はこのエージェントでオフになっています。送信前にオンにしないと、エージェントは使えません。`,

@@ -39,6 +39,7 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 export const frOverrides = {
   catalog: {
     starterTitle: 'Essayez de demander',
+    starterChecking: (name: string) => `Vérification de l’installation de ${name}. Une suggestion s’ouvre uniquement comme brouillon.`,
     starterReady: 'Choisissez-en un pour ouvrir une nouvelle discussion avec ce brouillon. Modifiez-le avant d’envoyer ; rien ne s’exécute d’ici là.',
     starterUninstalled: (name: string) => `${name} n’est pas installé. Une suggestion s’ouvre seulement comme brouillon ; installez-le d’abord pour que l’agent puisse l’utiliser.`,
     starterOff: (name: string) => `${name} est désactivé pour cet agent. Activez-le avant d’envoyer, sinon l’agent ne peut pas l’utiliser.`,

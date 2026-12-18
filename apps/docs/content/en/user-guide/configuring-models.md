@@ -74,7 +74,7 @@ model:
 
 Re-selecting the model you're already on never prompts (the cache stays warm), and sessions with no measured context (fresh sessions, non-live surfaces) are exempt.
 
-Below that threshold the switch reply still names the cost as one line: `Prompt cache: the next reply re-reads ~24,000 tokens of context uncached on <model> (~$0.09)`. The count is the last request's measured prompt (a compaction clears it until the next reply measures again); the price uses the new model's cache-write rate, else its input rate, and is left out when Hermes has no price for that route. Working it out sends no request to the model.
+Below that threshold the switch reply still names the cost as one line: `Prompt cache: the next reply re-reads ~24,000 tokens of context uncached on <model> (~$0.09)`. The count is the last request's measured prompt (a compaction clears it until the next reply measures again); the price uses the new model's cache-write rate, else its input rate, and is left out when Hermes has no price for that route. Working it out sends no request to the model. The desktop app shows the same estimate as a notice after you pick a model (and under a typed `/model`), and the terminal UI prints it after `model → <model>`; a pick made while a reply is running is applied at the next message and shows no estimate.
 
 ### Unattended data-training tiers
 

@@ -32,10 +32,10 @@ def _performer(aux: Any, req: Any, retry_kwargs: dict[str, Any], task: str | Non
             return _open(aux, args[0], args[1], req, task)
         if kind != "retry":
             raise RuntimeError(f"auxiliary stream recovery cannot perform a {kind!r} step")
-        client, kwargs = aux._prepare_same_provider_retry(async_mode=False, **kw)
+        client, kwargs, provider = aux._prepare_same_provider_retry(async_mode=False, **kw)
         kwargs.update({key: req.kwargs[key] for key in ("stream", "stream_options") if key in req.kwargs})
         try:
-            return _open(aux, client, kwargs, req, task)
+            return _open(aux, client, kwargs, req._replace(request_provider=provider), task)
         except Exception as exc:  # health: allow BLE001 -- classified on the rebuilt client and handed back to the rung
             raise aux._ClassifiedAttempt(aux._classify_failure(exc, kw["resolved_provider"], client, kwargs.get("model"))) from exc
     return perform

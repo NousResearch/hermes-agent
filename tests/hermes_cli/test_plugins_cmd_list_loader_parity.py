@@ -696,3 +696,17 @@ def test_manifest_warning_once_per_view(plugin_home, caplog, view):
     else:
         plugins_cmd.cmd_show("demo")
     assert sum("provides_locales must" in message for message in caplog.messages) == 1
+
+
+def test_dashboard_removes_exact_broken_install_behind_bundle(plugin_home, tmp_path):
+    home, _, _ = plugin_home
+    bundle = _write_plugin(tmp_path / "bundled", "demo", "name: demo\n")
+    target = _write_plugin(home / "plugins", "demo", "name: [\n")
+    sibling = _write_plugin(home / "plugins", "other/demo", "name: sibling\n")
+    plugins_cmd._write_install_metadata({"demo": {"pinned": True, "revision": "a" * 40}})
+
+    assert plugins_cmd.dashboard_remove_user_plugin("demo")["ok"]
+    assert not target.exists()
+    assert "demo" not in plugins_cmd._read_install_metadata()
+    assert not plugins_cmd.dashboard_remove_user_plugin("demo")["ok"]
+    assert bundle.is_dir() and sibling.is_dir()

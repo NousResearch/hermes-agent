@@ -167,9 +167,12 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path) -> dict[str,
 def dashboard_remove_user_plugin(name: str) -> dict[str, Any]:
     """Delete a plugin tree under ``~/.hermes/plugins/`` only."""
     plugins_dir = _pc()._plugins_dir()
-    if any(n == name and src == "bundled" for n, _ver, _d, src, _path, _key in _pc()._discover_all_plugins()):
-        return {"ok": False, "error": "Bundled plugins cannot be removed from the dashboard."}
+    entries = _pc()._discover_all_plugins()
     target = _pc()._user_installed_plugin_dir(name)
+    # A broken install can leave its bundled namesake in the display inventory.
+    exact_broken = target == plugins_dir / name and target in entries.errors
+    if not exact_broken and any(n == name and src == "bundled" for n, _ver, _d, src, _path, _key in entries):
+        return {"ok": False, "error": "Bundled plugins cannot be removed from the dashboard."}
     if target is None:
         return {"ok": False, "error": f"Plugin '{name}' was not found under {plugins_dir}."}
     try:

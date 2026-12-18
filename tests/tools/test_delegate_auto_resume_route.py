@@ -19,7 +19,7 @@ DEFAULT_ROUTE = {"model": "default-model", "provider": "custom", "base_url": "ht
 
 def _limited_child_of_session(tmp_path):
     from gateway.session_context import clear_session_vars, set_session_vars
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
     from tools.terminal_tool import record_session_cwd
     _enable()
     parent = _parent()
@@ -42,6 +42,7 @@ def _runner():
     from gateway.run import GatewayRunner
     runner = object.__new__(GatewayRunner)
     runner.session_store = None
+    runner._provider_routing = {}
     runner._session_model_overrides[KEY] = dict(SESSION_ROUTE)  # the parent conversation's /model
     return runner
 
@@ -60,7 +61,7 @@ def _start(runner, model, built):
 
 
 def test_the_stand_in_parent_keeps_the_sessions_model_override(tmp_path):
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.auto_resume import tick
     parent, model, sid = _limited_child_of_session(tmp_path)
     built = []
     factory, start = _start(_runner(), model, built)
@@ -71,9 +72,23 @@ def test_the_stand_in_parent_keeps_the_sessions_model_override(tmp_path):
     assert resumed == [sid], _db_rows(parent)[sid][2].get("auto_note")
 
 
+def test_stand_in_uses_the_same_provider_routing_as_a_normal_turn(tmp_path):
+    from agent.subagents.auto_resume import tick
+    _, model, sid = _limited_child_of_session(tmp_path)
+    runner, built = _runner(), []
+    runner._provider_routing = {"only": ["a"], "ignore": ["b"], "order": ["a"], "sort": "price",
+                                "require_parameters": True, "data_collection": "deny"}
+    factory, start = _start(runner, model, built)
+    with patch("run_agent.AIAgent", side_effect=factory):
+        assert tick(start, capacity=3) == [sid]
+    assert {k: v for k, v in built[0].items() if k.startswith("provider_") or k.startswith("providers_")} == {
+        "providers_allowed": ["a"], "providers_ignored": ["b"], "providers_order": ["a"], "provider_sort": "price",
+        "provider_require_parameters": True, "provider_data_collection": "deny"}
+
+
 def test_the_stand_in_parent_runs_on_the_sessions_own_tier_not_the_runners_last_one(tmp_path):
     """Another conversation's /fast turn left ``runner._service_tier`` at priority; this session has none."""
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.auto_resume import tick
     _parent_agent, model, sid = _limited_child_of_session(tmp_path)
     runner, built = _runner(), []
     runner._service_tier = "priority"
@@ -84,17 +99,36 @@ def test_the_stand_in_parent_runs_on_the_sessions_own_tier_not_the_runners_last_
     assert built[0].get("service_tier") is None and "service_tier" not in (built[0]["request_overrides"] or {})
 
 
-@pytest.mark.parametrize("broken", ["route", "agent"])
-def test_a_stand_in_that_cannot_be_built_retries_later_and_never_turns_auto_resume_off(tmp_path, broken):
-    from tools.delegate_tool_auto_resume import tick
+@pytest.mark.parametrize("target, why", [
+    ("gateway.run.GatewayRunner._resolve_session_agent_runtime", "stand-in"),
+    ("gateway.run_auto_resume._stand_in_parent", "stand-in"),
+    ("agent.subagents.background._persist_dispatch", "admission"),
+])
+def test_failure_before_start_retries_later_and_never_turns_auto_resume_off(tmp_path, target, why):
+    from agent.subagents.auto_resume import STAND_IN_FAILED, tick
+    from agent.subagents.background import ADMISSION_ERROR, ADMISSION_FAILED
     parent, model, sid = _limited_child_of_session(tmp_path)
     factory, start = _start(_runner(), model, [])
-    target = ("gateway.run.GatewayRunner._resolve_session_agent_runtime" if broken == "route"
-              else "gateway.run_auto_resume._stand_in_parent")
-    with patch(target, side_effect=RuntimeError("no credentials")), patch("run_agent.AIAgent", side_effect=factory):
+    with patch(target, side_effect=RuntimeError("unavailable")) as failure, patch("run_agent.AIAgent", side_effect=factory):
         assert tick(start, capacity=3) == []
+        assert failure.called
     state, _pinned, record = _db_rows(parent)[sid]
     assert (state, record.get("auto_off"), record.get("auto_attempts")) == ("resumable", None, 0)
+    # The durable note says why: an admission refusal keeps its conflict-or-unconfirmed text.
+    expected = STAND_IN_FAILED if why == "stand-in" else f"{ADMISSION_FAILED}: {ADMISSION_ERROR}"
+    assert record["auto_note"].startswith(f"automatic continue refused: {expected}")
+
+
+def test_refusal_is_retried_after_a_store_failure_even_without_capacity(tmp_path):
+    from agent.subagents.auto_resume import STAND_IN_FAILED, tick
+    from persistence.sqlite.authority.subagents import SubagentLedgerVerbs
+    parent, _, sid = _limited_child_of_session(tmp_path)
+    with patch.object(SubagentLedgerVerbs, "settle_auto_refusal", side_effect=OSError("busy")):
+        assert tick(lambda *args: STAND_IN_FAILED, capacity=1) == []
+    assert _db_rows(parent)[sid][0] == "claimed"
+    tick(lambda *args: None, capacity=0)
+    state, _, record = _db_rows(parent)[sid]
+    assert (state, record["auto_attempts"], record["auto_promised"]) == ("resumable", 0, True)
 
 
 def test_capacity_counts_only_this_profiles_running_units(tmp_path, monkeypatch):
@@ -102,7 +136,7 @@ def test_capacity_counts_only_this_profiles_running_units(tmp_path, monkeypatch)
     from agent.runtime_scope import bind_profile_scope
     from gateway.run_auto_resume import _capacity
     from hermes_constants import hermes_home_key
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
     other, mine = tmp_path / "other", tmp_path / "mine"
     for home, cap in ((other, 2), (mine, 3)):
         home.mkdir()
@@ -117,8 +151,8 @@ def test_capacity_counts_only_this_profiles_running_units(tmp_path, monkeypatch)
 
 
 def test_a_spawn_pause_holds_resumes_without_claiming_or_building_a_stand_in(tmp_path):
-    from tools.delegate_tool_auto_resume import tick
-    from tools.delegate_tool_registry import set_spawn_paused
+    from agent.subagents.auto_resume import tick
+    from agent.subagents.registry import set_spawn_paused
     parent, model, sid = _limited_child_of_session(tmp_path)
     built = []
     factory, start = _start(_runner(), model, built)

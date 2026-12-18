@@ -68,7 +68,7 @@ describe('the usage-limit card on a canonical connection', () => {
       }
 
       if (method === 'session.mutate') {
-        return { execution_generation: 2, model: (params?.payload as { model: string }).model, status: 'applied' }
+        return { execution_generation: 2, model: (params?.payload as { model: string } | undefined)?.model, status: 'applied' }
       }
 
       throw Object.assign(new Error('use_session_mutation_model'), { data: { reason: 'use_session_mutation_model' } })
@@ -103,7 +103,7 @@ describe('the usage-limit card on a canonical connection', () => {
 
       await new Promise<void>(resolve => (commit = resolve))
 
-      return { execution_generation: 2, model: (params?.payload as { model: string }).model, status: 'applied' }
+      return { execution_generation: 2, model: (params?.payload as { model: string } | undefined)?.model, status: 'applied' }
     })
 
     createGatewayEventHandler(handlerCtx(request, submit))(limitEvent as any)

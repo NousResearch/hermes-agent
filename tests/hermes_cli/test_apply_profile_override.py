@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
+from tests.fixtures.child_env import hermes_child_env
 
 
 @pytest.fixture(autouse=True)
@@ -199,6 +200,23 @@ class TestApplyProfileOverrideHermesHomeGuard:
         assert result.endswith("coder"), (
             f"Expected HERMES_HOME to end with 'coder', got: {result!r}"
         )
+
+    @pytest.mark.parametrize("custom_root", [False, True])
+    def test_profile_home_spelled_with_dotdot_is_trusted_as_is(self, tmp_path, monkeypatch, custom_root):
+        """<root>/profiles/x/../w is the profile w: the root's sticky active_profile does not re-home it."""
+        root = tmp_path / "deployment" if custom_root else tmp_path / ".hermes"
+        for name in ("x", "w", "coder"):
+            (root / "profiles" / name).mkdir(parents=True)
+            (root / "profiles" / name / "config.yaml").write_text("{}\n", encoding="utf-8")
+        (root / "config.yaml").write_text("{}\n", encoding="utf-8")
+        (root / "active_profile").write_text("coder", encoding="utf-8")
+        spelled = f"{root}/profiles/x/../w"
+
+        result = _run_apply_profile_override(
+            tmp_path, monkeypatch, hermes_home=spelled, active_profile=None, argv=["hermes", "config", "path"],
+        )
+
+        assert result == spelled
 
 
     @pytest.mark.platforms("posix")
@@ -450,7 +468,7 @@ def test_module_entry_keeps_an_explicit_default_profile_over_the_sticky_one(tmp_
     (root / "profiles" / "work").mkdir(parents=True)
     (root / "profiles" / "work" / "config.yaml").write_text("{}\n", encoding="utf-8")
     (root / "active_profile").write_text("work\n", encoding="utf-8")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
+    env = hermes_child_env(lambda k: not k.startswith("HERMES_"))
     env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), HERMES_HOME=str(root),
                PYTHONPATH=str(Path(__file__).resolve().parents[2]))
 

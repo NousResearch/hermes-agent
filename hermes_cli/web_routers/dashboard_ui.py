@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_deps import late
 from hermes_cli.config import cfg_get
-from hermes_cli.web_routers._common import config_scoped_to_thread
+from hermes_cli.web_routers._common import config_scoped_to_thread, config_write_allowed_or_409
 from hermes_cli.web_server_dashboard import (
     _BUILTIN_DASHBOARD_THEMES, _discover_user_themes, _invalidate_plugins_hub_cache, _merged_plugins_hub,
     _plugin_consent_withheld,
@@ -43,6 +43,7 @@ _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_pro
 def _set_dashboard_key(key: str, value, profile: Optional[str] = None) -> None:
     """Write ``dashboard.<key>`` to the profile's config.yaml under the config mutation lock."""
     with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+        config_write_allowed_or_409(f"save dashboard {key}")
         config = load_config()
         if "dashboard" not in config:
             config["dashboard"] = {}
@@ -211,7 +212,8 @@ async def post_agent_plugin_install(request: Request, body: _AgentPluginInstallB
     result = await _plugin_mutation(lambda: _plugin_action(
         dashboard_install_plugin(
             identifier, force=body.force, enable=body.enable, catalog_name=catalog_name or None,
-            ref=body.ref),
+            ref=body.ref, inspected_sha=body.inspected_sha,
+            capability_consent=body.capability_consent.model_dump() if body.capability_consent is not None else None),
         "Install failed.", rescan=True))
     # Strip internal paths from the response
     result.pop("after_install_path", None)
@@ -321,13 +323,17 @@ async def post_agent_plugin_activate(request: Request):
     profile = profile_name_for_home(home) if str(home) not in ("", ".") else None
     if profile is None:
         raise HTTPException(status_code=400, detail="Not a Hermes profile home.")
-    from hermes_cli.plugins_activation import load_and_go_live
+    from hermes_cli.plugins_activation import go_live_outcome
 
     def _run():
         with _config_profile_scope(None if profile == "default" else profile):
             if hermes_home_key(get_hermes_home()) != hermes_home_key(home):
                 raise HTTPException(status_code=400, detail="Home is not served by this backend.")
-            return {"ok": True, "activation": load_and_go_live(name)}
+            activation, failed = go_live_outcome(name)
+            # No summary is also the answer for a deferred bundled platform; only a failed load errors.
+            if activation is None and failed:
+                return {"ok": False, "error": "Plugin did not load in the backend"}
+            return {"ok": True, "activation": activation}
 
     return await asyncio.to_thread(_run)
 
@@ -346,6 +352,7 @@ async def put_plugin_providers(request: Request, body: _PluginProvidersPutBody,
         # serving profile), these two keys are per-profile settings — `memory.provider` is the
         # same key PUT /api/memory/provider scopes — so they follow ``?profile=``.
         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+            config_write_allowed_or_409("save plugin provider settings")
             if body.memory_provider is not None:
                 memory_provider = _normalize_memory_provider_name(body.memory_provider)
                 # Readiness resolves through load_config(); inside the scope so the answer is
@@ -369,6 +376,7 @@ async def post_plugin_visibility(request: Request, name: str, body: _PluginVisib
 
     def _run():
         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+            config_write_allowed_or_409(f"save plugin visibility for {name}")
             config = load_config()
             if "dashboard" not in config or not isinstance(config.get("dashboard"), dict):
                 config["dashboard"] = {}

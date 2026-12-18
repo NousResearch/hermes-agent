@@ -25,6 +25,24 @@ rename via `migrateTilesForProfile(old, new)` (`store/session-states.ts`), the
 rename sibling of `dropTilesForProfile`. Add any new profile-keyed localStorage
 family to BOTH, or a rename leaves it pointing at a backend that no longer
 exists ("Couldn't open this session" on every restore).
+Explicitly scoped local renames follow that same migration path; supplying a
+scope object does not make a local agent remote.
+The settings rename continuation follows the visible owner route, not a
+history-entry key: state-only replacements must not strand the old name.
+Leaving that destination or unmounting still cancels the continuation.
+
+Deletion is scoped by machine and profile as well as stored ID. A copied ID
+on another owner must not clear the active conversation's runtime, queues,
+tiles, or cached history, including when navigation changes during the request.
+Failed deletions restore rows to their canonical sidebar slice without
+overwriting newer rows or restoring messaging/schedule chats into recents.
+
+Tile rotation stays coordinated by `store/session-states.ts`; its owner-profile projection,
+owner comparisons and placement-preserving merge live in `store/session-tile-identity.ts`. Matching
+stored ids alone must not merge tiles from different backend routes or Bot owners.
+Live-turn silence deadlines use the same monotonic clock as their latest-event
+stamp. A timer armed before newer activity waits out the remaining silence window
+instead of probing a turn that is still producing events.
 
 When an id is verifiably gone anyway (`goneSessionVerdict` → `'draft'`), the
 window drops to a fresh draft without toasting or looping — and the unsent
@@ -52,9 +70,18 @@ assume:
   into the shared view; background work updates its own cache quietly.
 - **Coalesce noise, flush signal.** Batch high-frequency cosmetic updates, but
   let terminal transitions (a turn finishing, needing input, failing) reach the
-  user immediately.
+  user immediately. Frame-batched console logs follow the bottom in the same
+  layout commit, before another append can mistake DOM growth for a user scroll.
+  Clear publishes immediately; a queued append frame must not revive cleared rows.
 - **Preserve reference identity on no-ops.** Handing React a fresh array that
   contains the same data re-renders expensive trees for nothing.
+
+In `use-message-stream`, stream-row lookup probes the tail before searching sealed
+history; unchanged parts and pending state preserve the original transcript reference.
+`gateway-event/session-info.ts` reconciles foreground preferences separately from
+workspace ownership and per-runtime turn state. A terminal running=false still
+flushes owned queued text before settling. Watchdog deadlines use the monotonic
+clock for both activity stamps and remaining-delay calculations.
 
 ## Voice detection follows audio, not paint
 
@@ -119,11 +146,57 @@ There are three distinct switch shapes, and conflating them is the classic bug:
 - A **live profile swap** in the same window activates another profile's socket
   while background profiles keep streaming; lists merge rather than wipe, and
   only an explicit user selection starts a fresh foreground draft.
+  Failed rail picks, including registry-owned profiles, offer Retry without replacing
+  that draft. Automatic stored-session resume is not a new user selection and must
+  not cancel launch restoration.
 
 Treating a soft switch as hard flickers the app; treating a hard one as soft
 strands stale rows. After any swap, the active socket, active profile, and
 connection atoms must agree, or REST and filesystem calls route to the wrong
 backend.
+
+## Plugin scoping
+
+A unified plugin package has two halves, and each one has a single scope:
+
+- **The desktop half is app-level.** The app runs exactly one copy of a package's
+  `plugin.js`, the copy in `<root>/desktop-plugins/<name>/`, whichever agent is on
+  screen. Panes never appear, disappear or re-scope when you switch agents. The copy
+  keeps following the package it was taken from while that package is installed. A
+  name with no copy yet takes the first home that has it, the default home first
+  (`reconcilePass` in `electron/desktop-plugins-root.ts` and its Python twin in
+  `hermes_cli/desktop_plugin_halves.py`). So once a copy comes from an agent (taken
+  first, or adopted with "Use vX in the app"), a later install of the same package
+  in the default home does not take it over; it shows as a mismatch instead. When
+  the followed package's new half is refused (the plain-tree check), the app keeps
+  the copy it has and the plugin's detail sheet names the refusal. Only an
+  uninstalled package, or one with no desktop half left, hands the name to the next
+  home.
+- **The agent half is per agent.** Each agent runs the `plugin.yaml` package
+  installed in its own home.
+- **"The current agent" is the agent the plugin is being used for.** That is the
+  owner of the focused chat, or a draft's agent, else the window's own agent. It is
+  never the socket's home: one multiplexed backend serves every agent, so the socket
+  stays where it was when you open another agent's chat. `store/focused-agent.ts` is
+  the one derivation. `host.state.profile`, `focusedSessionOwner` and
+  `focusedSessionProfile` read it, and so do `ctx.rest` and `ctx.socket` (a plugin's
+  backend calls carry that agent's profile and connection; every plugin socket URL
+  names it as `?profile=` through `pluginSocketPathFor`, whatever credential the dial
+  rides on). A plugin that has to
+  fence work to the socket reads `host.state.gatewayProfile` with `connectionId` and
+  `gateway`.
+- **A mismatch is shown, never resolved silently.** When an agent's installed package
+  (its manifest's version, or the catalog commit when both name one) differs from
+  the app's copy (the package marker stamps both), the plugin's detail sheet and
+  that agent's Plugins row say so: "work has v2.0.0 · the app is running v1.0.0". The
+  only way to switch copies is the explicit "Use v2.0.0 in the app". It re-copies
+  through the same reconcile copy and marker (`adoptDesktopHalf`), and later passes
+  keep following that choice. Both sides read the version the manifest declares, as
+  written (`declared_version` in `hermes_cli/plugins_manifest.py`; Electron's
+  marker writer parses the same text with YAML's failsafe schema), so an unquoted
+  `version: 1.10` is `1.10` on both and never a mismatch with itself. A native
+  window's remote backend keeps its packages on another machine, so that case keeps
+  saying "unavailable (remote backend)".
 
 ## Cross everything as an observable ladder
 
@@ -140,6 +213,8 @@ for all of it is the same — an ordered ladder of candidates:
    enable a compatibility path or a disabled state; the second should retry.
 5. Retries are bounded and end in a real recovery affordance — never an infinite
    spinner or a hot loop.
+   Background callers back off a failed local owner-route probe; foreground retries and
+   remote primaries bypass it. Local owner bring-up gets the source-switch budget, not the shorter remote probe budget.
 6. One resolver owns each policy so every caller gets the same answer. Scatter is
    how two call sites drift apart.
 
@@ -197,6 +272,9 @@ reopens the gesture-less forced-navigation class the advisory closed.
 
 - Live transcript navigation reads the session store; the shared navigation
   context carries only the selected historical page, not every streamed delta.
+- Stable markdown adapters preserve block identity when streaming finishes.
+  Rich-fence error boundaries must retry on that transition even when the source
+  is unchanged: listing cards deliberately reject incomplete streamed input.
 - Hidden terminals stay mounted and keep parsing output. Suppress only their
   DOM rows, not the measurable host/helpers or terminal state. Do not reduce
   scrollback or replace parser state to save painting work. Unchanged retained
@@ -216,6 +294,7 @@ reopens the gesture-less forced-navigation class the advisory closed.
   follows the audio clock. The shared read-aloud preference is not ownership.
   Completed interim replies publish without waiting for a frame so read-aloud
   can speak tool-progress narration while hidden; partial text stays coalesced.
+  Live voice owners also bypass the hidden-window delta batching floor.
   Interims and finals that arrive before ownership IPC settles share the pending
   turn claim; message claims stay distinct so only the newest eligible reply plays.
 - Functional stream deadlines are not display loops. Delta coalescing and the

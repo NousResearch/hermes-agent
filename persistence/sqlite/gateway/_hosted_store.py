@@ -13,6 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Callable, TypeVar
 
+from hermes_constants import profile_layout_root
 from persistence import PermanentStoreError, StoreContention
 from persistence.gateway.hosted_rooms import HostedPlacement
 from session_rules.hosted_rooms import _JOURNAL_MODE_LOCK_RETRIES
@@ -38,8 +39,7 @@ _file_locks_guard = threading.Lock()
 
 def shared_state_path(profile_dir: Path) -> Path:
     """The install's root ``shared-state.db`` for ``profile_dir``: beside ``profiles/`` for a named profile."""
-    home = Path(profile_dir)
-    return (home.parent.parent if home.parent.name == "profiles" else home) / SHARED_STATE_NAME
+    return profile_layout_root(Path(profile_dir)) / SHARED_STATE_NAME
 
 
 def file_identity(path: Path) -> tuple[str, int, int] | None:
@@ -93,9 +93,9 @@ def _open_shared_reader(path: Path, steps: tuple[SchemaStep, ...]) -> sqlite3.Co
     return conn
 
 
-def _open_read_only_reader(path: Path, steps: tuple[SchemaStep, ...]) -> sqlite3.Connection:
-    """The read connection of a read-only handle: ``mode=ro``, so a missing file stays missing; a file whose steps are not current is refused, never set up."""
-    conn = sqlite3.connect(read_only_db_uri(path), uri=True, timeout=HOSTED_PATIENCE_S)
+def _open_read_only_reader(path: Path, steps: tuple[SchemaStep, ...], *, timeout_s: float | None = None) -> sqlite3.Connection:
+    """The read connection of a read-only handle: ``mode=ro``, so a missing file stays missing; a file whose steps are not current is refused, never set up. ``timeout_s`` is the lock wait (default the hosted-room patience)."""
+    conn = sqlite3.connect(read_only_db_uri(path), uri=True, timeout=HOSTED_PATIENCE_S if timeout_s is None else timeout_s)
     try:
         conn.row_factory = sqlite3.Row
         if not all(ready(conn, path) for ready, _ in steps):

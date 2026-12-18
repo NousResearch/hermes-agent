@@ -240,7 +240,7 @@ function waitForDashboardReadyFile(
 ) {
   return new Promise((resolve, reject) => {
     let done = false
-    let interval = null
+    let interval: ReturnType<typeof setInterval> | null = null
 
     function cleanup() {
       if (done) {
@@ -284,10 +284,11 @@ function waitForDashboardReadyFile(
 
     child.on('exit', onExit)
     child.on('error', onError)
-    interval = setInterval(check, 50)
+    const intervalTimer = setInterval(check, 50)
+    interval = intervalTimer
 
-    if (typeof interval.unref === 'function') {
-      interval.unref()
+    if (typeof intervalTimer.unref === 'function') {
+      intervalTimer.unref()
     }
 
     check()

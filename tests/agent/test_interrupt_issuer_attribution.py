@@ -11,7 +11,7 @@ import threading
 
 from agent.interrupt_compat import request_hard_interrupt
 from agent.interrupt_control import interrupt_issuer, interrupt_skip_wording
-from tools.interrupt import set_interrupt
+from tools.context import set_interrupt
 
 
 def _bare_agent():
@@ -107,11 +107,12 @@ def test_soft_interrupt_with_tool_reason_is_attributed_to_the_system():
     from unittest.mock import patch
 
     import agent.tool_executor as te
+    from agent.tool_dispatch_helpers import _TerminalPostClaim
 
     agent = _bare_agent()
     agent._touch_activity = lambda *_: None
     batch = SimpleNamespace(authorization_gate=te._ConcurrentToolAuthorizationGate(), executor=None, close=lambda: None)
-    prepared = SimpleNamespace(batch=batch, tids=[], future=concurrent.futures.Future())
+    prepared = SimpleNamespace(batch=batch, tids=[], future=concurrent.futures.Future(), post_claim=_TerminalPostClaim())
     try:
         # Drive the REAL batch-timeout guard: a prepared terminal call whose worker never settles.
         with (
@@ -119,8 +120,10 @@ def test_soft_interrupt_with_tool_reason_is_attributed_to_the_system():
             patch.object(te, "_resolve_sequential_tool_timeout", return_value=0.05),
             patch.object(te, "_emit_terminal_post_tool_call"),
         ):
+            # A background spawn declares no deadline floor, so the patched 0.05 s deadline is the one
+            # that fires; a foreground call raises it to terminal's own command timeout + grace (60-180 s).
             te._run_sequential_tool_execution_middleware(
-                agent, function_name="terminal", function_args={}, effective_task_id="t",
+                agent, function_name="terminal", function_args={"background": True}, effective_task_id="t",
                 tool_call_id="c1", execute=lambda *_a, **_k: None)
         assert agent._interrupt_requested is True
         assert interrupt_issuer(agent) == "terminal_batch_timeout"
@@ -172,7 +175,7 @@ def test_soft_interrupt_with_tool_reason_is_attributed_to_the_system():
             with (
                 patch.object(tab, "_TerminalBatch", _Batch),
                 patch("gateway.session_context.get_session_env", return_value="desktop"),
-                patch("tools.approval._gateway_notify_cb", lambda _k: object()),
+                patch("approval.gate._gateway_notify_cb", lambda _k: object()),
                 patch.object(te, "_parse_tool_call", _parse),
                 tab.terminal_approval_batch(agent, [1, 2], [], "t"),
             ):

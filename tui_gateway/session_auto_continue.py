@@ -6,8 +6,13 @@ from __future__ import annotations
 
 import contextlib
 import os
+from typing import Any
 
 from .method_ctx import bind_module
+
+# Supplied by server.py when bind_module installs these functions.
+_persist_submit_user_row: Any
+_notif_take_for_turn: Any
 
 # A concluded turn (success, handled error, interrupt) clears its durable marker (turn_marker.py) in _run_prompt_submit's
 # finally; only a process death leaves it behind, so a marker at session.resume proves the turn never finished AND the
@@ -376,6 +381,12 @@ def _replace_queued_user_row_for_turn(session: dict, queued: dict, is_dispatchin
     if not (isinstance(fresh, dict) and isinstance(fresh.get("_row_id"), int)):
         return None  # re-append wrote nothing: keep the accept-time row active
     queued["_submit_user_row"] = fresh  # the envelope follows the live row (a retry drains cleanly)
+    _deactivate_accept_time_row(session, early)
+    return fresh
+
+
+def _deactivate_accept_time_row(session: dict, early: dict) -> None:
+    """Retire a queued envelope's accept-time row once its replacement is written (never deleted)."""
     with _session_db(session) as db, _persistence_for(db) as persistence:
         if persistence is None:
             return
@@ -394,6 +405,53 @@ def _replace_queued_user_row_for_turn(session: dict, queued: dict, is_dispatchin
             # Both rows briefly active merges in projection but never loses the message; deleting or
             # losing text would be worse.
             logger.debug("queued-prompt row re-placement deactivate failed", exc_info=True)
+
+
+def _ac_claim_batch(session: dict) -> list[dict]:
+    """Pop every waiting envelope from the queue head, FIFO, up to the first one from a different
+    author: one drained turn answers the whole backlog, but a turn runs as exactly one sender
+    (``turn_author`` drives bot-chain hops and attribution), so a sender change ends the batch and
+    the rest stays queued for the next pop. Caller holds turn admission."""
+    entries = [e for e in ([session.get("queued_prompt")] + list(session.get("queued_prompts") or [])) if e]
+    author = entries[0].get("turn_author") if entries else None
+    cut = next((i for i, e in enumerate(entries) if e.get("turn_author") != author), len(entries))
+    _ac_set_queue(session, entries[cut:])
+    return entries[:cut]
+
+
+def _ac_batch_text(texts: list) -> Any:
+    """Join batched prompts in arrival order. Plain strings join with a blank line (the same shape as
+    ``_enqueue_prompt``'s text merge); any structured payload turns the whole batch into one parts list."""
+    if len(texts) == 1:
+        return texts[0]
+    if all(isinstance(t, str) for t in texts):
+        return "\n\n".join(t for t in texts if t)
+    parts: list = []
+    for t in texts:
+        chunk = (list(t) if isinstance(t, list) else [t] if isinstance(t, dict)
+                 else [{"type": "text", "text": str(t)}] if t not in (None, "") else [])
+        if parts and chunk:
+            parts.append({"type": "text", "text": "\n\n"})
+        parts.extend(chunk)
+    return parts
+
+
+def _replace_batch_user_rows(session: dict, batch: list[dict], text: Any, display_kind: str | None) -> dict | None:
+    """Durable half of a batched drain: ONE unmarked row carrying the combined prompt at the transcript
+    end, then every batched envelope's accept-time row is retired. Nothing written (no accept-time
+    rows, e.g. compute-host sessions; non-text payload; failed write) leaves the accept-time rows
+    active so no message is lost. Caller holds ``history_lock``."""
+    if len(batch) == 1 and text == batch[0].get("text"):
+        return _replace_queued_user_row_for_turn(session, batch[0], is_dispatching=True)
+    early = [r for e in batch if isinstance(r := e.get("_submit_user_row"), dict) and isinstance(r.get("_row_id"), int)]
+    if not early:
+        return None
+    _persist_submit_user_row(session, text, display_kind)
+    fresh = session.get("_submit_user_row")
+    if not (isinstance(fresh, dict) and isinstance(fresh.get("_row_id"), int)):
+        return None
+    for row in early:
+        _deactivate_accept_time_row(session, row)
     return fresh
 
 
@@ -415,9 +473,15 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
             return None  # turn ended since prompt.submit's busy check; caller retries on the idle session
         # Typed while the turn ran, in any busy mode: the running turn no longer counts as unattended.
         session["_turn_user_input"] = True
-        image_paths = list(session.get("attached_images", []))
-        if image_paths:
-            session["attached_images"] = []  # claim now so a later paste isn't consumed when the turn yields
+        # Claim images AND staged audio/video together so a later paste isn't consumed when the turn yields
+        # and a clip never stays pending for the next, unrelated prompt.
+        claimed_images = list(session.get("attached_images") or [])
+        claimed_media = list(session.get("attached_media") or [])
+        image_paths = claimed_images + claimed_media
+        if claimed_images:
+            session["attached_images"] = []
+        if claimed_media:
+            session["attached_media"] = []
     plain_text = _coerce_message_text(text).strip() if not image_paths and _is_text_only_busy_payload(text) else ""
     # Text-only corrections steer/redirect in place when supported; media payloads and older agents fall through to
     # the proven interrupt + queue path.
@@ -433,8 +497,10 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
     # interrupt can wait behind the op it cancels.
     with session["history_lock"]:
         if not session.get("running"):
-            if image_paths:
-                session["attached_images"] = image_paths + list(session.get("attached_images", []))
+            if claimed_images:
+                session["attached_images"] = claimed_images + list(session.get("attached_images") or [])
+            if claimed_media:
+                session["attached_media"] = claimed_media + list(session.get("attached_media") or [])
             return None
         envelope = _enqueue_prompt(session, text, transport, image_paths=image_paths, turn_author=turn_author)
         # Durable AT ACCEPT (not when the turn runs): a cold resume sees the queued message and a
@@ -455,60 +521,72 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
 
 
 def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
-    """Fire a queued next-turn prompt if one is waiting and the session is idle. True when dispatched: the caller
-    skips lower-priority follow-ups this cycle (the user's message wins)."""
+    """Fire every queued next-turn prompt as ONE turn if any is waiting and the session is idle (FIFO, split only
+    at a sender change). True when dispatched: the caller skips lower-priority follow-ups this cycle (the user's
+    message wins)."""
     with _session_turn_admission(session) as admitted:
-        if not admitted or session.get("_closing") or not (queued := session.get("queued_prompt")) or session.get("running"):
+        if not admitted or session.get("_closing") or not session.get("queued_prompt") or session.get("running"):
             return False
         queue_generation = int(session.get("_queued_prompt_generation", 0))
-        _ac_set_queue(session, session.get("queued_prompts") or [])
+        batch = _ac_claim_batch(session)
         session["running"] = True
         session["_notif_turn_claim"] = claim = object()  # the exception release below frees only this claim
-        queued_transport = queued.get("transport")
-        # The queuer's transport is pinned so the drained turn reaches the client that sent it — but
+        # Each queuer's transport is pinned so the drained turn reaches every client that sent part of it — but
         # ATTACHED, not rebound: a mid-turn prompt from a second client used to silence the first for the
         # whole drained turn. A peer that disconnected while its prompt sat in the queue is skipped: the
         # prompt still runs, only the dead pin is dropped.
-        if queued_transport is not None and not _transport_is_dead(queued_transport):
-            _attach_session_transport(session, queued_transport)
+        for envelope in batch:
+            queued_transport = envelope.get("transport")
+            if queued_transport is not None and not _transport_is_dead(queued_transport):
+                _attach_session_transport(session, queued_transport)
     use_compute_host = _session_uses_compute_host(session)
     with session["history_lock"]:
         if int(session.get("_queued_prompt_generation", 0)) != queue_generation:
             # Generation bump cancelled the claim (Stop, compress re-anchor, …): don't dispatch, but restore the
-            # envelope (claimed head first, then whatever advanced into the slot) so a legitimate follow-up isn't dropped.
+            # claimed batch ahead of whatever advanced into the slot so a legitimate follow-up isn't dropped.
             # See #84417.
             advanced = session.get("queued_prompt")
-            _ac_set_queue(session, [queued, *([advanced] if advanced else []), *(session.get("queued_prompts") or [])])
+            _ac_set_queue(session, [*batch, *([advanced] if advanced else []), *(session.get("queued_prompts") or [])])
             session["running"] = False
             return True
+    text = _ac_batch_text([e.get("text") for e in batch])
+    # Results that arrived while the user waited ride the same turn, labelled as the messaging gateway labels a
+    # mixed batch. Not into a bot sender's turn (``turn_author``) nor a compute host (its registry is remote).
+    notes, settle_notes = (None, None) if use_compute_host or batch[0].get("turn_author") else _notif_take_for_turn(
+        sid, session)
+    if notes is not None:
+        user = f"[User message]\n{text}" if isinstance(text, str) else _ac_batch_text(["[User message]", text])
+        text = _ac_batch_text([user, f"[Internal notification, not user input]\n{notes}"])
+    kinds = {e.get("_queued_display_kind") for e in batch}
+    display_kind = kinds.pop() if len(kinds) == 1 else None
     kwargs: dict = {"queued_prompt_generation": queue_generation}
-    if queued.get("image_paths"):
-        kwargs["image_paths"] = queued["image_paths"]
+    if image_paths := [p for e in batch for p in (e.get("image_paths") or [])]:
+        kwargs["image_paths"] = image_paths
     # Re-place the accept-time rows (if any) at the transcript END before the turn's rows follow
-    # them, and slot the dispatching envelope's fresh row for adoption. EVERY queued envelope is
+    # them, and slot the dispatching batch's fresh row for adoption. EVERY still-queued envelope is
     # re-placed in acceptance order: a later-accepted prompt's row must never sit behind while an
     # earlier one heals past it, or a crash between drains would permanently render the later
     # prompt before the earlier one. Under history_lock so a concurrent submit can't interleave
     # its own row write between the re-append and the deactivation.
     with session["history_lock"]:
-        dispatch_row = _replace_queued_user_row_for_turn(session, queued, is_dispatching=True)
+        dispatch_row = _replace_batch_user_rows(session, batch, text, display_kind)
         still_queued = (([session["queued_prompt"]] if session.get("queued_prompt") else [])
                         + list(session.get("queued_prompts") or []))
         for envelope in still_queued:
             _replace_queued_user_row_for_turn(session, envelope)
-        # The single adoption slot must hold the DISPATCHING envelope's row (the loop above leaves
+        # The single adoption slot must hold the DISPATCHING batch's row (the loop above leaves
         # the last processed one there) or the turn would adopt the wrong prompt's row.
         if dispatch_row is not None:
             session["_submit_user_row"] = dispatch_row
         else:
             session.pop("_submit_user_row", None)
     # The compute-host frame has no author field, so only the inline runner receives it.
-    author_kwargs = {"turn_author": queued["turn_author"]} if queued.get("turn_author") else {}
-    dispatch_failed = False
+    author_kwargs = {"turn_author": batch[0]["turn_author"]} if batch[0].get("turn_author") else {}
+    dispatch_failed = accepted = False
     try:
         if not use_compute_host:
-            _run_prompt_submit(rid, sid, session, queued["text"], **kwargs, **author_kwargs)
-        elif (resp := _submit_prompt_to_compute_host(rid, sid, session, queued["text"], **kwargs)).get("error"):
+            accepted = _run_prompt_submit(rid, sid, session, text, **kwargs, **author_kwargs)
+        elif (resp := _submit_prompt_to_compute_host(rid, sid, session, text, **kwargs)).get("error"):
             with session["history_lock"]:
                 session["running"] = False
                 _clear_inflight_turn(session)
@@ -518,6 +596,8 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
         _notif_log_failure("queued prompt dispatch failed", exc)
         _notif_release_claim(session, claim)
         dispatch_failed = True
+    if settle_notes is not None:
+        settle_notes(bool(accepted))  # a refused or failed turn hands the results back to the poller
     if dispatch_failed:
         with session["history_lock"]:
             drain_next = bool(session.get("queued_prompt")) and not session.get("_turn_cancel_requested")

@@ -1,0 +1,30 @@
+name: kanban-viewer
+title: Kanban Viewer
+repo: https://github.com/kovashikawa/hermes-kanban-viewer
+subdir: plugin
+sha: 6b3b954fbb4b6d68e23f4464cae5505354df85d3
+description: >-
+  Read-only native Hermes Desktop view of Hermes Kanban boards: overview, board,
+  tickets with search, filters and a detail drawer, dependency graph, agent
+  workload and activity timeline. One package ships a Desktop page that follows
+  the active gateway connection and a GET-only Python API over SQLite read-only
+  connections. Disclosure — read-only: reads every Hermes Kanban board database (tasks, comments, runs, events and attachments metadata) through read-only SQLite connections and shows it in a Desktop page; it writes no files and makes no network calls, and it polls every 5 seconds only while the page is open.
+maintainer: kovashikawa
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/kovashikawa/hermes-kanban-viewer/tree/6b3b954fbb4b6d68e23f4464cae5505354df85d3/plugin#readme
+version: "0.1.0"
+screenshots:
+  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/6b3b954fbb4b6d68e23f4464cae5505354df85d3/docs/screenshots/overview.png
+  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/6b3b954fbb4b6d68e23f4464cae5505354df85d3/docs/screenshots/board.png
+  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/6b3b954fbb4b6d68e23f4464cae5505354df85d3/docs/screenshots/tickets.png
+  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/6b3b954fbb4b6d68e23f4464cae5505354df85d3/docs/screenshots/dependencies.png
+  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/6b3b954fbb4b6d68e23f4464cae5505354df85d3/docs/screenshots/agents.png
+  - https://raw.githubusercontent.com/kovashikawa/hermes-kanban-viewer/6b3b954fbb4b6d68e23f4464cae5505354df85d3/docs/screenshots/activity.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -16,7 +16,7 @@ Pre-commit review: security scan, quality gates, auto-fix.
 |---|---|
 | Source | Bundled (installed by default) |
 | Path | `skills/software-development/requesting-code-review` |
-| Version | `2.1.0` |
+| Version | `2.2.0` |
 | Author | Hermes Agent (adapted from obra/superpowers + MorAlekss) |
 | License | MIT |
 | Platforms | linux, macos, windows |
@@ -213,6 +213,37 @@ Regressions: [new test failures vs baseline]
 New lint errors: [details]
 Suggestions (non-blocking): [list]
 ```
+
+### Desktop review pane: add a findings block
+
+Only when the session runs in the Hermes desktop app (the platform hint says you are
+inside the Hermes desktop app) AND you reviewed local, unpublished changes (Steps 1-5).
+Everywhere else (CLI, TUI, messaging, cron, one-shot, PR reviews) skip this subsection:
+the report above is the whole answer.
+
+Keep the human-readable report, then end the reply with exactly one fenced
+`review-findings` block. Desktop shows these findings beside the changed lines and
+lets the user ask for one fix; nothing in the block is sent or posted by itself.
+
+- One entry per finding: `severity` (`critical` for security concerns, `major` for
+  logic errors, `minor` or `info` for suggestions), a short `title`, an `explanation`.
+- Add `path` (repo-relative) and `line` only when the finding is about specific changed
+  lines: take the line number from the diff hunk (`@@ -a,b +c,d @@`). Use `side: "old"`
+  for a removed line (old-file number); omit `side` otherwise. Add `endLine` for a range.
+- No location (or not sure of it)? Leave `path`/`line` out. The finding is still shown;
+  a wrong line is worse than none.
+- Valid JSON only: no comments, no trailing commas, no other text in the block.
+
+````text
+```review-findings
+{"findings": [
+  {"severity": "critical", "title": "Shell command built from user input", "explanation": "name is interpolated into subprocess.run(..., shell=True); pass an argument list instead.", "path": "tools/export.py", "line": 42},
+  {"severity": "major", "title": "Off-by-one drops the last page", "explanation": "range(1, pages) stops before pages.", "path": "src/paginate.ts", "line": 18, "endLine": 19},
+  {"severity": "minor", "title": "Removed guard was still needed", "explanation": "Empty input now reaches the parser.", "path": "src/parse.ts", "line": 7, "side": "old"},
+  {"severity": "info", "title": "No test covers the new branch", "explanation": "Add a case for an empty cart."}
+]}
+```
+````
 
 ## Step 7 — Auto-fix loop
 

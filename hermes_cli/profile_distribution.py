@@ -70,6 +70,10 @@ class DistributionError(Exception):
     """Raised for distribution install/update failures."""
 
 
+class SourceUnavailableError(DistributionError):
+    """The source could not be fetched at all (gone, withdrawn, unreachable)."""
+
+
 # Manifest
 
 def _str(data: dict, key: str, default: str = "") -> str:
@@ -251,7 +255,7 @@ def _git_clone(url: str, dest: Path) -> None:
     except FileNotFoundError as exc:
         raise DistributionError("git is required for git-URL installs") from exc
     if result.returncode != 0:
-        raise DistributionError(f"git clone failed: {(result.stderr or '').strip()}")
+        raise SourceUnavailableError(f"git clone failed: {(result.stderr or '').strip()}")
 
 
 def _stage_source(source: str, workdir: Path) -> tuple[Path, str]:
@@ -276,7 +280,7 @@ def _stage_source(source: str, workdir: Path) -> tuple[Path, str]:
             "A local-directory source must contain a distribution.yaml at its root."
         )
     else:
-        raise DistributionError(
+        raise SourceUnavailableError(
         f"Cannot resolve distribution source: {source!r}. "
         "Expected a git URL (e.g. github.com/user/repo) or a local directory."
     )
@@ -646,9 +650,102 @@ def _existing_profile(profile_name: str) -> tuple[str, Path]:
         raise DistributionError(str(exc)) from exc
 
 
-def update_distribution(profile_name: str, force_config: bool = False) -> InstallPlan:
-    """Re-pull from the installed manifest's ``source:`` and apply: dist-owned files
-    overwritten, user data never touched, ``config.yaml`` preserved unless ``force_config``."""
+@dataclass
+class UpdatePreview:
+    """What applying a staged update changes in the installed copy, before anything is written."""
+    old_version: str
+    new_version: str
+    files: list[tuple[str, str]]  # ("new" | "changed", "skills/digest")
+    jobs: list[tuple[str, str, str]]  # (job name, schedule, "new" | "changed-enabled" | "changed-paused")
+
+
+def _payload_units(src: Path, rel: tuple[str, ...]):
+    """The entries ``_copy_dist_payload`` replaces whole, walked the way it merges them."""
+    if not _merges_per_root(src, rel):
+        yield src, rel
+        return
+    for child in sorted(src.iterdir()):
+        parts = (*rel, child.name)
+        if not _is_installer_owned_path(parts) and parts != _CRON_STORE_REL:
+            yield from _payload_units(child, parts)
+
+
+def _tree_bytes(path: Path) -> dict[str, bytes]:
+    if path.is_file():
+        return {"": path.read_bytes()}
+    return {str(p.relative_to(path)): p.read_bytes() for p in sorted(path.rglob("*")) if p.is_file()}
+
+
+def _changed_files(plan: InstallPlan) -> list[tuple[str, str]]:
+    skipped = {_CRON_STORE_REL, (MANIFEST_FILENAME,), (ENV_TEMPLATE_FILENAME,)}
+    if plan.preserves_config and (plan.target_dir / "config.yaml").exists():  # config-reader: ok — file tooling
+        skipped.add(("config.yaml",))
+    changes = []
+    for src, rel in _owned_entries(plan.staged_dir, plan.manifest):
+        if rel in skipped:
+            continue
+        for unit, parts in _payload_units(src, rel):
+            dest = plan.target_dir.joinpath(*parts)
+            if not os.path.lexists(dest):
+                changes.append(("new", "/".join(parts)))
+            elif dest.is_symlink() or _tree_bytes(unit) != _tree_bytes(dest):
+                changes.append(("changed", "/".join(parts)))
+    return changes
+
+
+def _read_job_store(store: Path) -> list[dict]:
+    """Load a cron store from a private copy, so a preview never writes to the live profile."""
+    from cron import jobs as cron_jobs
+    if not store.is_file():
+        return []
+    with tempfile.TemporaryDirectory(prefix="hermes_dist_preview_cron_") as tmp:
+        (Path(tmp) / "cron").mkdir()
+        shutil.copy2(store, Path(tmp) / "cron" / "jobs.json")
+        with cron_jobs.use_cron_store(tmp):
+            return [job for job in cron_jobs.load_jobs() if isinstance(job, dict) and job.get("id")]
+
+
+def _authored_view(job: dict) -> dict:
+    from cron.job_definition import JOB_DEFINITION_FIELDS
+    from cron.jobs import parse_schedule
+    view = {k: job[k] for k in JOB_DEFINITION_FIELDS if k in job and k != "schedule_display"}
+    if isinstance(view.get("schedule"), str):
+        with contextlib.suppress(ValueError):
+            view["schedule"] = parse_schedule(view["schedule"], timezone=job)
+    return view
+
+
+def _job_changes(plan: InstallPlan) -> list[tuple[str, str, str]]:
+    shipped_store = _shipped_cron_store(list(_owned_entries(plan.staged_dir, plan.manifest)))
+    if shipped_store is None:
+        return []
+    dest = plan.target_dir.joinpath(*_CRON_STORE_REL)
+    try:
+        local = {job["id"]: job for job in _read_job_store(dest)}
+        shipped = _read_job_store(shipped_store)
+    except RuntimeError as exc:  # a corrupt store: the same refusal the merge itself gives
+        raise DistributionError(f"Could not merge cron jobs into {dest}: {exc}") from exc
+    changes = []
+    for job in shipped:
+        schedule = job.get("schedule")
+        when = job.get("schedule_display") or (schedule.get("display") if isinstance(schedule, dict) else schedule)
+        mine = local.get(job["id"])
+        if mine is None:
+            kind = "new"
+        elif {k: v for k, v in _authored_view(mine).items() if k in _authored_view(job)} != _authored_view(job):
+            kind = "changed-enabled" if mine.get("enabled") else "changed-paused"
+        else:
+            continue
+        changes.append((str(job.get("name") or job["id"]), str(when or "?"), kind))
+    return changes
+
+
+def stage_update(profile_name: str, workdir: Path, force_config: bool = False) -> tuple[InstallPlan, UpdatePreview]:
+    """Fetch the new version into *workdir* and describe what applying it would change.
+
+    Nothing in the installed profile is written; pass the plan to :func:`apply_update`
+    so exactly the previewed content is applied. Raises :class:`SourceUnavailableError`
+    when the source is gone or unreachable."""
     canon, target = _existing_profile(profile_name)
     existing_manifest = read_manifest(target)
     if existing_manifest is None:
@@ -661,10 +758,26 @@ def update_distribution(profile_name: str, force_config: bool = False) -> Instal
             f"Profile '{canon}' has no recorded source.  Re-install with "
             "`hermes profile install <source> --name {canon} --force`."
         )
+    plan = plan_install(existing_manifest.source, workdir, override_name=canon)
+    plan.preserves_config = not force_config
+    preview = UpdatePreview(
+        old_version=existing_manifest.version, new_version=plan.manifest.version,
+        files=_changed_files(plan), jobs=_job_changes(plan),
+    )
+    return plan, preview
+
+
+def apply_update(plan: InstallPlan) -> None:
+    """Apply a plan from :func:`stage_update` while its staged copy still exists."""
+    _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=plan.preserves_config)
+
+
+def update_distribution(profile_name: str, force_config: bool = False) -> InstallPlan:
+    """Re-pull from the installed manifest's ``source:`` and apply: dist-owned files
+    overwritten, user data never touched, ``config.yaml`` preserved unless ``force_config``."""
     with tempfile.TemporaryDirectory(prefix="hermes_dist_update_") as tmp:
-        plan = plan_install(existing_manifest.source, Path(tmp), override_name=canon)
-        plan.preserves_config = not force_config
-        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=plan.preserves_config)
+        plan, _preview = stage_update(profile_name, Path(tmp), force_config)
+        apply_update(plan)
         return plan
 
 

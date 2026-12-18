@@ -1,7 +1,7 @@
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { $clarifyRequest, $clarifyRequests } from './clarify'
-import { $deviceConsents } from './device-consents'
+import { $deviceConsents, dropDeviceConsents } from './device-consents'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 import { respondToServerRequest } from './server-requests'
 import { $activeSessionId } from './session'
@@ -716,6 +716,7 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     vaultUnlock.reset()
     vaultSave.reset()
     vaultCode.reset()
+    dropDeviceConsents()
 
     return
   }
@@ -726,4 +727,5 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
   vaultUnlock.clear(sessionId)
   vaultSave.clear(sessionId)
   vaultCode.clear(sessionId)
+  dropDeviceConsents(sessionId)
 }

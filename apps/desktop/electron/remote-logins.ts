@@ -22,25 +22,25 @@ export class RemoteLogins {
 
   connected(url: string, cookies: boolean) {
     const slot = this.capture(url)
-    return !slot.ended && (slot.tokens ? nativeLoginKey(slot.tokens) === nativeLoginKey(this.cache.load(url)) : cookies)
+    const saved = this.cache.load(url)
+    return !slot.ended && (saved ? nativeLoginKey(slot.tokens) === nativeLoginKey(saved) : cookies)
   }
 
-  private current(url: string) {
+  private current(url: string, mintedFor?: string) {
     const slot = this.capture(url)
     const tokens = this.cache.load(url)
-    if (slot.ended || nativeLoginKey(tokens) !== nativeLoginKey(slot.tokens)) {
+    if (slot.ended || (mintedFor && mintedFor !== slot.id) || (tokens && nativeLoginKey(tokens) !== nativeLoginKey(slot.tokens))) {
       throw makeReauthRequiredError()
     }
-    slot.tokens = tokens
+    // A successful cookie fallback can outlive terminal native cleanup.
+    slot.tokens = mintedFor ? tokens : tokens ?? slot.tokens
     return slot.id
   }
 
   async mint(url: string, issue: () => Promise<string>) {
     const id = this.current(url)
     const ticket = await issue()
-    if (id !== this.current(url)) {
-      throw makeReauthRequiredError()
-    }
+    this.current(url, id)
     return ticket
   }
 

@@ -3457,6 +3457,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       agentShipPrompt: string
       commentOnLine: (path: string, line: string) => string
       commentOutdated: string
+      reviewFindings: (count: number) => string
+      reviewFindingsUnlocated: string
+      reviewFindingsRejected: (count: number) => string
+      reviewFindingsReadOnly: string
+      fixSelectedFinding: string
+      findingSeverityCritical: string
+      findingSeverityMajor: string
+      findingSeverityMinor: string
+      findingSeverityInfo: string
       commentOutdatedHint: string
       markViewed: string
       markUnviewed: string

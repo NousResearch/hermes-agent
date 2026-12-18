@@ -25,7 +25,12 @@ import { cn } from '@/lib/utils'
  *  `extend` (Shift held) grows the open selection instead of starting one. */
 export interface InteractiveDiffLines {
   commented: ReadonlySet<string>
+  /** Rows a reviewer finding names (tinted in the warning colour). */
+  flagged?: ReadonlySet<string>
+  /** Rows of the finding the user opened (outlined), and the row to scroll to. */
+  focusedKeys?: ReadonlySet<string>
   onLineClick: (line: DiffLine, extend: boolean) => void
+  revealKey?: null | string
   selectedKeys: ReadonlySet<string>
 }
 
@@ -105,6 +110,39 @@ function useThemeName() {
   return theme
 }
 
+const REVIEW_ROW_CLICKABLE =
+  'cursor-pointer hover:bg-(--ui-control-hover-background) focus-visible:ring-1 focus-visible:ring-(--ui-accent) focus-visible:outline-hidden focus-visible:ring-inset'
+
+/** Review-pane marks on one diff row: clickable, the open comment draft,
+ *  a saved comment, rows a reviewer finding names, and the opened finding. */
+function reviewRowMarks(
+  lineKey: null | string,
+  interactive: InteractiveDiffLines | undefined
+): { className?: string; finding?: string } {
+  if (!interactive) {
+    return {}
+  }
+
+  if (!lineKey) {
+    return { className: 'border-l-2' }
+  }
+
+  const flagged = interactive.flagged?.has(lineKey) ?? false
+  const focused = interactive.focusedKeys?.has(lineKey) ?? false
+
+  return {
+    className: cn(
+      'border-l-2',
+      flagged && 'bg-[color-mix(in_srgb,var(--ui-status-warning)_16%,transparent)]',
+      REVIEW_ROW_CLICKABLE,
+      interactive.selectedKeys.has(lineKey) && 'ring-1 ring-(--ui-accent) ring-inset',
+      focused && 'ring-1 ring-(--ui-status-warning) ring-inset',
+      interactive.commented.has(lineKey) && 'shadow-[inset_0.375rem_0_0_var(--ui-accent)]'
+    ),
+    finding: flagged ? (focused ? 'open' : '') : undefined
+  }
+}
+
 function PreviewDiffRows({
   afterLines = 0,
   beforeLines = 0,
@@ -130,19 +168,12 @@ function PreviewDiffRows({
             const rowTokens = tokens?.[index] ?? []
             const lineKey = diffLineKey(line)
             const clickable = Boolean(interactive && lineKey)
-            const commented = Boolean(lineKey && interactive?.commented.has(lineKey))
+            const marks = reviewRowMarks(lineKey, interactive)
 
             return (
               <span
-                className={cn(
-                  PREVIEW_DIFF_LINE_BASE,
-                  DIFF_KIND_TINT[line.kind],
-                  interactive && 'border-l-2',
-                  clickable &&
-                    'cursor-pointer hover:bg-(--ui-control-hover-background) focus-visible:ring-1 focus-visible:ring-(--ui-accent) focus-visible:outline-hidden focus-visible:ring-inset',
-                  lineKey && interactive?.selectedKeys.has(lineKey) && 'ring-1 ring-(--ui-accent) ring-inset',
-                  commented && 'shadow-[inset_0.375rem_0_0_var(--ui-accent)]'
-                )}
+                className={cn(PREVIEW_DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind], marks.className)}
+                data-review-finding={marks.finding}
                 data-review-line={interactive ? (lineKey ?? undefined) : undefined}
                 key={`${index}-${line.text}`}
                 onClick={clickable ? event => interactive?.onLineClick(line, event.shiftKey) : undefined}
@@ -422,6 +453,23 @@ export function FileDiffPanel({
   })
 
   const visibleLineChunks = lineChunks.slice(startChunk, endChunk + 1)
+
+  // Opening a reviewer finding scrolls its first row into view.
+  const revealKey = interactiveLines?.revealKey
+
+  React.useEffect(() => {
+    const scroller = scrollerRef.current
+
+    if (!revealKey || !scroller) {
+      return
+    }
+
+    const index = lines.findIndex(line => diffLineKey(line) === revealKey)
+
+    if (index >= 0) {
+      scroller.scrollTop = Math.max(0, index * PREVIEW_LINE_PX - scroller.clientHeight / 3)
+    }
+  }, [lines, revealKey, scrollerRef])
 
   const language = shikiLanguageForFilename(path)
   const canHighlight = Boolean(language) && !exceedsHighlightBudget(fullText ?? diff)

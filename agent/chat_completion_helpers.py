@@ -1197,6 +1197,7 @@ def _resolve_nonstream_watchdogs(agent, api_kwargs: dict) -> _NonStreamWatchdogs
     # No-event TTFB cutoff. Default 120s: the SDK's own read timeout is 600s,
     # and a tight 12s killed subscription-backed requests mid-prefill.
     ttfb_enabled = codex
+    ttfb_cap = 0.0
     ttfb_explicit = env_float("HERMES_CODEX_TTFB_TIMEOUT_SECONDS", -1.0) != -1.0
     ttfb_timeout = env_float("HERMES_CODEX_TTFB_TIMEOUT_SECONDS", 120.0)
     if ttfb_timeout <= 0:
@@ -1235,6 +1236,8 @@ def _resolve_nonstream_watchdogs(agent, api_kwargs: dict) -> _NonStreamWatchdogs
         if get_provider_stale_timeout(agent.provider, agent.model) is None:
             explicit_request = get_provider_request_timeout(agent.provider, agent.model)
             if explicit_request is not None:
+                if ttfb_cap > 0:
+                    explicit_request = min(explicit_request, ttfb_cap)
                 ttfb_timeout = max(ttfb_timeout, explicit_request)
         # High-effort thinking precedes the first event; the floor outranks the cap.
         ttfb_timeout = max(ttfb_timeout, effort_floor)

@@ -66,3 +66,20 @@ def test_responses_ttfb_watchdog_keeps_explicit_env_override(monkeypatch):
     agent = _fake_agent(provider="custom", model="gpt-5.5", api_mode="codex_responses")
     watchdogs = _resolve_nonstream_watchdogs(agent, {"input": "Analyze this design."})
     assert watchdogs.ttfb_timeout == 90.0
+
+
+def test_responses_ttfb_watchdog_keeps_explicit_ceiling(monkeypatch):
+    monkeypatch.delenv("HERMES_CODEX_TTFB_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("HERMES_STREAM_STALE_TIMEOUT", raising=False)
+    monkeypatch.setenv("HERMES_CODEX_TTFB_MAX_SECONDS", "60")
+    monkeypatch.setattr("agent.chat_completion_helpers.get_provider_stale_timeout", lambda *a: None)
+    monkeypatch.setattr("agent.chat_completion_helpers.get_provider_request_timeout", lambda *a: 400.0)
+
+    agent = _fake_agent()
+    watchdogs = _resolve_nonstream_watchdogs(agent, {"input": "Analyze this design."})
+    assert watchdogs.ttfb_enabled is True
+    assert watchdogs.ttfb_timeout == 60.0
+
+    monkeypatch.setenv("HERMES_CODEX_TTFB_MAX_SECONDS", "450")
+    watchdogs = _resolve_nonstream_watchdogs(agent, {"input": "Analyze this design."})
+    assert watchdogs.ttfb_timeout == 400.0

@@ -544,8 +544,30 @@ def _profile_install(args):
         _die(f"Error: {e}")
 
 
+_JOB_CHANGE_NOTES = {
+    "new": "new; arrives paused",
+    "changed-enabled": "changed; enabled here, so its next run uses the new version",
+    "changed-paused": "changed; stays paused",
+}
+
+
+def _render_update_preview(preview) -> None:
+    print(f"  Version {preview.old_version} → {preview.new_version}")
+    if not preview.files and not preview.jobs:
+        print("  No content changes.")
+        return
+    print("  Changes (applied only if you continue):")
+    for status, path in preview.files:
+        print(f"    {status:<8} {path}")
+    for name, when, kind in preview.jobs:
+        print(f"    task     {name} ({when}): {_JOB_CHANGE_NOTES[kind]}")
+
+
 def _profile_update(args):
-    from hermes_cli.profile_distribution import DistributionError, read_manifest, update_distribution
+    import tempfile
+    from hermes_cli.profile_distribution import (
+        DistributionError, SourceUnavailableError, apply_update, read_manifest, stage_update,
+    )
     from hermes_cli.profiles import get_profile_dir, normalize_profile_name
     try:
         canon = normalize_profile_name(args.profile_name)
@@ -556,18 +578,27 @@ def _profile_update(args):
                 "Only profiles installed via `hermes profile install` can be updated."
             )
         force_config = getattr(args, "force_config", False)
-        if not getattr(args, "yes", False):
-            print(f"\nUpdate '{canon}' from: {current.source or '(no source)'}")
-            print(f"  Currently at version {current.version}")
+        # One fetch: the preview describes exactly the staged copy that is applied.
+        with tempfile.TemporaryDirectory(prefix="hermes_dist_update_") as tmp:
+            try:
+                plan, preview = stage_update(canon, Path(tmp), force_config=force_config)
+            except SourceUnavailableError as e:
+                _die(
+                    f"Error: Could not fetch the new version from {current.source}: {e}\n"
+                    f"  The author may have withdrawn it. Nothing was changed: your installed copy "
+                    f"of '{canon}' is unchanged and keeps working."
+                )
+            print(f"\nUpdate '{canon}' from: {current.source}")
+            _render_update_preview(preview)
             if force_config:
                 print("  --force-config set: config.yaml WILL be overwritten.")
             else:
                 print("  config.yaml will be preserved (pass --force-config to overwrite).")
             print("  User data (memories, sessions, auth, .env) will NOT be touched.")
-            if not _confirm("\nProceed? [y/N] "):
+            if not getattr(args, "yes", False) and not _confirm("\nProceed? [y/N] "):
                 print("Update cancelled.")
                 return
-        plan = update_distribution(canon, force_config=force_config)
+            apply_update(plan)
         print(f"\n✓ Updated '{plan.manifest.name}' → v{plan.manifest.version}")
         if plan.has_cron:
             print(f"  Cron files were refreshed.  Review with:  hermes -p {plan.manifest.name} cron list")

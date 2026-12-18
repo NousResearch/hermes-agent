@@ -39,8 +39,11 @@ const countingPlugin = (id: string, rev = 0) =>
 globalThis.__evaluated[${JSON.stringify(id)}] = (globalThis.__evaluated[${JSON.stringify(id)}] ?? 0) + 1
 export default { id: ${JSON.stringify(id)}, register() {} } // rev ${rev}`
 
-const evaluated = (id: string) =>
-  ((globalThis as unknown as { __evaluated?: Record<string, number> }).__evaluated ?? {})[id] ?? 0
+const evaluated = (id: string) => {
+  const counts = (globalThis as unknown as { __evaluated?: Record<string, number> }).__evaluated ?? {}
+
+  return Object.hasOwn(counts, id) ? counts[id] : 0
+}
 
 const packageMarker = (name: string) => JSON.stringify({ package: name, source: `/x/plugins/${name}/desktop` })
 
@@ -120,6 +123,27 @@ describe('disk plugins that are off', () => {
 
     expect(evaluated('held')).toBe(0)
     expect($pluginRecords.get()['held-folder'].status).toBe('disabled')
+  })
+
+  it('a package half named like an Object property is off until the user turns it on', async () => {
+    stubDisk({
+      constructor: { '.hermes-package.json': packageMarker('constructor'), 'plugin.js': countingPlugin('constructor') }
+    })
+
+    await discoverRuntimePlugins()
+
+    expect(evaluated('constructor')).toBe(0)
+    expect($pluginRecords.get().constructor).toMatchObject({ kind: 'disk', status: 'disabled' })
+  })
+
+  it('a module exporting the id of a bundled plugin from another folder fails on its folder row', async () => {
+    publishPlugin({ id: 'built', kind: 'bundled', name: 'Built', status: 'loaded' })
+    stubDisk({ other: { 'plugin.js': countingPlugin('built') } })
+
+    await discoverRuntimePlugins()
+
+    expect($pluginRecords.get().other).toMatchObject({ kind: 'disk', status: 'error' })
+    expect($pluginRecords.get()['built:disk-shadowed']).toBeUndefined()
   })
 
   it('a folder named like a bundled plugin that is off stays a visible stale copy, not its row', async () => {

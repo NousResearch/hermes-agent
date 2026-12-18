@@ -446,6 +446,8 @@ export async function loadRuntimePlugin(
       throw new Error(`${origin} has no valid default HermesPlugin export`)
     }
 
+    assertExpectedId(plugin.id, options.expectedId)
+
     // A disk/runtime copy of a plugin that now ships BUNDLED (e.g. a
     // standalone install of hermes-bots predating its adoption in-tree) must
     // not register a second time: contributions would double up and the two
@@ -467,8 +469,6 @@ export async function loadRuntimePlugin(
 
       return null
     }
-
-    assertExpectedId(plugin.id, options.expectedId)
 
     // Two files claiming one id (a standalone install beside a unified-package
     // copy): the FIRST loaded owns the id. Silently letting the second win

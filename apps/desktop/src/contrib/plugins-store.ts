@@ -77,7 +77,7 @@ export const $pluginDecisions = atom<Record<string, boolean>>(loadDecisions())
 export function pluginActive(id: string, defaultEnabled = true): boolean {
   const decisions = $pluginDecisions.get()
 
-  return id in decisions ? decisions[id] : defaultEnabled
+  return Object.hasOwn(decisions, id) ? decisions[id] : defaultEnabled
 }
 
 function saveDecisions(next: Record<string, boolean>) {

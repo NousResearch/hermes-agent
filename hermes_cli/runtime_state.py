@@ -393,7 +393,12 @@ def _remove_interrupted_build(generation: Path) -> None:
         raise OSError(errno.ENOTEMPTY, "an interrupted build is still writing", str(generation))
     for marker in markers:
         marker.unlink()
-    generation.rmdir()
+    try:
+        generation.rmdir()
+    except OSError:
+        for marker in markers:  # a write after the scan above: re-mark it so the next run retries
+            marker.touch()
+        raise
 
 
 def leases_held(generation: Path) -> bool:

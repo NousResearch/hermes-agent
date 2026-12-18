@@ -426,9 +426,13 @@ describe('ChatBar composer Enter mode', () => {
     const { editor, onSteer, onSubmit } = renderChatBar({ busy: true })
 
     editor.textContent = 'nudge'
+    // Shift+Enter twice: the first press arms the chord and steers nothing; the
+    // second steers the live turn — not a redirect ('interrupt').
+    fireEvent.keyDown(editor, { key: 'Enter', shiftKey: true })
+    await waitFor(() => expect(onSteer).not.toHaveBeenCalled())
+
     fireEvent.keyDown(editor, { key: 'Enter', shiftKey: true })
 
-    // The chord steers the live turn — it is not a redirect ('interrupt').
     await waitFor(() => expect(onSteer).toHaveBeenCalledWith('nudge', 'steer'))
     expect(onSubmit).not.toHaveBeenCalled()
   })

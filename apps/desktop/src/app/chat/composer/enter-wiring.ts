@@ -1,6 +1,6 @@
 import type { KeyboardEvent } from 'react'
 
-import { $composerEnterSends } from '@/store/composer-prefs'
+import { $composerEnterSends, $composerSendPrefs } from '@/store/composer-prefs'
 
 import { SLASH_COMMAND_RE } from '@hermes/shared'
 
@@ -88,6 +88,17 @@ export function runMultilineEnter(event: KeyboardEvent<HTMLDivElement>, deps: Mu
   event.preventDefault()
 
   if (intent === 'nothing' || intent === 'deferPause') {
+    return
+  }
+
+  if (intent === 'armSteer') {
+    // First press of the chord: a line break when the user kept the break on,
+    // otherwise nothing — the second press is the one that steers.
+    if ($composerSendPrefs.get().enterNewline) {
+      event.currentTarget.ownerDocument.execCommand('insertLineBreak')
+      deps.flushEditorToDraft(event.currentTarget)
+    }
+
     return
   }
 

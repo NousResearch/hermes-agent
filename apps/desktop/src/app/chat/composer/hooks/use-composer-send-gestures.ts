@@ -299,7 +299,7 @@ export function useComposerSendGestures({ busy, editorRef, keyUpBase, ownerKey, 
         return intent
       }
 
-      press.lastEnterAt = now
+      press.lastEnterAt = intent === 'steer' ? 0 : now
 
       // A press that can still become a hold must not have sent already: the hold
       // timer runs for a bare Enter whose gate is on, and the release cancels it.

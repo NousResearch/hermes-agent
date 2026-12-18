@@ -11,7 +11,11 @@ import { canSteerLiveDraft, type ComposerEnterKeyIntent, resolveComposerEnterKey
  * same edit explicitly — the branch's `insertLineBreak` path — because the press
  * must be consumed before anything else can act on it.
  */
-export type ComposerPressIntent = ComposerEnterKeyIntent | 'deferPause' | 'doubleTap' | 'nothing' | 'pause'
+export type ComposerPressIntent = ComposerEnterKeyIntent | 'armSteer' | 'deferPause' | 'doubleTap' | 'nothing' | 'pause'
+
+/** How long the second Shift+Enter of the steer chord has to land. Its own window,
+ *  not the double-tap's — the chord is a deliberate repeat, not a fast tap. */
+export const STEER_DOUBLE_MS = 700
 
 export interface ComposerPressInput {
   /** A turn is running. */
@@ -48,11 +52,11 @@ export function resolveComposerPressIntent(input: ComposerPressInput): ComposerP
     return 'native'
   }
 
-  // Shift+Enter steers a live turn in multiline-first, exactly as this branch
-  // defines it: one press, because shift is already explicit. With the gate off,
-  // Shift+Enter is the editor's newline and this never fires.
+  // Shift+Enter twice steers a live turn in multiline-first: the first press arms
+  // the chord (and breaks the line, if the user kept the break on), the second
+  // inside its own window sends the steer. One stray Shift+Enter stays a newline.
   if (!prefs.enterSends && shiftKey && canSteer) {
-    return 'steer'
+    return isComposerDoubleTap(now, input.lastEnterAt, STEER_DOUBLE_MS) ? 'steer' : 'armSteer'
   }
 
   if (prefs.enterSends) {

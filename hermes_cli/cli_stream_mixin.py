@@ -14,6 +14,7 @@ import textwrap
 import time
 
 from contextlib import contextmanager
+from io import StringIO
 from pathlib import Path
 from rich.markup import escape as _escape
 
@@ -364,6 +365,15 @@ class CLIStreamMixin:
         if not getattr(self, "_stream_box_live", False):
             self._release_held_status_lines()
 
+    @property
+    def _streamed_text_this_turn(self) -> str:
+        return self._turn_stream.getvalue()
+
+    @_streamed_text_this_turn.setter
+    def _streamed_text_this_turn(self, value: str) -> None:
+        self._turn_stream = StringIO()
+        self._turn_stream.write(value)
+
     def _stream_delta(self, text) -> None:
         """Line-buffered streaming callback for real-time token rendering.
 
@@ -534,7 +544,11 @@ class CLIStreamMixin:
 
         # Turn-level record of what actually reached the screen; survives _reset_stream_state at
         # tool-call boundaries so an interrupted reply isn't re-rendered as a Panel (#65666).
-        self._streamed_text_this_turn = getattr(self, "_streamed_text_this_turn", "") + text
+        # Append without copying the entire reply for each token. Only the
+        # interruption check needs to materialize the accumulated text.
+        if not hasattr(self, "_turn_stream"):
+            self._turn_stream = StringIO()
+        self._turn_stream.write(text)
         self._stream_buf += text
         while "\n" in self._stream_buf:
             line, self._stream_buf = self._stream_buf.split("\n", 1)

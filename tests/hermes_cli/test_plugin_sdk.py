@@ -295,6 +295,7 @@ def print_label(ctx: ToolCall, text: str) -> dict:
         max_tokens=11, temperature=0.25, timeout=30,
     )
     return dict(owner=owner, previous=previous, style=services.secrets.get('LABEL_STYLE'),
+                location=services.secrets.location(),
                 session=ctx.session.session_id, task=ctx.task_id, cwd=ctx.session.cwd, surface=ctx.session.surface,
                 path=str(services.data_dir), reply=reply, pid=os.getpid())
 """)
@@ -338,6 +339,8 @@ def print_label(ctx: ToolCall, text: str) -> dict:
             path = Path(value.pop("path"))
             assert path.parent == root / "plugin-data"
             assert (path / "label").read_text() == text
+            location = value.pop("location")
+            assert Path(location).expanduser() == root / ".env"
             assert value == dict(
                 owner=owner,
                 previous=previous,

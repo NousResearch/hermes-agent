@@ -1,4 +1,4 @@
-"""Output-pattern failure hints for the terminal tool.
+"""Output-pattern failure hints and diagnostic excerpts for the terminal tool.
 
 Extends the exit-code semantics table in ``terminal_tool`` with a bounded scan of failed-command
 output mapped to ONE short, actionable recovery hint. Rules: only fires on non-zero exit; first
@@ -143,6 +143,39 @@ _FAILURE_SHAPES = re.compile(
     r"|FAILED: "                              # ninja
     r"|(?m:^make(?:\[\d+\])?: \*\*\*)"        # make
     r")")
+
+
+_DIAGNOSTIC_LINE = re.compile(
+    r"(?:^|:|\])\s*(?:fatal )?error(?:[ \t]+[A-Z]+\d+)?:|^\s*[\w.]+(?:Error|Exception):|^\s*panic:",
+    re.IGNORECASE,
+)
+
+
+def first_failure_line(redacted_output: str) -> str | None:
+    """Find the first diagnostic, skipping Python's uninformative traceback header."""
+    # Avoid splitting a multi-megabyte log into a list or matching against a minified blob.
+    for match in re.finditer(r"[^\r\n]{6,}", redacted_output):
+        if match.end() - match.start() > 4096:
+            continue
+        line = match.group()
+        # Most build progress lines need neither regex. Traceback headers alone
+        # deliberately don't qualify: keep looking for the exception itself.
+        lower = line.lower()
+        if not (
+            "err" in lower
+            or "fail" in lower
+            or "exception:" in lower
+            or "panic:" in lower
+            or "terminated." in lower
+            or "***" in line
+        ):
+            continue
+        if _DIAGNOSTIC_LINE.search(line) or (
+            "Traceback (most recent call last)" not in line
+            and _FAILURE_SHAPES.search(line)
+        ):
+            return line.strip()
+    return None
 
 
 def _first_token(command: str) -> str:

@@ -359,7 +359,7 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
         if adopted_generation != generation:
             agent = running.get(live.route)
         if agent is None or agent is _AGENT_PENDING_SENTINEL:
-            authority.pending_stops[sid] = generation
+            _latch_shutdown_stop(authority, sid, generation)
         elif managed is not None and isinstance(agent, managed.ManagedWorker):
             # Still adopted after execute_managed dropped it from _managed_workers (settlement pending).
             _stop_managed_worker(agent, reason)
@@ -367,6 +367,28 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
             interrupt_for_stop(authority, agent, 'Profile stopping', tool_reason='gateway shutdown')
         signalled += 1
     return signalled
+
+
+def _latch_shutdown_stop(authority, sid, generation):
+    """Latch the Stop for a turn whose agent does not exist yet, with the shutdown label its direct interrupt
+    carries, for ``fire_latched_stop`` to deliver. A user's Stop latched first keeps no label."""
+    if authority.pending_stops.get(sid) != generation:
+        causes = getattr(authority, 'pending_stop_causes', None)
+        if causes is None:
+            causes = authority.pending_stop_causes = {}
+        causes[sid] = (generation, 'Profile stopping')
+    authority.pending_stops[sid] = generation
+
+
+def fire_latched_stop(authority, session_id, generation, agent):
+    """Deliver the Stop latched for ``generation`` to the agent ``adopt_agent`` installs. One a profile or runtime
+    stop latched keeps its shutdown label: unlabelled, the interrupt reads as the person's Stop, which drops a
+    leftover steer and ends the chat's open provider outage."""
+    from agent.interrupt_compat import request_hard_interrupt
+    latched = getattr(authority, 'pending_stop_causes', {}).pop(session_id, None)
+    if latched and latched[0] == generation:
+        return request_hard_interrupt(agent, latched[1], tool_reason='gateway shutdown')
+    return request_hard_interrupt(agent)
 
 
 def _stop_managed_worker(worker, reason):

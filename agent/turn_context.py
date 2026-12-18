@@ -31,7 +31,7 @@ from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
     PERSISTENCE_ONLY_MESSAGE_FIELDS, PRE_LLM_BLOCK_WITHHELD_PROMPT, append_message, stamp_message_timestamp,
     TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
-    data_use_requirement, stamp_message_uid,
+    data_use_requirement, stamp_message_uid, MERGED_TURN_PREFIX,
 )
 from agent.model_metadata import (
     estimate_messages_tokens_rough,
@@ -1111,6 +1111,9 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
         content = message.get("content")
         if isinstance(content, str) and (clean := strip_leading_message_timestamps(content)[0]) != content:
             message = {**message, "content": clean}
+            # Stripping the timestamp also consumes leading whitespace from the first request.
+            if isinstance(prefix := message.get(MERGED_TURN_PREFIX), str):
+                message[MERGED_TURN_PREFIX] = strip_leading_message_timestamps(prefix)[0].lstrip()
         message = without_merged_todo_snapshot(message)
         if flatten_message_text(message.get("content")).lstrip().startswith(STEER_MARKER_OPEN):
             continue

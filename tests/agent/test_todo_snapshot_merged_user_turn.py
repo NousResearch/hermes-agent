@@ -36,20 +36,6 @@ def _boundary_then_merge(agent, rows, followup):
     return rows
 
 
-def test_timestamped_gateway_snapshot_refresh_keeps_only_the_followup_and_current_list():
-    from gateway.run import _build_gateway_agent_history
-
-    agent = _agent()
-    rows = _boundary_then_merge(agent, [{"role": "assistant", "content": "ok"}], "follow up")
-    rows[-1]["timestamp"] = 1750000000
-    replay, _ = _build_gateway_agent_history(rows, inject_timestamps=True)
-    assert not replay[-1]["content"].startswith(TODO_INJECTION_HEADER)
-    for _ in range(2):
-        _fold_todo_snapshot(agent, replay)
-        assert replay[-1]["content"].count(TODO_INJECTION_HEADER) == 1
-        assert "follow up" in replay[-1]["content"]
-
-
 def test_user_turn_merged_after_a_snapshot_survives_the_next_boundary():
     agent = _agent()
     # Snapshot folded into the trailing user row, then a merged follow-up.
@@ -131,3 +117,17 @@ def test_inline_header_in_merged_prefix_does_not_hide_a_later_snapshot():
     agent._todo_store.write([{"id": "1", "content": "step one", "status": "completed"}])
     _fold_todo_snapshot(agent, rows)
     assert rows[0]["content"] == original
+
+
+def test_timestamped_gateway_snapshot_refresh_keeps_only_the_followup_and_current_list():
+    from gateway.run import _build_gateway_agent_history
+
+    agent = _agent()
+    rows = _boundary_then_merge(agent, [{"role": "assistant", "content": "ok"}], "follow up")
+    rows[-1]["timestamp"] = 1750000000
+    replay, _ = _build_gateway_agent_history(rows, inject_timestamps=True)
+    assert not replay[-1]["content"].startswith(TODO_INJECTION_HEADER)
+    for _ in range(2):
+        _fold_todo_snapshot(agent, replay)
+        assert replay[-1]["content"].count(TODO_INJECTION_HEADER) == 1
+        assert "follow up" in replay[-1]["content"]

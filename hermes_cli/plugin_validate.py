@@ -392,8 +392,8 @@ if provider_kind:
         emit(recorded)
     sys.exit(0)
 
-from hermes_cli.plugin_sdk import registration
-register = registration(module)
+from hermes_cli.plugin_sdk import inspection
+register = inspection(module)
 if register is None:
     emit({"error": "no register() function"})
     sys.exit(0)

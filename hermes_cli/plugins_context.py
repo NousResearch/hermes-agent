@@ -80,6 +80,15 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             _facade().logger.warning("Rejected config path %r from plugin %s", key, self.plugin_id)
             raise
 
+    def declared_secret(self, name: str) -> str | None:
+        """Resolve only an environment name declared by the loaded package."""
+        from agent.secret_scope import get_secret
+
+        entries = self.manifest.requires_env + self.manifest.optional_env
+        if not name or not any(name == (v.get("name") if isinstance(v, dict) else v) for v in entries):
+            raise ValueError(f"{self.plugin_id}: declare {name} in requires_env or optional_env")
+        return get_secret(name)
+
     def get_config(self, key: str, default: Any = None) -> Any:
         """Read plugin-relative ``plugins.entries.<plugin_id>.settings.<key>`` (falls back to the
         legacy ``config`` subtree for migration compatibility)."""

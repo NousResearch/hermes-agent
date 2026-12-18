@@ -9,7 +9,7 @@ export interface ProviderAction {
   operation?: CatalogOperation
   busy: boolean
   uncertain?: boolean
-  acknowledgements?: string[]
+  view?: symbol
   error?: string
 }
 

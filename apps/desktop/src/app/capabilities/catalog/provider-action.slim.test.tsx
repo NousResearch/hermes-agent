@@ -63,3 +63,83 @@ it('resumes an unknown update by reviewing the same version again after refreshi
   expect(vi.mocked(reviewProvider).mock.calls.map(call => call.slice(2))).toEqual([['update', '2'], ['update', '2']])
   expect(confirmProvider).toHaveBeenCalledTimes(1)
 })
+
+it.each(['review', 'completed', 'failed'] as const)('drops an unmounted %s dialog without an explicit close', async stage => {
+  const hook = setup()
+  await act(() => hook.result.current.begin(entry, 'install'))
+
+  if (stage !== 'review') {
+    vi.mocked(confirmProvider).mockResolvedValue({ ...pending, state: stage } as never)
+    await act(() => hook.result.current.confirm([]))
+  }
+
+  expect(hook.result.current.state).toBeTruthy()
+  hook.unmount()
+  expect($providerActions.get()).toEqual({})
+})
+
+it.each(['review', 'confirm'] as const)('discards a late %s reply after unmount', async phase => {
+  const hook = setup()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+
+  if (phase === 'confirm') { await act(() => hook.result.current.begin(entry, 'install')) }
+  if (phase === 'review') { vi.mocked(reviewProvider).mockReturnValueOnce(gate.then(() => review as never)) }
+  else { vi.mocked(confirmProvider).mockReturnValueOnce(gate.then(() => ({ ...pending, state: 'completed' }) as never)) }
+  let done!: Promise<void>
+  act(() => { done = phase === 'review' ? hook.result.current.begin(entry, 'install') : hook.result.current.confirm([]) })
+  expect(hook.result.current.state?.busy).toBe(true)
+  hook.unmount()
+  release()
+  await done
+  expect($providerActions.get()).toEqual({})
+})
+
+it('keeps an in-flight confirm attached when the same item reopens before settlement', async () => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  vi.mocked(confirmProvider).mockReturnValueOnce(gate.then(() => ({ ...pending, state: 'completed' }) as never))
+  const first = setup()
+  await act(() => first.result.current.begin(entry, 'install'))
+  act(() => { void first.result.current.confirm([]) })
+  first.unmount()
+  const second = setup()
+  await act(() => second.result.current.begin(entry, 'install'))
+  expect(second.result.current.state?.busy).toBe(true)
+  await act(async () => release())
+  expect(second.result.current.state?.operation?.state).toBe('completed')
+  expect(reviewProvider).toHaveBeenCalledTimes(1)
+  expect(confirmProvider).toHaveBeenCalledTimes(1)
+  second.unmount()
+  expect($providerActions.get()).toEqual({})
+})
+
+it('never applies a previous review’s confirmation to a fresh review', async () => {
+  vi.mocked(confirmProvider).mockResolvedValue(pending as never)
+  const hook = setup()
+  await act(() => hook.result.current.begin(entry, 'install'))
+  const stale = hook.result.current.confirm
+  await act(() => stale(['first']))
+  vi.mocked(reviewProvider).mockResolvedValueOnce({ ...review, review_token: 'fresh' } as never)
+  await act(() => hook.result.current.resume())
+  await act(() => stale(['first']))
+  expect(confirmProvider).toHaveBeenCalledTimes(1)
+  await act(() => hook.result.current.confirm(['second']))
+  expect(confirmProvider).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ review_token: 'fresh' }), ['second'])
+})
+
+it('cannot substitute an abandoned install review for a new action on remount', async () => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  vi.mocked(reviewProvider).mockReturnValueOnce(gate.then(() => review as never))
+  const first = setup()
+  let done!: Promise<void>
+  act(() => { done = first.result.current.begin(entry, 'install') })
+  first.unmount()
+  const second = setup()
+  vi.mocked(reviewProvider).mockResolvedValueOnce({ ...review, action: 'uninstall', review_token: 'fresh' } as never)
+  await act(() => second.result.current.begin(entry, 'uninstall'))
+  await act(async () => { release(); await done })
+  expect(second.result.current.state?.review).toMatchObject({ action: 'uninstall', review_token: 'fresh' })
+  expect(confirmProvider).not.toHaveBeenCalled()
+})

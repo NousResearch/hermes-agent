@@ -40,9 +40,12 @@ def test_overflow_exhaustion_is_non_retryable_context_overflow_with_slash_comman
 
 
 def _context_rejection(request_tokens: int, window: int = 65_536, error="HTTP 500: Context size has been exceeded.",
-                       base_url: str = "http://127.0.0.1:1234/v1", provider: str = "lmstudio"):
+                       base_url: str = "http://127.0.0.1:1234/v1", provider: str = "lmstudio",
+                       fallback_ok: bool = False, retry=None, fallback_calls=None):
     """Drive ``_recover_context_length`` with a provider "context exceeded" and a request the rough
-    estimator prices at ``request_tokens`` against a ``window``-token model (no output cap)."""
+    estimator prices at ``request_tokens`` against a ``window``-token model (no output cap).
+    ``fallback_ok`` is what ``_try_activate_fallback`` returns (a configured chain switches to its
+    next model); each call's kwargs are appended to ``fallback_calls`` when given."""
     from unittest.mock import patch
 
     from agent.turn_overflow import _recover_context_length
@@ -54,12 +57,22 @@ def _context_rejection(request_tokens: int, window: int = 65_536, error="HTTP 50
     st.agent.context_compressor = SimpleNamespace(context_length=window)
     st.agent.provider, st.agent.base_url, st.agent.tools = provider, base_url, None
     st.agent._buffer_vprint = st.agent._buffer_diagnostic_status = lambda *a, **k: None
+    st.agent.ephemeral_system_prompt = None
+
+    def _try_activate_fallback(**kwargs):
+        if fallback_calls is not None:
+            fallback_calls.append(kwargs)
+        if fallback_ok:
+            st.agent.model = "fallback-model"
+        return fallback_ok
+
+    st.agent._try_activate_fallback = _try_activate_fallback
     compressed = []
     st.agent._compress_context = lambda msgs, *a, **k: (compressed.append(1) or [{"role": "user", "content": "x"}], None)
     with patch("agent.model_metadata.estimate_request_tokens_rough", return_value=request_tokens), \
          patch("agent.model_metadata.estimate_messages_tokens_rough", side_effect=[request_tokens, 10]), \
          patch("agent.turn_interrupt_exit.interruptible_backoff_sleep", lambda *a, **k: None):
-        verdict = _recover_context_length(st, TurnRetryState(), error)
+        verdict = _recover_context_length(st, retry if retry is not None else TurnRetryState(), error)
     return verdict, compressed
 
 
@@ -67,9 +80,13 @@ def test_context_rejection_far_below_the_window_is_not_blamed_on_the_conversatio
     """A single-slot local server rejecting a ~3k-token request (another thread held its
     context) must not read as "this conversation has grown too long": no compression, transient
     + retryable, and the gateway's overflow verdict (drop message / auto-reset) stays off."""
+    from agent.error_classifier import FailoverReason
     from gateway.run_turn_context_overflow import is_context_overflow_failure_result
 
-    verdict, compressed = _context_rejection(3_000)
+    fallback_calls = []
+    verdict, compressed = _context_rejection(3_000, fallback_calls=fallback_calls)
+    # No fallback chain (or it is exhausted): the turn still ends with the /retry guidance.
+    assert fallback_calls == [{"reason": FailoverReason.server_error}]
     result = verdict.result
     assert verdict.action == "return" and not compressed
     assert result["failed"] is True and not result.get("compression_exhausted")
@@ -80,23 +97,45 @@ def test_context_rejection_far_below_the_window_is_not_blamed_on_the_conversatio
     assert is_context_overflow_failure_result(result, history_len=2) is False
 
 
+def test_context_rejection_far_below_the_window_switches_to_fallback_when_configured():
+    """A busy shared local server must not fail the turn when a fallback chain exists: switch to the
+    next fallback model as for a transient server error and restart the call — no compression, no
+    failed turn, no /retry prompt."""
+    from agent.error_classifier import FailoverReason
+    from agent.turn_retry_state import TurnRetryState
+
+    retry, fallback_calls = TurnRetryState(), []
+    verdict, compressed = _context_rejection(3_000, fallback_ok=True, retry=retry, fallback_calls=fallback_calls)
+    assert fallback_calls == [{"reason": FailoverReason.server_error}]
+    assert verdict.action == "break" and verdict.result is None and not compressed
+    assert retry.restart_with_rebuilt_messages is True and verdict.compression_attempts == 0
+
+
 def test_context_rejection_near_the_window_still_compresses():
     """Control: a request that plausibly overflows keeps the compress-and-retry path, and so does
-    a small local estimate when the SERVER quoted its own count — its measurement wins."""
-    verdict, compressed = _context_rejection(60_000)
+    a small local estimate when the SERVER quoted its own count — its measurement wins. Neither
+    walks the fallback chain."""
+    fallback_calls = []
+    verdict, compressed = _context_rejection(60_000, fallback_ok=True, fallback_calls=fallback_calls)
     assert compressed and verdict.action == "break"
-    verdict, compressed = _context_rejection(3_000, error="prompt is too long: 70000 tokens > 65536 maximum")
+    verdict, compressed = _context_rejection(
+        3_000, error="prompt is too long: 70000 tokens > 65536 maximum", fallback_ok=True, fallback_calls=fallback_calls,
+    )
     assert compressed and verdict.action == "break"
+    assert fallback_calls == []
 
 
 def test_hosted_context_rejection_far_below_the_known_window_compresses():
     """A hosted route has no shared slot to wait out: a small request rejected there means the
-    route's real window is below the one Hermes assumes, so /retry would fail forever. Compress."""
+    route's real window is below the one Hermes assumes, so /retry would fail forever. Compress,
+    without switching to a fallback model."""
+    fallback_calls = []
     verdict, compressed = _context_rejection(
         47_000, window=1_000_000, base_url="https://api.anthropic.com",
         error="This model's maximum context length was exceeded. Please reduce the length of the messages.",
+        fallback_ok=True, fallback_calls=fallback_calls,
     )
-    assert compressed and verdict.action == "break"
+    assert compressed and verdict.action == "break" and fallback_calls == []
 
 
 @pytest.mark.parametrize("base_url", ["process://fixture-cli", "acp://fixture-cli"])

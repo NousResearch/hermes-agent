@@ -579,6 +579,8 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
     # > 200000" is the server's count and beats the local estimate. Local endpoints only: a hosted
     # route has no shared slot, so the same rejection means its real window is smaller than the one
     # Hermes assumes, and "wait and /retry" would fail identically forever; compress instead.
+    # With a fallback chain configured, the busy server is a transient server-side failure like a
+    # 5xx: switch to the next fallback model and restart the call rather than ending the turn.
     window = agent.context_compressor.context_length
     request_tokens = st.request_tokens() + max(0, int(getattr(agent, "max_tokens", 0) or 0))
     if (
@@ -587,6 +589,17 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
         and isinstance(window, int) and window > 0
         and request_tokens < window * _UNEXPLAINED_REJECTION_FRACTION
     ):
+        old_model = agent.model
+        if agent._try_activate_fallback(reason=FailoverReason.server_error):
+            from agent.conversation_loop import _arm_fallback_restart
+            logger.warning(
+                "%sProvider context rejection not explained by request size (~%s of %s tokens) on %s; "
+                "switched to fallback model %s", agent.log_prefix, f"{request_tokens:,}", f"{window:,}",
+                old_model, agent.model,
+            )
+            st.active_system_prompt = _arm_fallback_restart(agent, st.api_messages, st.active_system_prompt, _retry)
+            st.compression_attempts = 0
+            return st.done("break")
         return st.fail_turn(
             site_copy("server_context_rejection", model=agent.model, tokens=request_tokens, window=window),
             notices=(

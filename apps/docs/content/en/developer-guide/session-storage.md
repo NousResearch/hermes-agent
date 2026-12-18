@@ -153,6 +153,22 @@ holds the agent's `gateway.lock` flock, because a stray bump leaves the running 
 permanently behind the fence: every write on that store then fails with `stale_epoch` until
 it restarts, and `/reset` does not recover it (#142330).
 
+The takeover is also where a build adopts the store's saved state, so the same write first
+checks that this build can read it (`persistence/sqlite/authority/state_compat.py`, rules in
+`session_rules/state_compat.py`). A build cannot probe for saved state it does not know, so
+a feature whose saved state an older build cannot interpret must declare it: it writes the
+`state_meta` marker `state_compat.feature.v1.<name>` in the transaction that stores that
+state, deletes it once the state drains, and adds `<name>` to `STATE_FEATURES`. The takeover
+refuses with `IncompatibleSavedState` (`incompatible_saved_state`) when a marker names a
+feature outside this build's `STATE_FEATURES`, or when the `state_compat.writer.v1` stamp (the
+release that last took the store over) does not parse. The takeover's write rolls back with
+the epoch and the store as they were, before any recovery or dispatch, and the refusal names
+the blocking features or the unreadable stamp. A refused launch profile fails the boot; a
+refused served secondary is parked and the gateway serves the others. (The schema setup every
+writable open runs comes before the takeover and is not gated by the check.) A store this
+build can read is taken over and stamped with this build in `state_compat.writer.v1`. Only a
+build that has this check reads the markers, so they guard no move to a release older than this check.
+
 `hermes sessions recover` copies the row-bearing tables above into the
 recovered database (FTS indexes and `schema_version` are regenerated), including
 the lazily-created `delivery_obligations` ledger when the source has one — its

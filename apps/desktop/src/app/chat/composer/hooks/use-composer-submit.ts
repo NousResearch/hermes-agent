@@ -4,7 +4,7 @@ import { type RefObject, useLayoutEffect, useRef } from 'react'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { translateNow, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
-import { isSideTaskSlashCommand, queueSlashPrompt, slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
+import { isSideTaskSlashCommand, queueSlashPrompt } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { type BackendTransitionKind, changesBackend } from '@/store/backend-transition'
@@ -37,6 +37,7 @@ import { composerPlainText } from '../rich-editor'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
+import { returnSlashFiles } from './return-slash-files'
 import { freezeQueuedDraftText } from './use-composer-queue'
 
 const sameOccurrence = (a: ComposerAttachment, b: ComposerAttachment) =>
@@ -67,6 +68,7 @@ interface UseComposerSubmitArgs {
   attachments: ComposerAttachment[]
   /** The planned transition of the composer's profile, if any (use-composer-connection). */
   backendTransition?: BackendTransitionKind | null
+  blockPendingPaste?: () => boolean
   busy: boolean
   busyInputMode?: BusyInputMode | null
   compacting?: boolean
@@ -125,6 +127,7 @@ export function useComposerSubmit({
   activeQueueSessionKeyRef,
   attachments,
   backendTransition = null,
+  blockPendingPaste,
   busy,
   busyInputMode = 'interrupt',
   compacting = false,
@@ -158,7 +161,6 @@ export function useComposerSubmit({
   const scope = useComposerScope()
   const surfaceId = useComposerSurfaceId()
   const { t } = useI18n()
-  const copy = t.desktop
   const replyPaused = useReplyPaused(activeQueueSessionKey, sessionId)
 
   // Shared send primitive: fire onSubmit, and if the gateway rejects (accepted
@@ -180,8 +182,12 @@ export function useComposerSubmit({
     const submittedScope =
       target?.storedSessionId ?? (isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current)
 
+    let returnedDraft = false
     let restoreScope = submittedScope
     const submittedAttachments = attachments ?? []
+    // The exact draft key this send left: a fresh chat's own `__new__:<id>`, which a later new chat
+    // never shares (draftKey(null) would resolve to whichever fresh chat is open by then).
+    const freshOrigin = isFreshDraftScope(draftScopeRef.current) ? draftScopeRef.current : null
 
     let outgoing: OutgoingSend | undefined
 
@@ -237,6 +243,25 @@ export function useComposerSubmit({
           ...(attachments ? { attachments } : {}),
           composerScope: submittedScope,
           ...assignment,
+          ...(isSlashCommandText(text)
+            ? {
+                onAttachmentsUnconsumed: (...args: Parameters<ReturnType<typeof returnSlashFiles>>) => {
+                  // The handler can restore the exact original words and chips after a chat switch.
+                  // That is a new draft, even though it matches the optimistic send byte for byte.
+                  returnedDraft = Boolean(args[1].text)
+                  returnSlashFiles(
+                    scope.attachments,
+                    () => restoreScope ?? freshOrigin,
+                    () => draftScopeRef.current,
+                    t.desktop,
+                    {
+                      get: () => draftRef.current,
+                      set: next => loadIntoComposer(next, scope.attachments.$attachments.get())
+                    }
+                  )(...args)
+                }
+              }
+            : {}),
           ...(displayKind ? { displayKind } : {})
         })
       )
@@ -244,10 +269,10 @@ export function useComposerSubmit({
       .then(accepted => {
         if (accepted === false) {
           rejected()
-        } else if (stashStillHoldsSent(submittedScope, text, submittedAttachments)) {
+        } else if (!returnedDraft && stashStillHoldsSent(submittedScope ?? freshOrigin, text, submittedAttachments)) {
           // Through the composer's own save, so a next message the user types
           // into this emptied draft counts as unsaved and is saved again.
-          stashAt(submittedScope, '', [])
+          stashAt(submittedScope ?? freshOrigin, '', [])
         }
       })
       .catch(rejected)
@@ -379,11 +404,11 @@ export function useComposerSubmit({
     })
   }
 
-  // The profile is moving to another backend (it starts or stops: store/backend-transition.ts). A message
-  // stays in the composer until that is done: sent now it would start on the backend about to go away, and
-  // nothing is queued across the change (queueDraft). A slash command still runs.
+  // A pending paste belongs to this draft, even for slash commands. The empty busy form
+  // is Stop, not a submission. During a backend change only a bare slash can still run.
   const staysInComposer = (text: string, payloadPresent: boolean) =>
-    changesBackend(backendTransition) && payloadPresent && (attachments.length > 0 || !isSlashCommandText(text))
+    payloadPresent &&
+    (blockPendingPaste?.() || (changesBackend(backendTransition) && (attachments.length > 0 || !isSlashCommandText(text))))
 
   // The profile's backend restarts (the same backend and sessions come back): a message waits in the
   // chat's LOCAL queue, also with the connection down, and drains once the backend is back
@@ -432,16 +457,9 @@ export function useComposerSubmit({
     // for the current turn to finish, which is how the TUI never behaves.
     if (isSlashCommandText(text)) {
       if (attachments.length) {
-        // Slash commands cannot ride alongside attachments — warn the user
-        // instead of silently queuing the payload (which would then reach the
-        // idle path and be submitted as plain text with no command execution).
-        notify({
-          kind: 'warning',
-          title: copy.slashCommandIgnoredTitle,
-          message: slashWithAttachmentsRefusal(text, copy)
-        })
+        sendDraftNow(text)
 
-        return false
+        return true
       }
 
       const retry = takeDraftRetry?.(text, [])
@@ -506,15 +524,14 @@ export function useComposerSubmit({
     // enough for a second Enter to send it twice.
     //
     // /btw and /bg run beside the turn (snapshot / separate session) and touch
-    // no parked card. With attachments the draft isn't routed as a slash
-    // command, so it falls back to the ordinary-message behavior.
-    const isSideQuestion = !attachments.length && isSideTaskSlashCommand(text)
+    // no parked card, including when the side question carries files.
+    const isSideQuestion = isSideTaskSlashCommand(text)
 
     if (!payloadPresent || queueEdit || isSideQuestion) {
       return null
     }
 
-    const slashCommand = !attachments.length && SLASH_COMMAND_RE.test(text.trim())
+    const slashCommand = SLASH_COMMAND_RE.test(text.trim())
 
     // Like dispatchSubmit's restore: an answer that never reached the backend gives the words back.
     const answeredScope = draftScopeRef.current
@@ -726,7 +743,7 @@ export function useComposerSubmit({
   // active model request with its displayed context or waits for the current
   // tool boundary. If the turn already ended, queue the words instead.
   const steerDraft = (mode: 'interrupt' | 'steer' = 'interrupt') => {
-    if (sessionLoading) {
+    if (sessionLoading || blockPendingPaste?.()) {
       return
     }
 
@@ -812,7 +829,7 @@ export function useComposerSubmit({
     }
 
     // Nothing is queued across a backend change either (staysInComposer).
-    if (changesBackend(backendTransition)) {
+    if (blockPendingPaste?.() || changesBackend(backendTransition)) {
       return
     }
 

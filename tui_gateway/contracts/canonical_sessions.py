@@ -330,6 +330,9 @@ class CanonicalInterruptParams(CanonicalControlParams):
 class CanonicalCorrectionParams(CanonicalControlParams):
     text: str
     voice_aside: VoiceAside | None = None
+    # ``session.steer`` only (a redirect refuses them): staged media, the ``prompt.submit`` shape. The
+    # owner captures the bytes and the running turn reads them as path notes (text may then be empty).
+    attachments: list[CanonicalAttachment] | None = None
 
 
 class CanonicalCorrectionAck(Result):

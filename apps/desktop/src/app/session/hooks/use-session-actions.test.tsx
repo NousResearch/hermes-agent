@@ -3738,7 +3738,6 @@ describe('branchStoredSession desktop source tagging', () => {
 
     await expect(
       branchLoadedSession!({
-        busy: false,
         cwd: '/repo',
         messageId: 'a1',
         messages,

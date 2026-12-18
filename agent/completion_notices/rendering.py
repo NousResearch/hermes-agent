@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from contextlib import suppress
 
+from agent.error_classifier_missing_model import names_missing_model
 from agent.subagents import config as delegate_tool_config
 
 _DONE = ("completed", "success")
@@ -93,21 +94,6 @@ def _format_age(seconds: float) -> str:
     return f"{h}h" + (f"{m}m" if m else "")
 
 
-def _model_not_found_patterns() -> list[str]:
-    """Model-not-found phrases from ``agent.error_classifier`` (the failover path's
-    own list, so nothing drifts); a minimal built-in set if the import fails.
-
-    Imported from ``agent.error_classifier`` so the batch renderer applies the SAME classification the
-    failover path consumes — no hand-copied pattern list to drift. Fails open to a minimal built-in set so a
-    classifier import problem never hides the per-task blocks. See #97667.
-    """
-    try:
-        from agent.error_classifier import _MODEL_NOT_FOUND_PATTERNS
-        return list(_MODEL_NOT_FOUND_PATTERNS)
-    except Exception:
-        return ["is not a valid model", "model not found", "model_not_found"]
-
-
 def _delegation_config() -> dict:
     """Active delegation config; ``{}`` on any error."""
     try:
@@ -118,14 +104,14 @@ def _delegation_config() -> dict:
 
 def _delegation_model_not_found(results, config) -> bool:
     """True when a result reflects a config-level model_not_found rejection: needs a
-    model-not-found phrase AND the currently-configured model name in the same text,
-    so a stale task failing on a removed model is not mis-attributed to the config."""
+    model-not-found wording (the failover path's own test, #97667) AND the currently-configured
+    model name in the same text, so a stale task failing on a removed model is not mis-attributed
+    to the config."""
     model = str((config or {}).get("model") or "").lower()
     if not model:
         return False
-    patterns = _model_not_found_patterns()
     texts = (" ".join(str(x) for x in (r.get("error"), r.get("summary")) if x).lower() for r in results or [])
-    return any(model in text and any(p in text for p in patterns) for text in texts)
+    return any(model in text and names_missing_model(text) for text in texts)
 
 
 def _delegation_model_not_found_notice(results) -> list[str] | None:

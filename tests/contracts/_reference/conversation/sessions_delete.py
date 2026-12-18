@@ -18,6 +18,7 @@ from persistence import (
 from persistence.conversation.messages import TranscriptRead, TranscriptView
 from persistence.conversation.sessions import (
     END_REASON_COMPRESSION,
+    PROVIDER_OUTAGE_PREFIX,
     RETAG_GATE_PREFIX,
     RETAG_SOURCE_FROM,
     RETAG_SOURCE_TO,
@@ -141,6 +142,12 @@ class SessionDeleteMixin:
                 table = usage.get(name, {})
                 for key in [k for k in table if isinstance(k, tuple) and k and k[0] == sid]:
                     del table[key]
+        # The chat's provider-outage records (one per route) leave with it, as SQLite's ``retire_routes`` drops them.
+        state_meta = staged_scope.get("state_meta", {})
+        for sid in doomed:
+            prefix = f"{PROVIDER_OUTAGE_PREFIX}{sid}:"
+            for key in [k for k in state_meta if k.startswith(prefix) and ":" not in k[len(prefix):]]:
+                del state_meta[key]
         # Routes whose entry points at a doomed id vanish with the row, in the same transition.
         for entries in staged_scope.get("routing", {}).values():
             for key in [k for k, entry in entries.items() if str(entry.session_id) in doomed_set]:

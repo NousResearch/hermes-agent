@@ -1,4 +1,4 @@
-"""User-facing summaries for manual compression commands."""
+"""User-facing text for compression outcomes: manual /compress feedback and the automatic abort warning."""
 
 from __future__ import annotations
 
@@ -26,6 +26,29 @@ def describe_compression_lock_skip(lock_signal: Any) -> str:
     )
 
 
+DATA_POLICY_COMPRESSION_NOTE = (
+    "The compression model may train on your data, and this chat holds a connected-app result, so "
+    "nothing was summarized. Set a no-training model for compression (auxiliary.compression.model), "
+    "or start a new chat with /new."
+)
+
+
+def summary_blocked_by_data_policy(failure_reason: Any) -> bool:
+    """``ContextCompressor._on_summary_failure`` leads the stored error with the classifier's code, so the
+    220-character cap on that text cannot cut the code off."""
+    return isinstance(failure_reason, str) and "data_policy_denied" in failure_reason
+
+
+def compression_aborted_warning(summary_error: Any) -> str:
+    if summary_blocked_by_data_policy(summary_error):
+        return f"⚠ Compression skipped. {DATA_POLICY_COMPRESSION_NOTE} No messages were dropped."
+    return (
+        f"⚠ Compression aborted: {summary_error or 'unknown error'}. "
+        "No messages were dropped — conversation continues unchanged. "
+        "Run /compress to retry, or /new to start a fresh session."
+    )
+
+
 def summarize_manual_compression(
     before_messages: Sequence[dict[str, Any]],
     after_messages: Sequence[dict[str, Any]],
@@ -49,10 +72,15 @@ def summarize_manual_compression(
     if not isinstance(failure_reason, str) or not failure_reason.strip():
         failure_reason = None
 
+    blocked_by_data_policy = aborted and summary_blocked_by_data_policy(failure_reason)
     note = None
     if refused_would_grow:
         headline = f"Compression refused (summary would grow the conversation): {before_count} messages preserved"
         note = "The generated summary was larger than what it would replace; no messages were removed."
+    elif blocked_by_data_policy:
+        headline = f"Compression skipped: {before_count} messages preserved"
+        note = DATA_POLICY_COMPRESSION_NOTE
+        failure_reason = None
     elif aborted:
         headline = f"Compression aborted: {before_count} messages preserved"
         note = "Summary generation failed; no messages were removed."
@@ -88,6 +116,7 @@ def summarize_manual_compression(
     return {
         "noop": noop,
         "aborted": aborted,
+        "blocked_by_data_policy": blocked_by_data_policy,
         "refused_would_grow": refused_would_grow,
         "fallback_used": fallback_used,
         "headline": headline,

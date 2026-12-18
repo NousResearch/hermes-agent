@@ -23,6 +23,9 @@ from pathlib import Path
 from dataclasses import asdict, dataclass
 from typing import Any, Collection, Literal, Optional
 
+from hermes_cli.plugins_activation import activation_hint
+
+_RESTART_HINT = "{name} is installed; restart Hermes to load it in this window."
 Badge = Literal["official", "verified"]
 _TIER_BADGES: dict[str, Badge] = {"official": "official", "verified": "verified"}
 # Why a row cannot install, keyed by the reason code the surfaces translate.
@@ -184,8 +187,12 @@ def install_catalog_platform(name: str) -> dict[str, Any]:
                                             "install_command": row.install_command}
     plugin_name = str(result.get("plugin_name") or name)
     refresh_platform_plugins()
-    return {"ok": True, "plugin_name": plugin_name, "platforms": platforms_of(plugin_name),
-            "warnings": list(result.get("warnings") or [])}
+    platforms = platforms_of(plugin_name)
+    warnings = list(result.get("warnings") or [])
+    if not platforms:
+        missing = (result.get("activation") or {}).get("missing_dependencies")
+        warnings.append(activation_hint(result) if missing else _RESTART_HINT.format(name=plugin_name))
+    return {"ok": True, "plugin_name": plugin_name, "platforms": platforms, "warnings": warnings}
 
 
 def _already_installed(name: str) -> Optional[dict[str, Any]]:
@@ -199,6 +206,6 @@ def _already_installed(name: str) -> Optional[dict[str, Any]]:
     target = _catalog_installed_dir(name)
     plugin_name = str((_read_manifest(target).get("name") if target else None) or name)
     platforms = platforms_of(plugin_name)
-    warnings = [] if platforms else [f"{plugin_name} is installed; restart Hermes to load it in this window."]
+    warnings = [] if platforms else [_RESTART_HINT.format(name=plugin_name)]
     return {"ok": True, "plugin_name": plugin_name, "platforms": platforms, "warnings": warnings,
             "already_installed": True}

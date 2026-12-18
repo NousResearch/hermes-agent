@@ -420,14 +420,15 @@ def _probe_options(manifest: dict) -> dict:
     from hermes_cli.plugins import PluginContext
     from plugins.computer_use import _ProviderCollector as ComputerUseCollector
     from plugins.cron_providers import _ProviderCollector as CronCollector
+    from plugins.secret_store import _ProviderCollector as SecretStoreCollector
 
+    # Exclusive providers register through their family's collector, not PluginContext.
+    contexts = (PluginContext, ComputerUseCollector, CronCollector, SecretStoreCollector)
     public = [n for n in dir(PluginContext) if not n.startswith("_")]
     return {
         "kind": str(manifest.get("kind") or ""),
-        # Exclusive computer-use and cron-scheduler plugins are loaded with their family's collector,
-        # not PluginContext, so its registrar is part of the surface they run against.
         "context_methods": sorted({
-            n for context in (PluginContext, ComputerUseCollector, CronCollector) for n in dir(context)
+            n for context in contexts for n in dir(context)
             if not n.startswith("_") and callable(getattr(context, n))
         }),
         "context_properties": sorted(
@@ -566,13 +567,14 @@ def _builtin_tool_names() -> list[str]:
 
     ``tools.registry`` starts empty — built-in tool modules self-register on
     import, so we must run ``discover_builtin_tools()`` first (idempotent;
-    see the AGENTS.md discover_plugins timing pitfall).
+    see the AGENTS.md discover_plugins timing pitfall). Plugin and MCP tools
+    already loaded into the process are not built-ins and are filtered out.
     """
     try:
         from tools.registry import discover_builtin_tools, registry
 
         discover_builtin_tools()
-        return list(registry.get_all_tool_names())
+        return sorted({e.name for e in registry.get_all_entries() if registry.is_builtin(e)})
     except Exception:
         return []
 

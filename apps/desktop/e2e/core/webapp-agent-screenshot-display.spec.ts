@@ -8,6 +8,7 @@ import { expect, test } from '@playwright/test'
 import { DISCOVERY_SPLASHES_SEEN, seedUiPreferences } from '../ui-preferences-seed'
 
 import { composer, coreAppEnv, currentSessionId, REPO_ROOT, webappLaunchLink, withWebapp } from './harness'
+import { openWorkFolds } from './oracle'
 
 const SESSION_ID = 'e2e-agent-screenshot-display'
 const SESSION_TITLE = 'Staging dashboard capture'
@@ -268,7 +269,9 @@ test('Webapp renders file://, ~/, spaced-path markdown screenshots and tool scre
       await page.keyboard.press('Escape')
       await expect(dialog).toHaveCount(0)
 
-      // Expanding the browser_exec tool row previews its screenshot_path image inline.
+      // Expanding the browser_exec tool row previews its screenshot_path image inline. The settled
+      // turn's calls sit in its "Worked for" fold (532a8133ae01); open it first, as a user would.
+      await openWorkFolds(page)
       const toolToggle = page.getByRole('button', { name: /browser_exec|Capturing staging dashboard/i }).first()
       await expect(toolToggle).toBeVisible({ timeout: 15_000 })
       await toolToggle.click()

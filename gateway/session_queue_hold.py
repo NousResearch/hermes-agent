@@ -1,6 +1,6 @@
 """A person's Stop holds the queued input behind the turn it stopped.
 
-Desktop's Stop pauses the queue (website/docs/user-guide/desktop.md): the queued messages stay listed,
+Desktop's Stop pauses the queue (apps/docs/content/en/user-guide/desktop.md): the queued messages stay listed,
 and none runs until the person resumes the queue, sends new input, or edits/deletes the rows. The
 queue is this owner's FIFO, so the hold is too; a client that only paused its own panel showed
 "paused" while the owner ran the next message.
@@ -21,6 +21,18 @@ the head in the step it exits in, so a Resume that lands mid-claim is never lost
 The hold is in memory: a gateway restart releases it, as it ends the turn the Stop was about.
 """
 from dataclasses import asdict
+
+
+def next_queued(pending):
+    """Mirror the transactional claim: redirects first, otherwise keep admission order."""
+    return min((row for row in pending if row['status'] == 'queued'),
+               key=queue_order, default=None)
+
+
+def queue_order(row):
+    """Active rows first, then queued corrections before ordinary messages."""
+    queued = row['status'] == 'queued'
+    return queued, queued and row.get('intent') != 'redirect', row.get('seq', 0)
 
 
 def holds_head(live, pending, first):

@@ -6,6 +6,11 @@
 #   -NonInteractive       skip stages that need input
 #   -SkipSetup            deprecated alias for -NonInteractive
 #   -IncludeDesktop       add the desktop build stage
+#   -InstallGatewayService  run Hermes in the background at login, so routines
+#                         and phone connections work without opening Hermes
+#                         (best effort, also with -NonInteractive)
+#   -NoGatewayService     do not install the background service; the choice
+#                         is saved
 #   -ProtocolVersion      print the stage protocol version
 #   -SkipBrowser          do not install the browser (Chromium); remembered by
 #                         later installs and `hermes update`, undone by
@@ -36,6 +41,11 @@ param(
     [switch]$SkipSetup,
     [switch]$Json,
     [switch]$IncludeDesktop,
+    # Hermes-Setup's "Run Hermes in the background at login" box: -InstallGatewayService
+    # installs the login service best-effort even with -NonInteractive; -NoGatewayService
+    # records the opt-out. Neither: the gateway stage asks (interactive runs only).
+    [switch]$InstallGatewayService,
+    [switch]$NoGatewayService,
     # Same opt-out as install.sh --skip-browser: PM records it, so later
     # installs and `hermes update` keep the browser off until
     # `hermes pm install chromium` opts back in.
@@ -1532,12 +1542,43 @@ function Invoke-InstalledHermes([string[]]$CommandArgs) {
     }
 }
 
+function Save-GatewayDecline {
+    try { Invoke-InstalledHermes @('gateway', 'install', '--decline') }
+    catch { $script:FailureClass = ""; Write-Warn "could not save the gateway service choice: $_" }
+}
+
+function Test-GatewayServiceEnabled {
+    # `gateway service-status --json` is read-only; any failure reads as "not enabled".
+    try {
+        $runtimeHelper = Join-Path $InstallDir 'scripts/desktop-update/runtime.ps1'
+        . ([ScriptBlock]::Create([IO.File]::ReadAllText($runtimeHelper)))
+        $runtimeCommand = @(Get-HermesRuntimeCommand -InstallRoot $InstallDir)
+        $runtimeArgs = @($runtimeCommand | Select-Object -Skip 1) + @('gateway', 'service-status', '--json')
+        $out = & $runtimeCommand[0] @runtimeArgs 2>$null | Out-String
+        return [bool](($out | ConvertFrom-Json).enabled)
+    } catch { return $false }
+}
+
 function Stage-Setup {
     if ($NonInteractive) { return }
+    # Save -NoGatewayService before setup runs, so setup never asks about the service.
+    if ($NoGatewayService) { Save-GatewayDecline }
     Invoke-InstalledHermes @('setup')
 }
 
 function Stage-Gateway {
+    if ($NoGatewayService) { Save-GatewayDecline; return }
+    if ($InstallGatewayService) {
+        # Best effort: a host that cannot run a login service must not fail the install. The
+        # frame's reason tells Hermes-Setup that login start did not turn on.
+        try { Invoke-InstalledHermes @('gateway', 'install', '--if-missing', '--start-on-login', '--no-start-now') }
+        catch { $script:FailureClass = ""; Write-Warn "gateway service install failed: $_" }
+        if (-not (Test-GatewayServiceEnabled)) {
+            $script:StageReason = "gateway service not enabled"
+            Write-Warn "gateway service not installed; run 'hermes gateway install' later"
+        }
+        return
+    }
     if ($NonInteractive) { return }
     # Setup installs the service when it handles the gateway; ask only if it did not.
     Invoke-InstalledHermes @('gateway', 'install', '--if-missing')
@@ -1742,13 +1783,15 @@ if ($Stage) {
     }
     $stageDef = $Stages | Where-Object { $_.name -eq $Stage } | Select-Object -First 1
     $needsInput = $stageDef -and $stageDef.needs_user_input
+    # An explicit gateway-service choice needs no input, so it runs under -NonInteractive too.
+    if ($Stage -eq "gateway" -and ($InstallGatewayService -or $NoGatewayService)) { $needsInput = $false }
     if ($NonInteractive -and $needsInput) {
         if ($Json) { Emit-Frame $true $Stage $true "needs user input" }
         exit 0
     }
     try {
         Invoke-StageByName $Stage
-        if ($Json) { Emit-Frame $true $Stage $false }
+        if ($Json) { Emit-Frame $true $Stage $false $script:StageReason }
         exit 0
     } catch {
         Write-Err "$_"

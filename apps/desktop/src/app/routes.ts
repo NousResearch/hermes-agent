@@ -4,12 +4,20 @@ import type { ReactNode } from 'react'
 import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
+import {
+  NEW_CHAT_ROUTE,
+  type ParsedSessionRouteOwner,
+  routePathname,
+  type SessionRouteOwner,
+  sessionRouteOwner
+} from '@/lib/route-owner'
 import type { InterfaceTier } from '@/store/interface-mode'
 
 type NavigateLike = (to: string, options?: { replace?: boolean }) => void
 
+export { NEW_CHAT_ROUTE, type ParsedSessionRouteOwner, routePathname, type SessionRouteOwner, sessionRouteOwner }
+
 export const SESSION_ROUTE_PREFIX = '/'
-export const NEW_CHAT_ROUTE = '/'
 export const SETTINGS_ROUTE = '/settings'
 export const COMMAND_CENTER_ROUTE = '/command-center'
 export const SESSION_IMPORT_ROUTE = '/session-import'
@@ -197,18 +205,6 @@ export function hidesFixedTitlebarClusters(view: AppView): boolean {
   return isOverlayView(view) || view === 'extension'
 }
 
-/** The pathname of a router target. Every classifier below reasons about a
- *  PATH, but callers navigate to full targets (`/capabilities?tab=connectors`), and an
- *  unstripped query reaches the session-id parser — `/capabilities?tab=connectors` reads
- *  as the session `skills?tab=connectors`, so Capabilities classifies as a chat.
- *  `sessionRoute` percent-encodes ids, so `?`/`#` can only start a query or a
- *  hash. */
-export function routePathname(to: string): string {
-  const cut = to.search(/[?#]/)
-
-  return cut === -1 ? to : to.slice(0, cut)
-}
-
 export function isNewChatRoute(pathname: string): boolean {
   return routePathname(pathname) === NEW_CHAT_ROUTE
 }
@@ -242,8 +238,41 @@ export function primaryRouteSelectedSessionId(pathname: string, storeSelectedSes
   return routeSessionId(pathname) ?? storeSelectedSessionId
 }
 
-export function sessionRoute(sessionId: string): string {
-  return `${SESSION_ROUTE_PREFIX}${encodeURIComponent(sessionId)}`
+export function sessionRoute(sessionId: string, owner?: SessionRouteOwner | null): string {
+  const base = `${SESSION_ROUTE_PREFIX}${encodeURIComponent(sessionId)}`
+
+  if (!owner) {
+    return base
+  }
+
+  const connectionId = owner.connectionId?.trim() || ''
+  const profile = (owner.targetProfile ?? owner.profile ?? '').trim()
+
+  if (connectionId && connectionId !== 'local') {
+    const params = new URLSearchParams({ connection: connectionId, profile: profile || 'default' })
+
+    return `${base}?${params.toString()}`
+  }
+
+  if (profile) {
+    return `${base}?${new URLSearchParams({ profile }).toString()}`
+  }
+
+  return base
+}
+
+export function routeSessionOwnerFromHash(
+  hash = typeof window === 'undefined' ? '' : window.location.hash
+): ParsedSessionRouteOwner | null {
+  const raw = hash.replace(/^#/, '')
+
+  if (!routeSessionId(raw)) {
+    return null
+  }
+
+  const queryIndex = raw.indexOf('?')
+
+  return queryIndex === -1 ? null : sessionRouteOwner(raw.slice(queryIndex))
 }
 
 export function appViewForPath(pathname: string): AppView {

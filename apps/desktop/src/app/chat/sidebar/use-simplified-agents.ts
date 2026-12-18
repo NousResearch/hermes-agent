@@ -223,6 +223,12 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     const known = new Set([...agents.values()].map(agentKey))
 
     for (const session of sessions) {
+      const sessionConnectionId = session.connection_id || profileOwner
+
+      if (pinnedConnectionId && sessionConnectionId !== pinnedConnectionId) {
+        continue
+      }
+
       const key = sessionAgentKey(session, owner)
       const rows = sessionsByAgent.get(key) ?? []
       rows.push(session)
@@ -230,7 +236,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
 
       // Keep chats reachable while the profile roster is loading or incomplete.
       if (!known.has(key)) {
-        const connectionId = session.connection_id || profileOwner
+        const connectionId = sessionConnectionId
         const profile = session.profile || 'default'
         const id = JSON.stringify([connectionId, profile])
         known.add(key)

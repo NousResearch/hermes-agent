@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import os
 import threading
-from typing import Optional
+from typing import Any, Optional
 
 BRIDGED_ENV_MARKER_PREFIX = "HERMES_BRIDGED_"
 # Held for a whole bridging load (``gateway.platforms._shared.yaml_env_refresh``): its writes publish all-or-nothing.
@@ -21,6 +21,31 @@ YAML_ENV_LOCK = threading.RLock()
 def bridged_env_digest(value: Optional[str]) -> Optional[str]:
     """What a marker stores for *value* (None stays None, so an unset name never matches)."""
     return None if value is None else "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def bridged_text(value: Any) -> str:
+    """The text the bridge exports for a YAML *value* (lists comma-joined)."""
+    return ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
+
+
+def check_bridged_env(name: str, value: Any) -> None:
+    """Raise what ``yaml_env_setter``'s writes of *value* to *name* and its marker would, exporting
+    nothing: the same text and marker digest, encoded as ``os.environ`` encodes them, then ``putenv``'s
+    checks (a NUL in a name or value, an empty name or one with ``=``). ``set_env`` runs it before any
+    early return, so whether a YAML value fails the load does not depend on this process's environment;
+    the read-only watchdog reader runs it in place of ``set_env``, here so that reader imports no
+    ``gateway.platforms`` (which reads config in the active home, another account's for a system unit)."""
+    if value is None:
+        return
+    bridged = bridged_text(value)
+    for key, text in ((name, bridged), (BRIDGED_ENV_MARKER_PREFIX + name, bridged_env_digest(bridged) or "")):
+        # os.environ's own encoding (bytes on POSIX, str on Windows); latin-1 maps each byte 1:1.
+        encoded_key, encoded = (raw.decode("latin-1") if isinstance(raw, bytes) else raw
+                                for raw in (os.environ.encodekey(key), os.environ.encodevalue(text)))
+        if "\0" in encoded_key or "\0" in encoded:
+            raise ValueError("embedded null byte")
+        if not encoded_key or "=" in encoded_key:
+            raise ValueError("illegal environment variable name")
 
 
 def drop_bridge_markers(env: dict) -> dict:
@@ -49,7 +74,8 @@ def follow_bridged_env(scope: dict) -> None:
     value, and a frozen operator value (systemd, ``op run``) is never replaced from the live env; the
     caller applies ``.env`` and secret sources over this.
     ``allow_all_users`` is bridged without a marker: a frozen grant the live env no longer holds was
-    revoked (only the bridge clears it); a live one reaches the mapping via ``build_profile_secret_scope``."""
+    revoked (only the bridge clears it); a live one reaches the mapping via the secret snapshot's allow-all layer
+    (``hermes_cli.secret_snapshot``)."""
     from gateway.config_loader import bridged_allow_all_users
 
     with YAML_ENV_LOCK:  # a load in progress is published all-or-nothing: never read its partial writes

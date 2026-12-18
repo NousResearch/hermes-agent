@@ -8,12 +8,15 @@ helpers are reached via the late-binding seam so monkeypatching keeps working.
 
 import asyncio
 import contextlib
+import contextvars
+import functools
 import hashlib
 import json
 import os
 import re
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated, Callable, Optional
 
@@ -26,7 +29,7 @@ from tui_gateway import git_probe
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
-from hermes_cli.web_server_sessions import _listing_filters, _session_latest_descendant, _session_rows
+from hermes_cli.web_server_sessions import _session_count, _session_latest_descendant, _session_rows
 from hermes_cli.web_models import (
     BulkDeleteSessions, SessionImport, SessionOwnerBackfill, SessionPrune, SessionRename)
 from hermes_cli.web_routers._common import (
@@ -39,6 +42,7 @@ from persistence.core.errors import AuthorityRefusal, CorruptStoreError, Persist
 from persistence.core.health import StorageState
 from persistence.housekeeping.maintenance import PruneCriteria
 from persistence_assembly import profile_scope, storage_health, store_location
+from session_retention import prune_with_cleanup
 from storage_errors import is_malformed_db_error
 
 list_router = APIRouter()
@@ -132,14 +136,11 @@ def _prune_sessions(body: SessionPrune):
                 "newest_started_at": max(r.started_at for r in rows) if rows else None,
                 "sessions": [{k: getattr(r, "session_id" if k == "id" else k) for k in _PRUNE_ROW_KEYS}
                              for r in rows]}
-        from session_retention import after_sessions_removed
-
         sessions_dir = profile_home / "sessions"
-        outcome = store.maintenance.prune_sessions(
+        outcome = prune_with_cleanup(
+            store, store.scope.profile_dir, sessions_dir if sessions_dir.exists() else None,
             effective_older_than, source, criteria=criteria, exclude_active_write_guards=True,
             media_root=_media_root())
-        after_sessions_removed(store, store.scope.profile_dir, outcome.deleted_ids, reason="prune",
-                               sessions_dir=sessions_dir if sessions_dir.exists() else None)
         return {"ok": True, "removed": outcome.count, "skipped_open": skipped_open}
 
 
@@ -239,6 +240,21 @@ def _with_db(profile: Optional[str], fn: Callable, *, read_only: bool):
     return _with_session_maintenance(profile, run)
 
 
+# Transcript reads (a page, a prompt window, the timeline, one message) scale with the chat, not the
+# request: a long compaction lineage can still cost seconds, and on the loop's default executor a few of
+# them in flight held every other endpoint's ``asyncio.to_thread`` call (status, profiles, config) behind
+# them (#164919). Their own pool bounds that to transcript reads; a pool thread starts on first use.
+_TRANSCRIPT_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="transcript-read")
+
+
+async def _on_transcript_pool(fn: Callable, *args, **kwargs):
+    """``fn(*args, **kwargs)`` on the transcript pool, in this request's context (its profile scope), as
+    ``asyncio.to_thread`` would run it on the default executor."""
+    context = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(
+        _TRANSCRIPT_POOL, functools.partial(context.run, fn, *args, **kwargs))
+
+
 def _serving_profile(profile: Optional[str]) -> str:
     """The profile name rows are stamped with: the requested one, else the
     serving process's own — so default-profile rows never circulate unowned."""
@@ -316,7 +332,7 @@ def get_sessions(
                 compact_rows=not full,
                 include_pinned=True,
                 **scope)
-            total = store.sessions.count_sessions(SessionCountQuery(**_listing_filters(**scope), exclude_children=True))
+            total = _session_count(store, **scope)
             now = time.time()
             row_profile = profile_name or _cron_default_profile()
             for s in sessions:
@@ -562,8 +578,26 @@ async def search_sessions(
                                          None, row.source, row.model, row.started_at, entry.last_active))
             return {"results": list(seen.values())}
 
-        # FTS over a large state.db is the slowest read here; keep it off the loop (#60747).
-        return await asyncio.to_thread(_with_db, profile, _search, read_only=True)
+        # FTS over a large state.db is the slowest read here; keep it (and the uninitialized-store
+        # stat fallback) off the event loop (#60747). A profile whose gateway has never run yet has
+        # no state.db at all — treat that as zero matches rather than failing search with a 503.
+        def _run_search():
+            try:
+                return _with_db(profile, _search, read_only=True)
+            except HTTPException as exc:
+                if exc.status_code == 503:
+                    try:
+                        db_path = _session_db_path_for_profile(profile)
+                        empty = db_path is not None and db_path.stat().st_size == 0
+                    except FileNotFoundError:
+                        empty = True
+                    except (OSError, HTTPException):
+                        empty = False
+                    if empty:
+                        return {"results": []}
+                raise
+
+        return await asyncio.to_thread(_run_search)
 
 
 @manage_router.post("/api/sessions/bulk-delete")
@@ -990,13 +1024,13 @@ async def get_session_messages(
         return sid, _limit, latest_page, [row.as_wire_row() for row in page.rows], page.has_more, page.next_cursor
 
     try:
-        result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+        result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     if result is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
     sid, _limit, latest_page, messages, has_more, next_cursor = result
-    projected_messages = await asyncio.to_thread(
+    projected_messages = await _on_transcript_pool(
         _project_for_display, messages, home=_history_profile_home(profile),
         inline_images=inline_images)
     pagination = {
@@ -1061,7 +1095,7 @@ async def get_session_timeline(
                                "returned": timeline.returned, "total": timeline.total,
                                "has_more": timeline.has_more, "next_cursor": timeline.next_cursor}}
 
-    return await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    return await _on_transcript_pool(_with_db, profile, _read, read_only=True)
 
 
 @manage_router.get("/api/sessions/{session_id}/messages/around")
@@ -1085,8 +1119,8 @@ async def get_session_messages_around(
                                "order": "oldest", "offset": page.offset, "total": page.total,
                                "has_older": page.has_older, "has_newer": page.has_newer}}
 
-    result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
-    result["messages"] = await asyncio.to_thread(
+    result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
+    result["messages"] = await _on_transcript_pool(
         _project_for_display, result["messages"], home=_history_profile_home(profile))
     return result
 
@@ -1112,11 +1146,11 @@ async def get_session_message(
             return None
         return sid, row.as_wire_row()
 
-    result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
     if result is None:
         raise HTTPException(status_code=404, detail="Message not found")
     sid, wire_row = result
-    projected = await asyncio.to_thread(
+    projected = await _on_transcript_pool(
         _project_for_display, [wire_row], home=_history_profile_home(profile),
         inline_images=inline_images)
     if not projected:
@@ -1131,13 +1165,15 @@ async def get_session_message(
 @manage_router.delete("/api/sessions/{session_id}")
 async def delete_session_endpoint(session_id: str, request: Request, profile: Optional[str] = None,
                                   request_id: Optional[str] = None, expected_revision: Optional[int] = None,
-                                  expected_generation: Optional[int] = None):
+                                  expected_generation: Optional[int] = None, keep_pinned: bool = False):
+    """``keep_pinned``: a bulk clean-up's delete, refused (409 ``session_pinned``) when any row it would remove is pinned."""
     from hermes_cli.web_server_sessions import _mutate_session_request
     from session_retention import remove_session_files
     try:
         result = await _mutate_session_request(request, profile, session_id,
             request_id=request_id, expected_revision=expected_revision,
-            expected_generation=expected_generation, operation='delete', payload={})
+            expected_generation=expected_generation, operation='delete',
+            payload={'keep_pinned': True} if keep_pinned else {})
     except HTTPException as exc:
         # Already-absent is an idempotent success: the desktop optimistically removes the row
         # and RESTORES it on any error, so a 404 resurrected ghost rows (a row deleted by

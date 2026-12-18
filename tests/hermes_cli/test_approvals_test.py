@@ -81,6 +81,17 @@ class TestVerdicts:
         assert "user-deny" in out
         assert "git push *" in out
 
+    @pytest.mark.parametrize("env_type", ("local", "docker"))
+    def test_unreadable_deny_rules_name_the_cause_not_a_match(self, isolated_approvals, capsys, monkeypatch,
+                                                              env_type):
+        """#165098: rules that could not be read block every command; the verdict says why, not 'matches a rule'."""
+        from hermes_cli.config_read_errors import FailedConfigRead
+        monkeypatch.setattr(approval_context, "_get_approval_config",
+                            lambda: FailedConfigRead(error=RuntimeError("approvals.deny rules could not be read")))
+        verdict = at.evaluate_command("ls -la", env_type=env_type)
+        assert verdict["verdict"] == "user-deny" and verdict["exit_code"] == 3
+        assert "could not be read" in verdict["detail"] and "matches" not in verdict["detail"]
+
     def test_container_env_type_skips_guards_like_runtime(self, isolated_approvals,
                                                           capsys):
         # Mirrors check_all_command_guards: isolated docker skips BEFORE the
@@ -90,6 +101,15 @@ class TestVerdicts:
         assert rc == 0
         assert "allow" in out
         assert "container" in out or "isolated" in out
+
+    def test_env_type_docker_reads_docker_mounts_when_another_backend_is_configured(
+            self, isolated_approvals, capsys, monkeypatch):
+        # The question is "what if I switched to docker?": the configured Docker mounts answer
+        # it even while the active backend is local. Host mounts mean the normal guards run.
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps(["/srv/project:/workspace"]))
+        rc = at.approvals_test_command(_args(["rm", "-rf", "/workspace/build"], env_type="docker"))
+        assert rc == 2, capsys.readouterr().out
 
     def test_mode_off_bypasses_dangerous_but_not_hardline(self, isolated_approvals,
                                                           capsys, monkeypatch):

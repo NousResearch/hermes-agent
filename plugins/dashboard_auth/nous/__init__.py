@@ -214,16 +214,14 @@ def _settings() -> dict:
     if not client_id:
         raise SkipRegistration(
             "HERMES_DASHBOARD_OAUTH_CLIENT_ID is not set (and dashboard.oauth.client_id "
-            "in config.yaml is empty). The Nous Portal provisions this env var (shape "
-            "'agent:{instance_id}') when it deploys a Hermes Agent instance — set it to "
-            "your provisioned client id (either as an env var or under "
-            "dashboard.oauth.client_id in config.yaml), or pass --insecure to skip the "
-            "OAuth gate entirely.")
+            "in config.yaml is empty). Run `hermes webapp register` to register a Nous Portal "
+            "OAuth client for the Webapp, or set an 'agent:{instance_id}' client id via "
+            "HERMES_DASHBOARD_OAUTH_CLIENT_ID or dashboard.oauth.client_id in config.yaml.")
     if not client_id.startswith("agent:"):
         raise SkipRegistration(
             f"HERMES_DASHBOARD_OAUTH_CLIENT_ID={client_id!r} doesn't match the contract "
-            f"shape 'agent:{{instance_id}}'. The Nous Portal provisions this value at deploy "
-            f"time; check your Fly app's secrets or override with the value from the Portal admin UI.",
+            "shape 'agent:{instance_id}'. Run `hermes webapp register` or set a valid "
+            "client id from the Nous Portal.",
             level="warning")
     return {"client_id": client_id, "portal_url": portal_url,
             # Clock-skew tolerance for access-token exp/nbf/iat (config.yaml only; default 60s, 0 = strict).

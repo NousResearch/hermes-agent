@@ -173,7 +173,7 @@ async function switchColorMode(page: Page, mode: 'Dark' | 'Light') {
     window.location.hash = '#/settings?tab=config:appearance'
   })
 
-  const group = page.getByRole('group', { name: 'Color Mode', exact: true })
+  const group = page.getByRole('group', { name: 'Color mode', exact: true })
   await expect(group).toBeVisible({ timeout: 30_000 })
   await group.getByText(mode, { exact: true }).click()
   await expect
@@ -188,10 +188,19 @@ async function switchColorMode(page: Page, mode: 'Dark' | 'Light') {
 }
 
 async function switchSkinViaCommand(page: Page, skin: string) {
+  const command = `/skin ${skin}`
   const input = composer(page)
+  const completionDrawer = page.locator('[data-slot="composer-completion-drawer"]')
+  const completionRow = completionDrawer.getByRole('button').filter({ hasText: command }).first()
+
   await input.click()
-  await input.fill(`/skin ${skin}`)
+  await input.fill(command)
+  // `/skin` option completions mount asynchronously (rAF input flush + setTimeout(0));
+  // wait for the matching row before pressing Escape so Escape actually closes the
+  // drawer instead of letting a late-opening drawer consume Enter as a theme chip.
+  await expect(completionRow).toBeVisible({ timeout: 10_000 })
   await input.press('Escape')
+  await expect(completionDrawer).toBeHidden({ timeout: 10_000 })
   await input.press('Enter')
   await expect
     .poll(() => page.evaluate(() => window.document.documentElement.hasAttribute('data-custom-skin')))

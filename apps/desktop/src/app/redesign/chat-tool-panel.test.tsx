@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useNavigate } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DEFAULT_TREE, DEMO_TREE } from '@/app/contrib/layout-presets'
 import { SimplifiedNavigationSurface } from '@/app/contrib/simplified-navigation-surface'
@@ -69,16 +69,28 @@ afterEach(() => {
 
 const focus = (chat: null | string) => act(() => $selectedStoredSessionId.set(chat))
 
+// Boot (or a profile switch) lands on a new chat with nothing open: that must not become the new chat's
+// own layout, or the first New Chat after opening a chat with tools closes the panel again.
+it('starts the first new chat after booting on a new chat from the last layout', () => {
+  focus(null)
+  stops.push(bindChatToolPanels())
+  focus('chat-a')
+  act(() => $fileBrowserOpen.set(true))
+
+  focus(null)
+  expect(openTools()).toEqual(['files'])
+})
+
 describe('each chat keeps its own tool panel (redesign)', () => {
   beforeEach(() => {
     focus('chat-a')
     stops.push(bindChatToolPanels())
   })
 
-  it('comes back to the tools a chat had open, and a chat never opened stays closed', () => {
+  it('comes back to the tools a chat had open, and a chat it never showed starts with the last layout', () => {
     act(() => $fileBrowserOpen.set(true))
     focus('chat-b')
-    expect(openTools()).toEqual([])
+    expect(openTools()).toEqual(['files'])
 
     act(() => $terminalTakeover.set(true))
     focus('chat-a')
@@ -86,9 +98,40 @@ describe('each chat keeps its own tool panel (redesign)', () => {
 
     act(() => $fileBrowserOpen.set(false))
     focus('chat-b')
-    expect(openTools()).toEqual(['terminal'])
+    expect(openTools()).toEqual(['files', 'terminal'])
     focus('chat-a')
     expect(openTools()).toEqual([])
+  })
+
+  it('keeps a borrowed layout with the chat, whatever another chat shows next', () => {
+    act(() => $fileBrowserOpen.set(true))
+    focus('chat-b')
+    focus('chat-a')
+    act(() => {
+      $fileBrowserOpen.set(false)
+      $reviewOpen.set(true)
+    })
+    focus('chat-b')
+    expect(openTools()).toEqual(['files'])
+  })
+
+  it('makes a visited chat the newest entry, so the bound drops the least recently visited', () => {
+    act(() => $fileBrowserOpen.set(true))
+    focus('chat-b')
+    focus('chat-c')
+    focus('chat-a')
+    expect(Object.keys($chatToolPanels.get())).toEqual(['chat-b', 'chat-c', 'chat-a'])
+  })
+
+  it('keeps a chat the user closed everything in closed', () => {
+    act(() => $fileBrowserOpen.set(true))
+    focus('chat-b')
+    act(() => $fileBrowserOpen.set(false))
+    focus('chat-a')
+    expect(openTools()).toEqual(['files'])
+    focus('chat-b')
+    expect(openTools()).toEqual([])
+    expect($chatToolPanels.get()['chat-b']).toEqual([])
   })
 
   it('remembers across a reload through the persisted map', () => {
@@ -97,18 +140,48 @@ describe('each chat keeps its own tool panel (redesign)', () => {
       $terminalTakeover.set(true)
     })
     focus('chat-b')
-    expect($chatToolPanels.get()).toEqual({ 'chat-a': ['review', 'terminal'] })
+    act(() => $terminalTakeover.set(false))
+    expect($chatToolPanels.get()).toEqual({ 'chat-a': ['review', 'terminal'], 'chat-b': ['review'] })
   })
 
-  it('hands a new chat its panel on its first send, and the next new chat starts closed', () => {
+  it('reads an empty saved entry back after a reload as a chat with its panel closed', async () => {
+    const key = 'hermes.desktop.chatToolPanels.v1'
+    localStorage.setItem(key, JSON.stringify({ 'chat-b': [], 'chat-c': ['files', 'nope'] }))
+
+    try {
+      vi.resetModules()
+      const reloaded = await import('./chat-tool-panel')
+      expect(reloaded.$chatToolPanels.get()).toEqual({ 'chat-b': [], 'chat-c': ['files'] })
+    } finally {
+      localStorage.removeItem(key)
+      vi.resetModules()
+    }
+  })
+
+  it('starts the next new chat from the last layout when the user left the last one untouched', () => {
+    act(() => $fileBrowserOpen.set(true))
+    focus(null)
+    expect(openTools()).toEqual(['files'])
+
+    focus('chat-b')
+    act(() => {
+      $fileBrowserOpen.set(false)
+      $terminalTakeover.set(true)
+    })
+    focus(null)
+    expect(openTools()).toEqual(['terminal'])
+  })
+
+  it('hands a new chat its panel on its first send, and the next new chat starts with the last layout', () => {
     focus(null)
     expect(openTools()).toEqual([])
     act(() => $terminalTakeover.set(true))
     adoptDraftToolPanel('chat-new')
     focus('chat-new')
     expect(openTools()).toEqual(['terminal'])
+    act(() => $reviewOpen.set(true))
     focus(null)
-    expect(openTools()).toEqual([])
+    expect(openTools()).toEqual(['review', 'terminal'])
   })
 
   it('keeps the panel through a compression rotation of the same conversation', () => {
@@ -247,7 +320,7 @@ describe('each chat keeps its own tool panel (redesign)', () => {
     expect(findGroupOfPane($layoutTree.get()!, 'sessions')?.panes).toEqual(['sessions', 'files'])
   })
 
-  it('evacuates tools trapped in sessions when switching to an unvisited chat with no remembered tools', () => {
+  it('evacuates tools trapped in sessions when switching to a chat with no entry of its own', () => {
     act(() => {
       $layoutTree.set(
         split('row', [
@@ -262,7 +335,7 @@ describe('each chat keeps its own tool panel (redesign)', () => {
 
     const tree = $layoutTree.get()!
     expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions'])
-    expect(openTools()).toEqual([])
+    expect(openTools()).toEqual(['files'])
     expect(tree.type).toBe('split')
     const row = tree as Extract<typeof tree, { type: 'split' }>
     const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))

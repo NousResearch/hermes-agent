@@ -78,6 +78,23 @@ def test_empty_provider_login_page_is_safe_through_real_route(
     assert next_value not in response.text
 
 
+@pytest.mark.parametrize("path, expected", [
+    # A public page matches itself; the query string is not part of the path.
+    ("/api/auth/providers?lang=en", 200),
+    # Anything longer than a public page goes through the sign-in check.
+    ("/api/auth/providers-extra", 401),
+    ("/login/", 302),
+    ("/favicon.icox", 302),
+    # A ``/``-terminated entry still covers its children (404: no flow with that state).
+    ("/api/mcp/oauth/callback/example?state=expired", 404),
+])
+def test_public_pages_match_exactly_but_mounts_allow_children(gated_app, path, expected):
+    response = gated_app.get(path, follow_redirects=False)
+    assert response.status_code == expected
+    if expected == 302:  # Sent to sign in (one provider: straight to its login).
+        assert response.headers["location"].startswith("/auth/login")
+
+
 def test_gated_status_is_public(gated_app):
     """``/api/status`` MUST be public under the OAuth gate.
 

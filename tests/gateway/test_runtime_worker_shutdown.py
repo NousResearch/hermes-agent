@@ -64,7 +64,8 @@ async def test_profile_timeout_keeps_authority_until_physical_worker_exits(tmp_p
     agent = SimpleNamespace(hard_interrupt=lambda message: stopped.set())
     live = SimpleNamespace(task=task, route='beta-route', event_stream=SimpleNamespace(execution={'execution_generation': 2}))
     authority = SimpleNamespace(sessions={'s': live}, profile_id=str(beta), pending_stops={}, adopted={},
-        waiters={}, native_waiters=set(), agent=lambda ref: agent, _turn_workers={1: (SimpleNamespace(worker_done=done), [agent])})
+        waiters={}, native_waiters=set(), admission_raw={}, agent=lambda ref: agent,
+        _turn_workers={1: (SimpleNamespace(worker_done=done), [agent])})
     registry.add(beta, authority, name='beta')
     runner = SimpleNamespace(session_authorities=registry, session_runtime_descriptor={},
                              session_ticket_store=SimpleNamespace(profile_ids=registry.profile_ids()))
@@ -193,7 +194,7 @@ async def test_side_agent_is_owner_work_until_its_thread_unwinds(monkeypatch):
     runner = SimpleNamespace(_running_agents={}, session_authority=authority,
                              _persist_active_agents=lambda: persisted.append(uncounted_runtime_work(runner)))
     authority.runner = runner
-    monkeypatch.setattr(session_tui_side, '_admit', lambda *_: (None, None, 'task', 'bg_x'))
+    monkeypatch.setattr(session_tui_side, '_admit', lambda *_, attachments=False: (None, None, 'task', 'bg_x'))
     monkeypatch.setattr(session_tui_side, '_side_scope', lambda *_: contextlib.nullcontext())
     monkeypatch.setattr(session_tui_side, '_side_agent', lambda *_: agent)
     persist_work_count(authority)  # an earlier end's publish window is open: the start must not wait for it
@@ -266,7 +267,8 @@ async def test_btw_side_question_does_not_hold_profile_retirement(monkeypatch, p
             interrupts.append(message)
             release.set()
 
-    def answer(question, history, *, parent_agent=None, main_runtime=None, on_fork=None, should_stop=None):
+    def answer(question, history, *, parent_agent=None, main_runtime=None, on_fork=None, should_stop=None,
+               attachments=None):
         if path == 'fork':
             on_fork(Fork())
             started.set()
@@ -283,7 +285,7 @@ async def test_btw_side_question_does_not_hold_profile_retirement(monkeypatch, p
                                 agent=lambda ref: SimpleNamespace(_session_messages=[{'role': 'user', 'content': 'hi'}]))
     runner = SimpleNamespace(_running_agents={}, session_authority=authority, _persist_active_agents=lambda: None)
     authority.runner = runner
-    monkeypatch.setattr(session_tui_side, '_admit', lambda *_: (None, None, 'why?', 'btw_x'))
+    monkeypatch.setattr(session_tui_side, '_admit', lambda *_, attachments=False: (None, None, 'why?', 'btw_x'))
     monkeypatch.setattr(session_tui_side, '_side_scope', lambda *_: contextlib.nullcontext())
     monkeypatch.setattr(session_tui_side, '_resolve_runtime', lambda *_: ('m', {}))
     monkeypatch.setattr(side_question, 'answer_side_question', answer)

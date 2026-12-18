@@ -2,6 +2,7 @@
 import type { MutableRefObject } from 'react'
 import type { NavigateFunction } from 'react-router'
 
+import type { SessionAttachment } from '@/api/session-attachment'
 import type { ChatMessage } from '@/lib/chat-messages'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 
@@ -32,7 +33,8 @@ export interface SessionActionsOptions {
   updateSessionState: (
     sessionId: string,
     updater: (state: ClientSessionState) => ClientSessionState,
-    storedSessionId?: string | null
+    storedSessionId?: string | null,
+    attachment?: SessionAttachment
   ) => ClientSessionState
 }
 

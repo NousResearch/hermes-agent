@@ -4,6 +4,24 @@ export const frNotifications = {
   intro: "Notifications système (pas les toasts de l'application). Par appareil.",
   enableAll: 'Activer les notifications',
   enableAllDesc: 'Désactivé coupe toutes les notifications ci-dessous.',
+  webPushPolicy: {
+    title: 'Réponse prête',
+    inherit: 'Hériter (désactivé)',
+    inheritOn: 'Hériter (activé)',
+    on: 'Activé',
+    off: 'Désactivé',
+    failed: 'Le réglage des notifications de cette conversation n’a pas pu être enregistré.'
+  },
+  webPushProfileDefault: {
+    label: 'Alerte de réponse prête par défaut ({profile})',
+    description: 'Ce réglage est partagé entre appareils et s’applique aux conversations qui héritent du réglage du profil.',
+    failed: 'Impossible d’enregistrer le réglage par défaut du profil.',
+    unavailable: 'Impossible de lire le réglage par défaut du profil.'
+  },
+  webPushPreview: {
+    label: 'Afficher les aperçus des messages',
+    description: 'Affiche le titre de la conversation et une partie de la réponse finale sur l’écran verrouillé de cet appareil. Si cette option est désactivée, seule une alerte générique s’affiche.'
+  },
   focusedHint: 'Les alertes de fin ne se déclenchent que quand Hermes est en arrière-plan.',
   kinds: {
     approval: {
@@ -42,6 +60,7 @@ export const frNotifications = {
   browserPermission: {
     title: 'Notifications du navigateur',
     allow: 'Autoriser',
+    requestFailed: 'Le navigateur n’a pas pu demander l’autorisation d’afficher des notifications. Vérifiez les paramètres de ce site.',
     states: {
       default:
         "Affiche des alertes de ce navigateur quand l'onglet est en arrière-plan. Tant que vous ne l'autorisez pas, seul le titre de l'onglet clignote.",
@@ -67,6 +86,7 @@ export const frNotifications = {
   testSent:
     "Test envoyé. Si rien n'apparaît, vérifiez les autorisations de notification de votre système et le mode Ne pas déranger.",
   testUnsupported: 'Ce système ne prend pas en charge les notifications natives.',
+  testFailed: 'La notification de test n’a pas pu être envoyée. Rechargez Hermes et réessayez.',
   muteSoundsTitle: 'Couper les sons de l’interface',
   muteSoundsDesc:
     'Coupe les signaux automatiques de fin, d’activation et de réflexion, le retour haptique et les sons des notifications système. Les aperçus sonores et les réponses vocales restent audibles.',

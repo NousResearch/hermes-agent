@@ -18,8 +18,8 @@ from typing import Any, Optional
 
 from tools import context as tool_context, schema_sanitizer
 from tools.registry import (
-    CHECK_FN_CACHE_BYPASS, check_fn_cache_epoch, check_fn_cache_scope, check_fn_verdict_window, discover_builtin_tools,
-    registry)
+    CHECK_FN_CACHE_BYPASS, check_fn_cache_epoch, check_fn_cache_scope, check_fn_verdict_window,
+    current_session_tool_scope, discover_builtin_tools, registry)
 from tools.toolsets import _is_delegated_child_context, _is_dispatcher_owned_worker, _select_tool_names
 
 logger = logging.getLogger(__name__)
@@ -170,7 +170,7 @@ def _tool_defs_cache_key(
         frozenset(disabled_toolsets) if disabled_toolsets else None, registry._generation, cfg_fp,
         bool(os.environ.get("HERMES_KANBAN_TASK")), bool(skip_tool_search_assembly),
         _is_delegated_child_context(), _is_dispatcher_owned_worker(), profile_scope, check_fn_cache_epoch(),
-        hosted_scope() is not None,
+        hosted_scope() is not None, current_session_tool_scope(),
     )
 
 

@@ -87,11 +87,12 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
               'extra_prompt': extra_prompt}
     root = get_hermes_home() / 'cron' / 'admissions'
     journal = journal_path(params['job_id'], params['request_id'])
-    record: dict[str, Any] = {'params': params, 'receipt': None}
+    record: dict[str, Any] = {'params': params, 'receipt': None, 'conversation_reports_v1': True}
     if journal.exists():
         record = json.loads(journal.read_text(encoding='utf-8-sig'))
         if record['params'] != params:
             raise CronExecutionUnknown('cron admission identity conflict')
+    job['_skip_conversation_report_capture'] = not record.get('conversation_reports_v1')
     attempted = journal.exists()
     owner = owner_for_home(get_hermes_home())
 
@@ -147,6 +148,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                 job.update(state.get('job_flags') or {})
                 # The run's own session holds its answer; delivery names it (see _deliver_result).
                 job['_run_session_id'] = receipt.get('session_id')
+                job['_conversation_report_outcome'] = state.get('outcome')
                 return tuple(state['result'])
             if state['status'] == 'unknown':
                 raise CronExecutionUnknown('unknown_execution: cron admission was not replayed')
@@ -222,6 +224,11 @@ def reconcile_pending(*, allow_connect=True):
                 # Its firer (this process included) still owns the row and its tail: re-saving the
                 # output or re-marking the job on every tick would duplicate its side effects.
                 continue
+            if record.get('conversation_report_ready'):
+                from cron.conversation_reports import commit_ready
+                commit_ready(journal, record)
+            if record.get('conversation_report_only'):
+                continue
             row = get_execution(params['request_id'])
             if row is not None and row['job_id'] == params['job_id'] and row['status'] in FIRER_FINISHED_STATES:
                 # The firer booked this attempt's terminal outcome itself (ownership lost, shutdown
@@ -262,6 +269,10 @@ def reconcile_pending(*, allow_connect=True):
             job = dict(state['job'], **(state.get('job_flags') or {}))
             job['execution_id'] = params['request_id']
             job['_run_session_id'] = state.get('session_id')
+            job['_conversation_report_outcome'] = state.get('outcome')
+            if report_target := record.get('conversation_report_target'):
+                job['_conversation_report_target'] = report_target
+            job['_skip_conversation_report_capture'] = bool(report_target) or not record.get('conversation_reports_v1')
             # The same result verdicts as the ordinary tail: an agent-declared [CRON_FAILURE] and a
             # blank answer are failures, whichever process books them.
             success, error, declared = _apply_agent_failure_marker(job, success, error, answer)

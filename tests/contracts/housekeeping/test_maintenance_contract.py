@@ -241,6 +241,7 @@ def test_export_row_is_the_stored_row(backend, scope_a):
     from persistence.conversation.sessions import SESSION_ROW_COLUMNS
     assert len([key for key in row if not key.startswith("_")]) == len(SESSION_ROW_COLUMNS) and "last_active" not in row
     assert (row["id"], row["system_prompt"], row["last_activity_description"], row["_reset_from"]) == ("s-row", "be brief", "busy", "s-prev")
+    assert row["response_ready"] == "inherit"
     assert "_branched_from" not in row
     # CONTRACT: export_all rows carry last_active: the freshest of the activity stamp and the messages, the start time only without either.
     (only,) = store_a.maintenance.export_all()
@@ -514,3 +515,15 @@ def test_tree_served_sessions_reads_open_rows_and_active_schedules(backend, scop
     assert store_a.maintenance.tree_served_sessions(tree).served is False
     store_a.state_meta.set("loop:ts-open", '{"interval": 5}')
     assert store_a.maintenance.tree_served_sessions(tree) == TreeServeFacts(served=True)
+
+
+@pytest.mark.parametrize(("mode", "restored"), [("on", "on"), ("off", "off"), (None, "inherit"), ("invalid", "inherit")])
+def test_portable_response_ready_policy(backend, scope_a, mode, restored):
+    store = backend.open(scope_a)
+    session_id = SessionId("s-response-ready")
+    vals = _payload(session_id)
+    if mode is not None:
+        vals["response_ready"] = mode
+    assert store.maintenance.import_sessions([vals]).imported == 1
+    exported = store.maintenance.export_session(session_id).session.as_dict()
+    assert exported["response_ready"] == restored

@@ -11,6 +11,7 @@ import errno
 import json
 import logging
 import os
+import sqlite3
 import re
 import subprocess
 import sys
@@ -2907,6 +2908,56 @@ class _RunDelivery:
     incident_acked: bool = False
     failure_incident_id: Optional[str] = None
     side_effect_ownership_lost: bool = False
+    report_pending: bool = False
+
+
+def _capture_conversation_report(delivery, fence, answer, execution_token):
+    job = delivery.job
+    execution_id = job.get('execution_id')
+    if not execution_id or job.get('_skip_conversation_report_capture'):
+        return
+    if _is_interrupted(job["id"], execution_token) or fence.operator_cancelled():
+        return
+    terminal = job.get('_conversation_report_outcome')
+    if terminal in {'cancelled', 'interrupted', 'unknown'} or (
+            terminal is None and not delivery.success
+            and delivery.error in {'cancelled', 'interrupted', 'unknown_execution'}):
+        return
+    if delivery.success and _is_cron_silence_response(answer):
+        return
+    if not delivery.success and job.get('_model_unreachable'):
+        from cron.unreachable_retry import will_retry
+        if will_retry(job):
+            return
+    from cron.jobs import get_job
+
+    current = get_job(job["id"])
+    if not current or not current.get("target_session_id"):
+        return
+    from cron.conversation_reports import capture, commit_ready, stage_for_capture
+
+    with fence.side_effect_fence() as owns_result:
+        if not owns_result:
+            raise _FireClaimLostDuringSideEffect
+        material = delivery.success and bool((answer or "").strip())
+        try:
+            journal, ready = stage_for_capture(execution_id, current, answer, success=material)
+        except OSError:
+            # A journal filesystem failure does not imply SQLite is unwritable.
+            try:
+                job["_conversation_report_target"] = capture(execution_id, current, answer, success=material)
+            except (OSError, sqlite3.Error):
+                logger.error("No durable cron report storage for run %s", execution_id)
+            return
+        try:
+            delivery.report_pending = True
+            # Suppress a duplicate local origin even if the first SQLite write is deferred.
+            job["_conversation_report_target"] = ready["conversation_report_ready"]["target_session_id"]
+            job["_conversation_report_target"] = commit_ready(journal, ready)
+            delivery.report_pending = False
+        except (OSError, sqlite3.Error):
+            logger.warning("Cron conversation report capture deferred for run %s (journal=%s)",
+                           execution_id, delivery.report_pending)
 
 
 def _save_compose_deliver(
@@ -2934,6 +2985,8 @@ def _save_compose_deliver(
             "Interrupted by gateway shutdown before the run finished "
             "(tool subprocess was killed mid-flight)."
         )
+
+    _capture_conversation_report(d, fence, final_response, execution_token)
 
     (
         deliver_content, d.blocked_config, _silent_alert, d.incident_acked, d.failure_incident_id,
@@ -3139,6 +3192,7 @@ def _run_one_job_body(
     _fire_scope_tokens = None
     _terminal_scope_token = None
     _identity_token = None
+    running_job = False
     try:
         # get_secret() fails closed outside a scope; the ticker thread has none. Delivery adapters
         # resolve credentials, so the scope must span delivery too (reset in the outer finally) —
@@ -3195,8 +3249,10 @@ def _run_one_job_body(
             "execution_id": execution_id}
         if fence.cancel_event is not None:
             _run_kwargs["cancel_event"] = fence.cancel_event
+        running_job = True
         outcome = _run_job_unless_cancelled(
             run_job, job, _run_kwargs, _teardown_deferred, fence, execution_id, fire_owner)
+        running_job = False
         if outcome is None:  # an operator cancel stopped it and is already booked
             return True
         success, output, final_response, error = outcome
@@ -3298,6 +3354,13 @@ def _run_one_job_body(
             and not isinstance(e, _FireClaimLostDuringSideEffect)
             and not _fire_claim_ownership_lost()
         ):
+            if running_job:
+                failure = _RunDelivery(job, False, _err_text)
+                try:
+                    _capture_conversation_report(failure, fence, "", execution_token)
+                except _FireClaimLostDuringSideEffect:
+                    _record_fire_ownership_lost(job, fire_owner, execution_id)
+                    return True
             delivery_error, delivery_outcome = _deliver_crash_failure(
                 job, _err_text, adapters=adapters, loop=loop)
         try:

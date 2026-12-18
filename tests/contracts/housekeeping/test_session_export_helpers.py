@@ -16,7 +16,7 @@ NOW = time.time()
 DAY = 86400.0
 
 _ROW_KEYS = [
-    "id", "runtime_revision", "runtime_generation", "source", "created_source", "user_id", "session_key", "chat_id", "chat_type", "thread_id",
+    "id", "runtime_revision", "response_ready", "runtime_generation", "source", "created_source", "user_id", "session_key", "chat_id", "chat_type", "thread_id",
     "display_name", "origin_json", "expiry_finalized", "model", "model_config", "system_prompt", "system_prompt_hash", "parent_session_id",
     "started_at", "ended_at", "end_reason", "message_count", "tool_call_count", "input_tokens", "output_tokens", "cache_read_tokens",
     "cache_write_tokens", "reasoning_tokens", "cwd", "git_branch", "git_repo_root", "git_metadata_generation", "billing_provider",

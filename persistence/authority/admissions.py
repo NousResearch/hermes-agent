@@ -9,15 +9,18 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, Literal, NewType, Protocol, runtime_checkable
 
 from ..core.errors import AuthorityRefusal, Conflict
+from .cron_reports import CronReportTarget
 from .vocabulary import STEERING
 
 if TYPE_CHECKING:
     from ..gateway.hosted_rooms import HostedMemberGuard
+
+from persistence.gateway.web_push import PushAdmissionTarget
 
 __all__ = [
     "ANY_HEAD",
@@ -104,6 +107,8 @@ class AdmissionRecord:
     outcome: str | None
     owner_epoch: int | None
     generation: int | None
+    response_ready_control: bool = field(default=False, kw_only=True)
+    web_push: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         # The stored intent and status are CHECK-constrained sets: built from a row they become their enums (equal to the
@@ -273,13 +278,22 @@ class AdmissionRepository(Protocol):
 
     # Writes
 
-    def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue', gate: AdmissionGate = None, replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None, hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None) -> tuple[AdmissionRecord, bool]:
+    def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue', gate: AdmissionGate = None, replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None, hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None, response_ready_control: bool = False, push_target: PushAdmissionTarget | None = None, cron_report_target: CronReportTarget | None = None) -> tuple[AdmissionRecord, bool]:
         """Admit one input; the bool is ``created``.
 
         The digest covers the target, the payload without the owner's ``surface_v1.client`` stamp (``vocabulary.retry_input``) and the intent; the stored payload keeps the stamp.
 
         Order: identity texts, intent and payload encoding (``invalid_params``); the tombstone read on a retired target (epoch fence; an exact retry replays its tombstone with ``created`` False, an unseen identity is ``not_found``, another digest ``admission_conflict`` with :data:`ADMITTED_REQUEST_CONFLICT`); then one write: epoch, session (``not_found``), the (principal, target, request) row (another digest ``admission_conflict`` with :data:`ADMITTED_REQUEST_CONFLICT`; an exact live replay runs only the ``replaces`` check and returns ``created`` False), the queue cap (``queue_full`` at :data:`ADMISSION_QUEUE_MAX` queued rows), ``gate`` (its refusal is raised when given; a callable is answered here, on every attempt), then the typed extras: ``replaces`` (the replaced row must still be queued, else ``admission_started``; it is cancelled and bound to this identity), ``supersedes`` (that queued row on this target is cancelled, else ``stale_generation``), ``api_target`` (another target holds this API request id, live or, for a client key, tombstoned: ``admission_conflict``; the settings are stored), ``rewrite`` (the ``/retry`` rewrite; a failure other than a refusal is ``RetryRewriteRefused``), ``hosted`` (the hosted member check, ``permission_denied``), ``fold`` (the folded row must still be queued on this target with no later queued row outside ``skip_ids``, else ``stale_generation``; it is cancelled and its payload becomes ``session_rules.automation.folded_payload`` of it); then the queued insert.
         """
+        ...
+
+    def validate_cron_report(self, root: str, target: CronReportTarget) -> str:
+        """Validate an existing target in one read; never adopt or create a session."""
+        ...
+
+    def materialize_cron_report(self, *, epoch: int, session_id: str, head: str, gate: AdmissionGate,
+                                target: CronReportTarget, candidates: Sequence[Mapping[str, Any]]) -> tuple[AdmissionRecord, dict[str, Any] | None] | Literal[False] | None:
+        """Commit note, report receipt and outbox with the exact trusted head, without starting a model turn."""
         ...
 
     def claim(self, *, epoch: int, session_id: str, gate: AdmissionGate = None, head: str | None | AnyHead = ANY_HEAD, batch: tuple[str, ...] = ()) -> ClaimedAdmission | Literal[False] | None:

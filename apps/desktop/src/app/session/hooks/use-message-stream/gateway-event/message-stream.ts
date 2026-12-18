@@ -1,19 +1,25 @@
-import { type BillingBlock, mergeUsage } from '@hermes/shared'
+import { type BillingBlock, LOCAL_CONNECTION_ID, mergeUsage } from '@hermes/shared'
 
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
+import { takeBrowserNotificationTurn } from '@/lib/browser-notification-turns'
+import { acknowledgeBrowserPush } from '@/lib/browser-web-push'
 import { type GatewayEventPayload, markQueuedPromptStarted } from '@/lib/chat-messages'
 import { coerceGatewayText, coerceThinkingText } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { executionAdmission } from '@/lib/execution-authority'
 import { triggerHaptic } from '@/lib/haptics'
+import { hostHas } from '@/lib/host-capabilities'
+import { composerFocusBlockedBySurface } from '@/lib/keybinds/composer-focus-keys'
+import { turnDoneNotificationBody } from '@/lib/turn-done-notification-body'
 import { billingCtaLabel, clearBillingBlock, runBillingRecovery, setBillingBlock } from '@/store/billing-block'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { setSessionCompacting } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { noteFreeTierTurnComplete } from '@/store/free-tier-sign-in'
+import { dispatchSubmittedBrowserTurnNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
@@ -22,7 +28,7 @@ import { providerWaitText, setSessionProviderWait } from '@/store/provider-wait'
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'
 import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { $sessionStates } from '@/store/session-states'
+import { $focusedRuntimeId, $sessionStates } from '@/store/session-states'
 import { lightDesktopMessagingCompletion } from '@/store/session-unread'
 import { noteTaskFinished } from '@/store/starter-ideas'
 import { pruneFinishedSessionSubagents } from '@/store/subagents'
@@ -469,6 +475,37 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
 
     if (payload?.status === 'interrupted' && payload.paused === true) {
       markReplyPaused(chatOf(ctx, sessionId))
+    }
+
+    const browser = hostHas('browserNotifications')
+
+    const ownTurnId = browser && !(payload?.status === 'interrupted' && payload.paused === true)
+      ? takeBrowserNotificationTurn(payload?.persisted_turn?.submission_id, event.admission_id)
+      : null
+
+    // Reconnect marks buffered live frames as replayed too. The pending submission
+    // in this page establishes ownership and is consumed by the first terminal frame.
+    const usesPush = browser && payload?.web_push === true
+
+    const readablePushResult = payload?.status === 'complete' ||
+      (payload?.status === 'error' && payload.outcome === 'failed')
+
+    if (usesPush && ownTurnId && event.admission_id && readablePushResult &&
+      (!event.connectionId || event.connectionId === LOCAL_CONNECTION_ID) && ctx.fromActiveSource() && !document.hidden &&
+      document.hasFocus() && $focusedRuntimeId.get() === sessionId && !composerFocusBlockedBySurface()) {
+      acknowledgeBrowserPush(event.admission_id, event.profile)
+    }
+
+    const managedResponseReady = payload?.response_ready_managed === true &&
+      (!event.connectionId || event.connectionId === LOCAL_CONNECTION_ID)
+
+    if (browser && !managedResponseReady && !usesPush && ownTurnId && payload?.status === 'complete') {
+      dispatchSubmittedBrowserTurnNotification({
+        body: turnDoneNotificationBody(finalText, translateNow('notifications.native.turnDoneBody')),
+        sessionId,
+        tag: ownTurnId,
+        title: translateNow('notifications.native.turnDoneTitle')
+      })
     }
 
     if (payload?.status === 'complete') {

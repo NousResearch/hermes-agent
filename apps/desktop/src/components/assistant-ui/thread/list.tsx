@@ -1,4 +1,5 @@
 import { ThreadPrimitive, useAuiEvent, useAuiState } from '@assistant-ui/react'
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import {
@@ -22,11 +23,14 @@ import {
   type ScrollToBottom
 } from 'use-stick-to-bottom'
 
-import { useComposerSurfaceId } from '@/app/chat/composer/scope'
+import { useComposerScope, useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { useI18n } from '@/i18n'
 import { messagePaintWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
+import { normalizeProfileKey } from '@/store/profile'
+import { $connection } from '@/store/session'
+import { $pushThreadArrival, currentPushThreadArrival } from '@/store/session-open-intent'
 import { usePortalShell } from '@/store/shell-variant'
 import {
   COMPOSER_CLEARANCE_SLOT,
@@ -1536,6 +1540,63 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     sessionKey,
     smoothJumpRef,
     stopScroll
+  ])
+
+  const pushArrival = useStore($pushThreadArrival)
+  const { connectionId, profile } = useComposerScope()
+  const activeConnectionId = useStore($connection)?.connectionId
+  const ownerConnectionId = connectionId ?? activeConnectionId
+  const ownerProfile = normalizeProfileKey(profile ?? scrollProfile)
+
+  useLayoutEffect(() => {
+    if (
+      !pushArrival ||
+      currentPushThreadArrival() !== pushArrival ||
+      !paneVisible ||
+      pushArrival.sessionKey !== sessionKey ||
+      ownerConnectionId !== LOCAL_CONNECTION_ID ||
+      pushArrival.profile !== ownerProfile
+    ) {
+      return
+    }
+
+    if (sessionLoading || !hasGroups) {
+      return
+    }
+
+    // An around-read may already be in flight even while the live tail is shown.
+    returnToLatest?.()
+
+    if (isHistorical) {
+      return
+    }
+
+    $pushThreadArrival.set(null)
+    hold.set(false)
+    const jump = jumpRestoreRef.current
+
+    if (jump) {
+      jump('instant')
+
+      return
+    }
+
+    // A settled transcript can have dropped its restore callbacks already.
+    restoreFromBottomRef.current = null
+    liveScrollStateRef.current = THREAD_SCROLL_BOTTOM
+    void scrollToBottomUnlessSelecting('instant')
+  }, [
+    hasGroups,
+    hold,
+    isHistorical,
+    ownerConnectionId,
+    ownerProfile,
+    paneVisible,
+    pushArrival,
+    returnToLatest,
+    scrollToBottomUnlessSelecting,
+    sessionKey,
+    sessionLoading
   ])
 
   // The load phase of a switch: the route names a session whose transcript

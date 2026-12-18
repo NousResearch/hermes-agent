@@ -1,5 +1,6 @@
 import type * as React from 'react'
 
+import type { SessionBindingOwner } from '@/api/session-attachment'
 import type { ChatMessage } from '@/lib/chat-messages'
 import type { Tiered } from '@/store/interface-mode'
 import type { SessionOwnerScope } from '@/store/session-request-router'
@@ -153,6 +154,7 @@ export interface PersistedDisplayTranscriptProvenance {
 export interface ClientSessionState {
   storedSessionId: string | null
   owner?: SessionOwnerScope
+  transcriptOwner?: SessionBindingOwner
   transcriptAuthorityEpoch?: number
   transcriptProvenance?: PersistedDisplayTranscriptProvenance
   messages: ChatMessage[]

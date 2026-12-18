@@ -1,3 +1,4 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useEffect } from 'react'
 
 import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-link'
@@ -6,6 +7,7 @@ import { commandFocusedPreview } from '@/app/chat/right-rail/preview-nav'
 import { mainChatOccupied, openSession, type OpenSessionWorkspaceScope, promoteSessionToMain } from '@/app/open-session'
 import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
+import { onBrowserPushClick } from '@/lib/browser-web-push'
 import { sessionWindowKey } from '@/lib/browser-window'
 import { resolveDeepLinkAction } from '@/lib/deeplink-routes'
 import { pathFromHermesDeepLink, resolveHermesOpenPath } from '@/lib/hermes-open-target'
@@ -38,11 +40,13 @@ import {
   lineageAliases,
   requestSessionResume
 } from '@/store/session'
+import { requestPushThreadEnd } from '@/store/session-open-intent'
 import { isSessionOwnerRoute, type SessionOwnerRoute } from '@/store/session-request-router'
 import {
   $botChatScopes,
   $sessionTiles,
   frontMainIfSelected,
+  knownOwnerForSession,
   runtimeSessionOwner,
   type SessionTile,
   storedSessionIdForRuntimeId
@@ -418,6 +422,35 @@ export function useDesktopIntegrations({
 
     return () => unsubscribe?.()
   }, [activeProfile, locationPathname, navigate, runtimeIdByStoredSessionId])
+
+  useEffect(() => {
+    if (!profileReady) { return }
+
+    const route = { connectionId: LOCAL_CONNECTION_ID, mode: 'local' as const, profile: activeProfile }
+
+    const sameOwner = (sessionId: string) => {
+      const owner = knownOwnerForSession(sessionId)
+
+      return !owner || (typeof owner === 'string' ? owner === activeProfile :
+        owner.connectionId === LOCAL_CONNECTION_ID && owner.profile === activeProfile)
+    }
+
+    return onBrowserPushClick(activeProfile, sameOwner, sessionId => {
+      const scope = $sessionTiles.get().find(tile => tile.storedSessionId === sessionId) ?? $botChatScopes.get()[sessionId]
+
+      if (isOverlayView(appViewForPath(locationPathname))) {
+        navigate(sessionRoute($selectedStoredSessionId.get() ?? ''), { replace: true })
+      }
+
+      // A fresh composer or a blank tile may hold unsent text. Keep its pane.
+      openSession(sessionId, navigate, 'tab', {
+        ...scope,
+        ownerRoute: route,
+        workspaceMode: scope?.workspaceMode ?? 'sessions'
+      })
+      requestPushThreadEnd(sessionId, activeProfile)
+    })
+  }, [activeProfile, locationPathname, navigate, profileReady])
 
   useEffect(() => {
     const unsubscribe = window.hermesDesktop?.onNotificationAction?.(({ actionId, sessionId }) => {

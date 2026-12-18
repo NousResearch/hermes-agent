@@ -31,6 +31,7 @@ import {
   generatedImageEchoSources,
   stripGeneratedImageEchoes
 } from '@/lib/generated-images'
+import { hostHas } from '@/lib/host-capabilities'
 import { scheduleStreamWork } from '@/lib/stream-work-clock'
 import { anySttLeaseActive } from '@/lib/stt-lease'
 import { isTodoToolName, nextTodosFromToolEvent, parseTodoRevision } from '@/lib/todos'
@@ -226,8 +227,13 @@ function announceSettledTurn({
     })
   }
 
+  const browser = hostHas('browserNotifications')
+
   if (failure || completionFailure || isContentPolicyRefusal(failure, failureReason)) {
-    if (failureSignal) {
+    // In browser/Webapp mode, Web Push handles terminal turn failures with safe
+    // lock-screen previews; keep localized disk-full alerts without leaking raw
+    // error strings through local browser notifications.
+    if (failureSignal && (!browser || diskFull)) {
       dispatchNativeNotification({
         body: diskFull ? translateNow('notifications.errors.diskFull') : failureSignal,
         ...(diskFull ? { coalesceKey: diskFullKey, coalesceTtlMs: DISK_FULL_NOTIFICATION_TTL_MS } : {}),
@@ -240,12 +246,16 @@ function announceSettledTurn({
     return
   }
 
-  dispatchNativeNotification({
-    body: turnDoneNotificationBody(text, translateNow('notifications.native.turnDoneBody')),
-    kind: 'turnDone',
-    sessionId,
-    title: translateNow('notifications.native.turnDoneTitle')
-  })
+  // Browser/Webapp turnDone notifications are gated in gateway-event/message-stream.ts
+  // where web_push, response_ready_managed and initiating-page ownership are known.
+  if (!browser) {
+    dispatchNativeNotification({
+      body: turnDoneNotificationBody(text, translateNow('notifications.native.turnDoneBody')),
+      kind: 'turnDone',
+      sessionId,
+      title: translateNow('notifications.native.turnDoneTitle')
+    })
+  }
 }
 
 export function useMessageStream({

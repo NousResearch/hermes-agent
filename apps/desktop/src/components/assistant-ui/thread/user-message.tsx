@@ -4,6 +4,7 @@ import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } fro
 
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { DirectiveContent, isMediaAttachmentRef } from '@/components/assistant-ui/directive-content'
+import { MessageTextContent } from '@/components/assistant-ui/markdown-text'
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
 import { useClampLineDirection } from '@/components/assistant-ui/thread/clamp-line-direction'
 import {
@@ -577,10 +578,31 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
   return { bodyClamped: pinned && bodyClamped, clampActive, clampInnerRef, expanded, setExpanded }
 }
 
-export const UserMessage: FC<{
+interface UserMessageProps {
   onCancel?: () => Promise<void> | void
   onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
-}> = ({ onCancel, onRequestRestoreConfirm }) => {
+}
+
+export const UserMessage: FC<UserMessageProps> = props => {
+  const report = useAuiState(s => s.message.metadata?.custom?.cronReport === true
+    ? messageContentText(s.message.content)
+    : null)
+
+  if (report === null) {
+    return <PromptMessage {...props} />
+  }
+
+  return (
+    <MessagePrimitive.Root
+      className="flex w-full min-w-0 flex-col items-stretch pb-(--conversation-turn-gap) pl-(--message-text-indent)"
+      data-slot="aui_cron-report"
+    >
+      <MessageTextContent media={false} previewOnly text={report} />
+    </MessagePrimitive.Root>
+  )
+}
+
+const PromptMessage: FC<UserMessageProps> = ({ onCancel, onRequestRestoreConfirm }) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
   const touch = useStore($touchPointer)

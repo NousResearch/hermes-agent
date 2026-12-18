@@ -374,7 +374,7 @@ def bundle_non_core_tools(toolset_name: str) -> set[str]:
 # engages only at the public entry (visited is None). The scope is part of the key because a
 # multiplexed process resolves ``mcp-<server>`` per profile overlay: without it profile B got
 # profile A's tool names for a server B never connected (#106005).
-_resolve_toolset_memo: dict[tuple[str, bool, int, int, str], list[str]] = {}
+_resolve_toolset_memo: dict[tuple[str, bool, int, int, str, str | None], list[str]] = {}
 
 
 def _plugin_platform_bundle(name: str) -> list[str]:
@@ -415,7 +415,9 @@ def resolve_toolset(name: str, visited: set[str] | None = None, *, include_regis
     memo_key = None
     if external_call:
         if use_memo:
-            memo_key = (name, include_registry, *_registry_generation(), _registry_call("current_scope_key", ""))
+            from tools.registry import current_session_tool_scope
+            memo_key = (name, include_registry, *_registry_generation(), _registry_call("current_scope_key", ""),
+                        current_session_tool_scope())
             cached = _resolve_toolset_memo.get(memo_key)
             if cached is not None:
                 return list(cached)

@@ -9,9 +9,11 @@ from typing import Any, Iterable, Literal, Mapping
 
 from persistence.authority.admissions import (
     ANY_HEAD, AdmissionRecord, CapturedResult, AdmissionGate, ClaimedAdmission, TurnBoundary, check_batch, check_return_batch, raise_gate, steer_replayed)
+from persistence.authority.cron_reports import REPORT_PRINCIPAL
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
 
+from ..gateway.web_push import has_outbox, settle_admission
 from .._authority import session_runtime
 from . import admissions_rows as rows
 from .admissions_results import close_discarded_turn, compact_result, encode_result
@@ -31,28 +33,18 @@ class AdmissionWritesMixin:
         state = self._state()
         with state.transaction() as staged:
             authority = staged.authority
-            state.require_epoch(authority, epoch)
-            raise_gate(gate)
-            rows.require_session(staged.scope, session_id)
+            first = self._claim_head(authority, staged.scope, epoch, session_id, gate, head)
+            if first is False or first is None:
+                return first
+            if first["principal_id"] == REPORT_PRINCIPAL:
+                raise AuthorityRefusal("permission_denied")
             session_rows = rows.session_rows(authority, session_id)
-            blocked = [row for row in session_rows if row["status"] in ("started", "unknown")]
-            if any(row["status"] == "unknown" for row in blocked):
-                raise rows.unknown("admission", session_id)
-            workers = self._worker_states(authority, staged.scope, rows._bound_id(session_id))
-            if "unknown" in workers:
-                raise rows.unknown("worker_execution", session_id)
-            if blocked or workers:
-                return None
-            first = min((row for row in session_rows if row["status"] == "queued"),
-                        key=lambda row: row["intent"] != "redirect", default=None)
-            if head is not ANY_HEAD and (first["admission_id"] if first is not None else None) != head:
-                return False
-            if first is None:
-                return None
             queued = [row for row in session_rows if row["status"] == "queued" and row["seq"] > first["seq"]]
             siblings = queued[:len(batch)]
             if tuple(row["admission_id"] for row in siblings) != batch:
                 return False
+            if any(row["principal_id"] == REPORT_PRINCIPAL for row in siblings):
+                raise AuthorityRefusal("permission_denied")
             entry = session_runtime(authority, rows._bound_id(session_id))
             queued_epochs = [row["owner_epoch"] for row in (first, *siblings)]
             entry["generation"] += 1
@@ -60,8 +52,29 @@ class AdmissionWritesMixin:
             mark = rows.max_message_id(staged.scope)
             for row in (first, *siblings):
                 row.update(status="started", owner_epoch=epoch, generation=entry["generation"])
-            claimed_siblings = tuple(rows.claimed(row, mark, queued_epoch) for row, queued_epoch in zip(siblings, queued_epochs[1:]))
-            return rows.claimed(first, mark, queued_epochs[0], claimed_siblings)
+            claimed_siblings = tuple(
+                rows.claimed(row, mark, queued_epoch, web_push=has_outbox(staged.scope, row))
+                for row, queued_epoch in zip(siblings, queued_epochs[1:]))
+            return rows.claimed(first, mark, queued_epochs[0], claimed_siblings, web_push=has_outbox(staged.scope, first))
+
+    def _claim_head(self, authority, tables, epoch, session_id, gate, head):
+        self._state().require_epoch(authority, epoch)
+        raise_gate(gate)
+        rows.require_session(tables, session_id)
+        session_rows = rows.session_rows(authority, session_id)
+        blocked = [row for row in session_rows if row["status"] in ("started", "unknown")]
+        if any(row["status"] == "unknown" for row in blocked):
+            raise rows.unknown("admission", session_id)
+        workers = self._worker_states(authority, tables, rows._bound_id(session_id))
+        if "unknown" in workers:
+            raise rows.unknown("worker_execution", session_id)
+        if blocked or workers:
+            return None
+        first = min((row for row in session_rows if row["status"] == "queued"),
+                    key=lambda row: row["intent"] != "redirect", default=None)
+        if head is not ANY_HEAD and (first["admission_id"] if first is not None else None) != head:
+            return False
+        return first
 
     def return_claim(self, *, epoch: int, admission_id: str, generation: int, queued_owner_epoch: int | None,
                      batch: Mapping[str, int | None] | None = None) -> AdmissionRecord:
@@ -116,7 +129,9 @@ class AdmissionWritesMixin:
                 member.update(status="terminal", outcome=str(outcome))
             rows.settle_transfers(authority, epoch=epoch, generation=generation, transfers=transfers, outcome=outcome)
             rows.bump_revision(authority, target)
-            return rows.record(row)
+            for member in members:
+                settle_admission(staged.scope, authority, member, outcome)
+            return rows.record(row, web_push=has_outbox(staged.scope, row))
 
     @staticmethod
     def _store_result(authority: dict[str, Any], row: Mapping[str, Any], result: Any) -> None:
@@ -278,7 +293,9 @@ class AdmissionWritesMixin:
             for member in members:
                 member.update(status="terminal", outcome=outcome)
             rows.bump_revision(authority, target)
-            return rows.record(row)
+            for member in members:
+                settle_admission(staged.scope, authority, member, outcome)
+            return rows.record(row, web_push=has_outbox(staged.scope, row))
 
     # Shared lookups
 

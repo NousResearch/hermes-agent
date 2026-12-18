@@ -42,6 +42,7 @@ from persistence.housekeeping.maintenance import (
     SessionLineageExport,
     TreeServeFacts,
 )
+from persistence.gateway.web_push import MODES
 from session_rules.imports import IMPORT_MESSAGE_JSON_FIELDS, validate_import_payload
 from session_rules.session_ids import new_session_id
 
@@ -548,6 +549,8 @@ class InMemoryMaintenance:
             ended_at=None if ended is None else datetime.fromtimestamp(ended, UTC), parent_session_id=None, project_id=project_id,
             **{column: raw.get(column) for column in _IMPORT_PASSTHROUGH}, **flags,
         )
+        mode = raw.get("response_ready")
+        row["response_ready"] = mode if isinstance(mode, str) and mode in MODES else "inherit"
         tables["sessions"][session_id] = row
         namespace = tables["messages"]
         transcript = namespace["transcripts"][session_id] = _Transcript()

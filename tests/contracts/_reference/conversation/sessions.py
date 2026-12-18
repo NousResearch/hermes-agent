@@ -255,6 +255,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             session_id=SessionId(row["session_id"]),
             source=row["source"],
             created_source=row.get("created_source"),
+            response_ready=row.get("response_ready", "inherit"),
             user_id=row["user_id"],
             session_key=row["session_key"],
             chat_id=row["chat_id"],

@@ -78,7 +78,9 @@ def test_admission_record_is_the_row_without_digest_or_lineage():
     record = AdmissionRecord(seq=1, admission_id="adm-1", request_id="req-1", principal_id=PRINCIPAL, target_session_id=SESSION,
                              payload={}, intent="queue", status="queued", outcome=None, owner_epoch=1, generation=None)
     assert [f.name for f in dataclasses.fields(record)] == [
-        "seq", "admission_id", "request_id", "principal_id", "target_session_id", "payload", "intent", "status", "outcome", "owner_epoch", "generation"]
+        "seq", "admission_id", "request_id", "principal_id", "target_session_id", "payload", "intent", "status", "outcome", "owner_epoch", "generation",
+        "response_ready_control", "web_push"]
+    assert record.response_ready_control is False and record.web_push is False
     with pytest.raises(dataclasses.FrozenInstanceError):
         record.status = "started"  # type: ignore[misc]
     assert record.status == AdmissionStatus.QUEUED and record.intent == AdmissionIntent.QUEUE

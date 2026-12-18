@@ -75,6 +75,8 @@ def completion_payload(row, settled, response, captured):
             settled['outcome'], 'error')}
     # Only the agent's reuse site sets this (never inferred from equal text): the
     # final repeats a reply the viewer already painted, so it settles in place.
+    if row.get('web_push') or settled.get('web_push'):
+        complete['web_push'] = True
     captured_result = (captured or {}).get('result') or {}
     if captured_result.get('silenced') is True:
         complete['text'] = complete['content'] = ''
@@ -133,6 +135,11 @@ def _publish_completion(authority, live, ref, row, settled, response, captured, 
     complete = completion_payload(row, settled, response, captured)
     if unsaved:
         complete.update(warning=unsaved, failure_reason='disk_full')
+    from gateway.web_push.conversation import manages_response_ready
+    if manages_response_ready(authority.runner):
+        from gateway.config import Platform
+        if live.source is not None and live.source.platform == Platform.LOCAL:
+            complete['response_ready_managed'] = True
     notice = owner_stop_notice(captured, settled['outcome'], row)
     if notice and not complete.get('warning'):
         # ``warning`` is the slot every surface already renders on message.complete (Ink activity

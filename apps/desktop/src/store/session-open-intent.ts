@@ -26,9 +26,41 @@ export function currentUserSessionOpen(): number {
 export function noteUserSessionOpen(): void {
   userSessionOpenRevision += 1
   $userSessionOpenRevision.set(userSessionOpenRevision)
+  $pushThreadArrival.set(null)
 }
 
 export function _resetUserSessionOpenForTests(): void {
   userSessionOpenRevision = LAUNCH_USER_SESSION_OPEN
   $userSessionOpenRevision.set(userSessionOpenRevision)
+}
+
+interface PushThreadArrival {
+  coldStart: boolean
+  hash: string
+  profile: string
+  sessionKey: string
+}
+
+// One viewport instruction, owned by the navigation that opened the thread.
+export const $pushThreadArrival = atom<PushThreadArrival | null>(null)
+
+export function requestPushThreadEnd(sessionKey: string, profile: string, coldStart = false) {
+  $pushThreadArrival.set({
+    coldStart,
+    hash: window.location.hash,
+    profile,
+    sessionKey
+  })
+}
+
+export function currentPushThreadArrival(): PushThreadArrival | null {
+  const arrival = $pushThreadArrival.get()
+
+  if (arrival && arrival.hash !== window.location.hash) {
+    $pushThreadArrival.set(null)
+
+    return null
+  }
+
+  return arrival
 }

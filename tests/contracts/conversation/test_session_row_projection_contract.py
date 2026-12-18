@@ -29,7 +29,7 @@ def _sha(text: str) -> str:
 def _cells(record, **cells):
     """The literal cells of a fresh row, overridden by ``cells``."""
     row = {
-        "id": str(record.session_id), "runtime_revision": 0, "runtime_generation": 0, "source": "cli",
+        "id": str(record.session_id), "runtime_revision": 0, "response_ready": "inherit", "runtime_generation": 0, "source": "cli",
         "created_source": "cli", "user_id": None, "session_key": None, "chat_id": None, "chat_type": None,
         "thread_id": None, "display_name": None, "origin_json": None, "expiry_finalized": 0, "model": None,
         "model_config": None, "system_prompt": None, "system_prompt_hash": None, "parent_session_id": None,

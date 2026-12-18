@@ -18,6 +18,7 @@ from .admissions_admit import AdmitMixin
 from .admissions_media import AdmissionMediaMixin
 from .admissions_reads import AdmissionReadsMixin
 from .admissions_rows import _bound_id, _identity_key, _result_key, _terminal_key
+from .cron_reports import CronReportMixin
 from .admissions_writes import CLAIM_FAILPOINT, SETTLE_FAILPOINT, AdmissionWritesMixin
 
 __all__ = [
@@ -31,7 +32,7 @@ __all__ = [
 ]
 
 
-class InMemoryAdmissionRepository(AdmitMixin, AdmissionWritesMixin, AdmissionReadsMixin, AdmissionMediaMixin):
+class InMemoryAdmissionRepository(AdmitMixin, AdmissionWritesMixin, AdmissionReadsMixin, AdmissionMediaMixin, CronReportMixin):
     """See ``persistence.authority.admissions.AdmissionRepository`` for the contract each method implements."""
 
     def __init__(self, backend: Any) -> None:

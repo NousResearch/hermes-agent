@@ -691,7 +691,11 @@ class AuthorityConnection:
         if set(params) != {'session_id'}:
             raise AuthorityRefusal('invalid_params')
         await self.authority.resolve(self.actor, ref)
-        return await snapshot_info(self.authority, ref)
+        info = await snapshot_info(self.authority, ref)
+        from gateway.web_push.conversation import owns_policy, snapshot
+        if owns_policy(self.authority, ref, self.actor.subject):
+            info['response_ready_policy'] = await asyncio.to_thread(snapshot, self.authority, ref)
+        return info
 
     async def list_sessions(self, ref, params):
         if 'session:read' not in self.actor.capabilities:
@@ -981,7 +985,8 @@ class AuthorityConnection:
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
-                                              resumes_hold=True)
+                                              resumes_hold=True,
+                                              _web_push_binding=await self.web_push_binding())
         if explicit_attachments:
             self.staged_images.pop(ref.session_id, None)
         elif records_staged:
@@ -994,6 +999,16 @@ class AuthorityConnection:
             while len(self._admitted_staged) > 64:
                 self._admitted_staged.pop(next(iter(self._admitted_staged)))
         return asdict(receipt)
+
+    async def web_push_binding(self):
+        device = self._identity.get("web_push_device")
+        login = self._identity.get("web_push_login")
+        push = getattr(self.authority.runner, "web_push", None)
+        if device is None or login is None or push is None:
+            return None
+        from gateway.session_identity import authenticated_principal_digest
+        return await asyncio.to_thread(push.binding, self.authority, device,
+                                       authenticated_principal_digest(self._identity), login)
 
     def _voice_stop_key(self, ref, params):
         request_id = params.get('submission_id') or params.get('input_id')

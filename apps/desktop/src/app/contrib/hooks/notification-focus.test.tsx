@@ -1,3 +1,7 @@
+import { createHash, webcrypto } from 'node:crypto'
+import { MessageChannel } from 'node:worker_threads'
+
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
@@ -6,6 +10,12 @@ import { sessionRoute, syncWorkspaceRoute } from '@/app/routes'
 import { group } from '@/components/pane-shell/tree/model'
 import * as tree from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
+import {
+  bindBrowserNotificationAdmission,
+  takeBrowserNotificationTurn,
+  trackBrowserNotificationTurn
+} from '@/lib/browser-notification-turns'
+import { $composerDraft, setComposerDraft } from '@/store/composer'
 import {
   $activeSessionId,
   $connection,
@@ -56,6 +66,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   window.localStorage.clear()
+  window.history.replaceState(null, '', '/')
   tree.declareDefaultTree(group(['workspace'], { active: 'workspace', id: 'main' }))
   tree.$layoutTree.set(group(['workspace'], { active: 'workspace', id: 'main' }))
   $selectedStoredSessionId.set('main-chat')
@@ -70,6 +81,11 @@ afterEach(() => {
   $selectedStoredSessionId.set(null)
   window.hermesDesktop = originalBridge
   syncWorkspaceRoute('/')
+  $connection.set(null)
+  setComposerDraft('')
+  window.document.documentElement.removeAttribute('data-hermes-desktop-host')
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 it('a native click reveals the existing remote Bot tab without changing its owner or duplicating main', () => {
@@ -428,3 +444,130 @@ it('queues requestSessionResume with the captured notification owner when openin
     $connection.set(null)
   }
 })
+const scenarios = ['authorized', 'wrong profile', 'expired', 'not the admitting document', 'stale at activation',
+  'expired commit', 'listener removed']
+
+it.each(scenarios)(
+  'handles a Web Push offer at the live renderer boundary (%s)',
+  async scenario => {
+    const serviceWorker = new EventTarget()
+    const sourceUrl = new URL('/hermes-notifications-sw.js', window.location.origin).href
+
+    class WorkerSource {
+      scriptURL = sourceUrl
+    }
+    vi.stubGlobal('navigator', { serviceWorker })
+    vi.stubGlobal('ServiceWorker', WorkerSource)
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('PushManager', class {})
+    vi.stubGlobal('crypto', webcrypto)
+    vi.stubGlobal('__HERMES_AUTH_REQUIRED__', true)
+    vi.stubGlobal('__HERMES_UI_SURFACE__', 'webapp')
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    vi.spyOn(window.document, 'visibilityState', 'get').mockReturnValue('hidden')
+    window.localStorage.setItem('hermes:web-push-installation:', 'b'.repeat(64))
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    const prior = { connectionId: LOCAL_CONNECTION_ID, profile: 'work' } as NonNullable<ReturnType<typeof $connection.get>>
+    $connection.set(prior)
+
+    const fetch = vi.fn().mockResolvedValue(scenario === 'expired'
+      ? new Response(null, { status: 401 })
+      : new Response(JSON.stringify({ allowed: true })))
+
+    vi.stubGlobal('fetch', fetch)
+    const navigate = vi.fn()
+    const draft = 'Unsent text in another conversation'
+    setComposerDraft(draft)
+
+    const admission = (scenarios.indexOf(scenario) + 1).toString().repeat(32)
+
+    if (scenario !== 'not the admitting document') {
+      trackBrowserNotificationTurn('notification-submit')
+
+      if (scenario !== 'authorized') { bindBrowserNotificationAdmission('notification-submit', admission) }
+
+      expect(takeBrowserNotificationTurn('notification-submit', admission)).toBe('notification-submit')
+    }
+
+    const { unmount } = renderHook(() =>
+      useDesktopIntegrations({
+        activeProfile: 'work',
+        chatOpen: true,
+        hasPreview: false,
+        locationPathname: '/main-chat',
+        navigate,
+        profileReady: true,
+        refreshSessions: vi.fn(),
+        resumeLastSession: false,
+        resumeExhaustedSessionId: null,
+        routedSessionId: 'main-chat',
+        runtimeIdByStoredSessionId: { current: new Map() },
+        sessions: []
+      })
+    )
+
+    const { port1, port2 } = new MessageChannel()
+    let response: unknown
+    let settled = false
+
+    port1.on('message', (data: unknown) => { response = data })
+    port1.on('close', () => { settled = true })
+
+    try {
+      const deadline = Date.now() + 950
+      const commitBy = deadline + 1000
+      act(() => serviceWorker.dispatchEvent(Object.assign(new Event('message'), {
+        source: new WorkerSource(),
+        ports: [port2],
+        data: { type: 'hermes:prepare-push-click', version: 2, deadline, commitBy, proof: createHash('sha256').update(admission).digest('hex'),
+          profile: scenario === 'wrong profile' ? 'other' : 'work', session: 'old-chat' }
+      })))
+      const canCommit = ['authorized', 'stale at activation', 'expired commit', 'listener removed'].includes(scenario)
+      await vi.waitFor(() => expect(response).toEqual(canCommit ? { ready: true, version: 2, id: admission } : { ready: false }), { timeout: 850 })
+      expect($sessionTiles.get()).toHaveLength(0)
+
+      if (scenario === 'stale at activation') { $connection.set({ ...prior, profile: 'other' }) }
+
+      if (scenario === 'expired commit') { vi.spyOn(Date, 'now').mockReturnValue(commitBy + 1) }
+
+      if (scenario === 'listener removed') { unmount() }
+
+      if (canCommit) {
+        port1.postMessage({ open: true })
+        await vi.waitFor(() => expect(response).toEqual({ outcome: scenario === 'authorized' ? 'applied' : 'rejected' }))
+        await vi.waitFor(() => expect(settled).toBe(true))
+      }
+
+      if (scenario === 'authorized') {
+        await vi.waitFor(() => expect(tree.isPaneVisible('session-tile:old-chat')).toBe(true))
+        expect($sessionTiles.get()[0]?.ownerRoute).toEqual({ connectionId: LOCAL_CONNECTION_ID, mode: 'local', profile: 'work' })
+        // Main's route is not replaced: the only navigation is the state-only visit entry on the current route.
+        expect(navigate).toHaveBeenCalledTimes(1)
+        const [to, options] = navigate.mock.calls[0] as [string, { state?: Record<string, unknown> }]
+        expect(to).not.toContain('old-chat')
+        expect(options?.state?.hermesSessionVisit).toMatchObject({
+          scope: { ownerRoute: { connectionId: LOCAL_CONNECTION_ID, mode: 'local', profile: 'work' } },
+          sessionId: 'old-chat'
+        })
+      } else {
+        expect($sessionTiles.get()).toHaveLength(0)
+        expect(navigate).not.toHaveBeenCalled()
+      }
+
+      expect(window.history.state).toBeNull()
+      expect($selectedStoredSessionId.get()).toBe('main-chat')
+      expect($composerDraft.get()).toBe(draft)
+
+      if (scenario === 'wrong profile' || scenario === 'not the admitting document') {
+        expect(fetch).not.toHaveBeenCalled()
+      } else {
+        expect(fetch).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/api/webapp/web-push/open', search: '?profile=work' }),
+          expect.objectContaining({ redirect: 'error', credentials: 'same-origin' }))
+      }
+    } finally {
+      port1.close()
+      port2.close()
+      unmount()
+    }
+  }
+)

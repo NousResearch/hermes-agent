@@ -2,6 +2,7 @@
 import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { recordSessionAttachment } from '@/api/session-attachment'
 import { reasoningEffortPending } from '@/app/chat/session-view'
 import type { ClientSessionState } from '@/app/types'
 import type * as HermesModule from '@/hermes'
@@ -26,6 +27,7 @@ import {
   clearSingleFlightSessionResumeState,
   singleFlightSessionResume
 } from '../../session/hooks/use-prompt-actions/single-flight-resume'
+import { invalidatePersistedDisplayTranscriptAuthority } from '../../session/hooks/use-session-actions/transcript-provenance'
 
 import { useSessionTileDelegate } from './use-session-tile-delegate'
 
@@ -77,7 +79,7 @@ function renderTile(
     updateSessionState?: ReturnType<typeof vi.fn>
   } = {}
 ) {
-  renderHook(() =>
+  return renderHook(() =>
     useSessionTileDelegate({
       archiveSession: vi.fn(async () => undefined),
       branchLoadedSession: (options.branchLoadedSession ?? vi.fn(async () => false)) as never,
@@ -104,6 +106,37 @@ describe('useSessionTileDelegate resumeTile', () => {
     setSessions([])
   })
 
+  it('does not treat a foreign cached transcript as recovery from a failed scoped read', async () => {
+    const runtimeId = 'shared-root'
+    const storedSessionId = 'beta-tip'
+    const ownerRoute = { connectionId: 'local', profile: 'beta' }
+    const snapshot = { session_id: runtimeId, info: { stored_session_id: runtimeId }, messages: [] }
+
+    recordSessionAttachment(snapshot, { ...ownerRoute, runtimeId, isCurrent: () => true })
+    vi.mocked(requestGatewayForAgent).mockResolvedValueOnce(snapshot as never)
+    vi.mocked(getLatestSessionMessages).mockRejectedValueOnce(new Error('page unavailable'))
+    $sessionTiles.set([{ ownerRoute, storedSessionId }])
+
+    const foreign = {
+      ...createClientSessionState(runtimeId),
+      transcriptOwner: { connectionId: 'local', profile: 'alpha' },
+      messages: [{ id: 'alpha-row', role: 'user', parts: [textPart('synthetic alpha')] }]
+    }
+
+    const updateSessionState = vi.fn()
+    renderTile(vi.fn(), {
+      sessionStateByRuntimeIdRef: { current: new Map([[runtimeId, foreign]]) },
+      updateSessionState
+    })
+
+    try {
+      await expect(sessionTileDelegate()!.resumeTile(storedSessionId)).rejects.toThrow('Could not load the session transcript')
+      expect(updateSessionState).not.toHaveBeenCalled()
+    } finally {
+      $sessionTiles.set([])
+    }
+  })
+
   it('carries the owning profile into a cold tile resume so it cannot fork profiles', async () => {
     // A tile opens a session owned by another profile. Resuming without the
     // profile lets the gateway fall back to the launch-profile DB and clone the
@@ -121,7 +154,7 @@ describe('useSessionTileDelegate resumeTile', () => {
     const runtimeId = await sessionTileDelegate()!.resumeTile('stored-x')
 
     expect(runtimeId).toBe('runtime-1')
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-x', 'ai-engineer')
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-x', 'ai-engineer', expect.objectContaining({ verifyResolvedSession: true, readOwner: expect.anything() }))
     expect(requestGatewayForProfile).toHaveBeenCalledWith(
       'ai-engineer',
       'session.resume',
@@ -203,7 +236,7 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-remote', {
       connectionId: 'barry',
       profile: 'backend-oxcoder'
-    })
+    }, expect.objectContaining({ verifyResolvedSession: true, readOwner: expect.anything() }))
     expect(requestGatewayForAgent).toHaveBeenCalledWith('barry', 'oxcoder', 'session.resume', {
       session_id: 'stored-remote',
       cols: 96,
@@ -211,6 +244,92 @@ describe('useSessionTileDelegate resumeTile', () => {
       profile: 'backend-oxcoder'
     })
     expect(ambientRequest).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('keeps live state received before REST returns (first stored binding: %s)', async firstBinding => {
+    const id = 'stored-barrier'
+    const states = { current: new Map([[id, createClientSessionState(firstBinding ? null : id)]]) }
+
+    const update = vi.fn((runtimeId: string, apply: (state: ClientSessionState) => ClientSessionState) => {
+      const next = apply(states.current.get(runtimeId) ?? createClientSessionState(id))
+      states.current.set(runtimeId, next)
+
+      return next
+    })
+
+    const attach = Promise.withResolvers<Awaited<ReturnType<typeof requestGatewayForProfile>>>()
+    const page = Promise.withResolvers<Awaited<ReturnType<typeof getLatestSessionMessages>>>()
+
+    setSessions([row({ id })])
+    vi.mocked(requestGatewayForProfile).mockReturnValueOnce(attach.promise)
+    vi.mocked(getLatestSessionMessages).mockReturnValueOnce(page.promise)
+    const { rerender } = renderTile(vi.fn(), { sessionStateByRuntimeIdRef: states, updateSessionState: update })
+
+    const resume = sessionTileDelegate()!.resumeTile(id)
+
+    await vi.waitFor(() => expect(requestGatewayForProfile).toHaveBeenCalled())
+    expect(getLatestSessionMessages).not.toHaveBeenCalled()
+    attach.resolve({ session_id: id, resumed: id, messages_omitted: true, messages: [], running: true } as never)
+    await vi.waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledOnce())
+
+    const newer = createClientSessionState(id, [
+      { id: 'assistant-live-complete', role: 'assistant', rowId: 3, parts: [textPart('latest answer')] }
+    ])
+
+    const liveState = firstBinding ? invalidatePersistedDisplayTranscriptAuthority(newer) : newer
+    states.current.set(id, { ...liveState, busy: false, model: 'live-model' })
+    rerender()
+    page.resolve({ session_id: id, messages: [
+      { role: 'user', content: 'earlier prompt', timestamp: 1, row_id: 1 },
+      { role: 'assistant', content: 'committed reply', timestamp: 2, row_id: 2 }
+    ] })
+    await expect(resume).resolves.toBe(id)
+    expect(states.current.get(id)).toMatchObject({ busy: false, model: 'live-model' })
+    expect(states.current.get(id)?.messages.map(message => message.rowId)).toEqual([1, 2, 3])
+  })
+
+  it.each(['reconnect', 'profile switch', 'lineage changed', 'close'])('discards a pending cold page on %s', async mode => {
+    const id = 'stored-obsolete'
+    const tile = { storedSessionId: id, ownerProfile: 'default' }
+    const page = Promise.withResolvers<Awaited<ReturnType<typeof getLatestSessionMessages>>>()
+    const updateSessionState = vi.fn()
+    const states = { current: new Map([[id, createClientSessionState(id)]]) }
+
+    setSessions([row({ id })])
+    $sessionTiles.set([tile] as never)
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      session_id: id, resumed: id, messages_omitted: true, messages: []
+    } as never)
+    vi.mocked(getLatestSessionMessages).mockReturnValueOnce(page.promise)
+    renderTile(vi.fn(), { sessionStateByRuntimeIdRef: states, updateSessionState })
+
+    try {
+      const delegate = sessionTileDelegate()!
+      const resume = delegate.resumeTile(id)
+
+      await vi.waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledOnce())
+
+      if (mode === 'reconnect') { delegate.invalidateRuntimeBindings?.() }
+
+      if (mode === 'profile switch') { $sessionTiles.set([{ ...tile, ownerProfile: 'other' }] as never) }
+
+      if (mode === 'lineage changed') {
+        states.current.set(id, invalidatePersistedDisplayTranscriptAuthority(states.current.get(id)!))
+      }
+
+      if (mode === 'close') { $sessionTiles.set([]) }
+      page.resolve({ session_id: id, messages: [{ role: 'assistant', content: 'obsolete answer', timestamp: 1 }] })
+
+      if (mode === 'close') {
+        await expect(resume).resolves.toBe(id)
+      } else {
+        await expect(resume).rejects.toThrow('Session binding changed')
+      }
+
+      expect(updateSessionState).not.toHaveBeenCalled()
+    } finally {
+      $sessionTiles.set([])
+    }
   })
 
   it('reuses a warm binding that still carries a transcript', async () => {

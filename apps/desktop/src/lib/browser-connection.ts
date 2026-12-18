@@ -9,6 +9,7 @@ import type {
 } from '@/global'
 import { confirmCloudMachineAwake, reachCloudMachine } from '@/lib/browser-cloud-open'
 import { WEBAPP_LAUNCH_REQUIRED, webappSignInRequired } from '@/lib/browser-launch-session'
+import { PUSH_INSTALLATION_HEADER, pushInstallation } from '@/lib/browser-push-installation'
 import { signInSavedConnection, signOutSavedConnection } from '@/lib/browser-saved-connection-oauth'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
 import { createServedProfiles, SERVED_SET_READ_TIMEOUT_MS, UnservedProfileError } from '@/lib/browser-served-profiles'
@@ -472,8 +473,11 @@ export function createBrowserConnectionBridge({
             }
       }
 
+      const installation = bootstrap.authRequired ? pushInstallation(bootstrap.basePath) : undefined
+
       const response = await fetch(endpointUrl('/auth/logout', bootstrap.basePath), {
         credentials: 'same-origin',
+        headers: installation ? { [PUSH_INSTALLATION_HEADER]: installation } : undefined,
         method: 'POST'
       })
 

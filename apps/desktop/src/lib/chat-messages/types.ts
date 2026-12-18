@@ -146,9 +146,15 @@ export type ChatMessage = {
   contentRefused?: { notice?: string }
   /** The original prompt behind a failed-turn notice, offered for inline resend. */
   failedTurnRetry?: FailedTurnRetry
+  /** Presentation marker for a materialized cron report. The stored role is still user. */
+  cronReport?: true
 }
 
 export type GatewayEventPayload = {
+  cron_report?: { id: string; row_id: number; content: string; timestamp: number }
+  web_push?: boolean
+  outcome?: string
+  response_ready_managed?: boolean
   /** Unix seconds supplied by tests/newer gateways; the desktop falls back to
    * its local receipt clock when older gateways omit it. */
   timestamp?: number

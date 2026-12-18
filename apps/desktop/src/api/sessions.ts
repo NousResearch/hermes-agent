@@ -1,5 +1,8 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import {
   pageHonorsLatestOrder,
@@ -25,12 +28,13 @@ import {
 import {
   ambientOwnerConnectionId,
   capabilityScoped,
-  connectionScoped,
   getApiRequestConnection,
   getApiRequestProfile,
   hermesApi,
+  hermesApiAs,
   type ProfileScope,
   profileScoped,
+  type ResolvedOwner,
   sessionMutationOwnerPin,
   sessionReadOwnerPin
 } from './client'
@@ -681,30 +685,49 @@ export function getSession(id: string, profile?: ProfileScope): Promise<SessionI
   })
 }
 
-// Reads another profile's transcript. For a remote profile Electron reroutes
-// this GET to the remote backend (which serves its own state.db); for a local
-// profile the primary opens that profile's state.db via ?profile=. Omit for
-// the current/default profile.
-export function getSessionMessages(
+/** Snapshot the transcript route before attach or a multi-page read. Null
+ * on native means the named legacy profile route, not the renderer's next
+ * registry selection. Browser reads must explicitly name the local origin. */
+interface SessionReadOwner extends ResolvedOwner {
+  tailConnectionId?: string
+  tailProfile: string
+}
+
+export function captureSessionReadOwner(id: string, profile?: ProfileScope): SessionReadOwner {
+  const scope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
+
+  const connectionId = typeof profile === 'object' && profile?.connectionId === null
+    ? null
+    : scope.connectionId ?? getApiRequestConnection() ?? (isBrowserHostedDesktop() ? LOCAL_CONNECTION_ID : null)
+
+  return {
+    connectionId,
+    // An unnamed profile selects the captured backend's serving profile.
+    profile: scope.profile ?? null,
+    tailConnectionId: connectionId ?? (ambientOwnerConnectionId() === LOCAL_CONNECTION_ID ? LOCAL_CONNECTION_ID : undefined),
+    tailProfile: getApiRequestProfile() || 'default'
+  }
+}
+
+type SessionMessagePage = {
+  beforeCursor?: string
+  limit?: number
+  offset?: number
+  order?: 'latest' | 'oldest'
+  includeCompacted?: boolean
+  toolPreviewChars?: number
+}
+
+function readSessionMessages(
   id: string,
-  profile?: ProfileScope,
-  page: {
-    beforeCursor?: string
-    limit?: number
-    offset?: number
-    order?: 'latest' | 'oldest'
-    includeCompacted?: boolean
-    toolPreviewChars?: number
-  } = {},
+  owner: ResolvedOwner,
+  page: SessionMessagePage = {},
   options: { passive?: boolean } = {}
 ): Promise<SessionMessagesResponse> {
   const query = new URLSearchParams()
 
-  // Owner connection pin (#125372) — see getSession.
-  const sessionScope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
-
-  if (sessionScope.profile) {
-    query.set('profile', sessionScope.profile)
+  if (owner.profile) {
+    query.set('profile', owner.profile)
   }
 
   if (page.limit !== undefined) {
@@ -733,11 +756,21 @@ export function getSessionMessages(
 
   const suffix = query.size ? `?${query.toString()}` : ''
 
-  return hermesApi<SessionMessagesResponse>({
-    ...sessionScope,
+  // Keep the existing background priority for transcript reads.
+  return hermesApiAs<SessionMessagesResponse>({ connectionId: owner.connectionId, profile: null }, {
+    ...(owner.profile ? { profile: owner.profile } : {}),
     path: `/api/sessions/${encodeURIComponent(id)}/messages${suffix}`,
     ...(options.passive ? { passive: true } : {})
   })
+}
+
+export function getSessionMessages(
+  id: string,
+  profile?: ProfileScope,
+  page: SessionMessagePage = {},
+  options: { passive?: boolean } = {}
+): Promise<SessionMessagesResponse> {
+  return readSessionMessages(id, captureSessionReadOwner(id, profile), page, options)
 }
 
 /**
@@ -845,21 +878,27 @@ export function getLatestSessionMessages(
      *  seed is adopted ONCE; consumer-started reads never settle into a cache. */
     handoff?: 'consume' | 'seed'
     passive?: boolean
+    readOwner?: SessionReadOwner
     tailCapture?: TranscriptTailCaptureSink
+    verifyResolvedSession?: boolean
   } = {}
 ): Promise<SessionMessagesResponse> {
   // Key pagination by the effective request owner, not the caller's spelling
   // (ambient, profile string, or explicit pin). Otherwise refreshes create
   // duplicate tail entries and "Show earlier" cannot resolve the loaded tail.
   // Capture before awaiting: the active gateway may change during the read.
-  const route = { ...connectionScoped(), ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
-  // Only the lookup key is normalized — backfill replays `route` verbatim.
-  const ambientConnectionId = route.connectionId || ambientOwnerConnectionId()
-  const ambientProfile = getApiRequestProfile() || 'default'
-  const { tailCapture, ...requestOptions } = options
-  const coalesce = !tailCapture
-  const effectiveConnectionId = route.connectionId || ambientConnectionId || ''
-  const effectiveProfile = route.profile || getApiRequestProfile() || 'default'
+  const owner = options.readOwner ?? captureSessionReadOwner(id, profile)
+  const expectedProfile = owner.profile || owner.tailProfile
+
+  const route = {
+    connectionId: owner.connectionId,
+    profile: options.verifyResolvedSession ? expectedProfile : owner.profile
+  }
+
+  const { tailCapture, verifyResolvedSession: _verify, readOwner: _readOwner, ...requestOptions } = options
+  const coalesce = !tailCapture && !options.verifyResolvedSession && !options.readOwner
+  const effectiveConnectionId = route.connectionId || owner.tailConnectionId || ''
+  const effectiveProfile = route.profile || owner.tailProfile
   const handoff = options.handoff
   // Only speculative click/resume reads coalesce. Normal reads must stay
   // independent: overlapping refreshes at the same owner each tail-capture
@@ -872,23 +911,22 @@ export function getLatestSessionMessages(
   const recordResolvedPage = (authoritativePage: SessionMessagesResponse) => {
     // A backend that predates the `profile` field cannot name itself; its
     // untagged read landed on the ambient profile.
-    const owner = {
-      ...route,
-      connectionId: ambientConnectionId,
-      profile: route.profile || authoritativePage.profile || ambientProfile
+    const paginationOwner = {
+      connectionId: owner.tailConnectionId,
+      profile: route.profile || authoritativePage.profile || owner.tailProfile
     }
 
     if (tailCapture) {
-      tailCapture.capture(id, authoritativePage, route, owner)
+      tailCapture.capture(id, authoritativePage, route, paginationOwner)
 
       if (authoritativePage.session_id && authoritativePage.session_id !== id) {
-        tailCapture.capture(authoritativePage.session_id, authoritativePage, route, owner)
+        tailCapture.capture(authoritativePage.session_id, authoritativePage, route, paginationOwner)
       }
     } else {
-      recordTranscriptTail(id, authoritativePage, route, owner)
+      recordTranscriptTail(id, authoritativePage, route, paginationOwner)
 
       if (authoritativePage.session_id && authoritativePage.session_id !== id) {
-        recordTranscriptTail(authoritativePage.session_id, authoritativePage, route, owner)
+        recordTranscriptTail(authoritativePage.session_id, authoritativePage, route, paginationOwner)
       }
     }
 
@@ -923,9 +961,9 @@ export function getLatestSessionMessages(
   // includeCompacted: durable display history must include rows preserved by
   // in-place compaction (active=0, compacted=1); without them the transcript
   // silently ends at the compaction boundary and earlier turns are unreachable.
-  const request = getSessionMessages(
+  const request = readSessionMessages(
     id,
-    profile,
+    route,
     {
       limit: LATEST_SESSION_MESSAGES_LIMIT,
       order: 'latest',
@@ -934,6 +972,10 @@ export function getLatestSessionMessages(
     },
     requestOptions
   ).then(async page => {
+    if (options.verifyResolvedSession && page.profile && page.profile !== route.profile) {
+      throw new Error('Transcript page belongs to a different profile')
+    }
+
     // Order-echo guard. A backend built before the `order` param silently drops
     // it (FastAPI ignores unknown query params) and serves the OLDEST page
     // while still answering with a `pagination` object — so a full page looked
@@ -944,7 +986,35 @@ export function getLatestSessionMessages(
     // is the one paging contract both backend generations honour.
     const authoritativePage = pageHonorsLatestOrder(page)
       ? page
-      : await completeTranscriptForOrderlessBackend(id, profile, page, requestOptions)
+      : await completeTranscriptForOrderlessBackend(id, route, page, requestOptions)
+
+    if (options.verifyResolvedSession && authoritativePage.profile && authoritativePage.profile !== route.profile) {
+      throw new Error('Transcript page belongs to a different profile')
+    }
+
+    // Canonical attach can bind the logical root while REST resolves a physical
+    // segment. The scoped timeline uses the same storage resolver as /messages
+    // and checks ownership of the exact requested and resolved rows.
+    if (options.verifyResolvedSession && authoritativePage.session_id !== id) {
+      const query = new URLSearchParams({ limit: '1', profile: expectedProfile })
+
+      const resolved = await hermesApiAs<Pick<SessionMessagesResponse, 'profile' | 'session_id'>>(
+        { connectionId: route.connectionId, profile: null },
+        {
+          profile: expectedProfile,
+          path: `/api/sessions/${encodeURIComponent(id)}/timeline?${query}`,
+          ...(options.passive ? { passive: true } : {})
+        }
+      )
+
+      if (
+        !authoritativePage.session_id ||
+        resolved.session_id !== authoritativePage.session_id ||
+        resolved.profile !== route.profile
+      ) {
+        throw new Error('Transcript page does not match the resolved session')
+      }
+    }
 
     // Record the tail (and arm "Show earlier") under both the requested and
     // resolved id; callers hold either. A cached adoption re-records too.
@@ -1002,7 +1072,7 @@ export function getLatestSessionMessages(
  */
 async function completeTranscriptForOrderlessBackend(
   id: string,
-  profile: ProfileScope | undefined,
+  owner: ResolvedOwner,
   page: SessionMessagesResponse,
   options: { passive?: boolean }
 ): Promise<SessionMessagesResponse> {
@@ -1012,7 +1082,14 @@ async function completeTranscriptForOrderlessBackend(
     return complete
   }
 
-  return { ...complete, messages: (await getAllSessionMessages(id, profile, options)).messages }
+  const transcript = await readAllSessionMessages(id, owner, options)
+
+  if (transcript.session_id !== page.session_id ||
+      (page.profile && transcript.profile && transcript.profile !== page.profile)) {
+    throw new Error('Transcript page identity changed while reading the full history')
+  }
+
+  return transcript
 }
 
 /**
@@ -1089,22 +1166,30 @@ export class TranscriptTooLargeError extends Error {
   }
 }
 
-export async function getAllSessionMessages(
+export function getAllSessionMessages(
   id: string,
   profile?: ProfileScope,
   options: { maxJsonChars?: number; passive?: boolean } = {}
+): Promise<SessionMessagesResponse> {
+  return readAllSessionMessages(id, captureSessionReadOwner(id, profile), options)
+}
+
+async function readAllSessionMessages(
+  id: string,
+  owner: ResolvedOwner,
+  options: { maxJsonChars?: number; passive?: boolean }
 ): Promise<SessionMessagesResponse> {
   const messages: SessionMessage[] = []
   const pageSize = 500
   const maxJsonChars = options.maxJsonChars ?? 32_000_000
   let jsonChars = 0
   let offset = 0
-  let resolvedSessionId = id
+  let identity: Pick<SessionMessagesResponse, 'session_id' | 'profile'> | undefined
 
   while (true) {
-    const page = await getSessionMessages(
+    const page = await readSessionMessages(
       id,
-      profile,
+      owner,
       {
         limit: pageSize,
         offset,
@@ -1114,7 +1199,12 @@ export async function getAllSessionMessages(
       { passive: options.passive }
     )
 
-    resolvedSessionId = page.session_id
+    if (!page.session_id || (identity &&
+        (identity.session_id !== page.session_id || identity.profile !== page.profile))) {
+      throw new Error('Transcript page identity changed during pagination')
+    }
+
+    identity ??= { session_id: page.session_id, ...(page.profile ? { profile: page.profile } : {}) }
     jsonChars += (JSON.stringify(page.messages) ?? '').length
 
     if (jsonChars > maxJsonChars) {
@@ -1131,7 +1221,7 @@ export async function getAllSessionMessages(
     offset += page.messages.length
   }
 
-  return { session_id: resolvedSessionId, messages }
+  return { ...identity!, messages }
 }
 
 export function deleteSession(id: string, profile?: ProfileScope): Promise<{ ok: boolean }> {

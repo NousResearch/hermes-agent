@@ -26,6 +26,7 @@ from ..gateway.hosted_rooms import (
     HostedRoomRepository,
 )
 from ..gateway.routing import RoutingRepository
+from ..gateway.web_push import WebPushRepository
 from ..housekeeping.maintenance import SessionMaintenance
 from ..housekeeping.profile_identity import ProfileIdentityRepository
 from ..housekeeping.state_meta import StateMetaRepository
@@ -59,6 +60,7 @@ class PersistenceStore(Protocol):
     bindings: SessionBindingRepository
     coordination: CoordinationRepository
     routing: RoutingRepository
+    web_push: WebPushRepository
     hosted_rooms: HostedRoomRepository
     hosted_room_peers: HostedRoomPeerRepository
     hosted_room_replicas: HostedRoomReplicaRepository

@@ -162,7 +162,8 @@ def _ticket_principal(request: Request) -> tuple[dict, str | None]:
 def mint_socket_ticket(identity: dict, socket: str, *, session_token: str | None = None,
                        sign_in: str | None = None, profile_home: str | None = None,
                        plugin: str | None = None, remote_profile: str | None = None,
-                       connection_id: str | None = None, portal_token: str | None = None) -> str:
+                       connection_id: str | None = None, portal_token: str | None = None,
+                       push_device: str | None = None) -> str:
     """A one-use ticket that opens only *socket* (``web_session_sockets.GATEWAY_SOCKET``,
     ``HOST_TERMINAL_SOCKET``, ``PLUGIN_SOCKET``, ``RELAY_SOCKET`` or one of ``AUDIO_SOCKETS``) as
     *identity*. Minted with *session_token*, or by a login whose sign-in binding was checked against
@@ -193,6 +194,8 @@ def mint_socket_ticket(identity: dict, socket: str, *, session_token: str | None
         extra["connection_id"] = connection_id
     if portal_token:
         extra["portal_token"] = portal_token
+    if push_device is not None:
+        extra["push_device"] = push_device
     return mint_ticket(user_id=identity["user_id"], provider=identity["provider"],
                        issuer=identity.get("issuer", ""), extra=extra)
 
@@ -212,9 +215,17 @@ def _socket_ticket_response(request: Request, identity: dict, socket: str, sessi
     from hermes_cli.dashboard_auth.ws_tickets import TTL_SECONDS
     from hermes_cli.webapp_sign_in import sign_in_of
 
-    ticket = mint_socket_ticket(identity, socket, session_token=session_token, sign_in=sign_in_of(request),
+    sign_in = sign_in_of(request)
+    push_device = None
+    if socket == GATEWAY_SOCKET and sign_in:
+        from gateway.web_push.delivery import installation_digest
+        values = request.headers.getlist("x-hermes-push-installation")
+        if len(values) == 1:
+            push_device = installation_digest(values[0])
+    ticket = mint_socket_ticket(identity, socket, session_token=session_token, sign_in=sign_in,
                                 profile_home=profile_home, plugin=plugin, remote_profile=remote_profile,
-                                connection_id=connection_id, portal_token=_relay_portal_token(request, socket))
+                                connection_id=connection_id, portal_token=_relay_portal_token(request, socket),
+                                push_device=push_device)
     payload: dict[str, object] = {"ticket": ticket, "ttl_seconds": TTL_SECONDS}
     if plugin is not None:
         payload["plugin"] = plugin

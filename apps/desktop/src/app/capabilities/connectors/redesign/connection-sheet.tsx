@@ -10,6 +10,7 @@ import { useRootAttribute } from '@/lib/root-attribute'
 import { notify, readableError } from '@/store/notifications'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
+import { ConnectorStarters } from '../connector-starters'
 import { $accountOperations, type AccountOperation, accountOperationFor, retryable } from '../data/account-operations'
 import { accountName, memberRevision } from '../data/join'
 import type { WriteOutcome } from '../data/mutations'
@@ -341,6 +342,8 @@ export function ConnectionSheet({
                 plugin={card.plugin}
                 togglePending={togglePending}
               />
+
+              <ConnectorStarters card={card} className="rounded-lg border border-(--ui-stroke-tertiary) px-4 py-3" profile={profile} />
 
               <AccountSection
                 accounts={accounts}

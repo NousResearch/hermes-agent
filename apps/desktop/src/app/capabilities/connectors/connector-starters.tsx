@@ -27,7 +27,15 @@ export function connectorStarters(card: ConnectorCardModel, profile: ProfileScop
   }
 }
 
-export function ConnectorStarters({ card, profile }: { card: ConnectorCardModel; profile: ProfileScope }) {
+export function ConnectorStarters({
+  card,
+  className = 'border-t border-(--ui-stroke-tertiary) px-5 py-3',
+  profile
+}: {
+  card: ConnectorCardModel
+  className?: string
+  profile: ProfileScope
+}) {
   const starters = connectorStarters(card, profile)
 
   if (!starters.prompts.length) {
@@ -35,7 +43,7 @@ export function ConnectorStarters({ card, profile }: { card: ConnectorCardModel;
   }
 
   return (
-    <div className="border-t border-(--ui-stroke-tertiary) px-5 py-3" data-connector-starters="">
+    <div className={className} data-connector-starters="">
       <CatalogStarterSection name={card.name} starters={starters} />
     </div>
   )

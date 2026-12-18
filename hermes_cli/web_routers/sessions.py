@@ -241,30 +241,51 @@ def _with_db(profile: Optional[str], fn: Callable, *, read_only: bool):
     return _with_session_maintenance(profile, run)
 
 
-_DISPLAY_INDEX_HEALS: dict[tuple[str, str], threading.Lock] = {}
+# One background backfill at a time, never on a request: a damaged segment's first read is served by
+# the unindexed path and only queues its heal; the segments queued or running now (no repeat queueing).
+_DISPLAY_INDEX_HEALER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="display-index-heal")
+_DISPLAY_INDEX_HEALS: set[tuple[str, str]] = set()
+_DISPLAY_INDEX_HEALS_MUTEX = threading.Lock()
 
 
-def _heal_display_index(profile: Optional[str], segment: str) -> None:
-    """Backfill *segment*'s missing display slots once (``ensure_display_index``, the write the gateway's
-    ``session.transcript`` makes), so its pages stop scanning the whole session: on this process's writer
-    when it owns the home, else under the offline maintenance lock; a home another process owns is left to
-    it. Concurrent reads of one segment wait for one backfill (the rest find it complete)."""
-    from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance, held_by_this_process
+def _heal_display_index(owner_store, profile: Optional[str], home: Path, segment: str) -> None:
+    """Backfill *segment*'s missing display slots (``ensure_display_index``, the write the gateway's
+    ``session.transcript`` makes) so its pages stop scanning the whole session: on the live owner's own
+    store when a composed gateway serves the home (as ``owner-backfill``), else under this heal's own
+    maintenance reservation, held for the whole write. A home held by anyone else (another process, or
+    another thread's reservation here) is skipped; any failure only leaves the unindexed path in place."""
+    from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
+    try:
+        if owner_store is not None:
+            owner_store.messages.ensure_display_index(segment)
+            return
+        with exclusive_maintenance([home]):
+            with _profile_store(profile, read_only=False) as store:
+                store.messages.ensure_display_index(segment)
+    except OwnershipConflict:
+        pass  # held elsewhere: pages read the unindexed path until that holder backfills it
+    except (PersistenceError, OSError, sqlite3.Error):  # contention, an unreadable lock: the next open retries
+        _log.debug("display index backfill of %s skipped", segment, exc_info=True)
+    finally:
+        with _DISPLAY_INDEX_HEALS_MUTEX:
+            _DISPLAY_INDEX_HEALS.discard((str(home), segment))
+
+
+def _queue_display_index_heal(request: Optional[Request], profile: Optional[str], segment: str) -> None:
+    """Queue *segment*'s backfill unless it is already queued; never raises into the read."""
     from hermes_cli.web_server_sessions import _session_db_path_for_profile
-
-    home = _session_db_path_for_profile(profile).parent
-
-    def heal():
-        with _profile_store(profile, read_only=False) as store:
-            store.messages.ensure_display_index(segment)
-    with _DISPLAY_INDEX_HEALS.setdefault((str(home), segment), threading.Lock()):
-        if held_by_this_process(home):
-            return heal()
-        try:
-            with exclusive_maintenance([home]):
-                heal()
-        except OwnershipConflict:
-            pass  # owned elsewhere: pages read the unindexed path until that owner backfills it
+    try:
+        home = _session_db_path_for_profile(profile).parent
+        owner_store = None if request is None else _owner_store_for(request, profile)
+    except (HTTPException, OSError):
+        _log.debug("display index backfill of %s not queued", segment, exc_info=True)
+        return
+    with _DISPLAY_INDEX_HEALS_MUTEX:
+        if (str(home), segment) in _DISPLAY_INDEX_HEALS:
+            return
+        _DISPLAY_INDEX_HEALS.add((str(home), segment))
+    # The request's profile scope travels with it: ``_profile_store(None)`` resolves through it.
+    _DISPLAY_INDEX_HEALER.submit(contextvars.copy_context().run, _heal_display_index, owner_store, profile, home, segment)
 
 
 # Transcript reads (a page, a prompt window, the timeline, one message) scale with the chat, not the
@@ -1021,20 +1042,20 @@ async def get_session_messages(
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
     include_compacted: bool = Query(False), inline_images: bool = Query(True),
     tool_preview_chars: _ToolPreviewChars = None,
-    before_cursor: Optional[str] = None):
+    before_cursor: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
     parsed_cursor = _parse_before_cursor(before_cursor, order=order, offset=offset, view=view)
 
-    def _read(store, heal=True):
+    def _read(store):
         sid = _resolve_session_id(store, session_id)
         if not sid:
             return None
         # Keep the logical owner in responses while reading its current transcript.
         sid, read_sid = _history_session_id(store, sid, _serving_profile(profile))
-        if heal and include_compacted and not store.messages.display_index_complete(read_sid):
-            return read_sid  # a segment missing display slots: backfill it, then read the index
+        if include_compacted and not store.messages.display_index_complete(read_sid):
+            _queue_display_index_heal(request, profile, read_sid)  # this read scans unindexed; the next pages the index
         # Always page (an omitted limit used to load whole transcripts). Explicit
         # pagination anchors at the start; the default view is the latest page.
         default_page = limit is None and parsed_cursor is None
@@ -1054,9 +1075,6 @@ async def get_session_messages(
 
     try:
         result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
-        if isinstance(result, str):
-            await _on_transcript_pool(_heal_display_index, profile, result)
-            result = await _on_transcript_pool(_with_db, profile, functools.partial(_read, heal=False), read_only=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     if result is None:

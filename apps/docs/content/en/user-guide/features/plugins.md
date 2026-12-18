@@ -492,7 +492,7 @@ you open, in any app, starts with a one-time notice naming each plugin that
 was updated (old → new commit), and each one that needs your review with the
 command to run. Both routes
 use the update security scan, and an unattended update never accepts a widened
-catalog pin or Git update (new tools, hooks, capabilities), new capabilities or a caution scan verdict on a Git update: those
+catalog pin or Git update (new tools, hooks, capabilities, required environment variables or MCP server launches), new capabilities or a caution scan verdict on a Git update: those
 wait for you to run the update yourself. (A catalog re-pin accepts a caution
 verdict, because a reviewer read that pin when it was admitted to the catalog.)
 Auto-update does not manage pinned, manual, drifted, or pip-distribution rows,
@@ -637,10 +637,27 @@ granted, `hermes plugins update` surfaces the additions and asks again. New
 capabilities stay off until you consent — a plugin update can never silently
 widen its access. Catalog re-pins go one step further: when the new pin adds
 tools, hooks, Python dependencies, host capabilities, a provider sign-in
-(`requires_auth`), a new or changed OAuth client (`oauth:`) or a Desktop UI half the installed version did not have, the CLI shows the delta and asks `y/N` before
+(`requires_auth`), a new or changed OAuth client (`oauth:`), a newly required
+environment variable (`requires_env`), a new or changed MCP server launch, or a Desktop UI half the installed version did not have, the CLI shows the delta and asks `y/N` before
 anything moves, and the Desktop / dashboard **Update** button opens the same
 confirmation. Declining (or a non-interactive session) leaves the plugin at
 the old pin.
+
+An MCP server launch is one line per server in a portable plugin's `mcp.json`:
+the command and arguments (or the remote URL), its working directory, the
+names of the environment variables or headers it sets, and whether it asks
+before writes (`trust: untrusted`). A new server, any change to that line, or a
+dropped `trust: untrusted` counts as new. Values are never shown, since they are
+often secrets, and the same manifest or `mcp.json` with its keys or lists
+in another order changes nothing.
+
+Unattended updates (auto-update, **Update all**, `/plugins update`) hold
+any of these changes for review, for tracked Git installs as well as catalog
+pins. Naming a tracked Git install (`hermes plugins update NAME`, or that
+plugin's own **Update** button) still applies the update, since you chose that
+source. It now names what the update added, for example
+`⚠ This update adds hooks: on_session_start`, and the Desktop/dashboard update
+result carries the same lines in `warnings`.
 
 **Non-interactive sessions fail closed:** installing or updating without a
 TTY completes the install, but declared capabilities are *not* granted. Run

@@ -25,6 +25,7 @@ from .plugin import Plugin
 from .tools import ToolError, ToolParams
 from .services import (
     LlmService,
+    ModelServices,
     NavigationDecision,
     OAuthError,
     OAuthResponse,
@@ -47,6 +48,7 @@ __all__ = [
     "HookContext",
     "LlmService",
     "ModelOutput",
+    "ModelServices",
     "NavigationDecision",
     "OAuthError",
     "OAuthResponse",

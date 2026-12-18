@@ -91,12 +91,15 @@ def save_plugin_setting(plugin_id: str, segments: tuple[str, ...], value: Any) -
 
 
 def _plugin_data_namespace(plugin_id: str, data_namespace: str) -> str:
-    """Return one Windows-safe directory component for plugin-owned data. Portable Agent Plugins already
-    receive this exact PLUGIN_DATA path; otherwise the fixed prefix avoids Windows reserved device names and
-    the digest prevents fold collisions."""
+    """Keep canonical native package IDs. Reserve the hashed namespace for unsafe or portable IDs."""
     candidate = data_namespace or plugin_id
     portable = data_namespace and candidate.startswith("agent-plugin-")
     if portable and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,191}", candidate):
+        return candidate
+    if (not data_namespace and not candidate.startswith("agent-plugin-")
+            and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", candidate)
+            and ".." not in candidate and not candidate.endswith(".")
+            and not re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", candidate.partition(".")[0])):
         return candidate
     return _portable_data_namespace(candidate)
 
@@ -136,11 +139,16 @@ class PluginState:
 
     def __init__(self, plugin_id: str, data_namespace: str = "") -> None:
         self._data_namespace = _plugin_data_namespace(plugin_id, data_namespace)
+        self._previous = _portable_data_namespace(plugin_id) if self._data_namespace == plugin_id and not data_namespace else None
 
     @property
     def data_dir(self) -> Path:
-        """Profile-scoped directory matching portable plugins' PLUGIN_DATA."""
-        return get_hermes_home() / "plugin-data" / self._data_namespace
+        """Follow an existing native installation before falling back to an SDK-only directory."""
+        root = get_hermes_home() / "plugin-data"
+        native = root / self._data_namespace
+        if self._previous and not native.exists() and (root / self._previous).is_dir():
+            return root / self._previous
+        return native
 
     @property
     def path(self) -> Path:

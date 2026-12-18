@@ -56,6 +56,25 @@ class LlmService(Protocol): ...
 LlmService.complete(messages: Sequence[Mapping[str, object]], *, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> str
 ```
 
+## ModelServices [#model-services]
+
+Storage for a model package. Resolve the directory inside each provider call.
+
+`from hermes_sdk import ModelServices`
+
+```python
+@dataclass(frozen=True, slots=True)
+class ModelServices: ...
+```
+
+### ModelServices.data_dir [#model-services-data-dir]
+
+The package's data directory under the active profile.
+
+```python
+ModelServices.data_dir: Path
+```
+
 ## NavigationDecision [#navigation-decision]
 
 A normalized navigation target or a refusal. Rule details accompany blocklist hits.
@@ -202,6 +221,20 @@ Plugin.provider(instance: Provider) -> None
 
 ```python
 Plugin.providers: tuple[Provider, ...]
+```
+
+### Plugin.model_provider [#plugin-model-provider]
+
+Build a model profile with package storage in a model-provider plugin.
+
+```python
+Plugin.model_provider(factory: ModelFactory) -> None
+```
+
+### Plugin.model_factories [#plugin-model-factories]
+
+```python
+Plugin.model_factories: tuple[ModelFactory, ...]
 ```
 
 ### Plugin.speech [#plugin-speech]
@@ -513,6 +546,14 @@ PolicyService.check_navigation(url: str) -> NavigationDecision
 
 See [`NavigationDecision`](./plugin.md#navigation-decision).
 
+### PolicyService.download_image [#policy-service-download-image]
+
+Cache a generated image using the host's redirect checks and 25 MiB limit.
+
+```python
+PolicyService.download_image(url: str) -> str
+```
+
 ### PolicyService.cache_path [#policy-service-cache-path]
 
 Translate an existing host cache path for the active terminal backend.
@@ -667,6 +708,14 @@ SettingsService.get(key: str, default: object = None) -> object
 SettingsService.set(key: str, value: object) -> None
 ```
 
+### SettingsService.provider [#settings-service-provider]
+
+Read one public setting of a media provider registered by this plugin.
+
+```python
+SettingsService.provider(family: str, name: str, key: str, default: object = None) -> object
+```
+
 ## SetupContext [#setup-context]
 
 Profile services available before this plugin receives calls.
@@ -749,6 +798,7 @@ These local type names describe callbacks and declarations. They are not imports
 ```python
 OutputHandler = Callable[[HookContext, ModelOutput], str | None]
 _F = TypeVar('_F', bound=Callable[..., object])
+ModelFactory = Callable[[ModelServices], 'ProviderProfile']
 SpeechFactory = Callable[[Services], 'TTSProvider | TranscriptionProvider']
 Setup = Callable[[SetupContext], Callable[[], None] | None]
 _Setup = TypeVar('_Setup', bound=Setup)

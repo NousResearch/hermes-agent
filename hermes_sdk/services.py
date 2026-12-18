@@ -3,7 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol, get_args
+from typing import Literal, Protocol, TypedDict, get_args
 
 MediaKind = Literal["audio", "images", "videos"]
 
@@ -45,6 +45,43 @@ class RedactionService(Protocol):
 
     def redact(self, text: str) -> str: ...
 
+    def redact_registered(self, text: str) -> str:
+        """Mask only exact values registered for redaction in this profile."""
+        ...
+
+
+class NavigationDecision(TypedDict):
+    """A normalized navigation target or a refusal. Rule details accompany blocklist hits."""
+
+    url: str | None
+    error: str | None
+    host: str | None
+    rule: str | None
+    source: str | None
+
+
+class PolicyService(Protocol):
+    """Ask the owning host about policy without reading its configuration."""
+
+    def version(self) -> str:
+        """The host release used for plugin compatibility checks."""
+        ...
+
+    def is_managed(self, key: str) -> bool:
+        """Would replacing this dotted setting affect an operator pin?"""
+        ...
+
+    def check_navigation(self, url: str) -> NavigationDecision:
+        """Check token patterns, metadata endpoints and site rules for local browsing.
+
+        This does not authorize server-side fetching or check redirect targets.
+        """
+        ...
+
+    def cache_path(self, path: str) -> str:
+        """Translate an existing host cache path for the active terminal backend."""
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class SessionService:
@@ -73,6 +110,7 @@ class Services:
     secrets: SecretsService
     llm: LlmService
     redaction: RedactionService
+    policy: PolicyService
     _directory: Callable[[], Path] = field(repr=False)
     _media: Callable[[MediaKind], Path] = field(repr=False)
     _has_provider: Callable[[str, str], bool] = field(repr=False)

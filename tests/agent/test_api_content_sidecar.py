@@ -611,6 +611,28 @@ class TestWireInvariant:
         replayed = _user_messages(_chat_requests(handler)[0])[0]["content"]
         assert replayed == history[0]["content"]
 
+    def test_return_to_cli_after_reloading_a_desktop_image_turn(self, wire_env):
+        from gateway.session_surface import arm_surface_turn, surface_turn_scope
+        from run_agent import AIAgent
+
+        make_agent, handler, db, sid = wire_env
+        agent = make_agent()
+        agent.run_conversation("Review this chart", conversation_history=[], task_id="t1")
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        with surface_turn_scope({"surface": "desktop"}), patch.object(AIAgent, "_model_supports_vision", return_value=True):
+            arm_surface_turn(agent)
+            agent.run_conversation([{"type": "text", "text": "Here it is"}, image],
+                                   conversation_history=conversation(db, sid), task_id="t2")
+
+        resumed = make_agent()
+        arm_surface_turn(resumed)
+        resumed.run_conversation("Explain", conversation_history=conversation(db, sid), task_id="t3")
+        request = _chat_requests(handler)[-1]
+        _, replayed, current = _user_messages(request)
+        assert "MEDIA:/absolute/path/to/file" in replayed["content"]
+        assert "interface: cli" in current["content"]
+        assert request["messages"][0] == _chat_requests(handler)[0]["messages"][0]
+
     @staticmethod
     def _stored_multimodal_turn(wire_env):
         from run_agent import AIAgent
@@ -733,24 +755,12 @@ class TestWireInvariant:
 
 
 # ---------------------------------------------------------------------------
-# Review fixes: re-anchoring, MoA, in-place compaction backfill, override
+# Sidecar edge cases: re-anchoring, in-place compaction backfill, override
 # guard, sanitize-divergence capture, max-iterations replay, replay cleanup
 # ---------------------------------------------------------------------------
 
 
-class TestPrologueMoaAndInPlaceBackfill:
-    def test_no_stamp_for_moa_turns(self):
-        """MoA appends per-call aggregated context to the API copy AFTER the
-        composition — a stamped sidecar would persist bytes that never match
-        the wire."""
-        agent = _FakeAgent()
-        with patch(
-            "hermes_cli.plugins.invoke_hook",
-            return_value=[{"context": "PLUGIN-CTX"}],
-        ):
-            ctx = _build(agent, moa_active=True)
-        assert "api_content" not in ctx.messages[ctx.current_turn_user_idx]
-
+class TestPrologueInPlaceBackfill:
     def test_inplace_compaction_backfills_sidecar_into_db(self):
         """In-place preflight compaction inserts the current-turn user row
         BEFORE the stamp (archive_and_compact), and the crash persist

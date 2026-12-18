@@ -358,7 +358,8 @@ def test_an_idle_custom_endpoint_shows_its_last_resolved_window_not_the_built_in
     import requests
     from agent import model_metadata
     from agent.context_compressor import ContextCompressor
-    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY, persist_usage_anchor
+    from agent.usage_anchor import persist_usage_anchor
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     from gateway.session_tui_reads import _idle_lookup
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
@@ -410,7 +411,8 @@ def test_a_custom_endpoint_listing_the_model_without_a_window_saves_no_built_in_
     reopened idle chat shows the token count alone."""
     from agent import model_metadata
     from agent.context_compressor import ContextCompressor
-    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY, persist_usage_anchor
+    from agent.usage_anchor import persist_usage_anchor
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     from gateway.session_tui_reads import _idle_lookup
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
@@ -441,7 +443,8 @@ def test_a_switch_to_an_endpoint_that_only_matches_the_catalog_saves_no_window(t
     primary restore) saves the first endpoint's confirmed window again."""
     from agent import model_metadata
     from agent.context_compressor import ContextCompressor
-    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY, persist_usage_anchor
+    from agent.usage_anchor import persist_usage_anchor
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     model, confirmed, guessing = 'gpt-6-sol', 'https://gateway.example/v1', 'https://other.example/v1'
@@ -482,7 +485,7 @@ def test_an_idle_named_provider_compares_its_saved_window_with_the_entry_url(tmp
     """A named custom provider routes to ``providers.<name>.base_url`` (the turn's own resolver), even where
     a model pick also wrote ``model.base_url``: editing only the entry's URL drops the old server's window,
     and the entry's URL (not the stale ``model.base_url``) keeps it."""
-    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     from gateway.session_tui_reads import _configured_url, _saved_window
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
@@ -509,7 +512,8 @@ def test_a_pinned_lookup_never_confirms_another_sessions_catalog_guess(tmp_path,
     choice, so the unpinned session still saves no window, even when the pin equals its guess."""
     from agent import model_metadata
     from agent.context_compressor import ContextCompressor
-    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY, persist_usage_anchor
+    from agent.usage_anchor import persist_usage_anchor
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     from gateway.session_tui_reads import _idle_lookup
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
@@ -539,7 +543,7 @@ def test_an_idle_named_provider_launched_on_its_own_url_keeps_that_endpoints_win
     """A named provider session created with an explicit ``base_url``: its turns call that launch URL (not the
     entry's) while ``model.base_url`` still names it, so the idle read keeps the window saved for it. Once the
     route moves off the launch URL, the entry's URL decides again."""
-    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     from gateway import session_policy, session_tui_reads
     from gateway.session_worker_construct import route_runtime
 

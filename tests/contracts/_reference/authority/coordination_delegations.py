@@ -32,10 +32,13 @@ from persistence.authority.coordination import (
     OwnerStamp,
     PendingCompletion,
     RecordedOwner,
+    cancelled_delegation_payload,
 )
 from persistence.authority.subagents import SubagentLimits, SubagentRecovery
 
+from ..workers.delegations import _claim_pending_delivery
 from ..workers.delegations import _dispatch_row
+from .coordination_subagents import _owed
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,13 @@ def _too_old(row: dict[str, Any], now: float) -> bool:
     return bool(age_basis) and (now - age_basis) > DELEGATION_REPLAY_MAX_AGE_SECONDS
 
 
+def _startup_candidate(row: dict[str, Any], now: float) -> bool:
+    claimed_at = row["delivery_claimed_at"]
+    held = row["delivery_claim"] is not None and claimed_at is not None and claimed_at >= now - DELEGATION_CLAIM_STALE_SECONDS
+    return (row["state"] not in _IN_FLIGHT and row["delivery_state"] == DeliveryState.PENDING
+            and row["event"] is not None and not (held and _too_old(row, now)))
+
+
 def _orphan_candidate(row: dict[str, Any], now: float) -> bool:
     """An orphaned completion: not in flight, its event pending delivery, stale, and unclaimed or holding a stale claim."""
     claimed_at = row["delivery_claimed_at"]
@@ -102,14 +112,13 @@ class DelegationLedger:
                    owner_pid=owner.pid, owner_birth=owner.started_at, task=stored_task, updated_at=time.time())
         self._ledger()[str(delegation_id)] = row
 
-    def _units_owed_a_resume(self) -> set[str]:
-        """The ``unit_id`` of every ``resumable`` or ``expired`` subagent record still owed its report."""
+    def _protected_resume_routes(self) -> set[str]:
         return {str(row["document"]["unit_id"]) for row in self._table("resumable_subagents").values()
-                if row["state"] in ("resumable", "expired") and row["document"].get("auto_promised")
-                and row["document"].get("auto_gave_up") is None and row["document"].get("unit_id") is not None}
+                if row["document"].get("unit_id") is not None
+                and (row["state"] == "claimed" or (row["state"] in ("resumable", "expired") and _owed(row)))}
 
     def prune_delegation_ledger(self) -> None:
-        ledger, keep = self._ledger(), self._units_owed_a_resume()
+        ledger, keep = self._ledger(), self._protected_resume_routes()
         cutoff = time.time() - DELEGATION_RETENTION_SECONDS
         for key in [key for key, row in ledger.items() if row["delivery_state"] == DeliveryState.DELIVERED and row["updated_at"] < cutoff and key not in keep]:
             del ledger[key]
@@ -124,16 +133,22 @@ class DelegationLedger:
             for row in pending[:len(pending) - DELEGATION_MAX_DURABLE_PENDING]:
                 del ledger[row["delegation_id"]]
 
-    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> None:
+    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
         if delivery not in COMPLETION_DELIVERIES:
             raise AuthorityRefusal("invalid_params", field="delivery")
         stored_event, stored_result = _json_value(event), _json_value(result)
         row = self._ledger().get(str(delegation_id))
-        if row is not None:
-            row.update(state=state, completed_at=completed_at, updated_at=time.time(), event=stored_event,
-                       result=stored_result, delivery_state=delivery)
+        if row is None:
+            return None
+        effective = DeliveryState(delivery)
+        if row["delivery_state"] == DeliveryState.DROPPED:
+            effective = DeliveryState.DROPPED
+            stored_event, stored_result = cancelled_delegation_payload(stored_event, stored_result)
+        row.update(state=state, completed_at=completed_at, updated_at=time.time(), event=stored_event,
+                   result=stored_result, delivery_state=effective)
+        return effective
 
-    def record_unit_child(self, *, delegation_id: DelegationId, entry: JsonValue) -> None:
+    def record_unit_child(self, *, delegation_id: DelegationId, entry: JsonValue) -> Optional[DeliveryState]:
         stored_entry = _json_value(entry)
         row = self._ledger().get(str(delegation_id))
         if row is None or row["state"] != "running":
@@ -143,6 +158,7 @@ class DelegationLedger:
         results = [r for r in partial.get("results") or [] if r.get("task_index") != index]
         results.append(stored_entry)
         row.update(result={"results": results, "partial": True}, updated_at=time.time())
+        return DeliveryState(row["delivery_state"])
 
     def _recover_subagents(self, recoveries: Sequence[SubagentRecovery], limits: Optional[SubagentLimits], now: float) -> None:
         raise NotImplementedError
@@ -155,20 +171,23 @@ class DelegationLedger:
             row = ledger.get(str(recovery.delegation_id))
             if row is None or row["state"] != recovery.expected_state or row["updated_at"] != recovery.expected_updated_at:
                 continue
+            effective = DeliveryState(recovery.delivery)
+            if row["delivery_state"] == DeliveryState.DROPPED:
+                effective = DeliveryState.DROPPED
+                event, result = cancelled_delegation_payload(event, result, recovery.cancelled_error)
             row.update(state="unknown", completed_at=recovery.completed_at, updated_at=now, event=event, result=result,
-                       delivery_state=recovery.delivery)
+                       delivery_state=effective)
             written += 1
         return written
 
     def take_replayable_completions(self) -> tuple[PendingCompletion, ...]:
         now = time.time()
-        rows = sorted((row for row in self._ledger().values() if row["state"] != "running"
-                       and row["delivery_state"] == DeliveryState.PENDING and row["event"] is not None), key=_replay_order)
+        rows = sorted((row for row in self._ledger().values() if _startup_candidate(row, now)), key=_replay_order)
         return self._offer(rows, now)
 
     def has_replayable_completions(self) -> bool:
-        return any(row["state"] != "running" and row["delivery_state"] == DeliveryState.PENDING and row["event"] is not None
-                   for row in self._ledger().values())
+        now = time.time()
+        return any(_startup_candidate(row, now) for row in self._ledger().values())
 
     def _offer(self, rows: list[dict[str, Any]], now: float) -> tuple[PendingCompletion, ...]:
         """The pending replay without the queue: a row past the replay age is dropped, the rest returned."""
@@ -230,12 +249,7 @@ class DelegationLedger:
         row = self._ledger().get(str(delegation_id))
         if row is None:
             return True
-        claimed_at = row["delivery_claimed_at"]
-        if row["delivery_state"] != DeliveryState.PENDING or not (
-                row["delivery_claim"] is None or (claimed_at is not None and claimed_at < now - DELEGATION_CLAIM_STALE_SECONDS)):
-            return False
-        row.update(delivery_claim=claim_id, delivery_claimed_at=now, delivery_attempts=row["delivery_attempts"] + 1, updated_at=now)
-        return True
+        return _claim_pending_delivery(row, claim_id, now)
 
     def release_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
         row = self._claimed(delegation_id, claim_id)

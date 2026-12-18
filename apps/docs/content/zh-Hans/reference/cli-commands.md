@@ -34,6 +34,8 @@ hermes [global-options] <command> [subcommand/options]
 | `--ignore-rules` | 跳过 `AGENTS.md`、`SOUL.md`、`.cursorrules`、memory（记忆）和预加载 skill 的自动注入。 |
 | `--tui` | 启动 [TUI](../user-guide/tui.md) 而非经典 CLI。等同于 `HERMES_TUI=1`。 |
 | `--dev` | 与 `--tui` 配合使用：通过 `tsx` 直接运行 TypeScript 源码而非预构建包（供 TUI 贡献者使用）。 |
+| `--native`, `--tui-native` | 与 `--tui` 配合使用：把对话保留在终端原生的回滚缓冲区中，而不是使用备用屏幕。此模式会关闭鼠标跟踪。设置 `display.tui_native: true` 可将其设为默认。 |
+| `--cpu-profile <path>` | 用 cProfile 分析本进程，退出时写出 `<path>`（pstats）和 `<path>.txt`（耗时最多的函数）。相对路径放在当前智能体的 `logs/profiles/` 下。分析在进程运行期间持续带来额外开销；与 `--tui` 一起使用时分析的是启动器，而不是 agent 后端。 |
 
 ## 顶级命令
 
@@ -56,6 +58,8 @@ hermes [global-options] <command> [subcommand/options]
 | `hermes webhook` | 管理用于事件驱动激活的动态 webhook 订阅。 |
 | `hermes hooks` | 检查、审批或删除 `config.yaml` 中声明的 shell 脚本 hook。 |
 | `hermes doctor` | 诊断配置和依赖问题。 |
+| `hermes verify` | 检测项目的构建/测试/启动配方并进行冒烟测试。先用 `hermes verify --detect-only --json` 查看检测到的配方（不运行任何命令），因为完整运行会执行项目自身的安装、构建、测试和启动命令。 |
+| `hermes worktree` | 审计并回收累积的 git worktree 和已合并分支（`list`、`prune`、`restore`）。 |
 | `hermes security audit` | 对 venv、plugin 依赖和固定 MCP 服务器进行按需供应链审计（OSV.dev）。 |
 | `hermes dump` | 可直接复制粘贴的设置摘要，用于支持/调试。 |
 | `hermes debug` | 调试工具——上传日志和系统信息以获取支持。 |
@@ -212,7 +216,7 @@ hermes gateway <subcommand>
 
 | 子命令 | 说明 |
 |------------|-------------|
-| `run` | 在前台运行 gateway。推荐用于 WSL、Docker 和 Termux。 |
+| `run` | 在前台运行 gateway。推荐用于 WSL、Docker 和 Termux。`--listen HOST:PORT` 仅为本次运行绑定 gateway 的 HTTP/WebSocket 监听地址（例如 `--listen 127.0.0.1:9119`），覆盖 `webapp.host`/`webapp.port`，不修改 `config.yaml`。 |
 | `start` | 启动已安装的 systemd/launchd 后台服务。 |
 | `stop` | 停止服务（或前台进程）。 |
 | `restart` | 重启服务。 |
@@ -366,7 +370,7 @@ hermes status [--all] [--deep]
 ## `hermes cron`
 
 ```bash
-hermes cron <list|create|edit|pause|resume|run|remove|status|tick>
+hermes cron <list|create|edit|pause|resume|run|cancel|remove|status|runs|incidents|notepad|doctor|tick>
 ```
 
 | 子命令 | 说明 |
@@ -375,10 +379,15 @@ hermes cron <list|create|edit|pause|resume|run|remove|status|tick>
 | `create` / `add` | 从 prompt 创建调度任务，可通过重复 `--skill` 附加一个或多个 skill。 |
 | `edit` | 更新任务的调度、prompt、名称、投递方式、重复次数或附加的 skill。支持 `--clear-skills`、`--add-skill` 和 `--remove-skill`。 |
 | `pause` | 暂停任务而不删除。 |
-| `resume` | 恢复已暂停的任务并计算下次未来运行时间。 |
-| `run` | 在下次调度器 tick 时触发任务。 |
+| `resume` | 恢复已暂停的任务并计算下次未来运行时间。要重新启用已经触发过的一次性任务，传入 `--at <ISO-8601 时间>` 或 `--run-now` 二者之一。 |
+| `run` | 立即运行任务并打印结果（`Ran now: succeeded` / `failed`），因此其副作用（消息、脚本、投递）会立刻发生。任务的常规调度不变。交给后台 worker 执行的任务会显示 `Running in background`，而不是结果。 |
+| `cancel <job_id>` | 停止任务正在进行的运行；其调度不受影响。`--reason` 为被取消的运行记录一条备注。 |
 | `remove` | 删除调度任务。 |
 | `status` | 检查 cron 调度器是否正在运行。 |
+| `runs [job_id]` | 显示持久化的执行记录，可按任务筛选。`--limit N`（1–500）。 |
+| `incidents [list\|ack <id>]` | 列出或确认持久化的 cron 失败事件。`--state` 按生命周期状态筛选。 |
+| `notepad <job_id> [list\|get\|set\|delete] [key] [value]` | 读写任务的持久记事本：跨运行保留的键值备注，会提供给该任务之后的运行（例如游标或最后处理的 ID）。不要在其中存放密钥。 |
+| `doctor` | 只读的健康检查：失败的运行、失败的投递、逾期或缺失的 `next_run_at`、缺失的脚本或工作目录。发现问题时以非零码退出。 |
 | `tick` | 运行到期任务一次后退出。 |
 
 ## `hermes kanban`
@@ -406,7 +415,9 @@ hermes kanban [--board <slug>] <action> [options]
 | `boards show` / `boards current` | 打印当前活跃看板的名称、数据库路径和任务数量。 |
 | `boards rename <slug> "<name>"` | 更改看板的显示名称。Slug 不可变。 |
 | `boards rm <slug>` | 归档（默认）或硬删除看板。`--delete` 跳过归档步骤。已归档看板移至 `boards/_archived/<slug>-<ts>/`。`default` 看板拒绝此操作。 |
-| `create "<title>"` | 在活跃看板上创建新任务。标志：`--body`、`--assignee`、`--parent`（可重复）、`--workspace scratch\|worktree\|dir:<path>`、`--tenant`、`--priority`、`--triage`、`--idempotency-key`、`--max-runtime`、`--max-retries`、`--skill`（可重复）。 |
+| `boards export [<slug>]` | 将看板导出为可移植的 `.tar.gz`（默认 `./<slug>.tar.gz`；`-o` 指定路径）。`--no-attachments` 跳过附件文件；`--include-logs` 包含每个任务的 worker 日志。 |
+| `boards import <archive>` | 将看板归档导入为一个**新**看板（绝不合并到现有看板）。`--as <slug>` 重命名；`--switch` 设为活跃看板。 |
+| `create "<title>"` | 在活跃看板上创建新任务。标志：`--body` 或 `--body-file <path>`（从文件读取开场内容，`-` 表示 stdin；与 `--body` 互斥）、`--assignee`、`--parent`（可重复）、`--workspace scratch\|worktree\|dir:<path>`、`--tenant`、`--priority`、`--triage`、`--idempotency-key`、`--max-runtime`、`--max-retries`、`--skill`（可重复）。 |
 | `list` / `ls` | 列出活跃看板上的任务。可用 `--mine`、`--assignee`、`--status`、`--tenant`、`--archived`、`--json` 过滤。 |
 | `show <id>` | 显示任务及其评论和事件。`--json` 用于机器输出。 |
 | `assign <id> <profile>` | 分配或重新分配。使用 `none` 取消分配。任务运行时拒绝此操作。 |
@@ -424,7 +435,9 @@ hermes kanban [--board <slug>] <action> [options]
 | `context <id>` | 打印 worker 将看到的完整上下文（标题 + 正文 + 父任务结果 + 评论）。 |
 | `specify <id>` / `specify --all` | 通过辅助 LLM 将 triage 列中的任务细化为具体规格（标题 + 包含目标、方案、验收标准的正文），然后将其提升到 `todo`。标志：`--tenant`（将 `--all` 限定到一个 tenant）、`--author`、`--json`。在 `config.yaml` 的 `auxiliary.triage_specifier` 下配置模型。 |
 | `decompose <id>` / `decompose --all` | 将 triage 列中的任务按描述拆分为子任务图，路由到专业智能体（编排器驱动路径）。当 LLM 判断任务不适合拆分时，回退到 specify 风格的单任务提升。与 `specify` 相同的标志。在 `config.yaml` 的 `auxiliary.kanban_decomposer` 下配置模型。当 `kanban.auto_decompose: true`（默认）时，每次调度器 tick 也会自动运行。参见 [自动与手动编排](../user-guide/features/kanban.md#auto-vs-manual-orchestration)。 |
-| `gc` | 删除已归档任务的 scratch 工作区。 |
+| `gc` | 清理已归档任务的工作区、旧事件和旧 worker 日志。 |
+| `repair` | 检查 `kanban.db` 完整性。只修复索引损坏：Hermes 先备份数据库再重建索引。其他损坏只会报告、不做改动（退出码 1）。`--json` 供脚本使用。 |
+| `notify-subscribe <id>` / `notify-list [id]` / `notify-unsubscribe <id>` | 管理任务结束时通知哪个聊天。`--notifier-profile` 指定由哪个智能体的 gateway 投递消息（默认：当前智能体），与任务的执行者无关。`--delivery-mode notify\|notify+wake\|wake` 选择仅发送消息、发送消息并唤醒该智能体，或仅唤醒。 |
 
 示例：
 
@@ -586,9 +599,9 @@ hermes debug share [options]
 | `--local` | 在本地打印报告而非上传。 |
 | `--no-redact` | 关闭 `--nous` / `--local` 日志的密钥脱敏。对公共粘贴无影响，公共粘贴从不包含日志文本。 |
 
-**公共粘贴（默认）。** 上传内容是白名单摘要，绝不包含日志行或消息文本：Hermes、Python 和操作系统版本；安装方式；已连接平台和已配置内置工具集的名称；`config.yaml` 中设置了哪些键（仅键名，无值；提供商、MCP 服务器等用户命名的条目只计数不列名）；以及近期日志中按 logger、异常类和 HTTP 状态统计的警告/错误数。gateway 的 `/debug upload` 命令和仪表盘的 **Share debug report** 按钮上传的也是这份摘要。依次尝试的粘贴服务：paste.rs、dpaste.com。
+**公共粘贴（默认）。** 上传内容是白名单摘要，绝不包含日志行或消息文本：Hermes、Python 和操作系统版本；安装方式；已连接平台和已配置内置工具集的名称；`config.yaml` 中设置了哪些键（仅键名，无值；提供商、MCP 服务器等用户命名的条目只计数不列名）；以及近期日志中按 logger、异常类和 HTTP 状态统计的警告/错误数。gateway 的 `/debug upload` 命令上传的也是这份摘要。依次尝试的粘贴服务：paste.rs、dpaste.com。
 
-**私有包（`--nous`）。** 完整调试报告、系统 dump 以及 agent、gateway、GUI/仪表盘和桌面端日志（每文件 512 KB），以及存在时的更新与桌面更新交接日志，会发送到 Nous 私有诊断存储。除非设置 `--no-redact`，密钥会被脱敏；日志中的其他个人数据（名称、ID、消息文本）不会被脱敏。返回的查看链接仅供 Nous 团队使用，14 天后自动删除。
+**私有包（`--nous`）。** 完整调试报告、系统 dump 以及 agent、gateway、GUI/仪表盘和桌面端日志（每文件 512 KB），以及存在时的更新与桌面更新交接日志，会发送到 Nous 私有诊断存储。除非设置 `--no-redact`，密钥会被脱敏；日志中的其他个人数据（名称、ID、消息文本）不会被脱敏。返回的查看链接仅供 Nous 团队使用，14 天后自动删除。桌面端和仪表盘 System 页面的 **Debug share** 按钮发送的也是这份包（始终脱敏），对应你当前查看的配置。
 
 ### 示例
 
@@ -810,6 +823,9 @@ hermes skills <subcommand>
 | `audit` | 重新扫描已安装的 hub skill。 |
 | `uninstall` | 删除通过 hub 安装的 skill。 |
 | `reset` | 通过清除 manifest 条目，取消将捆绑 skill 标记为 `user_modified` 的状态。使用 `--restore` 时，还会将用户副本替换为捆绑版本。 |
+| `list-modified` | 列出你编辑过的捆绑 skill（`hermes update` 会保留它们）。 |
+| `diff <name>` | 打印你的捆绑 skill 副本与当前原版之间的统一 diff，便于在运行 `reset` 前确认改动。 |
+| `repair-official <name\|all>` | 从仓库源补全官方可选 skill 的来源元数据。加 `--restore` 则改为用官方版本替换匹配的本地副本（现有副本会先备份；`-y` 跳过确认）。 |
 | `publish` | 将 skill 发布到注册表。 |
 | `snapshot` | 导出/导入 skill 配置。 |
 | `tap` | 管理自定义 skill 来源。 |
@@ -831,8 +847,8 @@ hermes skills install https://example.com/SKILL.md --name my-skill        # fron
 hermes skills check
 hermes skills update
 hermes skills config
-hermes skills reset google-workspace
-hermes skills reset google-workspace --restore --yes
+hermes skills reset himalaya
+hermes skills reset himalaya --restore --yes
 ```
 
 注意：
@@ -865,9 +881,9 @@ Skill bundle 将多个 skill 归组到一个 `/<bundle-name>` 斜杠命令下。
 
 ```bash
 hermes bundles create backend-dev \
-  --skill github-code-review \
+  --skill requesting-code-review \
   --skill test-driven-development \
-  --skill github-pr-workflow \
+  --skill github \
   -d "Backend feature work"
 
 hermes bundles list
@@ -888,6 +904,7 @@ Curator 是一个辅助模型后台任务，定期审查 agent 创建的 skill�
 | 子命令 | 说明 |
 |------------|-------------|
 | `status` | 显示 curator 状态和 skill 统计 |
+| `usage` | 所有 skill（内置、hub、agent、插件）的使用统计及其来源。`--provenance agent\|bundled\|hub\|external\|plugin` 按来源筛选，`--sort activity\|recent\|name` 排序，`--json` 输出完整报告。 |
 | `run` | 立即触发 curator 审查（阻塞直到 LLM 处理完成） |
 | `run --background` | 在后台线程中启动 LLM 处理并立即返回 |
 | `run --dry-run` | 仅预览——生成审查报告但不进行任何修改 |
@@ -1078,9 +1095,15 @@ hermes sessions <subcommand>
 |------------|-------------|
 | `list` | 列出最近的会话。 |
 | `browse` | 带搜索和恢复功能的交互式会话选择器。 |
-| `export <output> [--session-id ID]` | 将会话导出为 JSONL。 |
+| `export <output> [--session-id ID] [--format jsonl\|md\|qmd\|html\|trace]` | 导出会话（默认 JSONL；Markdown/QMD 在目录中为每个会话写一个文件）。支持与 `prune` 相同的筛选条件；`--redact` 去除密钥。 |
 | `delete <session-id>` | 删除单个会话。 |
-| `prune` | 删除旧会话。 |
+| `prune` | 删除符合筛选条件的会话（默认：90 天以前）。置顶会话会被跳过，除非传入 `--include-pinned` 这一显式覆盖，才会一并删除。`--never-active` 改为另一类目标：已打开但从未使用（无消息、token、工具调用或标题）且超过时间界限（默认 30 天）的 gateway 路由行，普通 prune 永远不会选中它们。 |
+| `archive` | 批量归档（软隐藏，不删除）符合与 `prune` 相同筛选条件的会话。至少需要一个筛选条件。 |
+| `pin <id>...` / `unpin <id>...` / `pinned` | 置顶会话（持久的保留标记：置顶会话不会被自动归档，`prune` 也会跳过它们，除非传入 `--include-pinned`）、取消置顶，或列出置顶会话。 |
+| `discard <session>` | 确认 gateway 崩溃时丢失的轮次，使会话可以再次运行。`--admission ID` 只处理某一轮。 |
+| `import [path] [--from claude-code\|codex]` | 将 Claude Code 或 Codex CLI 会话导入 Hermes。 |
+| `recover --source <db> --output <new-db>` | 离线、非破坏性地把损坏的 `state.db` 恢复到另一个干净的数据库；绝不自动替换当前数据库。`--inspect-only` 只报告表的可读性。`--allow-partial` 尽力跨越损坏的行范围抢救数据，并在 JSON 报告中记录每个跳过的范围（不能与 `--inspect-only` 同时使用）。 |
+| `clean-markers` | 永久清除旧版本遗留在会话中的过期工具调用标记内容。写入前会先做带时间戳的 `state.db` 备份（`--no-backup` 跳过）；`--dry-run` 只报告受影响的行数。 |
 | `stats` | 显示会话存储统计信息。 |
 | `rename <session-id> <title>` | 设置或更改会话标题。 |
 
@@ -1240,7 +1263,7 @@ PM 管理工具和 Python 依赖，不负责替换应用发布包。
 ## `hermes update`
 
 ```bash
-hermes update [--check] [--backup] [--restart-gateway]
+hermes update [--gateway] [--check] [--plan] [--list-venv-holders] [--no-backup] [--backup] [--yes]
 ```
 
 拉取最新的 `hermes-agent` 代码并在受管理的 venv 中重新安装依赖，然后重新运行安装后 hook（MCP 服务器、skill 同步、补全安装）。可在运行中的安装上安全执行。官方仓库的源码检出默认跟踪 `stable` 渠道（最新正式发布的 `vX.Y.Z` 版本）；运行 `hermes update --set-channel main` 改为跟踪 `main` 上的每个提交，`hermes update --set-channel stable` 切换回来。使用 `--check` 查看你的检出是否落后于所选渠道，而不安装。
@@ -1248,8 +1271,11 @@ hermes update [--check] [--backup] [--restart-gateway]
 | 选项 | 说明 |
 |--------|-------------|
 | `--check` | 并排打印当前 commit 和所选渠道的目标 commit，同步时退出码为 0，落后时为 1。不拉取、不安装、不重启任何内容。 |
-| `--backup` | 在拉取前创建 `HERMES_HOME` 的带标签预更新快照（config、auth、会话、skill、配对数据）。默认**关闭**——之前的始终备份行为在大型主目录上每次更新会增加数分钟。通过 `config.yaml` 中的 `update.backup: true` 永久开启。 |
-| `--restart-gateway` | 成功更新后重启正在运行的 gateway 服务。如果安装了多个智能体，隐含 `--all` 语义。 |
+| `--backup` | 本次运行强制执行**完整**的更新前备份：快速状态快照加上 `HERMES_HOME` 的完整 zip（config、auth、会话、skill、配对数据）。默认模式为 `quick`——仅做轻量状态快照。可在 `config.yaml` 中通过 `updates.pre_update_backup: quick \| full \| off` 设置永久模式。 |
+| `--no-backup` | 本次运行跳过所有更新前备份（快速状态快照和完整 zip），不论 `updates.pre_update_backup` 如何设置。 |
+| `--plan` | 打印更新计划后退出，不做任何更改：安装类型，以及所有智能体中每个正在运行的 Hermes 服务、其管理器、运行的代码版本和重启方式。 |
+| `--list-venv-holders` | Windows 只读诊断：以 JSON 列表（`pid`、`exe`、`argv`、`kind`）打印会阻止更新的进程，venv 空闲时退出码为 `0`，存在占用者时为 `3`，便于计划任务精确停止这些进程。在其他平台上总是输出 `[]`。 |
+| `--yes`, `-y` | 对配置迁移、stash 恢复等交互提示自动回答是。API 密钥录入会被跳过；请另行运行 `hermes config migrate`。 |
 
 附加行为：
 

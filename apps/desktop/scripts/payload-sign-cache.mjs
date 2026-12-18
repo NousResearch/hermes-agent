@@ -4,17 +4,33 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { readSecurityDirectory } from './sanitize-pe-signatures.mjs'
+import { readSecurityDirectoryFromBuffer } from './sanitize-pe-signatures.mjs'
 
 const exec = promisify(execFile)
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+const ZERO_4 = Buffer.alloc(4)
+const ZERO_8 = Buffer.alloc(8)
+const HASH_CONCURRENCY = Math.min(Math.max(os.availableParallelism?.() ?? 4, 4), 16)
+
+async function mapWithConcurrency(items, concurrency, fn) {
+  if (!items.length) return []
+  const results = new Array(items.length)
+  let next = 0
+  const workerCount = Math.min(concurrency, items.length)
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await fn(items[index], index)
+    }
+  }))
+  return results
+}
 
 // Only checksum, security-directory entry and a trailing certificate can change.
 // Keep every other byte, including overlays. Unknown layouts are not cacheable.
-export function peContentHash(file) {
-  const entry = readSecurityDirectory(file)
+export function peContentHashFromBuffer(bytes) {
+  const entry = readSecurityDirectoryFromBuffer(bytes)
   if (!entry) return null
-  const bytes = fs.readFileSync(file)
   const pe = bytes.readUInt32LE(0x3c)
   const checksum = pe + 24 + 64
   if (checksum + 4 > entry.offsetInFile) return null
@@ -23,14 +39,28 @@ export function peContentHash(file) {
     if (!entry.certSize || entry.certOffset < entry.offsetInFile + 8 ||
         entry.certOffset % 8 || entry.certOffset + entry.certSize !== bytes.length) return null
     end = entry.certOffset
+  } else if (entry.offsetInFile + 8 > end) {
+    return null
   }
-  const content = Buffer.from(bytes.subarray(0, end))
-  content.fill(0, checksum, checksum + 4)
-  content.fill(0, entry.offsetInFile, entry.offsetInFile + 8)
-  const hash = createHash('sha256').update(content)
+  const hash = createHash('sha256')
+  hash.update(bytes.subarray(0, checksum))
+  hash.update(ZERO_4)
+  hash.update(bytes.subarray(checksum + 4, entry.offsetInFile))
+  hash.update(ZERO_8)
+  hash.update(bytes.subarray(entry.offsetInFile + 8, end))
   // Signing aligns the certificate table to eight bytes.
-  hash.update(Buffer.alloc((8 - content.length % 8) % 8))
+  hash.update(Buffer.alloc((8 - end % 8) % 8))
   return hash.digest('hex')
+}
+
+export function peContentHash(file) {
+  return peContentHashFromBuffer(fs.readFileSync(file))
+}
+
+export async function hashPeFile(file) {
+  const bytes = await fs.promises.readFile(file)
+  const content = peContentHashFromBuffer(bytes)
+  return { content, fileHash: content ? sha256(bytes) : null }
 }
 
 export async function verifySignedPayloads(files, publisher, signtool = '') {
@@ -68,41 +98,47 @@ export function createPayloadSignCache({ root, env, signtool, dlib, timestampUrl
   const entryPath = key => path.join(directory, key)
   return {
     async prepare(files) {
+      const hashed = await mapWithConcurrency(files, HASH_CONCURRENCY, hashPeFile)
       const groups = new Map()
       const uncached = []
-      for (const file of files) {
-        const content = peContentHash(file)
-        if (!content) { uncached.push(file); continue }
-        const key = sha256(fs.readFileSync(file))
-        if (groups.has(key)) groups.get(key).files.push(file)
-        else groups.set(key, { key, content, files: [file] })
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i]
+        const { content, fileHash } = hashed[i]
+        if (!content || !fileHash) { uncached.push(file); continue }
+        if (groups.has(fileHash)) groups.get(fileHash).files.push(file)
+        else groups.set(fileHash, { key: fileHash, content, files: [file] })
       }
-      const candidates = []
-      for (const group of groups.values()) {
+      const groupList = [...groups.values()]
+      const checked = await mapWithConcurrency(groupList, HASH_CONCURRENCY, async group => {
         const entry = entryPath(group.key)
-        if (!fs.existsSync(entry)) continue
+        if (!fs.existsSync(entry)) return null
         try {
-          const receipt = JSON.parse(fs.readFileSync(path.join(entry, 'receipt.json'), 'utf8'))
+          const receipt = JSON.parse(await fs.promises.readFile(path.join(entry, 'receipt.json'), 'utf8'))
           const binary = path.join(entry, 'signed.exe')
-          if (receipt.signedHash !== sha256(fs.readFileSync(binary)) || peContentHash(binary) !== group.content) {
+          const { content, fileHash } = await hashPeFile(binary)
+          if (receipt.signedHash !== fileHash || content !== group.content) {
             throw new Error('Cache content mismatch')
           }
-          candidates.push({ group, binary })
+          return { group, binary }
         } catch {
           fs.rmSync(entry, { recursive: true, force: true })
+          return null
         }
-      }
+      })
+      const candidates = checked.filter(Boolean)
       const valid = await verify(candidates.map(c => c.binary), publisher, signtool)
       let restored = 0
+      const copies = []
       for (const { group, binary } of candidates) {
         if (!valid.has(binary)) {
           fs.rmSync(entryPath(group.key), { recursive: true, force: true })
           continue
         }
-        for (const file of group.files) fs.copyFileSync(binary, file)
+        for (const file of group.files) copies.push([binary, file])
         restored += group.files.length
         groups.delete(group.key)
       }
+      await mapWithConcurrency(copies, HASH_CONCURRENCY, ([src, dest]) => fs.promises.copyFile(src, dest))
       const pending = [...groups.values()]
       return {
         files: [...uncached, ...pending.map(g => g.files[0])],
@@ -121,10 +157,10 @@ export function createPayloadSignCache({ root, env, signtool, dlib, timestampUrl
       }
       for (const group of plan.pending) {
         const file = group.files[0]
-        if (!valid.has(file) || peContentHash(file) !== group.content) {
+        const signed = await fs.promises.readFile(file)
+        if (!valid.has(file) || peContentHashFromBuffer(signed) !== group.content) {
           throw new Error(`Signed payload failed verification: ${file}`)
         }
-        const signed = fs.readFileSync(file)
         fs.mkdirSync(directory, { recursive: true })
         const temp = fs.mkdtempSync(path.join(directory, '.tmp-'))
         try {

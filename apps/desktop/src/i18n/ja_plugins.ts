@@ -56,6 +56,9 @@ export const jaPluginSettings = {
 
 /** Japanese copy for the Capabilities ▸ Plugins tab: the page blurb and a plugin's folder access. */
 export const jaPluginsTab = {
+  capabilitiesTitle: 'ホストの権限',
+  pinInspectionFailed: (pin, reason) => `コミット ${pin} を検査できませんでした: ${reason}`,
+  pinInspectionMismatch: pin => `コミット ${pin} は未検査です。インストール前に再確認してください。`,
   pageBlurb:
     'プラグインはこのアプリ、エージェント、または両方を拡張できます。それぞれに独立したスイッチがあります。',
   restartRequired: '再起動が必要',
@@ -67,7 +70,8 @@ export const jaPluginsTab = {
       : `${count} 個のプラグインを反映するには Hermes の再起動が必要です：${names}。`,
   folderAccess: {
     title: 'フォルダーへのアクセス',
-    hint: (name: string) => `${name} はこれらのフォルダー内のファイルを読み取り、変更できます。取り消しはすぐに反映されます。`,
+    hint: (name: string) =>
+      `${name} はこれらのフォルダー内のファイルを読み取り、変更できます。取り消しはすぐに反映されます。`,
     revoke: '取り消す',
     revokeLabel: (path: string) => `${path} へのアクセスを取り消す`,
     revoked: (name: string, path: string) => `${name} は ${path} を使用できなくなりました。`,

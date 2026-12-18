@@ -6,7 +6,7 @@ What each group of verbs does:
 2. Turn lease (``session_turn_leases``, keyed by the conversation: the lineage root reached by walking compression parents while the row is a plain continuation): one write sweeps rows expired more than a day ago, resolves the key, reclaims an expired (``expires_at <= now``) or dead-holder row and inserts; the TTL is clamped to at least 0.1 s; an empty id or holder is False with no write. :func:`acquire_turn_lease_waiting` is a wait loop over the single attempt, polling only on :class:`persistence.StoreContention`.
 3. Hygiene streak: an atomic ``+1`` returning the new value; reset deletes the row; an empty key answers 1 (or does nothing) without a write.
 4. Handoffs (the ``handoff_*`` columns of the session row): request arms from no state, ``completed`` or ``failed``, and with ``require_settled`` refuses first, in the same write, while durable work owns the session (:class:`persistence.core.errors.HandoffUnsettled`); the watcher re-checks that condition before it repoints; claim moves ``pending`` to ``running`` once; fail stores the error cut to 500 characters, optionally only from ``only_states``; the stale-running reclaim fails every ``running`` row in one write and never raises.
-5. Delegation ledger (``async_delegations``): dispatch is an insert-or-replace of a ``running`` row with a ``pending`` delivery; the delivery claim admits one consumer, spends one attempt, and is settled by complete, release (dropped once the budget is spent), defer (refunds the attempt) or drop; a claim on an id with no row is True with no write. The sweeps take the caller's owner probe and the copies it lost as data (``dead_owners``, ``lost_ids``) and offer nothing themselves: the helpers in agent/subagents/background.py offer the returned rows after the commit. The ledger also keeps the durable subagent records (``resumable_subagents``, :mod:`persistence.authority.subagents`); the boot recovery writes both in one transaction.
+5. Delegation ledger (``async_delegations``): dispatch is an insert-or-replace of a ``running`` row with a ``pending`` delivery; the delivery claim admits one consumer, spends one attempt (with none left it drops the delivery), and is settled by complete, release (dropped once the budget is spent), defer (refunds the attempt) or drop; a claim on an id with no row is True with no write. The sweeps take the caller's owner probe and the copies it lost as data (``dead_owners``, ``lost_ids``) and offer nothing themselves: the helpers in agent/subagents/background.py offer the returned rows after the commit. The ledger also keeps the durable subagent records (``resumable_subagents``, :mod:`persistence.authority.subagents`); the boot recovery writes both in one transaction.
 6. Delivery obligations (``delivery_obligations``): record is an insert-or-replace of a ``pending`` row followed by the retention prune in the same write; the sweeps take the owner probe as data and claim each row guarded on its previous owner stamp.
 """
 
@@ -68,6 +68,7 @@ __all__ = [
     "RetryCandidate",
     "RetryDue",
     "acquire_turn_lease_waiting",
+    "cancelled_delegation_payload",
     "flood_not_before",
     "is_flood_error",
     "turn_lease_holder_pid",
@@ -80,7 +81,7 @@ TURN_LEASE_SWEEP_GRACE_SECONDS = 86400.0
 DELEGATION_MAX_DELIVERY_ATTEMPTS = 8
 #: A delivery claim older than this no longer blocks another claimant.
 DELEGATION_CLAIM_STALE_SECONDS = 300.0
-#: A pending completion older than this (completion time, else dispatch time) is dropped instead of replayed.
+#: Maximum replay age from completion, else dispatch. Startup expiry waits for a live claim to settle or go stale.
 DELEGATION_REPLAY_MAX_AGE_SECONDS = 48 * 3600.0
 #: Idle time before the orphan sweep considers a pending row.
 DELEGATION_ORPHAN_STALE_SECONDS = 60.0
@@ -322,6 +323,32 @@ class DeliveryState(StrEnum):
     DROPPED = "dropped"
 
 
+def cancelled_delegation_payload(event: JsonValue, result: JsonValue,
+                                 cancelled_error: Optional[str] = None) -> tuple[JsonValue, JsonValue]:
+    """Retain outcomes, not retry promises made before the session stop committed."""
+    event, result = _without_retry(event), _without_retry(result)
+    if cancelled_error is not None:
+        for payload in (event, result):
+            if isinstance(payload, dict):
+                payload["error"] = cancelled_error
+    if isinstance(event, dict) and isinstance(result, dict) and "results" in event and "results" in result:
+        event["results"] = result["results"]  # original outcomes, not the notice's waiting labels
+    return event, result
+
+
+def _without_retry(payload: JsonValue) -> JsonValue:
+    if not isinstance(payload, dict):
+        return payload
+    saved = dict(payload)
+    saved.pop("auto_resume", None)
+    saved.pop("auto_gave_up", None)
+    saved.pop("waiting_to_resume", None)
+    saved.pop("resumable_subagent_ids", None)
+    if isinstance(children := saved.get("results"), list):
+        saved["results"] = [_without_retry(child) for child in children]
+    return saved
+
+
 @dataclass(frozen=True, slots=True)
 class DelegationRecord:
     """One ledger row; ``result`` is the stored payload, which the caller redacts, ``origin_session_id`` is ``""`` when unset."""
@@ -382,6 +409,7 @@ class DelegationRecovery:
     event: JsonValue
     result: JsonValue
     delivery: Literal["pending", "delivered"] = "pending"
+    cancelled_error: Optional[str] = None  # caller-redacted outcome without a resume notice if the session stops
 
     def __post_init__(self) -> None:
         if self.delivery not in COMPLETION_DELIVERIES:
@@ -418,6 +446,7 @@ class ClaimedObligation:
     last_error: Optional[str] = None
     adopted: bool = False
     not_before: Optional[float] = None
+    routing_metadata: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -528,23 +557,25 @@ class CoordinationRepository(SubagentLedger, Protocol):
         ...
 
     def prune_delegation_ledger(self) -> None:
-        """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap terminal rows at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first) and terminal pending rows at :data:`DELEGATION_MAX_DURABLE_PENDING` (oldest first), in one write. A unit still owed a resume (the ``unit_id`` of a ``resumable`` or ``expired`` subagent record owed its report) is neither deleted by the retention nor counted or deleted by the terminal cap, because its child's give-up is routed through it; the pending cap counts and deletes it like any row."""
+        """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap terminal rows at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first) and terminal pending rows at :data:`DELEGATION_MAX_DURABLE_PENDING` (oldest first), in one write. A claimed child, or a resumable or expired child owed a report, protects its ``unit_id`` from the retention and from being counted or deleted by the terminal cap, because the child's give-up is routed through it and a refused continue can restore that promise. The pending cap still applies."""
         ...
 
-    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> None:
-        """Store the state, completion time, ``updated_at`` now, the caller-redacted event and result, and ``delivery`` (``delivered``: recorded, never offered); a missing row writes nothing. A delivery outside :data:`COMPLETION_DELIVERIES` is refused ``invalid_params`` with nothing written."""
+    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
+        """Store the state, completion time, ``updated_at`` now, the caller-redacted event and result, and return the effective delivery. A missing row writes nothing and returns None. A delivery outside :data:`COMPLETION_DELIVERIES` is refused ``invalid_params``. A session stop wins over a later offer: retain the outcome without retry promises and return ``dropped`` so the caller also withholds its in-memory notice."""
         ...
 
-    def record_unit_child(self, *, delegation_id: DelegationId, entry: Mapping[str, JsonValue]) -> None:
-        """Only for a running row: merges the caller-redacted ``entry`` by ``task_index`` into the stored partial and writes ``{results, partial: true}``; a missing or non-running row writes nothing; the stored partial is not re-redacted."""
+    def record_unit_child(self, *, delegation_id: DelegationId, entry: Mapping[str, JsonValue]) -> Optional[DeliveryState]:
+        """Merge the caller-redacted ``entry`` by ``task_index`` into ``{results, partial: true}`` without re-redacting. Return the running unit's delivery state for early notices. A missing or non-running row writes nothing and returns None."""
         ...
 
     def recover_abandoned_delegations(self, *, recoveries: Sequence[DelegationRecovery], subagent_recoveries: Sequence[SubagentRecovery] = (), limits: Optional[SubagentLimits] = None) -> int:
-        """Boot recovery in one write. First each subagent recovery whose record is still ``running`` or ``claimed`` and stamped with its dead owner is written as given, with ``limits`` applied after each when given (:meth:`persistence.authority.subagents.SubagentLedger.apply_subagent_limits`); others are skipped. Then each delegation recovery whose row still has its expected state and ``updated_at`` becomes ``unknown`` with the given event, result and completion time, ``updated_at`` now and the recovery's delivery; others are skipped. Returns the delegation rows written."""
+        """Boot recovery in one write. First each subagent recovery whose record is still ``running`` or ``claimed`` and stamped with its dead owner honors recorded cancellations as in ``put_subagent``, with ``limits`` applied after each when given (:meth:`persistence.authority.subagents.SubagentLedger.apply_subagent_limits`); others are skipped. Then each delegation recovery whose row still has its expected state and ``updated_at`` becomes ``unknown`` with the given event, result and completion time, ``updated_at`` now and the recovery's delivery. As in ``record_delegation_completion``, dropped delivery stays dropped without retry promises; other rows are skipped. Returns the delegation rows written."""
         ...
 
     def take_replayable_completions(self) -> tuple[PendingCompletion, ...]:
-        """One write over the startup select (state not ``running``, delivery ``pending``, an event; completion time then id): rows older than :data:`DELEGATION_REPLAY_MAX_AGE_SECONDS` are dropped with their claim cleared, the rest returned."""
+        """Return pending events for finished delegations in completion time then id order. Past
+        :data:`DELEGATION_REPLAY_MAX_AGE_SECONDS`, skip rows with a live delivery claim and drop
+        the rest in the same write. An offer within the window still needs a claim to deliver."""
         ...
 
     def sweep_orphaned_completions(self, *, now: float, exclude_ids: frozenset[DelegationId] = frozenset(), dead_owners: frozenset[RecordedOwner], lost_ids: frozenset[DelegationId] = frozenset()) -> tuple[PendingCompletion, ...]:
@@ -552,7 +583,7 @@ class CoordinationRepository(SubagentLedger, Protocol):
         ...
 
     def claim_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
-        """Claim a pending completion with no claim or a stale one, spending one attempt; a missing row is True with no write."""
+        """Claim a free or stale pending delivery, spending one attempt. If none remain, drop it and return False. A live claim is untouched; a missing row is True with no write."""
         ...
 
     def release_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
@@ -585,7 +616,7 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     # ── delivery obligations (gateway/delivery_ledger.py) ──
 
-    def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None, owner: OwnerStamp) -> None:
+    def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None, owner: OwnerStamp, routing_metadata: Optional[str] = None) -> None:
         """Insert or replace a ``pending`` row with 0 attempts, stamped to ``owner`` (``adapter_profile`` stripped, ``'default'`` when unset), then the retention prune in the same write."""
         ...
 
@@ -685,4 +716,8 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     def list_runtime_retry_candidates(self, platform: str, *, profile: Optional[str] = None, owner: OwnerStamp) -> tuple[RetryCandidate, ...]:
         """One read: the ``failed`` rows on ``platform`` stamped exactly to ``owner`` with the expected profile (``'default'`` for None); ``owner.started_at`` None returns () without a read."""
+        ...
+
+    def list_pending_obligation_sessions(self) -> frozenset[str]:
+        """One non-creating read: distinct ``session_key`` values with obligations in ``pending``, ``attempting`` or ``failed``, or an empty set when the obligations table does not exist yet."""
         ...

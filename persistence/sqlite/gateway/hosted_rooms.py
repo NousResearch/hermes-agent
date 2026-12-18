@@ -12,12 +12,13 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from persistence import AuthorityRefusal, JsonValue, SessionId
+from persistence import AuthorityRefusal, JsonValue, PermanentStoreError, SessionId
 from persistence.authority.vocabulary import OwnerRule
 from persistence.conversation.sessions import TitleConflict, sanitize_title
 from persistence.gateway.hosted_rooms import (
-    AuthorityConflictError, EventConflictError, EventCursorConflictError, HostedMemberGuard, HostedOwnerClaim,
-    HostedPlacement, HostedRoomError, HostedRoomRefusal, RoomConflictError, RoomHeldGrantsPendingError,
+    AuthorityConflictError, AuthoritySupersededError, EventConflictError, EventCursorConflictError, GroupChatRoom,
+    GroupChatRooms, HostedMemberGuard,
+    HostedOwnerClaim, HostedPlacement, HostedRoomError, HostedRoomRefusal, RoomConflictError, RoomHeldGrantsPendingError,
     RoomHistoryExpiredError, RoomMembershipBusyError, RoomMembershipConflictError, RoomNotFoundError, RoomProbeUnavailableError,
 )
 from session_rules.hosted_rooms import (
@@ -35,7 +36,7 @@ from .._backend import SQLiteStore, register_repository, translated
 from ._hosted_rooms_common import _epoch, fenced_update as _fenced_update, table_exists
 from ._hosted_rooms_legacy_import import _copy_rows
 from ._hosted_rooms_schema import ROOMS_STEP, _RETIRE_FROM_ROOMS
-from ._hosted_store import HostedFiles
+from ._hosted_store import HostedFiles, _open_read_only_reader
 from .hosted_room_replicas import _append_control_event
 
 __all__ = ["SQLiteHostedRoomRepository", "_event_from_row", "_member_authorized_locked", "_room_from_row",
@@ -296,6 +297,34 @@ def _probe(path: Path, table: str, query: str, params: tuple[Any, ...], unavaila
             return table_row is not None and conn.execute(query, params).fetchone() is not None
     except sqlite3.Error as exc:
         raise RoomProbeUnavailableError(unavailable) from exc
+
+
+# Every room a store drives, with its per-room flags at :since; rooms handed to the gateway are its to count.
+_GROUP_CHAT_ROOMS = (
+    "SELECT r.room_id, r.disbanded_at IS NOT NULL,"
+    " EXISTS (SELECT 1 FROM hosted_room_events e WHERE e.room_id = r.room_id"
+    " AND e.kind = 'message.user' AND e.created_at >= :since),"
+    " r.created_at >= :since,"
+    " EXISTS (SELECT 1 FROM hosted_room_links l WHERE l.room_id = r.room_id)"
+    " FROM hosted_rooms r WHERE r.authority_gateway_id NOT LIKE '%:gateway-store'"
+)
+
+
+def _group_chat_rooms(conn: sqlite3.Connection, since: float) -> GroupChatRooms:
+    if not table_exists(conn, "hosted_rooms"):
+        return _NO_GROUP_CHATS
+    missing = [name for name in ("hosted_room_events", "hosted_room_links") if not table_exists(conn, name)]
+    if missing:
+        raise PermanentStoreError(f"the store has hosted_rooms but no {' or '.join(missing)} table")
+    rooms = tuple(GroupChatRoom(room_id, bool(disbanded), bool(active), bool(created), bool(linked))
+                  for room_id, disbanded, active, created, linked in conn.execute(_GROUP_CHAT_ROOMS, {"since": since}))
+    retired = frozenset()
+    if table_exists(conn, "hosted_room_retired_ids"):
+        retired = frozenset(row[0] for row in conn.execute("SELECT room_id FROM hosted_room_retired_ids"))
+    return GroupChatRooms(rooms, retired)
+
+
+_NO_GROUP_CHATS = GroupChatRooms((), frozenset())
 
 
 def _disband_replay(conn: sqlite3.Connection, room_id: str, room: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -813,6 +842,52 @@ class SQLiteHostedRoomRepository:
         with translated():
             return self._files._hosted_write(placement, write, immediate=True)
 
+    # Fences a verified authority transfer behind a compare-and-swap epoch; replays idempotently until superseded.
+    def claim_authority(
+        self, *, placement: HostedPlacement, room_id: str, expected_gateway_id: str, expected_epoch: int,
+        new_gateway_id: str, event_id: str, now: float | None = None,
+    ) -> Mapping[str, JsonValue]:
+        now = _now(now)
+        target_epoch = expected_epoch + 1
+        claim_actor_json = _system_actor_json("authority-control")
+        claim_payload_json = _claim_payload_json(expected_gateway_id, new_gateway_id, target_epoch)
+
+        def write(conn: sqlite3.Connection) -> dict[str, Any]:
+            row = _room_row(
+                conn, """SELECT authority_gateway_id, authority_epoch, next_seq, event_bytes
+                    FROM hosted_rooms WHERE room_id=? AND disbanded_at IS NULL""", (room_id,), room_id)
+            existing_event = _load_event(conn, room_id, event_id)
+            idempotent = existing_event is not None
+            if idempotent:
+                if _event_content(existing_event) != (
+                    "authority.claimed", claim_actor_json, target_epoch, claim_payload_json):
+                    raise EventConflictError("event_id already exists with different content")
+                if str(row["authority_gateway_id"]) != new_gateway_id or int(row["authority_epoch"]) != target_epoch:
+                    raise AuthoritySupersededError("authority claim succeeded but was later superseded")
+            else:
+                _require_authority(row, expected_gateway_id, expected_epoch, "hosted room authority changed")
+                claim_bytes = _insert_event(
+                    conn, row, room_id, int(row["next_seq"]), event_id, "authority.claimed", claim_actor_json,
+                    target_epoch, claim_payload_json, now, allow_control=True)
+                _fenced_update(conn, """UPDATE hosted_rooms SET authority_gateway_id=?,
+                authority_epoch=authority_epoch+1, next_seq=next_seq+1,
+                event_bytes=event_bytes+?, revision=revision+1, updated_at=? WHERE room_id=?
+                AND disbanded_at IS NULL AND authority_gateway_id=? AND authority_epoch=?""",
+                    (new_gateway_id, claim_bytes, now, room_id, expected_gateway_id, expected_epoch),
+                    AuthorityConflictError("hosted room authority changed"))
+                existing_event = _load_event(conn, room_id, event_id)
+            state_row = _reload(
+                conn, """SELECT room_id, name, members_json, authority_gateway_id, authority_epoch, next_seq,
+                    revision, created_at, updated_at FROM hosted_rooms WHERE room_id=?""", (room_id,),
+                "claimed room could not be reloaded")
+            if existing_event is None:  # pragma: no cover - both claim paths set it
+                raise RuntimeError("authority claim event could not be reloaded")
+            return {
+                **_room_from_row(state_row, idempotent=idempotent),
+                "claim_event": _event_from_row(existing_event, idempotent=idempotent)}
+        with translated():
+            return self._files._hosted_write(placement, write, immediate=True)
+
     # Inserts the claim, or takes over an expired one; true when ``owner`` holds it after the write.
     def claim_router_call(self, *, placement: HostedPlacement, room_id: str, discussion_event_id: str, owner: str, expires_at: float, now: float | None = None) -> bool:
         timestamp = _now(now)
@@ -936,6 +1011,18 @@ class SQLiteHostedRoomRepository:
             self._files.path(placement), "hosted_rooms",
             "SELECT 1 FROM hosted_rooms WHERE room_id=? AND disbanded_at IS NULL LIMIT 1",
             (room_id,), "hosted room ownership is temporarily unavailable")
+
+    # Read only: the profile's file through the store's read path, the shared file mode=ro with the reader's lock wait.
+    def group_chat_rooms(self, *, placement: HostedPlacement, since: float) -> GroupChatRooms:
+        path = self._files.path(placement)
+        if not path.is_file():
+            return _NO_GROUP_CHATS
+        with translated():
+            if placement == "profile":
+                with self._store.holder()._read_ctx() as conn:
+                    return _group_chat_rooms(conn, since)
+            with closing(_open_read_only_reader(path, (), timeout_s=self._store.read_patience_s)) as conn:
+                return _group_chat_rooms(conn, since)
 
     # The caller validates the arguments first; one read of the log on the kind index.
     def latest_event_payload(self, *, placement: HostedPlacement, room_id: str, kind: str, before_seq: int | None = None) -> Mapping[str, JsonValue] | None:

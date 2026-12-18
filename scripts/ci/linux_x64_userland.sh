@@ -25,6 +25,18 @@ case "$phase" in
     for key in GITHUB_ENV GITHUB_PATH; do
       args+=(--volume "${!key}:/commands/$key" --env "$key=/commands/$key")
     done
+    # The checkout is a blob:none clone that borrows objects from a host mirror
+    # (objects/info/alternates). Unmounted, every blob read in the container became
+    # a lazy fetch from GitHub: 13.5 of the job's 19 minutes, and a network dependency.
+    stores=("$GITHUB_WORKSPACE/.git/objects")
+    for ((i = 0; i < ${#stores[@]} && i < 8; i++)); do
+      [[ -f ${stores[i]}/info/alternates ]] || continue
+      while IFS= read -r store || [[ -n $store ]]; do
+        [[ $store == /* && -d $store ]] || continue
+        args+=(--volume "$store:$store:ro")
+        stores+=("$store")
+      done < "${stores[i]}/info/alternates"
+    done
     # desktop_commands exports the job-local PM commands after preparation.
     prepared="$GITHUB_WORKSPACE/.build/desktop-job/commands"
     if [[ -n ${HERMES_NODE:-} && -n ${HERMES_PYTHON:-} ]]; then

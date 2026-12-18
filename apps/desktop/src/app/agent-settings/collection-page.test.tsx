@@ -235,6 +235,54 @@ describe('PluginsCollection', () => {
     return screen.findByRole('menuitem', { name: 'Uninstall' })
   }
 
+  it('says when the agent has another version of a package than the app runs, and switches only on request', async () => {
+    const adoptDesktopHalf = vi.fn(async () => ({ published: ['/home/u/desktop-plugins/xpanel'], refused: [] }))
+    vi.stubGlobal('hermesDesktop', { ...window.hermesDesktop, adoptDesktopHalf })
+    $agentPlugins.set([
+      {
+        description: '',
+        has_desktop_half: true,
+        install_dir: '/home/u/profiles/workbot/plugins/xpanel',
+        key: 'xpanel',
+        name: 'xpanel',
+        source: 'git',
+        status: 'enabled',
+        version: '2.0.0'
+      }
+    ])
+    $pluginRecords.set({
+      xpanel: {
+        file: '/home/u/desktop-plugins/xpanel/plugin.js',
+        id: 'xpanel',
+        kind: 'disk',
+        name: 'XPanel',
+        packageName: 'xpanel',
+        packageVersion: '1.0.0',
+        status: 'loaded'
+      }
+    })
+
+    try {
+      renderPlugins()
+
+      expect(screen.getByText('workbot has v2.0.0 · the app is running v1.0.0')).toBeTruthy()
+      expect(adoptDesktopHalf).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Use v2.0.0 in the app' }))
+
+      await waitFor(() => expect(adoptDesktopHalf).toHaveBeenCalledWith({ name: 'xpanel', profile: 'workbot' }))
+      await waitFor(() => expect(discoverRuntimePlugins).toHaveBeenCalled())
+
+      // The same version on both sides is not a mismatch.
+      cleanup()
+      $pluginRecords.set({ xpanel: { ...$pluginRecords.get().xpanel, packageVersion: '2.0.0' } })
+      renderPlugins()
+      expect(screen.queryByText(/the app is running/)).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('lists bundled and user-installed desktop plugins under Runs in the app', async () => {
     $agentPlugins.set([
       { description: '', key: 'langfuse', name: 'Langfuse', source: 'user', status: 'enabled', version: '1' }

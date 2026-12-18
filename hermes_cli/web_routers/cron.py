@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -352,6 +353,7 @@ def _owner_profile_executions(canonical_job_id: str) -> list[dict[str, Any]]:
             "claimed_at": _iso_to_epoch(row.get("claimed_at")) or 0.0,
             "finished_at": _iso_to_epoch(row.get("finished_at")),
             "status": str(row.get("status") or ""),
+            "delivery_outcome": row.get("delivery_outcome"),
             "error": str(row.get("error") or "").strip(),
         })
     terminal.sort(key=lambda r: r["claimed_at"], reverse=True)
@@ -610,7 +612,7 @@ def _reconcile_cron_runs(
     terminal = [(index, a) for index, a in enumerate(attempts) if a["status"] in _OUTCOME_STATES]
     represented = {index for index, a in terminal if a["id"] in by_execution}
     paired: set = set()
-    merged = _with_cancel_reasons(session_runs, terminal)
+    merged = _with_execution_outcomes(session_runs, terminal)
 
     for doc in docs:
         doc_ts = float(doc.get("started_at") or 0)
@@ -646,21 +648,30 @@ def _reconcile_cron_runs(
     return merged[:limit]
 
 
-def _with_cancel_reasons(
+def _with_execution_outcomes(
     session_runs: list[dict[str, Any]], terminal: list[tuple[int, dict[str, Any]]],
 ) -> list[dict[str, Any]]:
-    """Session rows, with a stopped agent run's title naming the stop and its reason.
+    """Attach a terminal attempt's verdict to the session that represents it.
 
-    The session stands in for its ledger attempt (richer record), so the attempt's own row is
-    dropped; without this, a cancelled agent run would read like any finished one.
+    Unlike output deduplication, verdicts require an exact execution ID; a legacy
+    session can overlap another attempt without belonging to it.
     """
-    cancelled = {a["id"]: a for _, a in terminal if a["status"] == "cancelled"}
-    return [
-        {**s, "title": _execution_status_title(
-            "cancelled", cancelled[s["cron_execution_id"]]["error"], s.get("title") or "")}
-        if s.get("cron_execution_id") in cancelled else s
-        for s in session_runs
-    ]
+    by_id = {a["id"]: a for _, a in terminal if a["id"]}
+    enriched = []
+    for session in session_runs:
+        attempt = by_id.get(session.get("cron_execution_id"))
+        if attempt is None:
+            enriched.append(session)
+            continue
+        status = attempt["status"]
+        outcome = {"status": status}
+        if delivery := attempt.get("delivery_outcome"):
+            outcome["delivery_outcome"] = delivery
+        row = {**session, "execution_outcome": outcome}
+        if status == "cancelled":  # keep the existing cancellation reason in the title
+            row["title"] = _execution_status_title(status, attempt["error"], session.get("title") or "")
+        enriched.append(row)
+    return enriched
 
 
 def _doc_writer(doc_ts: float, attempt: dict[str, Any], session: Optional[dict[str, Any]]) -> tuple:
@@ -803,6 +814,39 @@ async def list_cron_job_runs(job_id: str, profile: Optional[str] = None, limit: 
 @router.post("/api/cron/jobs")
 async def create_cron_job(body: CronJobCreate, profile: Optional[str] = None):
     return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile)
+
+
+def _paused_route(profile: str) -> dict[str, str]:
+    from hermes_cli.install_identity import get_install_id
+
+    if not profile.strip():
+        raise HTTPException(status_code=400, detail="Paused creation requires a profile.")
+    name, _home = _cron_profile_home(profile)
+    install_id = get_install_id()
+    if not install_id:
+        raise HTTPException(status_code=503, detail="Cannot verify the target installation.")
+    return {"install_id": install_id, "profile": name}
+
+
+@router.get("/api/cron/jobs/paused/{draft_id}")
+async def paused_cron_target(draft_id: UUID, profile: str):
+    """Resolve the backend's actual profile after Desktop has translated any routing alias."""
+    return await _run_cron_dashboard_io(_paused_route, profile)
+
+
+@router.post("/api/cron/jobs/paused/{draft_id}")
+async def create_paused_cron_job(
+    draft_id: UUID, body: CronJobCreate, profile: str,
+    expected_profile: Optional[str] = None, expected_install: Optional[str] = None,
+):
+    """A separate route: an older server can ignore unknown create fields and arm the job."""
+    if not profile.strip() or not body.paused:
+        raise HTTPException(status_code=400, detail="Paused creation requires a profile and paused=true.")
+    if expected_profile is not None or expected_install is not None:
+        target = await _run_cron_dashboard_io(_paused_route, profile)
+        if target != {"profile": expected_profile, "install_id": expected_install}:
+            raise HTTPException(status_code=409, detail="The target machine or profile has changed.")
+    return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile, str(draft_id))
 
 
 @router.get("/api/cron/delivery-targets")

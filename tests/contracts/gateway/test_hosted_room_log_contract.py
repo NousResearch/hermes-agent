@@ -11,12 +11,16 @@ from persistence import Conflict, NotFound
 from persistence.gateway.hosted_rooms import (
     AttachmentError,
     AuthorityConflictError,
+    AuthoritySupersededError,
     EventAttachmentConflictError,
     EventConflictError,
     EventCursorConflictError,
+    GroupChatRoom,
+    GroupChatRooms,
     HostedRoomError,
     RoomConflictError,
     RoomHistoryExpiredError,
+    RoomLinkRecord,
     RoomMembershipIdentityError,
     RoomMembershipPeerError,
     RoomNotFoundError,
@@ -428,6 +432,37 @@ def test_probe_hosted_room_sees_live_rooms_of_its_file_only(backend, scope_a, sc
     assert store_b.hosted_rooms.probe_hosted_room(placement="shared", room_id="room") is False
 
 
+def test_group_chat_rooms_reads_each_rooms_counts_and_the_retired_ids(backend, scope_a):
+    store = backend.open(scope_a)
+    # CONTRACT: a store that keeps no rooms answers no rooms and no retired ids.
+    assert store.hosted_rooms.group_chat_rooms(placement="shared", since=0.0) == GroupChatRooms((), frozenset())
+    for room_id, now in (("old", 100.0), ("pruned", 100.0), ("gone", 100.0), ("linked", 100.0), ("new", 320.0)):
+        _create(store, room_id, placement="shared", now=now)
+    _create(store, "handed", placement="shared", gateway="install:gateway-store")
+    _append(store, "u-old", room_id="old", placement="shared", now=310.0)
+    _append(store, "u-linked", room_id="linked", placement="shared", now=150.0)
+    store.hosted_room_peers.upsert_room_link_record(placement="shared", record=RoomLinkRecord(
+        room_id="linked", member_id="m1", target_url="https://peer.example/rooms", target_profile="p1", grant="grant",
+        catalog_json="[]", cancellation_scope_id="scope-1", trace_id="trace-1", transport_security="tls",
+        status="ready", updated_at=100.0), max_links=8)
+    _disband(store, "pruned", placement="shared", now=200.0)
+    store.hosted_rooms.prune_disbanded_rooms(placement="shared", now=200.0 + RETENTION_S)
+    _disband(store, "gone", placement="shared", now=300.0)
+
+    read = store.hosted_rooms.group_chat_rooms(placement="shared", since=305.0)
+
+    # CONTRACT: disbanded rooms are listed until pruned, and every disbanded id is retired; hand-off rooms are left out.
+    assert sorted(read.rooms, key=lambda room: room.room_id) == [
+        GroupChatRoom("gone", disbanded=True, active_since=False, created_since=False, linked=False),
+        GroupChatRoom("linked", disbanded=False, active_since=False, created_since=False, linked=True),
+        GroupChatRoom("new", disbanded=False, active_since=False, created_since=True, linked=False),
+        GroupChatRoom("old", disbanded=False, active_since=True, created_since=False, linked=False),
+    ]
+    assert read.retired_ids == frozenset({"gone", "pruned"})
+    # CONTRACT: the other placement's store keeps none of them.
+    assert store.hosted_rooms.group_chat_rooms(placement="profile", since=305.0) == GroupChatRooms((), frozenset())
+
+
 # ── room settings and single-event reads ──────────────────────────────────────
 
 SYSTEM = {"kind": "system", "id": "room-control"}
@@ -568,3 +603,37 @@ def test_a_kept_seat_without_a_target_may_only_gain_its_own_local_target(backend
         _replace(store, "other-local", [legacy[0], {**legacy[1], "target": {"kind": "local", "profile": "p9"}}])
     adopted = [{**member, "target": {"kind": "local", "profile": member["profile"]}} for member in legacy]
     assert [member["target"] for member in _replace(store, "adopt", adopted)["members"]] == [m["target"] for m in adopted]
+
+
+def _claim(store, *, expected: str = "gw", epoch: int = 1, new: str = "gw-b", event_id: str = "claim-b", now: float = 120.0):
+    return store.hosted_rooms.claim_authority(
+        placement="profile", room_id="room", expected_gateway_id=expected, expected_epoch=epoch,
+        new_gateway_id=new, event_id=event_id, now=now)
+
+
+def test_claim_authority_fences_the_epoch_and_replays_until_superseded(backend, scope_a):
+    store = backend.open(scope_a)
+    _create(store)
+    _append(store, "e1")
+    claimed = _claim(store)
+    assert claimed == {
+        "room_id": "room", "name": "Room", "members": MEMBERS, "authority_gateway_id": "gw-b", "authority_epoch": 2, "revision": 2,
+        "created_at": 100.0, "updated_at": 120.0, "idempotent": False, "latest_seq": 2,
+        "claim_event": {
+            "room_id": "room", "seq": 2, "event_id": "claim-b", "kind": "authority.claimed",
+            "actor": {"kind": "system", "id": "authority-control"},
+            "authority_epoch": 2,
+            "payload": {"previous_gateway_id": "gw", "authority_gateway_id": "gw-b", "authority_epoch": 2},
+            "created_at": 120.0, "idempotent": False}}
+    # CONTRACT: the claim fences the previous authority out of the log.
+    with pytest.raises(AuthorityConflictError):
+        _append(store, "e2")
+    # CONTRACT: an identical retry replays the stored claim while its epoch stands; other content under its id conflicts.
+    assert _claim(store, now=500.0) == {**claimed, "idempotent": True, "claim_event": {**claimed["claim_event"], "idempotent": True}}
+    with pytest.raises(EventConflictError, match="different content"):
+        _claim(store, new="gw-c")
+    with pytest.raises(AuthorityConflictError, match="hosted room authority changed"):
+        _claim(store, new="gw-c", event_id="claim-c")
+    _claim(store, expected="gw-b", epoch=2, new="gw-c", event_id="claim-c")
+    with pytest.raises(AuthoritySupersededError, match="later superseded"):
+        _claim(store)

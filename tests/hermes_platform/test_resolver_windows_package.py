@@ -6,6 +6,7 @@ from hermes_platform.resolver import windows_package
 from hermes_platform.resolver.windows_package import (
     APPEXECLINK_TAG,
     alias_present,
+    alias_replaces_command,
     app_execution_alias,
     package_family_name,
     package_full_name,
@@ -65,3 +66,22 @@ def test_only_an_app_execution_link_is_an_alias(tmp_path, monkeypatch):
         assert not alias_present(str(path))
     monkeypatch.setattr(windows_package, "_reparse_tag", lambda path: APPEXECLINK_TAG)
     assert alias_present(str(marker))
+
+
+def test_only_the_removed_launcher_may_shadow_the_package(monkeypatch):
+    shim = r"C:\Source\bin\hermes.exe"
+    alias = app_execution_alias("hermes", _FULL, _ENV)
+    assert alias is not None
+    apps = _ENV["LOCALAPPDATA"] + r"\Microsoft\WindowsApps"
+    env = {"PATH": rf'"C:\SOURCE\bin";{apps};C:\Other', "PATHEXT": ".COM;.EXE;.CMD"}
+    files = {r"c:\source\bin\hermes.exe", r"c:\other\hermes.cmd"}
+    monkeypatch.setattr(windows_package.ntpath, "lexists", lambda path: path.lower() in files)
+    monkeypatch.setattr(windows_package, "alias_present", lambda path: True)
+    monkeypatch.setattr(windows_package, "_alias_payload", lambda path: None)
+    assert not alias_replaces_command(shim, alias, env)
+    monkeypatch.setattr(windows_package, "_alias_payload", lambda path: b"same package")
+    assert alias_replaces_command(shim, alias, env)
+    assert not alias_replaces_command(shim, alias, dict(env, PATHEXT=".CMD"))
+    assert not alias_replaces_command(shim, alias, dict(env, PATH=rf"C:\Other;{apps}"))
+    files.add(r"c:\source\bin\hermes.ps1")
+    assert not alias_replaces_command(shim, alias, env)

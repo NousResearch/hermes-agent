@@ -175,6 +175,8 @@ hermes gateway install
 
 生成时使用的标志：`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`。
 
+在终端中，`hermes gateway install` 会询问两个问题，默认都为“是”：是否立即启动 gateway，以及是否在登录时自动启动。可以用 `--start-now` / `--no-start-now` 和 `--start-on-login` / `--no-start-on-login` 预先回答，或将 `HERMES_GATEWAY_INSTALL_START_NOW` / `HERMES_GATEWAY_INSTALL_START_ON_LOGIN` 设为 `1` 或 `0`；没有终端时使用默认值。`--start-on-login --no-start-now` 只注册登录自启动，不立即启动 gateway。`--no-start-on-login` 不注册任何内容：只在后台启动 gateway（若同时传入 `--no-start-now`，则什么也不做，并提示使用 `hermes gateway run`）。
+
 ### 管理
 
 ```powershell
@@ -207,7 +209,7 @@ hermes gateway uninstall   # 移除 schtasks 条目、Startup 快捷方式、pid
 ## 浏览器工具
 
 浏览器工具（`browser_exec`）是 Hermes Python 环境的一部分。
-本地浏览时，Hermes 启动 PM 安装的固定版本 Chromium（缺失时运行 `hermes pm install chromium`）；设置 `browser.executable_path` 可使用其他 Chromium 系程序。云端浏览器在 `hermes tools` 中选择。
+自包含 MSIX 在安装包中预装固定版本的 Chromium，并使用应用证书签名，因此智能应用控制（Smart App Control）会放行。不使用 MSIX 时，Hermes 启动 PM 安装的固定版本 Chromium（`hermes pm install chromium`）；该构建未签名，可能被智能应用控制拦截。设置 `browser.executable_path` 可使用其他 Chromium 系程序。云端浏览器在 `hermes tools` 中选择。
 ARM64 Windows 上固定的 Chromium 是 x64 构建，通过 Windows 的 x64 模拟运行，这与原生 Python 不同。
 详见 [浏览器自动化](./features/browser.md)。
 

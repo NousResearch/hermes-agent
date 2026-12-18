@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
 
-import { sourceUpdateChannel, sourceUpdateTrack } from './updates'
-import { packagedUpdateChannel } from './updates-channel'
+import { packagedUpdateChannel, sourceUpdateChannel, sourceUpdateTrack } from './updates-channel'
 
 const status = (fields: Partial<DesktopUpdateStatus>): DesktopUpdateStatus => ({
   supported: true,
@@ -13,8 +12,9 @@ const status = (fields: Partial<DesktopUpdateStatus>): DesktopUpdateStatus => ({
 })
 
 describe('sourceUpdateChannel', () => {
-  it('offers the selector only where the choice is stable or main and can be saved', () => {
+  it('offers the selector only where the choice is stable, canary, or main and can be saved', () => {
     expect(sourceUpdateChannel(status({ channel: 'stable' }))).toBe('stable')
+    expect(sourceUpdateChannel(status({ channel: 'canary' }))).toBe('canary')
     expect(sourceUpdateChannel(status({ mechanism: 'windows-handoff', branch: 'main' }))).toBe('main')
 
     // Packages bake their channel; a preview channel is not the user's to flip here.
@@ -27,16 +27,38 @@ describe('sourceUpdateChannel', () => {
     expect(sourceUpdateChannel(null)).toBeNull()
     // A runtime older than --set-channel answers checks but cannot save a channel.
     expect(sourceUpdateChannel(status({ channel: 'stable', channelSelectable: undefined }))).toBeNull()
-    // A custom branch is neither stable releases nor every commit on main.
+    // A custom branch is neither stable releases, canary, nor every commit on main.
     expect(sourceUpdateChannel(status({ branch: 'feature/gui' }))).toBeNull()
+  })
+
+  it('supports Webapp / remote source backends whose HTTP check omits Electron handoff mechanism', () => {
+    const backend = (fields: Partial<DesktopUpdateStatus>): DesktopUpdateStatus => ({
+      supported: true,
+      channelSelectable: true,
+      ...fields
+    })
+
+    expect(sourceUpdateChannel(backend({ channel: 'stable' }), 'backend')).toBe('stable')
+    expect(sourceUpdateChannel(backend({ channel: 'canary' }), 'backend')).toBe('canary')
+    expect(sourceUpdateChannel(backend({ branch: 'main' }), 'backend')).toBe('main')
+    // Older backends omit channelSelectable; custom branches & unsupported installs stay hidden.
+    expect(sourceUpdateChannel(backend({ channel: 'stable', channelSelectable: undefined }), 'backend')).toBeNull()
+    expect(sourceUpdateChannel(backend({ branch: 'feature/gui' }), 'backend')).toBeNull()
+    expect(sourceUpdateChannel(backend({ supported: false, channel: 'canary' }), 'backend')).toBeNull()
+    expect(sourceUpdateChannel(backend({ channel: 'pm-preview' }), 'backend')).toBeNull()
+    expect(sourceUpdateChannel(backend({ mechanism: 'electron-updater', channel: 'stable' }), 'backend')).toBeNull()
   })
 })
 
 describe('sourceUpdateTrack', () => {
-  it('names what a source checkout follows, including a custom branch and older runtimes', () => {
+  it('names what a source checkout follows, including canary, a custom branch, and remote backends', () => {
     expect(sourceUpdateTrack(status({ channel: 'stable', channelSelectable: undefined }))).toEqual({ kind: 'stable' })
+    expect(sourceUpdateTrack(status({ channel: 'canary', channelSelectable: undefined }))).toEqual({ kind: 'canary' })
     expect(sourceUpdateTrack(status({ branch: 'main' }))).toEqual({ kind: 'main' })
     expect(sourceUpdateTrack(status({ branch: 'feature/gui' }))).toEqual({ kind: 'branch', name: 'feature/gui' })
+    // Remote / Webapp backend tracks have no Electron handoff mechanism.
+    expect(sourceUpdateTrack({ supported: true, channel: 'canary' }, 'backend')).toEqual({ kind: 'canary' })
+    expect(sourceUpdateTrack({ supported: true, branch: 'main' }, 'backend')).toEqual({ kind: 'main' })
     // Packages own their channel; preview channels are not a source track.
     expect(sourceUpdateTrack(status({ mechanism: 'electron-updater', channel: 'stable' }))).toBeNull()
     expect(sourceUpdateTrack(status({ channel: 'pm-preview' }))).toBeNull()

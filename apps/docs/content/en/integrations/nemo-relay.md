@@ -342,10 +342,10 @@ This example enables local collection, not remote sending by the shared-metrics 
 
 Review Relay's [1.0 migration guide](https://docs.nvidia.com/nemo/relay/v1.0.0/about-nemo-relay/migration-guides) before updating an existing installation:
 
-- Replace native and worker plugin bundles with releases built for Relay 1.0. Older bundles cannot load; Switchyard users need plugin 0.4.1 or another compatible release.
+- Replace native and worker plugin bundles with releases built for Relay 1.0. Older bundles cannot load.
 - Remove built-in `nemo_guardrails` components. The separate Guardrails plugin checks tool calls through a hooks server; it does not replace the old model input/output checks.
 - Move `adaptive.response_cache` settings to the separate Response Cache plugin. Leaving the old section in place fails validation.
-- If a custom pricing catalog defines cache-write prices, replace `cache_write_per_million` and `cache_write_1h_per_million` with `cache_write_rates`. Normalized cache-write usage is now a list of counts by duration, not a single count.
+- If a custom pricing catalog defines cache-write prices, replace `cache_write_per_million` and `cache_write_1h_per_million` with `cache_write_rates`.
 
 Test the new configuration and plugins before switching traffic. Relay does not support downgrading a 1.0 deployment to 0.11.
 

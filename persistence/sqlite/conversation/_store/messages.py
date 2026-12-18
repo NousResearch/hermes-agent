@@ -7,6 +7,7 @@ import json
 import sqlite3
 import time
 from typing import Any, Optional
+from session_rules.checkpoints import newest_checkpoint_carrier as _newest_checkpoint_carrier, without_checkpoints
 from session_rules.tool_call_uids import tool_call_uid_map
 from session_rules.turns import (
     _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY, MODEL_ONLY_DISPLAY_METADATA_KEY, split_user_originated_turn,
@@ -41,7 +42,7 @@ from persistence.sqlite.conversation._store.messages_sql import (
     _stamp_compaction_summary_timestamps, _tool_calls_count, _tool_calls_len, logger,
 )
 from persistence.sqlite.conversation._store.rules import (
-    CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID, _is_checkpoint_item, _newest_checkpoint_carrier,
+    CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID,
     _sanitize_surrogates, coerce_epoch, lift_data_use, stamp_message_uid,
 )
 from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
@@ -651,9 +652,9 @@ def _drop_shadowed_checkpoint_rows(holder: StoreHolder, conn, session_id: str, c
     rewritten = 0
     for row_id, raw in conn.execute(_SHADOWED_CHECKPOINT_ROWS_SQL, (session_id, carrier_row_id)).fetchall():
         items = _json_or(raw, None, "Ignoring malformed codex_reasoning_items on message row")
-        if not isinstance(items, list) or not any(_is_checkpoint_item(item) for item in items):
+        kept = without_checkpoints(items)
+        if kept is None:
             continue
-        kept = [item for item in items if not _is_checkpoint_item(item)]
         conn.execute(_SET_CODEX_REASONING_SQL, (_reasoning_json_text(kept), row_id))
         rewritten += 1
     return rewritten

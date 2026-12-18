@@ -495,20 +495,22 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str,
                                    origin_ui_session_id: str, parent_session_id: Optional[SessionId],
                                    dispatched_at: float, owner: OwnerStamp, task: JsonValue,
-                                   origin_session_id: str = '') -> None:
+                                   origin_session_id: str = '',
+                                   siblings: Sequence[tuple[DelegationId, JsonValue]] = ()) -> None:
         now = time.time()
+        rows = [(did, origin_session, origin_ui_session_id, parent_session_id, dispatched_at, now,
+                 owner.pid, owner.started_at, json.dumps(payload), origin_session_id)
+                for did, payload in ((delegation_id, task), *siblings)]
+
         def _do(conn):
-            inserted = conn.execute("""INSERT INTO async_delegations
+            inserted = conn.executemany("""INSERT INTO async_delegations
                    (delegation_id, origin_session, origin_ui_session_id,
                     parent_session_id, state, dispatched_at, updated_at,
                     delivery_state, delivery_attempts, owner_pid,
                     owner_started_at, task_json, origin_session_id)
                    VALUES (?, ?, ?, ?, 'running', ?, ?, 'pending', 0, ?, ?, ?, ?)
-                   ON CONFLICT(delegation_id) DO NOTHING""",
-                (delegation_id, origin_session, origin_ui_session_id,
-                 parent_session_id, dispatched_at, now, owner.pid, owner.started_at,
-                 json.dumps(task), origin_session_id))
-            if inserted.rowcount != 1:
+                   ON CONFLICT(delegation_id) DO NOTHING""", rows)
+            if inserted.rowcount != len(rows):
                 raise AuthorityRefusal("admission_conflict", field="delegation_id")
         with translated():
             self._ledger_write(_do)

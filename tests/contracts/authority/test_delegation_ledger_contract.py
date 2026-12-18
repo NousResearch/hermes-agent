@@ -53,6 +53,29 @@ def test_delegation_record_validates_identity_and_counters():
                          delivery_state=DeliveryState.PENDING, delivery_attempts=-1, origin_session_id="")
 
 
+def test_split_dispatch_is_one_decision(backend, scope_a, clock):
+    coord = backend.open(scope_a).coordination
+    first, second = DelegationId("first"), DelegationId("second")
+    existing = dispatch(coord, "existing")
+    complete(coord, existing)
+    original = coord.get_delegation(delegation_id=existing)
+
+    def split(last):
+        coord.record_delegation_dispatch(delegation_id=first, task={"task_indexes": [0]},
+                                         origin_session="route", origin_ui_session_id="ui", parent_session_id=SessionId("p"),
+                                         owner=OWNER, dispatched_at=NOW, siblings=((last, {"task_indexes": [1]}),))
+
+    for collision in (existing, first):
+        with pytest.raises(AuthorityRefusal, match="^admission_conflict$"):
+            split(collision)
+        assert not coord.list_inflight_delegations()
+        assert coord.get_delegation(delegation_id=existing) == original
+    split(second)
+    units = {u.delegation_id: u for u in coord.list_inflight_delegations()}
+    assert {did: u.task for did, u in units.items()} == {first: {"task_indexes": [0]}, second: {"task_indexes": [1]}}
+    assert all((u.origin_session, u.parent_session_id, u.owner_pid) == ("route", "p", OWNER.pid) for u in units.values())
+
+
 def test_dispatch_cannot_replace_a_retained_id(backend, scope_a, clock):
     coord = backend.open(scope_a).coordination
     did = dispatch(coord, "d-1")

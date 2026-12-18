@@ -15,10 +15,11 @@ from typing import Any, Callable
 
 from persistence.authority.coordination import (
     COMPLETION_DELIVERIES, DELEGATION_COMPLETION_STATUSES, DELEGATION_EVENT_KEYS,
-    DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORIGIN_SOURCES, DELEGATION_ROUTE_KEYS, DELEGATION_TASK_KEYS,
+    DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORIGIN_SOURCES, DELEGATION_ROUTE_KEYS,
 )
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
+from persistence.workers.delegations import dispatch_units
 from persistence.workers.vocabulary import CHILD_SEPARATOR
 from session_rules.legacy_local import same_owner
 
@@ -208,11 +209,8 @@ def _owned(conn, session_id, execution_id, delegation_id):
 
 # ``delegation.dispatch``: record a running delegation of this worker, its route checked against the session.
 def _dispatch(holder, conn, session_id, payload, *, execution_id, worker_pid, owner_started_at, probe_refused):
-    _shape(payload, {'delegation_id', 'task', 'dispatched_at', *_ROUTE})
-    _text(payload['delegation_id'])
+    units = dispatch_units(payload)
     _number(payload['dispatched_at'])
-    if not isinstance(payload['task'], dict) or set(payload['task']) - DELEGATION_TASK_KEYS:
-        raise AuthorityRefusal('invalid_params')
     session = conn.execute('SELECT source,session_key FROM sessions WHERE id=?', (session_id,)).fetchone()
     # Only compute registrations are currently enabled. Native/child origins need
     # an owner-reserved source envelope, not worker-selected transport identities.
@@ -223,22 +221,21 @@ def _dispatch(holder, conn, session_id, payload, *, execution_id, worker_pid, ow
             or payload['origin_ui_session_id'] not in ('', session_id)
             or payload['origin_session_id'] not in ('', session_id)):
         raise AuthorityRefusal('permission_denied')
-    old = conn.execute('SELECT 1 FROM async_delegations WHERE delegation_id=?', (payload['delegation_id'],)).fetchone()
-    if old is not None:
-        _owned(conn, session_id, execution_id, payload['delegation_id'])
-        # Exact network retries are resolved by worker_receipts before this handler.
-        raise AuthorityRefusal('admission_conflict')
+    for did in units:
+        if conn.execute('SELECT 1 FROM async_delegations WHERE delegation_id=?', (did,)).fetchone():
+            _owned(conn, session_id, execution_id, did)
+            raise AuthorityRefusal('admission_conflict')
     # The caller probed the verified worker process before the call.
     if probe_refused is not None:
         raise AuthorityRefusal(probe_refused)
     now = time.time()
-    conn.execute('''INSERT INTO async_delegations
+    conn.executemany('''INSERT INTO async_delegations
         (delegation_id,origin_session,origin_ui_session_id,parent_session_id,state,dispatched_at,
          updated_at,owner_pid,owner_started_at,task_json,origin_session_id,owner_execution_id)
         VALUES(?,?,?,?,'running',?,?,?,?,?,?,?)''',
-        (payload['delegation_id'], payload['session_key'], payload['origin_ui_session_id'], session_id,
-         payload['dispatched_at'], now, worker_pid, owner_started_at, json.dumps(payload['task']),
-         payload['origin_session_id'], execution_id))
+        [(did, payload['session_key'], payload['origin_ui_session_id'], session_id, payload['dispatched_at'],
+          now, worker_pid, owner_started_at, json.dumps(task), payload['origin_session_id'], execution_id)
+         for did, task in units.items()])
     return {'value': None}
 
 

@@ -16,7 +16,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
-from session_rules.recovery import partial_batch_results
+from session_rules.recovery import immediate_results, ordered_results, partial_batch_results
 
 logger = logging.getLogger(__name__)
 
@@ -1617,20 +1617,15 @@ def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]
     repairs = 0
     pruned: list[dict] = []
     leading: list[dict] = []
-    for i, msg in enumerate(messages):
+    rows = enumerate(messages)
+    for i, msg in rows:
         if not (
             isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")
             and not _is_codex_interim(msg)
         ):
             pruned.append(msg)
             continue
-        answered: set = set()
-        for follower in messages[i + 1:]:
-            if not (isinstance(follower, dict) and follower.get("role") == "tool"):
-                break
-            tid = (follower.get("tool_call_id") or "").strip()
-            if tid:
-                answered.update(tool_result_id_variants(tid))
+        answered, siblings = immediate_results(messages, i + 1)
         kept_calls = [tc for tc in msg["tool_calls"] if tool_call_id_variants(tc) & answered]
         pending = []
         # A persisted sibling distinguishes a partially recorded batch from live work.
@@ -1654,7 +1649,9 @@ def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]
             # marker, so pop it or the flush scan skips the dict and the DB keeps the old calls.
             msg.pop(_DB_PERSISTED_MARKER, None)
         pruned.append(msg)
-        pruned.extend(pending)
+        if pending:
+            pending.extend(next(rows)[1] for _ in range(siblings))
+            pruned.extend(ordered_results(kept_calls, pending))
     _retire_leading_drops(pruned, leading)
     return pruned, repairs
 

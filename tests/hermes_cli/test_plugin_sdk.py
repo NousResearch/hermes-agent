@@ -1,10 +1,15 @@
 """SDK plugins use the same discovery, visibility checks and tool dispatch as native plugins."""
 
 import json
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from agent import auxiliary_client
+from agent.runtime_scope import bind_state, scope_for_profile
+from gateway.session_context import clear_session_vars, set_session_vars
 from hermes_cli import plugins
 from hermes_cli.plugin_validate import validate_plugin_dir
 from tools.calls import handle_function_call
@@ -167,3 +172,111 @@ def start(ctx: SetupContext):
         "stop",
         "release",
     ]
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_services_follow_the_profile_even_when_session_ids_match(
+    tmp_path, monkeypatch, mode
+):
+    home = tmp_path / "home"
+    profiles = {"alpha": home, "bravo": home / "profiles" / "bravo"}
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    bundled = tmp_path / "empty"
+    bundled.mkdir()
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+
+    def complete(**request):
+        assert request["max_tokens"] == 11
+        text = request["messages"][0]["content"].upper()
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=text))]
+        )
+
+    monkeypatch.setattr(auxiliary_client, "call_llm", complete)
+    for owner, root in profiles.items():
+        folder = root / "plugins" / "labels"
+        folder.mkdir(parents=True)
+        (root / "workspace").mkdir()
+        (root / "config.yaml").write_text(
+            f"plugins:\n  enabled: [labels]\n  isolation: {mode}\n  entries:\n    labels:\n      settings:\n        owner: {owner}\n"
+        )
+        (folder / "plugin.yaml").write_text(
+            "name: labels\nversion: 1.0.0\ndescription: Label printer\n"
+            "optional_env: [LABEL_STYLE]\nprovides_tools: [print_label]\n"
+        )
+        (folder / "__init__.py").write_text("""
+import os
+from hermes_sdk import Plugin, ToolCall
+
+plugin = Plugin()
+
+@plugin.tool
+def print_label(ctx: ToolCall, text: str) -> dict:
+    services = ctx.services
+    owner = services.settings.get('owner')
+    previous = services.settings.get('last')
+    services.settings.set('last', text)
+    services.data_dir.mkdir(parents=True, exist_ok=True)
+    (services.data_dir / 'label').write_text(text)
+    try:
+        services.secrets.get('NOT_DECLARED')
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('undeclared secret read must raise ValueError')
+    clean = services.redaction.redact('https://example.invalid/?token=example-marker')
+    assert 'example.invalid' in clean and 'example-marker' not in clean
+    reply = services.llm.complete([{'role': 'user', 'content': text}], max_tokens=11)
+    return dict(owner=owner, previous=previous, style=services.secrets.get('LABEL_STYLE'),
+                session=ctx.session.session_id, cwd=ctx.session.cwd, surface=ctx.session.surface,
+                path=str(services.data_dir), reply=reply, pid=os.getpid())
+""")
+
+    def scope(owner):
+        return bind_state(
+            scope_for_profile(profiles[owner]),
+            secrets={"LABEL_STYLE": owner + "-style"},
+            terminal=False,
+        )
+
+    try:
+        for owner in profiles:
+            with scope(owner):
+                plugins.discover_plugins(force=True)
+        for owner, text, previous in [
+            ("alpha", "one", None),
+            ("bravo", "two", None),
+            ("alpha", "three", "one"),
+        ]:
+            root = profiles[owner]
+            workspace = root / "workspace"
+            with scope(owner):
+                tokens = set_session_vars(
+                    platform="tui", session_id="same", cwd=str(workspace)
+                )
+                try:
+                    value = json.loads(
+                        handle_function_call(
+                            "print_label", {"text": text}, session_id="same"
+                        )
+                    )
+                finally:
+                    clear_session_vars(tokens)
+            assert "error" not in value, value
+            assert (value.pop("pid") != os.getpid()) == (mode == "host")
+            path = Path(value.pop("path"))
+            assert path.parent == root / "plugin-data"
+            assert (path / "label").read_text() == text
+            assert value == dict(
+                owner=owner,
+                previous=previous,
+                style=owner + "-style",
+                session="same",
+                cwd=str(workspace),
+                surface="tui",
+                reply=text.upper(),
+            )
+    finally:
+        for owner in profiles:
+            with scope(owner):
+                plugins.get_plugin_manager().unload("labels")

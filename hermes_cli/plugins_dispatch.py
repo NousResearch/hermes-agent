@@ -276,6 +276,7 @@ def resolve_plugin_command_result(result: Any) -> Any:
 
 
 class PluginDispatchMixin:
+    _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
 
     @staticmethod
@@ -322,7 +323,7 @@ class PluginDispatchMixin:
         # unrelated adapter payloads into one monolithic compatibility contract.
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        return self._run_hook_callbacks(hook_name, self._hooks.get(hook_name, []), kwargs)
+        return self._run_hook_callbacks(Delivery(hook_name, self._hooks.get(hook_name, []), kwargs))
 
     def _tracked_hook_owner(self, hook_name: str, cb: Callable) -> Optional[str]:
         """Return the owning plugin id recorded by :meth:`track_hook`, or ``None`` if untracked."""
@@ -350,12 +351,10 @@ class PluginDispatchMixin:
             )
         return _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE
 
-    def _run_hook_callbacks(self, hook_name: str, callbacks: Any, kwargs: dict[str, Any],
-                            failed: Optional[list] = None) -> list[Any]:
-        """:meth:`invoke_hook`'s loop over ``callbacks``; each one that raised or timed out is
-        appended to ``failed`` when given."""
+    def _run_hook_callbacks(self, delivery: Delivery, failed: Optional[list] = None) -> list[Any]:
+        """Collect results in registration order and report raised or timed out callbacks."""
         from hermes_cli.plugins import _resolve_hook_callback_timeout
-        delivery = Delivery(hook_name, callbacks, kwargs)
+        hook_name = delivery.name
         results = delivery.results
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
@@ -671,16 +670,16 @@ class PluginDispatchMixin:
             return tuple(self._hooks.get(STREAM_HOLDING_HOOK, []))
 
     def run_held_transforms(self, callbacks: tuple[Callable, ...], **kwargs: Any) -> tuple[Optional[str], bool]:
-        """Run a held turn's snapshotted transforms: ``(rewrite, failed)``. ``rewrite`` is the first
-        non-empty string; ``failed`` is True when none came back and a callback raised or timed out,
-        so the caller must not deliver the original."""
+        """An SDK holder composes rewrites. Native-only holders keep the first nonempty
+        answer. A failed mixed chain must not expose an unfinished reply."""
         from agent.safe_worker_policy import safe_worker_enabled
 
         if safe_worker_enabled():
             return None, False
         kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
         failed: list = []
-        results = self._run_hook_callbacks(STREAM_HOLDING_HOOK, callbacks, kwargs, failed)
+        delivery = Delivery(STREAM_HOLDING_HOOK, callbacks, kwargs, held=True)
+        results = self._run_hook_callbacks(delivery, failed)
         if failed and any(isinstance(cb, SdkCallback) for cb in callbacks):
             return None, True
         for ret in results:

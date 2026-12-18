@@ -953,7 +953,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         """Register a lifecycle hook callback (``PluginDispatchMixin.track_hook``)."""
         if sdk_phase is not None:
             from hermes_sdk.hooks import descriptor
-            callback = SdkCallback(callback, descriptor(hook_name, sdk_phase))
+            callback = SdkCallback(callback, descriptor(hook_name, sdk_phase), hold_stream=hold_stream)
         return self._manager.track_hook(self, hook_name, callback, hold_stream=hold_stream)
 
     def register_middleware(self, kind: str, callback: Callable) -> PluginRegistration:

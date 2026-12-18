@@ -13,6 +13,9 @@ import type {
   MemoryProviderConfig,
   MemoryProviderOAuthStatus,
   MemoryStatusResponse,
+  PreferenceImportApplyResponse,
+  PreferenceImportPreviewResponse,
+  PreferenceImportResolution,
   UpdateActiveWorkResponse
 } from '@/types/hermes'
 
@@ -110,6 +113,48 @@ export function getMemoryStatus(profile?: ProfileScope): Promise<MemoryStatusRes
   })
 }
 
+/** The agent whose USER.md receives an import: its machine (registry connection; `null` = the
+ *  window's own route) and profile, both pinned for the preview and the save. */
+export interface PreferenceImportTarget {
+  connectionId: null | string
+  profile: string
+}
+
+/** Preferences pasted from another assistant: the target profile is named in the body (the routes
+ *  refuse an unnamed target) and, with its machine, used as the request scope. */
+export function previewPreferenceImport(
+  target: PreferenceImportTarget,
+  text: string
+): Promise<PreferenceImportPreviewResponse> {
+  return hermesApi<PreferenceImportPreviewResponse>({
+    ...capabilityScoped(target),
+    path: '/api/memory/import/preview',
+    method: 'POST',
+    body: { profile: target.profile, text }
+  })
+}
+
+/** What a save is bound to: the exact paste a preview read and the token that preview returned. */
+export interface PreferenceImportPreviewed {
+  text: string
+  previewToken: string
+}
+
+/** Saves picks from ONE preview: its paste and token are echoed exactly, so the server refuses
+ *  (409 `preview_stale`) a save built on a preview that is no longer current or was already used. */
+export function applyPreferenceImport(
+  target: PreferenceImportTarget,
+  previewed: PreferenceImportPreviewed,
+  facts: { text: string; resolution: PreferenceImportResolution }[]
+): Promise<PreferenceImportApplyResponse> {
+  return hermesApi<PreferenceImportApplyResponse>({
+    ...capabilityScoped(target),
+    path: '/api/memory/import/apply',
+    method: 'POST',
+    body: { profile: target.profile, text: previewed.text, preview_token: previewed.previewToken, facts }
+  })
+}
+
 export function resetMemory(target: 'all' | 'memory' | 'user'): Promise<{ ok: boolean; deleted: string[] }> {
   return hermesApi<{ ok: boolean; deleted: string[] }>({
     ...profileScoped(),
@@ -191,9 +236,10 @@ export function getUpdateActiveWork(owner?: ResolvedOwner): Promise<UpdateActive
     : hermesApi<UpdateActiveWorkResponse>({ ...profileScoped(), ...request })
 }
 
-export function cancelHermesUpdate(
-  options?: { owner?: ResolvedOwner; actionId?: string }
-): Promise<CancelUpdateResponse> {
+export function cancelHermesUpdate(options?: {
+  owner?: ResolvedOwner
+  actionId?: string
+}): Promise<CancelUpdateResponse> {
   const owner = options?.owner
   const actionId = options?.actionId
   const request = {

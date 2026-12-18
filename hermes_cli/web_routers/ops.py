@@ -29,7 +29,8 @@ from hermes_cli.web_server_gateway import _restart_gateway_after
 from hermes_cli.web_server_memory import _normalize_memory_provider_name, _require_memory_provider_ready
 from hermes_cli.web_models import (
     BackupRequest, CredentialPoolAdd, HookCreate, HookDelete, ImportRequest, MemoryProviderSelect,
-    MemoryReset, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle,
+    MemoryReset, PairingApprove, PairingRevoke, PreferenceImportApply, PreferenceImportPreview, WebhookCreate,
+    WebhookEnabledToggle,
 )
 from hermes_cli.web_routers._common import (
     config_scoped_to_thread, config_write_allowed_or_409, config_write_scope, destructive_profile,
@@ -576,6 +577,44 @@ async def reset_memory(body: MemoryReset, profile: Optional[str] = None):
         return {"ok": True, "deleted": deleted}
 
     return await config_scoped_to_thread(profile, _run)
+
+
+# Preferences from another assistant: the pasted answer is untrusted data, classified locally
+# (agent/preference_import.py) and written to the NAMED profile's USER.md through the memory tool's
+# own gate. Both calls name the profile literally (``named=True``: "current" is the profile called
+# current, not this backend's launch profile; unknown names 404), and apply carries the
+# ``preview_token`` its preview returned, so it writes only what was reviewed, where it was reviewed.
+
+
+async def _in_named_profile(profile: str, fn):
+    def _run():
+        with _config_profile_scope(profile, named=True):
+            return fn()
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post("/api/memory/import/preview")
+async def preview_preference_import(body: PreferenceImportPreview):
+    from agent.preference_import import ImportRefused, preview
+    from tools.memory_tool import load_on_disk_store
+
+    try:
+        return await _in_named_profile(body.profile, lambda: preview(body.profile, body.text, load_on_disk_store()))
+    except ImportRefused as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
+
+
+@router.post("/api/memory/import/apply")
+async def apply_preference_import(body: PreferenceImportApply):
+    from agent.preference_import import ImportRefused, Selection, apply
+
+    picks = [Selection(fact.text, fact.resolution) for fact in body.facts]
+    try:
+        return await _in_named_profile(body.profile,
+                                       lambda: apply(body.profile, body.text, body.preview_token, picks))
+    except ImportRefused as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
 
 
 # --- Operations: long-running text-output commands (doctor, audit, backup,

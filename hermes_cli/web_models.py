@@ -489,6 +489,28 @@ class MemoryProviderSelect(BaseModel):
 class MemoryReset(BaseModel):
     target: str = "all"  # "all" | "memory" | "user"
 
+class PreferenceImportPreview(BaseModel):
+    """Another assistant's answer to the export prompt. ``profile`` is a listed profile's literal
+    name (``current`` is the profile named "current", never an alias); blank is refused."""
+    profile: str = Field(min_length=1, max_length=64)
+    text: str = Field(max_length=100_000)
+
+    @field_validator("profile")
+    @classmethod
+    def _literal_profile(cls, value: str) -> str:
+        if not value.strip() or value != value.strip():
+            raise ValueError("profile must be a profile name without surrounding spaces")
+        return value
+
+class PreferenceImportPick(BaseModel):
+    text: str = Field(min_length=1, max_length=2_000)
+    resolution: Literal["add", "replace"] = "add"
+
+class PreferenceImportApply(PreferenceImportPreview):
+    """The previewed paste again, the ``preview_token`` that preview returned, and the picks."""
+    preview_token: str = Field(min_length=1, max_length=200)
+    facts: list[PreferenceImportPick] = Field(max_length=200)
+
 class BackupRequest(BaseModel):
     output: Optional[str] = None  # defaults to a timestamped zip in the home dir
     # `hermes backup --routines-paused`: the archive's jobs arrive paused on any receiver (a transfer).

@@ -4,6 +4,7 @@ import type { TranslationOverrides } from './define-locale'
 import { zhHantDelegationRouting } from './zh-hant_delegation_routing'
 import { zhHantMemoryLayers } from './zh-hant_memory_layers'
 import { zhHantPersonalities } from './zh-hant_personalities'
+import { zhHantPreferenceImport } from './zh-hant_preference_import'
 import { zhHantUpdateChannel } from './zh-hant_update_channel'
 
 export const zhHantSettings = {
@@ -28,6 +29,7 @@ export const zhHantSettings = {
       updateAllUnknown: '無法檢查，維持不變'
     },
     memoryLayers: zhHantMemoryLayers,
+    preferenceImport: zhHantPreferenceImport,
     personalities: zhHantPersonalities,
     subpages: {
       appearanceTheme: '主題',

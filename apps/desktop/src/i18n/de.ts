@@ -25,6 +25,7 @@ import { dePersonalities } from './de_personalities'
 import { dePluginPreviewAccess } from './de_plugin_preview_access'
 import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
+import { dePreferenceImport } from './de_preference_import'
 import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
 import { deReportExport } from './de_report_export'
@@ -783,6 +784,7 @@ export const deOverrides = {
   },
   settings: {
     memoryLayers: deMemoryLayers,
+    preferenceImport: dePreferenceImport,
     personalities: dePersonalities,
     subpages: {
       appearanceTheme: 'Design',

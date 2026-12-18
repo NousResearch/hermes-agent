@@ -1913,6 +1913,8 @@ export interface MemoryStatusResponse {
   builtin_files: { memory: number; user: number }
 }
 
+export type * from './preference-import'
+
 /** `GET /api/curator` — background skill-curator status. */
 export interface CuratorStatusResponse {
   enabled: boolean

@@ -13,6 +13,8 @@ import { ListRow, Pill } from '../primitives'
 import { useSettingsRequestScope } from '../profile-scope'
 import { SettingsCard } from '../settings-card'
 
+import { PreferenceImportRow } from './preference-import'
+
 const STATUS_TONE: Record<MemoryProviderStatus, 'destructive' | 'success' | 'warn'> = {
   missing: 'destructive',
   needs_config: 'warn',
@@ -210,12 +212,17 @@ export function MemoryLayersPanel({ builtin, profile: requestedProfile, provider
   }, [attempt, profile, revision])
 
   return (
-    <MemoryLayersSummary
-      builtin={builtin}
-      onRetry={() => setAttempt(n => n + 1)}
-      provider={provider}
-      status={status}
-      statusFailed={failed}
-    />
+    <>
+      <MemoryLayersSummary
+        builtin={builtin}
+        onRetry={() => setAttempt(n => n + 1)}
+        provider={provider}
+        status={status}
+        statusFailed={failed}
+      />
+      <SettingsCard classicClassName="grid gap-1" data-testid="preference-import">
+        <PreferenceImportRow profile={requestedProfile} />
+      </SettingsCard>
+    </>
   )
 }

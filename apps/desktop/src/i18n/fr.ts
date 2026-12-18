@@ -26,6 +26,7 @@ import { frPersonalities } from './fr_personalities'
 import { frPluginPreviewAccess } from './fr_plugin_preview_access'
 import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
+import { frPreferenceImport } from './fr_preference_import'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
 import { frReportExport } from './fr_report_export'
@@ -783,6 +784,7 @@ export const frOverrides = {
   },
   settings: {
     memoryLayers: frMemoryLayers,
+    preferenceImport: frPreferenceImport,
     personalities: frPersonalities,
     subpages: {
       appearanceTheme: 'Thème',

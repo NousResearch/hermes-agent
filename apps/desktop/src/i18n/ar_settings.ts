@@ -1,6 +1,7 @@
 import { arDelegationRouting } from './ar_delegation_routing'
 import { arMemoryLayers } from './ar_memory_layers'
 import { arPersonalities } from './ar_personalities'
+import { arPreferenceImport } from './ar_preference_import'
 import { arUpdateChannel } from './ar_update_channel'
 import type { TranslationOverrides } from './define-locale'
 
@@ -25,6 +26,7 @@ export const arSettings = {
       updateAllUnknown: 'تعذّر التحقق، فيبقى كما هو'
     },
     memoryLayers: arMemoryLayers,
+    preferenceImport: arPreferenceImport,
     personalities: arPersonalities,
     // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
     billing: {

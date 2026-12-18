@@ -1,6 +1,6 @@
 import { useAui, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type FC, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type FC, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -271,7 +271,7 @@ const ActiveThreadTimeline: FC = () => {
   // One identity across renders, so a tick that did not change does not re-render (timeline-rail).
   const jumpTo = useCallback((id: string) => void jump(id), [jump])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const viewport = ownViewport(root.current)
 
     if (!viewport) {

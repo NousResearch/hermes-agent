@@ -10,7 +10,7 @@ section. A second CDP session records the window continuously (about 8 fps) for 
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/goal_priority_rank.py \\
         --expect "head.section=True" --expect "head.moved_first=True" --expect "head.conflict_refused=True" \\
-        --expect "head.reloaded_with_rename=True" --expect "base.section=False"
+        --expect "head.reloaded_with_rename=True" --expect "head.titles_clipped=False" --expect "base.section=False"
 """
 
 import base64
@@ -121,6 +121,9 @@ print(json.dumps([g.id for g in goals]))
     leg.record("rows_after_move", leg.eval(ROWS))
     leg.record("stored_after_move", _stored(leg, taxes))
     leg.record("moved_first", _stored(leg, taxes) == ["File taxes", "Ship v2", "Write docs"])
+    # Titles must be readable, not clipped by the row layout (a short title fits a 1440 px window whole).
+    leg.record("titles_clipped", leg.eval("[...document.querySelectorAll('[data-goal-title]')]"
+                                          ".some(e => e.scrollWidth > e.clientWidth || e.clientWidth < 40)"))
     leg.shot("priority-moved-first")
 
     # Another process: rename a goal and move it first. The window is not refocused, so it keeps the old view.

@@ -224,12 +224,20 @@ function PriorityRow({ count, goal, index, linked, onKeyDown }: PriorityRowProps
       style={{ transform: transform ? `translateY(${transform.y}px)` : undefined, transition }}
       tabIndex={0}
     >
-      <span className="w-4 shrink-0 text-right text-muted-foreground tabular-nums">{index + 1}</span>
-      <span className={cn('truncate', goal.status !== 'active' && 'text-muted-foreground')} data-goal-title="">
-        {goal.title}
+      {/* The stack's rows are a 4-column grid (action, icon, content, actions): each part takes its slot,
+          or the title lands in the narrow icon column and truncates to a letter. */}
+      <span className="status-row-icon flex shrink-0 items-center justify-center text-muted-foreground tabular-nums">
+        {index + 1}
       </span>
-      {linked && <span className="ml-1.5 shrink-0 text-muted-foreground/70">· {copy.thisChat}</span>}
-      <Codicon className="ml-auto shrink-0 text-muted-foreground/50" name="gripper" size="0.8rem" />
+      <div className="status-row-content flex min-w-0 flex-1 items-center">
+        <span className={cn('truncate', goal.status !== 'active' && 'text-muted-foreground')} data-goal-title="">
+          {goal.title}
+        </span>
+        {linked && <span className="ml-1.5 shrink-0 text-muted-foreground/70">· {copy.thisChat}</span>}
+      </div>
+      <span className="status-row-actions flex shrink-0 items-center">
+        <Codicon className="text-muted-foreground/50" name="gripper" size="0.8rem" />
+      </span>
     </div>
   )
 }

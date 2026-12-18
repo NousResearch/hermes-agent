@@ -24,6 +24,7 @@ import {
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
 import { type ChatMessage, chatMessageText, heldSubmissionIds, toChatMessages } from '@/lib/chat-messages'
+import type { McpAppRef } from '@/lib/tool-result-metadata'
 import {
   recordTranscriptBackfillPage,
   tailStateFromPage,
@@ -584,7 +585,61 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   return [...stored, ...refreshedTrailing, ...previousTrailing, ...unplaced]
 }
 
+/**
+ * A tool call's MCP App view is a live-only capability (`tool.complete`'s `mcp_app`): stored history
+ * never carries it, so a refreshed page rebuilds the call without its card. Keep the ref the window
+ * already holds for the same call. `previous` is always this runtime session's own window, and the
+ * ref travels only onto the same call id and tool name, so it never crosses sessions or calls.
+ */
+function keepLiveMcpAppViews(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  const live = new Map<string, McpAppRef>()
+
+  for (const message of previous) {
+    for (const part of message.parts) {
+      if (part.type === 'tool-call' && part.toolResultMetadata?.mcp_app) {
+        live.set(`${part.toolCallId}\u0000${part.toolName}`, part.toolResultMetadata.mcp_app)
+      }
+    }
+  }
+
+  if (live.size === 0) {
+    return messages
+  }
+
+  let changed = false
+
+  const next = messages.map(message => {
+    let touched = false
+
+    const parts = message.parts.map(part => {
+      const ref = part.type === 'tool-call' ? live.get(`${part.toolCallId}\u0000${part.toolName}`) : undefined
+
+      if (!ref || part.type !== 'tool-call' || part.toolResultMetadata?.mcp_app) {
+        return part
+      }
+
+      touched = true
+
+      return { ...part, toolResultMetadata: { ...part.toolResultMetadata, mcp_app: ref } }
+    })
+
+    if (!touched) {
+      return message
+    }
+
+    changed = true
+
+    return { ...message, parts }
+  })
+
+  return changed ? next : messages
+}
+
 export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  return keepLiveMcpAppViews(graftRefreshedTail(refreshedTail, previous), previous)
+}
+
+function graftRefreshedTail(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   if (refreshedTail.length === 0 || previous.length === 0) {
     return refreshedTail
   }

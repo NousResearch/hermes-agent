@@ -76,15 +76,18 @@ def _marker_body(ct_offset: float) -> str:
 
 
 @pytest.mark.platforms("windows")
-@pytest.mark.parametrize("exits_75, logons, runs_expected, codes", [
-    (1, 1, 2, [0]),          # one restart request: relaunched once, then a clean exit ends it
-    (99, 2, 7, [75, 75]),    # failing every start: 1 + 5 relaunches; the next logon's 75 finds the
-                             # rolling hour spent, so it gets its own launch and no relaunch
+@pytest.mark.parametrize("exits_75, logons, history, runs_expected, codes", [
+    (1, 1, None, 2, [0]),          # one restart request: relaunched once, then a clean exit ends it
+    (99, 2, None, 7, [75, 75]),    # failing every start: 1 + 5 relaunches; the next logon's 75 finds
+                                   # the rolling hour spent, so it gets its own launch and no relaunch
+    (1, 1, "x\r\n" * 5, 1, [75]),  # history it cannot read counts as the cap reached, never as zero
 ])
 def test_startup_entry_relaunches_75_under_a_rolling_cap_every_logon_shares(
-        tmp_path, monkeypatch, exits_75, logons, runs_expected, codes):
+        tmp_path, monkeypatch, exits_75, logons, history, runs_expected, codes):
     _fast(monkeypatch, 200)
     entry, runs = _install_entry(tmp_path, monkeypatch, exits_75)
+    if history is not None:
+        gateway_windows.get_task_script_path().with_suffix(".relaunches").write_text(history, encoding="ascii")
 
     done = [_chainer(entry).wait(timeout=90) for _ in range(logons)]
 
@@ -93,14 +96,17 @@ def test_startup_entry_relaunches_75_under_a_rolling_cap_every_logon_shares(
 
 
 @pytest.mark.platforms("windows")
-@pytest.mark.parametrize("case", ["update-at-logon", "stale-update-at-logon", "update-during-run",
-                                  "stop-during-pause"])
+@pytest.mark.parametrize("case", ["update-at-logon", "delegated-update-at-logon", "stale-update-at-logon",
+                                  "update-during-run", "stop-during-pause"])
 def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, monkeypatch, case):
     """``pause-for-update`` drains to 75 too, and a stop leaves no PID to drain in the pause after a
     75: neither may be undone by a relaunch. The marker is the one ``update_lock`` names for this
     home, judged by its rule: a claim whose creation time does not match is a dead updater's."""
     _fast(monkeypatch, 8_000 if case == "stop-during-pause" else 200)
     live, stale = _marker_body(0.0), _marker_body(-100.0)
+    if case == "delegated-update-at-logon":  # a dead owner handed over; an unusable delegate line first
+        ct = update_lock.process_create_time()
+        live = f"{stale}delegate:4294967296 ct:{ct:.3f}\ndelegate:{os.getpid()} ct:{ct:.3f}\n"
     assert update_lock.judge_marker(live.encode())[0] != "dead"  # this process: a running updater
     assert update_lock.judge_marker(stale.encode())[0] == "dead"  # pid reused since the claim
     source = tmp_path / "marker.src"
@@ -108,16 +114,17 @@ def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, m
     q = gateway_windows._quote_vbs_string
     root_marker = tmp_path / "hermes" / ".hermes-update-in-progress"
     entry, runs = _install_entry(
-        tmp_path, monkeypatch, exits_75=0 if case == "update-at-logon" else 1,
+        tmp_path, monkeypatch, exits_75=0 if case.endswith("update-at-logon") and "stale" not in case else 1,
         before_exit=(f'CreateObject("Scripting.FileSystemObject").CopyFile {q(str(source))}, {q(str(root_marker))}'
                      if case == "update-during-run" else ""))
     marker = update_lock.update_marker_path()
     assert marker == root_marker  # the entry watches the marker the updater writes for this home
 
-    if case in ("update-at-logon", "stale-update-at-logon"):
-        marker.write_text(live if case == "update-at-logon" else stale, encoding="ascii", newline="")
+    logon_update = case in ("update-at-logon", "delegated-update-at-logon")
+    if logon_update or case == "stale-update-at-logon":
+        marker.write_text(live if logon_update else stale, encoding="ascii", newline="")
     chainer = _chainer(entry)
-    if case == "update-at-logon":
+    if logon_update:
         time.sleep(3)  # health: allow HX013 -- the entry must stay off for this long: nothing signals "not launched"
         assert _runs(runs) == [], "launched into a live update"
         marker.unlink()  # the update finished: the logon's launch follows

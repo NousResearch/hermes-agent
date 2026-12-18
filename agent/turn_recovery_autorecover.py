@@ -162,6 +162,9 @@ def _connect_any(hop: tuple[str, int], deadline: float, outcome: list[bool]) -> 
 
 
 _PROBE_SHARE_S = 1.0
+# One probe worker per hop, shared by every turn in this process (keyed only by ``(host, port)``): a
+# resolver stuck past the probe bound is waited on again by the next poll instead of stacking a fresh
+# blocked thread every poll.
 _PROBES: dict[tuple[str, int], tuple[threading.Thread, list[bool], float]] = {}
 _PROBES_LOCK = threading.Lock()
 _RECONNECT_SPACING_S = 0.5
@@ -177,7 +180,9 @@ def _prune_locked(now: float) -> None:
 
 
 def reconnect_delay(hop: tuple[str, int]) -> float:
-    """Assign a bounded delay from this turn's arrival, so a later batch gets future slots too."""
+    """Delay before this turn resumes, by its arrival order on ``hop`` in one release window: jittered
+    ``_RECONNECT_SPACING_S`` slots wrapping every ``_RECONNECT_STAGGER_CAP_S``, measured from this turn's
+    own arrival. The first arrival resumes at once."""
     with _PROBES_LOCK:
         now = time.monotonic()
         _prune_locked(now)
@@ -196,7 +201,8 @@ def poll_slice(polls: int) -> float:
 
 def hop_reachable(agent: Any, hop: tuple[str, int], *, newer_than: Optional[float] = None) -> Optional[bool]:
     """Join an in-flight check or reuse a recent verdict newer than the last observation.
-    On initial connection failure, reuse a finished failure but never a finished success."""
+    On initial connection failure, reuse a finished failure but never a finished success.
+    ``None`` when Stop (or a redirect) arrived first: the probe never holds the turn past it."""
     if is_interrupt_requested(agent):
         return None
     with _PROBES_LOCK:

@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 382
+   "undecided": 388
   },
   "rpc": {
    "authority": 125,
@@ -158,6 +158,8 @@
   {"current_path": "hermes_cli.web_routers.ops:download_dashboard_backup", "decision": "undecided", "handler": "GET /api/ops/backup/download", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:list_checkpoints", "decision": "undecided", "handler": "GET /api/ops/checkpoints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:list_hooks", "decision": "undecided", "handler": "GET /api/ops/hooks", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.transfer:list_receivable_names", "decision": "undecided", "handler": "GET /api/ops/transfer/profiles", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.transfer:transfer_profiles_status", "decision": "undecided", "handler": "GET /api/ops/transfer/profiles/status", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:list_pairing", "decision": "undecided", "handler": "GET /api/pairing", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_portal_status", "decision": "undecided", "handler": "GET /api/portal", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:list_profiles_endpoint", "decision": "undecided", "handler": "GET /api/profiles", "kind": "http", "ref": ""},
@@ -331,6 +333,10 @@
   {"current_path": "hermes_cli.web_routers.status:run_prompt_size", "decision": "undecided", "handler": "POST /api/ops/prompt-size", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:run_security_audit", "decision": "undecided", "handler": "POST /api/ops/security-audit", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.transfer:append_transfer_chunk", "decision": "undecided", "handler": "POST /api/ops/transfer/chunk", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.transfer:pack_transfer_profiles", "decision": "undecided", "handler": "POST /api/ops/transfer/pack", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.transfer:discard_transfer_pack", "decision": "undecided", "handler": "POST /api/ops/transfer/pack/discard", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.transfer:receive_transfer_profiles", "decision": "undecided", "handler": "POST /api/ops/transfer/profiles", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.transfer:undo_transfer_profiles", "decision": "undecided", "handler": "POST /api/ops/transfer/profiles/undo", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.transfer:restore_transfer", "decision": "undecided", "handler": "POST /api/ops/transfer/restore", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:approve_pairing", "decision": "undecided", "handler": "POST /api/pairing/approve", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:clear_pending_pairing", "decision": "undecided", "handler": "POST /api/pairing/clear-pending", "kind": "http", "ref": ""},

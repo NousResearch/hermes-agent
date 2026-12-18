@@ -1,4 +1,6 @@
-"""Hermes Cloud transfer: carry a backup from one dashboard to another over JSON, then restore it.
+"""Hermes Cloud transfer: carry a backup from one dashboard to another over JSON, then restore it,
+or add a computer's agents (profiles) beside the cloud machine's own (the ``/api/ops/transfer/pack``
+and ``/api/ops/transfer/profiles`` routes at the end).
 
 A client with JSON-only transport (the Desktop's OAuth connections, the Webapp's relayed ones)
 reads a backup off the source in base64 slices and appends each slice to an upload on the
@@ -14,6 +16,7 @@ import base64
 import binascii
 import contextlib
 import json
+import logging
 import os
 import secrets
 import threading
@@ -27,6 +30,7 @@ from fastapi import APIRouter, HTTPException, Request
 from hermes_cli.web_routers._common import destructive_profile
 
 router = APIRouter()
+_log = logging.getLogger(__name__)
 
 CHUNK_MAX = 8 * 1024 * 1024
 # A whole Hermes home (state.db, media) can be many GB; the managed-file upload cap is 100 MB.
@@ -184,3 +188,173 @@ def _prune_uploads(current: Path) -> None:
         with contextlib.suppress(OSError):
             if path != current and time.time() - path.stat().st_mtime > _UPLOAD_STALE_SECONDS:
                 path.unlink()
+
+
+
+# --- agents side by side: /api/ops/transfer/pack on the computer, /api/ops/transfer/profiles on the cloud ---
+
+_PACK_PREFIX = "transfer-profiles-"
+_PROFILES_KIND = "profiles"
+# What each in-process profile import printed, by action id (the record holds its outcome).
+_PROFILE_LINES: dict[str, list[str]] = {}
+
+
+def _profile_home(profile: Optional[str]) -> Path:
+    from hermes_cli.web_routers.import_ops import profile_home
+    return profile_home(profile)
+
+
+@router.post("/api/ops/transfer/pack")
+async def pack_transfer_profiles(request: Request, profile: Optional[str] = None):
+    """This computer's agents *profiles* packed for a cloud machine (``hermes_cli.profile_transfer``),
+    written to this dashboard's backups folder; a client reads it with ``/api/ops/backup/chunk``
+    and drops it with ``/api/ops/transfer/pack/discard``. Nothing in the profiles changes."""
+    from hermes_cli.profile_transfer import pack_profiles
+    body = await _bounded_json(request)
+    names = body.get("profiles")
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+        raise HTTPException(status_code=400, detail="profiles must be a non-empty list of agent names")
+    out = _backups(profile) / f"{_PACK_PREFIX}{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}.tar"
+    try:
+        packed = await asyncio.to_thread(pack_profiles, names, out)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await asyncio.to_thread(_prune_packs, out)
+    return {"archive": str(out), "size": out.stat().st_size,
+            "profiles": [{"name": p.name, "display_name": p.display_name, "sign_ins": list(p.sign_ins)}
+                         for p in packed]}
+
+
+@router.post("/api/ops/transfer/pack/discard")
+async def discard_transfer_pack(request: Request, profile: Optional[str] = None):
+    """Delete a pack once it was sent: it holds the agents' API keys."""
+    from hermes_cli.web_routers.ops import _dashboard_backup_path
+    body = await _bounded_json(request)
+    target = _dashboard_backup_path(str(body.get("archive") or ""), profile)
+    if not target.name.startswith(_PACK_PREFIX):
+        raise HTTPException(status_code=403, detail="Not a transfer pack")
+    target.unlink(missing_ok=True)
+    return {"ok": True}
+
+
+def _prune_packs(current: Path) -> None:
+    for path in current.parent.glob(f"{_PACK_PREFIX}*.tar"):
+        with contextlib.suppress(OSError):
+            if path != current and time.time() - path.stat().st_mtime > _UPLOAD_STALE_SECONDS:
+                path.unlink()
+
+
+@router.get("/api/ops/transfer/profiles")
+async def list_receivable_names(profile: Optional[str] = None):
+    """The names a new agent here cannot take (``default`` and everything under ``profiles/``)."""
+    from hermes_cli.profile_transfer_receive import machine_profile_names
+    return {"names": await asyncio.to_thread(machine_profile_names)}
+
+
+def _wanted(raw: Any) -> list[tuple[str, str]]:
+    """``[(archive_root, canonical name)]`` from a request, refused (400) when a name is invalid,
+    ``default``, or used twice."""
+    from hermes_cli.profile_transfer import valid_name
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(status_code=400, detail="profiles must be a non-empty list")
+    wanted: list[tuple[str, str]] = []
+    for item in raw:
+        root, name = (item.get("archive_root"), item.get("name")) if isinstance(item, dict) else (None, None)
+        canon = valid_name(name) if isinstance(name, str) else None
+        if not isinstance(root, str) or not root or canon is None:
+            raise HTTPException(status_code=400, detail=f"{name!r} cannot name a new agent here")
+        if canon in {c for _, c in wanted}:
+            raise HTTPException(status_code=400, detail=f"{canon} is chosen for two agents")
+        wanted.append((root, canon))
+    return wanted
+
+
+def _run_receive(home: Path, action_id: str, path: Path, wanted: list[tuple[str, str]]) -> None:
+    from hermes_cli import import_record
+    from hermes_cli.profile_transfer_receive import Received, receive_profiles
+    lines = _PROFILE_LINES.setdefault(action_id, [])
+    result, code = Received(), 1
+    try:
+        result = receive_profiles(path, wanted, lines.append, on_change=lambda now: import_record.update_entry(
+            home, action_id, result=now.as_dict()))
+        code = 0  # each agent's own failure is in result.failed; the ones before and after it were added
+    except Exception as exc:  # health: allow BLE001 -- the thread's boundary: logged, and reported in its status
+        _log.exception("Adding transferred agents failed")
+        lines.append(f"The transfer could not be read: {exc}")
+    finally:
+        import_record.update_entry(home, action_id, result=result.as_dict(), exit_code=code)
+        path.unlink(missing_ok=True)
+
+
+@router.post("/api/ops/transfer/profiles")
+async def receive_transfer_profiles(request: Request, profile: Optional[str] = None):
+    """Add the agents of a finished transfer upload beside this machine's own, each as a new profile
+    under the name the client chose (``hermes_cli.profile_transfer_receive``). It runs in this
+    dashboard, holding the one-import-at-a-time reservation (``import_ops``); a repeated
+    ``request_key`` answers with the run it started. Poll ``/api/ops/transfer/profiles/status``."""
+    import contextvars
+
+    from hermes_cli import import_record
+    from hermes_cli.web_routers import import_ops
+    profile = destructive_profile(profile, "POST /api/ops/transfer/profiles")
+    body = await _bounded_json(request)
+    path, size = _upload_path(profile, str(body.get("upload_id") or "")), body.get("size")
+    wanted = _wanted(body.get("profiles"))
+    request_key = body.get("request_key") if isinstance(body.get("request_key"), str) else None
+    home = _profile_home(profile)
+    action_id = import_ops._action_id(profile, request_key)
+    with import_record.record_lock(home):
+        if request_key and import_record.find(home, action_id) is not None:
+            return {"ok": True, "name": _PROFILES_KIND, "action_id": action_id, "replayed": True}
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Unknown upload")
+        if not isinstance(size, int) or path.stat().st_size != size:
+            raise HTTPException(status_code=409, detail=f"The upload holds {path.stat().st_size} bytes, not {size}")
+        import_ops._refuse_while_running(home)
+        import_record.register_in_process(home, action_id, _PROFILES_KIND)
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(_run_receive, home, action_id, path, wanted),
+                              name=f"transfer-profiles-{action_id[:8]}", daemon=True)
+    thread.start()
+    return {"ok": True, "name": _PROFILES_KIND, "action_id": action_id}
+
+
+def _profiles_entry(home: Path, action_id: str):
+    from hermes_cli import import_record
+    entry = import_record.find(home, action_id)
+    if entry is None or entry.kind != _PROFILES_KIND:
+        raise HTTPException(status_code=404, detail={"code": "unknown_action",
+                                                     "message": "This agent has no record of that transfer."})
+    return entry
+
+
+@router.get("/api/ops/transfer/profiles/status")
+async def transfer_profiles_status(action_id: str, profile: Optional[str] = None):
+    entry = _profiles_entry(_profile_home(profile), action_id)
+    return {"name": _PROFILES_KIND, **entry.status(), "result": entry.result or {},
+            "lines": list(_PROFILE_LINES.get(action_id, []))[-40:]}
+
+
+@router.post("/api/ops/transfer/profiles/undo")
+async def undo_transfer_profiles(request: Request, profile: Optional[str] = None):
+    """Remove exactly the agents the transfer *action_id* created, nothing else; refused while any
+    import runs here. Agents an earlier undo removed count as removed."""
+    from hermes_cli import import_record
+    from hermes_cli.profile_transfer_receive import remove_profiles
+    from hermes_cli.web_routers import import_ops
+    profile = destructive_profile(profile, "POST /api/ops/transfer/profiles/undo")
+    body = await _bounded_json(request)
+    home, action_id = _profile_home(profile), str(body.get("action_id") or "")
+    undo_id = secrets.token_hex(16)
+    with import_record.record_lock(home):
+        entry = _profiles_entry(home, action_id)
+        import_ops._refuse_while_running(home)
+        import_record.register_in_process(home, undo_id, "profiles-undo")
+    result = dict(entry.result or {})
+    names = [str(item.get("name")) for item in result.get("created") or [] if isinstance(item, dict)]
+    lines: list[str] = []
+    try:
+        removed, failed = await asyncio.to_thread(remove_profiles, names, lines.append)
+    finally:
+        import_record.update_entry(home, undo_id, exit_code=0)
+    import_record.update_entry(home, action_id, result={**result, "undone": removed})
+    return {"ok": not failed, "removed": removed, "failed": failed, "lines": lines}

@@ -56,17 +56,23 @@ class ImportEntry:
     exit_code: Optional[int] = None
     source: Optional[str] = None
     plain_restore_started: bool = False
+    #: ``"profiles"``: agents added beside this machine's own (``web_routers/transfer.py``), which
+    #: replaces nothing; ``result`` then holds what it created, so its undo removes exactly those.
+    kind: Optional[str] = None
+    result: Optional[dict[str, Any]] = None
 
     @classmethod
     def parse(cls, raw: Any) -> Optional[ImportEntry]:
         if not isinstance(raw, dict) or not isinstance(raw.get("pid"), int):
             return None
-        optional = {"action_id": str, "start_time": int, "undo_archive": str, "exit_code": int, "source": str}
+        optional = {"action_id": str, "start_time": int, "undo_archive": str, "exit_code": int, "source": str,
+                    "kind": str, "result": dict}
         if any(raw.get(key) is not None and not isinstance(raw[key], kind) for key, kind in optional.items()):
             return None
         return cls(raw.get("action_id"), raw["pid"], raw.get("start_time"), bool(raw.get("keep_host")),
                    raw.get("undo_archive"), raw.get("exit_code"), raw.get("source"),
-                   bool(raw.get("plain_restore_started", True)))  # older records cannot rule out partial writes
+                   bool(raw.get("plain_restore_started", True)),  # older records cannot rule out partial writes
+                   raw.get("kind"), raw.get("result"))
 
     @property
     def finished(self) -> bool:
@@ -140,6 +146,24 @@ def _write(home: Path, entries: list[ImportEntry]) -> None:
     # A burst of direct CLI starts must not evict an active dashboard reservation.
     retained = [entry for entry in entries[:-_KEPT] if entry.live()] + entries[-_KEPT:]
     atomic_json_write(record_path(home), [asdict(entry) for entry in retained])
+
+
+def register_in_process(home: Path, action_id: str, kind: str) -> None:
+    """An operation this dashboard runs itself (no child): live while this process runs and it has no
+    exit code, so it holds the one-import-at-a-time reservation. Call under :func:`record_lock`."""
+    entry = ImportEntry(action_id, os.getpid(), get_process_start_time(os.getpid()), False, kind=kind, result={})
+    _write(home, [*read_record(home), entry])
+
+
+def update_entry(home: Path, action_id: str, **change: Any) -> None:
+    """Apply *change* to the entry *action_id* names."""
+    with record_lock(home):
+        entries = list(read_record(home))
+        for index in range(len(entries) - 1, -1, -1):
+            if entries[index].action_id == action_id:
+                entries[index] = replace(entries[index], **change)
+                _write(home, entries)
+                return
 
 
 def register_child(home: Path, action_id: str, pid: int, keep_host: bool) -> None:

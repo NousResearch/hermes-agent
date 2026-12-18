@@ -2925,13 +2925,9 @@ button.portal-section-title:hover {
   color: var(--portal-status-pending);
 }
 
-/* Long hostnames have no spaces, so the value never shrank: it pushed past the
-   card edge and wrapped right-aligned at the hyphen. Let it shrink inside the
-   row and wrap anywhere, left-aligned, so the whole address stays readable. */
 .portal-device-address {
-  display: block;
+  flex-direction: row-reverse;
   min-width: 0;
-  overflow-wrap: anywhere;
   text-align: start;
   padding: 0.125rem 0.375rem;
   border: 1px solid var(--portal-stroke-hairline);

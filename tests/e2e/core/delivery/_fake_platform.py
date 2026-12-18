@@ -243,7 +243,7 @@ def _adapter_class():
             return {"name": f"chat-{chat_id}", "type": "dm", "chat_id": chat_id}
 
         async def send_typing(self, chat_id: str, metadata=None) -> None:
-            return None
+            self.world.record_op({"platform": self.pname, "op": "typing", "chat_id": str(chat_id)})
 
         # faults
         async def _fault(self, op: str, content: str, accept: Callable[[], Any],
@@ -371,6 +371,7 @@ class ChildWorld:
 
     def record_op(self, op: dict) -> None:
         op["pid"] = os.getpid()
+        op["t"] = time.time()
         _append_jsonl(self.spool / "ops.jsonl", op)
 
 

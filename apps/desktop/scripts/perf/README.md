@@ -80,6 +80,8 @@ displays, so a platform-selection relaunch cannot contend for the CDP port.
 | `right-pane` | report | file tree + persistent xterm tabs under chat/terminal output and split dragging | (new) |
 | `cold-start` | cold | launch → CDP → driver → first paint (fresh spawn/run) | (new) |
 | `first-token` | backend | Enter → first assistant token painted (TTFT) | (new) |
+| `busy-workspace` | backend | type, switch chats twice, reopen the pending review: busy (code stream + background output) vs quiet in one run; fails if the draft, active chat or scroll pin is lost | (new) |
+| `first-progress` | backend | Enter → acknowledgement, first evidence of the work, complete answer, paint lag (tool-first replay) | (new) |
 | `submit` | backend | Enter → cleared → user msg painted, scroll jump | measure-submit, measure-jump |
 | `session-switch` | backend | route → first-paint → settle | profile-session-switch |
 | `session-load` | backend | how far a session's transcript moves after first paint | (new) |
@@ -93,6 +95,66 @@ backend (and `--spawn` or a real session/credits) and are report-only.
 CPU profiling is a cross-cutting `--cpuprofile` flag on any scenario (it wraps
 the run in `Profiler.start/stop` and prints a top-self-time table), replacing
 every standalone `profile-*` script.
+
+## First useful progress
+
+`first-token` stops at the first growth of an assistant row, and a "Waiting for …" placeholder
+satisfies that in ~100 ms however long the real work takes. `first-progress` replays a tool-first
+turn and reports, per fixture, durations only:
+
+- `ack` — the new turn first painted (the echo, a waiting row): the app heard the user;
+- `evidence` — first paint of text only this turn's work produces (the tool row naming the
+  replayed command, or the answer); placeholders never count;
+- `final` — the complete answer painted; `paint_lag` — how long after the model finished
+  (`--provider-log`), so a held delivery is never read as a slow model;
+- `blank_frames` — frames in which the new turn vanished again after it was acknowledged.
+
+Fixtures: `cold` (a new chat's first turn), `warm`, `reconnect` (right after the Reconnect action's
+re-dial) and opt-in `stalled` (the re-dialled socket holds the answer's frames `--hold-ms`).
+Spend-free against a `just desktop-rig` leg, whose fake model replays `[replay:tool-first]`:
+
+```bash
+node scripts/perf/run.mjs first-progress --port <leg cdp> --dev-port <leg vite> \
+  --provider-log <rig run dir>/requests.jsonl --fixtures cold,warm,reconnect,stalled
+```
+
+The messaging twin, through the real gateway and a fake platform, is
+`tests/e2e/core/delivery/_progress_timeline.py` (same definitions; typing and generic heartbeats
+are acknowledgement, a rate-limited final send is delivery stall).
+
+## Busy workspace
+
+`busy-workspace` runs one action sequence twice in the same run, `quiet` then `busy`: type a draft
+into chat A, switch to chat B and back, then reopen the pending review (⌘G's path, until the
+uncommitted file in `--review-cwd` is listed). In `busy`, chat A is streaming a long code block
+from the backend and two right-pane terminals receive output every 50 ms. Per mode it reports
+keystroke → paint latency, frame-interval p50/p95/p99 and frames over 50 ms, each action's time,
+and whether the exact draft, the active chat and A's scroll pin survived; losing any of those
+fails the run. Use an isolated `just desktop-rig` leg with the tool-heavy replay provider. Set
+`RIG_DIR` to the run directory printed by `up`, `LEG` to its leg name and `CDP_PORT` and `VITE_PORT`
+to that leg's ports. The second local profile must be visible in the sidebar before measuring.
+Use the profile directory name, not its display label. From `apps/desktop`:
+
+```bash
+: "${RIG_DIR:?}" "${LEG:?}" "${CDP_PORT:?}" "${VITE_PORT:?}"
+LEG_HOME="$RIG_DIR/legs/$LEG/home/.hermes"
+test -d "$LEG_HOME" || exit 1
+mkdir -p "$LEG_HOME/profiles/second"
+test -f "$LEG_HOME/profiles/second/config.yaml" || cp "$LEG_HOME/config.yaml" "$LEG_HOME/profiles/second/config.yaml"
+# Reload the rig window so the sidebar lists the new profile.
+REVIEW=$(mktemp -d "$RIG_DIR/review.XXXXXX")
+git init -q "$REVIEW"
+mkdir "$REVIEW/src"
+printf 'export const sample = 1\n' > "$REVIEW/src/pending-change.ts"
+git -C "$REVIEW" add src/pending-change.ts
+git -C "$REVIEW" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm baseline
+printf 'export const sample = 2\n' > "$REVIEW/src/pending-change.ts"
+node scripts/perf/run.mjs busy-workspace --port "$CDP_PORT" --dev-port "$VITE_PORT" \
+  --review-cwd "$REVIEW" --profile second --provider-log "$RIG_DIR/requests.jsonl"
+```
+
+Timing tails are report-only: on a shared host one run in five showed a 3x busy tail that the next
+runs did not reproduce. Repeat and compare quiet vs busy within each run before calling a regression.
 
 ## Adding a scenario
 

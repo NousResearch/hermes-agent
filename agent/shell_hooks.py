@@ -506,6 +506,8 @@ def _spawn(spec: ShellHookSpec, stdin_json: str) -> dict[str, Any]:
     # HERMES_HOME follows the routed profile (the import-time environ holds the launch profile's), and
     # under multiplexing os.environ carries the DEFAULT profile's secrets, which a secondary's hook
     # script must not inherit; single-profile runs keep the process env byte-for-byte as before.
+    # A routed home also exists with the multiplex flag off (Desktop/dashboard serving ?profile=), so
+    # the launch profile's .env residue is stripped on its own: a no-op for the launch profile's hooks.
     from agent.secret_scope import is_multiplex_active
     from terminal_backends.local import build_subprocess_env
     try:
@@ -513,7 +515,8 @@ def _spawn(spec: ShellHookSpec, stdin_json: str) -> dict[str, Any]:
             argv = _windows_script_argv(argv)
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding='utf-8', errors='replace', shell=False,
-                                env=build_subprocess_env(scrub_secrets=is_multiplex_active()), **popen_kwargs)
+                                env=build_subprocess_env(scrub_secrets=is_multiplex_active(),
+                                                         strip_launch_profile=True), **popen_kwargs)
     except Exception as exc:
         for cls, msg in _POPEN_ERRORS:
             if isinstance(exc, cls):

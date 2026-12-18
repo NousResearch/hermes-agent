@@ -37,6 +37,7 @@ class EngineOwner(Protocol):
     _parent_session_id: str | None
     _delegate_depth: int
     _memory_write_origin: str
+    _context_engine_host: EngineHost | None
 
 
 _Agent = TypeVar("_Agent", bound=EngineOwner)
@@ -67,7 +68,7 @@ def bind_engine_host(agent: _Agent, build_stock: Callable[[_Agent], ContextEngin
 
     try:
         host = EngineHost(owner=lambda: read_owner(live()), stock_compressor=lambda: build_stock(live()))
-        setattr(agent, "_context_engine_host", host)
+        agent._context_engine_host = host
         engine.bind_host(host)
     except Exception:
         logger.warning("context engine %s rejected its host binding", engine.name, exc_info=True)

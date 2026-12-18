@@ -686,3 +686,40 @@ def test_lock_bits_on_cmd_backspace_alias():
     assert _parse("\x1b[127;137u") == [Keys.ControlU]  # Cmd+Backspace + NumLock
     assert _parse("\x1b[127;73u") == [Keys.ControlU]   # Cmd+Backspace + Caps
     assert _parse("\x1b[3;137~") == [Keys.ControlK]    # Cmd+FwdDel + NumLock
+
+
+# ---------------------------------------------------------------------------
+# Kitty ReportEventTypes forms (microsoft/terminal#20522's setup: another app on the
+# same console leaked a kitty push with ReportEventTypes). Windows Terminal then emits
+# key-repeat ``ESC[cp;mod:2u`` and key-release ``ESC[cp;mod:3u`` for every encoded key;
+# unregistered, their digits leak into the draft as literal text.
+# ---------------------------------------------------------------------------
+
+def test_kitty_release_events_are_consumed_never_typed():
+    assert _parse("\x1b[32;1:3u") == [Keys.Ignore]       # Space release
+    assert _parse("\x1b[13;1:3u") == [Keys.Ignore]       # Enter release — must never submit
+    assert _parse("\x1b[97;1:3u") == [Keys.Ignore]       # 'a' release — must never insert
+    assert _parse("a\x1b[32;1:3ub") == ["a", Keys.Ignore, "b"]
+
+
+def test_kitty_repeat_events_type_their_key():
+    assert _parse("\x1b[32;1:2u") == [" "]
+    assert _parse("\x1b[97;1:2u") == ["a"]
+
+
+def test_csi_u_mod1_printables_and_tilde_form_map_to_their_characters():
+    """A leaked ReportAllKeys/modifyOtherKeys state must type characters, not leak digits."""
+    assert _parse("\x1b[97;1u") == ["a"]
+    assert _parse("\x1b[50;1u") == ["2"]
+    assert _parse("\x1b[27;1;32~") == [" "]  # unmodified Space under modifyOtherKeys-2
+    assert _parse("\x1b[27;1;97~") == ["a"]
+
+
+def test_parser_never_duplicates_what_the_terminal_sent():
+    """One sequence on the wire = exactly one insert: the extra spaces reported on Windows
+    Terminal come from the vendor emitting BOTH a kitty press and a legacy key-up fallback
+    (#20522), which the parser faithfully types twice. The duplication is on the wire — the
+    mitigation is consuming the release events above, not a lossy parser-side dedup.
+    """
+    assert _parse("\x1b[32;1u") == [" "]                # one encoded press = exactly one space
+    assert _parse("\x1b[32;1u ") == [" ", " "]          # press + legacy fallback = two, as sent

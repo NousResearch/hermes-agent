@@ -209,10 +209,15 @@ def _modify_other_keys_aliases(ANSI_SEQUENCES: dict, Keys) -> dict[str, object]:
     # lock variants are mapped too. The xterm modifyOtherKeys encoding never carries the lock bits, so only
     # the CSI-u form needs them.
     def _install_paired(modifier: int, mapping: dict) -> None:
-        """Both modifyOtherKeys (ESC[27;N;CP~, never for mod 1) and CSI-u (ESC[CP;Nu + lock twins)."""
+        """Both modifyOtherKeys (ESC[27;N;CP~) and CSI-u (ESC[CP;Nu + lock twins).
+
+        Mod-1 tilde forms are registered too: real emitters never send them for unmodified
+        keys (those arrive as plain text), so the entries are inert there, but a terminal or
+        ConPTY layer that does send them (leaked modifyOtherKeys state) used to leak the
+        digits into the buffer as literal text.
+        """
         for codepoint, key_val in mapping.items():
-            if modifier != 1:
-                _put(f"\x1b[27;{modifier};{codepoint}~", key_val)
+            _put(f"\x1b[27;{modifier};{codepoint}~", key_val)
             for mod in _lock_variants(modifier):
                 _put(f"\x1b[{codepoint};{mod}u", key_val)
 
@@ -269,12 +274,16 @@ def _modify_other_keys_aliases(ANSI_SEQUENCES: dict, Keys) -> dict[str, object]:
 
     # Modified Enter/Tab/Backspace/Space (Shift/Ctrl+Enter are owned by the enter aliases, which run
     # first and win). Modifier 1 = unmodified keys kitty CSI-u-encodes on their own when a lock bit
-    # is set (plain Backspace arrives as ESC[127;129u rather than \x7f).
+    # is set (plain Backspace arrives as ESC[127;129u rather than \x7f) or when a leaked
+    # ReportAllKeysAsEscapeCodes flag (microsoft/terminal#20522's setup) forces CSI-u for every key.
     alt_backspace = (Keys.Escape, Keys.ControlH)  # backward-kill-word, matching Ink TUI + Desktop
     _install_paired(2, {9: Keys.BackTab, 127: Keys.ControlH, 32: " "})
     _install_paired(3, {13: (Keys.Escape, Keys.ControlM), 127: alt_backspace, 32: (Keys.Escape, " ")})
     _install_paired(5, {9: Keys.ControlI, 127: alt_backspace})  # Ctrl+Tab degrades to Tab
     _install_paired(1, {9: Keys.ControlI, 13: Keys.ControlM, 32: " ", 127: Keys.ControlH})
+    _install_paired(1, {cp: chr(cp) for cp in
+                        (*range(ord("a"), ord("z") + 1), *range(ord("A"), ord("Z") + 1),
+                         *range(ord("0"), ord("9") + 1))})  # unmodified printables (Shift forms above)
 
     # Lock twins for the legacy CSI-letter / CSI-tilde forms kitty keeps using under the
     # disambiguate push (Down with NumLock on = ESC[1;129B; Alt+Left = ESC[1;131D). Derived from
@@ -315,6 +324,19 @@ def _modify_other_keys_aliases(ANSI_SEQUENCES: dict, Keys) -> dict[str, object]:
                     equivalent = Keys.Ignore
                 if equivalent is not None:
                     _put(f"\x1b[{code};{mod}u", equivalent)
+
+    # Kitty event-type twins (ReportEventTypes): a leaked kitty-protocol push from another
+    # app on the same console (microsoft/terminal#20522's trigger) makes Windows Terminal
+    # emit key-repeat ``ESC[cp;mod:2u`` and key-release ``ESC[cp;mod:3u`` forms of every
+    # encoded key. Unregistered they leak their digits into the draft; registered, the
+    # repeat types as its key and the release is consumed (a key-up must never insert).
+    csi_u = re.compile(r"\x1b\[(\d+)(?:;(\d+))?u\Z")
+    for seq, key_val in [*aliases.items(), *ANSI_SEQUENCES.items()]:  # snapshot: _put grows aliases
+        m = csi_u.match(seq)
+        if m:
+            base = f"\x1b[{m.group(1)};{m.group(2) or 1}"
+            _put(f"{base}:2u", key_val)
+            _put(f"{base}:3u", Keys.Ignore)
     return aliases
 
 

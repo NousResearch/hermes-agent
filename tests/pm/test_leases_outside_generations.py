@@ -98,25 +98,37 @@ def test_root_reader_leaves_new_leases_to_install_owner(install, monkeypatch, ki
     _project, state = install
     generation = _generation(state, kind, "next")
     leases = state / "leases" / kind / generation.name
+    root_owned = set()
     if existing_parents:
+        # leases/ belongs to the install owner; leases/<kind>/ was left root-owned by a root
+        # run from before this fix, which locks the service user out until handed back.
         leases.parent.mkdir(parents=True)
+        root_owned.add(leases.parent.stat().st_ino)
 
     # Exercise real creation and locking without requiring root on the test host.
     owner = state.stat()
     handed_back = {}
+    real_fstat = os.fstat
+
+    def fstat(fd):
+        st = real_fstat(fd)
+        if st.st_ino in root_owned:
+            return os.stat_result((*st[:4], 0, 0, *st[6:]))
+        return st
 
     def record_owner(fd, uid, gid):
-        handed_back[os.fstat(fd).st_ino] = (uid, gid)
+        handed_back[real_fstat(fd).st_ino] = (uid, gid)
 
     monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fstat", fstat)
     monkeypatch.setattr(os, "fchown", record_owner)
     release = lease_directory(generation)
     try:
         assert leases_held(generation)
         (lease,) = leases.iterdir()
-        created = [leases, lease]
+        created = [leases, lease, leases.parent]
         if not existing_parents:
-            created.extend([leases.parent, leases.parent.parent])
+            created.append(leases.parent.parent)
         assert handed_back == {path.stat().st_ino: (owner.st_uid, owner.st_gid) for path in created}
     finally:
         release()

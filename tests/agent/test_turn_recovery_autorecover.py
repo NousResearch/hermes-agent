@@ -595,7 +595,6 @@ def _probe_tables(monkeypatch):
     """A scripted first hop (the conftest starts each test with empty probe/reconnect tables): ``connects``
     records every TCP connect, ``hold`` keeps a connect in flight, ``up`` decides whether it succeeds."""
     import contextlib
-    import socket
     import threading
     from agent import turn_recovery_autorecover as ar
     state = SimpleNamespace(connects=[], hold=threading.Event(), up=threading.Event())
@@ -607,7 +606,9 @@ def _probe_tables(monkeypatch):
         if not state.up.is_set():
             raise ConnectionRefusedError(111, "refused")
         return contextlib.nullcontext()
-    monkeypatch.setattr(socket, "create_connection", _connect)
+    # The module's own binding: in a fresh process hermes_bootstrap swaps the process-wide
+    # socket.create_connection for its racer when first_hop() runs, after a global stub would be set.
+    monkeypatch.setattr(ar, "socket", SimpleNamespace(create_connection=_connect))
     yield ar, state
     state.up.set()  # a failed assertion must not leave probe or turn threads parked on these events
     state.hold.set()

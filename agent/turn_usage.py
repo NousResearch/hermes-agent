@@ -141,6 +141,11 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
+def _response_route_task(agent: Any) -> str:
+    """Voice turns set a route task even when the provider omits usage."""
+    return getattr(agent, "_turn_route_task", "") or ""
+
+
 def _record_usage_less_response(agent: Any, compressor: Any, api_duration: float, *, accepted: bool) -> None:
     """A response without ``usage``: consume a pending compaction verdict (accepted output only), log
     the call and count it in state.db like the in-memory counter."""
@@ -164,7 +169,7 @@ def _record_usage_less_response(agent: Any, compressor: Any, api_duration: float
                 agent._ensure_db_session()
             queue_usage(agent, billing_provider=agent.provider, billing_base_url=agent.base_url,
                         model=agent.model, api_call_count=1,
-                        task=getattr(agent, "_turn_route_task", "") or "")
+                        task=_response_route_task(agent))
         except Exception as e:  # silent loss here undercounts analytics
             logger.debug("Token persistence failed (session=%s): %s", agent.session_id, e, exc_info=True)
 
@@ -184,8 +189,8 @@ def record_response_usage(
     accepted: bool = True,
 ) -> ResponseUsageOutcome:
     """Fold ``response.usage`` into compressor, anchors, session counters, state.db
-    and the API-call log line (see module docstring). No-usage responses only
-    consume a pending compaction verdict. Returns the loop-visible outcome.
+    and the API-call log line (see module docstring). Responses without usage still count as calls
+    but contribute no token or cost estimates. Returns the loop-visible outcome.
 
     ``accepted=False`` (a refused or length-stopped response, whose output is dropped or
     reworked) books only the ledger (counters, cost, cache clock, state.db, log line): its
@@ -385,7 +390,7 @@ def record_response_usage(
                 if cost_result.status == "included" else None,
                 model=agent.model,
                 api_call_count=1,
-                task=getattr(agent, "_turn_route_task", "") or "",
+                task=_response_route_task(agent),
                 **cache_clock_column(_cache_event),
             )
         except Exception as e:  # silent loss here undercounts analytics

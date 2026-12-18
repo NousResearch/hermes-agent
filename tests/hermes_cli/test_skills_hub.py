@@ -570,16 +570,18 @@ def test_do_update_unmodified_skill_updates_normally(monkeypatch, tmp_path):
     assert "Updated 1 skill(s)" in sink.getvalue()
 
 
-def test_do_update_accepts_a_lock_hash_from_before_the_framing_fix(monkeypatch, tmp_path):
-    """A pre-#172151 digest of an unchanged tree is not a local edit: the one-time reinstall
-    proceeds (and records the framed hash) instead of demanding --force."""
+def test_do_update_protects_an_unverified_legacy_lock_hash(monkeypatch, tmp_path):
+    """A pre-#172151 lock hash is not trusted as an edit-state baseline. The legacy digest
+    matches a colliding edit as well as an unchanged tree, so until check_for_skill_updates
+    has verified the tree against the upstream bundle, update protects it behind --force."""
     console, sink, installs = _update_env(
         monkeypatch, tmp_path, edit_after_install=False, legacy_hash=True)
 
     do_update(console=console)
 
-    assert installs == ["someone/hub-skill"]
-    assert "local edits" not in sink.getvalue()
+    assert installs == []
+    assert "local edits" in sink.getvalue()
+    assert "--force" in sink.getvalue()
 
 
 # ---------------------------------------------------------------------------

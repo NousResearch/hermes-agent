@@ -430,6 +430,21 @@ class HubLockFile(_JsonStateFile):
 
         self._update(forget, ensure_ascii=False)
 
+    def record_content_hash(self, name: str, expected_hash: str, skill_hash: str) -> bool:
+        """Normalize an entry's recorded baseline hash after checking it against upstream.
+
+        Compare-and-set on the hash this check read, so a concurrent reinstall's newer entry is
+        not overwritten. Keeps provenance and timing; only the digest frame changes (#172151).
+        """
+        def update(data: dict) -> bool:
+            entry = data.get("installed", {}).get(name)
+            if not entry or entry.get("content_hash") != expected_hash:
+                return False
+            entry["content_hash"] = skill_hash
+            return True
+
+        return self._update(update, ensure_ascii=False)
+
     def get_installed(self, name: str) -> Optional[dict]:
         return self.load()["installed"].get(name)
 

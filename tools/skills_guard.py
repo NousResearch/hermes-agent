@@ -1122,8 +1122,9 @@ def content_hash(skill_path: Path) -> str:
 
 
 def legacy_content_hash(skill_path: Path) -> str:
-    """``content_hash`` as written before #172151 (unframed records). Only identifies lock entries from that
-    format so an unchanged installed skill is not mistaken for a local edit on the first update after the fix."""
+    """``content_hash`` as written before #172151 (unframed records). A matching lock value only identifies
+    a pre-fix entry; the legacy digest cannot tell an unchanged tree from a colliding edit, so callers must
+    verify the tree against the upstream bundle instead of trusting it as an edit-state baseline."""
     if not skill_path.is_dir():
         return f"sha256:{hashlib.sha256(skill_path.read_bytes()).hexdigest()[:16]}"
     h = hashlib.sha256()

@@ -117,6 +117,9 @@ class Tool:
     params: type[ToolParams]
     grouped: str | None
     available: Callable[[], bool] | None
+    toolset: str | None
+    emoji: str
+    requires_env: tuple[str, ...]
 
     @property
     def schema(self) -> dict[str, object]:
@@ -128,6 +131,8 @@ class Tool:
         return {"description": self.description, "parameters": schema}
 
     def parse(self, arguments: dict[str, object]) -> ToolParams:
+        if "ctx" in arguments:
+            raise TypeError(f"{self.name}: ctx is supplied by Hermes")
         try:
             return self.params.model_validate(arguments)
         except ValidationError as exc:
@@ -144,7 +149,13 @@ class Tool:
         return self.function(*((call,) if self.context else ()), **kwargs)
 
 
-def _declare(fn: Callable[..., object], available: Callable[[], bool] | None) -> Tool:
+def _declare(
+    fn: Callable[..., object],
+    available: Callable[[], bool] | None,
+    toolset: str | None,
+    emoji: str,
+    requires_env: tuple[str, ...],
+) -> Tool:
     name, fields = _parameters(fn)
     context = bool(fields and fields[0].annotation is ToolCall)
     if context and fields.pop(0).kind not in (
@@ -185,7 +196,18 @@ def _declare(fn: Callable[..., object], available: Callable[[], bool] | None) ->
     else:
         params = create_model(name, __base__=ToolParams, **inputs)
     _validate_fields(name, params)
-    return Tool(name, getdoc(fn) or name, fn, context, params, grouped, available)
+    return Tool(
+        name,
+        getdoc(fn) or name,
+        fn,
+        context,
+        params,
+        grouped,
+        available,
+        toolset=toolset,
+        emoji=emoji,
+        requires_env=requires_env,
+    )
 
 
 def _check_availability(available: Callable[[], bool] | None) -> None:
@@ -505,21 +527,53 @@ class Plugin:
         return tuple(self._subscriptions)
 
     @overload
-    def tool(self, fn: _F, *, available: Callable[[], bool] | None = None) -> _F: ...
+    def tool(
+        self,
+        fn: _F,
+        *,
+        available: Callable[[], bool] | None = None,
+        toolset: str | None = None,
+        emoji: str = "",
+        requires_env: tuple[str, ...] = (),
+    ) -> _F: ...
 
     @overload
     def tool(
-        self, *, available: Callable[[], bool] | None = None
+        self,
+        *,
+        available: Callable[[], bool] | None = None,
+        toolset: str | None = None,
+        emoji: str = "",
+        requires_env: tuple[str, ...] = (),
     ) -> Callable[[_F], _F]: ...
 
     def tool(
-        self, fn: _F | None = None, *, available: Callable[[], bool] | None = None
+        self,
+        fn: _F | None = None,
+        *,
+        available: Callable[[], bool] | None = None,
+        toolset: str | None = None,
+        emoji: str = "",
+        requires_env: tuple[str, ...] = (),
     ) -> Callable[..., object]:
-        """Declare a tool. Hermes supplies the first ToolCall and checks availability when listing tools."""
+        """Declare a tool. The toolset defaults to the plugin ID. Keep an existing toolset
+        name to preserve user selections. The display icon and environment names describe
+        the tool; only `available` controls listing. Hermes supplies the first `ToolCall`.
+        """
         _check_availability(available)
+        if toolset is not None and (
+            not isinstance(toolset, str) or not toolset.strip()
+        ):
+            raise ValueError("toolset must be a nonempty name")
+        if not isinstance(emoji, str):
+            raise TypeError("emoji must be a string")
+        if not isinstance(requires_env, tuple) or not all(
+            isinstance(name, str) and name.strip() for name in requires_env
+        ):
+            raise TypeError("requires_env must be a tuple of environment names")
 
         def declare(callback: Callable[..., object]) -> Callable[..., object]:
-            tool = _declare(callback, available)
+            tool = _declare(callback, available, toolset, emoji, requires_env)
             if tool.name in self._tools:
                 raise ValueError(f"Duplicate tool: {tool.name}")
             self._tools[tool.name] = tool

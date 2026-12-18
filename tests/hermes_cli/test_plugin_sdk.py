@@ -50,12 +50,12 @@ def register(owner: str) -> "Any":
     ready.write_text(owner)
     return "Registered " + owner
 
-class Items(ToolParams):
+class Items(ToolParams, extra="ignore"):
     sizes: list[Literal["s", "m"]] = Field(alias="size")
     notes: Optional[dict[str, int]] = None
     gain: Annotated[float, Field(gt=0)] = 1
 
-@plugin.tool(available=ready.exists)
+@plugin.tool(available=ready.exists, toolset="warehouse", emoji="box", requires_env=("PACKING_ZONE",))
 def pack_items(ctx: ToolCall, items: Items) -> dict:
     return {"session": ctx.session_id, "size": items.sizes, "gain": items.gain, "notes": items.notes}
 
@@ -80,6 +80,10 @@ plugin.tool(label_box, available=ready.exists)
             for d in registry.get_definitions(names)
         }
         assert definitions.keys() == names
+        assert registry.get_tool_names_for_toolset("warehouse") == ["pack_items"]
+        assert registry.get_toolset_for_tool("label_box") == "packing"
+        entry = registry.get_entry("pack_items")
+        assert entry and (entry.emoji, entry.requires_env) == ("box", ["PACKING_ZONE"])
         schema = definitions["pack_items"]
         assert schema["required"] == ["size"] and set(schema["properties"]) == {
             "size",
@@ -92,6 +96,8 @@ plugin.tool(label_box, available=ready.exists)
             handle_function_call("label_box", {"text": '{"status":"ok"}'})
             == '{"status":"ok"}'
         )
+        unknown = handle_function_call("label_box", {"text": "ok", "old_hint": "fold"})
+        assert "error" in json.loads(unknown)
         for bad in (
             {"gain": "0.5"},
             {"gain": 0},
@@ -101,7 +107,9 @@ plugin.tool(label_box, available=ready.exists)
         ):
             failed = handle_function_call("pack_items", {"size": ["m"], **bad})
             assert "error" in json.loads(failed), failed
-        packed = handle_function_call("pack_items", {"size": ["m"]}, session_id="a")
+        packed = handle_function_call(
+            "pack_items", {"size": ["m"], "old_hint": "fold"}, session_id="a"
+        )
         assert json.loads(packed) == {
             "session": "a",
             "size": ["m"],
@@ -110,6 +118,7 @@ plugin.tool(label_box, available=ready.exists)
         }
     finally:
         plugins.get_plugin_manager().unload("packing")
+    assert not registry.get_tool_names_for_toolset("warehouse")
     assert not registry.get_definitions(names)
 
 

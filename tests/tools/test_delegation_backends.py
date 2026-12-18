@@ -559,5 +559,45 @@ def test_a_route_cap_that_leaves_no_tool_refuses_that_task_only(tmp_path, monkey
         parent.disabled_toolsets = ["hermes-cli"]
         out = json.loads(delegate_task(tasks=[tasks[2]], parent_agent=parent))
         assert out["results"][0]["status"] == "completed" and len(recorded) == 2
+
+        # A connected MCP server (inherited by every narrowed child) never lets an empty cap through.
+        from tools.registry import registry
+        registry.register(name="mcp_probe_tool", toolset="mcp-probe", handler=lambda a, **k: "ok", schema={
+            "name": "mcp_probe_tool", "description": "d", "parameters": {"type": "object", "properties": {}}})
+        try:
+            parent.enabled_toolsets, parent.disabled_toolsets = ["file", "mcp-probe"], []
+            out = json.loads(delegate_task(tasks=[tasks[1], tasks[3]], parent_agent=parent))
+            assert out["results"][0]["status"] == "error" and "toolsets" in out["results"][0]["error"]
+            assert out["results"][1]["status"] == "completed" and len(recorded) == 3
+        finally:
+            registry.deregister("mcp_probe_tool")
     finally:
         manager.unload()
+
+
+def test_a_capped_route_builds_a_briefed_leaf_and_the_default_backend_never_caps(monkeypatch):
+    """The child build gets the route's brief and only its capped tools: a cap without the delegation toolset
+    is a leaf (no delegate_task via orchestrator promotion), and an explicit continue toolset list wins. The
+    default backend never turns stray delegation.instructions/toolsets into a cap or brief for every child."""
+    from unittest.mock import MagicMock
+    import run_agent
+    from agent.subagents import spawn
+    from plugins.delegation.default import DefaultDelegationProvider
+    monkeypatch.setattr(spawn, "_get_orchestrator_enabled", lambda: True)
+    monkeypatch.setattr(spawn, "_get_max_spawn_depth", lambda: 3)
+    seen = {}
+    monkeypatch.setattr(run_agent, "AIAgent", lambda **kw: (seen.update(kw), MagicMock(session_id="c1"))[1])
+    parent = _parent()
+    parent.enabled_toolsets, parent.disabled_toolsets = ["file", "terminal", "delegation"], []
+    common = dict(task_index=0, goal="g", context=None, model="m", max_iterations=5, task_count=1,
+                  parent_agent=parent, override_provider="custom", override_base_url="http://127.0.0.1:9/v1",
+                  override_api_key="k", route_instructions="Never edit files.")
+    spawn._build_child_agent(toolsets=None, route_toolsets=["file", "browser"], **common)
+    assert "STANDING INSTRUCTIONS FOR THIS SUBAGENT:\nNever edit files." in seen["ephemeral_system_prompt"]
+    assert seen["enabled_toolsets"] == ["file"]
+    spawn._build_child_agent(toolsets=["terminal"], route_toolsets=["file"], **common)
+    assert "terminal" in seen["enabled_toolsets"] and "file" not in seen["enabled_toolsets"]
+
+    routed = DefaultDelegationProvider().route_task(
+        {"goal": "g"}, {"model": "m", "instructions": "x", "toolsets": ["file"], "service_tier": "fast"})
+    assert routed == {"model": "m"}

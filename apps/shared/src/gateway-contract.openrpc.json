@@ -1105,6 +1105,42 @@
       }
     },
     {
+      "name": "goals.brief.open",
+      "summary": "Read one briefing of a goal linking this chat: the preferred report, else the next readable one.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GoalsBriefOpenParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GoalsBriefOpenResult"
+        }
+      }
+    },
+    {
+      "name": "goals.briefings",
+      "summary": "Linked reports (briefings) of each tracked goal linking one stored chat; empty without the goal dossier.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GoalsRelatedParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GoalsBriefingsResult"
+        }
+      }
+    },
+    {
       "name": "goals.related",
       "summary": "Tracked goals (`hermes goals`) linking one stored chat, with every chat linked to each.",
       "params": [
@@ -8239,6 +8275,48 @@
           "count"
         ],
         "title": "BotRelayRosterSyncResult",
+        "type": "object"
+      },
+      "BriefingRow": {
+        "additionalProperties": false,
+        "description": "``hermes_cli/goals/briefings.py::Briefing`` \u2014 a linked report; ``available`` is a file check now,\nnever remembered content.",
+        "properties": {
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "opened_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opened At"
+          },
+          "linked_at": {
+            "title": "Linked At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ref",
+          "label",
+          "available",
+          "linked_at"
+        ],
+        "title": "BriefingRow",
         "type": "object"
       },
       "BrowserAction": {
@@ -20782,6 +20860,50 @@
         "title": "GatewayReadyPayload",
         "type": "object"
       },
+      "GoalBriefingsRow": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resume"
+          },
+          "briefings": {
+            "items": {
+              "$ref": "#/components/schemas/BriefingRow"
+            },
+            "title": "Briefings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "status",
+          "briefings"
+        ],
+        "title": "GoalBriefingsRow",
+        "type": "object"
+      },
       "GoalContractSnapshot": {
         "additionalProperties": false,
         "description": "``hermes_cli/goals/manager.py::GoalContract.to_dict``.",
@@ -20991,6 +21113,113 @@
           "gates"
         ],
         "title": "GoalSnapshot",
+        "type": "object"
+      },
+      "GoalsBriefOpenParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "goal_id": {
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "preferred": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Preferred"
+          }
+        },
+        "required": [
+          "session_id",
+          "goal_id"
+        ],
+        "title": "GoalsBriefOpenParams",
+        "type": "object"
+      },
+      "GoalsBriefOpenResult": {
+        "additionalProperties": false,
+        "description": "Only ``ref`` was marked opened, after it was read. ``fell_through``: ``preferred`` was missing.",
+        "properties": {
+          "goal_id": {
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "opened_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opened At"
+          },
+          "fell_through": {
+            "title": "Fell Through",
+            "type": "boolean"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "goal_id",
+          "ref",
+          "label",
+          "fell_through",
+          "text"
+        ],
+        "title": "GoalsBriefOpenResult",
+        "type": "object"
+      },
+      "GoalsBriefingsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "goals": {
+            "items": {
+              "$ref": "#/components/schemas/GoalBriefingsRow"
+            },
+            "title": "Goals",
+            "type": "array"
+          }
+        },
+        "required": [
+          "goals"
+        ],
+        "title": "GoalsBriefingsResult",
         "type": "object"
       },
       "GoalsRelatedParams": {

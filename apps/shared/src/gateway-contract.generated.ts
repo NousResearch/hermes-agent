@@ -1097,6 +1097,39 @@ export interface LinkedChatRow {
   current: boolean
   linked_at: number
 }
+export interface GoalsBriefingsResult {
+  goals: GoalBriefingsRow[]
+}
+export interface GoalBriefingsRow {
+  id: string
+  title: string
+  status: string
+  resume?: string | null
+  briefings: BriefingRow[]
+}
+/** ``hermes_cli/goals/briefings.py::Briefing`` — a linked report; ``available`` is a file check now, never remembered content. */
+export interface BriefingRow {
+  ref: string
+  label: string
+  available: boolean
+  opened_at?: number | null
+  linked_at: number
+}
+export interface GoalsBriefOpenParams {
+  profile?: string | null
+  session_id: string
+  goal_id: string
+  preferred?: string | null
+}
+/** Only ``ref`` was marked opened, after it was read. ``fell_through``: ``preferred`` was missing. */
+export interface GoalsBriefOpenResult {
+  goal_id: string
+  ref: string
+  label: string
+  opened_at?: number | null
+  fell_through: boolean
+  text: string
+}
 /** ``action`` is validated by the handler (unknown / gate actions answer ``4004``), so it stays a string on the wire; ``SessionControlAction`` lists the accepted set. */
 export interface SessionControlParams {
   profile?: string | null
@@ -7023,6 +7056,10 @@ export interface RpcMethods {
   'free_tier.status': { params: ProfileParams; result: FreeTierStatusResult }
   /** What THIS build enforces (a client withholds a feature unless advertised). */
   'gateway.capabilities': { params: PingParams; result: GatewayCapabilitiesResult }
+  /** Read one briefing of a goal linking this chat: the preferred report, else the next readable one. */
+  'goals.brief.open': { params: GoalsBriefOpenParams; result: GoalsBriefOpenResult }
+  /** Linked reports (briefings) of each tracked goal linking one stored chat; empty without the goal dossier. */
+  'goals.briefings': { params: GoalsRelatedParams; result: GoalsBriefingsResult }
   /** Tracked goals (`hermes goals`) linking one stored chat, with every chat linked to each. */
   'goals.related': { params: GoalsRelatedParams; result: GoalsRelatedResult }
   /** Resolve one exact pending approval raised by a local or peer room member. */
@@ -7509,6 +7546,8 @@ export const RPC_METHODS = [
   'free_tier.provision',
   'free_tier.status',
   'gateway.capabilities',
+  'goals.brief.open',
+  'goals.briefings',
   'goals.related',
   'groups.approve',
   'groups.attachment.download',

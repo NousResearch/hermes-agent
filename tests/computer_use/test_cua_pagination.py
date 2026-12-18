@@ -19,14 +19,17 @@ def _capture(n: int, *, ax_max_elements: int = 0) -> CaptureResult:
 
 
 class _FakeBackend(NoopBackend):
-    def __init__(self, cap: CaptureResult):
+    def __init__(self, cap):
         super().__init__()
         self._cap = cap
         self.captures = 0
 
     def capture(self, **kw):
         self.captures += 1
-        return self._cap
+        cap = self._cap
+        if isinstance(cap, list):  # sequence of captures: one per call, last one repeats
+            cap = cap[min(self.captures - 1, len(cap) - 1)]
+        return cap
 
 
 @pytest.fixture(autouse=True)
@@ -136,3 +139,50 @@ def test_schema_exposes_pagination_properties():
     assert props["element_offset"]["type"] == "integer"
     assert props["elements_generation"]["type"] == "string"
     assert "ax_max_elements" in props["page"]["description"]
+
+
+def test_a_newer_capture_without_a_spill_tombstones_the_old_tree():
+    b = _FakeBackend([_capture(200, ax_max_elements=200), _capture(10)])
+    first = _call({"action": "capture", "mode": "ax"}, backend=b)
+    gen1 = first["elements_generation"]
+    second = _call({"action": "capture", "mode": "ax"}, backend=b)
+    assert "elements_generation" not in second  # no spill -> no token advertised
+    assert "page the rest" not in second["summary"]
+    stale = _call({"action": "capture", "page": 1, "elements_generation": gen1}, backend=b)
+    assert stale["code"] == "stale_elements_generation"
+    assert _call({"action": "capture", "page": 1}, backend=b)["code"] == "no_element_spill"
+
+
+def test_capture_without_session_advertises_no_token_or_paging():
+    b = _FakeBackend(_capture(200, ax_max_elements=200))
+    with patch.object(cu_tool, "_new_backend", return_value=b):
+        out = json.loads(cu_tool.handle_computer_use({"action": "capture", "mode": "ax"}))
+    assert "elements_generation" not in out
+    assert "page the rest" not in out["summary"]
+    assert "truncated to 100 of 200 elements (presentation cap); pass app= to narrow scope" in out["summary"]
+
+
+def test_unaligned_offset_advertises_the_next_offset_only():
+    b = _FakeBackend(_capture(350))
+    _call({"action": "capture", "mode": "ax"}, backend=b)
+    off = _call({"action": "capture", "element_offset": 150}, backend=b)
+    assert off["element_offset"] == 150 and off["page"] == 2
+    assert "request element_offset=250 for the next page" in off["summary"]
+    assert "request page" not in off["summary"]
+
+
+def test_pagination_rejects_non_integer_args():
+    b = _FakeBackend(_capture(200, ax_max_elements=200))
+    _call({"action": "capture", "mode": "ax"}, backend=b)
+    assert _call({"action": "capture", "page": True}, backend=b)["code"] == "bad_pagination_args"
+    assert _call({"action": "capture", "element_offset": 1.5}, backend=b)["code"] == "bad_pagination_args"
+
+
+def test_lru_evicts_the_oldest_session_tree():
+    b = _FakeBackend(_capture(200, ax_max_elements=200))
+    for i in range(cu_tool._ELEMENT_TREE_CACHE_MAX + 1):
+        _call({"action": "capture", "mode": "ax"}, session_id=f"sess-{i}", backend=b)
+    assert len(cu_tool._ELEMENT_TREE_CACHE) == cu_tool._ELEMENT_TREE_CACHE_MAX
+    assert _call({"action": "capture", "page": 1}, session_id="sess-0", backend=b)["code"] == "no_element_spill"
+    newest = f"sess-{cu_tool._ELEMENT_TREE_CACHE_MAX}"
+    assert _call({"action": "capture", "page": 1}, session_id=newest, backend=b)["page"] == 1

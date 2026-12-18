@@ -118,6 +118,15 @@ function toolMayAffectBackgroundProcesses(payload: GatewayEventContext['payload'
   return BACKGROUND_PROCESS_TOOLS.has(ran ?? '')
 }
 
+/** A finished worker's own Browser tab is no longer its to act in. */
+function endWorkerBrowserLease(sessionId: string, payload: Record<string, unknown>): void {
+  const lane = payload.subagent_id
+
+  if (typeof lane === 'string' && lane) {
+    endAgentTurn(laneLeaseKey(sessionId, lane))
+  }
+}
+
 /** A finished turn retires its live tool progress even if a tool.complete went missing, and its
  *  preview tab lease, so the next turn's first look follows the user again. Runs for every event (the
  *  dispatcher's finally), because message.complete is consumed by an earlier handler. */
@@ -285,13 +294,7 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
       // (or had its own background processes reaped at teardown).
       if (acceptWhileInterrupted) {
         void refreshBackgroundProcesses(sessionId)
-
-        // The finished worker's own Browser tab is no longer its to act in.
-        const lane = (payload as Record<string, unknown>).subagent_id
-
-        if (typeof lane === 'string' && lane) {
-          endAgentTurn(laneLeaseKey(sessionId, lane))
-        }
+        endWorkerBrowserLease(sessionId, payload as Record<string, unknown>)
       }
     }
 

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HermesReadDirResult } from '@/global'
 
-import { $pluginRecords } from './plugins-store'
+import { $pluginDecisions, $pluginRecords } from './plugins-store'
 import { discoverRuntimePlugins } from './runtime-loader'
 import { routeBlobImportsToDataUrls } from './runtime-loader.test-helpers'
 
@@ -101,4 +101,27 @@ it('does not evaluate a symlink target replacing an off package folder', async (
   symlinkSync(target, folder, process.platform === 'win32' ? 'junction' : 'dir')
   await discoverRuntimePlugins()
   expect(evaluated).not.toHaveBeenCalled()
+})
+
+it('loads and reloads an explicitly enabled developer directory link until its folder is switched off', async () => {
+  const checkout = join(root, 'checkout')
+  renameSync(folder, checkout)
+  symlinkSync(checkout, folder, process.platform === 'win32' ? 'junction' : 'dir')
+  const file = join(checkout, 'plugin.js')
+  const previous = $pluginDecisions.get()
+  try {
+    $pluginDecisions.set({ orchard: true, checkout: false })
+    writeFileSync(file, source('dev-initial'))
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().orchard.status).toBe('loaded')
+    writeFileSync(file, source('dev-edit'))
+    await discoverRuntimePlugins()
+    expect(evaluated.mock.calls).toEqual([['dev-initial'], ['dev-edit']])
+    $pluginDecisions.set({ orchard: false, checkout: true })
+    writeFileSync(file, source('dev-off'))
+    await discoverRuntimePlugins()
+    expect(evaluated).toHaveBeenCalledTimes(2)
+  } finally {
+    $pluginDecisions.set(previous)
+  }
 })

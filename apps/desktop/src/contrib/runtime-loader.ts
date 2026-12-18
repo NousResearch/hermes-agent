@@ -657,11 +657,11 @@ interface PackageMarker {
 async function pluginFolderEntries(desktop: Window['hermesDesktop'], folder: string) {
   const { entries, error, isSymbolicLink } = await desktop.readDir(folder)
 
-  if (error || isSymbolicLink || !entries.some(entry => entry.name === 'plugin.js' && !entry.isDirectory)) {
+  if (error || !entries.some(entry => entry.name === 'plugin.js' && !entry.isDirectory)) {
     throw new Error('plugin folder unavailable')
   }
 
-  return entries
+  return { entries, isSymbolicLink }
 }
 
 /** Only a successful listing can establish that a marker is absent. */
@@ -669,8 +669,8 @@ async function readFolderJson(
   desktop: Window['hermesDesktop'],
   folder: string,
   names: readonly string[]
-): Promise<(null | Record<string, unknown>)[]> {
-  const entries = await pluginFolderEntries(desktop, folder)
+) {
+  const { entries, isSymbolicLink } = await pluginFolderEntries(desktop, folder)
   const metadata = await Promise.all(
     names.map(async name => {
       const file = entries.find(entry => entry.name === name)
@@ -697,11 +697,12 @@ async function readFolderJson(
 
   // An installer can publish a marker while the first listing or sidecar reads are in flight.
   const current = await pluginFolderEntries(desktop, folder)
-  if (names.some((name, i) => current.some(file => file.name === name && !file.isDirectory) !== (metadata[i] !== null))) {
+  const present = (name: string) => current.entries.some(file => file.name === name && !file.isDirectory)
+  if (names.some((name, i) => present(name) !== (metadata[i] !== null))) {
     throw new Error('plugin metadata changed during reload')
   }
 
-  return metadata
+  return { metadata, linked: isSymbolicLink || current.isSymbolicLink }
 }
 
 const nonEmpty = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
@@ -732,15 +733,15 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
  *  can replace a standalone plugin with a package half at the same path. */
 async function readFolderIdentity(folder: string) {
   const files = await readFolderJson(window.hermesDesktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN]).catch(() => null)
-  const [markerJson, originJson] = files ?? [null, null]
+  const [markerJson, originJson] = files?.metadata ?? [null, null]
   const marker = packageMarker(markerJson)
   const standalone = !marker && originJson ? packageOrigin(originJson) : undefined
   const metadataUnavailable = !files || (markerJson !== null && !marker) || (!marker && originJson !== null && !standalone)
 
   return {
     metadataUnavailable,
-    // A unified package's desktop half ships opt-in, like its agent half.
-    defaultEnabled: marker || metadataUnavailable ? false : undefined,
+    // A link replacing a package can lose its marker. Require the folder's own opt-in for either.
+    defaultEnabled: marker || files?.linked || metadataUnavailable ? false : undefined,
     packageName: marker?.package,
     packageOrigin: marker ? marker.origin : standalone?.catalogName ? standalone : undefined,
     packageVersion: marker?.version,
@@ -871,7 +872,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
   const token = Symbol()
   entry.loadToken = token
   const isCurrent = () => disk.get(entry.file) === entry && entry.loadToken === token
-  const isWanted = () => isCurrent() && pluginActive(entry.origin, entry.defaultEnabled ?? true)
+  const isWanted = () => isCurrent() && pluginActive(entry.origin, entry.defaultEnabled ?? true) === true
 
   try {
     const text = await readPluginSourceText(entry.file)

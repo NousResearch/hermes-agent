@@ -110,6 +110,53 @@ class TestSingleWriterSink:
         agent._fire_stream_delta("plain")
         assert delivered == ["plain"]
 
+    def test_stream_opening_after_interrupt_does_not_take_the_sink(self):
+        """/stop cancels a request whose stream opens late: that open must not supersede the live writer."""
+        from agent.chat_completion_helpers import _StreamingCall
+
+        agent = _make_agent()
+        live = []
+        stale = _StreamingCall(agent, {}, None)
+        stale._start_stream_attempt()
+        stale._request_cancelled["value"] = True  # interrupted before its stream opened
+
+        def run(fn):
+            t = threading.Thread(target=fn)
+            t.start()
+            t.join(timeout=3)
+
+        run(lambda: live.append(agent._claim_stream_writer()))  # the next request's writer
+        run(lambda: stale._chat_stream_created(SimpleNamespace(response=None)))
+
+        assert agent._stream_writer_is_current(live[0])
+        assert not agent._stream_writer_is_current(stale._writer_token)
+
+    def test_stopped_worker_flush_after_new_turn_binds_shows_nothing(self):
+        """A stopped worker holding a partial tag flushes after the next turn bound its callback but
+        before its request claimed: the held prefix must not reach the new turn's display."""
+        from agent.turn_context import _bind_turn_identity
+
+        agent = _make_agent()
+        agent.stream_delta_callback = None
+        shown = []
+        held, bound = threading.Event(), threading.Event()
+
+        def stopped_worker():
+            agent._claim_stream_writer()
+            agent._fire_stream_delta("<thi")  # partial tag: held by the think scrubber
+            held.set()
+            bound.wait(timeout=2)
+            agent._reset_stream_delivery_tracking()  # its late error-path reset
+
+        t = threading.Thread(target=stopped_worker)
+        t.start()
+        held.wait(timeout=2)
+        _bind_turn_identity(agent, "next-task", shown.append, None, None, None)
+        bound.set()
+        t.join(timeout=3)
+
+        assert shown == []
+
 
 class TestSingleWriterLoop:
     @patch("run_agent.AIAgent._create_request_openai_client")

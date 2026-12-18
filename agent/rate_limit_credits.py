@@ -3,12 +3,14 @@
 Parses provider response headers into ``_rate_limit_state`` / ``_credits_state`` and emits sticky notices.
 Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO unchanged.
 """
+import contextlib
 import copy
 import logging
 import os
 from typing import Any
 
 from agent.credits_tracker import is_nous_route
+from agent.stream_single_writer import accepts_parameter
 from utils import is_truthy_value
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
@@ -23,6 +25,19 @@ def _response_headers(http_response: Any):
 
 def _pct(fraction) -> str:
     return ("%.0f%%" % (fraction * 100)) if fraction is not None else "n/a"
+
+
+def capture_model_switch_admitted(agent: Any, response: Any, admission) -> None:
+    """Record the model-switch header only for an admitted attempt (a stopped turn's late header must
+    not retarget the next turn). An override predating ``admission``: check, then capture."""
+    capture = agent._capture_nous_model_switch
+    if accepts_parameter(capture, "admission"):
+        capture(response, admission=admission)
+        return
+    with admission as admitted:
+        pass
+    if admitted:
+        capture(response)
 
 
 def _adopt_credits_state(agent, state) -> None:
@@ -52,7 +67,7 @@ class RateLimitCreditsMixin:
         """Return the last captured RateLimitState, or None."""
         return self._rate_limit_state
 
-    def _capture_nous_model_switch(self, http_response: Any) -> None:
+    def _capture_nous_model_switch(self, http_response: Any, *, admission=None) -> None:
         """Record the Nous gateway's ``x-nous-model-switch`` header (a named account asked for the
         free tier's model; the gateway served its backing model and named it). Applied between
         calls by ``hermes_cli.anon_auth.apply_model_switch``. Also the free tier's message
@@ -62,7 +77,12 @@ class RateLimitCreditsMixin:
             return
         try:
             from hermes_cli.anon_auth import note_free_messages, note_model_switch
-            note_model_switch(self, headers)
+            # A stopped attempt's late header publishes nothing; the admitted one publishes under its
+            # attempt lock. Free-message notices stay outside the lock.
+            with admission or contextlib.nullcontext(True) as active:
+                if not active:
+                    return
+                note_model_switch(self, headers)
             if getattr(self, "provider", "") == "nous":
                 note_free_messages(self, headers)
         except Exception:

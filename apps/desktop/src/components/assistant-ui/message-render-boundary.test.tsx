@@ -124,6 +124,74 @@ describe('MessageRenderBoundary', () => {
     spy.mockRestore()
   })
 
+  it('keeps the row height through a transient lookup retry instead of collapsing', () => {
+    // The lookup race heals on the 0 ms retry, but a null render in between
+    // removes the row from layout: the scroll pin snaps and the row remounting
+    // bounces back. The fallback must hold the height the content had.
+    vi.useFakeTimers()
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    let hostHeight = 240
+
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const height = this.hasAttribute('data-message-render-host') ? hostHeight : 0
+
+      return {
+        height,
+        width: 0,
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: height,
+        x: 0,
+        y: 0,
+        toJSON: () => ({})
+      } as DOMRect
+    })
+
+    let failing = false
+
+    function MaybeBoom() {
+      if (failing) {
+        throw new Error('useClientLookup: Key "assistant-stream-1" not found')
+      }
+
+      return <div>turn content</div>
+    }
+
+    const { container, rerender } = render(
+      <MessageRenderBoundary resetKey="a">
+        <MaybeBoom />
+      </MessageRenderBoundary>
+    )
+
+    expect(screen.getByText('turn content')).toBeTruthy()
+
+    hostHeight = 400
+    failing = true
+
+    rerender(
+      <MessageRenderBoundary resetKey="a">
+        <MaybeBoom />
+      </MessageRenderBoundary>
+    )
+
+    const placeholder = container.querySelector<HTMLElement>('[data-message-render-placeholder]')
+
+    expect(screen.queryByText('turn content')).toBeNull()
+    expect(placeholder).not.toBeNull()
+    expect(placeholder?.style.height).toBe('400px')
+
+    failing = false
+
+    act(() => {
+      vi.advanceTimersByTime(0)
+    })
+
+    expect(screen.getByText('turn content')).toBeTruthy()
+    spy.mockRestore()
+  })
+
   it('stops retrying after the transient retry cap', () => {
     // If the lookup stays out of bounds the boundary must give up instead of
     // looping a setState/render cycle forever.

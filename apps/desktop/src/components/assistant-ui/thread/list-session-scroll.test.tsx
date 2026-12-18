@@ -722,6 +722,506 @@ describe('list session-scroll restore', () => {
     }
   })
 
+  it('does not latch a reading hold when a block insert drops scrollTop with no user scroll input', async () => {
+    // 1.0.6 regression: the reader hold latched on ANY scrollTop drop while off
+    // the end. A new thinking/tool block can shift scrollTop by more than the
+    // 1px rounding allowance without any reader input (block insert layout
+    // shift / browser anchoring). That froze follow until the jump button was
+    // clicked, again on every block boundary.
+    const previousObserver = globalThis.ResizeObserver
+    const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
+
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        targets = new Set<Element>()
+        constructor(public callback: ResizeObserverCallback) {
+          observers.add(this)
+        }
+        observe(target: Element) {
+          this.targets.add(target)
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target)
+        }
+        disconnect() {
+          this.targets.clear()
+        }
+      }
+    )
+
+    const { container, unmount } = render(
+      <ScrollHarness isRunning messages={sessionMessages('round')} sessionKey="round" />
+    )
+
+    try {
+      const vp = viewportEl(container)
+      await settleScroll(10)
+
+      const deliverContentResize = (height: number) => {
+        for (const observer of observers) {
+          const targets = [...observer.targets].filter(el => el.getAttribute('data-slot') === 'aui_thread-content')
+
+          if (targets.length) {
+            observer.callback(
+              targets.map(target => ({ target, contentRect: { height } })) as ResizeObserverEntry[],
+              observer as unknown as ResizeObserver
+            )
+          }
+        }
+      }
+
+      act(() => deliverContentResize(scrollHeightValue))
+      await settleScroll(3)
+      const pinnedTop = vp.scrollTop
+      expect(pinnedTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+
+      // New block lands: transcript grows by 120 and the frame reports a
+      // scrollTop 8px short of the pinned position. No wheel/key/touch input.
+      act(() => {
+        scrollHeightValue += 120
+        vp.scrollTop = pinnedTop - 8
+        vp.dispatchEvent(new Event('scroll'))
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(6)
+
+      // Later growth must still be followed (no hold latched).
+      act(() => {
+        scrollHeightValue += 300
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(8)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+    } finally {
+      unmount()
+      vi.stubGlobal('ResizeObserver', previousObserver)
+    }
+  })
+
+  it('keeps following new blocks after a status row grows the composer dock', async () => {
+    // 1.0.6: a status row in the composer dock (tasks bar / running line) grows
+    // the clearance spacer while the reader is parked at the end. The clearance
+    // branch latched the reading hold, so the next thinking/tool block was not
+    // followed and the "+1 message" jump pill appeared at every block boundary.
+    const previousObserver = globalThis.ResizeObserver
+    const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
+
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        targets = new Set<Element>()
+        constructor(public callback: ResizeObserverCallback) {
+          observers.add(this)
+        }
+        observe(target: Element) {
+          this.targets.add(target)
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target)
+        }
+        disconnect() {
+          this.targets.clear()
+        }
+      }
+    )
+
+    const { container, unmount } = render(
+      <ScrollHarness clampToComposer isRunning messages={sessionMessages('dock')} sessionKey="dock" />
+    )
+
+    const vp = viewportEl(container)
+    const clearance = vp.querySelector('[data-slot="aui_composer-clearance"]')
+
+    if (!clearance) {
+      unmount()
+      vi.stubGlobal('ResizeObserver', previousObserver)
+
+      return
+    }
+
+    const deliverContentResize = (height: number) => {
+      for (const observer of observers) {
+        const targets = [...observer.targets].filter(el => el.getAttribute('data-slot') === 'aui_thread-content')
+
+        if (targets.length) {
+          observer.callback(
+            targets.map(target => ({ target, contentRect: { height } })) as ResizeObserverEntry[],
+            observer as unknown as ResizeObserver
+          )
+        }
+      }
+    }
+
+    try {
+      await settleScroll(10)
+      const atBottom = vp.scrollTop
+
+      // Status row appears: the clearance spacer grows 168px, transcript rows
+      // do not change. The viewport must not jump (typing/composer-only rule).
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+        configurable: true,
+        get() {
+          return this.getAttribute?.('data-slot') === 'aui_composer-clearance' ? CLIENT_H + 168 : CLIENT_H
+        }
+      })
+      scrollHeightValue += 168
+
+      act(() => deliverContentResize(scrollHeightValue))
+      await settleScroll(5)
+      expect(vp.scrollTop).toBe(atBottom)
+
+      // Next block lands (+120). Follow must pick up the new bottom.
+      act(() => {
+        scrollHeightValue += 120
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(8)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+
+      // And the block after that.
+      act(() => {
+        scrollHeightValue += 300
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(8)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+        configurable: true,
+        get() {
+          return CLIENT_H
+        }
+      })
+      unmount()
+      vi.stubGlobal('ResizeObserver', previousObserver)
+    }
+  })
+
+  it('ignores a sub-2px layout drift right after typing (keydown is not a scroll gesture)', async () => {
+    // Live trace: pressing Enter in the composer, then 146 ms later a 1.5px
+    // scrollTop drop with the next block latched the hold via "readerInput" —
+    // the reader had not scrolled at all. Only scroll gestures (wheel up,
+    // PageUp/ArrowUp/Home on the transcript, touch, scroller pointer drag) may
+    // count as reader intent.
+    const previousObserver = globalThis.ResizeObserver
+    const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
+
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        targets = new Set<Element>()
+        constructor(public callback: ResizeObserverCallback) {
+          observers.add(this)
+        }
+        observe(target: Element) {
+          this.targets.add(target)
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target)
+        }
+        disconnect() {
+          this.targets.clear()
+        }
+      }
+    )
+
+    const { container, unmount } = render(
+      <ScrollHarness isRunning messages={sessionMessages('typing')} sessionKey="typing" />
+    )
+
+    try {
+      const vp = viewportEl(container)
+      await settleScroll(10)
+
+      const deliverContentResize = (height: number) => {
+        for (const observer of observers) {
+          const targets = [...observer.targets].filter(el => el.getAttribute('data-slot') === 'aui_thread-content')
+
+          if (targets.length) {
+            observer.callback(
+              targets.map(target => ({ target, contentRect: { height } })) as ResizeObserverEntry[],
+              observer as unknown as ResizeObserver
+            )
+          }
+        }
+      }
+
+      act(() => deliverContentResize(scrollHeightValue))
+      await settleScroll(3)
+      const pinnedTop = vp.scrollTop
+      expect(pinnedTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+
+      // Enter in the composer: a keydown, not a scroll key.
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+
+      // Next block lands: content grows and scrollTop lands 1.5px short.
+      act(() => {
+        scrollHeightValue += 120
+        vp.scrollTop = pinnedTop - 1.5
+        vp.dispatchEvent(new Event('scroll'))
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(6)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+
+      // The following growth is followed too.
+      act(() => {
+        scrollHeightValue += 200
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(8)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+    } finally {
+      unmount()
+      vi.stubGlobal('ResizeObserver', previousObserver)
+    }
+  })
+
+  it('keeps isAtBottom (no jump pill) through a composer clearance growth while parked at the end', async () => {
+    // Live trace: typing grows the composer dock (clearance 112->128) while the
+    // reader sits at the end. The clearance hold must keep the reading line
+    // still (no scroll jump) WITHOUT flipping isAtBottom / showing the pill.
+    const previousObserver = globalThis.ResizeObserver
+    const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
+
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        targets = new Set<Element>()
+        constructor(public callback: ResizeObserverCallback) {
+          observers.add(this)
+        }
+        observe(target: Element) {
+          this.targets.add(target)
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target)
+        }
+        disconnect() {
+          this.targets.clear()
+        }
+      }
+    )
+
+    const { container, unmount } = render(
+      <ScrollHarness clampToComposer isRunning messages={sessionMessages('pill')} sessionKey="pill" />
+    )
+
+    const vp = viewportEl(container)
+    const clearance = vp.querySelector('[data-slot="aui_composer-clearance"]')
+
+    if (!clearance) {
+      unmount()
+      vi.stubGlobal('ResizeObserver', previousObserver)
+
+      return
+    }
+
+    const deliverContentResize = (height: number) => {
+      for (const observer of observers) {
+        const targets = [...observer.targets].filter(el => el.getAttribute('data-slot') === 'aui_thread-content')
+
+        if (targets.length) {
+          observer.callback(
+            targets.map(target => ({ target, contentRect: { height } })) as ResizeObserverEntry[],
+            observer as unknown as ResizeObserver
+          )
+        }
+      }
+    }
+
+    try {
+      await settleScroll(10)
+      const atBottom = vp.scrollTop
+      expect(vp.dataset.following).toBe('true')
+
+      // Composer grows 16px (typing / a status row): no jump, still following.
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+        configurable: true,
+        get() {
+          return this.getAttribute?.('data-slot') === 'aui_composer-clearance' ? CLIENT_H + 16 : CLIENT_H
+        }
+      })
+      scrollHeightValue += 16
+      act(() => deliverContentResize(scrollHeightValue))
+      await settleScroll(5)
+      expect(vp.scrollTop).toBe(atBottom)
+      expect(vp.dataset.following).toBe('true')
+
+      // The next content block resumes follow at the new bottom.
+      act(() => {
+        scrollHeightValue += 120
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(8)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+        configurable: true,
+        get() {
+          return CLIENT_H
+        }
+      })
+      unmount()
+      vi.stubGlobal('ResizeObserver', previousObserver)
+    }
+  })
+
+  it('re-pins after a non-gesture scrollTop drop during a running turn (layout drift)', async () => {
+    // Live trace: while a turn streamed, scrollTop dropped 25px / 33px with no
+    // height change and no wheel/key/touch/pointer gesture (scroll anchoring /
+    // transient reflow). The old "!layoutChanged" rule latched the hold there
+    // and froze follow. During a running turn only a reader gesture holds.
+    const previousObserver = globalThis.ResizeObserver
+    const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
+
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        targets = new Set<Element>()
+        constructor(public callback: ResizeObserverCallback) {
+          observers.add(this)
+        }
+        observe(target: Element) {
+          this.targets.add(target)
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target)
+        }
+        disconnect() {
+          this.targets.clear()
+        }
+      }
+    )
+
+    const { container, unmount } = render(
+      <ScrollHarness isRunning messages={sessionMessages('drift')} sessionKey="drift" />
+    )
+
+    try {
+      const vp = viewportEl(container)
+      await settleScroll(10)
+
+      const deliverContentResize = (height: number) => {
+        for (const observer of observers) {
+          const targets = [...observer.targets].filter(el => el.getAttribute('data-slot') === 'aui_thread-content')
+
+          if (targets.length) {
+            observer.callback(
+              targets.map(target => ({ target, contentRect: { height } })) as ResizeObserverEntry[],
+              observer as unknown as ResizeObserver
+            )
+          }
+        }
+      }
+
+      act(() => deliverContentResize(scrollHeightValue))
+      await settleScroll(3)
+      const pinnedTop = vp.scrollTop
+      expect(pinnedTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+
+      // A transient reflow shifts scrollTop up 25px; no net height change, no gesture.
+      act(() => {
+        vp.scrollTop = pinnedTop - 25
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      await settleScroll(8)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+
+      // The next growth is followed too.
+      act(() => {
+        scrollHeightValue += 200
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(8)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+    } finally {
+      unmount()
+      vi.stubGlobal('ResizeObserver', previousObserver)
+    }
+  })
+
+  it('does not latch a hold when a drop lands within 2px of the end (fresh-start restore)', async () => {
+    // Fresh app start: restore settles with a scrollTop drop that lands 1.4px
+    // off the end. That is rounding, not a reader leaving the end.
+    const { container } = render(<ScrollHarness messages={sessionMessages('startup')} sessionKey="startup" />)
+    const vp = viewportEl(container)
+    await settleScroll(10)
+    expect(vp.dataset.following).toBe('true')
+
+    act(() => {
+      vp.scrollTop = SCROLL_H - CLIENT_H - 1.4
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(6)
+
+    expect(vp.dataset.following).toBe('true')
+  })
+
+  it('re-pins after a turn-end drift drop with no gesture while idle', async () => {
+    // Live trace: at turn end an idle, no-gesture scrollTop drop of 347px with
+    // no layout change latched the hold (autoHold for idle drops) and left the
+    // "1 message" pill. A big drop while idle is drift -> re-pin.
+    const { container } = render(<ScrollHarness messages={sessionMessages('enddrift')} sessionKey="enddrift" />)
+    const vp = viewportEl(container)
+    await settleScroll(10)
+    const pinnedTop = vp.scrollTop
+    expect(pinnedTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+
+    act(() => {
+      vp.scrollTop = pinnedTop - 347
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(8)
+
+    expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+  })
+
+  it('re-pins after a running mid-size drift drop (steer submit)', async () => {
+    // Live trace 18:34:07: during a running turn a no-gesture, no-layout drop
+    // of 379px landed 458px from the end and latched the hold (drift=false).
+    // While running, a mid-size drop (<=1000px) is drift -> synchronous re-pin.
+    const { container } = render(
+      <ScrollHarness isRunning messages={sessionMessages('steerdrift')} sessionKey="steerdrift" />
+    )
+    const vp = viewportEl(container)
+    await settleScroll(10)
+    const pinnedTop = vp.scrollTop
+    expect(pinnedTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+
+    act(() => {
+      vp.scrollTop = pinnedTop - 379
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(8)
+
+    expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+  })
+
+  it('re-pins after a running large drift drop (steer prompt scrolled out above)', async () => {
+    // Live trace 01:02:30: a no-gesture, no-layout drop of 978px (gap 1026) while
+    // running exceeded the 1000px jump band and latched the hold -> follow froze
+    // 2.7 s. While running any no-gesture drop is drift -> synchronous re-pin.
+    const { container } = render(
+      <ScrollHarness isRunning messages={sessionMessages('steerdrift2')} sessionKey="steerdrift2" />
+    )
+    const vp = viewportEl(container)
+    await settleScroll(10)
+    const pinnedTop = vp.scrollTop
+    expect(pinnedTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+
+    act(() => {
+      vp.scrollTop = pinnedTop - 978
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(8)
+
+    expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+  })
+
   it('pages the requested conversation by exactly one viewport in either direction', async () => {
     expect(keybindAction('conversation.scrollPageUp')?.defaults).toEqual(['pageup'])
     expect(keybindAction('conversation.scrollPageDown')?.defaults).toEqual(['pagedown'])

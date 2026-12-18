@@ -66,6 +66,19 @@ export class MessageRenderBoundary extends Component<Props, { error: Error | nul
 
   private portalRecoveryBudget = createAutoRecoveryBudget()
 
+  // Last measured height of the mounted row content. A transient lookup error
+  // normally renders null until the 0 ms retry; on a long answer that drops the
+  // row's layout box for a frame, the scroll pin snaps, and the row remount
+  // bounces back (a visible rubber band). Keep a placeholder of the measured
+  // height instead so the transcript keeps its scrollHeight through the retry.
+  private contentEl: HTMLDivElement | null = null
+
+  private contentHeight = 0
+
+  private setContentEl = (el: HTMLDivElement | null) => {
+    this.contentEl = el
+  }
+
   static getDerivedStateFromError(error: Error) {
     return { error }
   }
@@ -155,11 +168,36 @@ export class MessageRenderBoundary extends Component<Props, { error: Error | nul
     const { error } = this.state
 
     if (error) {
-      return isTransientLookupError(error) ? null : (
-        <MessageRenderFallback error={error} onRetry={() => this.setState({ error: null })} />
+      if (!isTransientLookupError(error)) {
+        return <MessageRenderFallback error={error} onRetry={() => this.setState({ error: null })} />
+      }
+
+      // render() runs before the commit that removes the children, so the
+      // still-mounted host can report the height the placeholder must hold.
+      const measured = this.contentEl?.getBoundingClientRect().height ?? 0
+
+      if (measured > 0) {
+        this.contentHeight = Math.ceil(measured)
+      }
+
+      if (this.contentHeight <= 0) {
+        return null
+      }
+
+      return (
+        <div
+          aria-hidden="true"
+          className="min-w-0"
+          data-message-render-placeholder=""
+          style={{ height: this.contentHeight }}
+        />
       )
     }
 
-    return this.props.children
+    return (
+      <div className="min-w-0" data-message-render-host="" ref={this.setContentEl}>
+        {this.props.children}
+      </div>
+    )
   }
 }

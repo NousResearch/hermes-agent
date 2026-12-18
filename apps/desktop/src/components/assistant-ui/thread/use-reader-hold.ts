@@ -16,9 +16,13 @@ export function useReaderHold(
   const hold = useMemo(
     () => ({
       active: false,
-      set(value: boolean) {
+      // 'clearance': latched only by composer-dock growth while parked at the
+      // end (keeps the reading line still, but is not the reader leaving).
+      cause: 'scroll' as 'scroll' | 'clearance',
+      set(value: boolean, cause: 'scroll' | 'clearance' = 'scroll') {
         if (this.active !== value) {
           this.active = value
+          this.cause = value ? cause : 'scroll'
           setReading(value)
         }
       }
@@ -42,7 +46,10 @@ export function useReaderHold(
   // settling. Its refs hang off our own DOM so the sticky human bubbles survive.
   const stick = useStickToBottom({ initial: 'instant', resize: 'instant', targetScrollTop })
   const { scrollRef, scrollToBottom } = stick
-  const isAtBottom = stick.isAtBottom && !reading
+  // A hold latched only by composer-dock (clearance) growth keeps the reading
+  // line still while parked at the end; the reader did not leave the end, so
+  // it must not flip isAtBottom / show the jump pill.
+  const isAtBottom = stick.isAtBottom && !(reading && hold.cause !== 'clearance')
 
   // #115464: explicit snaps go through the same selection pin as the resize
   // follow above — without this a snap still flips isAtBottom and kicks an

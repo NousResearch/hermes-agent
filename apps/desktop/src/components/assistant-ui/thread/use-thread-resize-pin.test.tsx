@@ -88,8 +88,10 @@ function mountResizePin(isRunning: boolean) {
   const viewport = makeViewport()
   const hold: ReaderHold = {
     active: false,
-    set(value: boolean) {
+    cause: 'scroll',
+    set(value: boolean, cause: 'scroll' | 'clearance' = 'scroll') {
       hold.active = value
+      hold.cause = value ? cause : 'scroll'
     }
   }
   const liveScrollStateRef: RefObject<ThreadScrollState> = { current: { kind: 'bottom' } }

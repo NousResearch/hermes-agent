@@ -8,7 +8,8 @@ import {
   type ThreadScrollRestoreResizeMetrics,
   type ThreadScrollState,
   threadScrollStateFromMetrics,
-  threadScrollTargetTop
+  threadScrollTargetTop,
+  threadScrollTranscriptHeight
 } from '@/store/thread-scroll'
 
 import type { ReaderHold } from './use-reader-hold'
@@ -193,12 +194,51 @@ export function useThreadResizePin({
       }, 1)
     }
 
+    // Reader intent: only an explicit wheel/key/touch/pointer gesture may
+    // latch the reading hold. A scrollTop decrease without one is layout
+    // drift (block insert, anchor adjustment, browser clamp) and must not
+    // freeze follow — 1.0.6 latched on any drop beyond the 1px rounding case.
+    const USER_SCROLL_INTENT_MS = 800
+    let lastUserInputAt = Number.NEGATIVE_INFINITY
+    let pointerDown = false
+    const noteUserScrollInput = () => {
+      lastUserInputAt = performance.now()
+    }
+    // Only a scroll-up gesture counts as reader intent: a wheel up, a scroll
+    // key on the transcript, touch or a drag on this scroller. Typing in the
+    // composer (keydown Enter/letters) is not a scroll gesture.
+    const onWheelIntent = (e: WheelEvent) => {
+      if (e.deltaY < 0) {
+        noteUserScrollInput()
+      }
+    }
+    const onKeyDownIntent = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return
+      }
+      if (e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home') {
+        noteUserScrollInput()
+      }
+    }
+    const onIntentPointerDown = () => {
+      pointerDown = true
+      noteUserScrollInput()
+    }
+    const onIntentPointerEnd = () => {
+      pointerDown = false
+      lastUserInputAt = performance.now()
+    }
+
     let lastTop = el.scrollTop
+    // True while the hold was latched by a composer-dock (clearance) growth
+    // with the reader parked at the end — not by the reader leaving the end.
+    let clearanceHold = false
     const update = () => {
       const nextResizeMetrics = resizeMetrics()
 
       const top = el.scrollTop
-      const atEnd = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top <= 1
+      const atEnd = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top <= 2
       // A one-pixel drop in the same event as a content resize is the browser
       // rounding the pinned scrollTop while rows grow, not a reader leaving the
       // end. Holding on it froze follow for the rest of the chat. Any real
@@ -207,10 +247,54 @@ export function useThreadResizePin({
         lastTop - top <= 1 &&
         (nextResizeMetrics.scrollHeight !== previousResizeMetrics.scrollHeight ||
           nextResizeMetrics.clientHeight !== previousResizeMetrics.clientHeight)
+      if (!hold.active) {
+        clearanceHold = false
+      }
       if (loadSettledRef.current && !isHistorical && !el.hasAttribute('data-editing')) {
         if (top < lastTop && !atEnd && !layoutRounding) {
-          hold.set(true)
+          const readerInput =
+            pointerDown || performance.now() - lastUserInputAt <= USER_SCROLL_INTENT_MS
+          const layoutChanged =
+            nextResizeMetrics.scrollHeight !== previousResizeMetrics.scrollHeight ||
+            nextResizeMetrics.clientHeight !== previousResizeMetrics.clientHeight
+          // A drop that lands inside the near-bottom band while a turn runs is
+          // layout drift (scroll anchoring, a transient reflow with no net
+          // height change) — not the reader leaving the end. A gesture still
+          // holds, and so does a drop that leaves the band.
+          const gapAfterDrop = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top
+          const NEAR_BOTTOM_BAND_PX = 70
+          // Policy for a no-gesture, no-layout drop:
+          //  - running: a drop that stays within RUNNING_JUMP_HOLD_PX of the end
+          //    is layout drift (collapsing block, steer submit 379-1026px measured,
+          //    anchoring when the steer prompt scrolls out above) -> synchronous
+          //    re-pin; only a rail drag / find-in-page scale jump holds;
+          //  - idle: a mid-size drop is drift; a tiny drop near the end holds
+          //    (5px nudge) and a large jump holds.
+          const IDLE_JUMP_HOLD_PX = 1000
+          const RUNNING_JUMP_HOLD_PX = 2000
+          const driftDrop = isRunningRef.current
+            ? gapAfterDrop <= RUNNING_JUMP_HOLD_PX
+            : gapAfterDrop > NEAR_BOTTOM_BAND_PX && gapAfterDrop <= IDLE_JUMP_HOLD_PX
+          const autoHold = !layoutChanged && !driftDrop
+          if (readerInput || autoHold) {
+            clearanceHold = false
+            hold.set(true)
+          } else if (
+            !hold.active &&
+            (liveScrollStateRef.current.kind === 'bottom' || gapAfterDrop > NEAR_BOTTOM_BAND_PX)
+          ) {
+            // Layout drift while parked at the end: re-pin instead of latching
+            // the hold (a block insert drops scrollTop with no reader input).
+            // Write directly: scrollToBottom would be aborted by the library's
+            // own handleScroll escape for this same upward scroll event.
+            const beforeWrite = el.scrollTop
+            el.scrollTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
+            if (el.scrollTop !== beforeWrite) {
+              ownPinnedScrollTop = el.scrollTop
+            }
+          }
         } else if (hold.active && atEnd && top > lastTop) {
+          clearanceHold = false
           hold.set(false)
           void scrollToBottom('instant')
         }
@@ -278,17 +362,38 @@ export function useThreadResizePin({
         ownPinnedScrollTop = null
       }
 
+      if (!hold.active) {
+        clearanceHold = false
+      }
+
+      const transcriptGrew =
+        threadScrollTranscriptHeight(nextResizeMetrics) > threadScrollTranscriptHeight(previousResizeMetrics)
+
       // Extra space under the last row belongs to the draft, not the
       // transcript. Keep the reading line still until the user catches up
       // or the draft collapses back to the end.
       if (settledLive && nextResizeMetrics.clearanceHeight !== previousResizeMetrics.clearanceHeight) {
         const gap = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top
         if (gap > 1 && nextResizeMetrics.clearanceHeight > previousResizeMetrics.clearanceHeight) {
-          hold.set(true)
+          if (!hold.active) {
+            clearanceHold = liveScrollStateRef.current.kind === 'bottom'
+          }
+          hold.set(true, clearanceHold ? 'clearance' : 'scroll')
         } else if (gap <= 1 && hold.active) {
+          clearanceHold = false
           hold.set(false)
           void scrollToBottom('instant')
         }
+      }
+      if (hold.active && clearanceHold && settledLive && transcriptGrew) {
+        // A dock growth parked at the end holds the reading line still while
+        // the spacer absorbs the delta. That is not a reader leaving the end:
+        // once the transcript grows again, follow resumes at the new bottom.
+        // Without this a status row (tasks bar, running line) froze follow and
+        // the "+1 message" jump pill appeared at every block boundary.
+        clearanceHold = false
+        hold.set(false)
+        void scrollToBottom('instant')
       }
 
       // Same transcript-only metric as the restore loop (resizeShouldPinBottom);
@@ -322,6 +427,13 @@ export function useThreadResizePin({
     }
 
     el.addEventListener('scroll', update, { passive: true })
+    el.addEventListener('wheel', onWheelIntent, { passive: true })
+    el.addEventListener('touchstart', noteUserScrollInput, { passive: true })
+    el.addEventListener('touchmove', noteUserScrollInput, { passive: true })
+    window.addEventListener('keydown', onKeyDownIntent, true)
+    el.addEventListener('pointerdown', onIntentPointerDown, { passive: true })
+    el.addEventListener('pointerup', onIntentPointerEnd, { passive: true })
+    el.addEventListener('pointercancel', onIntentPointerEnd, { passive: true })
     const observer = new ResizeObserver(onResize)
     observer.observe(content)
     observer.observe(el)
@@ -329,6 +441,13 @@ export function useThreadResizePin({
     return () => {
       clearPendingGrow()
       el.removeEventListener('scroll', update)
+      el.removeEventListener('wheel', onWheelIntent)
+      el.removeEventListener('touchstart', noteUserScrollInput)
+      el.removeEventListener('touchmove', noteUserScrollInput)
+      window.removeEventListener('keydown', onKeyDownIntent, true)
+      el.removeEventListener('pointerdown', onIntentPointerDown)
+      el.removeEventListener('pointerup', onIntentPointerEnd)
+      el.removeEventListener('pointercancel', onIntentPointerEnd)
       observer.disconnect()
     }
   }, [

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import threading
@@ -568,10 +569,13 @@ def register_mcp_servers(servers: dict[str, dict]) -> list[str]:
         logger.debug("MCP SDK not available -- skipping explicit MCP registration")
         return []
     servers = _config._filter_suspicious_mcp_servers(servers)
-    try:
-        return _register_mcp_servers(servers)
-    finally:
-        _lifecycle._reregister_orphaned_adopters()
+    # Inside an editor turn only the session's own servers register under its scope; config,
+    # plugin and connector servers are the profile's (``profile_registration_scope``).
+    with _models.profile_registration_scope():
+        try:
+            return _register_mcp_servers(servers)
+        finally:
+            _lifecycle._reregister_orphaned_adopters()
 
 
 def _register_mcp_servers(servers: dict[str, dict]) -> list[str]:
@@ -627,6 +631,11 @@ def discover_mcp_tools(allowed_mcp_names: Optional[list[str]] = None) -> list[st
     from agent.safe_worker_policy import safe_worker_enabled
     if safe_worker_enabled():
         return []
+    with _models.profile_registration_scope():  # config.yaml lists the profile's servers
+        return _discover_mcp_tools(allowed_mcp_names)
+
+
+def _discover_mcp_tools(allowed_mcp_names: Optional[list[str]]) -> list[str]:
     with _owner_secret_scope():
         servers = _config._load_mcp_config()
     if not servers:
@@ -714,7 +723,8 @@ def mcp_servers_not_connected() -> list[str]:
     """Enabled ``mcp_servers`` entries the current registry scope has no live, connecting or lazy
     registration for, in connect cooldown or not, or whose registration (lazy included) is parked or
     failed its connect: after a reload, the servers that did not connect."""
-    return sorted(_not_connected(_enabled_config_names(), _models._mcp_registry_scope()))
+    with _models.profile_registration_scope():
+        return sorted(_not_connected(_enabled_config_names(), _models._mcp_registry_scope()))
 
 
 def mcp_servers_ready() -> list[str]:
@@ -726,8 +736,9 @@ def mcp_servers_ready() -> list[str]:
 def mcp_reload_outcome() -> tuple[list[str], list[str]]:
     """``(ready, not connected)`` from one read of the config: :func:`mcp_servers_ready` and
     :func:`mcp_servers_not_connected`, as a finished reload reports them."""
-    wanted, scope = _enabled_config_names(), _models._mcp_registry_scope()
-    failed = _not_connected(wanted, scope)
+    with _models.profile_registration_scope():  # config entries are the profile's
+        wanted, scope = _enabled_config_names(), _models._mcp_registry_scope()
+        failed = _not_connected(wanted, scope)
     with _store.lock:
         registered = {name for name in wanted
                       if (key := _resolve_server_key(name, scope, current=False)) in _store.servers
@@ -753,7 +764,8 @@ def mcp_servers_awaiting_connect() -> list[str]:
     registration for, whose connect cooldown has lapsed: added to config since the last discovery
     run, or one whose earlier connect failed. Read-only — what the next :func:`discover_mcp_tools`
     would connect."""
-    return _awaiting_connect(_enabled_config_names(), _models._mcp_registry_scope())
+    with _models.profile_registration_scope():
+        return _awaiting_connect(_enabled_config_names(), _models._mcp_registry_scope())
 
 
 _RESTART_LOCK = threading.Lock()
@@ -938,8 +950,20 @@ def _find_parked_mcp_server(tool_name: str) -> Optional[tuple[Any, str, _conn.MC
 
 def lookup_parked_mcp_tool(tool_name: str) -> Optional[str]:
     """Read-only lookup returning the owning MCP server name for a parked tool in scope, or None."""
-    match = _find_parked_mcp_server(tool_name)
+    with _parked_tool_scope(tool_name):
+        match = _find_parked_mcp_server(tool_name)
     return match[1] if match is not None else None
+
+
+def _parked_tool_scope(tool_name: str):
+    """Where a parked tool is matched, granted and revived: inside an editor turn, a tool the bound
+    session does not own itself is the serving profile's (its own or one it adopted), so the
+    profile scope decides; the session's own editor tools stay under the session (#143502)."""
+    if _models._is_session_tool_scope(_models._mcp_registry_scope()) and _find_parked_mcp_server(tool_name) is None:
+        from tools.registry import session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+        return session_tool_scope(None)
+    return contextlib.nullcontext()
 
 
 def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[str]:
@@ -949,6 +973,11 @@ def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[
     OR if revival succeeded and re-registered *tool_name*; otherwise returns a truthful error
     message describing why the tool is unavailable.
     """
+    with _parked_tool_scope(tool_name):
+        return _try_revive_parked_tool(tool_name, timeout=timeout)
+
+
+def _try_revive_parked_tool(tool_name: str, *, timeout: float) -> Optional[str]:
     current_scope = _models._mcp_registry_scope()
     match = _find_parked_mcp_server(tool_name)
     if match is None:

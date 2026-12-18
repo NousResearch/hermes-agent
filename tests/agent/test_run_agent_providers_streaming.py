@@ -605,6 +605,43 @@ class TestStreamingApiCall:
         record.assert_not_called()
 
     @pytest.mark.parametrize("platform", ["cron", "cli"])  # inline and worker request paths
+    @pytest.mark.parametrize("probe", ["ok", "probe_503", "stop_on_booking"])
+    def test_trailer_before_stream_5xx_booked_before_unmask_probe(self, agent, monkeypatch, platform, probe):
+        """A metered trailer before an in-stream 5xx is debited once, before the probe POST, never as the probe's."""
+        from openai._models import construct_type
+        from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
+        import agent.turn_usage as tu
+        monkeypatch.setenv("HERMES_STREAM_RETRIES", "1")
+        agent.platform, agent._stream_5xx_probe_ts, seen = platform, None, []
+        usage = lambda p, c: dict(prompt_tokens=p, completion_tokens=c, total_tokens=p + c)
+        trailer = construct_type(type_=ChatCompletionChunk, value=dict(id="c", created=1, object="chat.completion.chunk",
+            model="test/model", choices=[], usage=usage(11, 2)))
+        stats = lambda: [agent.session_prompt_tokens, agent.session_completion_tokens]
+
+        def create(**kw):
+            seen.append((bool(kw.get("stream")), stats()))
+            if kw.get("stream"):
+                return iter([trailer, SimpleNamespace(model="test/model", choices=[], error_type="503", error_message="busy")])
+            if probe == "probe_503":
+                raise type("ProbeErr", (Exception,), {"status_code": 503})("probe busy")
+            reply = _mock_response(content="probe", finish_reason="stop")
+            reply.usage = SimpleNamespace(**usage(17, 3))
+            return reply
+
+        agent.client.chat.completions.create.side_effect = create
+        if probe == "stop_on_booking":
+            monkeypatch.setattr(tu, "record_response_usage", lambda a, r, _orig=tu.record_response_usage, **kw: (
+                _orig(a, r, **kw), setattr(a, "_interrupt_requested", True))[0])
+        if probe == "ok":
+            assert agent._interruptible_streaming_api_call({"messages": []}).choices[0].message.content == "probe"
+        else:
+            with pytest.raises(InterruptedError if probe == "stop_on_booking" else Exception, match="nterrupt|busy"):
+                agent._interruptible_streaming_api_call({"messages": []})
+        expected = [(True, [0, 0])] + ([] if probe == "stop_on_booking" else [(False, [11, 2])])
+        assert seen == expected  # a stop during booking buys no probe; the probe POST already sees the debit
+        assert stats() == [11, 2]  # booked exactly once, never claimed by (or lost to) the probe reply
+
+    @pytest.mark.parametrize("platform", ["cron", "cli"])  # inline and worker request paths
     @pytest.mark.parametrize("fault", [TimeoutError, KeyboardInterrupt])
     def test_late_monitor_fault_keeps_completed_response(self, agent, platform, fault):
         """A watchdog dying after the answer completed must not trigger a resend; SIGINT still wins."""

@@ -2637,7 +2637,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # Retry-policy state that survives a caller-side handoff (a fresh worker continues it).
         self._stream_attempt = -1
         self._compat_retries = 0
-        self._handoff: Exception | None = None
+        self._handoff = self._probe_error = None  # caller-side reopen: next stream attempt, or the unmask probe
 
     # ── shared small helpers ────────────────────────────────────────────
 
@@ -3599,8 +3599,9 @@ class _StreamingCall(StreamingWaitMonitor):
         on a probe 4xx that error REPLACES the opaque 5xx; any other probe failure keeps
         the original error. The successful delivery is bracketed by its own stream
         start/end pair (the failed attempt already emitted a terminal end), and a response
-        that cannot be replayed propagates ``e``. The probe runs on this worker thread while
-        the stream monitor still polls, so its stale check is suspended for the probe's
+        that cannot be replayed propagates ``e``. A held receipt is booked on the caller thread
+        first (threaded: via the handoff, whose next worker sends the probe while the stream
+        monitor still polls), so its stale check is suspended for the probe's
         duration (the probe has its own non-streaming watchdog). Interrupts re-raise (the outer handler routes them), and a /stop that arrived before
         this point suppresses the probe entirely — the loop's pre-retry interrupt check owns
         that decision, so a pending stop must not buy one more request.
@@ -3621,40 +3622,16 @@ class _StreamingCall(StreamingWaitMonitor):
         if last_probe is not None and now - last_probe < _STREAM_5XX_PROBE_WINDOW_S:
             return False  # one probe per 60s window
         self.agent._stream_5xx_probe_ts = now
-        probe_kwargs = {k: v for k, v in self.api_kwargs.items() if k not in ("stream", "stream_options")}
-        stale_timeout = self._stream_stale_timeout
-        self._stream_stale_timeout = float("inf")  # no chunks arrive during the probe
-        try:
-            probe = interruptible_api_call(self.agent, probe_kwargs)
-        except (KeyboardInterrupt, InterruptedError):
-            raise  # the outer handler routes user interrupts; never swallow them
-        except Exception as probe_err:
-            probe_status = _extract_status_code(probe_err)
-            if probe_status is not None and probe_status < 500:
-                # The provider's REAL validation error beats the opaque 5xx.
-                logger.info("Non-streaming unmask probe surfaced the underlying error: %s", probe_err)
-                self.result["error"] = probe_err
+        if getattr(self, "_owned_receipts", None) and self._has_held_receipt():
+            # Debit the failed attempt's trailer before the probe socket opens, so ``run()`` never
+            # claims it for the probe's reply. Threaded: the caller books, then reissues the probe.
+            if self.worker is not None:
+                self._handoff = self._probe_error = e
                 return True
-            logger.info("Non-streaming unmask probe failed: %s", probe_err)
-            return False
-        finally:
-            self._stream_stale_timeout = stale_timeout
-        logger.info("Streaming 5xx re-issued non-streaming successfully for %s/%s "
-                    "(not latched: the 5xx may be transient).",
-                    self.agent.provider or "unknown", self.agent.model or "unknown")
-        self._quiet(self.agent._buffer_status,
-                    "⚠  Streaming failed with a provider server error; the non-streaming retry succeeded.")
-        try:
-            # The failed attempt already emitted its terminal on_stream_end(finished=False),
-            # so the recovered delivery opens and closes its OWN stream pair — consumers must
-            # never see deltas after that error event.
-            replayed = _with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))
-        except Exception as replay_err:
-            # A response we cannot replay must not escape into _call()'s except block.
-            logger.exception("Non-streaming unmask probe response could not be replayed: %s", replay_err)
-            return False
-        self.result["response"] = replayed
-        return True
+            self._book_owned_receipts()
+            if self.agent._interrupt_requested or self._route_switched_under_request():
+                return False
+        return self._issue_unmask_probe(e)
 
     def _call_wire(self, stream_attempt_id: int):
         if self.agent.api_mode != "anthropic_messages":
@@ -3671,6 +3648,11 @@ class _StreamingCall(StreamingWaitMonitor):
         # handler returned True and the loop ended with neither a response nor an error set.
         # Counter and compat budget live on self: a worker restarted after a handoff continues them.
         try:
+            if (probe_error := self._probe_error) is not None:  # handoff: booked, now reissue the probe here
+                self._probe_error = None
+                if not self._issue_unmask_probe(probe_error):
+                    self.result["error"] = probe_error
+                return
             while self._stream_attempt < _max_stream_retries + self._compat_retries:
                 self._stream_attempt += 1
                 _stream_attempt = self._stream_attempt

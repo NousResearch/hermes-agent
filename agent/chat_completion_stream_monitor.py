@@ -1,8 +1,9 @@
 """Display and heartbeat phase of the request-local streaming monitor.
 
 Also holds the stale-kill follow-up (re-arm, abandon a wedged worker, stop claiming liveness
-for a wedged inline call) and the shared "no visible text was delivered" check
-(``_forget_invisible_deltas``) used by the error and abandon paths.
+for a wedged inline call), the shared "no visible text was delivered" check
+(``_forget_invisible_deltas``) used by the error and abandon paths, and the non-streaming
+unmask probe the error path reissues once the failed attempt's receipt is booked.
 """
 
 import contextlib
@@ -42,6 +43,9 @@ class StreamingWaitMonitor:
     _monitor_interrupted: dict
     _request_cancelled: dict
     _stale_counted_attempts: set
+    result: dict
+    _quiet: Any
+    _replay_final_response: Any
     # Stale-kill bookkeeping: consecutive kills of the SAME dispatched attempt, and the error
     # that ends a call whose worker those kills could not unwind.
     _last_killed_attempt = 0
@@ -115,6 +119,47 @@ class StreamingWaitMonitor:
             self.deltas_were_sent["yes"] = False
             self.first_delta_fired["done"] = False
         return tool_in_flight
+
+    def _issue_unmask_probe(self, e: Exception) -> bool:
+        """Send the non-streaming probe for a pre-delta stream 5xx (gates and booking: the
+        host's ``_unmask_server_error_with_nonstreaming``). The stale check is suspended for
+        its duration (the probe has its own watchdog). True = handled; False = propagate ``e``."""
+        h = _cch()
+        probe_kwargs = {k: v for k, v in self.api_kwargs.items() if k not in ("stream", "stream_options")}
+        stale_timeout = self._stream_stale_timeout
+        self._stream_stale_timeout = float("inf")  # no chunks arrive during the probe
+        try:
+            probe = h.interruptible_api_call(self.agent, probe_kwargs)
+        except (KeyboardInterrupt, InterruptedError):
+            raise  # the outer handler routes user interrupts; never swallow them
+        except Exception as probe_err:
+            h.logger.debug("Non-streaming probe failed while diagnosing a streaming 5xx", exc_info=True)
+            probe_status = h._extract_status_code(probe_err)
+            if probe_status is not None and probe_status < 500:
+                # The provider's REAL validation error beats the opaque 5xx.
+                h.logger.info("Non-streaming unmask probe surfaced the underlying error: %s", probe_err)
+                self.result["error"] = probe_err
+                return True
+            h.logger.info("Non-streaming unmask probe failed: %s", probe_err)
+            return False
+        finally:
+            self._stream_stale_timeout = stale_timeout
+        h.logger.info("Streaming 5xx re-issued non-streaming successfully for %s/%s "
+                      "(not latched: the 5xx may be transient).",
+                      self.agent.provider or "unknown", self.agent.model or "unknown")
+        self._quiet(self.agent._buffer_status,
+                    "⚠  Streaming failed with a provider server error; the non-streaming retry succeeded.")
+        try:
+            # The failed attempt already emitted its terminal on_stream_end(finished=False),
+            # so the recovered delivery opens and closes its OWN stream pair — consumers must
+            # never see deltas after that error event.
+            replayed = h._with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))
+        except Exception as replay_err:
+            # A response we cannot replay must not escape into _call()'s except block.
+            h.logger.exception("Non-streaming unmask probe response could not be replayed: %s", replay_err)
+            return False
+        self.result["response"] = replayed
+        return True
 
     def _abandon_wedged_worker(self, elapsed: float, attempt: int, kind: str) -> None:
         """Like the /stop path, leave the (daemon) worker behind and end this call with a

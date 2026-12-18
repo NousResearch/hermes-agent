@@ -401,6 +401,7 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
     return (
       <Shell t={t}>
         <Text color={t.color.muted}>{T.journey.empty}</Text>
+        <StatusLines confirm={false} label="" notice={notice} t={t} />
       </Shell>
     )
   }

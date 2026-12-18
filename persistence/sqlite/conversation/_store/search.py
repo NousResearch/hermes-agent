@@ -691,7 +691,7 @@ def search_messages(
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
-    compacted_in_session: Optional[str] = None,
+    compacted_in_session: Optional[str] = None, sensitive: bool = False,
 ) -> list[dict[str, Any]]:
     """:meth:`_search_messages_impl` plus one log line per slow search with the routing
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
@@ -713,7 +713,7 @@ def search_messages(
         ended = time.time()
         elapsed_ms = (ended - (searching_from or ended)) * 1000.0
         waited_ms = ((searching_from or ended) - started) * 1000.0
-        if elapsed_ms >= _search_slow_ms():
+        if not sensitive and elapsed_ms >= _search_slow_ms():
             logger.info("slow session search: path=%s elapsed=%.0fms admission_wait=%.0fms rows=%s query=%r",
                         _describe_search_path(holder, query), elapsed_ms, waited_ms,
                         len(rows) if rows is not None else "err", query[: 200])

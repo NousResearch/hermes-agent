@@ -13,7 +13,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { deleteLearningNode, editLearningNode, getLearningNode } from '@/hermes'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { evictStarmapNode, loadStarmapGraph } from '@/store/starmap'
 
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
@@ -201,7 +201,7 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
       ) : (
         <ConfirmDialog
           confirmLabel="Delete"
-          description="This memory is removed permanently."
+          description="Remove this entry only? Open and resumed chats, saved snapshots and external memory may still contain it."
           destructive
           dismissOnConfirm
           onClose={() => setDeleting(null)}
@@ -211,17 +211,33 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
             }
 
             const { id, label } = deleting
+            const epoch = editEpoch.current
             const rollback = evictStarmapNode(id)
             onNodeRemoved()
 
             fireOptimistic(
               deleteLearningNode(id).then(res => {
+                if (editEpoch.current !== epoch) {
+                  return
+                }
+
                 if (!res.ok) {
                   throw new Error(res.message)
                 }
+
+                // The receipt: what the delete removed and what it left in place (chats, provider).
+                notify({ durationMs: 12_000, kind: 'success', message: res.message, title: 'Memory deleted' })
               }),
-              rollback,
-              err => notifyError(err, label)
+              () => {
+                if (editEpoch.current === epoch) {
+                  rollback()
+                }
+              },
+              err => {
+                if (editEpoch.current === epoch) {
+                  notifyError(err, label)
+                }
+              }
             )
           }}
           open={Boolean(deleting)}

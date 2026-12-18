@@ -20526,6 +20526,227 @@
         "title": "ForeignTurn",
         "type": "object"
       },
+      "ForgetChats": {
+        "additionalProperties": false,
+        "description": "Possible chat matches for the opening words.",
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ForgetSearchStatus"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "count",
+          "sessions"
+        ],
+        "title": "ForgetChats",
+        "type": "object"
+      },
+      "ForgetProvider": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ForgetProviderStatus"
+          }
+        },
+        "required": [
+          "name",
+          "status"
+        ],
+        "title": "ForgetProvider",
+        "type": "object"
+      },
+      "ForgetProviderStatus": {
+        "description": "``not_contacted``: the journey delete never reaches an external provider; ``unknown``: config unreadable.",
+        "enum": [
+          "not_contacted",
+          "unknown"
+        ],
+        "title": "ForgetProviderStatus",
+        "type": "string"
+      },
+      "ForgetReceipt": {
+        "additionalProperties": false,
+        "description": "What a memory delete removed and what it left in place (``agent.learning_mutations.forget_receipt``).\n\n``chats``: possible matches by search. ``origin``: chats with a stored, successful memory call that saved\nexactly this text. ``prompts``: chats whose saved system prompt still holds it as whole lines. Each is\n``unknown`` when its lookup could not run, never ``none``.",
+        "properties": {
+          "removed": {
+            "$ref": "#/components/schemas/ForgetRemoved"
+          },
+          "chats": {
+            "$ref": "#/components/schemas/ForgetChats"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForgetChats"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "prompts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForgetChats"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "openChats": {
+            "title": "Openchats",
+            "type": "string"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForgetProvider"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "backup": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Backup"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ForgetReview"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Review"
+          }
+        },
+        "required": [
+          "removed",
+          "chats",
+          "openChats"
+        ],
+        "title": "ForgetReceipt",
+        "type": "object"
+      },
+      "ForgetRemoved": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "ForgetRemoved",
+        "type": "object"
+      },
+      "ForgetReview": {
+        "additionalProperties": false,
+        "description": "A cleanup the user may run after reviewing; never run by the delete itself.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ForgetReviewKind"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "effect": {
+            "title": "Effect",
+            "type": "string"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sessions"
+          }
+        },
+        "required": [
+          "kind",
+          "command",
+          "effect"
+        ],
+        "title": "ForgetReview",
+        "type": "object"
+      },
+      "ForgetReviewKind": {
+        "description": "``refresh_prompt``: rebuild one chat's saved prompt; ``review_chats``: open the session picker.",
+        "enum": [
+          "refresh_prompt",
+          "review_chats"
+        ],
+        "title": "ForgetReviewKind",
+        "type": "string"
+      },
+      "ForgetSearchStatus": {
+        "description": "One receipt lookup: ``unknown`` means it could not run, never that nothing matched.",
+        "enum": [
+          "found",
+          "none",
+          "unknown"
+        ],
+        "title": "ForgetSearchStatus",
+        "type": "string"
+      },
       "FreeTierAckNoticeResult": {
         "additionalProperties": false,
         "properties": {
@@ -24595,6 +24816,17 @@
             "default": null,
             "title": "Message"
           },
+          "receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForgetReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "kind": {
             "anyOf": [
               {
@@ -24896,6 +25128,17 @@
             ],
             "default": null,
             "title": "Message"
+          },
+          "receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForgetReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

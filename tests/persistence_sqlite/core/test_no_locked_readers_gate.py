@@ -35,6 +35,7 @@ READS: dict[str, Callable[[Any, Any], Any]] = {
     "messages.active_watermark": lambda store, admin: store.messages.active_watermark(SID),
     "search.search_messages": lambda store, admin: store.search.search_messages("hello"),
     "search.search_index_rebuild_status": lambda store, admin: store.search.search_index_rebuild_status(),
+    "search.search_available": lambda store, admin: store.search.search_available(),
     "maintenance.list_prune_candidates": lambda store, admin: store.maintenance.list_prune_candidates(),
     "maintenance.list_idle_archive_candidates": lambda store, admin: store.maintenance.list_idle_archive_candidates(0),
     "state_meta.list_prefix": lambda store, admin: store.state_meta.list_prefix("k"),

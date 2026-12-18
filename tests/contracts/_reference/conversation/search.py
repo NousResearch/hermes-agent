@@ -531,6 +531,9 @@ class InMemorySessionSearch:
         self._tables(scope)
         return False
 
+    def search_available(self) -> bool:
+        return True
+
     def any_term_query(self, query: str) -> Optional[str]:
         return _or_relaxed(sanitize_query(query or ""))
 

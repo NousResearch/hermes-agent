@@ -2,16 +2,18 @@
 
 With ``gateway.managed_workers`` and ``gateway.detached_workers`` both true on Linux, a turn's
 worker is told a private unix socket at bootstrap and the reservation writes a durable record of
-it (``RECORD_PREFIX`` + execution id in ``state_meta``, retained through admission settlement).
-The worker no longer dies with its owner's pipe (``agent/managed_worker_detach/channel.py``); a stopping
-gateway hands its turns over instead of interrupting them (``stop_authority_turns``).
+it (``DETACHED_RECORD_PREFIX`` + execution id in ``state_meta``, retained through admission settlement).
+The worker outlives its owner's pipe (``agent/managed_worker_detach/channel.py``); a gateway stop a
+successor owner follows hands its turns over instead of interrupting them (``stop_authority_turns``).
 
 Native admission recovery transfers each opted-in live worker and its still-started admission to
 the new epoch together. After publication, each reservation takes over that session's drain:
 the claim is stamped as if just claimed, and resumes over the socket (``reattach``) without
 routing through new-turn ingress, so the rest of
 the turn's frames reach the same settlement path a never-interrupted turn takes. A record whose
-worker is gone, or that fails its handshake, keeps today's verdict: the admission is ``unknown``.
+worker is gone, or that fails its handshake, keeps the native verdict: the admission is ``unknown``.
+One whose liveness cannot be read is held (``DETACHED_HOLD_PREFIX``): neither resumed nor resolvable
+until a re-check (``schedule_unverified_checks``, or the next start) proves the worker alive or gone.
 """
 import asyncio
 import contextlib
@@ -167,7 +169,8 @@ def _unverified_check_due_times(hold):
 
 
 async def _run_unverified_check_loop(authority, hold):
-    """Single-flight bounded re-verification for one unverified hold. Stops at deadline; never frees the hold."""
+    """Single-flight bounded re-verification for one unverified hold. A verified live or gone worker
+    releases the hold; the deadline only stops the checks, it never releases the hold."""
     from gateway.session_authority import admission_row
     execution_id = hold['execution_id']
     persistence = authority_persistence(authority)

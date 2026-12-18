@@ -274,7 +274,7 @@ class WorkerRPC:
                     send(link)
                 response = link.receive(_worker_rpc_patience_s())
             except (WorkerOwnerChanged, WorkerOwnerUnreachable):
-                raise  # No request was sent; no link was installed.
+                raise  # No request was sent; a link stamped with a stale attachment is replaced by the next dial.
             except BaseException:
                 # Outcome unknown once sent: surface the error and never resend here; the next call
                 # redials. Only the store resends, and only a journal entry (an exact-retry receipt).

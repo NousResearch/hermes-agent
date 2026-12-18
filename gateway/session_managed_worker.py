@@ -29,8 +29,9 @@ STOP_ACK_SECONDS = 30
 # advisory; a busy board's write finishes in the background).
 LOSS_RECORD_WAIT_S = 10
 # Own session (POSIX): a worker whose owner died kills its whole group (managed_worker
-# _die_with_owner); on Windows it exits itself.
-# detached-spawn: ok — covered: the worker kills its own group when its owner dies (_die_with_owner)
+# _die_with_owner), at once or, with gateway.detached_workers, once no new owner reattached it
+# within its grace; on Windows it exits itself.
+# detached-spawn: ok — covered: the worker kills its own group when no owner holds it (_die_with_owner)
 WORKER_POPEN = {'start_new_session': True, 'close_fds': True}
 
 logger = logging.getLogger(__name__)
@@ -868,7 +869,8 @@ def _closer(worker):
 
 async def resume_managed(authority, ref, row, record):
     """A turn whose worker outlived the previous owner (``gateway.detached_workers``): reattach
-    over its socket and take the rest of its frames; a failed reattach is the ordinary loss."""
+    over its socket and take the rest of its frames. A failed reattach is the ordinary loss, unless this
+    owner is stopping for a successor: then the worker is handed on again."""
     from gateway.session_detached_workers import kill_recorded, reattach, resume_scope
     scope, worker = resume_scope(authority, record), None
     sid = ref.session_id

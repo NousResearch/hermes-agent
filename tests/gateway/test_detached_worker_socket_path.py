@@ -84,7 +84,7 @@ def test_long_home_uses_the_runtime_dir_and_creates_nothing(base, monkeypatch):
 
 @pytest.mark.platforms('linux')
 def test_long_runtime_dir_falls_through_to_a_root_that_fits(base, monkeypatch):
-    """The audit's case: a 96-byte private ``XDG_RUNTIME_DIR`` gave a 116-byte path."""
+    """A 96-byte private ``XDG_RUNTIME_DIR`` would give a 116-byte path."""
     runtime = _private_dir(base / ('r' * (95 - _size(base))))
     assert _size(runtime) == 96 and _size(runtime) + TAIL > detached._MAX_UNIX_PATH
     short = _private_dir(base / 't')

@@ -19,7 +19,7 @@ from approval.gateway_wait import _await_gateway_decision
 @pytest.mark.platforms('linux')
 @pytest.mark.parametrize('persisted', [False, True])
 def test_detachable_controls_observe_owner_eof_until_finish_persisted(monkeypatch, persisted):
-    """Acknowledgment is not persistence; a completed finish no longer needs an owner."""
+    """Acknowledgment is not persistence; a completed finish needs no owner."""
     import agent.managed_worker as worker
 
     read_fd, write_fd = os.pipe()

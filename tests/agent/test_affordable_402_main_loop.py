@@ -22,6 +22,15 @@ _CREDIT_LIMITED_402 = (
     "This request requires more credits, or fewer max_tokens. You requested up to 65536 tokens, "
     "but can only afford 56272. To increase, visit https://openrouter.ai/settings/credits and add more credits"
 )
+# Refused credit holds name no budget: the worst-case cost exceeds the balance, or concurrent requests
+# already hold it (the latter with Retry-After, so it classifies as a rate limit).
+_HOLD_WEIGHT_402 = (
+    "This request's maximum cost exceeds your available credits. Add credits, or lower max_tokens or prompt size."
+)
+_HOLD_IN_FLIGHT_402 = (
+    "This request would exceed your available credits given your current in-flight requests. "
+    "Retry after in-flight requests settle, or add credits."
+)
 
 
 def _turn(script):
@@ -51,3 +60,13 @@ def test_credit_limited_402_retries_once_with_the_affordable_cap(repeat_402):
         assert result.get("failed") and "Billing" in (result.get("final_response") or ""), result
     else:
         assert result.get("completed") and result.get("final_response") == "answered", result
+
+
+def test_refused_credit_hold_steps_the_cap_down_until_it_fits():
+    """A hold refusal names no affordable count: step 65536 -> 32000 -> 8000 on the same provider
+    (an in-flight refusal carrying Retry-After included) and answer, instead of failing as billing."""
+    script = [Error(402, _HOLD_IN_FLIGHT_402, retry_after=120), Error(402, _HOLD_WEIGHT_402), Text("answered")]
+    result, caps = _turn(script)
+
+    assert caps == [65536, 32000, 8000]
+    assert result.get("completed") and result.get("final_response") == "answered", result

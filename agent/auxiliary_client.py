@@ -30,6 +30,7 @@ from agent.local_prompt_progress import (
 from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
 from agent.error_classifier import (
     FailoverReason,
+    is_credit_hold_402,
     UNSUPPORTED_PARAM_MARKERS,
     is_reasoning_field_rejection,
     is_reasoning_required_rejection,
@@ -38,6 +39,7 @@ from agent.auxiliary_custom_credentials import (
     _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
     fast_catalog_provider)
 from agent.errors import InvalidProviderResponseError
+from agent.retry_utils import _CREDIT_HOLD_RETRY_CAPS, _affordable_max_tokens_from_error, credit_limited_retry_cap
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
@@ -6748,55 +6750,44 @@ def _provider_requires_stream(provider: str, base_url: Optional[str]) -> bool:
     return False
 
 
-_AFFORDABLE_TOKENS_RE = re.compile(r"can only afford\s+([0-9][0-9,]*)", re.IGNORECASE)
-# Below the floor the affordable budget can't fit a useful aux output — treat as exhaustion;
-# the margin keeps provider-side token-count rounding from 402-ing the retry.
-_AFFORDABLE_RETRY_FLOOR_TOKENS = 512
-# See #49785.
-_AFFORDABLE_RETRY_MARGIN_TOKENS = 64
-
-
-def _affordable_max_tokens_from_error(exc: Exception) -> Optional[int]:
-    """Affordable output budget (minus margin) from an OpenRouter credit-limited 402
-    ("...but can only afford 7117": credit exists, the cap was too large); ``None``
-    when no count is present or the budget is too small to be useful."""
-    match = _AFFORDABLE_TOKENS_RE.search(str(exc))
-    if not match:
-        return None
-    try:
-        affordable = int(match.group(1).replace(",", ""))
-    except (TypeError, ValueError):
-        return None
-    capped = affordable - _AFFORDABLE_RETRY_MARGIN_TOKENS
-    return capped if capped >= _AFFORDABLE_RETRY_FLOOR_TOKENS else None
-
-
 def _create_with_progress(
     client: Any, kwargs: dict[str, Any], task: Optional[str] = None, *, force_stream: bool = False, provider: str = ""
 ) -> Any:
-    """Credit-aware :func:`_create_with_progress_once`: a 402 naming an affordable
-    budget retries ONCE with that cap (only ever lowering); anything else re-raises (as a ``_ClassifiedAttempt``
-    once the 402 was read)."""
-    try:
-        return _create_with_progress_once(client, kwargs, task, force_stream=force_stream, provider=provider)
-    except Exception as exc:
-        affordable = _affordable_max_tokens_from_error(exc)
-        if affordable is None:
-            raise
-        failure = _classify_failure(exc, provider, client, kwargs.get("model"))
-        existing_cap = kwargs.get("max_tokens") or kwargs.get("max_completion_tokens")
-        if not aux_errors.benches_provider(failure.verdict) or (
-                isinstance(existing_cap, (int, float)) and 0 < existing_cap <= affordable):
-            raise _ClassifiedAttempt(failure)  # Not a credit limit, or already within budget; don't spin.
-        rejection = exc
+    """Credit-aware :func:`_create_with_progress_once`: a credit-limited 402 (an affordable budget, or a refused
+    credit hold) retries with a lower cap, only ever lowering and at most twice; anything else re-raises (as a
+    ``_ClassifiedAttempt`` once the 402 was read)."""
+    for attempt in range(len(_CREDIT_HOLD_RETRY_CAPS)):
+        try:
+            return _create_with_progress_once(client, kwargs, task, force_stream=force_stream, provider=provider)
+        except Exception as exc:  # health: allow BLE001 -- re-raised unless it is a credit-limited 402
+            kwargs = _credit_limited_retry_kwargs(exc, kwargs, task, provider, client, retried=attempt > 0)
+    return _create_with_progress_once(client, kwargs, task, force_stream=force_stream, provider=provider)
+
+
+def _credit_limited_retry_kwargs(
+    exc: Exception, kwargs: dict[str, Any], task: Optional[str], provider: str, client: Any, *, retried: bool,
+) -> dict[str, Any]:
+    """The request kwargs to resend after a credit-limited 402; re-raises anything else (a lowered
+    retry's own failure propagates as-is when it cannot lower further)."""
+    existing_cap = kwargs.get("max_tokens") or kwargs.get("max_completion_tokens")
+    hold = is_credit_hold_402(exc)
+    affordable = credit_limited_retry_cap(exc, existing_cap, credit_hold=hold)
+    if affordable is None:
+        raise exc
+    failure = _classify_failure(exc, provider, client, kwargs.get("model"))
+    # A refused credit hold carrying Retry-After classifies as a rate limit, yet a smaller cap still fits.
+    if not (hold or aux_errors.benches_provider(failure.verdict)) or (
+            isinstance(existing_cap, (int, float)) and 0 < existing_cap <= affordable):
+        if retried:
+            raise exc
+        raise _ClassifiedAttempt(failure)  # Not a credit limit, or already within budget; don't spin.
     retry_kwargs = dict(kwargs)
     retry_kwargs.pop("max_tokens", None)
     retry_kwargs.pop("max_completion_tokens", None)
     retry_kwargs.update(auxiliary_max_tokens_param(affordable, model=str(kwargs.get("model") or "") or None))
-    logger.info("Auxiliary %s: credit-limited 402 (affordable=%d tokens); "
-                "retrying once with a clamped output cap instead of failing: %s",
-                task or "call", affordable, rejection)
-    return _create_with_progress_once(client, retry_kwargs, task, force_stream=force_stream, provider=provider)
+    logger.info("Auxiliary %s: credit-limited 402; retrying with output cap %d instead of failing: %s",
+                task or "call", affordable, exc)
+    return retry_kwargs
 
 
 _STREAM_REJECTED = object()  # the stream negotiation failed: re-send the request non-streaming

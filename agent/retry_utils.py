@@ -241,3 +241,43 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
                 # A top-level retry_after can coexist with a nested error object.
                 value = parse_retry_after_seconds(body.get("retry_after"))
     return value if value is not None and value > 0 else None
+
+
+# ── Credit-limited 402 (OpenRouter reserves the whole output cap before answering) ──
+
+_AFFORDABLE_TOKENS_RE = re.compile(r"can only afford\s+([0-9][0-9,]*)", re.IGNORECASE)
+# Below the floor the affordable budget can't fit a useful aux output — treat as exhaustion;
+# the margin keeps provider-side token-count rounding from 402-ing the retry.
+_AFFORDABLE_RETRY_FLOOR_TOKENS = 512
+# See #49785.
+_AFFORDABLE_RETRY_MARGIN_TOKENS = 64
+
+
+def _affordable_max_tokens_from_error(exc: Exception) -> Optional[int]:
+    """Affordable output budget (minus margin) from an OpenRouter credit-limited 402
+    ("...but can only afford 7117": credit exists, the cap was too large); ``None``
+    when no count is present or the budget is too small to be useful."""
+    match = _AFFORDABLE_TOKENS_RE.search(str(exc))
+    if not match:
+        return None
+    try:
+        affordable = int(match.group(1).replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+    capped = affordable - _AFFORDABLE_RETRY_MARGIN_TOKENS
+    return capped if capped >= _AFFORDABLE_RETRY_FLOOR_TOKENS else None
+
+
+# A refused credit hold names no affordable count: step the cap down, each strictly below the one sent.
+_CREDIT_HOLD_RETRY_CAPS = (32_000, 8_000)
+
+
+def credit_limited_retry_cap(exc: Exception, sent_cap: Any, *, credit_hold: bool) -> Optional[int]:
+    """Lower output cap for a credit-limited 402 (the affordable count it names, else the next hold step for a
+    refused credit hold, ``error_classifier.is_credit_hold_402``); ``None`` when it is neither or no step is
+    left. ``sent_cap`` ``None`` = unset, so the provider reserved the model's whole output."""
+    affordable = _affordable_max_tokens_from_error(exc)
+    if affordable is not None or not credit_hold:
+        return affordable
+    sent = sent_cap if isinstance(sent_cap, (int, float)) and sent_cap > 0 else None
+    return next((cap for cap in _CREDIT_HOLD_RETRY_CAPS if sent is None or cap < sent), None)

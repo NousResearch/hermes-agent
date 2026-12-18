@@ -23,8 +23,8 @@ from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.native_compaction import is_native_compaction_rejection, native_compaction_enabled
-from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
-from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
+from agent.retry_utils import credit_limited_retry_cap, is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
+from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error, is_credit_hold_402
 from agent.error_surface import auth_kind
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
@@ -565,24 +565,29 @@ def _recover_welcome_tier(agent: Any, classified: Any, _retry: TurnRetryState) -
     return False
 
 
-def _clamp_to_affordable_budget(agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState) -> bool:
-    """A credit-limited 402 (OpenRouter: "...requested up to 65536 tokens, but can only afford
-    56272") means the account has credit and the output cap was too large: retry ONCE with the
-    cap lowered to the affordable budget instead of abandoning the provider as billing (#49769).
-    Same budget parse as the auxiliary client's retry. The 402 itself says the request's cap
-    exceeded the budget (which may be a boosted continuation cap above ``agent.max_tokens``),
-    so a second credit-limited 402 on this call is genuine exhaustion."""
-    if classified.reason != FailoverReason.billing or _retry.affordable_402_clamp_attempted:
+def _clamp_to_affordable_budget(
+    agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, sent_kwargs: Any,
+) -> bool:
+    """A credit-limited 402 means the account has credit and the output cap was too large: OpenRouter
+    reserves the whole cap before answering. "...requested up to 65536 tokens, but can only afford
+    56272" names the budget (#49769); a refused hold (``weight_exceeds_budget``,
+    ``in_flight_budget_exhausted``) names none, so the cap steps down instead. Retry with the lower cap
+    rather than abandoning the provider as billing, at most twice and only ever lowering: a credit-limited
+    402 with no lower step left is genuine exhaustion. A refused hold carrying ``Retry-After`` classifies
+    as a rate limit, so the status (not only the billing verdict) admits it."""
+    if _retry.credit_402_clamps >= 2 or not (
+        classified.reason == FailoverReason.billing or classified.status_code == 402
+    ):
         return False
-    from agent.auxiliary_client import _affordable_max_tokens_from_error
-
-    affordable = _affordable_max_tokens_from_error(api_error)
-    if affordable is None:
+    sent = sent_kwargs if isinstance(sent_kwargs, dict) else {}
+    sent_cap = sent.get("max_tokens") or sent.get("max_completion_tokens") or sent.get("max_output_tokens")
+    cap = credit_limited_retry_cap(api_error, sent_cap, credit_hold=is_credit_hold_402(api_error))
+    if cap is None or (isinstance(sent_cap, (int, float)) and 0 < sent_cap <= cap):
         return False
-    _retry.affordable_402_clamp_attempted = True
-    agent._ephemeral_max_output_tokens = affordable
-    _vlines(agent, f"💳 Credit balance covers fewer output tokens — retrying with max_tokens={affordable:,}...")
-    logger.info("%sCredit-limited 402: retrying once with max_tokens=%d", agent.log_prefix, affordable)
+    _retry.credit_402_clamps += 1
+    agent._ephemeral_max_output_tokens = cap
+    _vlines(agent, f"💳 Credit balance covers fewer output tokens — retrying with max_tokens={cap:,}...")
+    logger.info("%sCredit-limited 402: retrying with max_tokens=%d", agent.log_prefix, cap)
     return True
 
 
@@ -694,7 +699,7 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
 def recover_after_classification(
     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
     status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
-    api_messages: Any,
+    api_messages: Any, api_kwargs: Any = None,
 ) -> tuple[bool, bool]:
     """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
     generic retry path. Order is load-bearing (each branch may ``return`` early):
@@ -708,7 +713,7 @@ def recover_after_classification(
     # The 402 clamp runs before pool rotation (which would bench a credential with credit). A ``reasoning.context``
     # 400 is reasoning_mandatory, whose rung drops the whole reasoning config; omit only the all_turns opt-in first.
     if _recover_welcome_tier(agent, classified, _retry) or _clamp_to_affordable_budget(
-        agent, api_error, classified, _retry
+        agent, api_error, classified, _retry, api_kwargs
     ) or (agent.api_mode == "codex_responses" and _reject_all_turns(agent, api_error)):
         return True, False
 

@@ -122,7 +122,7 @@ class LiveTranscriptWriter:
                 f"delegation: {delegation_id}   task: {task_index}\n"
                 f"goal: {_redact(goal_line)}\n"  # header bypasses event(), so redact here too
                 f"started: {time.strftime(_TIME_FMT)}\n"
-                "(append-only; streams while the subagent runs — tail -f me)\n"
+                f"(append-only; streams while the subagent runs{' — tail -f me' if show_transcript_paths() else ''})\n"
                 + "=" * 40 + "\n", encoding="utf-8")
             self.path, self._ok = path, True
             self.event("user", "kickoff: " + goal_line

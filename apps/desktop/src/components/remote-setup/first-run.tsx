@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
+import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
 import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
 
@@ -23,6 +24,7 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
   const setup = useRemoteSetup({ host: 'first-run' })
   const [applying, setApplying] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
+  const [stage, setStage] = useState<HTMLDivElement | null>(null)
 
   const apply = async (): Promise<void> => {
     if (!setup.canCommit || applying) {
@@ -90,7 +92,7 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
   }
 
   return (
-    <div className="fixed inset-0 z-(--z-setup) flex items-center justify-center bg-background/90 p-4 backdrop-blur-md">
+    <div className="fixed inset-0 z-(--z-setup) flex items-center justify-center bg-background/90 p-4 backdrop-blur-md" ref={setStage}>
       <div className="flex max-h-full w-full max-w-xl flex-col overflow-auto rounded-xl border border-(--stroke-nous) bg-card p-8 shadow-nous">
         <div className="flex items-start gap-4">
           <BrandMark className="size-11 shrink-0" />
@@ -101,9 +103,11 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
         </div>
         <div className="mt-6">
           {allowPortal && window.hermesDesktop?.remoteOnlyBackend ? (
-            <LightPortalConnect disabled={applying || setup.testing || setup.signingIn} onApplied={onBack}>
-              {fields}
-            </LightPortalConnect>
+            <DialogPortalContainerContext.Provider value={stage}>
+              <LightPortalConnect disabled={applying || setup.testing || setup.signingIn} onApplied={onBack}>
+                {fields}
+              </LightPortalConnect>
+            </DialogPortalContainerContext.Provider>
           ) : fields}
         </div>
       </div>

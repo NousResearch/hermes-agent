@@ -16,6 +16,8 @@ import {
   slashIconElement
 } from '@/components/assistant-ui/directive-text'
 import { referenceKind, referenceRe, unwrapReferenceValue } from '@/components/assistant-ui/reference-kinds'
+import { translateNow } from '@/i18n'
+import { decodeQuote, quoteLabel } from '@/lib/reply-quote'
 
 import { slashCommandMatches, type SlashCommandScanOptions } from './slash-refs'
 
@@ -140,8 +142,46 @@ export function refChipHtml(kind: string, rawValue: string, displayLabel?: strin
   return `<span contenteditable="false" title="${escapeHtml(id)}" data-ref-text="${escapeHtml(text)}" data-ref-id="${escapeHtml(id)}" data-ref-kind="${escapeHtml(kind)}" ${refAttrsHtml(kind)}>${directiveIconSvg(kind)}${escapeHtml(label)}</span>`
 }
 
+/** A select-to-reply quote: a block of its own (italic, accented bar) rather than an inline pill,
+ *  so the user types underneath it. Display is cut off with "…"; the token keeps the full text. */
+function quoteChipElement(id: string) {
+  const chip = document.createElement('span')
+  const caption = document.createElement('span')
+  const text = document.createElement('span')
+  const remove = document.createElement('span')
+
+  chip.contentEditable = 'false'
+  chip.title = decodeQuote(id) ?? id
+  chip.dataset.refText = `@quote:${quoteRefValue(id)}`
+  chip.dataset.refId = id
+  chip.dataset.refKind = 'quote'
+  chip.className = 'ref'
+  chip.dataset.ref = 'quote'
+
+  caption.dataset.quoteCaption = ''
+  caption.append(directiveIconElement('quote'), document.createTextNode(translateNow('composer.quoteReplyingTo')))
+
+  text.dataset.quoteText = ''
+  text.textContent = quoteLabel(id)
+
+  remove.dataset.quoteRemove = ''
+  // Mouse-only affordance: keyboard users delete the whole chip with Backspace/Delete, so the × is
+  // hidden from assistive tech rather than announced as a button the keyboard can't reach.
+  remove.setAttribute('aria-hidden', 'true')
+  remove.title = translateNow('composer.quoteRemove')
+  remove.textContent = '×'
+
+  chip.append(caption, text, remove)
+
+  return chip
+}
+
 export function refChipElement(kind: string, rawValue: string, displayLabel?: string) {
   const id = unquoteRef(rawValue)
+
+  if (kind === 'quote') {
+    return quoteChipElement(id)
+  }
   const text = `@${kind}:${quoteRefValue(id)}`
   const chip = document.createElement('span')
 

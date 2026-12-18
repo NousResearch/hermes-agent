@@ -30,6 +30,7 @@ export type ReferenceKind =
   | 'skill'
   | 'theme'
   | 'emoji'
+  | 'quote'
   | 'other'
 
 interface ReferenceStyle {
@@ -116,6 +117,17 @@ export const REFERENCE_STYLES: Record<ReferenceKind, ReferenceStyle> = {
     label: 'Themes'
   },
   emoji: { codicon: 'smiley', paths: [], label: 'Emoji' },
+  // An opening quote mark (the usual Tabler quote turned half a turn so it opens the passage).
+  // A highlighted passage replied to from the transcript (select-to-reply). Text-only: it never
+  // appears in the `@` picker and is rewritten to a `> ` blockquote before a message is sent.
+  quote: {
+    codicon: 'comment',
+    paths: [
+      'M14 13h4a1 1 0 0 1 1 1v3a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-6c0 -2.667 1.333 -4.333 4 -5',
+      'M5 13h4a1 1 0 0 1 1 1v3a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-6c0 -2.667 1.333 -4.333 4 -5'
+    ],
+    label: 'Quotes'
+  },
   other: { codicon: 'symbol-misc', paths: FILE_PATHS, label: 'Other' }
 }
 
@@ -144,7 +156,9 @@ export const WIRE_REFERENCE_KINDS = ['file', 'folder', 'url', 'image', 'tool', '
  * a space — so the quoted forms are tried BEFORE bare `\S+`, or a quoted value
  * would end at the first space and strand the rest as prose.
  */
-const REFERENCE_PATTERN = /@(file|folder|url|image|tool|line|terminal|session):(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)/
+// `@quote:` counts only when the composer made it (QUOTE_MARK just inside the fence): typed text and
+// code that happen to contain `@quote:` stay text.
+const REFERENCE_PATTERN = /@(?!quote:(?!`\uE000))(file|folder|url|image|tool|line|terminal|session|quote):(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)/
 
 /**
  * A fresh matcher for every surface that has to find references in text: the

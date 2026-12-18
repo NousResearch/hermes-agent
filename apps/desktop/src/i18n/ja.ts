@@ -2684,6 +2684,13 @@ export const jaOverrides = {
   composer: {
     ...portalComposerCopy.ja,
     message: 'メッセージ',
+    quoteRemove: '引用を削除',
+    quoteReplyingTo: '返信先',
+    selectionActions: '選択したテキストの操作',
+    selectionCopied: 'コピーしました',
+    selectionCopy: 'テキストをコピー',
+    selectionCopyFailed: 'コピーできませんでした',
+    selectionReply: '返信',
     switchingProfile: profile => `${profile} に切り替え中…`,
     switchingProfileSlow: 'まだ接続中です。今送信したメッセージは接続を待ってからこのエージェントに届きます。',
     switchProfileFailed: profile => `${profile} に切り替えられませんでした`,

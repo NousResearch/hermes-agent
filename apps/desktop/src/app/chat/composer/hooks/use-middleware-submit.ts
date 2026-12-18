@@ -1,5 +1,6 @@
 import { useCallback, useRef } from 'react'
 
+import { expandQuoteRefs } from '@/lib/reply-quote'
 import { interceptsTypedVoiceStop } from '@/lib/voice-stop-word'
 
 import { agentOnlyNote, runComposerMiddleware } from '../contrib'
@@ -43,14 +44,16 @@ export function useMiddlewareSubmit(onSubmitProp: ChatBarProps['onSubmit']) {
         return false
       }
 
+      // Select-to-reply quotes leave the composer as markdown blockquotes — what the agent reads and
+      // what the sent bubble renders. Last step, so middleware sees (and may rewrite) the draft form.
       // Agent-only context rides on the model's copy of the message; the chat keeps what was typed.
       const agentNote = agentOnlyNote(draft)
 
       if (agentNote) {
-        return onSubmitProp(draft.userText!, { ...options, attachments: draft.attachments, agentNote })
+        return onSubmitProp(expandQuoteRefs(draft.userText!), { ...options, attachments: draft.attachments, agentNote })
       }
 
-      return onSubmitProp(draft.text, { ...options, attachments: draft.attachments })
+      return onSubmitProp(expandQuoteRefs(draft.text), { ...options, attachments: draft.attachments })
     },
     [onSubmitProp]
   )

@@ -21,6 +21,8 @@ import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { wantsNativeBrowser } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 
+import { normalizeComposerEditorDom } from './rich-editor'
+
 /** Moving between the chip and the pill crosses a gap where neither is hovered.
  *  Long enough that a pointer travelling diagonally across that gap reaches the
  *  pill's own hover before the grace window closes; still reads as instant when
@@ -112,6 +114,26 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
     // the window resizes, or the user deletes the reference the pill points at.
     const reanchor = () => setAnchor(current => (current ? anchorFor(current.chip) : null))
 
+    // × on a select-to-reply quote: drop the whole block. `beforeinput` banks an undo point and
+    // `input` flushes the draft, so removal rides the same rails as any other edit.
+    const onClick = (event: MouseEvent) => {
+      const editor = editorRef.current
+      const target = event.target instanceof Element ? event.target.closest('[data-quote-remove]') : null
+      const chip = target?.closest<HTMLElement>('[data-ref-kind="quote"]')
+
+      if (!editor || !chip || !editor.contains(chip)) {
+        return
+      }
+
+      event.preventDefault()
+      editor.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, inputType: 'deleteContent' }))
+      chip.remove()
+      normalizeComposerEditorDom(editor)
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+      editor.focus({ preventScroll: true })
+    }
+
+    document.addEventListener('click', onClick)
     document.addEventListener('pointerover', onPointerOver)
     document.addEventListener('pointerout', onPointerOut)
     window.addEventListener('scroll', reanchor, true)
@@ -120,6 +142,7 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
 
     return () => {
       unsubscribeZoom()
+      document.removeEventListener('click', onClick)
       document.removeEventListener('pointerover', onPointerOver)
       document.removeEventListener('pointerout', onPointerOut)
       window.removeEventListener('scroll', reanchor, true)

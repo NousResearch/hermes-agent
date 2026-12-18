@@ -146,6 +146,17 @@ function buildRefFragment(
   return fragment
 }
 
+/** The space left after the previous quote would show as an empty line between two blocks. */
+function dropTrailingBlankText(editor: HTMLElement) {
+  while (
+    editor.lastChild?.nodeType === Node.TEXT_NODE &&
+    !(editor.lastChild.textContent || '').trim() &&
+    editor.childNodes.length > 1
+  ) {
+    editor.lastChild.remove()
+  }
+}
+
 export function insertInlineRefsIntoEditor(
   editor: HTMLDivElement,
   refs: readonly InlineRefInput[],
@@ -168,8 +179,15 @@ export function insertInlineRefsIntoEditor(
 
   const selection = interactive ? window.getSelection() : null
 
+  // A quote is a block of its own, stacked under whatever is already there — never spliced into
+  // the middle of a sentence the caret happens to be in.
+  const blockOnly = parsed.every(ref => ref.kind === 'quote')
+
   const range =
-    !hasEmptySentinel && selection?.rangeCount && editor.contains(selection.getRangeAt(0).commonAncestorContainer)
+    !blockOnly &&
+    !hasEmptySentinel &&
+    selection?.rangeCount &&
+    editor.contains(selection.getRangeAt(0).commonAncestorContainer)
       ? selection.getRangeAt(0)
       : null
 
@@ -187,12 +205,16 @@ export function insertInlineRefsIntoEditor(
     selection.removeAllRanges()
     selection.addRange(range)
   } else {
+    if (blockOnly) {
+      dropTrailingBlankText(editor)
+    }
+
     const current = composerPlainText(editor)
 
     editor.append(
       buildRefFragment(parsed, {
         needsAfterSpace: true,
-        needsBeforeSpace: current.length > 0 && !/\s$/.test(current)
+        needsBeforeSpace: !blockOnly && current.length > 0 && !/\s$/.test(current)
       })
     )
 

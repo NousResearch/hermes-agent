@@ -1842,6 +1842,23 @@ def _auto_load_typed_text(content: str) -> str:
     return tail.strip()
 
 
+# A turn that carries an adapter's ``MessageEvent.channel_context`` is stored as
+# ``{channel_context}{CHANNEL_CONTEXT_MESSAGE_MARKER}{text}`` (gateway/run_inbound.py). Previews show what the
+# user typed, so they start after the first marker; the stored content stays as the model saw it.
+CHANNEL_CONTEXT_MESSAGE_MARKER = "\n\n[New message]\n"
+# What counts as "nothing typed" after the marker. One set for the Python and the SQL preview, so they agree.
+CHANNEL_CONTEXT_BLANK_CHARS = " \t\n\r"
+
+
+def strip_channel_context(text: str) -> str:
+    """*text* after the first channel-context marker, or *text* unchanged when it has none.
+
+    An empty remainder (an attachment-only turn: its notes sit in front of the context) keeps *text*,
+    so the preview never goes blank."""
+    _context, marker, typed = text.partition(CHANNEL_CONTEXT_MESSAGE_MARKER)
+    return typed if marker and typed.strip(CHANNEL_CONTEXT_BLANK_CHARS) else text
+
+
 def describe_skill_invocation(content: Any, separator: str = " — ") -> Optional[str]:
     """Render a slash-skill-expanded turn the way the user typed it:
     ``"/work — fix the title leak"``, ``"/work"`` for a bare invocation, or

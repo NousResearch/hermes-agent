@@ -106,6 +106,11 @@ def skill_preview_text(text: str) -> str:
     return str(described) if described is not None else text.split(turns.SKILL_EXCERPT_JOINT)[0]
 
 
+def channel_preview_source(text: str) -> str:
+    """The text a listing preview is shaped from: what the user typed after an adapter's channel context, else *text*."""
+    return turns.strip_channel_context(text)
+
+
 def durable_content(content: Any) -> Any:
     return turns.durable_content(content)
 
@@ -234,7 +239,7 @@ def prompt_preview(content: Any, display_kind: Optional[str], summary: bool) -> 
         text = " ".join(part if isinstance(part, str) else part.get("text", "") for part in text if isinstance(part, (str, dict)))
     if not isinstance(text, str):
         return ""
-    text = " ".join(text.split())
+    text = " ".join(channel_preview_source(text).split())
     if not text or _SYNTHETIC_PROMPT.match(text):
         return ""
     return text if len(text) <= 120 else text[:119].rstrip() + "\u2026"

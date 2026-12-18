@@ -27,11 +27,15 @@ def test_worker_requests_carry_the_runtime_lane_and_never_a_forged_one(monkeypat
     assert [p.get("lane") for p in emitted] == [None, "sa-0-build-a"]
 
 
-def test_a_desktop_worker_gets_the_session_browser_bridge():
+def test_a_desktop_worker_gets_the_session_browser_bridge_bound_to_its_lane():
+    lanes = []
+
     def drive(payload):
+        lanes.append(("act", desktop_ui.preview_lane()))
         return json.dumps({"ok": True})
 
     def read(start=None, count=None):
+        lanes.append(("read", desktop_ui.preview_lane()))
         return json.dumps({"text": ""})
 
     parent = AIAgent(
@@ -41,5 +45,11 @@ def test_a_desktop_worker_gets_the_session_browser_bridge():
     )
     worker = _build_child_agent(task_index=0, goal="test build A", context=None, toolsets=None, model=None,
                                 max_iterations=3, task_count=2, parent_agent=parent)
-    assert worker.drive_preview_callback is drive and worker.read_preview_callback is read
-    assert worker._subagent_id  # the lane the window keys the worker's tab on
+    # Bound at creation: the lane rides along even from a thread that never entered the worker's scope.
+    import threading
+    t = threading.Thread(target=lambda: (worker.drive_preview_callback({"action": "elements"}),
+                                         worker.read_preview_callback()))
+    t.start()
+    t.join(10)
+    assert lanes == [("act", worker._subagent_id), ("read", worker._subagent_id)] and worker._subagent_id
+    assert parent.drive_preview_callback is drive  # the chat's own agent carries no lane

@@ -206,6 +206,13 @@ def _desktop_preview(agent, args: dict, ctx: InlineToolContext) -> Any:
     # registry handler like any other tool.
     if (args.get("action") or "").strip() == "read":
         return _read_preview(agent, args, ctx)
+    # A delegated worker's open goes through its chat's live session (bound to its lane at spawn):
+    # the chat's turn may have ended while the worker runs in the background.
+    opener = getattr(agent, "open_preview_callback", None) if getattr(agent, "_subagent_id", None) else None
+    if (args.get("action") or "").strip() == "open" and opener is not None:
+        from tools.open_preview_tool import open_preview_tool
+
+        return open_preview_tool(url=args.get("url", ""), label=args.get("label", ""), opener=opener)
     from tools.preview_tool import _handle_preview
 
     return _handle_preview(args)

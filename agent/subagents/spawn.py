@@ -200,6 +200,18 @@ def _apply_child_compression_cap(child, delegation_cfg: dict) -> None:
         cc._apply_threshold_tokens_cap()
 
 
+def _lane_bound(callback, lane: str):
+    """``callback`` run as Browser lane ``lane`` (None stays None: no fallback to the parent's)."""
+    if callback is None:
+        return None
+    from tools.desktop_ui import preview_lane_scope
+
+    def bound(*args, **kwargs):
+        with preview_lane_scope(lane):
+            return callback(*args, **kwargs)
+    return bound
+
+
 def _build_child_agent(
     task_index: int,
     goal: str,
@@ -378,10 +390,10 @@ def _build_child_agent(
         child._session_init_model_config["_delegate_from"] = parent_sid
         child._session_init_model_config[SUBAGENT_ID_KEY] = subagent_id
     # A Desktop worker inherits the parent's in-app Browser tools: hand it the session's Browser bridge
-    # too. Each call carries the worker's own lane (child_run enters preview_lane_scope), so the window
-    # keeps every worker in its own tab and parallel workers never act in each other's.
-    for attr in ("read_preview_callback", "drive_preview_callback"):
-        setattr(child, attr, getattr(parent_agent, attr, None))
+    # too, bound to the worker's own lane here, at creation, so every call carries it whichever thread
+    # runs the tool. The window keeps each worker in its own tab and refuses a worker without one.
+    for attr in ("read_preview_callback", "drive_preview_callback", "open_preview_callback"):
+        setattr(child, attr, _lane_bound(getattr(parent_agent, attr, None), subagent_id))
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets),

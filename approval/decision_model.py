@@ -712,6 +712,12 @@ def decide(result: dict | None, command: str, findings: list[tuple[str, str]], c
                         "decision model result carried no gate score", enforce=enforce)
     gate = float(raw_gate)
     detail = _top_rule_reason(result, config)
+    if result.get("command_truncated") is True:
+        # The score covers the first COMMAND_LIMIT characters only, so it is no verdict on the
+        # whole command: whatever it says, the existing gate stays authoritative.
+        return _verdict("existing", _join_reason(
+            f"the command is over the scorer's limit of {COMMAND_LIMIT} characters and was scored "
+            f"on a cut of it (gate score {gate:.2f} of that cut)", detail), enforce=enforce)
     if gate < pass_threshold:
         keys = [str(key) for key, _ in (findings or [])]
         classes = config.get("auto_pass_classes") or []

@@ -481,6 +481,20 @@ def test_flagged_command_passes_when_its_class_is_listed():
     assert verdict.changes_behaviour is True
 
 
+def test_a_truncated_command_is_never_passed_by_model():
+    findings = [("recursive delete", "recursive delete")]
+    config = {**DECIDE_CONFIG, "auto_pass_classes": ["recursive delete"]}
+    truncated = {**_result(0.05), "command_truncated": True}
+    verdict = decide(truncated, "rm -rf build " + "x" * 5000, findings, config, enforce=True)
+    assert verdict.disposition == "existing"
+    assert verdict.changes_behaviour is False
+    assert "over the scorer's limit" in verdict.reason
+    assert "scored on a cut of it" in verdict.reason
+    # Without the flag the same score passes, so the flag is what keeps the existing gate.
+    assert decide(_result(0.05), "rm -rf build", findings, config,
+                  enforce=True).disposition == "passed_by_model"
+
+
 def test_one_unlisted_finding_keeps_the_existing_gate():
     findings = [("recursive delete", "recursive delete"), ("credential upload", "credential upload")]
     config = {**DECIDE_CONFIG, "auto_pass_classes": ["recursive delete"]}

@@ -61,8 +61,12 @@ export function adjustRequest(original: AnnotateAdjustValues, fields: Record<str
   }
 
   const text = fields.text
+  // Bound to the pick the fields were read from, so a late write cannot land on a newer pick.
+  const pick = original.pick === undefined ? {} : { pick: original.pick }
 
-  return original.text !== undefined && text !== undefined && text !== original.text ? { styles, text } : { styles }
+  return original.text !== undefined && text !== undefined && text !== original.text
+    ? { ...pick, styles, text }
+    : { ...pick, styles }
 }
 
 export function usePreviewAnnotateAdjust(guest: () => null | PreviewAnnotateGuest) {
@@ -171,7 +175,7 @@ export function usePreviewAnnotateAdjust(guest: () => null | PreviewAnnotateGues
     const ticket = ++sequence.current
 
     const job = (async () => {
-      const result = await applyAnnotateAdjust(target, { styles: {} }).catch(() => null)
+      const result = await applyAnnotateAdjust(target, adjustRequest(original, fieldsOf(original))).catch(() => null)
 
       if (ticket === sequence.current && result) {
         latest.current = null

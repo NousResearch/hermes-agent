@@ -123,6 +123,8 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, makeAdjust: typeo
   let drag: { x: number; y: number } | null = null
   let areaForced = false
   let liveDraft: { el: Element | null; page: AnnotatePageRect } | null = null
+  // Which pick the Adjust fields were read from: a late write for an older pick never lands on a newer one.
+  let draftSeq = 0
   let livePins: { el: Element | null; number: number; page: AnnotatePageRect; wrap: HTMLElement }[] = []
   let raf = 0
   let lastDraftKey = ''
@@ -663,6 +665,7 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, makeAdjust: typeo
       }
 
       liveDraft = { el: null, page: toPage(rect) }
+      draftSeq += 1
       lastDraftKey = ''
       emit({ rect, type: 'pick-area' })
 
@@ -677,6 +680,7 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, makeAdjust: typeo
 
     const rect = box(hit)
     liveDraft = { el: hit, page: toPage(rect) }
+    draftSeq += 1
     lastDraftKey = ''
     // Markup and styles as the page has them, without a saved try's overrides.
     emit({ identity: adjuster.pristine(hit, () => identityOf(hit)), rect, type: 'pick-element' })
@@ -797,6 +801,7 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, makeAdjust: typeo
     }
 
     liveDraft = null
+    draftSeq += 1
     lastDraftKey = ''
     ensureLoop()
   }
@@ -827,6 +832,7 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, makeAdjust: typeo
     // Cancel: an adjustment that was never saved with a comment goes back.
     adjuster.dropDraft()
     liveDraft = null
+    draftSeq += 1
     lastDraftKey = ''
 
     if (draftBox) {
@@ -899,13 +905,17 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, makeAdjust: typeo
     pinsLayer = null
     drag = null
     liveDraft = null
+    draftSeq += 1
     livePins = []
     waiting = null
     queued.length = 0
   }
 
   return {
-    adjust: request => adjuster.adjust(pickedEl(), request),
+    adjust: request =>
+      request.pick !== undefined && request.pick !== draftSeq
+        ? { ok: false, reason: 'no-element' }
+        : adjuster.adjust(pickedEl(), request),
     beginCapture,
     commitAdjust: number => adjuster.commit(number),
     endCapture,
@@ -930,7 +940,11 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, makeAdjust: typeo
       ensureLoop()
     },
     isInstalled: () => Boolean(host && host.isConnected),
-    readAdjust: () => adjuster.read(pickedEl()),
+    readAdjust: () => {
+      const values = adjuster.read(pickedEl())
+
+      return values && { ...values, pick: draftSeq }
+    },
     relocate,
     showDraft,
     showPins,

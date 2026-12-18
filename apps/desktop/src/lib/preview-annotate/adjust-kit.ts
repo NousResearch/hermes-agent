@@ -18,11 +18,15 @@
 
 /** What an adjustable element looks like: allowlisted computed styles, plus its text when it is text-only. */
 export interface AnnotateAdjustValues {
+  /** The pick these values were read from (set by the overlay's `readAdjust`). */
+  pick?: number
   styles: Record<string, string>
   text?: string
 }
 
 export interface AnnotateAdjustRequest {
+  /** Only apply while this pick is still the draft; a newer pick refuses it. */
+  pick?: number
   styles: Record<string, string>
   text?: string
 }

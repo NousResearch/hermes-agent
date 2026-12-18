@@ -216,6 +216,26 @@ describe('annotate adjust (preview-only style and text overrides)', () => {
     expect(el.style.getPropertyPriority('font-size')).toBe('')
   })
 
+  it('drops a late write for an older pick instead of applying it to the newly picked element', () => {
+    const first = heading('Plans')
+    const second = heading('Pricing')
+    second.id = 'pricing'
+    const api = annotateInPage(document)
+    api.install()
+    pick(api, first)
+    const original = api.readAdjust()
+    // The user picks another element before the first draft's try reaches the page.
+    pick(api, second)
+
+    expect(api.adjust({ pick: original?.pick, styles: { 'font-size': '40px' } }).ok).toBe(false)
+    expect(second.getAttribute('style')).toBe('color: rgb(10, 20, 30);')
+    expect(first.getAttribute('style')).toBe('color: rgb(10, 20, 30);')
+    // The new pick's own writes still land.
+    expect(api.adjust({ pick: api.readAdjust()?.pick, styles: { 'font-size': '18px' } }).ok).toBe(true)
+    expect(second.style.getPropertyValue('font-size')).toBe('18px')
+    api.teardown()
+  })
+
   it('leaves text the page rewrote after a try alone on cancel', () => {
     const el = heading('Pricing')
     const api = annotateInPage(document)

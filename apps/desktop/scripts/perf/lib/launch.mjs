@@ -116,6 +116,14 @@ export async function buildProdRenderer() {
 /** Attach to a renderer already listening on `port` (launched via perf:serve or with --remote-debugging-port). */
 export async function attach({ port = 9222, match } = {}) {
   const cdp = await CDP.connect({ port, match })
+  // A dev renderer that just started may still be optimizing deps and reloading; give the driver a
+  // minute to appear before calling the renderer unusable.
+  const deadline = Date.now() + 60000
+
+  while (Date.now() < deadline && !(await cdp.eval('!!(window.__PERF_DRIVE__ && window.__PERF_DRIVE__.stream)').catch(() => false))) {
+    await sleep(500)
+  }
+
   await requireDriver(cdp)
 
   return { cdp, teardown: () => cdp.close() }

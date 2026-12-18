@@ -8,6 +8,8 @@
 import { SELECTORS, sleep, typeIntoComposer } from '../lib/cdp.mjs'
 import { summarize } from '../lib/stats.mjs'
 
+import { newChat } from './first-progress.mjs'
+
 export default {
   name: 'first-token',
   tier: 'backend',
@@ -18,6 +20,12 @@ export default {
     const timeoutMs = Number(opts.timeoutMs ?? 60000)
 
     await cdp.send('Runtime.enable')
+
+    // A fresh home opens on the Welcome page, which has no composer: typing there reaches nothing
+    // and every round would time out as "no first token". Start from a new chat instead.
+    if (!(await cdp.eval(`!!document.querySelector(${JSON.stringify(SELECTORS.composer)})`))) {
+      await newChat(cdp)
+    }
 
     const firstTokens = []
 
@@ -71,7 +79,8 @@ export default {
     }
 
     if (!firstTokens.length) {
-      throw new Error('no first token observed — is a backend with credits connected?')
+      const composer = await cdp.eval(`!!document.querySelector(${JSON.stringify(SELECTORS.composer)})`)
+      throw new Error(composer ? 'no first token observed — is a backend with credits connected?' : 'no first token observed — no chat composer on the page')
     }
 
     const s = summarize(firstTokens)

@@ -79,7 +79,7 @@ export function generationDoneAt(providerLog, turnId) {
   return entry ? entry.done_t * 1000 : null
 }
 
-async function newChat(cdp) {
+export async function newChat(cdp) {
   const ok = await cdp.eval(`(async () => {
     const before = window.__PERF_DRIVE__.freshDraftKey()
     const button = [...document.querySelectorAll('button[aria-label]')]

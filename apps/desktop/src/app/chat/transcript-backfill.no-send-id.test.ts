@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { extendRefreshPageToOverlap, graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
 import {
   preserveLocalPendingTurnMessages,
   reconcileDurableHistory
@@ -238,7 +238,12 @@ describe('a mid-turn refresh against rows the window drew live (#162028)', () =>
           timestamp: at(25),
           attachmentRefs: []
         },
-        { id: 'assistant-stopped', role: 'assistant', interrupted: true, parts: [{ type: 'text', text: 'partial' }] },
+        {
+          id: 'assistant-stopped',
+          role: 'assistant',
+          interrupted: true,
+          parts: [liveCall('stopped-call'), { type: 'text', text: 'partial' }]
+        },
         {
           id: 'user-sub-live',
           role: 'user',
@@ -269,6 +274,7 @@ describe('a mid-turn refresh against rows the window drew live (#162028)', () =>
       expect(merged.some(m => m.id === 'user-sub-live')).toBe(true)
       // The earlier send's reply: the page draws its stored copy (row 26), the live one goes.
       expect(count(merged, 'partial')).toBe(1)
+      expect(toolCards(merged)).toContain('stopped-call')
       expect(count(merged, 'continue')).toBe(2)
       expect(count(merged, 'working on it')).toBe(1)
       expect(count(merged, 'queued follow-up')).toBe(1)
@@ -318,6 +324,20 @@ describe('a mid-turn refresh against rows the window drew live (#162028)', () =>
       expect(count(merged, 'working on it')).toBe(1)
     })
 
+    it('reconciles a stored tool step before an identical queued follow-up', () => {
+      const stream = runningTurn('continue')
+      stream[1].parts.unshift(liveCall('one-call'))
+      const queued = { ...stream[0], id: 'user-sub-next' }
+      const step = { ...narration(26, 'one-call'), content: 'working on it' }
+      const tail = toChatMessages([...watched.slice(5), ...next, user(25, 'continue'), step, tool(27, 'one-call')])
+      const merged = refresh(tail, [...settled(), ...stream, queued])
+
+      expect(count(merged, 'working on it')).toBe(1)
+      expect(toolCards(merged).filter(id => id === 'one-call')).toHaveLength(1)
+      expect(count(merged, 'continue')).toBe(2)
+      expect(merged.at(-1)?.id).toBe(queued.id)
+    })
+
     it('keeps a queued follow-up with the same words as the running prompt', () => {
       const window: ChatMessage[] = [
         ...settled(),
@@ -348,6 +368,15 @@ describe('a turn the page cut at its boundary keeps the window bubble (#162028)'
   // old-b's reply never stored: the page's copy of the turn is a tool-only fold with no stored id.
   const unstored = watched.slice(0, -1)
 
+  it('joins a tool result split across the two pages fetched for a refresh', async () => {
+    const first = toChatMessages(next.slice(0, 2))
+    const extended = await extendRefreshPageToOverlap(toChatMessages(next.slice(2)), first, async () => first)
+
+    expectEachCardOnce(extended, next)
+    expect(extended.flatMap(row => row.parts).find(part => part.type === 'tool-call')?.result).toBe('ok')
+    expect(count(extended, 'old-c answer')).toBe(1)
+  })
+
   it('keeps a tool-only fold carrying a card the live bubble does not hold', () => {
     const window = [...watchedTurn(unstored, 'old-b', false), ...toChatMessages(next)]
     const extra = [narration(19, 'other-call'), tool(20, 'other-call')]
@@ -368,7 +397,7 @@ describe('a turn the page cut at its boundary keeps the window bubble (#162028)'
 
     let window = [...toChatMessages(older), ...previous, ...watchedTurn(next, 'old-c', true)]
 
-    for (const start of [5, 7, 7]) {
+    for (const start of [5, 7, 7, rows.length - 1]) {
       const tail = toChatMessages([...rows.slice(start), ...next])
       window = graftRefreshedTailOntoBackfill(tail, window)
       expect(window.map(chatMessageText).filter(Boolean)).toEqual([

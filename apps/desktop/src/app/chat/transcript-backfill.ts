@@ -484,10 +484,14 @@ function withoutLiveTurnsThePageStores(
 
   const copies = newPromptsWithoutSendIds(page, previous)
 
-  return copies.size ? withoutPairedPrompts(trailing, copies) : trailing
+  return copies.size ? withoutPairedPrompts(trailing, copies, page) : trailing
 }
 
-function withoutPairedPrompts(trailing: ChatMessage[], copies: Map<string, Set<string>[]>): ChatMessage[] {
+function withoutPairedPrompts(
+  trailing: ChatMessage[],
+  copies: Map<string, Map<string, number>[]>,
+  page: ChatMessage[]
+): ChatMessage[] {
   const stream = trailing.findLastIndex(message => message.role === 'assistant' && message.pending)
   const lastSend = trailing.findLastIndex((message, index) => message.role === 'user' && (stream < 0 || index < stream))
   // With no stream, the last send may still be waiting for its interrupted
@@ -504,7 +508,7 @@ function withoutPairedPrompts(trailing: ChatMessage[], copies: Map<string, Set<s
       (message, index) => index > stream && message.role === 'user' && copies.has(chatMessageText(message).trim())
     )
   const kept: ChatMessage[] = []
-  let storedReplies: Set<string> | undefined
+  let storedReplies: Map<string, number> | undefined
 
   for (const [index, message] of trailing.entries()) {
     if (message.role === 'user') {
@@ -522,16 +526,35 @@ function withoutPairedPrompts(trailing: ChatMessage[], copies: Map<string, Set<s
       }
     }
 
-    // An earlier send may have stopped without a receipt. Only retire its reply
-    // when the page actually shows it, never for a tool-only or different reply.
-    if (message.role === 'assistant' && !message.pending && storedReplies?.has(chatMessageText(message).trim())) {
-      continue
+    // One stored reply can stand in for one live copy. The page is our new
+    // array, so enrich its row without changing either input transcript.
+    if (message.role === 'assistant' && storedReplies) {
+      const text = chatMessageText(message).trim()
+      const slot = storedReplies.get(text)
+
+      if (slot !== undefined) {
+        storedReplies.delete(text)
+        page[slot] = withLiveTools(page[slot], message)
+        continue
+      }
     }
 
     kept.push(message)
   }
 
   return kept.length === trailing.length ? trailing : kept
+}
+
+function withLiveTools(stored: ChatMessage, live: ChatMessage): ChatMessage {
+  const ids = new Set(stored.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : [])))
+  const missing = live.parts.filter(part => part.type === 'tool-call' && !ids.has(part.toolCallId))
+  const parts = missing.length ? [...missing, ...stored.parts] : stored.parts
+
+  if (live.pending) {
+    return { ...live, parts }
+  }
+
+  return missing.length ? { ...stored, parts } : stored
 }
 
 function isUnboundPrompt(message: ChatMessage): boolean {
@@ -546,7 +569,7 @@ function isUnboundPrompt(message: ChatMessage): boolean {
 /** Some backends store no send id. Only rows newer than the entire held window
  *  can represent a live send. Stack them newest first so each occurrence pairs
  *  with one live prompt in send order, even for repeated words (#162028). */
-function newPromptsWithoutSendIds(page: ChatMessage[], previous: ChatMessage[]): Map<string, Set<string>[]> {
+function newPromptsWithoutSendIds(page: ChatMessage[], previous: ChatMessage[]): Map<string, Map<string, number>[]> {
   let newestHeld = 0
 
   for (const message of previous) {
@@ -555,8 +578,8 @@ function newPromptsWithoutSendIds(page: ChatMessage[], previous: ChatMessage[]):
     }
   }
 
-  const copies = new Map<string, Set<string>[]>()
-  let replies = new Set<string>()
+  const copies = new Map<string, Map<string, number>[]>()
+  let replies = new Map<string, number>()
 
   for (let index = page.length - 1; index >= 0; index -= 1) {
     const message = page[index]
@@ -569,7 +592,7 @@ function newPromptsWithoutSendIds(page: ChatMessage[], previous: ChatMessage[]):
       const reply = chatMessageText(message).trim()
 
       if (reply) {
-        replies.add(reply)
+        replies.set(reply, index)
       }
     } else if (message.role === 'user') {
       const text = chatMessageText(message).trim()
@@ -580,7 +603,7 @@ function newPromptsWithoutSendIds(page: ChatMessage[], previous: ChatMessage[]):
         copies.set(text, turns)
       }
 
-      replies = new Set<string>()
+      replies = new Map<string, number>()
     }
   }
 
@@ -691,16 +714,13 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     .sort((left, right) => left[0] - right[0])
     .flatMap(([rowId, { leading, message }]) => [...leading, ...(anchored.get(rowId) ?? []), message])
 
-  const previousTrailing = withoutLiveTurnsThePageStores(
-    rawPreviousTrailing,
-    [...stored, ...refreshedTrailing],
-    previous
-  )
+  const page = [...stored, ...refreshedTrailing]
+  const previousTrailing = withoutLiveTurnsThePageStores(rawPreviousTrailing, page, previous)
 
   // A notice whose anchor row the page dropped after all still stays on screen.
   const unplaced = [...anchored.entries()].filter(([rowId]) => !byRowId.has(rowId)).flatMap(([, notices]) => notices)
 
-  return [...stored, ...refreshedTrailing, ...previousTrailing, ...unplaced]
+  return [...page, ...previousTrailing, ...unplaced]
 }
 
 export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
@@ -727,7 +747,7 @@ export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], pre
     previous.slice(0, anchor).every(message => message.rowId === undefined || message.rowId < anchorRowId)
 
   if (anchor === 0) {
-    return retainCompletedTurnTools(refreshedTail, previous)
+    return retainCompletedTurnTools(restoreBoundaryReply(previous.slice(0, 1), refreshedTail), previous)
   }
 
   if (prefixIsEarlier) {
@@ -741,7 +761,7 @@ export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], pre
     // an unstored row the page has no copy of (it can only have come from an
     // older page).
     const earlier = previous.slice(0, anchor)
-    const tail = restoreBoundaryReply(earlier, refreshedTail)
+    const tail = restoreBoundaryReply(previous.slice(0, anchor + 1), refreshedTail)
     const refreshedIds = new Set(tail.map(message => message.id))
 
     const prefix = earlier.filter(message => message.rowId !== undefined || !refreshedIds.has(message.id))
@@ -841,7 +861,8 @@ export async function extendRefreshPageToOverlap(
       return refreshedTail
     }
 
-    extended = [...older, ...extended]
+    const { existing, newerPage } = joinBoundaryToolResults(older, extended)
+    extended = [...existing, ...newerPage]
 
     if (sharesPrevious(older)) {
       return extended

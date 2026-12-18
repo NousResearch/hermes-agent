@@ -29,7 +29,7 @@
       calc(50vw + (var(--artwork-x) + var(--artwork-shift) * var(--artwork-docked) - 635) * var(--artwork-unit))
       calc(50vh + (var(--artwork-y) - 435) * var(--artwork-unit)) / calc(var(--artwork-w) * var(--artwork-unit))
       calc(var(--artwork-h) * var(--artwork-unit)) var(--artwork-repeat) fixed,
-    linear-gradient(var(--portal-surface-canvas), var(--portal-surface-canvas));
+    linear-gradient(in srgb, var(--portal-surface-canvas), var(--portal-surface-canvas));
   /* The ground is the stack's own last layer, not the painter's background-color: Window Glass
      clears the shell's colour (styles.css), and an artwork blended against nothing paints its
      blend colour over the whole canvas (light Ascend turned solid blue). */
@@ -343,21 +343,21 @@
     [data-zone-pane='review'],
     [data-zone-pane^='preview-tile']
   ) {
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));
+  background: var(--artwork-panel-noise), linear-gradient(in srgb, var(--portal-sidebar-panel-background));
 }
 
 /* Page bodies, the docked composer's floor, and the sticky prompt fade carry the veiled artwork. */
 :root[data-shell='portal'] [data-overlay-surface][data-page-surface] [data-glass-raised],
 :root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
 :root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), var(--artwork-paint);
+  background: var(--artwork-stage-noise), linear-gradient(in srgb, var(--artwork-veil)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
   background-blend-mode: normal, normal, var(--artwork-blend);
 }
 
 /* A page's non-scrolling nav panel (Settings 16292:19818) uses the sidebar's veil over full-strength art. */
 :root[data-shell='portal'] [data-page-surface] .page-sidebar-panel {
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
+  background: var(--artwork-panel-noise), linear-gradient(in srgb, var(--portal-sidebar-panel-background)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
   background-blend-mode: normal, normal, var(--artwork-blend);
 }
@@ -421,7 +421,7 @@
   position: absolute;
   z-index: -1;
   inset: 0;
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), var(--artwork-paint);
+  background: var(--artwork-stage-noise), linear-gradient(in srgb, var(--artwork-veil)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
   background-blend-mode: normal, normal, var(--artwork-blend);
   content: '';
@@ -435,7 +435,7 @@
     [data-zone-pane='review'],
     [data-zone-pane^='preview-tile']
   )::after {
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
+  background: var(--artwork-panel-noise), linear-gradient(in srgb, var(--portal-sidebar-panel-background)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
   background-blend-mode: normal, normal, var(--artwork-blend);
 }
@@ -461,14 +461,14 @@
 :root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
   [data-page-surface]
   .page-sidebar-panel {
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));
+  background: var(--artwork-panel-noise), linear-gradient(in srgb, var(--portal-sidebar-panel-background));
   background-blend-mode: normal;
 }
 
 :root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
   [data-overlay-surface][data-page-surface]
   [data-glass-raised] {
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil));
+  background: var(--artwork-stage-noise), linear-gradient(in srgb, var(--artwork-veil));
   background-blend-mode: normal;
 }
 
@@ -492,11 +492,11 @@
 :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
   [data-page-surface]
   .page-sidebar-panel {
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));
+  background: var(--artwork-panel-noise), linear-gradient(in srgb, var(--portal-sidebar-panel-background));
 }
 
 :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
   [data-overlay-surface][data-page-surface]
   [data-glass-raised] {
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil));
+  background: var(--artwork-stage-noise), linear-gradient(in srgb, var(--artwork-veil));
 }

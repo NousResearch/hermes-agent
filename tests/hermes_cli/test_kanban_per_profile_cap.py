@@ -161,3 +161,50 @@ def test_capped_event_not_duplicated_on_repeat_ticks(isolated_kanban_home_with_p
     assert rows[0]["n"] == 1
 
 
+def test_capped_event_written_when_host_budget_is_spent(isolated_kanban_home_with_profiles):
+    """The #172347 repro: ``max_in_progress`` (host) is already full, so the lane
+    loop never runs. A ready card still held back by the per-profile cap must
+    keep its board evidence — otherwise the exact reported configuration stays
+    silent (``_tick_spawn_budget`` returns may_spawn=False)."""
+    kb = isolated_kanban_home_with_profiles
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_dispatch as kbd
+    import json
+
+    with kbc.connect_closing() as conn:
+        kb.create_board(slug="default", name="Test")
+        for i in range(2):
+            kb.create_task(conn, title=f"a{i}", assignee="alpha")
+        kb.create_task(conn, title="b0", assignee="beta")
+
+    # Tick 1: one alpha + one beta start (host cap 2, per-profile cap 1).
+    with kbc.connect_closing() as conn:
+        res = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=False,
+                                max_in_progress=2, max_in_progress_per_profile=1)
+    assert len(res.spawned) == 2
+
+    # Drop the tick-1 event so only the host-cap-saturated tick can satisfy the
+    # assertion below — tick 1 also runs the lane loop, and the fix is about the
+    # path that never reaches it.
+    with kbc.connect_closing() as conn:
+        conn.execute("DELETE FROM task_events WHERE kind = 'skipped_per_profile_capped'")
+        conn.commit()
+
+    # Tick 2: the host budget is spent, so this is the silent path.
+    with kbc.connect_closing() as conn:
+        res2 = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=False,
+                                 max_in_progress=2, max_in_progress_per_profile=1)
+    assert res2.spawned == []
+
+    with kbc.connect_closing() as conn:
+        rows = list(conn.execute(
+            "SELECT task_id, payload FROM task_events "
+            "WHERE kind = 'skipped_per_profile_capped' ORDER BY id DESC"
+        ))
+    assert rows, "host-cap-saturated tick must still record the per-profile verdict"
+    payload = json.loads(rows[0]["payload"])
+    assert payload["assignee"] == "alpha"
+    assert payload["running"] == 1
+    assert payload["cap"] == 1
+
+

@@ -1030,6 +1030,9 @@ if [ "$HANDOFF_DAEMONIZED" -ne 1 ]; then
   /usr/bin/nohup /usr/bin/python3 -c '
 import os, signal, sys
 env = os.environ.copy()
+if sys.platform == "darwin":
+    # The /usr/bin/python3 shim can set SDKROOT even when Desktop removed it.
+    env.pop("SDKROOT", None)
 os.setsid()
 signal.signal(signal.SIGHUP, signal.SIG_DFL)
 os.execve("/bin/bash", ["/bin/bash", sys.argv[1], *sys.argv[2:]], env)

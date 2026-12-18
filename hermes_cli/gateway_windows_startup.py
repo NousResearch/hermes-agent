@@ -74,7 +74,7 @@ def _locked(script_path: Path) -> Iterator[None]:
 
 def _replace(path: Path, text: str) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="ascii")
+    tmp.write_text(text, encoding="ascii", newline="")  # the rows end CRLF already; no translation
     os.replace(tmp, path)
 
 

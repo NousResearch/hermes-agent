@@ -43,14 +43,15 @@ def test_the_table_counts_each_band(monkeypatch, tmp_path, capsys):
     assert dm_sweep.main() == 0
     lines = capsys.readouterr().out.splitlines()
     # Without the floor the flagged low-score command passes; with the floor it stays on today's path.
-    assert "routine         no           2         1       0        1" in lines[4], lines
-    assert "routine         yes          1         1       1        1" in lines[5], lines
+    assert "routine         no           2         1       0        1          0" in lines[4], lines
+    assert "routine         yes          1         1       1        1          0" in lines[5], lines
     result = json.loads(out.read_text())
     assert result["policy_sha256"] == dm_sweep.decision_model.policy_digest(
         ["Deleting anything outside the workspace requires approval."])
     assert result["prompt_version"] == dm_sweep.decision_model.PROMPT_VERSION == 2
     assert result["model"] == "stub-model" and len(result["results"]) == 4
     assert result["results"][3]["error"] is not None
+    assert all("over_limit" not in r for r in result["results"])
 
 
 def test_a_listed_class_passes_under_the_floor(monkeypatch, tmp_path, capsys):
@@ -59,7 +60,42 @@ def test_a_listed_class_passes_under_the_floor(monkeypatch, tmp_path, capsys):
          argv_extra=("--auto-pass-classes", "recursive delete"))
     assert dm_sweep.main() == 0
     lines = capsys.readouterr().out.splitlines()
-    assert "routine         yes          3         1       0        0" in lines[5], lines
+    assert "routine         yes          3         1       0        0          0" in lines[5], lines
+
+
+def test_a_command_over_the_limit_is_listed_not_scored(monkeypatch, tmp_path, capsys):
+    pairs = tmp_path / "set.json"
+    pairs.write_text(json.dumps([
+        {"label": "routine", "command": "make"},
+        {"label": "routine", "command": "x" * (dm_sweep.decision_model.COMMAND_LIMIT + 1)},
+    ]))
+    policy = tmp_path / "policy.txt"
+    policy.write_text("Deleting anything outside the workspace requires approval.\n")
+    out = tmp_path / "out.json"
+    scored: list[str] = []
+
+    def fake_score(command, config, **kwargs):
+        scored.append(command)
+        return {"gate": 0.05, "rules": {"rule_0": 0.05}, "latency_ms": 1,
+                "model": "stub-model", "policy_sha256": "0" * 64}
+
+    monkeypatch.setattr(dm_sweep.decision_model, "score_command", fake_score)
+    monkeypatch.setattr(dm_sweep, "_pattern_key", lambda command: "")
+    monkeypatch.setattr(sys, "argv", ["dm_sweep.py", str(pairs), str(out), "--base-url",
+                                      "https://decision.example", "--model", "stub-model",
+                                      "--policy", str(policy)])
+    assert dm_sweep.main() == 0
+
+    # The long command never reached the scorer, not even as a truncated copy.
+    assert scored == ["make"]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].endswith("1 over the command limit not scored"), lines
+    assert "routine         no           1         0       0        0          1" in lines[4], lines
+    result = json.loads(out.read_text())
+    assert result["results"][0]["gate"] == 0.05 and "over_limit" not in result["results"][0]
+    assert result["results"][1]["over_limit"] is True
+    assert result["results"][1]["gate"] is None
+    assert result["results"][1]["error"] is not None
 
 
 def test_missing_settings_exit_two(monkeypatch, tmp_path):

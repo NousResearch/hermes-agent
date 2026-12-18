@@ -153,10 +153,20 @@ def test_an_adversarial_comment_never_reaches_the_endpoint_verbatim():
 
 def test_score_command_sends_at_most_the_contract_command_length():
     with _server(lambda body: (200, _answer(body))) as server:
-        assert score_command("x" * 5000, _config(server)) is not None
+        result = score_command("x" * 5000, _config(server))
 
+    # The model saw a cut of the command, and the result says so.
+    assert result is not None and result["command_truncated"] is True
     assert server.calls[0]["body"]["state"]["command"] == (
         f"{COMMAND_OPEN}\n{'x' * 4000}\n{COMMAND_CLOSE}")
+
+
+def test_a_command_within_the_limit_is_not_marked_truncated():
+    with _server(lambda body: (200, _answer(body))) as server:
+        result = score_command("make", _config(server))
+
+    assert result is not None
+    assert "command_truncated" not in result
 
 
 def test_a_configured_mode_is_sent():
@@ -616,6 +626,18 @@ def test_the_prompt_version_marks_the_prompt_the_score_was_produced_under():
                         session_id="s")
     assert record["prompt_version"] == 2
     assert json.dumps(record)  # a record always serializes
+
+
+def test_a_truncation_flag_reaches_the_record():
+    verdict = Verdict("existing", False, "")
+    truncated = {**_result(0.05), "command_truncated": True}
+    record = new_record(truncated, "x" * 6000, [], DECIDE_CONFIG, verdict, enforce=False,
+                        session_id="s")
+    assert record["command_truncated"] is True
+
+    record = new_record(_result(0.05), "make", [], DECIDE_CONFIG, verdict, enforce=False,
+                        session_id="s")
+    assert "command_truncated" not in record
 
 
 def test_new_record_truncates_a_long_command_and_names_a_failed_call():

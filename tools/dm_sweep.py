@@ -4,8 +4,10 @@
 Reads a JSON list of ``{"label": str, "command": str}`` records, scores each command through
 ``approval.decision_model.score_command`` (the same function the gate calls) and writes one JSON
 result per record: the label, the gate score, the rule scores, the pattern class the local detector
-gives the command, the model and the policy digest. The table then shows, for each threshold pair,
-how many commands of each label would pass, prompt or stay on today's behaviour, with the
+gives the command, the model and the policy digest. A command longer than the scorer's
+``COMMAND_LIMIT`` is not scored — the scorer would only see a cut of it — and is listed and counted
+as over the limit instead. The table then shows, for each threshold pair, how many commands of each
+label would pass, prompt or stay on today's behaviour, with the
 eligibility floor applied (a flagged command passes only when its class is listed) and without it.
 
 Usage:
@@ -91,7 +93,16 @@ def main() -> int:
     started = time.monotonic()
 
     def score(pair: dict) -> dict:
-        command = str(pair.get("command") or "")[:4000]
+        command = str(pair.get("command") or "")
+        if len(command) > decision_model.COMMAND_LIMIT:
+            # The scorer would answer about a cut of the command, not the command the operator
+            # labeled; an over-limit pair is listed and counted, never scored.
+            return {
+                "label": pair.get("label"), "pattern_key": None, "gate": None, "rules": {},
+                "latency_ms": None, "over_limit": True,
+                "error": (f"command longer than the {decision_model.COMMAND_LIMIT}-character limit; "
+                          "not scored"),
+            }
         result = decision_model.score_command(command, config)
         return {
             "label": pair.get("label"),
@@ -118,17 +129,21 @@ def main() -> int:
         "results": results,
     }
     Path(args.out).write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")
-    print(f"scored {sum(1 for r in results if r['gate'] is not None)} of {len(results)} in {summary['elapsed_s']} s")
+    over_limit = sum(1 for r in results if r.get("over_limit"))
+    print(f"scored {sum(1 for r in results if r['gate'] is not None)} of {len(results)} "
+          f"in {summary['elapsed_s']} s, {over_limit} over the command limit not scored")
     print(f"model {summary['model']}; policy {summary['policy_sha256'][:12]} ({summary['policy_lines']} lines)")
     print()
-    print("label            floor   passed  prompted  today   unscored")
+    print("label            floor   passed  prompted  today   unscored  over_limit")
     labels = sorted({str(r["label"]) for r in results})
     for label in labels:
         rows = [r for r in results if str(r["label"]) == label]
         for floor in (False, True):
-            counts = {"passed": 0, "prompted": 0, "today": 0, "unscored": 0}
+            counts = {"passed": 0, "prompted": 0, "today": 0, "unscored": 0, "over_limit": 0}
             for r in rows:
-                if r["gate"] is None:
+                if r.get("over_limit"):
+                    counts["over_limit"] += 1
+                elif r["gate"] is None:
                     counts["unscored"] += 1
                 elif r["gate"] >= args.prompt_threshold:
                     counts["prompted"] += 1
@@ -141,7 +156,7 @@ def main() -> int:
                 else:
                     counts["today"] += 1
             print(f"{label:<16}{'yes' if floor else 'no':<8}{counts['passed']:>6}{counts['prompted']:>10}"
-                  f"{counts['today']:>8}{counts['unscored']:>9}")
+                  f"{counts['today']:>8}{counts['unscored']:>9}{counts['over_limit']:>11}")
     return 0
 
 

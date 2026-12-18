@@ -286,6 +286,9 @@ def score_command(command: str, config: dict, *, on_error=None) -> dict | None:
             _report_error(on_error, "ConfigError", "decision_model base_url or model is not set")
             return None
         policy = _policy_lines(config)
+        # A command past the limit is scored on its first COMMAND_LIMIT characters only: the
+        # result says so, so nobody reads that score as a score of the whole command.
+        truncated = len(str(command or "")) > COMMAND_LIMIT
         questions = {GATE_ANSWER_NAME: {"type": "noul", "instructions": GATE_QUESTION}}
         for index, line in enumerate(policy):
             questions[f"rule_{index}"] = {
@@ -313,6 +316,8 @@ def score_command(command: str, config: dict, *, on_error=None) -> dict | None:
         result = _result_from(payload, policy, model, latency_ms)
         if result is None:
             _report_error(on_error, "MalformedResponse", "decision model response carries no gate score")
+        elif truncated:
+            result["command_truncated"] = True
         return result
     except Exception as exc:
         # The key is in a request header, never in the URL or the body: logging the failure type and
@@ -629,7 +634,7 @@ def new_record(result: dict | None, command: str, findings: list[tuple[str, str]
     """One decision-log record: the score, the policy it was scored against, and the verdict."""
     policy = _policy_lines(config)
     score = result if isinstance(result, dict) else {}
-    return {
+    record = {
         "id": new_verdict_id(),
         "ts": _utc_now(),
         "session_id": session_id if session_id is not None else _current_session_key(),
@@ -649,6 +654,11 @@ def new_record(result: dict | None, command: str, findings: list[tuple[str, str]
         "prompt_version": PROMPT_VERSION,
         "error": error,
     }
+    # The model saw at most COMMAND_LIMIT characters of the command; the record says so exactly
+    # when the scorer's result did.
+    if score.get("command_truncated") is True:
+        record["command_truncated"] = True
+    return record
 
 
 def append_log(record: dict, home: Path | None = None) -> Path:

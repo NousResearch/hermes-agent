@@ -406,13 +406,22 @@ def _build_from_sessions_json(platform_name: str) -> list[dict[str, str]]:
     if not sessions_path.exists():
         return []
     def _origins() -> Iterable[tuple[dict[str, Any], Any]]:
-        for _key, session in _read_json(sessions_path).items():
+        from gateway.mirror import (
+            _active_key_namespace,
+            _entry_owned_by_other_profile,
+            _session_exists_in_active_store,
+        )
+        own_ns = _active_key_namespace()
+        for key, session in _read_json(sessions_path).items():
             # Keys starting with "_" (e.g. the gateway's "_README") are metadata sentinels.
-            if str(_key).startswith("_") or not isinstance(session, dict):
+            if str(key).startswith("_") or not isinstance(session, dict):
                 continue
             origin = session.get("origin") or {}
-            if origin.get("platform") == platform_name:
-                yield origin, session.get("chat_type", "dm")
+            if origin.get("platform") != platform_name:
+                continue
+            if _entry_owned_by_other_profile(key, session, own_ns, _session_exists_in_active_store):
+                continue
+            yield origin, session.get("chat_type", "dm")
     return _entries_from_origins(platform_name, "failed to read sessions", _origins)
 
 

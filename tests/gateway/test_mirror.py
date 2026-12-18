@@ -9,6 +9,7 @@ from gateway.mirror import (
     mirror_to_session,
     _find_session_id,
 )
+from tests.gateway.fixtures.storage_handles import storage_handle
 
 
 def _fake_open_persistence(store, released):
@@ -211,3 +212,125 @@ class TestSessionsIndexProfileScoping:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "elsewhere"))
 
         assert mirror_mod._find_session_id("telegram", "12345") == "sess_patched"
+
+
+class TestSessionsIndexCrossProfileKeys:
+    """#170246: a multiplexed launch index holds other profiles' keys; their ids must not resolve here."""
+
+    @staticmethod
+    def _entry(session_id, updated="2026-01-01T00:00:00", session_key=None):
+        entry = {"session_id": session_id, "updated_at": updated,
+                 "origin": {"platform": "telegram", "chat_id": "C", "thread_id": "1"}}
+        if session_key is not None:
+            entry["session_key"] = session_key
+        return entry
+
+    @staticmethod
+    def _use_home(monkeypatch, tmp_path, profile):
+        root = tmp_path / "root"
+        home = root if profile is None else root / "profiles" / profile
+        home.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr(mirror_mod, "_SESSIONS_INDEX", mirror_mod._SESSIONS_INDEX_AT_IMPORT)
+        return home
+
+    @staticmethod
+    def _write(home, data):
+        (home / "sessions").mkdir(exist_ok=True)
+        (home / "sessions" / "sessions.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def test_foreign_profile_entry_skipped_without_fk_failure(self, tmp_path, monkeypatch):
+        from tests.fixtures.storage_read import transcript_rows
+        from tests.fixtures.storage_seed import seed_session
+
+        home = self._use_home(monkeypatch, tmp_path, None)
+        b_home = home / "profiles" / "b"
+        b_home.mkdir(parents=True, exist_ok=True)
+        default_db, b_db = storage_handle(home), storage_handle(b_home)
+        seed_session(b_db, "sess-b", "telegram", chat_id="C", thread_id="1",
+                     session_key="agent:b:telegram:dm:C")
+        self._write(home, {"agent:b:telegram:dm:C": self._entry("sess-b")})
+        with patch.object(mirror_mod.logger, "warning") as warn:
+            assert mirror_to_session("telegram", "C", "hello") is False
+        assert warn.call_count == 1
+        assert "no session found" in str(warn.call_args)
+        assert not transcript_rows(default_db, "sess-b")
+
+    def test_named_profile_distinguishes_own_legacy_main_from_foreign_default_main(self, tmp_path, monkeypatch):
+        from tests.fixtures.storage_read import transcript_rows
+        from tests.fixtures.storage_seed import seed_session
+
+        default_home = self._use_home(monkeypatch, tmp_path, None)
+        default_db = storage_handle(default_home)
+        seed_session(default_db, "sess-default", "telegram", chat_id="C", thread_id="1",
+                     session_key="agent:main:telegram:dm:C")
+
+        b_home = self._use_home(monkeypatch, tmp_path, "b")
+        b_db = storage_handle(b_home)
+        # Multiplexed launch profile `b`: default's agent:main: session is absent from b's DB -> skip.
+        self._write(b_home, {"agent:main:telegram:dm:C": self._entry("sess-default")})
+        with patch.object(mirror_mod.logger, "warning") as warn:
+            assert mirror_to_session("telegram", "C", "should-not-write") is False
+        assert warn.call_count == 1
+        assert "no session found" in str(warn.call_args)
+        assert not transcript_rows(b_db, "sess-default")
+
+        # Standalone/legacy profile `b`: agent:main: session exists in b's DB (without routing row) -> mirror succeeds.
+        seed_session(b_db, "sess-b-legacy", "telegram")
+        self._write(b_home, {"agent:main:telegram:dm:C": self._entry("sess-b-legacy")})
+        assert mirror_to_session("telegram", "C", "legacy-hello") is True
+        assert any(r["content"] == "legacy-hello" for r in transcript_rows(b_db, "sess-b-legacy"))
+
+    def test_own_and_unprefixed_entries_respect_session_key_owner(self, tmp_path, monkeypatch):
+        home = self._use_home(monkeypatch, tmp_path, None)
+        self._write(home, {
+            "agent:main:telegram:dm:C": self._entry("sess-def"),
+            "legacy_foreign": self._entry("sess-b", "2027-01-01T00:00:00", session_key="agent:b:telegram:dm:C"),
+        })
+        assert _find_session_id("telegram", "C") == "sess-def"
+
+        b_home = self._use_home(monkeypatch, tmp_path, "b")
+        self._write(b_home, {
+            "agent:b:telegram:dm:C": self._entry("sess-b"),
+            "agent:other:telegram:dm:C": self._entry("sess-other", "2027-01-01T00:00:00"),
+            "telegram:C": self._entry("sess-legacy", "2025-01-01T00:00:00"),
+        })
+        assert _find_session_id("telegram", "C") == "sess-b"
+
+    def test_same_chat_prefers_callers_entry_over_newer_foreign(self, tmp_path, monkeypatch):
+        home = self._use_home(monkeypatch, tmp_path, None)
+        self._write(home, {
+            "agent:b:telegram:dm:C": self._entry("sess-b", "2026-06-01T00:00:00"),
+            "agent:main:telegram:dm:C": self._entry("sess-def", "2026-01-01T00:00:00"),
+        })
+        assert _find_session_id("telegram", "C") == "sess-def"
+
+    def test_named_profile_named_main_uses_tilde_namespace(self, tmp_path, monkeypatch):
+        home = self._use_home(monkeypatch, tmp_path, "main")
+        self._write(home, {
+            "agent:main:telegram:dm:C": self._entry("sess-default", "2027-01-01T00:00:00"),
+            "agent:main~:telegram:dm:C": self._entry("sess-named-main", "2026-01-01T00:00:00"),
+        })
+        assert _find_session_id("telegram", "C") == "sess-named-main"
+
+    def test_store_error_on_main_entry_and_unrelated_entries_do_not_abort_lookup(self, tmp_path, monkeypatch):
+        from persistence.core.errors import PersistenceError
+
+        b_home = self._use_home(monkeypatch, tmp_path, "b")
+        unrelated = {"session_id": "sess-unrelated", "updated_at": "2027-01-01T00:00:00",
+                     "origin": {"platform": "telegram", "chat_id": "OTHER", "thread_id": "1"}}
+        self._write(b_home, {
+            "agent:main:telegram:dm:OTHER": unrelated,
+            "agent:main:telegram:dm:C": self._entry("sess-ambiguous", "2027-01-01T00:00:00"),
+            "agent:b:telegram:dm:C": self._entry("sess-b", "2026-01-01T00:00:00"),
+        })
+        probed: list[str] = []
+
+        def _failing_open(_scope):
+            probed.append("open")
+            raise PersistenceError("busy")
+
+        with patch("persistence_assembly.open_persistence", _failing_open):
+            assert _find_session_id("telegram", "C") == "sess-b"
+        # 1 open for primary state.db lookup + 1 open for matching agent:main:C only (never OTHER).
+        assert len(probed) == 2

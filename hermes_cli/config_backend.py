@@ -198,15 +198,17 @@ def refuse_ignored_write() -> None:
         raise ConfigIgnoredError()
 
 
-def nixos_manages_config_mode(path: Path) -> bool:
-    """Use the destination home: a save can target a different profile."""
+def file_mode_manager(path: Path) -> str | None:
+    """Use the config destination, not the launcher, for cross-profile writes."""
     from hermes_cli.profile_env import is_process_home
-    from hermes_constants import get_managed_system
-    if path.name != CONFIG_FILENAME:
-        return False
-    home = path.parent
-    # HERMES_MANAGED belongs to the launcher, not to every profile it serves.
-    return get_managed_system(home, use_process_env=is_process_home(home)) == "nixos"
+    from hermes_constants import get_hermes_home, get_managed_system
+    # A backup or staging directory is not itself a profile home.
+    home = path.parent if path.name == CONFIG_FILENAME else get_hermes_home()
+    return get_managed_system(home, use_process_env=is_process_home(home))
+
+
+def nixos_manages_config_mode(path: Path) -> bool:
+    return path.name == CONFIG_FILENAME and file_mode_manager(path) == "nixos"
 
 
 def finish_interactive_config_save(path: Path) -> None:
@@ -229,8 +231,8 @@ def drop_other_access(path: Path) -> None:
     clones) call this after their own write. Only the "other" bits go: group bits and setgid stay for shared-group homes.
     Managed installs and containers keep their deliberate modes, as in ``config._secure_file``.
     """
-    from hermes_constants import _container_or_chmod_skipped, get_managed_system
-    if get_managed_system() is not None or _container_or_chmod_skipped():
+    from hermes_constants import _container_or_chmod_skipped
+    if file_mode_manager(path) is not None or _container_or_chmod_skipped():
         return
     try:
         mode = path.stat().st_mode & 0o7777

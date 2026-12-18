@@ -1,0 +1,29 @@
+name: media-studio
+repo: https://github.com/themacbeth/media-studio
+sha: 8ad7a2643b1814e8e9f5355709fdfa87f3466508
+title: Media Studio
+description: "Generative media workspace for the Desktop: a Krea-style bottom composer (model card
+  picker, gear-pinned advanced settings, condensed pickers), a durable job queue (SQLite under the
+  plugin's data folder), and an in-app library, for image and video generation billed through the
+  user's Nous subscription on the managed fal and Krea gateways. Surfaces are the public ones:
+  `desktop/plugin.js` on the Desktop plugin SDK and a `dashboard/` FastAPI router mounted at
+  `/api/plugins/media-studio`; no tools, hooks, middleware, or runtime patching. Disclosure —
+  submits generation jobs over HTTPS to `fal-queue-gateway.nousresearch.com` (and
+  `gen.krea.ai` through the same account), where charges apply per published rate, and writes a
+  per-job DB row plus downloaded result files under the plugin's data folder; the job queue cancels
+  jobs on the gateway when the user cancels in the UI. Direct vendor keys are optional: a
+  `FAL_KEY` or `KREA_API_KEY` from the user's `.env` unlocks additional provider rows but is never
+  required and is sent only to the matching vendor endpoint."
+maintainer: themacbeth
+tier: community
+category: desktop
+version: "0.6.0"
+docs_url: https://github.com/themacbeth/media-studio#readme
+platforms: []
+capabilities:
+  provides_tools:
+    - media_studio_generate
+  provides_hooks:
+    - post_tool_call
+  provides_middleware: []
+  requires_env: []

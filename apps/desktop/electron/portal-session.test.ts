@@ -7,7 +7,7 @@
 
 import { EventEmitter } from 'node:events'
 
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { httpStatusError } from './api-transport'
 import { NativeAuthChangedError } from './native-access-token'
@@ -121,7 +121,7 @@ test('login runs the §1 system-browser authorize and §2 code exchange, then st
 
   expect(session.hasLivePortalSession()).toBe(false)
   const pending = session.login()
-  await new Promise(r => setTimeout(r, 5))
+  await vi.waitFor(() => expect(opened.length).toBeGreaterThan(0))
 
   const authorize = new URL(opened[0])
   expect(`${authorize.origin}${authorize.pathname}`).toBe(`${PORTAL}/oauth/authorize`)

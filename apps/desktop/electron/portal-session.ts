@@ -31,7 +31,6 @@ import {
   NativeAuthChangedError
 } from './native-access-token'
 import { NativeLoginCancelledError, type NativeTokenSet, tokenNeedsRefresh } from './native-oauth'
-import { runLoopbackAuthorization } from './native-oauth-login'
 import {
   agentTokenExchangeGrant,
   authorizationCodeGrant,
@@ -173,6 +172,8 @@ export function createPortalSession(deps: PortalSessionDependencies) {
     let tokens: NativeTokenSet
 
     try {
+      const { runLoopbackAuthorization } = await import('./native-oauth-login')
+
       tokens = await runLoopbackAuthorization(
         {
           openExternal: deps.openExternal,

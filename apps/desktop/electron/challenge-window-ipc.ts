@@ -1,12 +1,29 @@
 import { ipcMain } from 'electron'
 
-import { type ChallengeWindowDependencies, createChallengeWindows, parseChallengeRequest } from './challenge-window'
+import type * as ChallengeWindowModule from './challenge-window'
+
+export const CHALLENGE_PARTITION = 'persist:hermes-challenge'
 
 /** The renderer's `hermes:freeTierChallenge:run` invoke (preload `freeTierChallenge.run`). */
-export function registerChallengeWindowIpc(dependencies: ChallengeWindowDependencies): void {
-  const windows = createChallengeWindows(dependencies)
+export function registerChallengeWindowIpc(dependencies: ChallengeWindowModule.ChallengeWindowDependencies): void {
+  let loadedPromise: Promise<{
+    parseChallengeRequest: typeof ChallengeWindowModule.parseChallengeRequest
+    windows: ReturnType<typeof ChallengeWindowModule.createChallengeWindows>
+  }> | null = null
 
-  ipcMain.handle('hermes:freeTierChallenge:run', (_event, payload) => {
+  const load = () => {
+    if (!loadedPromise) {
+      loadedPromise = import('./challenge-window').then(mod => ({
+        parseChallengeRequest: mod.parseChallengeRequest,
+        windows: mod.createChallengeWindows(dependencies)
+      }))
+    }
+
+    return loadedPromise
+  }
+
+  ipcMain.handle('hermes:freeTierChallenge:run', async (_event, payload) => {
+    const { parseChallengeRequest, windows } = await load()
     const request = parseChallengeRequest(payload)
 
     return request ? windows.run(request) : 'refused'

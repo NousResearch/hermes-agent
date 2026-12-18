@@ -16,6 +16,12 @@
 
 import { rerunFinishesFollowup } from '../../shared/src/update-debt'
 
+import {
+  ManagedConnectionUpdateGate,
+  type ManagedSshRecoveryScope,
+  managedSshRecoveryScopes,
+  validateCorrelationId
+} from './managed-connection-update-gate'
 import { expandRemotePath, shq } from './remote-lifecycle'
 import { REMOTE_MARKER_JUDGE_PY } from './remote-update-marker-programs'
 import { encodedPowerShell, powerShellCommand, psLiteral } from './windows-remote-lifecycle'
@@ -28,7 +34,6 @@ const RECEIPT_GRACE_MS = 15_000
 // Durable recovery retries a scope that failed to restore on each launch, but
 // only this many times: after that the journal stops fencing the connection.
 const MAX_MANAGED_SSH_RECOVERY_ATTEMPTS = 3
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 type ManagedUpdateOutcome = 'updated' | 'update-failed' | 'restore-failed' | 'update-and-restore-failed' | 'refused'
 
@@ -123,18 +128,6 @@ interface ManagedUpdateDeps<TScope extends ManagedSshScope = ManagedSshScope> {
   completeRecovery?: () => Promise<void>
 }
 
-function validateCorrelationId(correlationId: string): string {
-  const value = String(correlationId || '')
-    .trim()
-    .toLowerCase()
-
-  if (!UUID_RE.test(value)) {
-    throw new Error('Managed SSH update correlation ID is invalid.')
-  }
-
-  return value
-}
-
 function validateRemoteValue(value: string, label: string): string {
   const normalized = String(value || '').trim()
 
@@ -178,39 +171,6 @@ function managedSshScopeRole(input: {
   }
 
   return null
-}
-
-type ManagedSshRecoveryScope = {
-  key: string
-  kind: 'legacy' | 'primary' | 'registry'
-  profile: string
-}
-
-function managedSshRecoveryScopes(
-  scopes: Iterable<{ key: string; primary?: boolean; profile: string }>,
-  registryPrefix: string
-): ManagedSshRecoveryScope[] {
-  const unique = new Map<string, ManagedSshRecoveryScope>()
-
-  for (const scope of scopes) {
-    const key = String(scope.key)
-    const existing = unique.get(key)
-
-    const next = {
-      key,
-      kind: scope.primary ? 'primary' : key.startsWith(registryPrefix) ? 'registry' : 'legacy',
-      profile: String(scope.profile || 'default')
-    } as ManagedSshRecoveryScope
-
-    // update-all can collect a primary scope through both the legacy and
-    // registry indexes. Restore it once, with primary taking precedence, so a
-    // single connection is never drained/restarted twice in one transaction.
-    if (!existing || next.kind === 'primary') {
-      unique.set(key, next)
-    }
-  }
-
-  return [...unique.values()]
 }
 
 function posixChildPath(home: string, name: string): string {
@@ -1224,65 +1184,6 @@ async function waitForManagedSshBootstrapFence(
 
   if (unsafe?.status === 'rejected') {
     throw unsafe.reason
-  }
-}
-
-class ManagedConnectionUpdateGate {
-  private claims = new Map<string, string>()
-
-  constructor(private readonly durableOwner: (connectionId: string) => string | null = () => null) {}
-
-  claim(connectionId: string, correlationId: string): boolean {
-    const id = String(connectionId || '').trim()
-    const correlation = validateCorrelationId(correlationId)
-    const durable = this.durableOwner(id)
-
-    if (!id || this.claims.has(id) || (durable && durable !== correlation)) {
-      return false
-    }
-
-    this.claims.set(id, correlation)
-
-    return true
-  }
-
-  release(connectionId: string, correlationId: string): void {
-    const id = String(connectionId || '').trim()
-
-    if (this.claims.get(id) === correlationId) {
-      this.claims.delete(id)
-    }
-  }
-
-  assertCanDial(connectionId: string, correlationId = ''): void {
-    const id = String(connectionId || '').trim()
-    const owner = this.claims.get(id) || this.durableOwner(id)
-
-    if (owner && owner !== correlationId) {
-      const error: any = new Error(`SSH connection "${id}" is paused while its managed update is in progress.`)
-      error.code = 'managed-update-in-progress'
-      throw error
-    }
-  }
-
-  assertCanMutate(connectionId: string): void {
-    const id = String(connectionId || '').trim()
-    const owner = this.claims.get(id) || this.durableOwner(id)
-
-    if (owner) {
-      const error: any = new Error(
-        `SSH connection "${id}" cannot be edited or removed while its managed update recovery is pending.`
-      )
-
-      error.code = 'managed-update-in-progress'
-      throw error
-    }
-  }
-
-  owner(connectionId: string): string | null {
-    const id = String(connectionId || '').trim()
-
-    return this.claims.get(id) || this.durableOwner(id) || null
   }
 }
 

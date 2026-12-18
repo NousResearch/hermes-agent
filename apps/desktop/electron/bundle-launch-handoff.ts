@@ -63,7 +63,7 @@ import {
   type SourceMigrationGuardResult
 } from './source-migration-guard'
 import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
-import { relaunchUpdatedAppImage } from './updater/appimage-client'
+import { relaunchUpdatedAppImage } from './updater/appimage-relaunch'
 import {
   type PackageActivation,
   repairSourceDesktopShortcuts,

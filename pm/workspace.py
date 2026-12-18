@@ -1143,7 +1143,8 @@ def lock_and_sync(
     """Prepare a fresh generation using explicit inputs and a prepared engine.
 
     The caller selects the seed; uv retains its compatible versions except the
-    *upgrade* requirements (``uv lock -P``), which bind like core pins. Repair
+    *upgrade* requirements (``uv lock -P``), which bind like core pins unless the
+    seed has no core-uv.lock and they conflict: then they become ceilings. Repair
     copies the recorded build inputs and never reads current manifests.
     Resolver conflicts remain distinct from download/build failures.
     """
@@ -1165,4 +1166,13 @@ def lock_and_sync(
         manifest.write_text(_without_release_age(manifest.read_text(encoding="utf-8-sig")), encoding="utf-8")
         frozen = True
 
-    environment.sync(root, extras=extras, frozen=frozen, upgrade=() if frozen else upgrade)
+    try:
+        environment.sync(root, extras=extras, frozen=frozen, upgrade=() if frozen else upgrade)
+    except ResolutionConflict:
+        if frozen or not upgrade or seed_lock is None or seed_lock.with_name(CORE_LOCK_RECORD).is_file():
+            raise
+        # A seed without core-uv.lock cannot tell a core bump from a plugin cap holding a pin below
+        # core's (#157146): core's pin becomes a ceiling, so it moves as far as the plugins allow.
+        (root / "uv.lock").write_bytes(seed_lock.read_bytes())
+        environment.sync(root, extras=extras, frozen=False,
+                         upgrade=[requirement.replace("==", "<=", 1) for requirement in upgrade])

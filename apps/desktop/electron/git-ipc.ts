@@ -34,7 +34,7 @@ export interface GitIpcDeps {
   resolveGhBinary: () => string | null
 
   // The profile a window serves (its route, else the primary) under the Hermes
-  // root: that profile's config.yaml sets `worktree_min_free_gb`.
+  // root: that profile's config.yaml sets `worktree_min_free_gb` and `worktree_projects`.
   root: string
   windowConnectionRoutes: { get: (webContentsId: number) => null | { profile?: null | string } }
   primaryProfileKey: () => string
@@ -51,13 +51,17 @@ export function registerGitIpc(deps: GitIpcDeps) {
 
   ipcMain.handle('hermes:git:worktreeAdd', async (event, repoPath, options) => {
     const profile = deps.windowConnectionRoutes.get(event.sender.id)?.profile ?? deps.primaryProfileKey()
-    const [{ addWorktree }, { localSkinHome }, { readWorktreeMinFreeGb }] = await Promise.all([
-      loadWorktreeOps(),
-      import('./local-skin'),
-      import('./worktree-disk-space')
-    ])
-    const floor = readWorktreeMinFreeGb(localSkinHome(deps.root, profile))
-    return addWorktree(repoPath, options || {}, resolveGitBinary(), floor)
+    const [{ addIsolatedWorktree, addWorktree }, { localSkinHome }, { readWorktreeMinFreeGb }, { readWorktreeProjects }] =
+      await Promise.all([
+        loadWorktreeOps(),
+        import('./local-skin'),
+        import('./worktree-disk-space'),
+        import('./worktree-project-defaults')
+      ])
+    const home = localSkinHome(deps.root, profile)
+    const { isolate, ...rest } = options || {}
+    const add = isolate ? addIsolatedWorktree : addWorktree
+    return add(repoPath, rest, resolveGitBinary(), readWorktreeMinFreeGb(home), readWorktreeProjects(home))
   })
 
   ipcMain.handle('hermes:git:worktreeRemove', async (_event, repoPath, worktreePath, options) =>

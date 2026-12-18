@@ -1702,7 +1702,50 @@ export async function startWorkInRepo(
   return { branch: result.branch, path: result.path }
 }
 
-// Branches for the composer's "convert a branch into a worktree" picker: the
+// A new chat is starting in `path`. When this connection's `worktree_projects`
+// opts that project into isolated chats, the chat starts in a fresh worktree
+// instead: its path is returned. `path` itself when the project is not opted in
+// (or the backend predates the setting); null when the worktree was refused
+// (low disk, cancelled), so no chat starts in the main checkout instead.
+export async function isolatedStartPath(path: string, owner?: GitOwnerRoute): Promise<null | string> {
+  const git = gitFor(owner)
+
+  if (!git || !path) {
+    return path
+  }
+
+  let result
+
+  try {
+    result = await git.worktreeAdd(path, { isolate: true })
+  } catch (err) {
+    const lowDisk = worktreeLowDiskOf(err)
+
+    if (!lowDisk) {
+      if (isMissingRestEndpoint(err)) {
+        return path
+      }
+
+      throw err
+    }
+
+    result = await confirmLowDiskRetry(lowDisk, () => git.worktreeAdd(path, { ignoreDiskSpace: true, isolate: true }))
+
+    if (!result) {
+      return null
+    }
+  }
+
+  if (!result) {
+    return path
+  }
+
+  bumpWorktrees()
+
+  return result.path
+}
+
+
 // local heads, plus the remote-tracking refs that have no local branch yet. A
 // teammate's branch is therefore reachable, and the user does not check it out
 // by hand first.

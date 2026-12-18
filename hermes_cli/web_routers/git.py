@@ -283,6 +283,15 @@ async def git_worktree_add_route(body: GitWorktreeAddBody):
     return await _git_op(_web_git.worktree_add, _git_path(body.path), options)
 
 
+@router.post("/api/git/worktree/isolate")
+async def git_worktree_isolate_route(body: GitWorktreeAddBody):
+    """A new chat is starting in ``path``: a fresh worktree when this profile's
+    ``worktree_projects`` opts that project into isolated chats, else null. Its own route so an
+    older backend answers 404 here instead of making a worktree for every new chat."""
+    options = {"isolate": True, **({"ignoreDiskSpace": True} if body.ignoreDiskSpace else {})}
+    return await _git_op(_web_git.worktree_add, _git_path(body.path), options)
+
+
 @router.post("/api/git/worktree/remove")
 async def git_worktree_remove_route(body: GitWorktreeRemoveBody):
     return await _git_op(

@@ -64,8 +64,8 @@ def _existing_dir(path: Path) -> Path:
     return path
 
 
-def _free_bytes(repo_root: str) -> Optional[int]:
-    where = _existing_dir(Path(repo_root) / ".worktrees")
+def _free_bytes(lanes_dir: Path) -> Optional[int]:
+    where = _existing_dir(lanes_dir)
     try:
         return shutil.disk_usage(where).free
     except OSError as exc:
@@ -105,19 +105,21 @@ def _checkout_bytes(repo_root: str, ref: str) -> int:
     return sum(known) + unknown * (sum(known) // len(known) if known else _UNKNOWN_BLOB_BYTES)
 
 
-def worktree_space_shortfall(repo_root: str, ref: str = "HEAD") -> Optional[WorktreeSpaceShortfall]:
-    """How far the disk under ``<repo_root>/.worktrees`` is from room for one more checkout of
-    *ref* (the branch or base the new tree starts from), or
+def worktree_space_shortfall(repo_root: str, ref: str = "HEAD",
+                             lanes_dir: Optional[str] = None) -> Optional[WorktreeSpaceShortfall]:
+    """How far the disk under *lanes_dir* (default ``<repo_root>/.worktrees``) is from room for
+    one more checkout of *ref* (the branch or base the new tree starts from), or
     None when there is room, the check is off (``worktree_min_free_gb`` <= 0) or free space
     cannot be read. Below the floor alone it refuses without sizing the checkout."""
     floor = _floor_bytes()
     if floor <= 0:
         return None
-    free = _free_bytes(repo_root)
+    lanes = Path(lanes_dir) if lanes_dir else Path(repo_root) / ".worktrees"
+    free = _free_bytes(lanes)
     if free is None:
         return None
     checkout = 0 if free < floor else _checkout_bytes(repo_root, ref)
-    shortfall = WorktreeSpaceShortfall(str(_existing_dir(Path(repo_root) / ".worktrees")), free, checkout, floor)
+    shortfall = WorktreeSpaceShortfall(str(_existing_dir(lanes)), free, checkout, floor)
     return shortfall if free < shortfall.need_bytes else None
 
 
@@ -195,7 +197,7 @@ def resolve_shortfall(repo_root: str, ref: str = "HEAD", *, anyway: str = "run h
         before = s.free_bytes
         _free_space_now(repo_root)
         s = worktree_space_shortfall(repo_root, ref)
-        after = s.free_bytes if s else _free_bytes(repo_root) or 0
+        after = s.free_bytes if s else _free_bytes(Path(repo_root) / ".worktrees") or 0
         print(f"\nFreed {_size(max(0, after - before))}; {_size(after)} free now.")
     return True
 

@@ -1163,6 +1163,18 @@ Hermes refuses to create a new worktree when the disk is nearly full: the disk h
 worktree_min_free_gb: 2   # Default; 0 turns the check off
 ```
 
+In the desktop app you can give individual projects their own worktree defaults with `worktree_projects`. Each profile has its own `config.yaml`, so a project can be isolated under one profile or connection and left alone under another:
+
+```yaml
+worktree_projects:
+  - path: ~/src/app          # the project's main checkout
+    isolate: true            # new chats in this project start in a fresh worktree
+    parent: /mnt/fast/lanes  # where its new worktrees go (default: <repo>/.worktrees); must already exist
+    branch_prefix: feat/     # prefix for new worktree branches (default: hermes/)
+```
+
+With `isolate: true`, every new chat you start in that project gets its own new worktree and branch, the way **New worktree** does. Chats started inside an existing worktree, and projects that are not listed, start where they are. **New worktree** uses the same `parent` and `branch_prefix` for that project. If the `parent` folder is missing, not a folder or not writable, or its disk is below `worktree_min_free_gb`, Hermes stops before git touches the main checkout and the chat does not start (on low disk you can still choose **Create anyway**).
+
 You can also list gitignored files to copy into worktrees via `.worktreeinclude` in your repo root:
 
 ```

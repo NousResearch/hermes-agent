@@ -6,7 +6,8 @@ import type {
   HermesRepoPullRequests,
   HermesRepoStatus,
   HermesReviewList,
-  HermesReviewShipInfo
+  HermesReviewShipInfo,
+  HermesWorktreeAddOptions
 } from '@/global'
 import { hermesApi } from '@/hermes'
 import { cleanPath, comparisonPath, isUnderPath } from '@/lib/path-compare'
@@ -174,7 +175,10 @@ function remoteGitVia(api: GitApi): GitBridge {
     worktreeList: async repoPath =>
       (await gitGet<{ worktrees: HermesGitWorktree[] }>('worktrees', { path: repoPath })).worktrees,
 
-    worktreeAdd: (repoPath, options) => gitPost('worktree/add', { path: repoPath, ...options }),
+    // `isolate` has its own route: an older backend 404s there rather than
+    // making a worktree for every new chat.
+    worktreeAdd: (repoPath, { isolate, ...options }: HermesWorktreeAddOptions = {}) =>
+      gitPost(isolate ? 'worktree/isolate' : 'worktree/add', { path: repoPath, ...options }),
 
     worktreeRemove: (repoPath, worktreePath, options) =>
       gitPost('worktree/remove', { force: options?.force ?? false, path: repoPath, worktreePath }),

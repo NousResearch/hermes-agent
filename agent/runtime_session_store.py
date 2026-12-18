@@ -482,8 +482,9 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     # this sequence, and the gate above proved failure was None. Restore
                     # exactly that state so the refusal does not latch the whole store.
                     self.failure = None
+                    self._failure_retryable = False
                 else:
-                    self.failure = str(exc)
+                    self._record_failure(exc)
                 raise
             except Exception as exc:
                 self._record_failure(exc)

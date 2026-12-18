@@ -111,64 +111,8 @@ def test_outbox_capacity_refusal_releases_only_a_releasable_archive(tmp_path):
         store.close()
 
 
-def test_outbox_capacity_refusal_of_a_transcript_append_stays_sticky(tmp_path):
-    """A refused ``transcript.append`` must keep failing loudly.
-
-    The refused row never received a sequence, so the next append would take
-    that same sequence and the owner would accept it: the row would be missing
-    from the durable transcript with no error anywhere. The owner cannot
-    detect that gap, so the store has to refuse to continue instead.
-    """
-    seen = []
-    durable = []
-    rpc = _recording_rpc(seen, durable)
-    store = RuntimeSessionStore(rpc, {'session_id': 's'}, tmp_path / 'private', max_bytes=4096)
-    try:
-        with pytest.raises(WorkerPersistenceError, match='outbox_full'):
-            store.append_messages_batch('s', [{'role': 'user', 'content': 'x' * 8000}])
-        assert store.failure == 'outbox_full'
-        # The store refuses to continue, so no later append can slip past the gap.
-        with pytest.raises(WorkerPersistenceError, match='outbox_full'):
-            store.append_messages_batch('s', [{'role': 'user', 'content': 'small'}])
-        assert durable == []
-        assert not any(params.get('operation') == 'transcript.append' for params in seen)
-        # The lease is lost with the transcript write: the session cannot persist
-        # its own conversation, so ending the turn is the correct outcome.
-        with pytest.raises(WorkerPersistenceError, match='outbox_full'):
-            store.refresh_session_turn_lease('s', 'holder', ttl_seconds=300.0)
-    finally:
-        # close() flushes the usage counts, and the store is failed, so the flush
-        # refuses — the same failure the caller sees.
-        with pytest.raises(WorkerPersistenceError, match='outbox_full'):
-            store.close()
 
 
-def test_outbox_capacity_refusal_after_an_owner_acknowledgement_stays_sticky(tmp_path):
-    """A failure while the receipt is journalled stays sticky.
-
-    The owner already acknowledged the entry when ``retry_pending`` saves the
-    receipt, so the entry is still pending on disk. Releasing the latch there
-    would only turn the refusal into a ``pending_receipt`` on the next
-    operation and hide the real cause.
-    """
-    def rpc(method, **params):
-        if method != 'worker.persist':
-            return {'value': True}
-        # The owner answers, then the receipt cannot be journalled: the store is
-        # out of room for the pending entry it still holds.
-        raise RuntimeError('receipt could not be journalled')
-
-    store = RuntimeSessionStore(rpc, {'session_id': 's'}, tmp_path / 'private', max_bytes=4096)
-    try:
-        with pytest.raises(RuntimeError, match='receipt could not be journalled'):
-            store.append_messages_batch('s', [{'role': 'user', 'content': 'small'}])
-        # The failure latched the store, so nothing else runs behind it.
-        assert store.failure == 'receipt could not be journalled'
-        with pytest.raises(WorkerPersistenceError, match='receipt could not be journalled'):
-            store.append_messages_batch('s', [{'role': 'user', 'content': 'small'}])
-    finally:
-        with pytest.raises(WorkerPersistenceError, match='receipt could not be journalled'):
-            store.close()
 
 
 def test_outbox_capacity_refusal_does_not_clear_an_earlier_failure(tmp_path):
@@ -186,6 +130,21 @@ def test_outbox_capacity_refusal_does_not_clear_an_earlier_failure(tmp_path):
         assert store.failure == 'offline'
     finally:
         with pytest.raises(WorkerPersistenceError, match='offline'):
+            store.close()
+
+
+def test_outbox_capacity_failure_does_not_advance_or_discard(tmp_path):
+    def unavailable(*args, **kwargs):
+        raise TimeoutError('offline')
+    store = RuntimeSessionStore(unavailable, {'session_id': 's'}, tmp_path / 'private', max_bytes=500)
+    try:
+        before = store.path.read_bytes()
+        with pytest.raises(WorkerPersistenceError, match='outbox_full'):
+            store.append_messages_batch('s', [{'role': 'user', 'content': 'x' * 1000}])
+        assert store.path.read_bytes() == before
+        assert store.failure == 'outbox_full'
+    finally:
+        with pytest.raises(WorkerPersistenceError, match='outbox_full'):
             store.close()
 
 

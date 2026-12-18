@@ -15,6 +15,7 @@ from contextlib import suppress
 from typing import Any, Dict, Optional
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli.config import load_config
 
 _RUNTIME_PLATFORMS = frozenset({"darwin", "win32", "linux"})  # mirrors the toolset platform_gate
 _BOOLS = ("accessibility", "screen_recording", "screen_recording_capturable")
@@ -50,7 +51,6 @@ def _read_only_entries(cfg: Optional[dict[str, Any]]) -> tuple[list[str], dict[s
     if cfg is None:
         cfg = {}
         with suppress(Exception):
-            from hermes_cli.config import load_config
             cfg = load_config() or {}
     raw = ((cfg.get("computer_use") or {}) if isinstance(cfg, dict) else {}).get("app_access") or {}
     names, unsupported = [], {}
@@ -82,8 +82,7 @@ def app_access_status() -> dict[str, Any]:
     names, unsupported = _read_only_entries(None)
     bypass: list[str] = []
     with suppress(Exception):
-        from hermes_cli.config import load_config
-        from hermes_cli.tools_config import _get_platform_tools
+        from hermes_cli.tools_config import _get_platform_tools  # health: allow PLC0415 -- pulls the toolset registry, which imports computer_use; only the status card needs it
         enabled = _get_platform_tools(load_config(), "cli", include_default_mcp_servers=False)
         bypass = [t for t in APP_ACCESS_BYPASS_TOOLSETS if t in enabled]
     return {"read_only": sorted(names, key=str.lower), "unsupported": sorted(unsupported), "bypass_toolsets": bypass}

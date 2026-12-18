@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 # Core-owned keys read at runtime but deliberately absent from DEFAULT_CONFIG -> their reader.
 CORE_RUNTIME_KEYS: dict[str, str] = {
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
+    # Open dict {app: read|interact}; unset = every app interactive.
+    "computer_use.app_access": "tools/computer_use/permissions.py app_access_rules() (unset = no read-only apps)",
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
     # Open dict read by available_personalities(); root ``personalities`` is the schema twin.
     "agent.personalities": "hermes_cli/personality.py available_personalities()",

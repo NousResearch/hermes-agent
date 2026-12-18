@@ -272,8 +272,10 @@ def test_unchanged_monitor_fire_leaves_no_visible_session(owner):
     async def probe():
         _, authority, db = await _serve(owner.home)
         try:
+            before = _visible_cron(db)
             await _fire(owner, authority, db, jobs['monitor'], script='monitor', agent=True)
             visible = _visible_cron(db)
+            assert visible == before + 1
             row = await _fire(owner, authority, db, jobs['monitor'], script='monitor', suppressed=True)
             assert _visible_cron(db) == visible
             session = db.sessions.get(row['target_session_id'])

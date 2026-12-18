@@ -8,6 +8,8 @@ known to emit plus ``extra="allow"`` so a new upstream key never trips the stric
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
@@ -296,6 +298,7 @@ class CommandDispatchResult(Result):
 
     type: DispatchType
     output: str | None = None
+    format: Literal["markdown"] | None = None
     target: str | None = None
     message: str | None = None
     notice: str | None = None
@@ -326,6 +329,7 @@ class SlashExecResult(Result):
     ``command.dispatch`` — that method's directive fields with ``type`` set."""
 
     output: str | None = None
+    format: Literal["markdown"] | None = None
     warning: str | None = None
     type: DispatchType | None = None
     target: str | None = None

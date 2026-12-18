@@ -45,6 +45,7 @@ export interface FileAttachResponse {
 }
 
 export interface SlashExecResponse {
+  format?: 'markdown'
   output?: string
   warning?: string
 }

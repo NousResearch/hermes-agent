@@ -526,7 +526,7 @@ from cron.jobs import (
     _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
-from cron import job_args as _job_args, store_health
+from cron import device_requirement, job_args as _job_args, store_health
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.executions import (
     FIRER_FINISHED_STATES, _TERMINAL_STATES, HANDOFF_ADOPTION_GRACE_SECONDS, create_execution, finish_execution,
@@ -2667,7 +2667,7 @@ def run_one_job(
     execution_id = str(job["execution_id"])
     note_cron_execution(job)
     external_owner = os.environ.get("_HERMES_CRON_EXTERNAL_WORKER") == execution_id
-    if not external_owner:
+    if not external_owner and not device_requirement.hold(job):  # needs an offline computer: refused here
         try:
             handed_off = _launch_external_cron_worker(job)
         except Exception as handoff_error:
@@ -3195,7 +3195,7 @@ def _run_one_job_body(
             "execution_id": execution_id}
         if fence.cancel_event is not None:
             _run_kwargs["cancel_event"] = fence.cancel_event
-        outcome = _run_job_unless_cancelled(
+        outcome = device_requirement.blocked_outcome(job) or _run_job_unless_cancelled(
             run_job, job, _run_kwargs, _teardown_deferred, fence, execution_id, fire_owner)
         if outcome is None:  # an operator cancel stopped it and is already booked
             return True

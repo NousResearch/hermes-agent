@@ -235,6 +235,48 @@ def _last_run_display(job: dict[str, Any]) -> str:
     return display
 
 
+def _device_row(job: dict[str, Any]) -> str:
+    """Where a job runs: ``this Hermes server`` unless it needs the user's computer, then that
+    computer with the freshness of its last pre-fire check (``cron/device_requirement.py``)."""
+    from cron.device_requirement import required_device
+    name = required_device(job)
+    if name is None:
+        return ""
+    check = job.get("device_check") or {}
+    if not check.get("checked_at"):
+        state = color("not checked yet (checked before each run)", Colors.DIM)
+    elif check.get("online"):
+        state = color(f"connected at last check {check['checked_at']}", Colors.GREEN)
+    else:
+        seen = f"last connected {check['last_seen']}" if check.get("last_seen") else "never connected"
+        state = color(f"OFFLINE at last check {check['checked_at']} ({seen}); runs are held, never moved",
+                      Colors.YELLOW)
+    return f"needs computer '{name}' via the Desktop app: {state}"
+
+
+def cron_device(args) -> int:
+    """``hermes cron device JOB [COMPUTER | --clear]``: declare (or drop) the computer a job needs."""
+    from cron.jobs import resolve_job_ref, update_job
+    job = resolve_job_ref(args.job_id)
+    if not job:
+        print(color(f"Job not found: {args.job_id}", Colors.RED))
+        return 1
+    if not args.clear and not args.computer:
+        print(_device_row(job) or "Runs on this Hermes server (needs no computer).")
+        return 0
+    name = None if args.clear else str(args.computer).strip()
+    update_job(job["id"], {"requires_device": name, "device_check": None})
+    if name is None:
+        print(color(f"{job.get('name', job['id'])} runs on this Hermes server again.", Colors.GREEN))
+        return 0
+    print(color(f"{job.get('name', job['id'])} now needs the computer '{name}'.", Colors.GREEN))
+    print("  Before each run Hermes checks that the Desktop app on that computer is connected. When it is")
+    print("  not, the run is held and reported; it never runs on this server or another machine instead.")
+    print(color("  Scheduled runs cannot yet run commands on that computer themselves; this only keeps them", Colors.YELLOW))
+    print(color("  from firing while it is away.", Colors.YELLOW))
+    return 0
+
+
 def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
     """``(label, value)`` detail rows for one job in ``cron list``."""
     # `repeat` / `deliver` may be present-but-null (dict-default only covers a missing key).
@@ -259,6 +301,7 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
         ("Timezone", job.get("timezone")),
         ("Grace", f"{job['grace_minutes']} min" if job.get("grace_minutes") is not None else ""),
         ("Workdir", job.get("workdir")),
+        ("Runs on", _device_row(job)),
         ("Python", job.get("interpreter")),
         ("Last run", f"{job.get('last_run_at', '?')}  {_last_run_display(job)}"
          if job.get("last_status") else ""),
@@ -1058,6 +1101,7 @@ _CRON_SUBCOMMANDS = {
     "run": lambda a: _job_action("run", a.job_id, "Triggered"),
     "cancel": lambda a: cron_cancel(a),
     "remove": lambda a: _job_action("remove", a.job_id, "Removed"),
+    "device": lambda a: cron_device(a),
 }
 _CRON_SUBCOMMANDS["history"] = _CRON_SUBCOMMANDS["runs"]
 _CRON_SUBCOMMANDS["add"] = _CRON_SUBCOMMANDS["create"]

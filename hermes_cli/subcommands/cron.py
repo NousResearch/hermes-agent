@@ -209,6 +209,12 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_resume.add_argument("--at", dest="run_at", help="Re-arm at an ISO-8601 time")
     _flag(cron_resume, "--run-now", help="Re-arm to run now")
 
+    cron_device = cron_subparsers.add_parser(
+        "device", help="Show or set the computer a job needs (held, never moved, while it is offline)")
+    cron_device.add_argument("job_id", help="Job ID or name")
+    cron_device.add_argument("computer", nargs="?", help="Device id or host name the Desktop app reports")
+    _flag(cron_device, "--clear", help="The job runs on this Hermes server again")
+
     cron_run = cron_subparsers.add_parser("run", help="Request a real run now, including delivery")
     cron_run.add_argument("job_id", help="Job ID to trigger")
     add_accept_hooks_flag(cron_run)

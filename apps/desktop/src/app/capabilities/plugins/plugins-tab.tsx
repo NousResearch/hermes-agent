@@ -417,6 +417,20 @@ function PluginRestartInlineNotice({ onRestart, restarting }: { onRestart: () =>
   )
 }
 
+function PluginIdWarning({ plugin }: { plugin: null | PluginRecord }) {
+  const { t } = useI18n()
+
+  if (!plugin?.folder || plugin.folder === plugin.id || plugin.status !== 'loaded') {
+    return null
+  }
+
+  return (
+    <div className="mt-0.5 text-[length:var(--conversation-caption-font-size)] break-words text-ds-warning">
+      {t.skills.plugins.folderIdWarning(plugin.id, plugin.folder)}
+    </div>
+  )
+}
+
 function PackageRow({
   pkg,
   scope,
@@ -499,6 +513,7 @@ function PackageRow({
                 {desktop?.status === 'error' ? desktop.error : pkg.description}
               </div>
             )}
+            <PluginIdWarning plugin={desktop} />
             <PluginPageAccess plugin={desktop} pluginName={pkg.name} />
             {unavailableServers.map(server =>
               server.sentence ? (

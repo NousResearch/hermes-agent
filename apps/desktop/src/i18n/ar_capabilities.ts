@@ -34,6 +34,8 @@ export const arCapabilities = {
       ...arDesktopHalf,
       pageBlurb: 'يمكن للإضافة توسيع هذا التطبيق أو الوكيل أو كليهما — ولكل جزء مفتاح تشغيل مستقل.',
       restartRequired: 'يتطلب إعادة التشغيل',
+      folderIdWarning: (id: string, folder: string) =>
+        `يصدّر المجلد «${folder}» المعرّف «${id}». يُحفظ خيار التشغيل أو الإيقاف للمجلد.`,
       restartRequiredTip: 'أعد تشغيل Hermes حتى يبدأ مفعول هذه الإضافة.',
       restartRequiredToast: (name: string) => `تم تفعيل ${name}. أعد تشغيل Hermes حتى يبدأ مفعولها.`,
       restartRequiredBanner: (count: number, names: string) =>

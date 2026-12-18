@@ -106,11 +106,48 @@ function plain(markdown: string): string {
 
 // How-to-install and credits sections are not "what changed".
 const SKIPPED_SECTION = /updating|upgrad|install|download|contributor|changelog|smoke/i
+const HIGHLIGHTS_RE = /highlights/i
 const HEADING_RE = /^#{1,6}\s+(.*)$/
-const FENCE_RE = /^(?:```|~~~)/
+const BULLET_RE = /^[-*]\s+(.+)$/
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/
 const ALERT_RE = /^>\s*\[![A-Z]+\]/
 const BOUNDARY_RE =
-  /^(?:\s*$|\s*<!--|\s*\||[-*_]{3,}\s*$|!\[|(?:[-*]|\d+\.)\s+|\*\*(?:release date|full changelog):\*\*)/i
+  /^(?:\s*$|\s*<!--|\s*\||[-*_]{3,}\s*$|!\[|(?:[-*]|\d+\.)\s+|\*\*(?:release date|full changelog)(?::\*\*|\*\*:))/i
+
+interface Fence {
+  char: string
+  len: number
+}
+
+type HighlightsState = 'none' | 'active' | 'done'
+
+interface ReleaseScanState {
+  fence: Fence | null
+  highlightsState: HighlightsState
+  skipped: boolean
+  inAlert: boolean
+  highlights: string[]
+  bullets: string[]
+  paragraphs: string[]
+  quotes: string[]
+  proseBuf: string[]
+  quoteBuf: string[]
+}
+
+function createScanState(): ReleaseScanState {
+  return {
+    fence: null,
+    highlightsState: 'none',
+    skipped: false,
+    inAlert: false,
+    highlights: [],
+    bullets: [],
+    paragraphs: [],
+    quotes: [],
+    proseBuf: [],
+    quoteBuf: []
+  }
+}
 
 function bulletHeadline(raw: string): string {
   const bold = /^\*\*(.+?)\*\*(.*)$/.exec(raw)
@@ -140,6 +177,11 @@ function flushLines(buf: string[], out: string[]): void {
   }
 }
 
+function flushScanBuffers(state: ReleaseScanState): void {
+  flushLines(state.proseBuf, state.paragraphs)
+  flushLines(state.quoteBuf, state.quotes)
+}
+
 function pushOrFlush(text: string, buf: string[], out: string[]): void {
   if (text) {
     buf.push(text)
@@ -148,94 +190,126 @@ function pushOrFlush(text: string, buf: string[], out: string[]): void {
   }
 }
 
-function extractReleaseParagraphs(lines: readonly string[], max: number): string[] {
-  const paragraphs: string[] = []
-  const quotes: string[] = []
-  const proseBuf: string[] = []
-  const quoteBuf: string[] = []
-  let skipped = false
-  let inFence = false
-  let inAlert = false
+function nextFence(line: string, fence: Fence | null): Fence | null {
+  const match = FENCE_RE.exec(line)
 
-  const flushAll = () => {
-    flushLines(proseBuf, paragraphs)
-    flushLines(quoteBuf, quotes)
+  if (!match) {
+    return fence
   }
 
-  for (const line of lines) {
-    if (FENCE_RE.test(line)) {
-      flushAll()
-      inFence = !inFence
+  const marker = match[1]
 
-      continue
-    }
-
-    if (inFence) {
-      continue
-    }
-
-    const heading = HEADING_RE.exec(line)
-
-    if (heading) {
-      flushAll()
-      inAlert = false
-      skipped = SKIPPED_SECTION.test(heading[1])
-
-      continue
-    }
-
-    if (line.startsWith('>')) {
-      flushLines(proseBuf, paragraphs)
-      inAlert = inAlert || ALERT_RE.test(line)
-      pushOrFlush(!inAlert && !skipped ? line.replace(/^>\s*/, '') : '', quoteBuf, quotes)
-
-      continue
-    }
-
-    inAlert = false
-    flushLines(quoteBuf, quotes)
-    pushOrFlush(skipped || BOUNDARY_RE.test(line) ? '' : line, proseBuf, paragraphs)
+  if (!fence) {
+    return { char: marker[0], len: marker.length }
   }
 
-  flushAll()
+  return marker[0] === fence.char && marker.length >= fence.len && match[2].trim() === '' ? null : fence
+}
 
-  return (paragraphs.length > 0 ? paragraphs : quotes).slice(0, max)
+function recordHeading(title: string, state: ReleaseScanState): void {
+  flushScanBuffers(state)
+  state.inAlert = false
+  state.skipped = SKIPPED_SECTION.test(title)
+
+  if (state.highlightsState === 'active') {
+    state.highlightsState = 'done'
+  } else if (state.highlightsState === 'none' && HIGHLIGHTS_RE.test(title)) {
+    state.highlightsState = 'active'
+  }
+}
+
+function recordBullet(raw: string, state: ReleaseScanState, max: number): void {
+  flushScanBuffers(state)
+  state.inAlert = false
+  const text = bulletHeadline(raw)
+
+  if (!text) {
+    return
+  }
+
+  if (state.highlightsState === 'active') {
+    if (state.highlights.length < max) {
+      state.highlights.push(text)
+    }
+  } else if (state.highlightsState === 'none' && !state.skipped && state.bullets.length < max) {
+    state.bullets.push(text)
+  }
+}
+
+function recordQuote(line: string, state: ReleaseScanState): void {
+  flushLines(state.proseBuf, state.paragraphs)
+  state.inAlert = state.inAlert || ALERT_RE.test(line)
+  pushOrFlush(!state.inAlert && !state.skipped ? line.replace(/^>\s*/, '') : '', state.quoteBuf, state.quotes)
+}
+
+function scanReleaseLine(line: string, state: ReleaseScanState, max: number): void {
+  const fence = nextFence(line, state.fence)
+
+  if (fence !== state.fence || state.fence) {
+    if (fence && !state.fence) {
+      flushScanBuffers(state)
+      state.inAlert = false
+    }
+
+    state.fence = fence
+
+    return
+  }
+
+  const heading = HEADING_RE.exec(line)
+
+  if (heading) {
+    recordHeading(heading[1], state)
+
+    return
+  }
+
+  const bullet = BULLET_RE.exec(line)
+
+  if (bullet) {
+    recordBullet(bullet[1], state, max)
+
+    return
+  }
+
+  if (line.startsWith('>')) {
+    recordQuote(line, state)
+
+    return
+  }
+
+  state.inAlert = false
+  flushLines(state.quoteBuf, state.quotes)
+  pushOrFlush(state.skipped || BOUNDARY_RE.test(line) ? '' : line, state.proseBuf, state.paragraphs)
 }
 
 /** Up to five headlines: Highlights bullets, else bullets across change sections, else prose. */
 export function extractReleaseHighlights(body: string, max = MAX_ITEMS): string[] {
-  const lines = body.split(/\r?\n/)
-  const start = lines.findIndex(line => /^#{1,6}\s.*highlights/i.test(line))
-  const items: string[] = []
-  let skipped = false
+  if (max <= 0) {
+    return []
+  }
 
-  for (const line of start >= 0 ? lines.slice(start + 1) : lines) {
-    const heading = HEADING_RE.exec(line)
+  const state = createScanState()
 
-    if (heading) {
-      if (start >= 0) {
-        break
-      }
+  for (const line of body.split(/\r?\n/)) {
+    scanReleaseLine(line, state, max)
 
-      skipped = SKIPPED_SECTION.test(heading[1])
-
-      continue
-    }
-
-    const bullet = skipped ? null : /^[-*]\s+(.+)$/.exec(line)
-
-    if (!bullet) {
-      continue
-    }
-
-    const text = bulletHeadline(bullet[1])
-
-    if (text && items.push(text) >= max) {
+    if (state.highlights.length >= max) {
       break
     }
   }
 
-  return items.length > 0 ? items : extractReleaseParagraphs(lines, max)
+  flushScanBuffers(state)
+
+  if (state.highlightsState !== 'none' && state.highlights.length > 0) {
+    return state.highlights.slice(0, max)
+  }
+
+  if (state.highlightsState === 'none' && state.bullets.length > 0) {
+    return state.bullets.slice(0, max)
+  }
+
+  return (state.paragraphs.length > 0 ? state.paragraphs : state.quotes).slice(0, max)
 }
 
 /**

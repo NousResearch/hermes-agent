@@ -54,7 +54,9 @@ describe('groupPortalBranches', () => {
     const cluster = clusters.find(c => c.parent.id === 'root')!
 
     expect(cluster.parent.id).toBe('root')
-    expect(cluster.branches.map(b => [b.id, cluster.nesting.get(b.id)?.depth, cluster.nesting.get(b.id)?.parent.id])).toEqual([
+    expect(
+      cluster.branches.map(b => [b.id, cluster.nesting.get(b.id)?.depth, cluster.nesting.get(b.id)?.parent.id])
+    ).toEqual([
       ['budget', 1, 'root'],
       ['packing', 1, 'root'],
       ['carry-on', 2, 'packing']
@@ -165,7 +167,13 @@ describe('branchDisplayTitle', () => {
         rowId: 14,
         timestamp: 301
       },
-      { id: 'u2', parts: [{ text: 'First new prompt after tool parent', type: 'text' }], role: 'user', rowId: 15, timestamp: 302 }
+      {
+        id: 'u2',
+        parts: [{ text: 'First new prompt after tool parent', type: 'text' }],
+        role: 'user',
+        rowId: 15,
+        timestamp: 302
+      }
     ]
     const seededAfterTools = makeBranch('b4', 'parent', {
       fork_after_row_id: 14,

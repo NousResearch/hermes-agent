@@ -2187,7 +2187,13 @@ export function openSessionTile(
   // Portal puts the workspace chat and its tiles on ONE canvas, so a Bot Chat MAIN already
   // shows must front its pane instead of opening beside it as a second copy (except an unscoped
   // anchored workspace drop, where session-drag vacates main once the destination tile exists).
-  if (portalMainCopyIsOpen(aliases, tileOfLineage, { anchor, rememberedBot: Boolean(rememberedBotScope), storedSessionId })) {
+  if (
+    portalMainCopyIsOpen(aliases, tileOfLineage, {
+      anchor,
+      rememberedBot: Boolean(rememberedBotScope),
+      storedSessionId
+    })
+  ) {
     frontMainIfSelected(storedSessionId)
 
     return
@@ -2293,10 +2299,7 @@ export function focusOpenSession(
   // sidebar highlight come home. Portal shares the workspace chat and its tiles on ONE canvas,
   // so a Bot Chat MAIN shows is open too — fronting it stops a second copy from opening.
   // Classic never claims main for Bot scopes: there a Bot tab must stay mintable.
-  if (
-    (workspaceScope.workspaceMode === 'sessions' || $portalShell.get()) &&
-    frontMainIfSelected(storedSessionId)
-  ) {
+  if ((workspaceScope.workspaceMode === 'sessions' || $portalShell.get()) && frontMainIfSelected(storedSessionId)) {
     return 'main'
   }
 

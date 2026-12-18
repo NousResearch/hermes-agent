@@ -99,6 +99,36 @@ function planListLayout(
 }
 
 // health: allow CC -- usage-window plans: multiplier/Free chips, section titles and dimmed rows (layout in planListLayout); this component was over target on main
+/** Before the pick: what moving to the cursor's model re-reads uncached. A read of the last
+ *  `session.usage` frame and the loaded catalog; nothing when the size is stale or the model current. */
+function SwitchEstimateLine({
+  currentModel,
+  model,
+  provider,
+  t
+}: {
+  currentModel: string
+  model: string | undefined
+  provider: ModelOptionProvider | undefined
+  t: Theme
+}) {
+  const M = useT().pickers.model
+  const tokens = measuredSwitchPrefix(useStore($uiState).usage, currentModel)
+
+  if (tokens === null || !model || model === currentModel) {
+    return null
+  }
+
+  const price = provider?.pricing?.[model]
+  const cost = formatSwitchUsd(switchRewriteUsd(tokens, price?.input, Boolean(price?.free)))
+
+  return (
+    <Text color={t.color.muted} wrap="truncate-end">
+      {M.modelStage.switchRereads(tokens.toLocaleString('en-US'), model, cost ? ` (${cost})` : '')}
+    </Text>
+  )
+}
+
 export function ModelPicker({
   allowPersistGlobal = true,
   gw,
@@ -111,7 +141,6 @@ export function ModelPicker({
 }: ModelPickerProps) {
   const [providers, setProviders] = useState<ModelOptionProvider[]>([])
   const [currentModel, setCurrentModel] = useState('')
-  const usage = useStore($uiState).usage
   const [persistGlobal, setPersistGlobal] = useState(false)
   const [providerIdx, setProviderIdx] = useState(0)
   const [modelIdx, setModelIdx] = useState(0)
@@ -809,21 +838,6 @@ export function ModelPicker({
 
   const { items, offset } = windowItems(models, modelIdx, visibleModels)
   const noModelMatches = filtering && models.length === 0
-  // Before the pick: what moving the cursor's model would re-read uncached (a read of the last usage, no request).
-  const switchTokens = measuredSwitchPrefix(usage, currentModel)
-  const switchModel = models[modelIdx]
-  const switchPrice = switchModel ? provider?.pricing?.[switchModel] : undefined
-
-  const switchLine =
-    switchTokens !== null && switchModel && switchModel !== currentModel
-      ? M.modelStage.switchRereads(
-          switchTokens.toLocaleString('en-US'),
-          switchModel,
-          (cost => (cost ? ` (${cost})` : ''))(
-            formatSwitchUsd(switchRewriteUsd(switchTokens, switchPrice?.input, Boolean(switchPrice?.free)))
-          )
-        )
-      : ''
   let sectionLines = 0
 
   return (
@@ -835,11 +849,7 @@ export function ModelPicker({
       <Text color={t.color.muted} wrap="truncate-end">
         {M.modelStage.subtitle(filteredProviderRows[providerIdx]?.name || M.modelStage.unknownProvider)}
       </Text>
-      {switchLine ? (
-        <Text color={t.color.muted} wrap="truncate-end">
-          {switchLine}
-        </Text>
-      ) : null}
+      <SwitchEstimateLine currentModel={currentModel} model={models[modelIdx]} provider={provider} t={t} />
       <Text color={filter ? t.color.accent : t.color.muted} wrap="truncate-end">
         {filter ? `${C.filter(filter)}▎` : M.provider.filterHint}
       </Text>

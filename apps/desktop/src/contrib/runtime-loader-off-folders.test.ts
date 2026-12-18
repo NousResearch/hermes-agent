@@ -197,8 +197,11 @@ describe('disk plugins that are off', () => {
     const read = readFileText.getMockImplementation()!
     readFileText.mockImplementation(async file => {
       if (file.endsWith('/quick/plugin.js')) {
+        const result = await read(file)
         reading()
         await held
+
+        return result
       }
 
       return read(file)

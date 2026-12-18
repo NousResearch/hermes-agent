@@ -210,7 +210,11 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                         max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
                         call_start=call_start, where="sandbox",
                     ) if _rpc_token_ok(request, rpc_token) else tool_error("Unauthorized RPC request")
-                conn.sendall((resp + "\n").encode())
+                # Tool results may contain surrogateescaped filesystem text.
+                # JSON can represent lone surrogates as ``\\uXXXX`` escapes;
+                # escaping them at the byte boundary keeps this persistent
+                # RPC server alive without discarding the returned value.
+                conn.sendall((resp + "\n").encode("utf-8", errors="backslashreplace"))
     except TimeoutError:
         logger.debug("RPC listener socket timeout")
     except OSError as e:
@@ -272,6 +276,10 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 )
                 # Atomic (tmp + rename) and owner-only; results carry tool output
                 # on a shared-host backend.
+                # Lone surrogates (surrogateescaped text) become JSON \\uXXXX
+                # escapes; a strict encode would leave the request in place and
+                # replay the tool call every poll cycle.
+                tool_result = tool_result.encode("utf-8", "backslashreplace").decode("utf-8")
                 _remote_write(env, f"{rpc_dir}/res_{seq:06d}", tool_result,
                               atomic=True, timeout=60)
                 env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)

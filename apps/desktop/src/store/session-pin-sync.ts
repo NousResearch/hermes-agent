@@ -342,6 +342,62 @@ function writePin(id: string, pinned: boolean, profile?: null | string, connecti
 }
 
 /**
+ * Remember that this pass accepted `row`'s unpin, so the Portal copies still
+ * saying `pinned: true` can be cleared once the loop is done. A row we held is
+ * the server's answer once both fences passed; one that confirmed (or outlived)
+ * a write guard is equally final. Rows we painted ourselves carry our intent,
+ * not the server's, and a row with no local hold and no guard settles nothing.
+ */
+function recordAcceptedUnpin(
+  unpinned: Map<string, string>,
+  pinId: string,
+  row: SessionInfo,
+  heldLocally: boolean,
+  guard: { at: number; value: boolean } | undefined
+): void {
+  if (row.pinned || isOptimisticRow(row) || (!heldLocally && !guard)) {
+    return
+  }
+
+  unpinned.set(pinId, normalizeProfileKey(row.profile))
+}
+
+/**
+ * Clear `pinned: true` from every Portal copy of an unpin this pass accepted.
+ *
+ * The caches outlive a list page: once recents rolls the row off (it is no
+ * longer a survivor `mergeSessionPage` keeps), a stale copy here is the only
+ * row left and the very next pass adopts its pin right back. This is a repaint,
+ * not a write — the server already holds `false` — and the callback hands back
+ * its input when nothing matched, so no unrelated pass republishes a slice.
+ */
+function carryAcceptedUnpins(unpinned: ReadonlyMap<string, string>): void {
+  if (!unpinned.size) {
+    return
+  }
+
+  patchPortalSessionRows((rows, owner) => {
+    let changed = false
+
+    const next = rows.map(row => {
+      if (
+        !row.pinned ||
+        unpinned.get(sessionPinId(row)) !== normalizeProfileKey(row.profile?.trim() || owner.profile) ||
+        !ownedByPinScope(row, owner.connectionId)
+      ) {
+        return row
+      }
+
+      changed = true
+
+      return { ...row, pinned: false }
+    })
+
+    return changed ? next : rows
+  })
+}
+
+/**
  * Adopt the server's pin state for every row in the current page.
  *
  * Runs after the push pass so local intent is already fenced (`pending` /
@@ -352,6 +408,13 @@ function writePin(id: string, pinned: boolean, profile?: null | string, connecti
  */
 function pullRemotePins(): void {
   const local = new Set($pinnedSessionIds.get())
+  // Unpins this pass accepted, pin id -> the profile that owns the row. A chat
+  // recents just confirmed unpinned can still have a `pinned: true` copy in a
+  // Portal cache, and the caches outlive a page: once recents rolls the row off
+  // (`mergeSessionPage` keeps only working/pinned ids), that copy is the only
+  // row left and the next pass would adopt the pin right back. Clear the cached
+  // copies below without a PATCH — the server already holds `false`.
+  const unpinned = new Map<string, string>()
 
   for (const row of rowsByPinId(loadedSessionRows()).values()) {
     // A backend without the flag has no opinion; never act on `undefined`.
@@ -396,6 +459,8 @@ function pullRemotePins(): void {
       continue
     }
 
+    recordAcceptedUnpin(unpinned, pinId, row, heldLocally, guard)
+
     if (row.pinned && !heldLocally) {
       // Mark mirrored first: pinSession fires the pin listener synchronously,
       // and the nested reconcile must not see this as a new pin to PATCH.
@@ -409,6 +474,8 @@ function pullRemotePins(): void {
       unpinSession(local.has(pinId) ? pinId : row.id)
     }
   }
+
+  carryAcceptedUnpins(unpinned)
 }
 
 // Re-entrancy guard: reconcile() is subscribed to every loaded-session slice

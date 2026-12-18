@@ -25,6 +25,7 @@ import {
   $messagingSessions,
   $sessions,
   applySessionTitle,
+  mergeSessionPage,
   setConnection,
   touchSessionActivity
 } from '@/store/session'
@@ -1035,5 +1036,53 @@ describe('Portal session caches', () => {
     expect(patch).not.toHaveBeenCalled()
     expect($portalProjectSessions.get()['["gateway-b","research"]::project'].sessions?.[0].pinned).toBe(false)
     expect($portalNonExplicitShelfSessions.get()['[null,"research"]'][0].pinned).toBe(true)
+  })
+
+  it.each(['remote', 'confirmed local'])('keeps a %s unpin when the row leaves recents', async source => {
+    // A pinned chat the Portal shelf caches: the pull adopts the pin from recents.
+    const cached = row('falls-off', { pinned: true, profile: 'research' })
+    $sessions.set([cached])
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['falls-off'])
+
+    if (source === 'remote') {
+      // The shelf caches the pinned chat, then recents reports a remote unpin.
+      $portalNonExplicitShelfSessions.set({ '["local","research"]': [cached] })
+      await flush()
+      $sessions.set([row('falls-off', { pinned: false, profile: 'research' })])
+      await flush()
+      // Adopting the unpin is not a write: the server already holds `false`.
+      expect(patch).not.toHaveBeenCalled()
+    } else {
+      // Unpinning here paints the rows loaded now. A shelf read issued before
+      // the write lands afterwards carrying the stale flag; the write guard
+      // fences it until a real page confirms the value this window wrote.
+      unpinSession('falls-off')
+      await flush()
+      expect(patch).toHaveBeenCalledWith('falls-off', false, 'research')
+      $portalNonExplicitShelfSessions.set({ '["local","research"]': [cached] })
+      await flush()
+      expect($portalNonExplicitShelfSessions.get()['["local","research"]'][0].pinned).toBe(true)
+      $sessions.set([row('falls-off', { pinned: false, profile: 'research' })])
+      await flush()
+    }
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    // The accepted unpin is carried onto the shelf copy while that copy is
+    // still identifiable as the row recents just confirmed.
+    expect($portalNonExplicitShelfSessions.get()['["local","research"]'][0].pinned).toBe(false)
+
+    const calls = patch.mock.calls.length
+    // The next recents page omits the chat. With the pin gone it is no
+    // survivor, so `$sessions` drops it and the shelf copy is the only row
+    // left to reconcile — a stale `pinned: true` here puts the chat back.
+    $sessions.set(mergeSessionPage($sessions.get(), [], $pinnedSessionIds.get()))
+    await flush()
+
+    expect($sessions.get()).toEqual([])
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect($portalNonExplicitShelfSessions.get()['["local","research"]'][0].pinned).toBe(false)
+    // Clearing the cached copy is a repaint, never another PATCH.
+    expect(patch.mock.calls.length).toBe(calls)
   })
 })

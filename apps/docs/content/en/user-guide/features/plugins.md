@@ -506,7 +506,10 @@ catalog cannot be downloaded (offline, or slower than its 60-second download
 budget) and the catalog shipped with your Hermes is older than the install, the
 update is reported as unknown and nothing changes. New Python dependencies
 are never installed unattended either: that update waits for
-`hermes plugins update <name>` in a terminal. While `hermes update` has
+`hermes plugins update <name>` in a terminal. The same goes for an update that
+turns on a plugin you have not enabled (its new version declares
+`kind: model-provider`, which loads without a `plugins.enabled` entry): in a
+terminal the update asks first, and unattended it is not applied. While `hermes update` has
 replaced the code under a running gateway, the gateway waits for its restart
 before applying plugin updates. It runs on the gateway's housekeeping thread, so it
 never delays starting a session, and an offline check costs one warning.

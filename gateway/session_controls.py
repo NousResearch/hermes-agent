@@ -431,6 +431,9 @@ class AuthorityConnection:
             unknown_method_message,
         )
         contract = CANONICAL_METHODS.get(method)
+        if method == 'session.create' and isinstance(params.get('source'), str):
+            from gateway.session_policy import CREATE_SOURCE_ALIASES
+            params = {**params, 'source': CREATE_SOURCE_ALIASES.get(params['source'], params['source'])}
         if contract is not None and (problems := canonical_param_problems(contract, params)):
             # The declared wire contract (``tui_gateway/contracts/canonical.py``) is the closed
             # key set: an unknown or missing key never reaches the handler.
@@ -585,6 +588,9 @@ class AuthorityConnection:
     async def create(self, ref, params):
         from gateway.session_local_title import validate_title
         title = validate_title(params.pop('title')) if 'title' in params else None
+        # The client's terminal width (typed by the contract) is ignored as session.resume ignores it: it is
+        # never part of the frozen launch request (#143653: the Hermes-Relay app sends it on every create).
+        params.pop('cols', None)
         if title is None:
             return await self._create(params, None)
         # ``-c <title> --create-if-missing``: resolve -> create -> title is one owner step per
@@ -1052,7 +1058,7 @@ class AuthorityConnection:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
-                                   'display_kind', 'title_preview',
+                                   'display_kind', 'title_preview', 'reply_to',
                                    'turn_author', 'api_text', 'model_override', 'clarify_batch'}
         if forbidden:
             raise AuthorityRefusal('invalid_params')

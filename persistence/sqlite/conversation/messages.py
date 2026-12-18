@@ -32,6 +32,7 @@ from ._store.compression import (
     restore_compression_failure_cooldown_row,
 )
 from ._store.detached_results import append_completion_note, append_delegation_delivery
+from ._store.display_writes import merge_message_display_metadata
 from ._store.identity import _restore_row_identity, _uid_map
 from ._store.messages import (
     _append_messages_in_transaction, _check_transcript_write_guards, _ensure_display_order, _execute_transcript_write,
@@ -508,13 +509,22 @@ class SQLiteMessageRepository:
             return settle_reply_visibility(holder, session_id, message_id, turn_id=turn_id, hidden=hidden)
 
     def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str,
-                                                 display_kind: str,
+                                                 display_kind: Optional[str],
                                                  display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             return set_latest_matching_message_display_kind(holder,
                 session_id, role=role, content=content, display_kind=display_kind,
                 display_metadata=None if display_metadata is None else dict(display_metadata))
+
+    def merge_message_display_metadata(self, session_id: SessionId, message_id: MessageId, *,
+                                       display_kind: Optional[str],
+                                       display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return bool(merge_message_display_metadata(
+                holder, session_id, message_id, display_kind=display_kind,
+                display_metadata=None if display_metadata is None else dict(display_metadata)))
 
     def set_latest_user_api_content(self, session_id: SessionId, content: JsonValue, api_content: str) -> bool:
         holder = self._store.holder()

@@ -2,7 +2,7 @@ import { type AppendMessage, AssistantRuntimeProvider, type ThreadMessage } from
 import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 import type * as React from 'react'
-import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -13,10 +13,11 @@ import { TranscriptWindowProvider } from '@/components/assistant-ui/thread/trans
 import { FreePlanLimitProvider, useFreePlanLimitOwner } from '@/components/assistant-ui/thread/use-free-plan-limit'
 import { Backdrop } from '@/components/Backdrop'
 import { ChatIdentityChip } from '@/components/chat-identity-chip'
+import { ComposerSlot } from '@/components/free-tier/trial-ended'
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { IntroCopy } from '@/components/onboarding/first-run/intro-copy'
 import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
-import { $hoveredTreeGroup, $sessionTileDragging, $sessionTileEdgeHover } from '@/components/pane-shell/tree/store'
+import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { PromptOverlays } from '@/components/prompt-overlays'
 import { type HermesGateway, type ResolvedOwner } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -55,7 +56,12 @@ import { primaryRouteSelectedSessionId, routeSessionId } from '../routes'
 
 import { ChatDropOverlay } from './chat-drop-overlay'
 import { ChatHeader } from './chat-header'
-import { dropOverlayKind, useShowChatBar } from './chat-surface-state'
+import {
+  composerAcceptsDrops,
+  composerShowsEmpty,
+  useDropOverlayKind,
+  useShowChatBar
+} from './chat-surface-state'
 import { ChatSwitchIndicator } from './chat-switch-indicator'
 import { ChatBar, ChatBarFallback } from './composer'
 import { ComposerHeartField } from './composer/chat-bar-parts'
@@ -67,6 +73,8 @@ import {
   useComposerSurfaceId
 } from './composer/scope'
 import { useSwitchSendTarget } from './composer/send-target-hint'
+import { whenWritable, writableActions } from './free-tier-composer'
+import { useFreeTierChatSurface } from './free-tier-surface'
 import { useHistoryWindow } from './history-window'
 import { type DroppedFile } from './hooks/use-composer-actions'
 import { useComposerScopeMigration } from './hooks/use-composer-scope-migration'
@@ -74,11 +82,12 @@ import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
 import { useChatLanding, useClassicIntro, useComposerLanding } from './landing'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
-import { isRouteSessionMismatch, routeOwnerForPrimarySession } from './route-session-state'
+import { isRouteSessionMismatch } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { useSessionView } from './session-view'
 import { routedSessionIsLoading, threadLoadingState } from './thread-loading'
+import { transcriptAccess } from './transcript-access'
 import {
   backfillOlderTranscriptPage,
   mergeOlderTranscriptPage,
@@ -135,12 +144,22 @@ interface ChatRuntimeBoundaryProps {
   onThreadMessagesChange: (messages: readonly ThreadMessage[]) => void
   /** The owner the primary route names for the chat it mounts (absent: unknown). */
   routeOwner?: null | { connectionId: string; profile: string }
+  /** A free-tier limit card owns this chat's composer: the transcript must not accept writes. */
+  readOnly?: boolean
   /** Route points at an unloaded session — render empty until resume swaps in
    *  the new transcript, so the previous session's messages don't linger. */
   suppressMessages: boolean
+  /** The durable chat key the composer/thread render under (queue scope). */
+  sessionKey?: null | string
 }
 
 const NO_MESSAGES: ChatMessage[] = []
+/** The chat key a composer and its transcript file presentation state under: the
+ *  durable queue scope when the route has one, else the live runtime id. */
+function composerSessionKey(queueKey: null | string | undefined, runtimeId: null | string): null | string {
+  return queueKey ?? runtimeId
+}
+
 
 /**
  * The view's $messages, live only while this surface is the VISIBLE tab.
@@ -209,6 +228,8 @@ export function ChatRuntimeBoundary({
   onReload,
   onThreadMessagesChange,
   routeOwner,
+  readOnly = false,
+  sessionKey,
   suppressMessages
 }: ChatRuntimeBoundaryProps) {
   const view = useSessionView()
@@ -238,10 +259,14 @@ export function ChatRuntimeBoundary({
   // agent. Publish that chat's owner as a matched pair for naming and voice
   // playback; a tile's scope already names its owner and is kept as is.
   const parentScope = useComposerScope()
-  const composerScope = useChatAgentScope(storedId, parentScope, {
+  const chatScope = useChatAgentScope(storedId, parentScope, {
     connectionId: ownerConnection,
     profile: ownerProfile
   })
+  const composerScope = useMemo(
+    () => (sessionKey ? { ...chatScope, sessionKey } : chatScope),
+    [chatScope, sessionKey]
+  )
 
   const history = useHistoryWindow({
     scopeKey: JSON.stringify([runtimeId, storedId, tailProfile, connectionId, activeProfile, suppressMessages]),
@@ -392,6 +417,7 @@ export function ChatRuntimeBoundary({
   const { revealNewer, revealRow, returnToLatest } = history
   const historicalMessages = history.page?.messages
 
+  const access = transcriptAccess(isHistorical, readOnly, busy)
   const transcriptWindow = useMemo(
     () => ({
       olderAvailable,
@@ -419,9 +445,9 @@ export function ChatRuntimeBoundary({
 
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
     messageRepository: runtimeMessageRepository,
-    isRunning: !isHistorical && busy,
-    isDisabled: isHistorical,
-    setMessages: isHistorical ? undefined : onThreadMessagesChange,
+    isRunning: access.running,
+    isDisabled: access.disabled,
+    setMessages: whenWritable(!access.disabled, onThreadMessagesChange),
     onNew: async () => {
       // Submission is handled explicitly by ChatBar.
       // Keeping this no-op avoids duplicate prompt.submit calls.
@@ -435,9 +461,9 @@ export function ChatRuntimeBoundary({
     // already resolves its target against the live session store
     // (use-prompt-actions), never the display page, so the edit is correct;
     // sending one rewinds the live transcript and drops the page.
-    onEdit,
+    onEdit: whenWritable(!readOnly, onEdit),
     onCancel: isHistorical ? undefined : async () => onCancel(),
-    onReload: isHistorical ? undefined : onReload
+    onReload: whenWritable(!access.disabled, onReload)
   })
 
   return (
@@ -510,7 +536,6 @@ const ChatViewContent = memo(function ChatViewContent({
   const isPrimary = view.kind === 'primary'
   const { classicPrimary, guideStarted, introHoldsThread } = useClassicIntro(isPrimary)
   const activeSessionId = useStore(view.$runtimeId)
-
   const transcriptStoredSessionId = useStoreSelector($sessionStates, states =>
     activeSessionId ? (states[activeSessionId]?.storedSessionId ?? null) : null
   )
@@ -576,7 +601,7 @@ const ChatViewContent = memo(function ChatViewContent({
 
   // When the tip row arrives after compression, migrate any tip-keyed stash onto
   // the durable lineage key before the composer remounts onto that key.
-  useComposerScopeMigration(selectedSessionId, queueSessionKey, sessions)
+  useComposerScopeMigration(selectedSessionId, queueSessionKey, sessions, activeSessionId)
 
   // Transcript-side stops (the streaming message's hover Stop, the runtime's
   // cancel) are explicit halts, same as the composer's Stop button: park any
@@ -653,9 +678,13 @@ const ChatViewContent = memo(function ChatViewContent({
     routedSessionView: isRoutedSessionView
   })
 
+  const chatOwner = useFreeTierChatSurface(isPrimary, selectedSessionId, composerScope.connectionId)
+  const { ownerConnectionId, readOnly: readOnlyByFreeTier, routeOwner, writable } = chatOwner
+  const composerEmpty = composerShowsEmpty(messagesEmpty, routedHasHistory, loadingSession)
   const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser)
 
   const showChatBar = useShowChatBar({ resumeExhausted })
+  const awaitingInput = useStore(composerScope.$awaitingInput)
 
   const threadKey = selectedSessionId || activeSessionId || (isRoutedSessionView ? location.pathname : 'new')
 
@@ -676,17 +705,13 @@ const ChatViewContent = memo(function ChatViewContent({
 
   const { dragKind, dropHandlers } = useConversationFileDrop({
     cwd: currentCwd,
-    enabled: showChatBar,
+    enabled: composerAcceptsDrops(showChatBar, readOnlyByFreeTier),
     onAttachDroppedItems,
     target: composerScope.target
   })
 
-  // Edges and tab strips own the drag visual. Subscribe to the derived booleans,
-  // not every pointer crossing in `$dropHint`: this renders the entire tile.
-  const sessionDragging = useStore($sessionTileDragging)
-  const sessionEdgeHover = useStore($sessionTileEdgeHover)
-
-  const overlayKind = dropOverlayKind(dragKind, sessionDragging, sessionEdgeHover)
+  // Edges and tab strips own the drag visual, so a surface subscribes only inside its hook.
+  const overlayKind = useDropOverlayKind(dragKind)
 
   return (
     <div
@@ -735,7 +760,9 @@ const ChatViewContent = memo(function ChatViewContent({
         onEdit={onEdit}
         onReload={onReload}
         onThreadMessagesChange={onThreadMessagesChange}
-        routeOwner={routeOwnerForPrimarySession(isPrimary, selectedSessionId, location)}
+        readOnly={readOnlyByFreeTier}
+        routeOwner={routeOwner}
+        sessionKey={composerSessionKey(queueSessionKey, activeSessionId)}
         suppressMessages={routeSessionMismatch}
       >
         <div
@@ -750,10 +777,9 @@ const ChatViewContent = memo(function ChatViewContent({
             gateway={gateway}
             intro={landing.intro}
             loading={threadLoading}
-            onBranchInNewChat={onBranchInNewChat}
+            {...writableActions(writable, { onBranchInNewChat, onRestoreToMessage, onRetryFailedTurn: onReload })}
             onCancel={haltRun}
             onDismissError={onDismissError}
-            onRestoreToMessage={onRestoreToMessage} onRetryFailedTurn={onReload}
             scrollProfile={modelOptionsProfile || activeGatewayProfile}
             sessionId={activeSessionId}
             sessionKey={threadKey}
@@ -769,14 +795,13 @@ const ChatViewContent = memo(function ChatViewContent({
               target; the link overlay shows only for the center region. */}
           <ChatDropOverlay kind={overlayKind} />
         </div>
-        {/* Docked composers overlay their pane; the shared float escapes pane
-            clipping through a stable portal host without remounting its editor. */}
+        {/* The slot is the surface's own child, so a trial-ended notice is never clipped off-screen with the popped-out dock. */}
         {showChatBar && (
-          <FloatingComposerSurface
-            overlay={{ busy, focused: surfaceFocused, landing: landing.centered, sessionId: activeSessionId }}
-            suppressOverlay={routeSessionMismatch}
-          >
-            <Suspense fallback={<ChatBarFallback />}>
+          <ComposerSlot awaitingInput={awaitingInput} busy={busy} empty={composerEmpty} fallback={<ChatBarFallback />} focused={surfaceFocused} onCancel={haltRun} ownerConnectionId={ownerConnectionId}>
+            <FloatingComposerSurface
+              overlay={{ busy, focused: surfaceFocused, landing: landing.centered, sessionId: activeSessionId }}
+              suppressOverlay={routeSessionMismatch}
+            >
               <ChatBar
                 busy={busy}
                 cwd={currentCwd}
@@ -809,8 +834,8 @@ const ChatViewContent = memo(function ChatViewContent({
                 sessionLoading={loadingSession}
                 state={chatBarState}
               />
-            </Suspense>
-          </FloatingComposerSurface>
+            </FloatingComposerSurface>
+          </ComposerSlot>
         )}
       </ChatRuntimeBoundary>
     </div>

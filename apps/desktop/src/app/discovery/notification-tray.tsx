@@ -9,6 +9,11 @@ import { Codicon } from '@/components/ui/codicon'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
+import {
+  $pendingTrayNoticeExperiment,
+  clearFailedFreeTierNoticeExperiments,
+  evaluateFreeTierNoticeExperiments
+} from '@/store/free-tier-notices'
 import { $globalNavEffectiveWidth, globalNavProgress } from '@/store/global-nav'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
 
@@ -42,6 +47,30 @@ export function NotificationBell() {
   const [newOnOpen, setNewOnOpen] = useState(NOTHING_UNSEEN)
   const collisionPadding = useRailMenuCollisionPadding()
   useEffect(() => setOpen(false), [pathname, search])
+  const pendingTrayExperiment = useStore($pendingTrayNoticeExperiment)
+  useEffect(() => {
+    if (open && pendingTrayExperiment) {
+      void evaluateFreeTierNoticeExperiments('tray')
+    }
+  }, [open, pendingTrayExperiment])
+  // Gated tray notices can resolve while the popover is already open: mark them seen
+  // and keep their "New" badge visible until the popover closes.
+  useEffect(() => {
+    if (!open || unseen.size === 0) {
+      return
+    }
+
+    setNewOnOpen(prev => {
+      const merged = new Set(prev)
+
+      for (const id of unseen) {
+        merged.add(id)
+      }
+
+      return merged
+    })
+    notificationTray.markAllSeen()
+  }, [open, unseen])
   // A card that takes the person elsewhere (the splash, an update) keeps focus there on close.
   const handedOff = useRef(false)
   const trayRef = useRef<HTMLDivElement>(null)
@@ -53,13 +82,13 @@ export function NotificationBell() {
 
   const onOpenChange = (next: boolean) => {
     if (next) {
+      clearFailedFreeTierNoticeExperiments()
       setNewOnOpen(notificationTray.$unseen.get())
       notificationTray.markAllSeen()
     }
 
     setOpen(next)
   }
-
   // The row leaves with its ×, which held focus: the tray takes it, so the keyboard stays inside.
   const clearItem = (id: string) => {
     notificationTray.clear(id)

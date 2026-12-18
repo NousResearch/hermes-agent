@@ -388,7 +388,8 @@ def _credential_bundle(model, provider, base_url, api_key, api_mode, request_ove
         "request_overrides": request_overrides, **extra,
     }
 
-def _direct_endpoint_credentials(v: dict, explicit_request_overrides, parent_base_url: str = "") -> dict:
+def _direct_endpoint_credentials(v: dict, explicit_request_overrides, parent_base_url: str = "",
+                                 parent_model: Optional[str] = None) -> dict:
     """``delegation.base_url`` branch: provider/api_mode from URL heuristics. Without ``api_key`` the parent's key is
     inherited only on the parent's own origin; any other origin resolves its own key."""
     # Shared URL-based api_mode detector so Anthropic-compatible direct endpoints (/anthropic suffix: Azure AI
@@ -430,7 +431,8 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides, parent_bas
         # use there (custom_providers entry, host-gated env key, the built-in provider's own credential).
         from hermes_cli.runtime_provider import resolve_runtime_provider  # health: allow PLC0415 -- model_tools imports this module; a top-level import adds ~150 ms
         try:
-            runtime = resolve_runtime_provider(requested=provider, explicit_base_url=v["base_url"])
+            runtime = resolve_runtime_provider(requested=provider, explicit_base_url=v["base_url"],
+                                               target_model=v["model"] or parent_model)
             api_key = runtime.get("api_key") or ""
         except Exception as exc:
             raise ValueError(f"Cannot resolve a key for delegation.base_url ({v['base_url']}): {exc}. "
@@ -526,7 +528,8 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
                 named["api_mode"] = values["api_mode"]
             return named
         parent_base_url = _inherit_parent_endpoint(parent_agent, getattr(parent_agent, "base_url", None), None)[0]
-        return _direct_endpoint_credentials(values, explicit_request_overrides, parent_base_url or "")
+        return _direct_endpoint_credentials(values, explicit_request_overrides, parent_base_url or "",
+                                            getattr(parent_agent, "model", None))
     if not values["provider"]:
         # Pure inherit; explicit request_overrides still merge OVER the parent's.
         return _credential_bundle(

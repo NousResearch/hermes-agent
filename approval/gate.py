@@ -1733,11 +1733,16 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     if model_result is not None:
         return model_result
 
-    def ask(keys: list[str], description: str, *, model_reason: str = "") -> dict:
+    def ask(keys: list[str], description: str, *, by_model: bool = False,
+             model_reason: str = "") -> dict:
         """One combined prompt; a session/always answer persists every key in it.
 
-        *model_reason* is the decision model's log-only opinion: it travels beside *description* so the
-        guardian LLM is prompted from the pattern description alone, as without the model."""
+        ``by_model``: the decision model asked for this person, so the guardian LLM is skipped; a
+        model-forced prompt reaches a human, never an LLM approving in place of one.
+
+        *model_reason* is the decision model's opinion: it travels beside *description*, so when the
+        guardian LLM does run it is prompted from the pattern description alone, as without the
+        model, and the reason reaches the text only a person reads."""
         from tools.user_device.binding import current_machine_id  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
         if machine_id := current_machine_id():
             description = f"[machine: {machine_id}] {description}"
@@ -1749,7 +1754,8 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
             # Key on the finding too (as _approval_scope does), so a detection-budget trip on a command the
             # hardline scan finished still reaches a human.
             is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
-            smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
+            smart=(not by_model and approval_mode == "smart" and not unread
+                   and _SCAN_INCOMPLETE_DESCRIPTION not in keys),
             model_reason=model_reason,
         )
 
@@ -1759,9 +1765,11 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         if findings:
             keys = [key for key, _ in findings]
             description = "; ".join(text for _, text in findings)
-            return ask(keys, f"{description}; {model_reason}" if model_reason else description)
+            return ask(keys, f"{description}; {model_reason}" if model_reason else description,
+                       by_model=True)
         if _approval_scope(session_key, "decision_model") is None:
-            return ask(["decision_model"], model_reason or "decision model asked for a human")
+            return ask(["decision_model"], model_reason or "decision model asked for a human",
+                        by_model=True)
     if pending is None:
         return _approved_with_provenance(findings, scopes)
     keys, description = pending

@@ -210,6 +210,58 @@ def test_enforce_a_prompt_band_verdict_asks_even_over_a_session_grant(monkeypatc
     assert asks[0]["pattern_key"] == "recursive delete"
     assert asks[0]["pattern_keys"] == ["recursive delete"]
     assert HIGH in asks[0]["description"]
+    # The model forced this prompt: the guardian LLM is skipped, a person answers.
+    assert asks[0]["smart"] is False
+
+
+def _smart_approves(monkeypatch) -> tuple[list, list]:
+    """Smart mode with a guardian that always APPROVEs; record its calls and the human prompts."""
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "smart")
+    verdicts: list = []
+    prompts: list = []
+
+    def fake_verdict(command, description, pattern_key, pattern_keys, session_key):
+        verdicts.append((command, pattern_key))
+        return "approve"
+
+    def fake_prompt(command, description, **kwargs):
+        prompts.append((command, description))
+        return "deny"
+
+    monkeypatch.setattr(gate, "_smart_verdict", fake_verdict)
+    monkeypatch.setattr(gate, "prompt_dangerous_approval", fake_prompt)
+    return verdicts, prompts
+
+
+def test_a_model_forced_prompt_reaches_a_human_not_the_guardian(monkeypatch, tmp_path):
+    _use_config(monkeypatch, _config(enforce=True))
+    _score(monkeypatch, 0.9)
+    _log(monkeypatch, tmp_path)
+    verdicts, prompts = _smart_approves(monkeypatch)
+
+    result = _guards("git push origin main")
+
+    assert result["approved"] is False
+    assert "smart_approved" not in result
+    # The guardian never saw the command; the person was asked.
+    assert verdicts == []
+    assert len(prompts) == 1
+    assert HIGH in prompts[0][1]
+
+
+def test_without_a_model_prompt_the_guardian_still_approves_in_smart_mode(monkeypatch, tmp_path):
+    _use_config(monkeypatch, _config(enforce=True, prompt_band=False))
+    _score(monkeypatch, 0.5)
+    _log(monkeypatch, tmp_path)
+    verdicts, prompts = _smart_approves(monkeypatch)
+
+    result = _guards()
+
+    # A score between the thresholds is no model prompt, so the guardian path is unchanged.
+    assert result["approved"] is True
+    assert result["smart_approved"] is True
+    assert [key for _, key in verdicts] == ["recursive delete"]
+    assert prompts == []
 
 
 def test_an_unflagged_prompt_band_verdict_asks_under_the_model_key(monkeypatch, tmp_path):

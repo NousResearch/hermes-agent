@@ -91,7 +91,7 @@ async def test_tui_context_with_a_live_agent_renders_the_category_table(owner, m
     from agent import context_breakdown
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
-    monkeypatch.setattr(context_breakdown, 'compute_session_context_breakdown', lambda a, m: {
+    monkeypatch.setattr(context_breakdown, 'live_context_breakdown', lambda a, m, *, replay: {
         'categories': [{'id': 'system', 'label': 'System prompt', 'tokens': 3000, 'color': '#fff'}],
         'context_max': 128000, 'context_used': 120, 'context_percent': 0, 'estimated_total': 3000,
         'context_estimated': False, 'context_source': 'provider_usage', 'model': 'fake-model'})

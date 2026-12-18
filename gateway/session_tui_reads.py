@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 from collections import Counter
 from pathlib import Path
@@ -101,8 +102,9 @@ def _context(authority, ref, live, policy, agent, arg) -> str:
     if agent is not None:
         with contextlib.suppress(Exception):
             from agent.context_breakdown import (
-                compute_context_details, compute_session_context_breakdown, render_context_breakdown_lines)
-            payload = compute_session_context_breakdown(agent, _model_history(authority_persistence(authority), stored))
+                compute_context_details, live_context_breakdown, render_context_breakdown_lines)
+            payload = live_context_breakdown(agent, _model_history(authority_persistence(authority), stored),
+                                             replay=_resident_replay(authority, live, agent))
             details = None
             if arg.strip().lower() in {'all', 'full', 'details'}:
                 with contextlib.suppress(Exception):
@@ -166,7 +168,7 @@ async def context_breakdown(connection, ref, params) -> dict:
     from gateway.session_commands import _session_workspace
 
     def build():
-        from agent.context_breakdown import breakdown_replay_route, live_context_breakdown
+        from agent.context_breakdown import live_context_breakdown
         from agent.context_file_sources import context_file_sources_for_agent
         store = authority_persistence(authority)
         with owner_scope(authority), _session_workspace(authority.runner, live.source):
@@ -175,7 +177,7 @@ async def context_breakdown(connection, ref, params) -> dict:
             # can rewrite (session.prompt / session.tools) without moving the transcript.
             row = None if agent is not None else store.sessions.get(tip)
             window, replay = (_idle_context(authority, live, row) if agent is None
-                              else (0, breakdown_replay_route(agent)))
+                              else (0, _resident_replay(authority, live, agent)))
             # A revision probe is two indexed reads; the rebuild walks the whole transcript and the
             # system prompt. Reuse the payload while neither the transcript nor the agent moved.
             key = (id(agent), replay, _agent_context_marks(agent), store.messages.conversation_revision(tip),
@@ -255,11 +257,16 @@ def _idle_context(authority, live, row) -> tuple[int, NativeReplayRoute | None]:
         return 0, None
 
 
+def _resident_replay(authority, live, agent) -> NativeReplayRoute | None:
+    from gateway.session_policy import policy_for_source
+    if getattr(agent, 'api_mode', None) != 'codex_responses':
+        return None
+    policy = policy_for_source(authority.runner, live.source)
+    return _policy_replay(authority, policy, agent)
+
+
 def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeReplayRoute | None:
     """Only reuse a saved Responses transport while it still describes the session's route."""
-    from agent.context_breakdown import breakdown_replay_route
-    from agent.native_compaction import apply_live_compaction_settings
-    from gateway.session_policy import profile_config
     if row is None or not model:
         return None
     runtime = gateway_runtime(row.model_config)
@@ -271,13 +278,23 @@ def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeRep
             or _configured_url(config, provider, launch_url).rstrip('/') != url.rstrip('/')
             or (block.get('api_mode') or runtime.api_mode) != runtime.api_mode):
         return None
-    # Compression is not a followed model section. Local turns refresh it even for a frozen model.
-    if policy.source in ('cli', 'tui', 'gui') and not policy.ignore_user_config:
+    route = SimpleNamespace(provider=provider, base_url=url, model=model, api_mode=runtime.api_mode)
+    return _policy_replay(authority, policy, route, config)
+
+
+def _policy_replay(authority, policy, route, config=None) -> NativeReplayRoute | None:
+    """As on a local turn, refresh compression even when the session froze the model."""
+    from agent.context_breakdown import breakdown_replay_route
+    from agent.native_compaction import apply_live_compaction_settings
+    from gateway.session_policy import profile_config
+    if policy is not None and policy.source in ('cli', 'tui', 'gui') and not policy.ignore_user_config:
         config = policy.read_profile(authority) if policy.follows_profile else profile_config(authority)
-    compression = (config or {}).get('compression', {})
+    if config is None:
+        return breakdown_replay_route(route)
+    compression = config.get('compression', {})
     if not isinstance(compression, dict):
         return None
-    route = SimpleNamespace(provider=provider, base_url=url, model=model, api_mode=runtime.api_mode)
+    route = copy.copy(route)
     apply_live_compaction_settings(route, compression)
     return breakdown_replay_route(route)
 

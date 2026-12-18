@@ -766,11 +766,11 @@ def _scan_quarantined(c: Console, q_path: Path, bundle, meta, identifier: str, m
     result, prov = scan_skill_cached(
         q_path, source=scan_source, source_url=source_url_for_bundle(bundle),
         cache_dir=HUB_DIR / "scan-cache", trust_level=scan_trust)
-    c.print(format_scan_report(result), markup=False)
+    c.print(format_scan_report(result), markup=False, emoji=False)
     c.print(f"[dim]Scan provenance: {'fresh' if prov['fresh'] else 'cached'}; scanner "
-            f"{prov['scanner_version']}; hash {prov['bundle_hash']}[/]")
-    c.print(f"[dim]Source: {prov['source_url']}; scanned {prov['scanned_at']}; "
-            f"rules: {', '.join(prov['rules']) or 'none'}[/]")
+            f"{_display_value(prov['scanner_version'])}; hash {_display_value(prov['bundle_hash'], before_tag=True)}[/]", emoji=False)
+    c.print(f"[dim]Source: {_display_value(prov['source_url'])}; scanned {_display_value(prov['scanned_at'])}; "
+            f"rules: {_display_value(', '.join(map(str, prov['rules'])) or 'none', before_tag=True)}[/]", emoji=False)
     return result
 
 
@@ -801,14 +801,14 @@ def _upstream_repo(bundle) -> Optional[str]:
 
 def _confirm_install(c: Console, bundle, category: str, official: bool) -> bool:
     """Source-appropriate disclaimer panel + `Install '<name>'?` prompt."""
-    files_at = f"Files will be at: [cyan]{display_hermes_home()}/skills/{category + '/' if category else ''}{bundle.name}/[/]"
+    files_at = f"Files will be at: [cyan]{display_hermes_home()}/skills/{_display_value(category) + '/' if category else ''}{_display_value(bundle.name)}/[/]"
     upstream_repo = _upstream_repo(bundle) if official else None
     kind = "upstream" if upstream_repo else "official" if official else "external"
     body, title, style = _INSTALL_PANELS[kind]
-    body = body.replace("{repo}", str(upstream_repo or ""))
+    body = body.replace("{repo}", _display_value(upstream_repo or "", before_tag=True))
     c.print()
-    c.print(Panel(body + files_at, title=title, border_style=style))
-    return _confirm_or_cancel(c, f"[bold]Install '{bundle.name}'?[/]",
+    c.print(Panel(body + files_at, title=title, border_style=style), emoji=False)
+    return _confirm_or_cancel(c, f"[bold]Install '{_display_value(bundle.name)}'?[/]",
                               cancel="[dim]Installation cancelled.[/]\n")
 
 
@@ -964,7 +964,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
             elif _hub_rejected_credentials(sources):
                 attempt["failure_class"] = "auth_rejected"
             return None, "failed", False
-        c.print(f"\n[bold]Fetching:[/] {identifier}")
+        c.print(f"\n[bold]Fetching:[/] {_display_value(identifier)}", emoji=False)
         meta, bundle, _matched_source = _resolve_source_meta_and_bundle(identifier, sources)
     if _matched_source is not None:
         attempt["registry"] = _matched_source.source_id() or "other"
@@ -989,7 +989,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
 
     existing = HubLockFile().get_installed(bundle.name)
     if existing:
-        c.print(f"[yellow]Warning:[/] '{bundle.name}' is already installed at {existing['install_path']}")
+        c.print(f"[yellow]Warning:[/] '{_display_value(bundle.name)}' is already installed at {_display_value(existing['install_path'])}", emoji=False)
         if not (force or reinstall_existing):
             c.print("Use --force to reinstall.\n")
             return bundle, None, None
@@ -1003,7 +1003,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
         _invalid_path(c, bundle, exc)
         attempt["failure_class"] = "invalid_bundle"
         return bundle, failed, False
-    c.print(f"[dim]Quarantined to {q_path.relative_to(q_path.parents[3])}[/]")
+    c.print(f"[dim]Quarantined to {_display_value(q_path.relative_to(q_path.parents[3]), before_tag=True)}[/]", emoji=False)
 
     # Each quarantine is a unique staging dir; drop it on every exit (scan error, Ctrl-C at the
     # prompt) so leftovers don't pile up as "pending review" in ``hermes doctor``.
@@ -1011,7 +1011,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
         result = _scan_quarantined(c, q_path, bundle, meta, identifier, _matched_source)
         allowed, _reason = should_allow_install(result, force=force)
         if not allowed:
-            _install_blocked(c, bundle, _scan_block_message(result, identifier), result.verdict,
+            _install_blocked(c, bundle, _scan_block_message(result, _display_value(identifier)), result.verdict,
                              f"{len(result.findings)}_findings", q_path=q_path, lead="\n", label="Not installed:")
             attempt["failure_class"] = "scan_blocked"
             return bundle, failed, False
@@ -1020,7 +1020,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
         _print_tier1_advisory(q_path, c)
         metadata_lines = _format_extra_metadata_lines(extra_metadata)
         if metadata_lines:
-            c.print(Panel("\n".join(metadata_lines), title="Upstream Metadata", border_style="blue"))
+            c.print(Panel("\n".join(metadata_lines), title="Upstream Metadata", border_style="blue"), emoji=False)
 
         # skip_confirm bypasses the prompt (TUI mode, where input() hangs).
         if not force and not skip_confirm and not _confirm_install(c, bundle, category, official):
@@ -1035,13 +1035,13 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     finally:
         discard_quarantine(q_path)
     from tools.skills_hub import SKILLS_DIR
-    c.print(f"[bold green]Installed:[/] {install_dir.resolve().relative_to(Path(SKILLS_DIR).resolve()).as_posix()}")
-    c.print(f"[dim]Files: {', '.join(bundle.files.keys())}[/]")
+    c.print(f"[bold green]Installed:[/] {_display_value(install_dir.resolve().relative_to(Path(SKILLS_DIR).resolve()).as_posix())}", emoji=False)
+    c.print(f"[dim]Files: {_display_value(', '.join(bundle.files), before_tag=True)}[/]", emoji=False)
     # Unprompted installs never showed the Third-Party panel; print its notice last, so a log view that
     # keeps only the tail (the dashboard's action log) still shows it after a long file list.
     if official and (upstream_repo := _upstream_repo(bundle)) and (force or skip_confirm):
-        c.print(f"[yellow]Third-party content:[/] '{bundle.name}' installs the live default branch of "
-                f"[cyan]https://github.com/{upstream_repo}[/] (not maintained by Nous Research).")
+        c.print(f"[yellow]Third-party content:[/] '{_display_value(bundle.name)}' installs the live default branch of "
+                f"[cyan]https://github.com/{_display_value(upstream_repo, before_tag=True)}[/] (not maintained by Nous Research).", emoji=False)
     c.print()
     _announce_blueprint(c, bundle.name)
     _finish_change(c, invalidate_cache, "Skill will be available", "activate")
@@ -1240,10 +1240,10 @@ def do_audit(name: Optional[str] = None, console: Optional[Console] = None,
     for entry in targets:
         skill_path = SKILLS_DIR / entry["install_path"]
         if not skill_path.exists():
-            c.print(f"[yellow]Warning:[/] {entry['name']} — path missing: {entry['install_path']}")
+            c.print(f"[yellow]Warning:[/] {_display_value(entry['name'])} — path missing: {_display_value(entry['install_path'])}", emoji=False)
             continue
         c.print(format_scan_report(scan_skill(skill_path, source=_untrusted_scan_source(
-            entry.get("identifier", ""), entry.get("source", "")))), markup=False)
+            entry.get("identifier", ""), entry.get("source", "")))), markup=False, emoji=False)
         if deep:
             c.print(format_ast_report(ast_scan_path(skill_path), skill_name=entry["name"]))
         c.print()
@@ -1482,9 +1482,9 @@ def do_publish(skill_path: str, target: str = "github", repo: str = "",
         _print_error(c, "SKILL.md must have a 'description' in frontmatter.")
         return
 
-    c.print(f"[bold]Scanning '{name}' before publish...[/]")
+    c.print(f"[bold]Scanning '{_display_value(name)}' before publish...[/]", emoji=False)
     result = scan_skill(path, source="self")
-    c.print(format_scan_report(result), markup=False)
+    c.print(format_scan_report(result), markup=False, emoji=False)
     if result.verdict == "dangerous":
         c.print("[bold red]Cannot publish a skill with DANGEROUS verdict.[/]\n")
         return
@@ -1500,7 +1500,7 @@ def do_publish(skill_path: str, target: str = "github", repo: str = "",
                             f"Set GITHUB_TOKEN in {display_hermes_home()}/.env "
                             "or run 'gh auth login'.")
             return
-        c.print(f"[bold]Publishing '{name}' to {repo}...[/]")
+        c.print(f"[bold]Publishing '{_display_value(name)}' to {_display_value(repo)}...[/]", emoji=False)
         _report_pair(c, *_github_publish(path, name, repo, auth))
     elif target == "clawhub":
         c.print("[yellow]ClawHub publishing is not yet supported. "

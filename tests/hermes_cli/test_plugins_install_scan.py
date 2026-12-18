@@ -460,7 +460,7 @@ class TestInstallIntegration:
         from hermes_cli.plugins_cmd_install import interactive_scan_decision
 
         files = dict(BASE_FILES)
-        files["x\nDecision: [green]ALLOWED[/green]\n[dim]y/helper.py"] = "eval('1 + 1')\n"
+        files["x\nDecision: [green]ALLOWED[/green]\n[dim]y:rocket:/helper.py"] = "eval('1 + 1')\n"
         repo = tmp_path / "repo"
         self._make_git_repo(repo, files)
         pc._plugins_dir()
@@ -475,9 +475,53 @@ class TestInstallIntegration:
         shown = sink.getvalue()
         decisions = [line for line in shown.splitlines() if "Decision:" in line[:20]]
         assert len(decisions) == 1 and decisions[0].startswith("Decision: "), shown  # unstyled, not dimmed
-        assert "[dim]y/helper.py" in re.sub(r"\x1b\[[0-9;]*m", "", shown)
+        assert "[dim]y:rocket:/helper.py" in re.sub(r"\x1b\[[0-9;]*m", "", shown)
         blocked = [line for line in str(exc_info.value).splitlines() if line.startswith("Decision:")]
         assert len(blocked) == 1 and blocked[0].startswith("Decision: "), str(exc_info.value)
+
+    @pytest.mark.platforms("linux", "macos")  # colon in a file name
+    @pytest.mark.parametrize("mode", ["install", "update", "bulk"])
+    def test_declined_scan_keeps_literal_filename(self, tmp_path, monkeypatch, mode):
+        from io import StringIO
+        from types import SimpleNamespace
+
+        from rich.console import Console
+
+        from hermes_cli import plugins_cmd as pc, plugins_cmd_catalog as catalog
+        from hermes_cli import plugins_cmd_install as install, plugins_cmd_update as update, plugins_cmd_update_all as bulk
+
+        root = tmp_path / "demo"
+        root.mkdir()
+        names = ["[job:rocket:].py"]
+        for name in names:
+            (root / name).write_text("eval('1 + 1')\n")  # scanner input only
+        sink = StringIO()
+        console = Console(file=sink, width=160, color_system=None)
+        monkeypatch.setattr(pc, "_console", lambda: console)
+        monkeypatch.setattr(pc, "_is_tty", lambda: False)
+        monkeypatch.setattr(pc, "_require_installed_plugin", lambda *a: root)
+        monkeypatch.setattr(pc, "_user_installed_plugin_dir", lambda name: root)
+        monkeypatch.setattr(catalog, "catalog_install_record", lambda *a: None)
+        monkeypatch.setattr(catalog, "raise_if_removed", lambda *a: None)
+        monkeypatch.setattr(install, "_announce_source", lambda x, *a, **kw: (None, x))
+
+        def scan(*args, scan_decision_cb, **kwargs):
+            return pc._scan_plugin_tree(root, "demo", force=False, scan_decision_cb=scan_decision_cb)
+
+        monkeypatch.setattr(update, "_pull_plugin_update", scan)
+        monkeypatch.setattr(pc, "_install_plugin_core", scan)
+        if mode == "bulk":
+            status, _ = bulk._update_one(SimpleNamespace(name="demo"), console, interactive=True)
+            assert status == "failed"
+        else:
+            with pytest.raises(SystemExit) as exc:
+                if mode == "install":
+                    install.cmd_install(root.as_uri())
+                else:
+                    update.cmd_update("demo")
+            assert exc.value.code == 1
+        for name in names:
+            assert sink.getvalue().count(name + ":1") == 2
 
     def test_scan_disabled_via_config(self, tmp_path, monkeypatch):
         from hermes_cli import plugins_cmd as pc

@@ -139,9 +139,9 @@ def _is_tty() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def _fail(console, message: str) -> NoReturn:
+def _fail(console, message: str, *, emoji: Optional[bool] = None) -> NoReturn:
     """Print *message* and exit 1."""
-    console.print(message)
+    console.print(message, emoji=emoji)
     sys.exit(1)
 
 
@@ -249,7 +249,7 @@ def _scan_plugin_tree(plugin_dir: Path, identifier: str, *, force: bool, scan_de
         notes.extend(f"Security scan: {line}" for line in reviewed_finding_lines(result))
     elif reviewed_note:
         # The reason is catalog text: printed literally, never as Rich markup.
-        _console().print(f"Security scan:{reviewed_note}", highlight=False, markup=False)
+        _console().print(f"Security scan:{reviewed_note}", highlight=False, markup=False, emoji=False)
     return result
 
 

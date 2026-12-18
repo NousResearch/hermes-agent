@@ -565,7 +565,7 @@ def test_do_install_prints_scan_report_as_plain_text(monkeypatch, tmp_path, hub_
     import tools.skills_guard as guard
 
     installs = _install_mocks(monkeypatch, tmp_path, _make_url_bundle_fetcher())
-    report = 'finding matched "[/private/repo/skills/example]"'
+    report = 'finding matched "[/private/repo/skills/example]:rocket:"'
     monkeypatch.setattr(guard, "format_scan_report", lambda result: report)
 
     sink = StringIO()
@@ -593,10 +593,10 @@ def test_scan_findings_render_literally(monkeypatch, tmp_path, hub_env, command)
     (skill_path / "SKILL.md").write_text(
         "---\nname: example\ndescription: Test skill\n---\n", encoding="utf-8"
     )
-    match = '[/private/repo/skills/example] [bold]literal[/bold]'
+    match = '[/private/repo/skills/example]:rocket: [bold]literal[/bold]'
     result = guard.ScanResult(
         skill_name="example", source="self", trust_level="community", verdict="dangerous",
-        findings=[guard.Finding("test", "critical", "injection", "SKILL.md", 4, match, "test finding")],
+        findings=[guard.Finding("test", "critical", "execution", "[job:rocket:].py", 4, match, "test finding")],
     )
     monkeypatch.setattr(guard, "scan_skill", lambda *args, **kwargs: result)
     monkeypatch.setattr(hub, "HubLockFile", lambda: _DummyLockFile([
@@ -611,7 +611,7 @@ def test_scan_findings_render_literally(monkeypatch, tmp_path, hub_env, command)
         cli_hub.do_publish(str(skill_path), console=console)
 
     output = sink.getvalue()
-    assert match in output
+    assert match in output and "[job:rocket:].py" in output
     assert "Decision: BLOCKED" in output
     if command == "publish":
         assert "Cannot publish a skill with DANGEROUS verdict." in output
@@ -1025,6 +1025,88 @@ def test_inspect_literal_values(monkeypatch, tag):
     assert sink.getvalue().count(r"[bold]Hi[/bold]:rocket:\n\t\r\x1b") == 6
     assert r"[dim]:rocket:[/dim]\t\x07" in sink.getvalue()
 
+
+@pytest.mark.parametrize("name, displayed", [
+    ("on", "True"), ("123", "123"), ("2025-01-02", "2025-01-02"),
+    (r'"[dim]:rocket:[/dim]\n\t\r\x1b"', r"[dim]:rocket:[/dim]\n\t\r\x1b"),
+])
+def test_publish_yaml_scalar(tmp_path, name, displayed):
+    from hermes_cli import skills_hub as hub
+
+    (tmp_path / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Hello\n---\nBody\n", encoding="utf-8")
+    sink = StringIO()
+    hub.do_publish(str(tmp_path), target="clawhub", console=Console(file=sink, width=140, color_system=None))
+    assert f"Scanning '{displayed}' before publish" in sink.getvalue()
+
+
+@pytest.mark.parametrize("width", [80, 160])
+def test_ordinary_styled_scan_output_matches_main(monkeypatch, tmp_path, width):
+    import importlib.util
+    import subprocess
+    import sys
+
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    def load_main(module):
+        path = tmp_path / f"{module.split('/')[-1]}.py"
+        with path.open("wb") as stream:
+            result = subprocess.run(["git", "show", f"origin/main:{module}.py"], stdout=stream, check=False)
+        if result.returncode:
+            pytest.skip("requires a checkout with origin/main")
+        spec = importlib.util.spec_from_file_location(f"main_{module}", path)
+        assert spec is not None and spec.loader is not None
+        base = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, spec.name, base)
+        spec.loader.exec_module(base)
+        return base
+
+    meta = SkillMeta("demo", "Use this tool to create notes in Markdown. It also reads and updates entries.",
+                     "official", "owner/demo", "trusted", tags=["notes", "text"],
+                     extra={"installs": 123, "repo_url": "https://example.com/demo", "security_audits": {"check": "ok"}})
+    body = "---\nname: demo\ndescription: Hello\n---\nHello world"
+    files: dict[str, str | bytes] = {"SKILL.md": body}
+    bundle = SkillBundle("demo", files, "official", meta.identifier, "trusted", {"upstream_repo": "owner/demo"})
+
+    from tools import skills_guard as guard
+
+    skill = tmp_path / "demo"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(body, encoding="utf-8")
+
+    from hermes_cli import plugins_cmd, plugins_cmd_install, plugins_install_scan
+
+    def render(cli, scanner, installer):
+        console = Console(file=StringIO(), record=True, force_terminal=True, color_system="standard", width=width)
+        monkeypatch.setattr(cli, "_sources", list)
+        monkeypatch.setattr(cli, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
+        cli.do_inspect(meta.identifier, console)
+        monkeypatch.setattr(cli, "_confirm", lambda: False)
+        cli._confirm_install(console, bundle, "notes", True)
+        monkeypatch.setattr(guard, "format_scan_report", scanner.format_scan_report)
+        cli.do_publish(str(skill), target="clawhub", console=console)
+        report = scanner.ScanResult("demo", "github", "community", "caution", findings=[
+            scanner.Finding("x", "medium", "execution", "demo.py", 3, "run()", "test")])
+        provenance = dict(fresh=True, scanner_version="1.0", bundle_hash="abc123",
+                          source_url="https://example.com/SKILL.md", scanned_at="2026-01-02T03:04:05Z", rules=[])
+        monkeypatch.setattr(guard, "scan_skill_cached", lambda *a, **kw: (report, provenance))
+        cli._scan_quarantined(console, tmp_path, bundle, meta, meta.identifier)
+        monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: False)
+        monkeypatch.setattr(plugins_install_scan, "format_scan_report", scanner.format_scan_report)
+        installer.interactive_scan_decision(console, "Install")(report)
+        output = console.export_text(styles=True)
+        assert "\x1b[" in output
+        return output
+
+    actual = render(hub, guard, plugins_cmd_install)
+    expected = render(load_main("hermes_cli/skills_hub"), load_main("tools/skills_guard"),
+                      load_main("hermes_cli/plugins_cmd_install"))
+    if "SKILL.md Preview" in expected:
+        # The inspect title changed independently of the scan output.
+        assert "SKILL.md (first 50 lines)" in actual
+        actual = "\n".join(line for line in actual.splitlines() if "SKILL.md (first 50 lines)" not in line)
+        expected = "\n".join(line for line in expected.splitlines() if "SKILL.md Preview" not in line)
+    assert actual == expected
 
 def test_inspect_normalizes_only_crlf_for_display(monkeypatch):
     from hermes_cli import skills_hub as hub

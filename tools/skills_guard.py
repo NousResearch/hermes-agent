@@ -1162,11 +1162,11 @@ def should_allow_install(result: ScanResult, force: bool = False) -> tuple[bool 
     return False, blocked + ("--force does not override a dangerous verdict." if hard_block else "Use --force to override.")
 
 
-def _one_line(text: str) -> str:
+def _one_line(text: object) -> str:
     """*text* with every unprintable character (newline, ESC, a bidi or zero-width mark) shown as its
     escape: the name, source, paths and matches come from the scanned tree, and must not be able to
     start a report row of their own."""
-    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in str(text))
 
 
 def format_scan_report(result: ScanResult) -> str:

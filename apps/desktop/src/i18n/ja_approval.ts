@@ -6,6 +6,7 @@ export const jaApproval: Partial<ApprovalCopy> = {
   run: '実行',
   command: 'コマンド',
   moreOptions: 'その他の承認オプション',
+  allowTask: '次のメッセージまで許可',
   allowSession: 'このセッションで許可',
   alwaysAllowMenu: '常に許可…',
   jumpToApproval: '承認が必要',

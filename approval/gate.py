@@ -38,6 +38,7 @@ from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result,
     _user_deny_block_result,
 )
+from approval import task_grants
 from approval.gateway_wait import _await_gateway_decision
 from approval.provenance import allowlisted_result, preapproved_result
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
@@ -386,6 +387,7 @@ def clear_session(session_key: str) -> None:
                 _session_approved.pop(key, None)
         _session_yolo.discard(session_key)
         _launch_yolo_applied.discard(session_key)
+        task_grants.end_task(session_key)
         from approval.notify_lease import revoke_session_locked
         revoke_session_locked(session_key)
         for entry in _gateway_queues.pop(session_key, []):
@@ -476,7 +478,7 @@ def _session_grant_key(session_key: str) -> str | tuple[str, str]:
 
 
 def _approval_scope(session_key: str, pattern_key: str) -> str | None:
-    """``'permanent'``, ``'session'`` or None for one key, from ONE read of both stores, so the
+    """``'permanent'``, ``'session'``, ``'task'`` or None for one key, from ONE read of both stores, so the
     decision and its provenance label cannot disagree when a grant is revoked concurrently.
     Accepts the canonical key and the legacy regex-derived key so existing command_allowlist
     entries survive key migrations. The scan-incomplete key is never pre-approved: only a human
@@ -491,7 +493,7 @@ def _approval_scope(session_key: str, pattern_key: str) -> str | None:
             return "permanent"
         if any(alias in session for alias in aliases):
             return "session"
-    return None
+    return "task" if task_grants.covers(_session_grant_key(session_key), aliases) else None
 
 
 def is_approved(session_key: str, pattern_key: str) -> bool:
@@ -524,7 +526,10 @@ def load_permanent(patterns: set):
 
 
 def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
-    """Persist a human ``session``/``always`` choice for each pattern key. ``once`` persists nothing."""
+    """Persist a human ``task``/``session``/``always`` choice for each pattern key. ``once`` persists nothing."""
+    if choice == "task":
+        task_grants.grant(_session_grant_key(session_key), keys)
+        return
     for key in keys:
         if choice not in ("session", "always"):
             continue
@@ -954,7 +959,7 @@ class _GateSpec:
 # their answer straight through: the gateway round-trip (``_await_gateway_decision``) and
 # third-party approval transport plugins. Consent is now an allow-list: anything not listed here is
 # refused, so a renamed field, a truncated payload or a plugin bug fails closed instead of open.
-CONSENT_ANSWERS = frozenset({"once", "session", "always"})
+CONSENT_ANSWERS = frozenset({"once", "task", "session", "always"})
 
 # Platform adapters do not all speak the canonical vocabulary, so normalize BEFORE the allow-list
 # rather than widening it. Two things are handled:
@@ -982,7 +987,7 @@ def canonical_approval_choice(choice):
 
 _UNRECOGNIZED_ANSWER = (
     "BLOCKED: the approval response was not a recognized decision (expected one of "
-    "once/session/always to approve, or deny to refuse). An unrecognized answer is treated as "
+    "once/task/session/always to approve, or deny to refuse). An unrecognized answer is treated as "
     "NO consent. Do NOT retry this action, do NOT rephrase it, and do NOT attempt the same "
     "outcome via a different route — report the failed approval to the user instead."
 )

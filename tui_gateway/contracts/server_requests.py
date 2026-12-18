@@ -168,6 +168,7 @@ server_request("setup_beat", params=SetupBeatRequestParams, result=SetupBeatResu
 
 class ApprovalChoice(WireEnum):
     once = "once"
+    task = "task"
     session = "session"
     always = "always"
     deny = "deny"

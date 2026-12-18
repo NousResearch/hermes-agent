@@ -343,6 +343,7 @@ export const zhHantAssistant = {
       run: '執行',
       command: '指令',
       moreOptions: '更多核准選項',
+      allowTask: '允許至我的下一則訊息',
       allowSession: '允許本工作階段',
       alwaysAllowMenu: '一律允許…',
       jumpToApproval: '需要核准',

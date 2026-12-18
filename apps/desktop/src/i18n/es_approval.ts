@@ -11,6 +11,7 @@ export const esApproval: Partial<ApprovalCopy> = {
   run: 'Ejecutar',
   command: 'Comando',
   moreOptions: 'Más opciones de aprobación',
+  allowTask: 'Permitir hasta mi próximo mensaje',
   allowSession: 'Permitir esta sesión',
   alwaysAllowMenu: 'Permitir siempre…',
   jumpToApproval: 'Aprobación necesaria',

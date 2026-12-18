@@ -10,6 +10,7 @@ export const frApproval: Partial<ApprovalCopy> = {
   run: 'Exécuter',
   command: 'Commande',
   moreOptions: "Plus d'options d'approbation",
+  allowTask: 'Autoriser jusqu’à mon prochain message',
   allowSession: 'Autoriser cette session',
   alwaysAllowMenu: 'Toujours autoriser…',
   jumpToApproval: 'Approbation requise',

@@ -42,6 +42,8 @@ from agent.image_token_cost import bind_image_token_cost
 from tools.connectors.data_use import record_data_use
 from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
 from agent.turn_author import parse_turn_author
+from approval import task_grants
+from approval.context import get_current_session_key
 
 logger = logging.getLogger(__name__)
 
@@ -748,6 +750,14 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
             scrubber.reset()
 
 
+def _end_previous_task(agent: Any) -> None:
+    """A new top-level turn is a new task: approvals given "until my next message" ask again.
+    Subagents and background forks run inside the turn that started them, so they keep them."""
+    if getattr(agent, "_delegate_depth", 0) or getattr(agent, "_turn_origin", None):
+        return
+    task_grants.end_task(get_current_session_key(default=""))
+
+
 def _stage_turn_user_message(
     agent: Any, user_message: Any, persist_user_message: Any,
     persist_user_timestamp: Optional[float], persist_user_platform_id: Optional[str],
@@ -1337,6 +1347,7 @@ def build_turn_context(
         persist_user_timestamp, persist_user_platform_id,
     )
     _reset_per_turn_agent_state(agent)
+    _end_previous_task(agent)
 
     _preview_text = summarize_user_message_for_log(user_message)
     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")

@@ -112,6 +112,7 @@
     "assistant.approval.allow",
     "assistant.approval.allowHint",
     "assistant.approval.allowSession",
+    "assistant.approval.allowTask",
     "assistant.approval.alwaysAllow",
     "assistant.approval.alwaysAllowMenu",
     "assistant.approval.alwaysDescription",

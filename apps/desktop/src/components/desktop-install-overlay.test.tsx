@@ -161,6 +161,34 @@ describe('DesktopInstallOverlay first-run setup', () => {
     expect(desktop.continueBootstrapLocal).not.toHaveBeenCalled()
   })
 
+  it('identifies a failed Portal pick and offers recovery without printing provider errors', async () => {
+    const { desktop, cloud } = lightSetup()
+    const agents = ['first', 'second'].map(id => ({
+      id, name: 'Research', dashboardUrl: `https://${id}.example`, status: 'running', dashboardGatewayState: 'active'
+    }))
+    cloud.discover.mockResolvedValue({ agents })
+    fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
+    fireEvent.click(await screen.findByRole('checkbox', { name: /second/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /first/ }))
+    cloud.agentSignIn.mockResolvedValueOnce({ connected: true, baseUrl: agents[1].dashboardUrl })
+      .mockRejectedValueOnce(new Error('private provider detail'))
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent', 'Research · first: Could not connect to that agent. Refresh agent list'
+    )
+    expect(desktop.applyConnectionConfig).not.toHaveBeenCalled()
+
+    desktop.applyConnectionConfig.mockResolvedValueOnce({ failedPick: 0 })
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent', 'Research · second: Could not connect to that agent. Refresh agent list'
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByRole('checkbox', { name: /first/ })).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Connect' }).hasAttribute('disabled')).toBe(true)
+  })
+
   it('keeps selection order across searches and clears the filter when changing teams', async () => {
     const { desktop, cloud } = lightSetup()
     const agents = Array.from({ length: 11 }, (_, i) => ({

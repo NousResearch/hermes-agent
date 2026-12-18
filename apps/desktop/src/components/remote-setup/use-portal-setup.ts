@@ -4,13 +4,15 @@ import { cancelCloudSignIn } from '@/app/settings/cloud-sign-in-link'
 import type { DesktopCloudAgent, DesktopCloudDiscoverResult, DesktopCloudStatus } from '@/global'
 import { useI18n } from '@/i18n'
 
+import { lightSetupCopy } from './light-setup-copy'
+
 type Team = Extract<DesktopCloudDiscoverResult, { agents: DesktopCloudAgent[] }> & Pick<DesktopCloudStatus, 'portalBaseUrl'>
 type Phase = 'idle' | 'loading' | 'browser' | 'personal' | 'connecting' | 'signing-out'
 
 /** Desktop's browser session is scoped to the team chosen in Portal. This
  * path must work before the app has *any* backend to make requests through. */
 export function usePortalSetup(onApplied?: () => void) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const [team, setTeam] = useState<Team | null>(null)
   const [picks, setPicks] = useState<DesktopCloudAgent[]>([])
   const [phase, setPhase] = useState<Phase>('idle')
@@ -86,14 +88,21 @@ export function usePortalSetup(onApplied?: () => void) {
       return
     }
 
-    for (const agent of picks) {
-      if (!agent.dashboardUrl || !(await desktop.cloud.agentSignIn(agent.dashboardUrl, agent.id)).connected) {
-        throw new Error('Agent unavailable')
-      }
-      signal.throwIfAborted()
+    const failed = (agent: DesktopCloudAgent) => {
+      const duplicate = team.agents.some(other => other !== agent && other.name === agent.name)
+      const name = agent.name && duplicate ? `${agent.name} · ${agent.id}` : agent.name || agent.id
+      setError(`${name}: ${t.settings.gateway.cloudConnectFailed}. ${lightSetupCopy(locale).refreshList}`)
     }
 
-    await desktop.applyConnectionConfig({
+    for (const agent of picks) {
+      const result = agent.dashboardUrl ? await desktop.cloud.agentSignIn(agent.dashboardUrl, agent.id).catch(() => null) : null
+      signal.throwIfAborted()
+      if (!result?.connected) {
+        return failed(agent)
+      }
+    }
+
+    const applied = await desktop.applyConnectionConfig({
       mode: 'cloud',
       remoteUrl: first.dashboardUrl,
       remoteAuthMode: 'oauth',
@@ -102,6 +111,9 @@ export function usePortalSetup(onApplied?: () => void) {
       cloudSelection: picks
     })
     if (!signal.aborted) {
+      if (applied && 'failedPick' in applied) {
+        return failed(picks[applied.failedPick])
+      }
       setTeam(null)
       setPicks([])
       onApplied?.()

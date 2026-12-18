@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest'
 
 import { migrateV1ToRegistry, normalizeRegistry, removeConnection } from './connection-registry'
 import { createGatewayConnectionsStore } from './gateway-connections-store'
-import { cloudSelectionChanges, prepareCloudSelection } from './light-cloud-selection'
+import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } from './light-cloud-selection'
 import { userDeviceTargetKey } from './user-device/target'
 
 const selected = ['east', 'west'].map(id => ({ id, name: 'Research', dashboardUrl: `https://${id}.example/` }))
@@ -146,11 +146,12 @@ it('updates only rows whose auth or Cloud binding changed in the committed selec
 
 it('does not apply any picks if the second preflight fails or the discovery changes before commit', async () => {
   const test = vi.fn().mockResolvedValueOnce({ ok: true }).mockRejectedValueOnce(new Error('socket blocked'))
-  await expect(prepareCloudSelection(request, current, test)).rejects.toThrow('socket blocked')
+  await expect(prepareCloudSelection(request, current, test).catch(cloudSelectionFailure)).resolves.toEqual({ failedPick: 1 })
+  expect(() => cloudSelectionFailure(new Error('write failed'))).toThrow('write failed')
   const binding = vi.fn(current)
   const apply = await prepareCloudSelection(request, binding, async () => ({ ok: true }))
   binding.mockReturnValue(false)
-  expect(() => apply(registry)).toThrow()
+  expect(() => apply(registry)).toThrow(expect.objectContaining({ failedPick: 0 }))
   expect(registry.connections.some(c => c.kind === 'cloud')).toBe(false)
   await expect(
     prepareCloudSelection({ ...request, remoteUrl: 'https://other.example' }, current, test)

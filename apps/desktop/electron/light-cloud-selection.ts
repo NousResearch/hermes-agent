@@ -22,6 +22,24 @@ interface Selection {
   profile?: string | null
 }
 
+class CloudPickError extends Error {
+  readonly failedPick: number
+
+  constructor(index: number, cause?: unknown) {
+    super('Cloud agent unavailable. Refresh the list and try again.', { cause })
+    this.failedPick = index
+  }
+}
+
+/** Electron strips custom exception fields. Send only the selection index,
+ * never provider details, and keep ordinary apply failures as rejections. */
+export function cloudSelectionFailure(error: unknown) {
+  if (error instanceof CloudPickError) {
+    return { failedPick: error.failedPick }
+  }
+  throw error
+}
+
 /** Preflight every pick before taking a snapshot of the shared registry. Only the
  * first choice is the global route. An unreachable secondary must not leave a
  * partially saved set or release the first-run gate. */
@@ -48,14 +66,19 @@ export async function prepareCloudSelection(
   }
 
   function checkBindings() {
-    if (!picks.every(({ url, id }) => id && current(url, id))) {
-      throw new Error('Cloud agents changed. Refresh the list and try again.')
+    const index = picks.findIndex(({ url, id }) => !id || !current(url, id))
+    if (index !== -1) {
+      throw new CloudPickError(index)
     }
   }
 
   checkBindings()
-  for (const { name, url } of picks) {
-    await test({ ...input, remoteUrl: url, cloudName: name })
+  for (const [index, { name, url }] of picks.entries()) {
+    try {
+      await test({ ...input, remoteUrl: url, cloudName: name })
+    } catch (error) {
+      throw new CloudPickError(index, error)
+    }
   }
 
   function reconcile(registry: ConnectionRegistry, { id, name, url }: (typeof picks)[number]) {

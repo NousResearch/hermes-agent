@@ -2,7 +2,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
-import { cloudSelectionChanges, prepareCloudSelection } from './light-cloud-selection'
+import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } from './light-cloud-selection'
 import { registerLightRipgrepIpc } from './light-ripgrep-ipc'
 import type { GatewayEndpoint } from './local-gateway'
 import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
@@ -14477,7 +14477,10 @@ registerProfileBackendIpc(ipcMain, {
   teardownSsh: scope => teardownSshConnection(scope || null),
   writeConfig: writeDesktopConnectionConfig
 })
-ipcMain.handle('hermes:connection-config:apply', async (_event, payload) => {
+ipcMain.handle('hermes:connection-config:apply', (_event, payload) =>
+  applyDesktopConnectionConfig(payload).catch(cloudSelectionFailure)
+)
+async function applyDesktopConnectionConfig(payload: any) {
   assertCanMutateManagedPrimaryRouting()
   const selection = isLightVariant() && payload?.cloudSelection
     ? await prepareCloudSelection(payload, hermesCloud.agentAuth.isBindingCurrent, testDesktopConnectionConfig)
@@ -14559,7 +14562,7 @@ ipcMain.handle('hermes:connection-config:apply', async (_event, payload) => {
     await Promise.all(cloudSelectionChanges(committed).map(publishRegistrySave))
   }
   return sanitizeDesktopConnectionConfig(config, payload?.profile)
-})
+}
 
 registerDesktopProfilePreferenceIpc(ipcMain, desktopProfilePreferences, connectionId =>
   readAvailableConnections().connections.some(connection => connection.id === connectionId)

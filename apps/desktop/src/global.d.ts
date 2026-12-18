@@ -255,7 +255,9 @@ declare global {
       // Desktop only: the Webapp's own source is the gateway serving it.
       transferSource?: (profile?: null | string) => Promise<string>
       saveConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
-      applyConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
+      /** Light preflights in selection order. Only the picker can receive a failed pick. */
+      applyConnectionConfig(payload: DesktopConnectionConfigInput & { cloudSelection: DesktopCloudAgent[] }): Promise<DesktopConnectionConfig | { failedPick: number }>
+      applyConnectionConfig(payload: DesktopConnectionConfigInput): Promise<DesktopConnectionConfig>
       testConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionTestResult>
       // Plugin SDK host.setProfileBackend / clearProfileBackend. Main confirms
       // natively; `confirm*` asks first and returns a one-time grant.
@@ -1412,8 +1414,6 @@ export interface DesktopConnectionConfigInput {
   // persist so Settings can reopen into it. Ignored for remote/local modes.
   cloudOrg?: string
   cloudName?: string
-  /** Lite Portal picker, in selection order. The first agent owns the window. */
-  cloudSelection?: DesktopCloudAgent[]
   sshHost?: string
   sshUser?: string
   sshPort?: number | null

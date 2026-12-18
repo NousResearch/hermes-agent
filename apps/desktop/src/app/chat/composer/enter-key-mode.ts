@@ -60,10 +60,16 @@ export function composerEnterIntent(event: EnterKeyEvent): ComposerEnterIntent {
   return resolveComposerEnterIntent($composerSendKey.get(), chordOf(event))
 }
 
-/** A sent message's edit box: blur cancels it, so its button is not keyboard-reachable and
- *  `none` keeps ⌘/Ctrl+Enter as the save chord there. */
-export function editEnterIntent(event: EnterKeyEvent): ComposerEnterIntent {
-  const sendKey = $composerSendKey.get()
+/** A sent message's edit box: `newline`, `submit` (save the edit), or null to leave the key alone.
+ *  Blur cancels the edit, so its button is not keyboard-reachable and `none` keeps ⌘/Ctrl+Enter
+ *  as the save chord there. */
+export function editEnterAction(event: EnterKeyEvent & { key: string }): 'newline' | 'submit' | null {
+  if (event.key !== 'Enter') {
+    return null
+  }
 
-  return resolveComposerEnterIntent(sendKey === 'none' ? 'mod+enter' : sendKey, chordOf(event))
+  const sendKey = $composerSendKey.get()
+  const intent = resolveComposerEnterIntent(sendKey === 'none' ? 'mod+enter' : sendKey, chordOf(event))
+
+  return intent === 'newline' ? 'newline' : intent === 'submit' || intent === 'queue' ? 'submit' : null
 }

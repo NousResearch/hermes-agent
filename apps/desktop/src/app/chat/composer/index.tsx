@@ -68,7 +68,7 @@ import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
-import { composerEnterIntent } from './enter-key-mode'
+import { composerEnterIntent, type ComposerEnterIntent } from './enter-key-mode'
 import { escapeHaltsTurn } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
@@ -1051,6 +1051,79 @@ export function ChatBar({
     scheduleFlushEditorToDraft(event.currentTarget)
   }
 
+  // The queue chord (Cmd/Ctrl+Enter by default) queues a follow-up while a
+  // turn runs. The submit chord steers a text-only draft, so both live-turn
+  // actions stay reachable by keyboard.
+  const queueFromKeyboard = () => {
+    if (busy && !disabled) {
+      // As with plain Enter, source the just-typed content from the DOM so a
+      // fast keypress cannot queue a stale draft.
+      const editorText = liveComposerDraft(editorRef.current, draftRef.current)
+
+      if (editorText !== draftRef.current) {
+        draftRef.current = editorText
+        setComposerText(editorText)
+      }
+
+      queueDraft()
+    }
+  }
+
+  const submitFromKeyboard = () => {
+    // Decide from the DOM, not React state. `hasComposerPayload` is derived
+    // from the AUI composer state, which lags the latest keystroke by a
+    // render, so on fast typing / IME the just-typed text isn't in state yet.
+    // Without the live read, a real message typed while prompts are queued
+    // would drain the queue instead of sending. submitDraft() re-syncs and
+    // sends the live editor text.
+    const editorText = liveComposerDraft(editorRef.current, draftRef.current)
+    const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
+
+    if (isEnterBlocked(sessionLoading, disabled, replyPaused, blockPendingPaste)) {
+      return
+    }
+
+    if (!busy && !hasLivePayload && queuedPrompts.length > 0) {
+      void drainNextQueued()
+
+      return
+    }
+
+    // Empty Enter while busy. With prompts queued this is the double-send:
+    // the first Enter put the words in the queue, a second delivers them
+    // now — steered into the live turn when a steer can carry them, else
+    // promote + interrupt + drain on settle — mirroring the idle empty-Enter
+    // drain above. With nothing queued it stays a no-op — interrupting is
+    // explicit (Stop/Esc), never a stray Enter after sending. Gate on the live
+    // DOM payload (not the render-lagged composer state) so a message typed
+    // fast / via IME while busy still reaches submitDraft() and gets queued
+    // instead of being mistaken for an empty Enter.
+    if (busy && !hasLivePayload) {
+      const head = queuedPrompts.find(entry => entry.id !== queueEdit?.entryId)
+
+      if (head) {
+        void deliverQueuedNow(head.id)
+      }
+
+      return
+    }
+
+    submitDraft()
+  }
+
+  // What an Enter chord does once the send key resolved it (enter-key-mode.ts).
+  const runEnterIntent = (intent: ComposerEnterIntent, editor: HTMLDivElement) => {
+    if (intent === 'newline') {
+      // The edit a native Shift+Enter makes, so the caret lands on the new line.
+      editor.ownerDocument.execCommand('insertLineBreak')
+      flushEditorToDraft(editor)
+    } else if (intent === 'queue') {
+      queueFromKeyboard()
+    } else if (intent === 'submit') {
+      submitFromKeyboard()
+    }
+  }
+
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     // Self-heal a stale composition flag before the guard below reads it.
     // compositionend can be missed (focus jumps, input-source switches, or a
@@ -1355,82 +1428,9 @@ export function ChatBar({
     // Enter chord means; Shift+Enter stays the editor's own line break.
     const enterIntent = event.key === 'Enter' ? composerEnterIntent(event) : 'native'
 
-    if (enterIntent === 'newline' || enterIntent === 'ignore') {
+    if (enterIntent !== 'native') {
       event.preventDefault()
-
-      if (enterIntent === 'newline') {
-        // The edit a native Shift+Enter makes, so the caret lands on the new line.
-        event.currentTarget.ownerDocument.execCommand('insertLineBreak')
-        flushEditorToDraft(event.currentTarget)
-      }
-
-      return
-    }
-
-    // The queue chord (Cmd/Ctrl+Enter by default) queues a follow-up while a
-    // turn runs. The submit chord steers a text-only draft, so both live-turn
-    // actions stay reachable by keyboard.
-    if (enterIntent === 'queue') {
-      event.preventDefault()
-
-      if (busy && !disabled) {
-        // As with plain Enter, source the just-typed content from the DOM so a
-        // fast keypress cannot queue a stale draft.
-        const editorText = liveComposerDraft(editorRef.current, draftRef.current)
-
-        if (editorText !== draftRef.current) {
-          draftRef.current = editorText
-          setComposerText(editorText)
-        }
-
-        queueDraft()
-      }
-
-      return
-    }
-
-    if (enterIntent === 'submit') {
-      event.preventDefault()
-
-      // Decide from the DOM, not React state. `hasComposerPayload` is derived
-      // from the AUI composer state, which lags the latest keystroke by a
-      // render, so on fast typing / IME the just-typed text isn't in state yet.
-      // Without the live read, a real message typed while prompts are queued
-      // would drain the queue instead of sending. submitDraft() re-syncs and
-      // sends the live editor text.
-      const editorText = liveComposerDraft(editorRef.current, draftRef.current)
-      const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
-
-      if (isEnterBlocked(sessionLoading, disabled, replyPaused, blockPendingPaste)) {
-        return
-      }
-
-      if (!busy && !hasLivePayload && queuedPrompts.length > 0) {
-        void drainNextQueued()
-
-        return
-      }
-
-      // Empty Enter while busy. With prompts queued this is the double-send:
-      // the first Enter put the words in the queue, a second delivers them
-      // now — steered into the live turn when a steer can carry them, else
-      // promote + interrupt + drain on settle — mirroring the idle empty-Enter
-      // drain above. With nothing queued it stays a no-op — interrupting is
-      // explicit (Stop/Esc), never a stray Enter after sending. Gate on the live
-      // DOM payload (not the render-lagged composer state) so a message typed
-      // fast / via IME while busy still reaches submitDraft() and gets queued
-      // instead of being mistaken for an empty Enter.
-      if (busy && !hasLivePayload) {
-        const head = queuedPrompts.find(entry => entry.id !== queueEdit?.entryId)
-
-        if (head) {
-          void deliverQueuedNow(head.id)
-        }
-
-        return
-      }
-
-      submitDraft()
+      runEnterIntent(enterIntent, event.currentTarget)
 
       return
     }

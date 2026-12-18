@@ -534,6 +534,91 @@ def test_failing_provider_leaves_the_profile_usable(client, catalog):
     assert 'secret-exception-do-not-leak' not in sources.text
 
 
+def test_catalog_consent_reads_stay_off_the_asgi_loop(client, catalog, monkeypatch):
+    import asyncio
+    from hermes_cli.skill_catalog import registry
+    reads = []
+    original = registry.load_config_readonly
+
+    def read():
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            reads.append('worker')
+        else:
+            reads.append('loop')
+        return original()
+
+    monkeypatch.setattr(registry, 'load_config_readonly', read)
+    identifier = plan()['identifier']
+    assert client.get('/api/skills/hub/search', params={'source': identifier.split(':')[0], 'q': 'x'}).status_code == 200
+    assert client.post('/api/skills/hub/install', json={'identifier': identifier}).status_code == 409
+    assert reads and 'loop' not in reads
+
+
+def test_stalled_catalog_calls_leave_dashboard_and_stock_usable(client, monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    import httpx
+    from hermes_cli import plugins
+    from hermes_cli.skill_catalog.registry import snapshot
+    from hermes_cli.web_routers import skills
+
+    home = get_hermes_home()
+    make_plugin(home, isolation='in_process')
+    manager = PluginManager(scope_key=str(home))
+    monkeypatch.setattr(plugins, 'get_plugin_manager', lambda: manager)
+    monkeypatch.setattr(skills, '_resolve_hub_skill', lambda *_: (None, None, None))
+    manager.discover_and_load()
+    release = threading.Event()
+    started = []
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        entered = asyncio.Queue()
+        entry, = snapshot()
+        original = entry.provider.installed
+
+        def stalled(request):
+            started.append(request['context']['request_id'])
+            loop.call_soon_threadsafe(entered.put_nowait, True)
+            if not release.wait(30):
+                raise TimeoutError
+            return original(request)
+
+        monkeypatch.setattr(entry.provider, 'installed', stalled)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app),
+                                     base_url='http://testserver', headers=client.headers) as http:
+            pending = []
+            try:
+                for path in ['/api/skills', '/api/skills/hub/sources'] * 2:
+                    pending.append(asyncio.create_task(http.get(path)))
+                    await asyncio.wait_for(entered.get(), 5)
+                    # Even with a single default worker, ordinary dashboard work can progress.
+                    assert await asyncio.wait_for(asyncio.to_thread(lambda: True), 5)
+                stock = await asyncio.wait_for(http.get('/api/skills/hub/preview?identifier=local'), 5)
+                assert stock.status_code == 404
+                listing = await asyncio.wait_for(http.get('/api/skills'), 5)
+                assert any(row['name'] == 'unrelated' for row in listing.json())
+                busy = await asyncio.wait_for(http.post('/api/skills/hub/review', json={
+                    'identifier': plan()['identifier'], 'action': 'install'}), 5)
+                assert busy.status_code == 429 and busy.json()['error']['code'] == 'busy'
+                assert len(started) == 4
+            finally:
+                release.set()
+                await asyncio.gather(*pending)
+            assert all(task.result().status_code == 200 for task in pending)
+            assert (await http.get('/api/skills')).status_code == 200
+            assert len(started) == 5
+
+    try:
+        assert create('unrelated')['success']
+        asyncio.run(exercise())
+    finally:
+        manager.unload()
+
+
 def test_read_timeout_is_a_timeout_not_a_review_prompt(catalog, monkeypatch):
     from hermes_cli.skill_catalog import service as svc
     from hermes_cli.skill_catalog.registry import snapshot

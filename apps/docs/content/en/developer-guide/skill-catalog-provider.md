@@ -28,7 +28,9 @@ Each method receives one plain JSON request and returns `{"ok": true, "data": ..
 
 Core supplies `context.profile_key`, `plugin_key`, `request_id`, `deadline_ms`. Callers cannot select another home or supply authority. Sources are `plugin.<sha256(exact-plugin-key)>.<catalog-name>`, and identifiers append `:<item-id>`. Core stamps source/provider identity and community trust on discovery rows.
 
-Calls run synchronously in the request's ordinary off-loop thread, without catalog workers or queues. The per-call budgets are 10 seconds for `availability` and `installed`, 15 for `search`, 20 for `inspect` and `check`, and 60 for `review` and `confirm`. In-process providers must honor the deadline cooperatively. Host isolation bounds response waits, not arbitrary blocking transport writes or plugin execution. No hard cancellation is promised.
+Calls run synchronously in Starlette's request threads, outside the event loop and its default executor. At most four catalog calls run at once across all profiles in a process. Further calls fail with `busy` before dispatch. Aggregate routes keep stock results; an unavailable inventory contributes no actions. A stalled provider can hold an admitted request and its slot until it returns, even if the client disconnects.
+
+The per-call budgets are 10 seconds for `availability` and `installed`, 15 for `search`, 20 for `inspect` and `check`, and 60 for `review` and `confirm`. In-process providers must honor the deadline cooperatively. Host isolation bounds response waits, not arbitrary blocking transport writes or plugin execution. No hard cancellation is promised.
 
 ## Reviews and outcomes
 

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 from fastapi.routing import APIRoute
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 from agent.runtime_scope import bind_profile_scope
@@ -59,7 +60,7 @@ def _invoke(service, function, *args):
 
 
 async def _run(service, function, *args):
-    return await asyncio.to_thread(_invoke, service, function, *args)
+    return await run_in_threadpool(_invoke, service, function, *args)
 
 
 def _fields(body, required, optional=()):
@@ -162,8 +163,8 @@ async def delegate(request, stock):
     if provider or extension:
         return await _action(request, stock, service, body, identifier, route, selected)
     if query.get('source', '').startswith('plugin.'):
-        service.resolve(query['source'] + ':lookup')
-    if not service.entries():
+        await _run(service, service.resolve, query['source'] + ':lookup')
+    if not await _run(service, service.entries):
         return await stock(request)
     if route == 'search' and _search_source(query.get('source', 'all')):
         if query.get('source', '').startswith('plugin.'):
@@ -210,10 +211,10 @@ async def missing_extension(request: Request):
 
 
 async def _action(request, stock, service, body, identifier, route, selected):
-    if not service.entries():
+    if not await _run(service, service.entries):
         if route in ('review', 'confirm') and not (type(identifier) is str and identifier.startswith('plugin.')):
             return await stock(request)
-        service.resolve(identifier)
+        await _run(service, service.resolve, identifier)
     if request.method == 'POST':
         destructive_profile(selected or request.query_params.get('profile'), 'Skill catalog action')
     if route == 'preview':
@@ -225,7 +226,7 @@ async def _action(request, stock, service, body, identifier, route, selected):
     if route in ('confirm', 'install', 'update', 'uninstall'):
         action = body.get('action') if route == 'confirm' else route
         _fields(body, ('identifier',), ('profile', 'action', 'review_token', 'acknowledgements', 'name'))
-        service.resolve(identifier)
+        await _run(service, service.resolve, identifier)
         if 'review_token' not in body:
             raise CatalogError('review_required', 'Review this action before confirming.')
         return JSONResponse(await _run(service, service.confirm, identifier, action,

@@ -13,6 +13,7 @@ export interface BackendJsonDescriptor {
   baseUrl: string
   gatewayEndpoint?: unknown
   headers?: Record<string, string>
+  source?: string
   token?: null | string
 }
 
@@ -135,7 +136,12 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
       headers: descriptor.headers,
       method: opts.method,
       timeoutMs: opts.timeoutMs,
-      upload: opts.upload
+      upload: opts.upload,
+      // Env-provisioned Desktop credentials are provider-issued access tokens.
+      // A gated gateway accepts them as Bearer auth; X-Hermes-Session-Token is
+      // reserved for the deployment's own session token and rejects these with
+      // no_cookie. Keep the session-token header behavior for other sources.
+      ...(descriptor.source === 'env' && descriptor.token ? { bearer: descriptor.token } : {})
     })
   }
 

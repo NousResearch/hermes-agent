@@ -7294,6 +7294,25 @@ async function mintGatewayWsTicket(baseUrl: string, headers: Record<string, stri
   return mintGatewayWsTicketWithRetries(baseUrl, { ensureNativeAccessToken, fetchJson, fetchJsonViaOauthSession, isCloudAgentUrl: url => isHermesCloudAgentRequestUrl(url) || hermesCloud.tokenRoute.isCloudAgentUrl(url) }, headers, {}, wake)
 }
 
+// Env-provisioned access tokens cannot ride a WebSocket query. Mint a
+// single-use ticket over HTTPS with the same Bearer credential used by REST.
+async function mintTokenGatewayWsTicket(connection): Promise<string> {
+  const body: any = await fetchJson(connection.baseUrl + '/api/auth/ws-ticket', connection.token, {
+    method: 'POST',
+    body: {},
+    headers: connection.headers,
+    timeoutMs: 10_000,
+    bearer: connection.token
+  })
+  const ticket = body && typeof body.ticket === 'string' ? body.ticket : ''
+
+  if (!ticket) {
+    throw new Error('Hermes gateway did not return a WebSocket ticket.')
+  }
+
+  return ticket
+}
+
 // Build a fresh WS URL for the *current* connection. Critical for reconnects:
 // OAuth WS tickets are single-use with a ~30s TTL, so the ticket baked into
 // the cached connection's wsUrl is stale on the second connect. The renderer
@@ -7312,6 +7331,15 @@ async function freshGatewayWsUrl(profile, webContentsId) {
   if (connection.gatewayEndpoint) {
     return localGatewayDial({ ensure: () => ensureBackend(profile), forget: () => forgetLocalGatewayDescriptor(profile), launchHome: HERMES_HOME,
       prepare: (baseUrl, ticket) => localGatewayDials.prepare(baseUrl, ticket, webContentsId), profile: String(profile ?? '') })
+  }
+
+  if (connection.source === 'env') {
+    const ticket = await mintTokenGatewayWsTicket(connection)
+    const wsUrl = buildGatewayWsUrlWithTicket(connection.baseUrl, ticket)
+
+    rememberRemoteWsHeaders(wsUrl, connection.headers)
+
+    return wsUrl
   }
 
   if (connection.authMode === 'oauth') {

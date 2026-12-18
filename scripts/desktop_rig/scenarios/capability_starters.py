@@ -83,6 +83,7 @@ def run(leg):
     video = recorder(leg)
     try:
         connector(leg)
+        skill(leg)
         plugin_decline(leg)
     finally:
         if video:
@@ -127,6 +128,8 @@ def connector(leg):
     readiness = leg.eval("document.querySelector('[data-catalog-starters]')?.getAttribute('data-catalog-starters') ?? 'none'")
     leg.record("connector_readiness", readiness)
     leg.record("connector_note", leg.eval("document.querySelector('[data-starter-readiness]')?.textContent ?? ''"))
+    leg.record("connector_header_status", leg.eval(
+        "document.querySelector('[data-slot=\"connection-sheet\"] .status-label')?.textContent.trim() ?? ''"))
     leg.eval("document.querySelector('[data-connector-starters]')?.scrollIntoView({block: 'center'})")
     time.sleep(0.8)
     leg.shot("connector-dialog")
@@ -134,6 +137,8 @@ def connector(leg):
         return
     prompt = leg.eval("document.querySelector('[data-starter-prompt]')?.innerText.trim()")
     choose_starter(leg, "connector", prompt)
+    leg.record("connector_draft_notice", leg.eval(
+        "document.querySelector('[data-slot=\"composer-starter-disabled\"]')?.innerText.trim() ?? ''"))
     leg.record("connector_still_off", leg.eval(SERVER_ENABLED) is False)
     leg.shot("connector-drafted")
 
@@ -142,6 +147,7 @@ def plugin_decline(leg):
     leg.eval(PATCH_FEED)
     leg.goto("/capabilities?tab=plugins")
     time.sleep(2)
+    set_search(leg, "")
     card = f"[...document.querySelectorAll('button')].find(e => e.getBoundingClientRect().width > 0 && e.innerText.trim() === {json.dumps(CARD)})"
     leg.wait_for(f"!!{card}", 60, f"{CARD} card")
     leg.eval(f"{card}.click()")
@@ -152,31 +158,82 @@ def plugin_decline(leg):
         return
     leg.record("plugin_readiness", leg.eval("document.querySelector('[data-catalog-starters]').getAttribute('data-catalog-starters')"))
     choose_starter(leg, "plugin", PLUGIN_STARTERS[0])
-    # Back to the plugin, press its own Install, and decline the consent that follows.
+    # Back to the same plugin's page, press the Install inside it, and decline that plugin's consent.
     leg.eval(TRACK_RPCS)
     leg.goto("/capabilities?tab=plugins")
     leg.wait_for(f"!!{card}", 60, f"{CARD} card again")
     leg.eval(f"{card}.click()")
-    time.sleep(1.5)
-    install = "[...document.querySelectorAll('[role=dialog] button, button')].find(b => b.getBoundingClientRect().width > 0 && /^install$/i.test(b.innerText.trim()))"
+    leg.wait_for("!!document.querySelector('[data-starter-prompt]')", 30, f"{CARD} detail again")
+    time.sleep(1.0)
+    detail = "(document.querySelector('[data-catalog-starters]').closest('[role=dialog]') || document)"
+    leg.record("plugin_detail_has_starters", leg.eval(f"{detail}.querySelectorAll('[data-starter-prompt]').length"))
+    install = f"[...{detail}.querySelectorAll('button')].find(b => b.getBoundingClientRect().width > 0 && /^install$/i.test(b.innerText.trim()))"
     if not leg.eval(f"!!{install}"):
-        leg.record("plugin_decline", "no install button")
+        leg.record("plugin_decline", "no install button in the plugin's own page")
         return
     leg.eval(f"{install}.click()")
-    time.sleep(1.5)
+    # The consent is the dialog offering Cancel beside Install (the plugin page itself offers neither).
+    consent = ("[...document.querySelectorAll('[role=dialog]')].find(d => "
+               "[...d.querySelectorAll('button')].some(b => /^cancel$/i.test(b.innerText.trim())))")
+    leg.wait_for(f"!!{consent}", 20, "the install consent")
+    time.sleep(1.0)
+    title = leg.eval(f"{consent}.querySelector('h2')?.innerText.trim() ?? ''")
+    leg.record("plugin_consent_title", title)
+    leg.record("plugin_consent_matches", title == PLUGIN)
     leg.shot("plugin-consent")
-    cancel = "[...document.querySelectorAll('[role=alertdialog] button, [role=dialog] button')].find(b => b.getBoundingClientRect().width > 0 && /^(cancel|not now|don.t install)$/i.test(b.innerText.trim()))"
-    if not leg.eval(f"!!{cancel}"):
-        leg.record("plugin_decline", "no consent dialog: " + leg.eval("[...document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')].map(b => b.innerText.trim()).join('|')"))
+    cancel = f"[...{consent}.querySelectorAll('button')].find(b => b.getBoundingClientRect().width > 0 && /^cancel$/i.test(b.innerText.trim()))"
+    if title != PLUGIN or not leg.eval(f"!!{cancel}"):
+        leg.eval("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+        leg.record("plugin_decline", "consent did not name the starter's plugin")
         return
-    leg.record("plugin_consent_text", leg.eval("(document.querySelector('[role=alertdialog]') || [...document.querySelectorAll('[role=dialog]')].pop())?.innerText.slice(0, 160) ?? ''"))
     leg.eval(f"{cancel}.click()")
     time.sleep(2.0)
     leg.record("plugin_decline", "declined")
     leg.record("plugin_decline_rpcs", risky(leg))
-    leg.eval("history.back()")
-    time.sleep(1.0)
+    leg.record("plugin_installed_after", leg.eval(
+        "(async () => { const r = await window.__starterApi({ path: '/api/plugins' }).catch(() => null);"
+        " return JSON.stringify(r ?? '').includes(" + json.dumps(PLUGIN) + ") })()"))
     leg.goto("/")
     time.sleep(2.0)
     leg.record("plugin_draft_after_decline", leg.eval(f"{DRAFT}.then(d => d === {json.dumps(PLUGIN_STARTERS[0])})"))
     leg.shot("plugin-draft-kept")
+
+
+SKILL = "arxiv"
+
+SEARCH = "[...document.querySelectorAll('main input, input[type=search], input')].find(i => i.getBoundingClientRect().width > 0 && i.type !== 'checkbox')"
+
+
+def set_search(leg, value: str) -> None:
+    """Type into the market's search box the way a user's keystrokes land (React reads `input`)."""
+    if leg.eval(f"!!{SEARCH}"):
+        leg.eval(f"(() => {{ const i = {SEARCH}; const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;"
+                 f" set.call(i, {json.dumps(value)}); i.dispatchEvent(new Event('input', {{bubbles: true}})); return true }})()")
+        time.sleep(1.5)
+
+
+def skill(leg):
+    leg.goto("/capabilities?tab=skills")
+    time.sleep(2.5)
+    set_search(leg, SKILL)
+    # A card's first line is its title ("Arxiv"); the rest is its description.
+    card = (f"[...document.querySelectorAll('button, [role=button]')].find(e => e.getBoundingClientRect().width > 0 && "
+            f"e.innerText.trim().split('\\n')[0].trim().toLowerCase() === {json.dumps(SKILL)})")
+    leg.wait_for(f"!!{card}", 40, "the arxiv skill card")
+    leg.eval(f"{card}.click()")
+    time.sleep(2.0)
+    readiness = leg.eval("document.querySelector('[data-catalog-starters]')?.getAttribute('data-catalog-starters') ?? 'none'")
+    leg.record("skill_readiness", readiness)
+    leg.eval("document.querySelector('[data-catalog-starters]')?.scrollIntoView({block: 'center'})")
+    time.sleep(0.8)
+    leg.shot("skill-detail")
+    if readiness == "none":
+        leg.eval("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+        set_search(leg, "")
+        return
+    prompt = leg.eval("document.querySelector('[data-starter-prompt]')?.innerText.trim()")
+    choose_starter(leg, "skill", prompt)
+    leg.shot("skill-drafted")
+    leg.goto("/capabilities?tab=skills")
+    time.sleep(1.5)
+    set_search(leg, "")

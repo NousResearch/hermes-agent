@@ -9,14 +9,16 @@ import { $starterDraftNotices, dismissStarterDraftNotice } from '@/store/compose
 /**
  * Above a draft a "Try asking" starter seeded while its app, skill or plugin was turned off for the
  * agent: says so before the user sends. It only informs. The draft text is left exactly as seeded and
- * nothing is turned on. Renders only on that fresh draft, so it goes away once the chat is sent.
+ * nothing is turned on. Keyed by the composer's draft scope: once the chat has a session it reads
+ * another key, so the notice goes away after the first send.
  */
-export function StarterDraftNotice({ freshDraft }: { freshDraft: boolean }) {
-  const key = useStore($freshDraftKey)
+export function StarterDraftNotice({ scopeKey }: { scopeKey: null | string }) {
+  const freshKey = useStore($freshDraftKey)
+  const key = scopeKey ?? freshKey
   const notice = useStore($starterDraftNotices)[key]
   const { t } = useI18n()
 
-  if (!notice || !freshDraft) {
+  if (!notice) {
     return null
   }
 

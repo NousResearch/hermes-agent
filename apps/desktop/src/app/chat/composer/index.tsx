@@ -265,7 +265,7 @@ function ComposerSurfaceBanners({
         onUndone={clearDraft}
         readLiveText={syncDraftFromEditor}
       />
-      <StarterDraftNotice freshDraft={activeQueueSessionKey === null} />
+      <StarterDraftNotice scopeKey={activeQueueSessionKey} />
       {/* Portal draws dictation inside its own strip; read-aloud never has one, so its
           playback bar stays here for BOTH bodies (HADESK-378 #16). */}
       {showVoiceActivity && <VoiceActivity state={voiceActivityState} />}

@@ -178,20 +178,25 @@ def capture_stream_hook_identity(agent: Any) -> dict[str, Any]:
 @contextlib.contextmanager
 def stream_hook_identity(agent: Any, identity: dict[str, Any] | None):
     """Stamp this thread's stream hooks with ``identity`` (see ``capture_stream_hook_identity``),
-    restoring the enclosing scope on any exit, KeyboardInterrupt included, so no slot outlives it."""
+    restoring the enclosing scope on any exit, KeyboardInterrupt included, so no slot outlives it.
+    The writer claim is restored too, identity or not: a request run inline on the turn thread must
+    hand the sink back to the turn's owner, not leave its own (later superseded) claim behind."""
     tls = getattr(agent, "_stream_writer_tls", None)
-    if not isinstance(identity, dict) or not isinstance(tls, threading.local):
+    if not isinstance(tls, threading.local):
         yield
         return
-    prior = getattr(tls, "hook_identity", None)
-    tls.hook_identity = identity
+    slots = ("token", "transforms", "hook_identity")
+    prior = {k: v for k, v in vars(tls).items() if k in slots}
+    if isinstance(identity, dict):
+        tls.hook_identity = identity
     try:
         yield
     finally:
-        if prior is None:
-            del tls.hook_identity
-        else:
-            tls.hook_identity = prior
+        for key in slots:
+            if key in prior:
+                setattr(tls, key, prior[key])
+            else:
+                vars(tls).pop(key, None)
 
 
 class StreamDeliveryMixin:

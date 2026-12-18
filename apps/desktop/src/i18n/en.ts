@@ -3389,7 +3389,17 @@ export const en: Translations = {
     openInBrowser: 'Open in browser',
     openInBrowserFailed: 'Could not open in browser',
     missingTitle: 'Artifact unavailable',
-    missingBody: 'This artifact is no longer in the local registry.'
+    missingBody: 'This artifact is no longer in the local registry.',
+    comment: 'Comment',
+    commentTip: 'Mark spots on this version and send notes to the chat',
+    commentHint: 'Drag over the page to mark an area, or click a spot',
+    commentPlaceholder: 'What should change?',
+    commentSave: 'Save comment',
+    commentLabel: number => `Comment ${number}`,
+    commentOnVersion: version => `on v${version}`,
+    removeComment: number => `Remove comment ${number}`,
+    discardComments: 'Discard',
+    addCommentsToChat: count => (count === 1 ? 'Add 1 comment to chat' : `Add ${count} comments to chat`)
   },
 
   sidebar: {

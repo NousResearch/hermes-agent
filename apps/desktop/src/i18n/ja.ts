@@ -2509,7 +2509,17 @@ export const jaOverrides = {
     openInBrowser: 'ブラウザで開く',
     openInBrowserFailed: 'ブラウザで開けませんでした',
     missingTitle: 'アーティファクトを利用できません',
-    missingBody: 'このアーティファクトはローカルレジストリに存在しません。'
+    missingBody: 'このアーティファクトはローカルレジストリに存在しません。',
+    comment: 'コメント',
+    commentTip: 'このバージョンに印を付けてメモをチャットに送ります',
+    commentHint: 'ページ上をドラッグして範囲を指定するか、位置をクリックします',
+    commentPlaceholder: '何を変えますか？',
+    commentSave: 'コメントを保存',
+    commentLabel: number => `コメント ${number}`,
+    commentOnVersion: version => `v${version} に対して`,
+    removeComment: number => `コメント ${number} を削除`,
+    discardComments: '破棄',
+    addCommentsToChat: count => `${count} 件のコメントをチャットに追加`
   },
 
   sidebar: {

@@ -3360,7 +3360,17 @@ export const zhOverrides = {
     openInBrowser: '在浏览器中打开',
     openInBrowserFailed: '无法在浏览器中打开',
     missingTitle: '产物不可用',
-    missingBody: '此产物已不在本地注册表中。'
+    missingBody: '此产物已不在本地注册表中。',
+    comment: '评论',
+    commentTip: '在此版本上标记位置，并把备注发到聊天',
+    commentHint: '在页面上拖动以标记区域，或点击某个位置',
+    commentPlaceholder: '需要改什么？',
+    commentSave: '保存评论',
+    commentLabel: number => `评论 ${number}`,
+    commentOnVersion: version => `针对 v${version}`,
+    removeComment: number => `删除评论 ${number}`,
+    discardComments: '丢弃',
+    addCommentsToChat: count => `将 ${count} 条评论添加到聊天`
   },
 
   sidebar: {

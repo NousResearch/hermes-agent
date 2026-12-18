@@ -54,7 +54,17 @@ export const zhHantArtifacts = {
     openInBrowser: '在瀏覽器中開啟',
     openInBrowserFailed: '無法在瀏覽器中開啟',
     missingTitle: '產物無法使用',
-    missingBody: '此產物已不在本機註冊表中。'
+    missingBody: '此產物已不在本機註冊表中。',
+    comment: '評論',
+    commentTip: '在此版本上標記位置，並把備註傳到聊天',
+    commentHint: '在頁面上拖曳以標記區域，或點擊某個位置',
+    commentPlaceholder: '需要改什麼？',
+    commentSave: '儲存評論',
+    commentLabel: number => `評論 ${number}`,
+    commentOnVersion: version => `針對 v${version}`,
+    removeComment: number => `刪除評論 ${number}`,
+    discardComments: '捨棄',
+    addCommentsToChat: count => `將 ${count} 則評論加入聊天`
   },
 
   preview: {

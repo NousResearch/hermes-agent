@@ -52,7 +52,17 @@ export const arArtifacts = {
     openInBrowser: 'فتح في المتصفح',
     openInBrowserFailed: 'تعذّر الفتح في المتصفح',
     missingTitle: 'الناتج غير متاح',
-    missingBody: 'لم يعد هذا الناتج موجودًا في السجل المحلي.'
+    missingBody: 'لم يعد هذا الناتج موجودًا في السجل المحلي.',
+    comment: 'تعليق',
+    commentTip: 'ضع علامات على هذا الإصدار وأرسل الملاحظات إلى المحادثة',
+    commentHint: 'اسحب فوق الصفحة لتحديد منطقة، أو انقر على موضع',
+    commentPlaceholder: 'ما الذي يجب تغييره؟',
+    commentSave: 'حفظ التعليق',
+    commentLabel: number => `تعليق ${number}`,
+    commentOnVersion: version => `على الإصدار ${version}`,
+    removeComment: number => `إزالة التعليق ${number}`,
+    discardComments: 'تجاهل',
+    addCommentsToChat: count => `إضافة ${count} تعليقات إلى المحادثة`
   },
   preview: {
     tab: 'معاينة',

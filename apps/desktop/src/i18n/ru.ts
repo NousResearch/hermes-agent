@@ -2718,7 +2718,17 @@ export const ruOverrides = {
     openInBrowser: 'Открыть в браузере',
     openInBrowserFailed: 'Не удалось открыть в браузере',
     missingTitle: 'Артефакт недоступен',
-    missingBody: 'Этот артефакт больше нет в локальном реестре.'
+    missingBody: 'Этот артефакт больше нет в локальном реестре.',
+    comment: 'Комментарий',
+    commentTip: 'Отметьте места в этой версии и отправьте заметки в чат',
+    commentHint: 'Проведите по странице, чтобы выделить область, или нажмите на точку',
+    commentPlaceholder: 'Что изменить?',
+    commentSave: 'Сохранить комментарий',
+    commentLabel: number => `Комментарий ${number}`,
+    commentOnVersion: version => `к v${version}`,
+    removeComment: number => `Удалить комментарий ${number}`,
+    discardComments: 'Отменить',
+    addCommentsToChat: count => `Добавить в чат: ${count}`
   },
   sidebar: {
     profileRail: 'Панель профилей',

@@ -9,11 +9,13 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { artifactDownloadName, type ArtifactKind } from '@/lib/artifact-detect'
 import { downloadTextFile } from '@/lib/download-text'
-import { ChevronLeft, ChevronRight, Download, ExternalLink } from '@/lib/icons'
+import { ChevronLeft, ChevronRight, Download, ExternalLink, MessageSquareText } from '@/lib/icons'
+import { artifactVersionHash } from '@/lib/preview-annotate/artifact-notes'
 import { $artifactRegistry, $artifactVersionSelection, findArtifact, selectArtifactVersion } from '@/store/artifacts'
 import { notifyError } from '@/store/notifications'
 import type { PreviewTarget } from '@/store/preview'
 
+import { ArtifactNotesLayer } from './preview-artifact-notes'
 import { PreviewEmptyState, PreviewModeSwitcher, type PreviewViewMode, SourceView } from './preview-file'
 
 const MIME_BY_KIND = { code: 'text/plain', html: 'text/html', svg: 'image/svg+xml' } as const
@@ -181,13 +183,20 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   const registry = useStore($artifactRegistry)
   const versionSelection = useStore($artifactVersionSelection)
   const [userMode, setUserMode] = useState<PreviewViewMode | null>(null)
+  const [commenting, setCommenting] = useState(false)
 
   // Reset the explicit mode when the pane is reused for another artifact.
   useEffect(() => {
     setUserMode(null)
+    setCommenting(false)
   }, [artifactId])
 
   const record = useMemo(() => findArtifact(registry, artifactId), [artifactId, registry])
+  const versionIndex = record
+    ? Math.min(versionSelection[artifactId] ?? record.versions.length - 1, record.versions.length - 1)
+    : 0
+  const versionContent = record?.versions[versionIndex]?.content ?? ''
+  const versionHash = useMemo(() => artifactVersionHash(versionContent), [versionContent])
 
   if (!record) {
     return (
@@ -202,8 +211,8 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   const renderable = record.kind === 'html' || record.kind === 'svg'
   const modes: PreviewViewMode[] = renderable ? ['rendered', 'source'] : ['source']
   const mode = userMode && modes.includes(userMode) ? userMode : modes[0]!
-  const versionIndex = Math.min(versionSelection[artifactId] ?? record.versions.length - 1, record.versions.length - 1)
   const version = record.versions[versionIndex]!
+  const commentable = record.kind === 'html' && mode === 'rendered'
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-transparent">
@@ -218,6 +227,20 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
               onSelect={index => selectArtifactVersion(artifactId, index)}
               total={record.versions.length}
             />
+            {commentable && (
+              <Tip label={copy.commentTip}>
+                <button
+                  aria-label={copy.comment}
+                  aria-pressed={commenting}
+                  className={`${HEADER_BUTTON_CLASS} ${commenting ? 'bg-accent text-foreground' : ''}`}
+                  onClick={() => setCommenting(value => !value)}
+                  type="button"
+                >
+                  <MessageSquareText className="size-3" />
+                  {copy.comment}
+                </button>
+              </Tip>
+            )}
             <CopyButton
               appearance="inline"
               className="h-5 px-1 opacity-70 hover:opacity-100"
@@ -259,11 +282,20 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
           </>
         }
       />
-      <div className="min-h-0 flex-1 overflow-hidden">
+      <div className="relative min-h-0 flex-1 overflow-hidden">
         {mode === 'rendered' && renderable ? (
           <ArtifactLiveView content={version.content} kind={record.kind} title={record.title} />
         ) : (
           <SourceView language={SOURCE_LANGUAGE_BY_KIND[record.kind] ?? record.language} text={version.content} />
+        )}
+        {commentable && (
+          <ArtifactNotesLayer
+            artifactId={artifactId}
+            commenting={commenting}
+            title={record.title}
+            versionHash={versionHash}
+            versionNumber={versionIndex + 1}
+          />
         )}
       </div>
     </div>

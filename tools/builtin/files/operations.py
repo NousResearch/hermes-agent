@@ -32,7 +32,7 @@ from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
-    ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
+    ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult, past_eof_note,
     _UTF8_BOM, _decode_utf16_bom, _detect_line_ending, _has_bom, _normalize_line_endings,
     _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, normalize_read_pagination,
     page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
@@ -755,6 +755,10 @@ class ShellFileOperations(FileOperations):
             return False
         if b"\x00" in sample:
             return True
+        # 0xFF/0xFE never occur in UTF-8, so a UTF-16 BOM is never a boundary cut
+        # (a BOM-only file would otherwise read as one line of U+FFFD).
+        if sample[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            return True
         try:
             sample.decode("utf-8")
             return False
@@ -1028,6 +1032,9 @@ class ShellFileOperations(FileOperations):
             has_bom = bool(data.get("bom"))
         except (ValueError, KeyError, TypeError):
             return None
+        if total_lines == 0:  # only a BOM: report it like the UTF-8 empty file
+            return ReadResult(content="", total_lines=0, file_size=file_size,
+                              hint=f"File is empty (only a {encoding.upper()} byte-order mark).")
         end_line = offset + limit - 1
         truncated = total_lines > end_line
         if not self._keeps_utf16:
@@ -1037,6 +1044,8 @@ class ShellFileOperations(FileOperations):
         else:
             edits = "No byte-order mark, so text edits via patch/write_file would re-encode as UTF-8."
         hint_parts = [f"Transcoded from {encoding.upper()} to UTF-8 for display. {edits}"]
+        if offset > total_lines:
+            hint_parts.insert(0, past_eof_note(offset, total_lines))
         if truncated:
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
@@ -1419,10 +1428,7 @@ class ShellFileOperations(FileOperations):
         if offset > total_lines > 0:
             return ReadResult(
                 content="", total_lines=total_lines, file_size=file_size,
-                hint=(
-                    f"Note: offset {offset} is beyond the end of the file "
-                    f"({total_lines} lines total). Retry with offset <= "
-                    f"{total_lines}."))
+                hint=past_eof_note(offset, total_lines))
         cut_lines: dict[int, str] = {}
         numbered, truncated_lines = self._numbered_page(read_output, offset, cut_lines)
         return PageResult(

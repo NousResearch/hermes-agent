@@ -62,6 +62,10 @@ def queued_controls(authority, row):
             or (payload.get('display_v1') or {}).get('kind') == 'hidden'
             or not _interactive(authority, row['target_session_id'])):
         return []
+    # A quoted row cannot be steered as plain text: the transfer carries no display metadata, so the
+    # quote (and the reply header the eventual turn persists) would be dropped. Editing it preserves.
+    if (payload.get('display_v1') or {}).get('reply_to'):
+        return ['replace']
     return ['steer', 'replace']
 
 
@@ -230,12 +234,15 @@ async def replace_queued(connection, ref, params):
     ``submission_id`` is ``admission_conflict``, decided inside the admission's own transaction."""
     authority, actor, old_id = connection.authority, connection.actor, params['admission_id']
     # Editing a text-only queued prompt must not sweep in or consume unrelated composer-staged images.
-    request = connection.submission(
-        ref,
-        {key: value for key, value in params.items() if key != 'admission_id'},
-        use_staged_images=False,
-    )
+    # Validate the submission (including subscription fencing) before looking up the queued row.
+    request_params = {key: value for key, value in params.items() if key != 'admission_id'}
+    request = connection.submission(ref, request_params, use_staged_images=False)
     receipt, row = await _queued(connection, ref, old_id)
+    # An edit that says nothing about the quote keeps the one the queued row already carries: the
+    # replacement is the same message, and its eventual turn must still persist the reply header.
+    committed_reply = ((row.get('payload') or {}).get('display_v1') or {}).get('reply_to')
+    if committed_reply and 'reply_to' not in request_params:
+        request = connection.submission(ref, {**request_params, 'reply_to': committed_reply}, use_staged_images=False)
     store = authority_persistence(authority)
     replacement = await asyncio.to_thread(store.admissions.find, principal_id=actor.subject,
                                           session_id=ref.session_id, request_id=request.request_id)
@@ -245,13 +252,20 @@ async def replace_queued(connection, ref, params):
         if 'replace' not in queued_controls(authority, row):
             raise AuthorityRefusal('unsupported_control')
         authority.cancel_obligations.add(old_id)  # owed from before the write, like prompt.cancel
-        from gateway.session_queue_hold import inherit
-        inherit(authority, ref, row['request_id'], request.request_id)  # an edit of a held row stays held
+        from gateway.session_queue_hold import reserve
+        # Before the write is enqueued: an edit of a held row stays held, and a Stop racing the edit
+        # holds the replacement with the row it replaces (``session_queue_hold``).
+        reserve(authority, ref, old_id, request.request_id, actor.subject, old_request_id=row['request_id'])
     elif (receipt.status, receipt.outcome) != ('terminal', 'cancelled'):
         raise AuthorityRefusal('admission_conflict')  # that request id names other work
     try:
         admitted = await authority.submit(actor, request, queue_while_restarting=connection._operator is True,
                                           replaces=QueuedReplacement(old_id))
+    except Exception:
+        # Refused before its write (whose own task retires the reservation, even for a cancelled caller).
+        from gateway.session_queue_hold import retire
+        retire(authority, ref, request.request_id)
+        raise
     finally:
         old = store.admissions.get(admission_id=old_id)
         if old_id in authority.cancel_obligations and (old.status, old.outcome) == ('terminal', 'cancelled'):

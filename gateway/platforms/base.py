@@ -441,6 +441,7 @@ from gateway.platforms.base_exec_approval import (
     card_shows_whole_command, render_exec_approval)
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
+from agent.secret_scope import is_multiplex_active
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, shared_sender_suffix, text_batch_slot
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
@@ -1394,7 +1395,6 @@ async def cache_document_from_bytes_async(data: bytes, filename: str) -> str:
     return await asyncio.to_thread(cache_document_from_bytes, data, filename)
 
 
-# Unified media caching: classify attachment bytes by ext/MIME, route to cache_*_from_bytes.
 @dataclass
 class CachedMedia:
     """Result of caching one attachment's bytes."""
@@ -1403,12 +1403,12 @@ class CachedMedia:
     kind: str                 # "image" | "video" | "audio" | "document"
     display_name: str         # human-readable name for transcript notes
 
-    def context_note(self) -> str:
-        """One-line transcript annotation pointing the agent at the file (sandbox-translated at
-        render time, never baked into ``path``: ``event.media_urls`` must hold one coordinate
-        system so the routed turn can re-home and translate every entry alike, #101134)."""
-        from terminal_backends.credential_files import to_agent_visible_cache_path
-        return f"[{self.kind} '{self.display_name}' saved at: {to_agent_visible_cache_path(self.path)}]"
+    def context_note(self, *, guidance: str = "") -> str:
+        from terminal_backends.credential_files import map_cache_path_to_container, to_agent_visible_cache_path
+        path = to_agent_visible_cache_path(self.path)
+        if guidance and not path and is_multiplex_active():  # observed transcript; replay decides visibility
+            path = map_cache_path_to_container(self.path)
+        return f"[{self.kind} '{self.display_name}' " + (f"saved at: {path}]{guidance}" if path else "unavailable in this sandbox]")
 
 
 # MIME -> extension reverse lookup; FIRST match across image, video, document tables wins

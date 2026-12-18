@@ -650,9 +650,16 @@ class WorkerExecution(OpenModel):
     last_sequence: int
 
 
+class WorkerAdoption(WorkerExecution):
+    """The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID
+    ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``)."""
+
+    dispatch_receipts: bool
+
+
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,
                  doc="Register a compute worker execution on an idle session.")
-canonical_method("worker.adopt", params=WorkerScopeParams, result=WorkerExecution,
+canonical_method("worker.adopt", params=WorkerScopeParams, result=WorkerAdoption,
                  doc="Adopt a registered execution after verifying the live producer claim.")
 
 

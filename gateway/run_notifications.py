@@ -647,7 +647,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
 
         Prefer the persisted session-store origin; the active foreground event causes cross-topic bleed.
         """
-        from gateway.run import _parse_session_key
+        from gateway.session import parse_session_key
         session_key = str(evt.get("session_key") or "").strip()
         derived = {}
         if session_key:
@@ -662,7 +662,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             cached_source = detached_live_source(self, session_key) or self._get_cached_session_source(session_key)
             if cached_source is not None:
                 return cached_source
-            derived = _parse_session_key(session_key) or {}
+            derived = parse_session_key(session_key) or {}
         profile = derived.get("profile")
         platform_name = str(evt.get("platform") or derived.get("platform") or "").strip().lower()
         chat_type = str(evt.get("chat_type") or derived.get("chat_type") or "").strip().lower()
@@ -693,7 +693,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             return None
 
         def _opt(field: str) -> Optional[str]:
-            return str(evt.get(field) or "").strip() or None
+            return str(evt.get(field) or derived.get(field) or "").strip() or None
 
         scope_id = _opt("scope_id")
         if scope_id is None and chat_type not in ("dm", "thread"):
@@ -1512,17 +1512,16 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         Such events only carry ``session_key`` (the daemon worker lacks per-message routing
         metadata). Best-effort: a CLI-origin event (empty session_key) is left as-is and won't route.
         """
-        from gateway.run import _parse_session_key
+        from gateway.session import parse_session_key
         if evt.get("platform"):
             return  # already enriched
-        parsed = _parse_session_key(evt.get("session_key", "") or "")
+        parsed = parse_session_key(evt.get("session_key", "") or "")
         if not parsed:
             return
         evt["platform"] = parsed.get("platform", "")
         evt["chat_type"] = parsed.get("chat_type", "")
         evt["chat_id"] = parsed.get("chat_id", "")
-        if parsed.get("thread_id"):
-            evt["thread_id"] = parsed["thread_id"]
+        evt.update({slot: parsed[slot] for slot in ("scope_id", "thread_id") if parsed.get(slot)})
 
     async def _deliver_async_delegation_group(self, group: list[dict]) -> Optional[bool]:
         """Deliver a same-session batch of async completions as ONE turn: the primary carries the

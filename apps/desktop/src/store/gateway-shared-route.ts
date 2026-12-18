@@ -1,3 +1,4 @@
+import { USER_STOP } from '@/api/pending-stops'
 import type { HermesConnection } from '@/global'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
@@ -105,6 +106,34 @@ export function isPrimaryRider(scope: string, current = primaryIdentity(scope)):
   const owner = primaryRiders.get(scope)
 
   return Boolean(owner && owner.gateway === current.gateway && owner.connectionId === current.connectionId)
+}
+
+/**
+ * Binds a person's Stop on the client that already owns `scope` before the route lookup awaits:
+ * a snapshot that client receives meanwhile must not move the Stop to a newer run. The window's
+ * own profile goes straight to the primary, so it needs no pin.
+ */
+export function pinStopBeforeLookup(
+  method: string,
+  params: Record<string, unknown>,
+  key: string,
+  scope = key
+): Record<string, unknown> {
+  if (method !== 'session.interrupt' || !(USER_STOP in params)) {
+    return params
+  }
+
+  const registry = gatewayState()
+
+  if (scope === key && key === registry.primaryProfile) {
+    return params
+  }
+
+  if (isPrimaryRider(scope)) {
+    return registry.primaryGateway?.pinRoutedStop(params, key) ?? params
+  }
+
+  return registry.secondaries.get(scope)?.gateway.pinRoutedStop(params) ?? params
 }
 
 /** A bare profile routes directly to the primary only for its own profile.

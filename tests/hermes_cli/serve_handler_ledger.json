@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 381
+   "undecided": 382
   },
   "rpc": {
    "authority": 125,
@@ -362,6 +362,7 @@
   {"current_path": "hermes_cli.web_routers.webapp_access:restart_webapp_access; surface: web_access", "decision": "undecided", "handler": "POST /api/webapp-access/restart", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp_access:start_webapp_access; surface: web_access", "decision": "undecided", "handler": "POST /api/webapp-access/start", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp_access:stop_webapp_access; surface: web_access", "decision": "undecided", "handler": "POST /api/webapp-access/stop", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.webapp:evaluate_experiments", "decision": "undecided", "handler": "POST /api/webapp/experiments/evaluate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp:issue_socket_ticket", "decision": "undecided", "handler": "POST /api/webapp/socket-ticket", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp:issue_window_ticket", "decision": "undecided", "handler": "POST /api/webapp/window-ticket", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:create_webhook", "decision": "undecided", "handler": "POST /api/webhooks", "kind": "http", "ref": ""},

@@ -6,7 +6,7 @@ What each group of verbs does:
 2. Turn lease (``session_turn_leases``, keyed by the conversation: the lineage root reached by walking compression parents while the row is a plain continuation): one write sweeps rows expired more than a day ago, resolves the key, reclaims an expired (``expires_at <= now``) or dead-holder row and inserts; the TTL is clamped to at least 0.1 s; an empty id or holder is False with no write. :func:`acquire_turn_lease_waiting` is a wait loop over the single attempt, polling only on :class:`persistence.StoreContention`.
 3. Hygiene streak: an atomic ``+1`` returning the new value; reset deletes the row; an empty key answers 1 (or does nothing) without a write.
 4. Handoffs (the ``handoff_*`` columns of the session row): request arms from no state, ``completed`` or ``failed``, and with ``require_settled`` refuses first, in the same write, while durable work owns the session (:class:`persistence.core.errors.HandoffUnsettled`); the watcher re-checks that condition before it repoints; claim moves ``pending`` to ``running`` once; fail stores the error cut to 500 characters, optionally only from ``only_states``; the stale-running reclaim fails every ``running`` row in one write and never raises.
-5. Delegation ledger (``async_delegations``): dispatch is an insert-or-replace of a ``running`` row with a ``pending`` delivery; the delivery claim admits one consumer, spends one attempt (with none left it drops the delivery), and is settled by complete, release (dropped once the budget is spent), defer (refunds the attempt) or drop; a claim on an id with no row is True with no write. The sweeps take the caller's owner probe and the copies it lost as data (``dead_owners``, ``lost_ids``) and offer nothing themselves: the helpers in agent/subagents/background.py offer the returned rows after the commit. The ledger also keeps the durable subagent records (``resumable_subagents``, :mod:`persistence.authority.subagents`); the boot recovery writes both in one transaction.
+5. Delegation ledger (``async_delegations``): dispatch inserts a new ``running`` row with a ``pending`` delivery and refuses an existing ID ``admission_conflict``; the delivery claim admits one consumer, spends one attempt (with none left it drops the delivery), and is settled by complete, release (dropped once the budget is spent), defer (refunds the attempt) or drop; a claim on an id with no row is True with no write. The sweeps take the caller's owner probe and the copies it lost as data (``dead_owners``, ``lost_ids``) and offer nothing themselves: the helpers in agent/subagents/background.py offer the returned rows after the commit. The ledger also keeps the durable subagent records (``resumable_subagents``, :mod:`persistence.authority.subagents`); the boot recovery writes both in one transaction.
 6. Delivery obligations (``delivery_obligations``): record is an insert-or-replace of a ``pending`` row followed by the retention prune in the same write; the sweeps take the owner probe as data and claim each row guarded on its previous owner stamp.
 """
 
@@ -41,6 +41,7 @@ __all__ = [
     "DELEGATION_REPLAY_MAX_AGE_SECONDS",
     "DELEGATION_RETENTION_SECONDS",
     "DELEGATION_ROUTE_KEYS",
+    "DELEGATION_TASK_FIELDS",
     "DELEGATION_TASK_KEYS",
     "OBLIGATION_FLOOD_MARKER",
     "OBLIGATION_MAX_ATTEMPTS",
@@ -87,9 +88,10 @@ DELEGATION_REPLAY_MAX_AGE_SECONDS = 48 * 3600.0
 DELEGATION_ORPHAN_STALE_SECONDS = 60.0
 #: Delivered rows older than this are pruned.
 DELEGATION_RETENTION_SECONDS = 7 * 24 * 60 * 60
-#: Terminal rows kept by the prune, delivered ones deleted first.
+#: Settled rows (delivered or dropped) kept by the prune, delivered ones deleted first.
 DELEGATION_MAX_RETAINED_TERMINAL = 50
-#: Terminal rows with a pending delivery kept by the prune.
+#: Outstanding report promises (``pending`` rows: running reservations and finished, undelivered completions) at
+#: which a new dispatch is refused ``delegation_capacity``; the prune never deletes one.
 DELEGATION_MAX_DURABLE_PENDING = 1000
 #: How far back ``list_finished_delegations`` reads.
 DELEGATION_FAILURE_WINDOW_SECONDS = 24 * 3600.0
@@ -99,8 +101,9 @@ DELEGATION_ORIGIN_SOURCES = ("cli", "tui", "gui", "tool", "oneshot")
 DELEGATION_COMPLETION_STATUSES = ("completed", "error", "interrupted", "stalled", "unknown")
 #: The delivery a completion is recorded with: ``pending`` is offered to the parent; ``delivered`` is never offered (every child of the unit waits on a promised automatic resume, which reports on its own).
 COMPLETION_DELIVERIES = ("pending", "delivered")
-#: The task payload keys a worker dispatch carries.
-DELEGATION_TASK_KEYS = frozenset({"goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes"})
+#: The task fields a dispatch records, also the worker dispatch allowlist.
+DELEGATION_TASK_FIELDS = ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes")
+DELEGATION_TASK_KEYS = frozenset(DELEGATION_TASK_FIELDS)
 #: Event route key -> ledger column.
 DELEGATION_ROUTE_KEYS: Mapping[str, str] = {
     "session_key": "origin_session", "parent_session_id": "parent_session_id",
@@ -552,12 +555,13 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     # ── delegation ledger (agent/subagents/background.py) ──
 
-    def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '') -> None:
-        """Insert or replace the row: state ``running``, delivery ``pending`` with 0 attempts, ``updated_at`` now, the owner stamp and the task payload."""
+    def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '',
+                                   siblings: Sequence[tuple[DelegationId, JsonValue]] = ()) -> None:
+        """Insert the unit and its split siblings (id and task) in one write with the same route, owner and dispatch time. Each starts ``running`` with ``pending`` delivery, zero attempts and ``updated_at`` now. A repeated or existing ID refuses the whole call with ``admission_conflict`` without changing any original. In the same write the units reserve their report slots: unless the ``pending`` rows other than the call's ids (running reservations and finished, undelivered completions, claimed or not) leave one slot per unit under :data:`DELEGATION_MAX_DURABLE_PENDING`, the call is refused ``delegation_capacity`` and writes nothing, so of two dispatches racing for the last slot exactly one lands. Delivery, a drop, or the retraction of an unsubmitted dispatch (``delete_unscheduled_delegation``) frees a slot; a claim does not. A reopened or give-up completion is an existing promise and never refused."""
         ...
 
     def prune_delegation_ledger(self) -> None:
-        """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap terminal rows at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first) and terminal pending rows at :data:`DELEGATION_MAX_DURABLE_PENDING` (oldest first), in one write. A claimed child, or a resumable or expired child owed a report, protects its ``unit_id`` from the retention and from being counted or deleted by the terminal cap, because the child's give-up is routed through it and a refused continue can restore that promise. The pending cap still applies."""
+        """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap settled rows (not running, delivery ``delivered`` or ``dropped``) at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first), in one write. A ``pending`` row is an outstanding report promise, bounded at dispatch, and is never counted or deleted. A claimed child, or a resumable or expired child owed a report, protects its ``unit_id`` from the retention and from being counted or deleted by the cap, because the child's give-up is routed through it and a refused continue can restore that promise."""
         ...
 
     def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
@@ -610,8 +614,8 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """One write: a delivered row with a spent budget becomes ``dropped`` (None); a delivered row with an event returns to ``pending`` and is returned, or dropped when older than 48 h (None)."""
         ...
 
-    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId) -> None:
-        """Delete the row unconditionally."""
+    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId, registration_id: str) -> None:
+        """Retract only the local running dispatch of that registration, and only while it has no results."""
         ...
 
     # ── delivery obligations (gateway/delivery_ledger.py) ──
@@ -660,6 +664,14 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     def list_active_turn_lease_ids(self) -> tuple[SessionId, ...]:
         """Conversation ids holding a live (unexpired, live-holder) turn lease; never raises."""
+        ...
+
+    def list_unexpired_turn_lease_holders(self, *, now: float) -> Optional[tuple[str, ...]]:
+        """One read: the holder of every turn lease with ``expires_at`` after ``now``, whatever its process state (the caller judges liveness); None when the store has no turn-lease table (the read never creates one; a writable handle's own open may create the schema). A store failure raises."""
+        ...
+
+    def list_active_delegation_owners(self) -> Optional[tuple[RecordedOwner, ...]]:
+        """One read: the owner stamp of every delegation in ``running``, ``stalling`` or ``finalizing``, NULLs kept, whatever its process state (the caller judges liveness); None when the store has no delegation ledger table (the read never creates one; a writable handle's own open may create the schema). A store failure raises."""
         ...
 
     def get_handoff(self, *, session_id: SessionId) -> Optional[HandoffState]:

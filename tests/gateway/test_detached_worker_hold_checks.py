@@ -1,0 +1,291 @@
+"""The owner's re-checks of a detached worker it could not verify at boot (``gateway.detached_workers``)."""
+
+import asyncio
+import logging
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+import psutil
+import pytest
+
+from gateway import session_detached_workers as detached, session_managed_worker as managed
+from gateway.config import GatewayConfig, Platform
+from gateway.session import SessionSource, SessionStore
+from gateway.session_authority import LiveSession, initialize_session_authority
+from gateway.session_contract import SessionRef, Submission
+from gateway.session_controls import AuthorityConnection
+from hermes_cli.process_identity import worker_birth
+from persistence.core.errors import AuthorityRefusal
+from persistence.workers.executions import DetachedHoldVerdict
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_session
+from tests.waiting import async_wait_until
+
+
+def _authority(persistence, holds):
+    return SimpleNamespace(retiring=False, runner=SimpleNamespace(_draining=False), epoch=2, persistence=persistence,
+                           detached_hold_slots=holds, _detached_hold_checks={}, detached_resume_slots={})
+
+
+def _hold(*, deadline_in):
+    now = time.time()
+    return {'execution_id': 'admission-worker:a', 'admission_id': 'a', 'target_session_id': 'held-session',
+            'pid': 4242, 'first_detected_at': now, 'check_deadline_at': now + deadline_in}
+
+
+@pytest.mark.asyncio
+async def test_a_hold_check_that_crashes_is_logged(caplog):
+    def recheck(**_):
+        raise RuntimeError('store went away')
+
+    hold = _hold(deadline_in=30)
+    authority = _authority(SimpleNamespace(worker_executions=SimpleNamespace(recheck_detached_hold=recheck)),
+                           {hold['execution_id']: hold})
+    with caplog.at_level(logging.ERROR, logger=detached.__name__):
+        detached.schedule_unverified_checks(authority)
+        task = authority._detached_hold_checks[hold['execution_id']]
+        with pytest.raises(RuntimeError, match='store went away'):
+            await task
+        await asyncio.sleep(0)
+    assert 'hold check died' in caplog.text and 'store went away' in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_worker_found_gone_wakes_the_held_session():
+    """Once the re-check proves the worker gone the hold is released: the session's paused drain must
+    run again, or the lost turn and everything queued behind it stay paused until the next restart."""
+    hold = _hold(deadline_in=30)
+    woken = []
+    authority = _authority(SimpleNamespace(worker_executions=SimpleNamespace(
+        recheck_detached_hold=lambda **_: DetachedHoldVerdict(status='dead'))), {})
+    authority.wake_after_worker = woken.append
+    authority.sessions = {}
+    await detached._run_unverified_check_loop(authority, hold)
+    assert woken == ['held-session']
+
+
+class _Peer:
+    def write(self, _frame):
+        return True
+
+
+@pytest.fixture
+def held_worker():
+    with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read()'],
+                          stdin=subprocess.PIPE) as child:
+        yield child
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('linux')
+async def test_a_worker_found_gone_while_the_drain_holds_its_refusal_still_advances_the_queue(
+        tmp_path, monkeypatch, held_worker):
+    """The drain can be refused by the hold (settling the lost automation turn) and still be running
+    when the re-check releases that hold: that wake lands on the running drain, which pauses without
+    reading it. The lost turn must still settle and the message queued behind it run, without another
+    input or a restart."""
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    store = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    executed = []
+
+    async def answer(event):
+        from gateway.session_results import execution_result
+        executed.append(event.text)
+        execution_result.get()['result'] = {'final_response': 'ACK', 'completed': True, 'messages': []}
+        return 'ACK'
+
+    runner = SimpleNamespace(_session_db=store.persistence, session_store=store, _draining=False,
+                             _handle_message=answer, _adapter_for_source=lambda source: None)
+    db = store.persistence
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id='held')
+    seed_session(db, 's', 'telegram')
+    principal = 'automation:agent:main:telegram:dm:held'
+    child = held_worker
+    try:
+        first = await initialize_session_authority(runner, profile_id='p', instance_id='owner-1')
+        head, _ = db.admissions.admit(epoch=first.epoch, principal_id=principal, session_id='s', request_id='c-1',
+                                      payload={'text': 'HEAD', 'local_automation_v1': {'identity': 'proc-1', 'owner': 's'}})
+        first.sessions['s'] = LiveSession(source, 's')
+        first._schedule = lambda ref: None
+        actor = AuthorityConnection(first, _Peer(), {'user_id': 'human'}).actor
+        follower = await first.submit(actor, Submission('follower', SessionRef('p', 's'), {'text': 'FOLLOWER'}, 'queue'))
+        assert db.admissions.claim(epoch=first.epoch, session_id='s').admission_id == head.admission_id
+        db.worker_executions.reserve_for_admission(
+            epoch=first.epoch, admission_id=head.admission_id, principal_id=principal, profile_id='p',
+            pid=child.pid, birth=worker_birth(psutil.Process(child.pid)), secret='unused-by-this-test', owner=None,
+            detach_socket='/fixture/worker.sock')
+        real_process = psutil.Process
+
+        def denied_process(pid=None):
+            if pid == child.pid:
+                raise psutil.AccessDenied(pid)
+            return real_process(pid)
+
+        with monkeypatch.context() as inspection:
+            inspection.setattr(psutil, 'Process', denied_process)
+            owner = await initialize_session_authority(runner, profile_id='p', instance_id='owner-2')
+        (hold,) = db.worker_executions.detached_holds(epoch=owner.epoch)
+        owner.sessions['s'] = LiveSession(source, 's')
+        resolve, refused, release = owner.resolve_unknown_as_owner, asyncio.Event(), asyncio.Event()
+
+        async def refusal_held_until_released(*args, **kwargs):
+            try:
+                return await resolve(*args, **kwargs)
+            except AuthorityRefusal:
+                if not refused.is_set():
+                    refused.set()
+                    await release.wait()
+                raise
+
+        monkeypatch.setattr(owner, 'resolve_unknown_as_owner', refusal_held_until_released)
+        owner._schedule(SessionRef('p', 's'))
+        await asyncio.wait_for(refused.wait(), 5)
+        child.stdin.close()
+        await asyncio.to_thread(child.wait, 5)
+        await detached._run_unverified_check_loop(owner, hold)
+        release.set()
+        await async_wait_until(
+            lambda: db.admissions.get(admission_id=follower.admission_id).status == 'terminal',
+            what='the follower to run after the released hold')
+        assert executed == ['FOLLOWER']
+        assert db.admissions.get(admission_id=head.admission_id).outcome == 'interrupted'
+    finally:
+        store.close_all_db_handles()
+
+
+def test_a_hold_past_its_check_window_names_the_session_and_the_remedy(caplog):
+    """A hold carried over from an earlier restart is not re-checked again in this run: the log must
+    say which session waits and what releases it, since /discard is refused for it."""
+    hold = _hold(deadline_in=-1)
+    authority = _authority(None, {hold['execution_id']: hold})
+    with caplog.at_level(logging.WARNING, logger=detached.__name__):
+        detached.schedule_unverified_checks(authority)
+    assert not authority._detached_hold_checks and not authority.detached_hold_slots
+    assert 'held-session' in caplog.text and 'pid 4242' in caplog.text and 'restart the gateway' in caplog.text
+    # The pid may now be another program's: the remedy is a recheck, never ending that process.
+    assert 'Do not stop an unverified process' in caplog.text and 'end it' not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('retire_during', ['recheck_alive', 'recheck_dead', 'admission_read'])
+async def test_a_recheck_that_returns_to_a_retiring_owner_starts_nothing(monkeypatch, retire_during):
+    """Retirement does not wait for a hold check. A recheck (or its admission read) still off the
+    loop when the profile begins retiring must neither resume the worker nor wake the session there:
+    the profile's ownership is being released, and what the check wrote stays for the next owner."""
+    hold = _hold(deadline_in=30)
+    woken, started = [], []
+
+    def recheck(**_):
+        if retire_during != 'admission_read':
+            authority.retiring = True
+        if retire_during == 'recheck_dead':
+            return DetachedHoldVerdict(status='dead')
+        return DetachedHoldVerdict(status='alive', reservation={'admission_id': 'a', 'generation': 3})
+
+    def admission(**_):
+        if retire_during == 'admission_read':
+            authority.retiring = True
+        return SimpleNamespace(status='started', owner_epoch=2, generation=3)
+
+    authority = _authority(SimpleNamespace(worker_executions=SimpleNamespace(recheck_detached_hold=recheck),
+                                           admissions=SimpleNamespace(get=admission)), {})
+    authority.wake_after_worker = woken.append
+    monkeypatch.setattr('gateway.session_authority.admission_row', lambda _row: {'target_session_id': 'held-session'})
+    monkeypatch.setattr(detached, 'start_reserved_resume_slots', started.append)
+    await detached._run_unverified_check_loop(authority, hold)
+    assert woken == [] and started == [] and authority.detached_resume_slots == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('linux')
+async def test_a_lost_worker_the_owner_cannot_inspect_is_held_and_rechecked(tmp_path, monkeypatch, held_worker):
+    """A reattach that fails after startup, for a worker whose pid then cannot be inspected, settles
+    through the hold: Discard is refused and the hold's re-checks start, which reattach the worker
+    once it can be verified alive again."""
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(store, 's', 'gui')
+        epoch = store.runtime.begin_epoch(instance_id='owner')
+        store.admissions.admit(epoch=epoch, principal_id='fixture', session_id='s', request_id='r',
+                               payload={'text': 'turn'})
+        claimed = store.admissions.claim(epoch=epoch, session_id='s')
+        scope = store.worker_executions.reserve_for_admission(
+            epoch=epoch, admission_id=claimed.admission_id, principal_id='fixture', profile_id='p',
+            pid=held_worker.pid, birth=worker_birth(psutil.Process(held_worker.pid)), secret='unused-by-this-test',
+            owner=None, detach_socket='/fixture/worker.sock')
+        authority = _authority(store, {})
+        authority.epoch, authority.sessions = epoch, {}
+        real_process = psutil.Process
+
+        def denied_process(pid=None):
+            if pid == held_worker.pid:
+                raise psutil.AccessDenied(pid)
+            return real_process(pid)
+
+        with monkeypatch.context() as inspection:
+            inspection.setattr(psutil, 'Process', denied_process)
+            await managed._settle_lost(authority, {'admission_id': claimed.admission_id}, {
+                'epoch': epoch, 'execution_id': scope.execution_id, 'generation': scope.generation}, None)
+            with pytest.raises(AuthorityRefusal, match='unknown_execution'):
+                store.admissions.resolve_unknown(epoch=epoch, admission_id=claimed.admission_id,
+                                                 generation=claimed.generation)
+        check = authority._detached_hold_checks[scope.execution_id]
+        await asyncio.wait_for(check, 10)
+        assert 's' in authority.detached_resume_slots
+        assert store.admissions.get(admission_id=claimed.admission_id).status == 'started'
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('linux')
+@pytest.mark.parametrize('stop', ['matching', 'none', 'stale'])
+async def test_a_stop_accepted_before_the_hold_reaches_the_same_generation_s_reattach(
+        tmp_path, monkeypatch, held_worker, stop):
+    """A Stop the user had accepted while the reattach failed is cleared by the failing drain. When
+    the hold's re-check reattaches that same generation the Stop must be latched again for the
+    adoption path to send; no Stop, or one for another generation, latches nothing."""
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(store, 's', 'gui')
+        epoch = store.runtime.begin_epoch(instance_id='owner')
+        store.admissions.admit(epoch=epoch, principal_id='fixture', session_id='s', request_id='r',
+                               payload={'text': 'turn'})
+        claimed = store.admissions.claim(epoch=epoch, session_id='s')
+        scope = store.worker_executions.reserve_for_admission(
+            epoch=epoch, admission_id=claimed.admission_id, principal_id='fixture', profile_id='p',
+            pid=held_worker.pid, birth=worker_birth(psutil.Process(held_worker.pid)), secret='unused-by-this-test',
+            owner=None, detach_socket='/fixture/worker.sock')
+        authority = _authority(store, {})
+        authority.epoch, authority.sessions = epoch, {}
+        authority.pending_stops = {} if stop == 'none' else {
+            's': claimed.generation - (stop == 'stale')}
+        real_process = psutil.Process
+
+        def denied_process(pid=None):
+            if pid == held_worker.pid:
+                raise psutil.AccessDenied(pid)
+            return real_process(pid)
+
+        with monkeypatch.context() as inspection:
+            inspection.setattr(psutil, 'Process', denied_process)
+            await managed._settle_lost(authority, {'admission_id': claimed.admission_id}, {
+                'epoch': epoch, 'execution_id': scope.execution_id, 'generation': scope.generation,
+                'require_exit': True}, None)
+            await asyncio.sleep(0)
+            authority.pending_stops.pop('s', None)  # the ManagedExecutionUnknown cleanup
+        await asyncio.wait_for(authority._detached_hold_checks[scope.execution_id], 10)
+        row, record = authority.detached_resume_slots.pop('s')
+        latched = []
+
+        async def run_claimed(ref, live, row, resume):
+            latched.append(authority.pending_stops.get(ref.session_id))
+            return False
+
+        authority._stamp_claim, authority._run_claimed = (lambda *args: None), run_claimed
+        await detached._resume(authority, SessionRef('p', 's'), None, row, record)
+        assert latched == [claimed.generation if stop == 'matching' else None]
+    finally:
+        store.close()

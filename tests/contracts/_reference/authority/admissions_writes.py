@@ -53,6 +53,8 @@ class AdmissionWritesMixin:
             siblings = queued[:len(batch)]
             if tuple(row["admission_id"] for row in siblings) != batch:
                 return False
+            if rows.held_requests(authority, session_id) & {row["request_id"] for row in (first, *siblings)}:
+                raise AuthorityRefusal("queue_held")
             entry = session_runtime(authority, rows._bound_id(session_id))
             queued_epochs = [row["owner_epoch"] for row in (first, *siblings)]
             entry["generation"] += 1
@@ -137,6 +139,22 @@ class AdmissionWritesMixin:
                 row.update(status="terminal", outcome="cancelled")
             return rows.record(row)
 
+    def hold_queue(self, *, epoch: int, session_id: str, request_ids: Iterable[str]) -> frozenset[str]:
+        request_ids = frozenset(request_ids)
+        for value in request_ids:
+            rows.text(value)
+        state = self._state()
+        with state.transaction() as staged:
+            state.require_epoch(staged.authority, epoch)
+            rows.require_session(staged.scope, session_id)
+            return rows.add_held(staged.authority, session_id, request_ids)
+
+    def release_queue_hold(self, *, epoch: int, session_id: str) -> bool:
+        state = self._state()
+        with state.transaction() as staged:
+            state.require_epoch(staged.authority, epoch)
+            return rows.release_hold(staged.authority, session_id)
+
     def steer(self, *, epoch: int, admission_id: str, generation: int) -> tuple[AdmissionRecord, bool]:
         state = self._state()
         with state.transaction() as staged:
@@ -194,6 +212,7 @@ class AdmissionWritesMixin:
             for row in moved:
                 row.update(target_session_id=new_session_id, lineage=[new_session_id], digest=rows.digest(new_session_id, row["payload"], row["intent"]))
             if moved:
+                rows.add_held(authority, new_session_id, rows.held_requests(authority, old_session_id) & {row["request_id"] for row in moved})
                 for sid in (old_session_id, new_session_id):
                     rows.bump_revision(authority, sid)
             return [row["admission_id"] for row in moved]
@@ -262,8 +281,11 @@ class AdmissionWritesMixin:
                 return rows.record(row)
             if type(generation) is not int or row["status"] != "unknown" or row["generation"] != generation:
                 raise rows.stale("admission", admission_id)
-            outcome = "interrupted"
             members = [member for member in rows.execution_rows(authority, row) if member["status"] == "unknown"]
+            if any((authority["workers"].get("admission-worker:" + str(member["admission_id"])) or {}).get(
+                    "detached_hold") is not None for member in members):
+                raise AuthorityRefusal("unknown_execution", detail="detached_worker_unverified")
+            outcome = "interrupted"
             committed = captured is not None and row["owner_epoch"] == epoch
             if committed:
                 outcome = captured.outcome

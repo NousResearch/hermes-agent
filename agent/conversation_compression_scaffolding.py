@@ -13,11 +13,12 @@ import re
 from typing import Any
 
 from agent.message_metadata import MERGED_TURN_PREFIX
+from gateway.message_timestamps import strip_leading_message_timestamps
 from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER
 
 _SYNTHETIC_USER_PREFIXES = (
     "[System: Your previous response was truncated", "[System: The previous response was cut off",
-    "[System: Your previous tool call", "[Your active task list was preserved across context compression]",
+    "[System: Your previous tool call",
     "[IMPORTANT: Background process ",
 )
 
@@ -46,12 +47,16 @@ def has_scaffolding_flag(message: dict) -> bool:
 
 def is_user_role_scaffolding(message: dict) -> bool:
     """A runtime row in the user role, by flag or opening text (nudges, task-list snapshots, single background-process completion and watch-match notices)."""
-    return has_scaffolding_flag(message) or _message_text(message).strip().startswith(_SYNTHETIC_USER_PREFIXES)
+    if has_scaffolding_flag(message):
+        return True
+    text = _message_text(message).strip()
+    return text.startswith(_SYNTHETIC_USER_PREFIXES) or _TODO_HEADER_LINE.match(text) is not None
 
 
 # A footer closes the block only on a line of its own, and ``close_todo_snapshot`` indents any such
 # line inside the block (multiline task text is rendered verbatim), so the first match is the real end.
-_TODO_FOOTER_LINE = re.compile(rf"^{re.escape(TODO_INJECTION_FOOTER)}$", re.MULTILINE)
+_TODO_HEADER_LINE = re.compile(rf"^{re.escape(TODO_INJECTION_HEADER)}\r?$", re.MULTILINE)
+_TODO_FOOTER_LINE = re.compile(rf"^{re.escape(TODO_INJECTION_FOOTER)}\r?$", re.MULTILINE)
 # What the fold (before the block) and ``_merge_consecutive_users`` (after it) put between texts.
 _TEXT_JOIN = "\n\n"
 
@@ -72,9 +77,12 @@ def _join_kept_text(head: str, tail: str) -> str:
 def _strip_snapshot_text(text: str) -> str:
     """*text* without its first snapshot block. A block with no footer (written before the footer
     existed) ends the text, as it always did."""
-    start = text.find(TODO_INJECTION_HEADER)
-    if start == -1:
+    # Inline mentions are user text, not the start of a generated block.
+    clean = strip_leading_message_timestamps(text)[0]
+    header = _TODO_HEADER_LINE.search(clean)
+    if header is None:
         return text
+    start = len(text) - len(clean) + header.start()
     end = _TODO_FOOTER_LINE.search(text, start)
     if end is None:
         return text[:start].rstrip()
@@ -108,10 +116,22 @@ def _strip_stale_todo_snapshot_from_row(message: dict) -> Any:
     content, prefix = message.get("content"), message.get(MERGED_TURN_PREFIX)
     if (
         isinstance(content, str) and isinstance(prefix, str) and content.startswith(prefix)
-        and TODO_INJECTION_HEADER in prefix and not _TODO_FOOTER_LINE.search(prefix)
+        and _TODO_HEADER_LINE.search(strip_leading_message_timestamps(prefix)[0]) and not _TODO_FOOTER_LINE.search(prefix)
     ):
         return _join_kept_text(_strip_snapshot_text(prefix), content[len(prefix):])
     return _strip_stale_todo_snapshot(content)
+
+
+def without_merged_todo_snapshot(message: dict) -> dict:
+    """Read the human text around a closed snapshot joined to a later turn, without changing replay."""
+    content, prefix = message.get("content"), message.get(MERGED_TURN_PREFIX)
+    if not (isinstance(prefix, str) and isinstance(content, str) and content.startswith(prefix + "\n\n")
+            and (prefix.startswith(TODO_INJECTION_HEADER + "\n") or "\n\n" + TODO_INJECTION_HEADER + "\n" in prefix)
+            and _TODO_FOOTER_LINE.search(prefix)):
+        return message
+    view = {**message, "content": _strip_snapshot_text(content)}
+    view.pop("_todo_snapshot_synthetic", None)
+    return view
 
 
 def strip_stale_todo_snapshot_from_merge_prefix(message: dict) -> None:

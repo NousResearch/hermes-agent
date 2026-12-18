@@ -621,13 +621,16 @@ def test_short_name_resolution_shows_literal_identifiers(monkeypatch, query, off
     from hermes_cli import skills_hub as hub
 
     identifier = "owner/repo/[one:rocket:]/demo"
-    matches = [_meta("demo", identifier, "official" if official else "github")]
+    name = "[bold]demo[/bold]" if query == "other" else "demo"
+    matches = [_meta(name, identifier, "official" if official else "github")]
     if official:
         matches.append(_meta("demo", "other/demo"))
     _stub_search(monkeypatch, matches)
     console, sink = _sink_console()
     assert hub._resolve_short_name(query, [], console) == (identifier if query == "demo" else "")
     assert identifier in sink.getvalue()
+    if query == "other":
+        assert name in sink.getvalue()
 
 
 def test_ambiguous_install_keeps_shortcodes_in_table(monkeypatch, hub_env):

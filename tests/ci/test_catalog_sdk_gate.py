@@ -68,10 +68,13 @@ def submit(tmp_path, monkeypatch, capfd):
 
 
 def test_renamed_repin_is_legacy_but_a_new_package_at_the_old_path_is_strict(submit):
-    (renamed,), _ = submit("renamed.yaml", "one", _LEGACY)
+    (renamed,), renamed_out = submit("renamed.yaml", "one", _LEGACY)
+    (migrated,), migrated_out = submit("renamed.yaml", "one", _SDK)
     (moved,), _ = submit("original.yaml", "One", "import hermes_sdk as sdk\nplugin, group = sdk.Plugin(), sdk.Plugin()\n")
     (repointed,), _ = submit("original.yaml", "one", _SDK, repo="https://github.com/example/other")
-    assert "--require-sdk" not in renamed
+    assert "--require-sdk" not in renamed and "--require-sdk" not in migrated
+    assert "::warning::Existing Python plugin is not on hermes_sdk yet" in renamed_out
+    assert "::warning::Existing Python plugin is not on hermes_sdk yet" not in migrated_out
     assert "--require-sdk" in moved and "--require-sdk" in repointed
 
 

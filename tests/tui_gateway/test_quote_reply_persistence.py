@@ -291,3 +291,93 @@ def test_replace_queued_row_keeps_reply_metadata(monkeypatch, tmp_path):
     finally:
         server._sessions.pop(sid, None)
         db.close()
+
+
+def _queued_quotes(monkeypatch, tmp_path, *submissions):
+    """A running turn with *submissions* (text, reply_to) queued behind it, ready to drain."""
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid, key = _desktop_session(monkeypatch, db)
+    session = server._sessions[sid]
+    server._ensure_session_db_row(session)
+    monkeypatch.setattr(server, "_session_compression_in_flight", lambda _session: False)
+    with session["history_lock"]:
+        session["running"] = True
+        server._start_inflight_turn(session, "prompt A")
+    for index, (text, reply) in enumerate(submissions):
+        accepted = server._handle_busy_submit(
+            f"q{index}", sid, session, text, "ws-1",
+            **({} if reply is None else {"display_metadata": {"reply_to": reply}}))
+        assert accepted["result"]["status"] == "queued", accepted
+    return db, sid, key, session
+
+
+def _drain(monkeypatch, sid, session, dispatched):
+    def _capture(_rid, _sid, _session, text, **kwargs):
+        dispatched.append({"text": text, **kwargs})
+        return True
+
+    monkeypatch.setattr(server, "_run_prompt_submit", _capture)
+    with session["history_lock"]:
+        session["running"] = False
+        server._clear_inflight_turn(session)
+    return server._drain_queued_prompt("drain", sid, session)
+
+
+def test_two_queued_quotes_drain_one_per_turn_with_their_own_targets(monkeypatch, tmp_path):
+    """``[quoted(R1), quoted(R2)]``: one drained turn would carry only the head's reply_to."""
+    second = {**REPLY, "excerpt": "a different earlier answer", "row_id": 13}
+    db, sid, key, session = _queued_quotes(
+        monkeypatch, tmp_path, ("first?", REPLY), ("second?", second))
+    dispatched = []
+    try:
+        assert _drain(monkeypatch, sid, session, dispatched) is True
+        assert [(entry["text"], entry.get("display_metadata")) for entry in dispatched] == [
+            ("first?", {"reply_to": REPLY})]
+
+        assert _drain(monkeypatch, sid, session, dispatched) is True
+        assert [(entry["text"], entry.get("display_metadata")) for entry in dispatched] == [
+            ("first?", {"reply_to": REPLY}), ("second?", {"reply_to": second})]
+        # Both durable user rows kept their own target.
+        targets = {row["content"]: (row.get("display_metadata") or {}).get("reply_to")
+                   for row in transcript_rows(db, key, TranscriptRead())
+                   if row["content"] in ("first?", "second?")}
+        assert targets == {"first?": REPLY, "second?": second}
+    finally:
+        server._sessions.pop(sid, None)
+        db.close()
+
+
+def test_a_plain_head_drains_alone_and_leaves_the_quote_for_the_next_turn(monkeypatch, tmp_path):
+    """``[plain, quoted(R1)]``: merging would drop the quote target from the dispatch."""
+    db, sid, _key, session = _queued_quotes(monkeypatch, tmp_path, ("plain follow-up", None),
+                                           ("why?", REPLY))
+    dispatched = []
+    try:
+        assert _drain(monkeypatch, sid, session, dispatched) is True
+        assert [(entry["text"], entry.get("display_metadata")) for entry in dispatched] == [
+            ("plain follow-up", None)]
+
+        assert _drain(monkeypatch, sid, session, dispatched) is True
+        assert [(entry["text"], entry.get("display_metadata")) for entry in dispatched] == [
+            ("plain follow-up", None), ("why?", {"reply_to": REPLY})]
+    finally:
+        server._sessions.pop(sid, None)
+        db.close()
+
+
+def test_a_note_riding_a_single_quote_keeps_the_target_on_the_rewritten_row(monkeypatch, tmp_path):
+    """A notification note rewrites the drain's text; the replacement row must still be quoted."""
+    db, sid, key, session = _queued_quotes(monkeypatch, tmp_path, ("why?", REPLY))
+    dispatched = []
+    monkeypatch.setattr(server, "_notif_take_for_turn", lambda _sid, _session: ("background done", None))
+    try:
+        assert _drain(monkeypatch, sid, session, dispatched) is True
+        assert "background done" in dispatched[0]["text"]
+        assert dispatched[0]["display_metadata"] == {"reply_to": REPLY}
+        quoted = [row for row in transcript_rows(db, key, TranscriptRead())
+                  if (row.get("display_metadata") or {}).get("reply_to") == REPLY]
+        assert len(quoted) == 1, quoted
+        assert "[Internal notification, not user input]" in quoted[0]["content"]
+    finally:
+        server._sessions.pop(sid, None)
+        db.close()

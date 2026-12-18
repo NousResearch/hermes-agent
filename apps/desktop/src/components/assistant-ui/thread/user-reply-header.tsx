@@ -16,21 +16,24 @@ export const USER_ACTION_ICON_BUTTON_CLASS =
 
 export const USER_ACTION_ICON_SIZE = '0.6875rem'
 
-/** Attributes marking this bubble as a quote target for `setReplyTarget`/the thread's jump. */
+/** Attributes marking this bubble as a quote target for `setReplyTarget`/the thread's jump. The
+ *  row anchor is unconditional: a persisted quote header in a watch window must still jump. */
 export function replyTargetAttrs(
   enabled: boolean,
   messageId: string | undefined,
   rowId: number | undefined,
   sessionKey: null | string | undefined
 ): Record<string, string | undefined> {
-  return enabled
-    ? {
-        'data-reply-message-id': messageId,
-        'data-reply-role': 'user',
-        'data-reply-row-id': rowId !== undefined ? String(rowId) : undefined,
-        'data-reply-session-key': sessionKey ?? undefined
-      }
-    : {}
+  return {
+    ...(enabled
+      ? {
+          'data-reply-message-id': messageId,
+          'data-reply-role': 'user',
+          'data-reply-session-key': sessionKey ?? undefined
+        }
+      : {}),
+    'data-reply-row-id': rowId !== undefined ? String(rowId) : undefined
+  }
 }
 
 /** The Reply action and its jump-target attributes share one gate: a watch

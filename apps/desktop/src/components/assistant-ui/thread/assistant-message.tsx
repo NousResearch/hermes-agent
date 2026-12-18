@@ -350,10 +350,10 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
         ? {
             'data-reply-message-id': messageId,
             'data-reply-role': 'assistant',
-            'data-reply-row-id': replyRowId,
             'data-reply-session-key': scope.sessionKey ?? undefined
           }
         : {})}
+      data-reply-row-id={replyRowId !== undefined ? String(replyRowId) : undefined}
       data-role="assistant"
       data-slot="aui_assistant-message-root"
       // Collapsed inter-agent rows never carried the tapback listener; keeping
@@ -367,7 +367,6 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
         <>
           <div
             className="wrap-anywhere min-w-0 max-w-full overflow-hidden text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground"
-            data-reply-content={canReply ? '' : undefined}
             data-slot="aui_assistant-message-content"
           >
             {/* Todos render in the composer status stack now, not inline. */}

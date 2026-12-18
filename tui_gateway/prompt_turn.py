@@ -738,7 +738,8 @@ def _sync_agent_daybreak(agent) -> None:
 def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images: list[str],
                         display_metadata: dict | None = None):
     """Bind scopes, sync the agent, snapshot history, build the run message; returns
-    ``(prompt, run_message, cols, streamer)`` or None when @-expansion was refused.
+    ``(prompt, run_message, persist_run_message, cols, streamer)`` or None when @-expansion was
+    refused. ``persist_run_message`` is the same message without the model-only reply framing.
     Scopes fill field by field so a failure midway still leaves every bound token for the
     finally; the profile's terminal policy is bound too (a failed install leaves a
     fail-closed refusal scope).  The config-model sync is skipped under a /model --once
@@ -812,6 +813,10 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     if take_speech_interrupted():
         run_message = _prepend_note(run_message, SPEECH_INTERRUPTED_NOTE)
     run_message = _prepend_note(run_message, _pending_reaction_notes(session))
+    # The model-only reply framing must never reach the database: capture the message as it stood
+    # before the quote note so audio/video turns (which persist the model's own message) keep the
+    # user's words. The surface note below applies to both forms.
+    persist_run_message = run_message
     # Framed through the reply helper directly, not the dynamically bound `_prepend_note`: `ty`
     # cannot see the module globals this body is rebound onto, and the helper already prepends a
     # note to either a string or a content-parts list.
@@ -822,13 +827,15 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
     agent._voice_reasoning_only_pending = session.get("client_surface") == "voice-live"
     agent._voice_aside_pending = session.pop("voice_aside", None)
-    return prompt, _prepend_note(run_message, _hud_surface_note(session)), cols, streamer
+    hud_note = _hud_surface_note(session)
+    return (prompt, _prepend_note(run_message, hud_note), _prepend_note(persist_run_message, hud_note),
+            cols, streamer)
 
 
 def _invoke_agent(
     sid: str, session: dict, st: _TurnRun, prompt: Any, run_message: Any, streamer,
     images: list[str], display_kind: str | None, display_metadata: dict | None,
-    turn_author: dict | None = None, text: Any = None) -> None:
+    turn_author: dict | None = None, text: Any = None, persist_run_message: Any = None) -> None:
     """Wire the streaming callbacks and run the conversation into ``st.result``.
     ``text`` is the turn's raw submit, matched against the row staged by prompt.submit."""
     agent = st.agent
@@ -870,11 +877,14 @@ def _invoke_agent(
     # A synthesized turn is typed at turn START so a crash persist writes a timeline event,
     # not a raw user bubble; the post-turn stamp is the fallback for an older agent.
     from tui_gateway.session_history import _persist_turn_message
+    # Audio/video turns persist the model's own message; frame the durable row from the pre-reply
+    # form so the quote note never leaks into the transcript.
+    persisted_run_message = run_message if persist_run_message is None else persist_run_message
     st.run_kwargs = run_kwargs = {
         "conversation_history": list(st.history),
         "stream_callback": _stream,
         "persist_user_message": (
-            _persist_turn_message(prompt, images, run_message) if images else prompt)}
+            _persist_turn_message(prompt, images, persisted_run_message) if images else prompt)}
     try:
         run_params = inspect.signature(agent.run_conversation).parameters
     except (TypeError, ValueError):
@@ -1349,10 +1359,10 @@ def _run_prompt_submit(
                         "status": "failed", "text": "", "error": "Context injection refused."})
                     st.receipt_committed = True
                 return
-            prompt, run_message, cols, streamer = prepared
+            prompt, run_message, persist_run_message, cols, streamer = prepared
             _invoke_agent(
                 sid, session, st, prompt, run_message, streamer, images, display_kind,
-                display_metadata, turn_author, text)
+                display_metadata, turn_author, text, persist_run_message=persist_run_message)
             status_note = _absorb_turn_result(
                 sid, session, st, text, display_kind, display_metadata)
             payload, raw, status = _complete_turn_payload(session, st, status_note, cols)

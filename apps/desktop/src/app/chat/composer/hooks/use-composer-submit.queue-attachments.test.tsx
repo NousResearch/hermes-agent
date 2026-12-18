@@ -7,6 +7,7 @@ import type { ComposerAttachment } from '@/store/composer'
 import { $queuedPromptsBySession, getQueuedPrompts } from '@/store/composer-queue'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { endReplyPause, markReplyPaused } from '@/store/paused-replies'
+import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 import { $connection } from '@/store/session'
 
 import type { QueueEditState } from '../composer-utils'
@@ -136,5 +137,27 @@ describe('a typed /queue or /steer with an attachment while a turn runs', () => 
     expect(options?.attachments).toEqual([image])
     expect(onSteer).not.toHaveBeenCalled()
     expect($notifications.get()).toEqual([])
+  })
+
+  // Busy Send with attachments takes the interrupt path; the armed quote must ride it (and the
+  // composer bar must clear) instead of lingering on for the next turn.
+  it('forwards the armed quote on a busy attachment interrupt', async () => {
+    const reply = { author: 'assistant' as const, excerpt: 'the earlier answer', messageId: 'assistant-1' }
+    setReplyTarget(SESSION_KEY, reply)
+
+    try {
+      const { hook, onSubmit } = renderComposer('look at this')
+
+      await act(async () => hook.result.current.submitDraft())
+
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+      const [text, options] = onSubmit.mock.calls[0]!
+
+      expect(text.trim()).toBe('look at this')
+      expect(options).toMatchObject({ attachments: [image], replyTo: reply })
+      expect(replyTargetFor(SESSION_KEY)).toBeUndefined()
+    } finally {
+      clearReplyTarget(SESSION_KEY)
+    }
   })
 })

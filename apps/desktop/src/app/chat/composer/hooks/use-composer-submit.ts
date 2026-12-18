@@ -753,7 +753,10 @@ export function useComposerSubmit({
     scope.attachments.clear({ retainPreviewUrls: true })
     if (interruptTurn) {
       dispatchSubmit(text, submittedAttachments, undefined, {
-        interruptTurn, sessionId: sessionId ?? null, storedSessionId: activeQueueSessionKey
+        interruptTurn,
+        sessionId: sessionId ?? null,
+        storedSessionId: activeQueueSessionKey,
+        ...(replyTo ? { replyTo } : {})
       })
     } else {
       sendOrHold(text, submittedAttachments, retry, replyTo)

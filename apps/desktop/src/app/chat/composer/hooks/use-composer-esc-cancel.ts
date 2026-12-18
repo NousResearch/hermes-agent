@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 
-import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
+import { isTopEscapeLayer } from '@/lib/escape-layers'
 import { triggerHaptic } from '@/lib/haptics'
 import { composerFocusBlockedBySurface } from '@/lib/keybinds/composer-focus-keys'
 
@@ -71,9 +71,9 @@ export function useComposerEscCancel({
       return
     }
 
-    // A sheet (or other layer) opened above the chat closes first: its own
-    // Escape layer outranks the chat, so this handler must not act through it.
-    if (!isTopEscapeLayer(ESCAPE_PRIORITY.overlay)) {
+    // Any open app Escape layer (narrow overlay, layout edit, zone editor, sheet, popover,
+    // drag) closes first: its own handler outranks the chat, so this one must not act through it.
+    if (!isTopEscapeLayer(0)) {
       return
     }
 

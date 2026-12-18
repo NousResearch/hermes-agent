@@ -59,8 +59,8 @@ export function StickyHumanMessageContainer({
   attachments?: ReactNode
   children: ReactNode
   messageId?: string
-  /** False for a message with no quotable text (attachment-only, watch window):
-   *  its root must not advertise itself as a reply jump target. */
+  /** False for a message with no quotable text (attachment-only, watch window): it is
+   *  no quote source and offers no Reply. The row anchor still lands for a persisted quote. */
   replyEnabled?: boolean
   replyRowId?: number
   sessionKey?: null | string
@@ -743,6 +743,10 @@ export const UserMessage: FC<{
       >
         <ActionBarPrimitive.Root className="relative w-full max-w-full" data-slot="aui_user-bubble-actions">
           <div className="human-message-with-todos-wrapper flex w-full flex-col gap-0">
+            {/* Above the bubble, outside the pin's anchoring wrapper: CornerPromptPin is
+                absolutely placed against the bubble's top-end corner, so a quote header
+                inside that wrapper would push the pin down beside it. */}
+            <UserReplyHeader copy={copy} reply={replyTo} />
             <ReactionPicker
               onOpenChange={setPickerOpen}
               onReply={onReply}
@@ -775,7 +779,6 @@ export const UserMessage: FC<{
                       }
                 }
               >
-                <UserReplyHeader copy={copy} reply={replyTo} />
                 {touch ? (
                   <TouchUserBubble
                     className={bubbleClassName}

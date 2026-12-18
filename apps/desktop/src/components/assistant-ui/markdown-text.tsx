@@ -920,10 +920,10 @@ export function MarkdownTextContent({ isRunning, text, ...surfaceProps }: Markdo
   )
 }
 
-const MarkdownTextImpl = () => {
+const MarkdownTextImpl = ({ containerProps }: Pick<MarkdownTextSurfaceProps, 'containerProps'> = {}) => {
   const textDirection = useForcedTextDirection()
 
-  return <MarkdownTextSurface textDirection={textDirection} />
+  return <MarkdownTextSurface containerProps={containerProps} textDirection={textDirection} />
 }
 
 export const MarkdownText = memo(MarkdownTextImpl)

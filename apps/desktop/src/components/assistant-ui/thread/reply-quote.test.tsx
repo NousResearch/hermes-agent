@@ -106,6 +106,47 @@ describe('reply / quote-reply (HADESK-838)', () => {
     await waitFor(() => expect(replyTargetFor('chat-1')).toMatchObject({ author: 'assistant' }))
   })
 
+  it('marks only assistant prose as quotable, never reasoning or tool chrome', async () => {
+    const message = {
+      ...assistantMessage(),
+      content: [
+        { type: 'reasoning', text: 'checked carefully' },
+        {
+          args: { path: '/tmp/a' },
+          argsText: '{"path":"/tmp/a"}',
+          result: 'tool output',
+          status: { type: 'complete' },
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+          type: 'tool-call'
+        },
+        { type: 'text', text: 'the answer' }
+      ]
+    } as ThreadMessage
+
+    render(<Harness messages={[message]} />)
+
+    const root = await waitFor(() => {
+      const node = window.document.querySelector('[data-slot="aui_assistant-message-root"]')
+
+      expect(node).toBeTruthy()
+
+      return node!
+    })
+
+    // The quote marker rides the prose part only; the container wrapping the tool drawer,
+    // reasoning block and notices carries none.
+    expect(Array.from(root.querySelectorAll('[data-reply-content]'), node => node.textContent)).toEqual([
+      'the answer'
+    ])
+    expect(
+      root.querySelector('[data-slot="aui_assistant-message-content"]')?.hasAttribute('data-reply-content')
+    ).toBe(false)
+    // The chrome really rendered beside the prose, so the exclusion above is not vacuous.
+    expect(root.textContent).toContain('Thought')
+    expect(root.querySelector('[data-slot="tool-title"]')).not.toBeNull()
+  })
+
   it('offers no Reply for an attachment-only user message', async () => {
     const message = {
       ...userMessage('user-empty', ''),

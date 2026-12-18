@@ -7,7 +7,7 @@
  * image section still appears because the target carries both.
  */
 
-import type { ReplyTarget } from '@/store/reply-target'
+import { replyExcerpt, type ReplyTarget } from '@/store/reply-target'
 
 import { captureComposerMenuTarget, type ComposerMenuTarget } from './composer-menu'
 
@@ -71,8 +71,13 @@ function replyMenuTarget(element: Element | null, selectionText: string): ReplyM
           window.getSelection()?.getRangeAt(index)
         ).some(range => range && root.contains(range.commonAncestorContainer))
       : false
-  const content = root.querySelector('[data-reply-content]')?.textContent ?? root.textContent ?? ''
-  const excerpt = (selection ? selectionText : content).replace(/\s+/g, ' ').trim()
+  // Assistant prose arrives as one marked part per text segment; tool drawers, reasoning
+  // accordions and stopped/error notices live in the same message but carry no marker, so they
+  // are never scraped into the quote. Multiple segments join in transcript order.
+  const content = Array.from(root.querySelectorAll('[data-reply-content]'), node => node.textContent?.trim() ?? '')
+    .filter(Boolean)
+    .join('\n')
+  const excerpt = replyExcerpt(selection ? selectionText : content)
 
   if (!excerpt) {
     return undefined
@@ -83,7 +88,7 @@ function replyMenuTarget(element: Element | null, selectionText: string): ReplyM
 
   return {
     composerTarget: root.closest<HTMLElement>('[data-composer-target]')?.dataset.composerTarget,
-    reply: { author, excerpt: excerpt.slice(0, 240), messageId, ...(rowId !== undefined ? { rowId } : {}) },
+    reply: { author, excerpt, messageId, ...(rowId !== undefined ? { rowId } : {}) },
     sessionKey
   }
 }

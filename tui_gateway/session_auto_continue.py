@@ -427,14 +427,21 @@ def _deactivate_accept_time_row(session: dict, early: dict) -> None:
 
 def _ac_claim_batch(session: dict) -> list[dict]:
     """Pop every waiting envelope from the queue head, FIFO, up to the first one from a different
-    author: one drained turn answers the whole backlog, but a turn runs as exactly one sender
-    (``turn_author`` drives bot-chain hops and attribution), so a sender change ends the batch and
-    the rest stays queued for the next pop. Caller holds turn admission."""
+    author or carrying a quote target: one drained turn answers the whole backlog, but a turn runs as
+    exactly one sender (``turn_author`` drives bot-chain hops and attribution) and one reply envelope
+    (the batch's display metadata would otherwise land on an unrelated prompt), so either change ends
+    the batch and the rest stays queued for the next pop. Caller holds turn admission."""
     entries = [e for e in ([session.get("queued_prompt")] + list(session.get("queued_prompts") or [])) if e]
-    author = entries[0].get("turn_author") if entries else None
-    cut = next((i for i, e in enumerate(entries) if e.get("turn_author") != author), len(entries))
-    _ac_set_queue(session, entries[cut:])
-    return entries[:cut]
+    if entries and _has_reply_target(entries[0].get("_queued_display_metadata")):
+        batch = entries[:1]
+    else:
+        author = entries[0].get("turn_author") if entries else None
+        cut = next((i for i, e in enumerate(entries)
+                    if e.get("turn_author") != author
+                    or _has_reply_target(e.get("_queued_display_metadata"))), len(entries))
+        batch = entries[:cut]
+    _ac_set_queue(session, entries[len(batch):])
+    return batch
 
 
 def _ac_batch_text(texts: list) -> Any:
@@ -454,17 +461,18 @@ def _ac_batch_text(texts: list) -> Any:
     return parts
 
 
-def _replace_batch_user_rows(session: dict, batch: list[dict], text: Any, display_kind: str | None) -> dict | None:
-    """Durable half of a batched drain: ONE unmarked row carrying the combined prompt at the transcript
-    end, then every batched envelope's accept-time row is retired. Nothing written (no accept-time
-    rows, e.g. compute-host sessions; non-text payload; failed write) leaves the accept-time rows
-    active so no message is lost. Caller holds ``history_lock``."""
+def _replace_batch_user_rows(session: dict, batch: list[dict], text: Any, display_kind: str | None,
+                             display_metadata: dict | None = None) -> dict | None:
+    """Durable half of a batched drain: ONE unmarked row carrying the combined text at the end,
+    then each accept-time row is retired. No early rows (compute-host sessions, non-text payload,
+    failed write) leave them active so nothing is lost. ``display_metadata`` re-attaches the
+    dispatching batch's quote target when a note rewrote the text. Caller holds ``history_lock``."""
     if len(batch) == 1 and text == batch[0].get("text"):
         return _replace_queued_user_row_for_turn(session, batch[0], is_dispatching=True)
     early = [r for e in batch if isinstance(r := e.get("_submit_user_row"), dict) and isinstance(r.get("_row_id"), int)]
     if not early:
         return None
-    _persist_submit_user_row(session, text, display_kind)
+    _persist_submit_user_row(session, text, display_kind, display_metadata=display_metadata)
     fresh = session.get("_submit_user_row")
     if not (isinstance(fresh, dict) and isinstance(fresh.get("_row_id"), int)):
         return None
@@ -597,7 +605,8 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     # prompt before the earlier one. Under history_lock so a concurrent submit can't interleave
     # its own row write between the re-append and the deactivation.
     with session["history_lock"]:
-        dispatch_row = _replace_batch_user_rows(session, batch, text, display_kind)
+        dispatch_row = _replace_batch_user_rows(session, batch, text, display_kind,
+                                                kwargs.get("display_metadata"))
         still_queued = (([session["queued_prompt"]] if session.get("queued_prompt") else [])
                         + list(session.get("queued_prompts") or []))
         for envelope in still_queued:

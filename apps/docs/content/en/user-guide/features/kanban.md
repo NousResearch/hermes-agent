@@ -1128,6 +1128,14 @@ A post goes to card ids or groups: `@workers`, `@verifier`, `@synthesizer`, `@al
 
 A worker that can only continue after an answer runs `swarm-wait` and ends its turn. Its card parks as `scheduled` (optionally with `--until`) and no model runs while it waits. A post addressed to it puts the card back on the board for the dispatcher; running, done and unaddressed cards are never touched. Replaying a post with the same `--id` is a no-op, so each recipient gets it once. If the inbox already has unread posts, `swarm-wait` refuses to park and tells the worker to read them.
 
+To see who talked to whom, replay the posts up to a chosen one:
+
+```bash
+hermes kanban swarm-replay <root> --until schema-1   # a post id, or #3
+```
+
+It lists each post in order (sender, recipient cards, post id and the root-card comment that stores it), counts posts per sender → recipient, and shows the cards' dependency blockers in a separate section: a post never orders or unblocks a card. Posts after the chosen one (a later correction, say) are left out, a post delivered twice counts once, and only the current board's swarm root is read. It changes nothing; add `--json` for the same view as data.
+
 ## `/kanban` slash command [#kanban-slash-command]
 
 Every `hermes kanban <action>` verb is also reachable as `/kanban <action>` — from inside an interactive `hermes chat` session **and** from any gateway platform (Telegram, Discord, Slack, WhatsApp, Signal, Matrix, Mattermost, email, SMS). Both surfaces call the exact same `hermes_cli.kanban.run_slash()` entry point that reuses the `hermes kanban` argparse tree, so the argument surface, flags, and output format are identical across CLI, `/kanban`, and `hermes kanban`. You don't have to leave the chat to drive the board.

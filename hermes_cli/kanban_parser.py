@@ -261,6 +261,11 @@ _SPECS = [
         _arg("--task", help="Waiting card (default: $HERMES_KANBAN_TASK)"),
         _arg("--until", metavar="ISO8601", help="Stop waiting at this time even without a post"),
     ], help="Park a swarm card until a post addressed to it arrives (no model polling)"),
+    _cmd("swarm-replay", [
+        _arg("root_id", help="Swarm root card id"),
+        _arg("--until", metavar="POST", help="Stop at this post (post id or #seq); default: all posts"),
+        _json_flag(),
+    ], help="Replay who addressed whom on a swarm's blackboard up to a chosen post (read-only)"),
     _cmd("list", [
         _arg("--mine", action="store_true", help="Filter by $HERMES_PROFILE as assignee"),
         _arg("--assignee"),

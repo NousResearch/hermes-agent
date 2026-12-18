@@ -539,6 +539,44 @@ def forget_launch_currency() -> None:
     _LAUNCH_CURRENCY.clear()
 
 
+def _is_managed_worker_launch(root: Path) -> bool:
+    """True while ``agent.managed_worker`` is booting before ``bind_worker_policy`` runs.
+
+    Managed workers freeze their session config through ``agent.safe_worker_policy`` before any
+    module in ``_RUNTIME_IMPORTS`` (such as ``hermes_cli.env_loader`` or ``hermes_cli.config``)
+    enters ``sys.modules``. The in-process currency check imports those to inspect the config
+    backend and plugin selection, so a managed-worker boot asks the external PM worker instead.
+    """
+    import sys
+
+    main_mod = sys.modules.get("__main__")
+    main_spec = getattr(main_mod, "__spec__", None)
+    if getattr(main_spec, "name", None) == "agent.managed_worker":
+        return True
+    worker_mod = sys.modules.get("agent.managed_worker")
+    if getattr(getattr(worker_mod, "__spec__", None), "_initializing", False):
+        return True
+    candidates: list[str] = []
+    main_file = getattr(main_mod, "__file__", None)
+    if isinstance(main_file, str) and main_file:
+        candidates.append(main_file)
+    if sys.argv and sys.argv[0]:
+        candidates.append(sys.argv[0])
+    if not candidates:
+        return False
+    try:
+        worker_path = (root / "agent" / "managed_worker.py").resolve()
+    except OSError:
+        return False
+    for candidate in candidates:
+        try:
+            if Path(candidate).resolve() == worker_path:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _launch_venv_is_current(root: Path) -> bool:
     """PM's currency verdict for *root*, answered in this process when it can be, else by a worker.
 
@@ -550,12 +588,14 @@ def _launch_venv_is_current(root: Path) -> bool:
     stay loaded: they are what activation selects a moment later, and evicting a C extension
     such as ``_ruamel_yaml`` breaks its re-import (every C parse then fails and re-reads pure).
     A stale verdict either relaunches into a fresh process or, with no repair to run, boots the
-    generation it imported from; a generation built for another Python, or one that cannot import
-    the checker, asks the worker. Only a current verdict answered here is kept, for
-    :func:`check_runtime`.
+    generation it imported from; a generation built for another Python, a managed-worker boot
+    that must bind its policy before runtime imports, or one that cannot import the checker,
+    asks the worker. Only a current verdict answered here is kept, for :func:`check_runtime`.
     """
     import pm
 
+    if _is_managed_worker_launch(root):
+        return pm.venv_is_current(project_root=root)
     current = _in_process_venv_is_current(root)
     if current is None:
         return pm.venv_is_current(project_root=root)

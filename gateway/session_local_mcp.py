@@ -42,6 +42,7 @@ def fingerprint(servers):
 def validate_servers(servers):
     from acp.schema import McpServerStdio, McpServerHttp, McpServerSse
     from pydantic import ValidationError
+    from tools.mcp.schema import sanitize_mcp_name_component
     kinds = {'stdio': McpServerStdio, 'http': McpServerHttp, 'sse': McpServerSse}
     if not isinstance(servers, list):
         raise AuthorityRefusal('invalid_params', field='editor.mcp_servers',
@@ -57,9 +58,12 @@ def validate_servers(servers):
         for spec in servers:
             kind = spec.get('type', 'stdio')
             model = kinds[kind].model_validate(spec)
-            if not model.name or model.name in names:
+            # Ledger names use the sanitized server name, so names that differ only in
+            # sanitized characters would collide there and silently drop one server.
+            sanitized = sanitize_mcp_name_component(model.name)
+            if not model.name or sanitized in names:
                 raise ValueError('duplicate server')
-            names.add(model.name)
+            names.add(sanitized)
     except (ValidationError, KeyError, AttributeError, TypeError, ValueError) as exc:
         # Never the message: pydantic's carries ``input_value=`` and a server's argv may hold a credential.
         if isinstance(exc, ValidationError):

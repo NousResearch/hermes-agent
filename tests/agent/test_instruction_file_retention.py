@@ -94,6 +94,7 @@ def _result(rows, call_id):
     _body("new"),
     json.dumps({"content_returned": False, "note": "Already read; full content is above."}),
     json.dumps({"success": False, "error": "File not found", "content": "error" * 2500}),
+    pytest.param(_body("directory entries", is_directory=True, total_entries=1), id="directory-listing"),
     "[read_file] metadata only",
 ])
 def test_latest_success_survives_without_protecting_superseded_reads(later):

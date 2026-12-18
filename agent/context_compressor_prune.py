@@ -53,7 +53,7 @@ def _instruction_read_key(arguments: Any, content: Any, index: int) -> tuple | N
     except ValueError:
         return None
     if not isinstance(result, dict) or result.get("success") is False or any(
-        result.get(flag) for flag in ("error", "not_found", "is_binary", "is_image")
+        result.get(flag) for flag in ("error", "not_found", "is_binary", "is_image", "is_directory")
     ):
         return None
     body = result.get("content")

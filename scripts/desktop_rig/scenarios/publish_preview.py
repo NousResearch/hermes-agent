@@ -111,7 +111,23 @@ def _close_dialog(leg) -> None:
     leg.hold(0.8)
 
 
+MASK = r"""(() => {
+    if (window.__rigPathMask) return true;
+    const re = /(file:\/\/)?\/home\/[^/\s]+\/[^\s]*?\/(publish\/[a-z]+\/)/g;
+    const fix = s => s.replace(re, '~/projects/');
+    const sweep = () => {
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) { if (re.test(n.data)) n.data = fix(n.data); re.lastIndex = 0 }
+        for (const i of document.querySelectorAll('input')) { if (re.test(i.value)) i.value = fix(i.value); re.lastIndex = 0 }
+    };
+    window.__rigPathMask = setInterval(sweep, 50);
+    new MutationObserver(sweep).observe(document.body, {subtree: true, childList: true, characterData: true});
+    return true })()"""
+
+
 def _drive(leg, page: Path, home: Path) -> None:
+    # Media only: show the rig's scratch folder as ~/projects so no local username reaches a shot.
+    leg.eval(MASK)
     leg.cdp("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
     _open(leg, page)
     leg.hold(4.0)

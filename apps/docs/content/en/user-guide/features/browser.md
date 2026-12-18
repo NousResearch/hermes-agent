@@ -83,10 +83,13 @@ fine for one-at-a-time browsing. When [real-profile browsing](#real-profile-brow
 is on, the tool also exposes a `local` flag (see that section).
 
 :::note
-`browser_exec` executes model-written Python on your machine, so it is only
-offered to sessions that also have the `terminal` toolset. A platform
-configured without terminal access (for example a locked-down messaging
-surface) gets no browser.
+`browser_exec` executes model-written Python on the Hermes gateway host, not
+inside the configured terminal backend. It is only offered to sessions that
+also have the `terminal` toolset. When `terminal.backend` is non-local
+(for example `docker` or `ssh`), Hermes refuses `browser_exec` rather than
+silently running host Python outside the selected sandbox. Sandbox-side
+browser execution is not supported yet. A platform configured without
+terminal access (for example a locked-down messaging surface) gets no browser.
 :::
 
 The driver is [browser-harness](https://github.com/browser-use/browser-use), the

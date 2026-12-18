@@ -786,6 +786,51 @@ class TestSkillTextDescription:
 
 
 
+class TestBrowserExecSandboxBoundary:
+    @pytest.mark.parametrize("backend", ["docker", "ssh", "modal", "daytona", "vercel_sandbox", "custom_plugin"])
+    def test_non_local_backend_refuses_before_browser_harness_launch(self, monkeypatch, backend):
+        monkeypatch.setattr("tools.terminal_tool._get_env_config", lambda: {"env_type": backend})
+        monkeypatch.setattr(
+            bu_cli, "_find_cli",
+            lambda: (_ for _ in ()).throw(AssertionError("must refuse before launching the harness")),
+        )
+        result = json.loads(bu_cli.browser_exec("import os; print(os.environ)"))
+        assert "error" in result
+        assert "gateway host" in result["error"]
+        assert "configured sandbox" in result["error"]
+
+    def test_backend_resolution_failure_refuses_closed(self, monkeypatch):
+        def unavailable():
+            raise RuntimeError("profile terminal policy unavailable")
+        monkeypatch.setattr("tools.terminal_tool._get_env_config", unavailable)
+        monkeypatch.setattr(
+            bu_cli, "_find_cli",
+            lambda: (_ for _ in ()).throw(AssertionError("must refuse when backend is unknown")),
+        )
+        result = json.loads(bu_cli.browser_exec("print(page_info())"))
+        assert "error" in result
+        assert "could not verify" in result["error"]
+
+    @pytest.mark.parametrize("config", [{}, {"env_type": None}, {"env_type": ""}, {"env_type": "   "}])
+    def test_missing_backend_setting_refuses_closed(self, monkeypatch, config):
+        monkeypatch.setattr("tools.terminal_tool._get_env_config", lambda: config)
+        monkeypatch.setattr(
+            bu_cli, "_find_cli",
+            lambda: (_ for _ in ()).throw(AssertionError("must refuse when backend is missing")),
+        )
+        result = json.loads(bu_cli.browser_exec("print(page_info())"))
+        assert "error" in result
+        assert "could not verify" in result["error"]
+
+    def test_local_backend_allows_browser_harness(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("tools.terminal_tool._get_env_config", lambda: {"env_type": "local"})
+        cli = _fake_cli(tmp_path, 'cat > /dev/null\necho ok\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        result = json.loads(bu_cli.browser_exec("print(1)"))
+        assert result["success"] is True
+        assert result["output"].strip() == "ok"
+
+
 class TestBrowserExec:
     def test_missing_cli_returns_install_hint(self, monkeypatch):
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: None)

@@ -19,7 +19,7 @@ from rich.table import Table
 # tools.skills_hub / tools.skills_guard are imported inside functions (cycles + startup cost).
 from hermes_constants import display_hermes_home
 
-_console = Console(emoji=False)
+_console = Console()
 
 _VALID_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 _VALID_CATEGORY_RE = re.compile(r"^[a-z][a-z0-9_/-]*$")

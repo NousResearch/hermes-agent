@@ -985,6 +985,16 @@ def test_inspect_normalizes_only_crlf_for_display(monkeypatch):
     assert result is not None and result["skill_md_preview"].startswith("first\rpart\r\n")
 
 
+def test_search_keeps_default_emoji_expansion(monkeypatch):
+    from hermes_cli import skills_hub as hub
+
+    monkeypatch.setattr(hub, "_sources", list)
+    _stub_search(monkeypatch, [])
+    with hub._console.capture() as capture:
+        hub.do_search(":rocket:")
+    assert "🚀" in capture.get()
+
+
 @pytest.mark.parametrize("width", [80, 160])
 def test_ordinary_styled_output_matches_main(monkeypatch, tmp_path, width):
     import importlib.util

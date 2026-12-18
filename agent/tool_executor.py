@@ -18,7 +18,7 @@ import os
 import random
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from agent.display import (
@@ -50,6 +50,7 @@ from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
     _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
 )
+from agent.tool_executor_lifecycle import _StartOrderGate, _ToolLifecycle
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
 from tools.context import propagate_context_to_thread
@@ -289,12 +290,13 @@ class _ToolCallRef:
     task_id: str
     call_id: str
     trace: list
+    lifecycle: _ToolLifecycle = field(default_factory=_ToolLifecycle)
 
     def middleware_kwargs(self) -> dict[str, Any]:
         """Keyword form ``_run_agent_tool_execution_middleware`` (and tests patching it) expect."""
         return {
             "function_name": self.name, "function_args": self.args, "effective_task_id": self.task_id,
-            "tool_call_id": self.call_id, "middleware_trace": self.trace,
+            "tool_call_id": self.call_id, "middleware_trace": self.trace, "lifecycle": self.lifecycle,
         }
 
     def emit_post(self, agent, result, *, trace=None, **outcome) -> None:
@@ -448,9 +450,10 @@ class _ParsedCall:
     middleware_trace: list
     parse_error: Optional[str]
     scope_block: Optional[str]
+    lifecycle: _ToolLifecycle = field(default_factory=_ToolLifecycle)
 
     def ref(self, task_id: str) -> _ToolCallRef:
-        return _ToolCallRef(self.name, self.args, task_id, _pairing_tool_call_id(self.tool_call), self.middleware_trace)
+        return _ToolCallRef(self.name, self.args, task_id, _pairing_tool_call_id(self.tool_call), self.middleware_trace, self.lifecycle)
 
 
 def _parse_tool_call(agent, tool_call, *, flatten_probe: bool = False) -> _ParsedCall:
@@ -774,6 +777,7 @@ def _run_agent_tool_execution_middleware(
     middleware_trace: list[dict[str, Any]] | None = None,
     begin_execution=None,
     authorization_gate: _ConcurrentToolAuthorizationGate | None = None,
+    lifecycle: _ToolLifecycle | None = None,
     emit_tool_start: bool = True,
 ) -> _ManagedToolResult:
     """Run Relay rewrites before Hermes policy and dispatch exactly once."""
@@ -784,6 +788,7 @@ def _run_agent_tool_execution_middleware(
     )
 
     trace = middleware_trace if middleware_trace is not None else []
+    lifecycle = lifecycle if lifecycle is not None else _ToolLifecycle()
     state = _ManagedToolResult(result=None, args=function_args, middleware_trace=trace, blocked=False, dispatched=False)
     from tools.context import hosted_tool_refusal
     if hosted_tool_refusal(function_name) is not None:
@@ -791,7 +796,7 @@ def _run_agent_tool_execution_middleware(
         # host-side callback sees, rewrites or acts on a call that will not run.
         state.dispatched = True
         state.result = _dispatch_authorized_once(
-            agent, state, _ToolCallRef(function_name, function_args, effective_task_id, tool_call_id, trace),
+            agent, state, _ToolCallRef(function_name, function_args, effective_task_id, tool_call_id, trace, lifecycle),
             execute=execute, scope_block=scope_block, display_index=display_index,
             begin_execution=begin_execution, authorization_gate=authorization_gate,
             emit_tool_start=emit_tool_start)
@@ -806,7 +811,7 @@ def _run_agent_tool_execution_middleware(
             state.blocked = False
             state.args = final_args
         return _dispatch_authorized_once(
-            agent, state, _ToolCallRef(function_name, final_args, effective_task_id, tool_call_id, trace),
+            agent, state, _ToolCallRef(function_name, final_args, effective_task_id, tool_call_id, trace, lifecycle),
             execute=execute, scope_block=scope_block, display_index=display_index,
             begin_execution=begin_execution, authorization_gate=authorization_gate,
             emit_tool_start=emit_tool_start,
@@ -921,6 +926,7 @@ def _run_sequential_tool_execution_middleware(
     scope_block: str | None = None,
     display_index: int | None = None,
     middleware_trace: list[dict[str, Any]] | None = None,
+    lifecycle: _ToolLifecycle | None = None,
     emit_tool_start: bool = True,
 ) -> _ManagedToolResult:
     """Run one sequential call on a worker thread under the concurrent executor's deadline.
@@ -934,8 +940,9 @@ def _run_sequential_tool_execution_middleware(
     timeout_s = None if function_name in _SEQUENTIAL_DEADLINE_EXEMPT_TOOLS else deadline_with_floor(
         _resolve_sequential_tool_timeout(), declared_deadline_floor(function_name, function_args))
     timeout_s = _extend_tool_timeout(function_name, timeout_s)
-    ref = _ToolCallRef(function_name, function_args, effective_task_id, tool_call_id, middleware_trace)
-    kwargs = dict(
+    ref = _ToolCallRef(function_name, function_args, effective_task_id, tool_call_id, middleware_trace,
+                       lifecycle if lifecycle is not None else _ToolLifecycle())
+    kwargs: dict[str, Any] = dict(
         ref.middleware_kwargs(), execute=execute, scope_block=scope_block,
         display_index=display_index, emit_tool_start=emit_tool_start,
     )
@@ -953,6 +960,10 @@ def _run_sequential_tool_execution_middleware(
 
     from agent.daemon_pool import DaemonThreadPoolExecutor
 
+    # A single slot still needs the same abandonment fence as a concurrent batch:
+    # a timed-out pre-hook or start callback must not later dispatch the tool.
+    start_gate = _StartOrderGate(0.0)
+    begin_execution = _WorkerStartOnce(start_gate, 0, function_name)
     if prepared is None:
         authorization_gate = _ConcurrentToolAuthorizationGate()
         worker_tid: list[int] = []
@@ -960,7 +971,10 @@ def _run_sequential_tool_execution_middleware(
     def _run() -> _ManagedToolResult:
         with _registered_tool_worker(agent) as tid:
             worker_tid.append(tid)
-            return _run_agent_tool_execution_middleware(agent, authorization_gate=authorization_gate, **kwargs)
+            return _run_agent_tool_execution_middleware(
+                agent, authorization_gate=authorization_gate,
+                begin_execution=begin_execution.advance, **kwargs,
+            )
 
     if ref.trace is None:
         ref.trace = []
@@ -999,6 +1013,7 @@ def _run_sequential_tool_execution_middleware(
                 duration_ms=int(timeout_s * 1000), status="timeout", error_type="tool_timeout", error_message=message,
             )
         abandoned = True
+        start_gate.abandon()
         if prepared is not None:
             # A timed-out shell may still be unwinding. Never release a later
             # prepared command into overlapping execution.
@@ -1052,7 +1067,7 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
             logging.debug("Tool progress callback error: %s", callback_error)
         else:
             _safe_callback(agent.tool_progress_callback, "Tool progress", "tool.started", function_name, preview, display_args)
-    _safe_callback(agent.tool_start_callback, "Tool start", tool_call_id, function_name, display_args)
+    ref.lifecycle.start(lambda: _safe_callback(agent.tool_start_callback, "Tool start", tool_call_id, function_name, display_args))
 
     if not agent._checkpoint_mgr.enabled or function_args.get("device") == "user":
         return  # (a device="user" edit lands on the user's computer: no snapshot of this machine's tree)
@@ -1071,13 +1086,16 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
 
 def _emit_tool_complete_and_risk(agent, ref: _ToolCallRef, result, risk_metadata, blocked: bool) -> None:
     """Fire ``tool_complete_callback`` (unless blocked) then the ``tool.output_risk`` projection."""
-    if not blocked and agent.tool_complete_callback:
+    complete_callback = agent.tool_complete_callback
+    if not blocked and complete_callback:
         try:
             display_args = _redact_tool_args_for_display(ref.name, ref.args) or ref.args
         except Exception as cb_err:
             logging.debug("Tool complete callback error: %s", cb_err)
         else:
-            _safe_callback(agent.tool_complete_callback, "Tool complete", ref.call_id, ref.name, display_args, result)
+            ref.lifecycle.complete(lambda: _safe_callback(
+                complete_callback, "Tool complete", ref.call_id, ref.name, display_args, result,
+            ))
     if risk_metadata is not None and risk_metadata.get("risk") != "low":
         _safe_callback(
             agent.tool_progress_callback, "Tool output risk",
@@ -1285,46 +1303,6 @@ def _start_order_gate_timeout(batch_timeout: float | None) -> float:
     if batch_timeout is None:
         return _START_ORDER_GATE_TIMEOUT_S
     return min(_START_ORDER_GATE_TIMEOUT_S, batch_timeout / 2)
-
-
-class _StartOrderGate:
-    """Serialize worker dispatch by submit order (prompts appear in call order); ``abandon()``
-    releases every parked worker so none dispatches a tool the turn already gave up on."""
-
-    def __init__(self, timeout: float) -> None:
-        self._condition = threading.Condition()
-        self._next_order = 0
-        self._timeout = timeout
-        self.abandoned = threading.Event()
-
-    def abandon(self) -> None:
-        self.abandoned.set()
-        with self._condition:
-            self._condition.notify_all()
-
-    def begin_in_order(self, order: int, callback=None, *, tool_name: str = "") -> bool:
-        """Wait for ``order``, run ``callback``, advance. Returns False if abandoned."""
-        with self._condition:
-            # Bounded wait so one wedged dispatch can't starve later-ordered workers; on
-            # expiry proceed out of order (interleaved prompts beat starvation). ``>=`` (not
-            # ``==``) releases every skipped worker at once; abandoned short-circuits.
-            in_order = self._condition.wait_for(
-                lambda: self._next_order >= order or self.abandoned.is_set(), timeout=self._timeout,
-            )
-            if self.abandoned.is_set():
-                return False  # the turn already synthesized this result; don't advance
-            if not in_order:
-                logger.warning(
-                    "start-order gate timed out for %s (order=%d next=%d); proceeding out of order",
-                    tool_name or "tool", order, self._next_order,
-                )
-            try:
-                if callback is not None:
-                    callback()
-            finally:
-                self._next_order = max(self._next_order, order + 1)
-                self._condition.notify_all()
-        return True
 
 
 class _WorkerStartOnce:
@@ -1805,10 +1783,12 @@ def _run_sequential_call(
     KeyboardInterrupt (registry tools only) emits results for THIS and every remaining call
     before re-raising so the tool-call turn keeps matching results (alternation)."""
     _spinner_result = None
+    middleware_kwargs = ref.middleware_kwargs()
+    middleware_kwargs["middleware_trace"] = dispatch.middleware_trace_arg
     try:
         managed = _run_sequential_tool_execution_middleware(
             agent,
-            **dict(ref.middleware_kwargs(), middleware_trace=dispatch.middleware_trace_arg),
+            **middleware_kwargs,
             execute=dispatch.execute,
             scope_block=scope_block,
             display_index=display_index,

@@ -108,6 +108,9 @@ def ensure_standard_daemon_from_pinned_app(driver_cmd: Optional[str]) -> bool:
     """
     if sys.platform != "darwin" or not driver_cmd:
         return False
+    # ONE budget for every probe, the launch and the readiness poll: callers (the 30 s session startup) still
+    # need time for manifest discovery and the MCP handshake after this returns.
+    deadline = time.monotonic() + _STANDARD_DAEMON_START_TIMEOUT_SECONDS
     app_path = _resolve_cua_driver_app_path(driver_cmd)
     if not app_path:
         return False
@@ -120,13 +123,12 @@ def ensure_standard_daemon_from_pinned_app(driver_cmd: Optional[str]) -> bool:
         logger.warning("not starting the cua-driver daemon from %s: %s", app_path, exc)
         return False
     serve_args = _driver._mcp_args_with_overlay_flag(["serve"], driver_cmd=driver_cmd)
-    launched = _cb()._run_quiet(["/usr/bin/open", "-n", "-g", "-a", app_path, "--args", *serve_args], timeout=10.0,
-                                env=env, swallow=_QUIET_ERRORS)
+    launched = _cb()._run_quiet(["/usr/bin/open", "-n", "-g", "-a", app_path, "--args", *serve_args],
+                                timeout=max(1.0, deadline - time.monotonic()), env=env, swallow=_QUIET_ERRORS)
     if launched is None or launched.returncode != 0:
         logger.warning("could not launch the cua-driver daemon from %s: %s", app_path,
                        (getattr(launched, "stderr", "") or "").strip() or "open failed")
         return False
-    deadline = time.monotonic() + _STANDARD_DAEMON_START_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         if _standard_daemon_running(driver_cmd, env):
             logger.info("started the cua-driver daemon from %s", app_path)

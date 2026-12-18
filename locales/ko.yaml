@@ -4030,6 +4030,7 @@ shared:
     route_line: "{route} ({host}의 {provider} 경유 {model})"
     preflight: "로컬 추론 전용이 켜져 있습니다. 다음 구성된 경로는 이 컴퓨터 밖으로 나가므로 이 세션에서 꺼져 있으며, 호출되지 않고 거부됩니다: {routes}."
     image_local_option: "로컬 추론 전용이 켜져 있어 첨부한 이미지는 auxiliary.vision({host}의 {provider} 경유 {model})으로 보내지지 않습니다. auxiliary.vision을 로컬 비전 모델(예: Ollama 또는 llama.cpp 서버)로 지정하거나, auto로 설정해 기본 모델을 사용하거나, /model로 이미지를 읽는 로컬 모델을 선택하세요."
+    redirect_refused: "로컬 추론 전용이 켜져 있어 {origin}에서 이 컴퓨터 밖의 {host}(으)로의 리디렉션을 따르기 전에 거부했습니다. {host}에는 아무것도 보내지 않았습니다."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 취소한 턴에서 변경된 파일: {files}. /rollback 으로 체크포인트 목록을 보고 하나를 복원하세요."

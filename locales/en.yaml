@@ -4142,6 +4142,7 @@ shared:
     route_line: "{route} ({model} via {provider} at {host})"
     preflight: "Local inference only is on. These configured routes leave this machine and are off for this session; they will be refused, not called: {routes}."
     image_local_option: "Local inference only is on, so attached images are not sent to auxiliary.vision ({model} via {provider} at {host}). Point auxiliary.vision at a local vision model (for example an Ollama or llama.cpp server), set it to auto to use your main model, or pick a local model that reads images with /model."
+    redirect_refused: "Local inference only is on, so a redirect from {origin} to {host}, off this machine, was refused before it was followed. Nothing was sent to {host}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Files changed in the undone turns: {files}. Run /rollback to see checkpoints and restore them."

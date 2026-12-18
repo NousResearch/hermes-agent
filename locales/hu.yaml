@@ -4047,6 +4047,7 @@ shared:
     route_line: "{route} ({model} a(z) {provider} szolgáltatón, {host})"
     preflight: "Csak helyi következtetés be van kapcsolva. Ezek a beállított útvonalak elhagyják ezt a gépet, és ebben a munkamenetben ki vannak kapcsolva; elutasításra kerülnek, nem hívódnak meg: {routes}."
     image_local_option: "Csak helyi következtetés be van kapcsolva, ezért a csatolt képek nem kerülnek az auxiliary.vision útvonalra ({model} a(z) {provider} szolgáltatón, {host}). Irányítsd az auxiliary.vision beállítást egy helyi látómodellre (például Ollama vagy llama.cpp szerverre), állítsd auto értékre a fő modell használatához, vagy válassz a /model paranccsal képeket olvasó helyi modellt."
+    redirect_refused: "Csak helyi következtetés be van kapcsolva, ezért a(z) {origin} címről a gépen kívüli {host} címre mutató átirányítás követése előtt elutasításra került. Semmi sem lett elküldve ide: {host}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ A visszavont körökben módosított fájlok: {files}. Futtasd a /rollback parancsot az ellenőrzőpontok listázásához és egy visszaállításához."

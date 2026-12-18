@@ -212,6 +212,46 @@ def child_route_refusal(runtime: dict[str, Any], parent: Any) -> Optional[str]:
     return None
 
 
+_REDIRECT_START = "hermes_local_inference_start"
+
+
+def refuse_offmachine_redirect(request: Any) -> None:
+    """httpx request hook: under the lock, a redirect hop to an address off this machine is refused
+    before it is sent. httpx runs request hooks for every hop and copies the first request's
+    extensions onto each redirect, so the first request marks where the call started. The first hop
+    itself was already checked against the route (``check_route``/``check_client``); unlocked calls
+    and local hops pass untouched."""
+    first = request.extensions.setdefault(_REDIRECT_START, request)
+    if first is request or route_is_local("", str(request.url)) or not lock_active():
+        return
+    raise LocalInferenceRefused(t("shared.local_inference.redirect_refused", origin=_host(str(first.url)),
+                                  host=_host(str(request.url))))
+
+
+async def refuse_offmachine_redirect_async(request: Any) -> None:
+    refuse_offmachine_redirect(request)
+
+
+def guard_redirects(http_client: Any, *, async_mode: bool = False) -> Any:
+    """Install :func:`refuse_offmachine_redirect` on one inference ``httpx`` client (no global patch)."""
+    hooks = http_client.event_hooks
+    hook = refuse_offmachine_redirect_async if async_mode else refuse_offmachine_redirect
+    http_client.event_hooks = {**hooks, "request": [*hooks.get("request", ()), hook]}
+    return http_client
+
+
+def locked_sdk_http_client(*, async_mode: bool = False) -> Any:
+    """When the keepalive client cannot be built, the SDK falls back to its own default client,
+    which follows redirects. Under the lock that fallback gets the same SDK client with the redirect
+    guard; unlocked it stays None (the SDK default, unchanged)."""
+    if not lock_active():
+        return None
+    from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
+
+    client = DefaultAsyncHttpxClient() if async_mode else DefaultHttpxClient()
+    return guard_redirects(client, async_mode=async_mode)
+
+
 def check_agent_route(agent: Any) -> None:
     """:func:`check_route` for ``agent``'s current main route, latching the lock onto its session
     first (the lock on at a session's first request holds until the session ends)."""

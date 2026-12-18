@@ -4030,6 +4030,7 @@ shared:
     route_line: "{route}（{host} 上透過 {provider} 的 {model}）"
     preflight: "已開啟僅本機推論。以下已設定的路由會離開本機，在本工作階段中已停用；它們將被拒絕，不會被呼叫：{routes}。"
     image_local_option: "已開啟僅本機推論，因此附加的圖片不會傳送到 auxiliary.vision（{host} 上透過 {provider} 的 {model}）。請將 auxiliary.vision 指向本機視覺模型（例如 Ollama 或 llama.cpp 伺服器），或設為 auto 以使用主模型，或用 /model 選擇能讀取圖片的本機模型。"
+    redirect_refused: "已開啟僅本機推論，因此從 {origin} 到本機之外的 {host} 的重新導向在跟隨前被拒絕。沒有向 {host} 傳送任何內容。"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 已復原回合中變更的檔案：{files}。執行 /rollback 列出檢查點並還原其中一個。"

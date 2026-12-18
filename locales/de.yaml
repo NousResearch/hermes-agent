@@ -4030,6 +4030,7 @@ shared:
     route_line: "{route} ({model} über {provider} auf {host})"
     preflight: "Nur lokale Inferenz ist aktiv. Diese konfigurierten Routen verlassen diesen Rechner und sind für diese Sitzung aus; sie werden abgelehnt, nicht aufgerufen: {routes}."
     image_local_option: "Nur lokale Inferenz ist aktiv, daher werden angehängte Bilder nicht an auxiliary.vision gesendet ({model} über {provider} auf {host}). Richte auxiliary.vision auf ein lokales Vision-Modell (zum Beispiel einen Ollama- oder llama.cpp-Server), setze es auf auto, um dein Hauptmodell zu nutzen, oder wähle mit /model ein lokales Modell, das Bilder liest."
+    redirect_refused: "Nur lokale Inferenz ist aktiv, daher wurde eine Weiterleitung von {origin} zu {host} außerhalb dieses Rechners abgelehnt, bevor ihr gefolgt wurde. An {host} wurde nichts gesendet."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ In den rückgängig gemachten Turns geänderte Dateien: {files}. Führe /rollback aus, um Checkpoints aufzulisten und einen wiederherzustellen."

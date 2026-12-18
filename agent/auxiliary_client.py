@@ -189,6 +189,9 @@ def _openai_http_client_kwargs(base_url: Optional[str], *, async_mode: bool = Fa
                 "back to the SDK default HTTP client. Run `hermes update` (or "
                 "reinstall the Desktop app) to resync the runtime.")
         client = None
+    if client is None:
+        from agent.local_inference import locked_sdk_http_client
+        client = locked_sdk_http_client(async_mode=async_mode)
     return {"http_client": client} if client is not None else {}
 
 

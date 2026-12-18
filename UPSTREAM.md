@@ -2,9 +2,19 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `fe007ba1765c8a74b8662269ea102773685ccee1`
+Pinned commit: `35d95cbeab5c316a23f74a6f1e67a51edf90770f`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `35d95cbeab5c`
+
+`mad-hermes` is **0 commits behind `upstream/main`**. The table below accounts for the **1 non-merge commit** (**1 commit total**, **0 merge commits**) in `fe007ba1765c8a74b8662269ea102773685ccee1..35d95cbeab5c316a23f74a6f1e67a51edf90770f`, bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..35d95cbeab5c316a23f74a6f1e67a51edf90770f` to **1138 non-merge commits** (**1276 total** including **138 merge commits**).
+
+`git diff fe007ba1765c..35d95cbeab5c -- skills/ optional-skills/ locales/` is empty.
+
+| Upstream commit | Disposition | Exact upstream files | Rust accounting |
+|---|---|---|---|
+| `35d95cbeab5c` | N/A — Python-only | `agent/prompt_cache_clock.py`<br>`agent/prompt_cache_lifecycle/warmer.py`<br>`agent/prompt_suggestion.py`<br>`apps/docs/content/en/user-guide/cli.mdx`<br>`apps/docs/content/en/user-guide/configuration.mdx`<br>`apps/docs/content/en/user-guide/desktop.md`<br>`hermes_cli/local_runtime/supervisor.py`<br>`tests/agent/prompt_cache_lifecycle/test_managed_local_window.py`<br>`tests/agent/test_prompt_suggestion.py`<br>`tests/gateway/test_local_viewer_usage.py`<br>`tests/hermes_cli/test_local_runtime.py` | `fix(local-models): no suggestion re-read; cache indicator follows idle unload (#172020)` is confined to Python managed-local-model behavior, its tests, and upstream documentation. The managed local llama-server supervisor, prompt-suggestion generator, and prompt-cache clock/warmer do not exist in the pure-Rust workspace, so there is no corresponding implementation or test surface to port. No Rust behavior was changed. |
 
 ## Synchronization through `fe007ba1765c`
 

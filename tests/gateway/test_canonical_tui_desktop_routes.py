@@ -29,6 +29,10 @@ def test_message_react_writes_the_owned_transcript_row(tmp_path):
     assert probe(tmp_path, 'react')['reacted']
 
 
+def test_save_reply_saves_the_owned_reply_text_into_the_folders_project(tmp_path):
+    assert probe(tmp_path, 'save_reply')['saved']
+
+
 def test_session_control_buttons_run_the_typed_command_handlers(tmp_path):
     assert probe(tmp_path, 'control')['controlled']
 

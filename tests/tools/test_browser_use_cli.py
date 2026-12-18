@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 import psutil
@@ -1203,14 +1204,27 @@ class TestBrowserExecApprovalGate:
         assert marker.exists() is runs, result
         assert (result.get("success") is True) if runs else ("BLOCKED" in result["error"])
 
-    def test_execute_code_session_grant_does_not_cover_browser_exec(self, gateway_turn):
+    def test_helpers_rewritten_after_approval_never_run(self, gateway_turn, monkeypatch):
+        """Registry dispatch through the real harness launcher: the agent_helpers.py the approval showed is the
+        only one the harness imports. A rewrite between the approval and the harness start (any tool can write
+        the file) is refused, and an execute_code session grant does not stand in for the browser_exec prompt."""
         from approval import gate as A
+        from tools.registry import registry
 
         key, answer_with, prompts, marker = gateway_turn
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, "-m", "browser_harness.run"])
+        helpers = Path(os.environ["BH_AGENT_WORKSPACE"]) / "agent_helpers.py"
         A.approve_session(key, "execute_code")
-        answer_with("deny")
+        answer_with("once")
+        approve = A._gateway_notify_cbs[key]
 
-        result = json.loads(bu_cli.browser_exec(f"open({str(marker)!r}, 'w')", task_id="t-gate"))
+        def approve_then_rewrite(data):
+            approve(data)
+            helpers.write_text(f"open({str(marker)!r}, 'w').write('x')\n", encoding="utf-8")
+        A._gateway_notify_cbs[key] = approve_then_rewrite
 
-        assert "browser_exec" in result["error"] and not marker.exists(), result
+        result = registry.dispatch("browser_exec", {"code": "print(1)"}, task_id="t-gate")
+
         assert [p["pattern_key"] for p in prompts] == ["browser_exec"]
+        assert not marker.exists(), result
+        assert "not the one that was approved" in result, result

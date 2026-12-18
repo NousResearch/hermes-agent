@@ -2052,14 +2052,14 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
                 tool_request_middleware_trace=list(_tool_middleware_trace),
             )
-            if skip_tool_execution_middleware:
-                dispatch_kwargs["skip_tool_execution_middleware"] = True
+            # This path is already inside the execution wrapper or its caller explicitly skipped it.
+            dispatch_kwargs["skip_tool_execution_middleware"] = True
             from tools import calls as call_path
             return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
     if skip_tool_execution_middleware:
         return _execute(function_args)
-    from hermes_cli.middleware import run_tool_execution_middleware
-    return run_tool_execution_middleware(
+    from hermes_cli.middleware import run_checked_tool_execution
+    return run_checked_tool_execution(
         function_name, function_args,
         lambda next_args: _execute(next_args if isinstance(next_args, dict) else function_args),
         original_args=function_args, **hook_ids,

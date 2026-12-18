@@ -369,8 +369,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     with _approval_observability(ids):
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
-        from hermes_cli.middleware import run_tool_execution_middleware
-        return run_tool_execution_middleware(function_name, function_args, _dispatch, original_args=original_args,
+        from hermes_cli.middleware import run_checked_tool_execution
+        return run_checked_tool_execution(function_name, function_args, _dispatch, original_args=original_args,
                                              **ids.hook_kwargs())
 
 

@@ -182,6 +182,7 @@ class ToolEntry:
     default_platforms: frozenset = frozenset()
     search_hint: str = ""
     strict_args: bool = False
+    validate_args: Callable[[dict], None] | None = None
 
 
 class _PluginOverridePolicy:
@@ -785,7 +786,7 @@ class ToolRegistry:
         scope: Optional[str] = None, execution_timeout: float | None = None,
         compat_args: Iterable[str] = (), self_checked_args: Iterable[str] = (),
         deadline_floor: Callable | None = None, default_platforms: Iterable[str] = (),
-        search_hint: str = "", strict_args: bool = False):
+        search_hint: str = "", strict_args: bool = False, validate_args: Callable[[dict], None] | None = None):
         """Register a tool (called at import time by each tool file). ``override=True`` is an
         explicit opt-in for plugins replacing a built-in implementation (e.g. a headed-Chrome
         browser backend); without it, cross-toolset shadowing is rejected."""
@@ -853,6 +854,7 @@ class ToolRegistry:
                 dynamic_schema_overrides=dynamic_schema_overrides, compat_args=frozenset(compat_args),
                 self_checked_args=frozenset(self_checked_args),
                 search_hint=search_hint, deadline_floor=deadline_floor, strict_args=strict_args,
+                validate_args=validate_args,
                 default_platforms=frozenset(map(str, default_platforms)))
             self._generation += 1
 

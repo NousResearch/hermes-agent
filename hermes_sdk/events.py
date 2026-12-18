@@ -1,7 +1,6 @@
 """Values supplied by Hermes, never by the model."""
 
 from dataclasses import dataclass, field
-from enum import Enum
 
 from .services import Services, SessionService
 
@@ -57,9 +56,3 @@ class ModelOutput:
     model: str
     platform: str
     turn_id: str | None
-
-
-class model(Enum):
-    """Events produced by the model during a turn."""
-
-    output = "transform_llm_output"

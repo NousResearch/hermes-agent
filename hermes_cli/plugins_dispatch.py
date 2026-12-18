@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
+from hermes_cli.plugin_delivery import Delivery, SdkCallback
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -354,11 +355,12 @@ class PluginDispatchMixin:
         """:meth:`invoke_hook`'s loop over ``callbacks``; each one that raised or timed out is
         appended to ``failed`` when given."""
         from hermes_cli.plugins import _resolve_hook_callback_timeout
-        results: list[Any] = []
+        delivery = Delivery(hook_name, callbacks, kwargs)
+        results = delivery.results
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
         fail_closed = hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
-        for cb in callbacks:
+        for cb, kwargs in delivery.calls():
             try:
                 if use_timeout:
                     ret = self._run_hook_callback_bounded(hook_name, cb, kwargs, timeout)
@@ -373,8 +375,7 @@ class PluginDispatchMixin:
                         continue
                 else:
                     ret = self._invoke_hook_callback(cb, kwargs)
-                if ret is not None:
-                    results.append(ret)
+                delivery.accept(cb, ret)
             except (Exception, SystemExit) as exc:  # health: allow BLE001 -- moved from invoke_hook: plugin callbacks are untrusted; each failure is reported and isolated
                 self._report_hook_failure(hook_name, cb, kwargs, exc)
                 if failed is not None:
@@ -679,7 +680,10 @@ class PluginDispatchMixin:
             return None, False
         kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
         failed: list = []
-        for ret in self._run_hook_callbacks(STREAM_HOLDING_HOOK, callbacks, kwargs, failed):
+        results = self._run_hook_callbacks(STREAM_HOLDING_HOOK, callbacks, kwargs, failed)
+        if failed and any(isinstance(cb, SdkCallback) for cb in callbacks):
+            return None, True
+        for ret in results:
             if isinstance(ret, str) and ret:
                 return ret, False
         return None, bool(failed)
@@ -698,18 +702,18 @@ class PluginDispatchMixin:
         from hermes_cli.plugins import _resolve_hook_callback_timeout
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        results: list[Any] = []
+        delivery = Delivery(hook_name, self._hooks.get(hook_name, []), kwargs)
+        results = delivery.results
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
         fail_closed = hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
-        for cb in self._hooks.get(hook_name, []):
+        for cb, kwargs in delivery.calls():
             callback_name = _hook_callback_name(cb)
             try:
                 ret = cb(**self._hook_callback_kwargs(cb, kwargs))
                 if inspect.isawaitable(ret):
                     ret = await (asyncio.wait_for(ret, timeout) if use_timeout else ret)
-                if ret is not None:
-                    results.append(ret)
+                delivery.accept(cb, ret)
             except TimeoutError:
                 logger.warning(
                     "Hook '%s' callback %s (plugin '%s') timed out after %.0fs",

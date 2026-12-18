@@ -132,3 +132,45 @@ def test_inconclusive_inspection_persists_hold_across_restarts(reserved, tmp_pat
     assert store.worker_executions.detached_holds(epoch=new2) == ()
     assert store.admissions.get(admission_id=claimed.admission_id).owner_epoch == new2
     assert _worker_epoch(tmp_path, scope.execution_id) == new2
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.parametrize('inspection', ['readable', 'held-then-readable'])
+def test_a_grouped_execution_moves_to_the_new_owner_with_its_worker(store, tmp_path, monkeypatch, inspection):
+    """A grouped claim runs its head and sibling on one worker at one generation: both move to the new
+    epoch with it, at boot and when a held worker is verified later, so no sibling is left ``unknown``."""
+    seed_session(store, 's', 'gui')
+    old = store.runtime.begin_epoch(instance_id='old')
+    head, _ = store.admissions.admit(epoch=old, principal_id='fixture', session_id='s',
+                                     request_id='first', payload={'text': 'first'})
+    sibling, _ = store.admissions.admit(epoch=old, principal_id='fixture', session_id='s',
+                                        request_id='second', payload={'text': 'second'})
+    claimed = store.admissions.claim(epoch=old, session_id='s', head=head.admission_id, batch=(sibling.admission_id,))
+    with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read()'],
+                          stdin=subprocess.PIPE) as child:
+        try:
+            scope = _reserve(store, old, claimed, child)
+            new = store.runtime.begin_epoch(instance_id='new')
+            if inspection == 'readable':
+                store.admissions.recover(epoch=new)
+            else:
+                real_process = psutil.Process
+
+                def denied_process(pid=None):
+                    if pid == child.pid:
+                        raise psutil.AccessDenied(pid)
+                    return real_process(pid)
+
+                monkeypatch.setattr(psutil, 'Process', denied_process)
+                store.admissions.recover(epoch=new)
+                assert [store.admissions.get(admission_id=a).status
+                        for a in (head.admission_id, sibling.admission_id)] == ['unknown', 'unknown']
+                monkeypatch.setattr(psutil, 'Process', real_process)
+                verdict = store.worker_executions.recheck_detached_hold(epoch=new, execution_id=scope.execution_id)
+                assert verdict.status == 'alive'
+            rows = [store.admissions.get(admission_id=a) for a in (head.admission_id, sibling.admission_id)]
+            assert [(row.status, row.owner_epoch, row.generation) for row in rows] == [
+                ('started', new, claimed.generation)] * 2
+        finally:
+            child.stdin.close()
+            child.wait(timeout=5)

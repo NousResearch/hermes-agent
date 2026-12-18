@@ -1,0 +1,18 @@
+name: tec-launchpad
+repo: https://github.com/ThetaPollinator/tec-launchpad
+sha: "c331f015d41d916f3c4f6b51e9275fe774c9dbad"
+version: "0.2.0"
+image: https://raw.githubusercontent.com/ThetaPollinator/tec-launchpad/c331f015d41d916f3c4f6b51e9275fe774c9dbad/assets/catalog-banner.png
+description: "Open-model catalog sized to live Theta EdgeCloud community GPUs, with role-based creation pipelines and guarded one-click deployment. Disclosure - reads the Hugging Face API and the Theta EdgeCloud controller with the user's own project key (TEC_LAUNCHPAD_KEY and TEC_LAUNCHPAD_PROJECT in .env); an optional on-demand key (TEC_ONDEMAND_KEY) enables the hosted model APIs and the MCP probe. A deploy rents a GPU node on the user's own Theta account, billed by Theta, only after explicit confirmation with an hourly price ceiling and a TTL auto-stop. The plugin generates an SSH keypair under its plugin data, bootstraps the container over SSH, and chats with the deployed OpenAI-compatible endpoint on request. Catalog and pipeline specs are cached locally. Not affiliated with Theta Labs."
+maintainer: bonesnasty
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/ThetaPollinator/tec-launchpad#readme
+platforms: [linux, macos, windows]
+readme: true
+capabilities:
+  provides_tools: [tec_launchpad_status, tec_catalog_search, tec_pipeline_suggest, tec_plan_deploy, tec_deploy_model, tec_deployment_status, tec_stop_deployment, tec_ondemand_services, tec_ondemand_infer, tec_mcp_status, tec_endpoint_chat]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

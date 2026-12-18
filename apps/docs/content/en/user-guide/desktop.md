@@ -418,6 +418,8 @@ While delegated workers are live, a **Subagents** frame appears above the compos
 
 A worker can browse in the in-app Browser the same way the chat's own agent does: it reads the page and clicks, types and scrolls through the typed preview tools, including after the chat's turn has ended. Workers never get tools the chat lacks, so a chat whose tools are limited to the web and delegation (no terminal, file, code or scripted-browser toolsets) gets workers that can only browse with those typed actions. The chat and its workers share the one Browser pane and take turns on it: one read or action at a time.
 
+**Uploading a file from the in-app Browser.** The agent (or a worker) cannot pick files from your computer. To let it fill a page's file input, open the Browser bar's **···** menu and choose **Stage a file for upload…**, then pick the file. Staged files are available to the agent for 10 minutes, by name only. Each upload asks you first in an **Upload this file?** dialog that names the file, its size, a fingerprint of its contents and the exact site. A yes covers one transfer of those exact bytes to that one site: if the page moves to another site, or the file changes on disk after you staged it, nothing is sent (an edited file is dropped and must be staged again), and the next upload asks again.
+
 ### Git review & worktrees
 
 For sessions running inside a Git repository, the app has a built-in source-control surface:

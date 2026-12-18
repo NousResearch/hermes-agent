@@ -1192,7 +1192,8 @@ export const zhHantSettings = {
           '需要 Git for Windows 才能在此執行命令。請從 git-scm.com 安裝，然後重新啟動 Hermes。',
         computerUseOn: '電腦操控可用。',
         computerUseOff: '此電腦未安裝電腦操控。',
-        failed: '無法變更此設定'
+        failed: '無法變更此設定',
+        notAsked: '尚未詢問：該代理第一次想使用這台電腦時，Hermes 會先問你。'
       }
     },
     keys: {

@@ -68,6 +68,11 @@ class WakeState:
     fire_count: int = 0
     created_at: float = 0.0
     route: dict[str, str] = field(default_factory=dict)
+    # Independent keyed one-shot reminders the user set (``/loop remind``), riding on the same row so
+    # compression carries them with the wake. Each: id, prompt, fires_at, created_at, status
+    # (armed | fired | cancelled), done_at. ``next_reminder`` keeps ids unique for the session.
+    reminders: list[dict[str, Any]] = field(default_factory=list)
+    next_reminder: int = 1
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -83,6 +88,8 @@ class WakeState:
             fire_count=int(d.get("fire_count") or 0),
             created_at=float(d.get("created_at") or 0.0),
             route=dict(route) if isinstance(route, dict) else {},
+            reminders=[dict(r) for r in d.get("reminders") or [] if isinstance(r, dict)],
+            next_reminder=int(d.get("next_reminder") or 1),
         )
 
     def is_due(self, now: Optional[float] = None) -> bool:
@@ -103,7 +110,7 @@ def route_is_gateway_chat(route: Optional[dict[str, str]]) -> bool:
 def _get_session_db() -> Optional[Any]:
     """Persistence goes through the goals module's per-HERMES_HOME cached SessionDB (one shared connection)."""
     try:
-        from hermes_cli.goals import _get_session_db as _goals_db
+        from hermes_cli.goals.manager import _get_session_db as _goals_db
 
         return _goals_db()
     except Exception:  # health: allow BLE001 -- SessionDB bootstrap boundary; the heartbeat/loop twins degrade to no-op the same way
@@ -124,7 +131,7 @@ def load_wake(session_id: str) -> Optional[WakeState]:
     if db is None:
         return None
     try:
-        raw = db.get_meta(_WAKE_PREFIX + session_id)
+        raw = db.state_meta.get(_WAKE_PREFIX + session_id)
     except Exception:  # health: allow BLE001 -- sqlite read boundary (OperationalError, closed db); a wake must never crash the idle loop
         logger.debug("wake: get_meta failed", exc_info=True)
         return None
@@ -136,12 +143,12 @@ def save_wake(session_id: str, state: WakeState) -> None:
         return
     db = _get_session_db()
     if db is None:
-        from hermes_cli.goals import _warn_dropped_write
+        from hermes_cli.goals.manager import _warn_dropped_write
 
         _warn_dropped_write("wake", "wake", session_id)
         return
     try:
-        db.set_meta(_WAKE_PREFIX + session_id, state.to_json())
+        db.state_meta.set(_WAKE_PREFIX + session_id, state.to_json())
     except Exception:  # health: allow BLE001 -- sqlite write boundary; same contract as save_heartbeat
         logger.debug("wake: set_meta failed", exc_info=True)
 
@@ -153,7 +160,7 @@ def clear_wake(session_id: str) -> None:
     if db is None:
         return
     try:
-        db.set_meta(_WAKE_PREFIX + session_id, "")
+        db.state_meta.set(_WAKE_PREFIX + session_id, "")
     except Exception:  # health: allow BLE001 -- sqlite write boundary; same contract as save_heartbeat
         logger.debug("wake: clear failed", exc_info=True)
 
@@ -161,7 +168,8 @@ def clear_wake(session_id: str) -> None:
 def store_has_armed_wake(db: Any) -> bool:
     """True when *db* holds an ARMED ``wake:*`` row - or one that cannot be parsed (unknown, so the
     caller keeps its full scan). Read errors propagate: "unavailable" is the caller's call."""
-    for key, raw in db.list_meta_prefix(_WAKE_PREFIX):
+    for entry in db.state_meta.list_prefix(_WAKE_PREFIX):
+        key, raw = entry.key, entry.value
         if not raw:
             continue
         state = _parse(raw, key[len(_WAKE_PREFIX):])
@@ -177,7 +185,7 @@ def list_armed_wakes() -> list[tuple[str, WakeState]]:
         return []
     out: list[tuple[str, WakeState]] = []
     try:
-        rows = db.list_meta_prefix(_WAKE_PREFIX)
+        rows = [(e.key, e.value) for e in db.state_meta.list_prefix(_WAKE_PREFIX)]
     except Exception:  # health: allow BLE001 -- sqlite read boundary on the gateway watcher's scan; empty list = retry next tick
         logger.debug("wake: list_meta_prefix failed", exc_info=True)
         return []
@@ -213,6 +221,8 @@ def schedule_wake(
     state = WakeState(
         prompt=prompt, fires_at=float(fires_at), armed=True, fire_count=fired, created_at=time.time(),
         route={k: str(v) for k, v in (route or {}).items() if v},
+        reminders=previous.reminders if previous is not None else [],
+        next_reminder=previous.next_reminder if previous is not None else 1,
     )
     save_wake(session_id, state)
     return state
@@ -266,18 +276,140 @@ def migrate_wake_to_session(old_session_id: str, new_session_id: str) -> bool:
         return False
 
 
+# --- keyed reminders: several independent one-shots beside the session's single /loop ---------------
+
+MAX_ARMED_REMINDERS = 20  # per session; a list longer than this is a cron job, not a reminder
+_KEEP_FINISHED_REMINDERS = 10  # fired/cancelled rows kept for the list, oldest dropped first
+
+REMINDER_PROMPT_TEMPLATE = "[Reminder {id} - set {ago} ago]\n{prompt}"
+
+
+def _age(seconds: float) -> str:
+    from hermes_cli.loops import format_interval
+
+    return format_interval(max(0, int(seconds)))
+
+
+def add_reminder(session_id: str, prompt: str, fires_at: float, now: Optional[float] = None) -> dict[str, Any]:
+    """Arm one more independent reminder; never touches the session's /loop or other reminders."""
+    prompt = (prompt or "").strip()
+    if not session_id or not prompt:
+        raise ValueError("a reminder needs a session and some text")
+    now = time.time() if now is None else now
+    state = load_wake(session_id) or WakeState(prompt="", fires_at=0.0, armed=False, created_at=now)
+    if sum(r.get("status") == "armed" for r in state.reminders) >= MAX_ARMED_REMINDERS:
+        raise ValueError(f"{MAX_ARMED_REMINDERS} reminders are already pending; cancel one first")
+    reminder = {"id": f"r{state.next_reminder}", "prompt": prompt, "fires_at": float(fires_at),
+                "created_at": now, "status": "armed", "done_at": 0.0}
+    state.next_reminder += 1
+    state.reminders.append(reminder)
+    save_wake(session_id, state)
+    return reminder
+
+
+def list_reminders(session_id: str) -> list[dict[str, Any]]:
+    state = load_wake(session_id)
+    return list(state.reminders) if state is not None else []
+
+
+def _finish(state: WakeState, reminder: dict[str, Any], status: str, now: float) -> None:
+    reminder["status"], reminder["done_at"] = status, now
+    finished = [r for r in state.reminders if r.get("status") != "armed"]
+    for stale in finished[:-_KEEP_FINISHED_REMINDERS]:
+        state.reminders.remove(stale)
+
+
+def cancel_reminder(session_id: str, reminder_id: str, now: Optional[float] = None) -> Optional[dict[str, Any]]:
+    """Cancel one pending reminder by id; None when it is unknown or no longer pending."""
+    state = load_wake(session_id)
+    key = (reminder_id or "").strip().lower()
+    match = next((r for r in (state.reminders if state else []) if r.get("id") == key), None)
+    if state is None or match is None or match.get("status") != "armed":
+        return None
+    _finish(state, match, "cancelled", time.time() if now is None else now)
+    save_wake(session_id, state)
+    return match
+
+
+def due_reminder_prompt(session_id: str, now: Optional[float] = None) -> Optional[str]:
+    """Consume the EARLIEST due reminder and return its rendered prompt, else None.
+
+    One per call, so reminders that came due together still enter the session one idle turn at a
+    time. Claim-first like :func:`due_wake_prompt`: marked fired before the caller queues it, so a
+    reminder can never fire twice."""
+    now = time.time() if now is None else now
+    state = load_wake(session_id)
+    due = [r for r in (state.reminders if state else []) if r.get("status") == "armed"
+           and float(r.get("fires_at") or 0) <= now]
+    if state is None or not due:
+        return None
+    reminder = min(due, key=lambda r: float(r.get("fires_at") or 0))
+    _finish(state, reminder, "fired", now)
+    save_wake(session_id, state)
+    return REMINDER_PROMPT_TEMPLATE.format(id=reminder["id"], ago=_age(now - float(reminder["created_at"])),
+                                           prompt=reminder["prompt"])
+
+
+def _reminder_line(r: dict[str, Any], now: float) -> str:
+    status = r.get("status")
+    if status == "armed":
+        when = f"fires in {_age(float(r['fires_at']) - now)}"
+    else:
+        when = f"{status} {_age(now - float(r.get('done_at') or now))} ago"
+    return f"  {r['id']:<4} {when:<22} {r['prompt']}"
+
+
+REMINDER_USAGE = ("Usage: /loop remind <delay> <text> · /loop reminders · /loop remind cancel <id>  "
+                  "(reminders fire once and never replace the loop)")
+
+
+def reminder_command(session_id: str, args: str, *, min_delay: int, now: Optional[float] = None) -> str:
+    """``/loop remind ...`` / ``/loop reminders`` text for a surface whose idle driver fires reminders."""
+    from hermes_cli.loops import format_interval, parse_interval_token
+
+    now = time.time() if now is None else now
+    words = (args or "").split(None, 1)
+    verb = words[0].lower() if words else "list"
+    rest = words[1].strip() if len(words) > 1 else ""
+    if verb in {"list", "status"}:
+        rows = list_reminders(session_id)
+        if not rows:
+            return "No reminders for this session. " + REMINDER_USAGE
+        return "\n".join(["Reminders (this session):", *(_reminder_line(r, now) for r in rows)])
+    if verb in {"cancel", "stop", "rm"}:
+        done = cancel_reminder(session_id, rest, now)
+        return (f"✓ Reminder {done['id']} cancelled: {done['prompt']}" if done
+                else f"No pending reminder {rest or '(missing id)'}. See /loop reminders.")
+    delay = parse_interval_token(verb)
+    if delay is None or not rest:
+        return REMINDER_USAGE
+    delay = max(delay, min_delay)
+    try:
+        r = add_reminder(session_id, rest, now + delay, now)
+    except ValueError as exc:
+        return f"/loop remind: {exc}"
+    return f"⏰ Reminder {r['id']} set: fires in {format_interval(delay)}: {r['prompt']}\n(the loop is unchanged)"
+
+
 __all__ = [
     "DEFAULT_MAX_FIRES",
+    "MAX_ARMED_REMINDERS",
+    "REMINDER_PROMPT_TEMPLATE",
     "WAKE_PROMPT_TEMPLATE",
     "WakeBudgetExhausted",
     "WakeState",
     "abandon_wake_fire",
+    "add_reminder",
+    "cancel_reminder",
     "clear_wake",
+    "due_reminder_prompt",
     "due_wake_prompt",
     "list_armed_wakes",
+    "list_reminders",
     "load_wake",
     "max_fires",
     "migrate_wake_to_session",
+    "reminder_command",
     "route_is_gateway_chat",
     "save_wake",
     "schedule_wake",

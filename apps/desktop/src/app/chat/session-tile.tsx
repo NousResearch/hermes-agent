@@ -76,6 +76,7 @@ import {
   sessionTileDelegate
 } from '@/store/session-states'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
+import { $tileHistoryGaps, visibleTileHistoryGap } from '@/store/tile-history-gap'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { SessionDragPayload } from './composer/inline-refs'
@@ -92,6 +93,7 @@ import { reasoningEffortPending, type SessionView, SessionViewProvider } from '.
 import { PortalChatTabMark, PortalChatTabStatus } from './sidebar/portal/portal-live-mark'
 import { SessionActionsMenu, SessionContextMenu } from './sidebar/session-actions-menu'
 import { lastVisibleMessageIsUser } from './thread-loading'
+import { TileHistoryGapNotice } from './tile-history-gap-notice'
 
 import { ChatView } from '.'
 
@@ -465,6 +467,8 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   const runtimeId = tile?.runtimeId ?? null
   const gatewayOpen = useStore($gatewayState) === 'open'
   const delegateRevision = useStore($sessionTileDelegateRevision)
+  const historyGaps = useStore($tileHistoryGaps)
+  const historyGap = visibleTileHistoryGap(tile, historyGaps)
   const resumingRef = useRef(false)
   const view = useMemo(() => buildTileView(storedSessionId), [storedSessionId])
   // Same quiet window as the primary thread: a warm tile resume usually lands
@@ -618,7 +622,14 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
     return <div className="relative h-full">{showSessionSpinner && <CenteredThreadSpinner />}</div>
   }
 
-  return <TileChat runtimeId={runtimeId} storedSessionId={storedSessionId} view={view} />
+  return (
+    <div className="flex h-full flex-col">
+      {historyGap && tile && <TileHistoryGapNotice gap={historyGap} tile={tile} />}
+      <div className="min-h-0 flex-1">
+        <TileChat runtimeId={runtimeId} storedSessionId={storedSessionId} view={view} />
+      </div>
+    </div>
+  )
 }
 
 // ---------------------------------------------------------------------------

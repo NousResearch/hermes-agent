@@ -28,8 +28,10 @@ import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
 import { markRuntimeGone } from '@/store/runtime-gone'
 import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
+import { noteSessionCatchUp } from '@/store/session-catch-up'
 import type { SessionOwnerScope } from '@/store/session-request-router'
-import { $sessionTiles, dropSessionState, sessionTileDelegate, unbindTileRuntime } from '@/store/session-states'
+import { $sessionTiles, dropSessionState, unbindTileRuntime } from '@/store/session-states'
+import { recoverTileSnapshot } from '@/store/tile-history-gap'
 // Leaf import (not the `@/themes` barrel) to avoid pulling the ThemeProvider
 // module graph into the gateway event hot path.
 import { ingestBackendSkin, retainBackendProfileSkins } from '@/themes/backend-sync'
@@ -308,6 +310,19 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
+  return handleSessionGapEvent(ctx)
+}
+
+/** A session's frames went missing: a live catch-up's progress, or a gap only a snapshot fills. */
+function handleSessionGapEvent(ctx: GatewayEventContext): boolean {
+  const { event } = ctx
+
+  if (event.type === 'session.catch_up') {
+    noteSessionCatchUp(event.session_id || '', (event as GatewayEvent<'session.catch_up'>).payload)
+
+    return true
+  }
+
   return handleReplayGapEvent(ctx)
 }
 
@@ -350,9 +365,8 @@ function handleReplayGapEvent(ctx: GatewayEventContext): boolean {
   })
 
   if (tile) {
-    void sessionTileDelegate()
-      ?.resumeTile(tile.storedSessionId, { authoritativeSnapshot: true })
-      .catch(() => undefined)
+    // A failed snapshot marks this tile's history incomplete and retries only the snapshot.
+    void recoverTileSnapshot(tile)
   }
 
   return true

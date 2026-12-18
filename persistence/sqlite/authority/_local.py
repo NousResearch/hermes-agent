@@ -418,10 +418,16 @@ def acp_candidate_ids(holder):
 
     A receipt with ``policy.source='acp'`` creates its row as ``source='acp'``, and a peer refresh
     relabels it ``source='local'`` with ``created_source='acp'`` (``session_policy.STORED_AS_LOCAL``).
+    A row stored before ``created_source`` was written (``source='local'``, NULL ``created_source``) says
+    nothing either way, so an OPEN one that holds a receipt is a candidate too: its receipt decides, and
+    closed legacy history is never read.
     A candidate is only a lookup key: the caller still judges the receipt's own policy."""
+    from ..conversation._store.local import POLICY_PREFIX
     with holder._read_ctx() as conn:
         return [row[0] for row in conn.execute(
-            "SELECT id FROM sessions WHERE source='acp' OR (source='local' AND created_source='acp')")]
+            "SELECT id FROM sessions WHERE source='acp' OR (source='local' AND (created_source='acp' OR ("
+            "created_source IS NULL AND ended_at IS NULL"
+            " AND EXISTS (SELECT 1 FROM state_meta WHERE key = ? || sessions.id))))", (POLICY_PREFIX,))]
 
 
 def local_lineages(holder):

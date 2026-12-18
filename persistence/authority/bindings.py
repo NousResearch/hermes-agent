@@ -298,7 +298,7 @@ class SessionBindingRepository(Protocol):
         ...
 
     def acp_session_ids(self) -> list[SessionId]:
-        """Ids that can hold an ACP policy receipt, read from the indexed ``sessions`` table: rows created as ``source='acp'`` and rows a peer refresh relabelled ``source='local'`` that keep ``created_source='acp'``. A candidate is only a lookup key; the receipt's own policy still decides."""
+        """Ids that can hold an ACP policy receipt, read from the indexed ``sessions`` table: rows created as ``source='acp'`` and rows a peer refresh relabelled ``source='local'`` that keep ``created_source='acp'``, and open legacy ``source='local'`` rows with no ``created_source`` that hold a receipt. A candidate is only a lookup key; the receipt's own policy still decides."""
         ...
 
     def list_lineages(self) -> list[LocalLineage]:

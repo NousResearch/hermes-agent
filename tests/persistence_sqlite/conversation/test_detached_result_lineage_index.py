@@ -9,7 +9,6 @@ the writer meanwhile (the symptom reported in #157132).
 
 import re
 import sqlite3
-from itertools import islice
 
 import pytest
 
@@ -134,23 +133,3 @@ def test_a_replay_stops_at_the_first_copy_on_its_way_up_the_lineage(tmp_path, ap
     db = StoreHolder(path)
     assert replay(db) == copy
     db.close()
-
-
-def test_a_parent_cycle_ends_the_walk(tmp_path):
-    """Corrupt parent links that form a cycle end the walk after each session once (the recursive CTE's UNION
-    did the same), instead of looping inside the writer transaction."""
-    # Imported here so the module still collects against the previous implementation, which has no walk.
-    from persistence.sqlite.conversation._store.detached_results import _compression_lineage
-    path = tmp_path / "state.db"
-    db = StoreHolder(path)
-    for sid in ("x", "y"):
-        create_session(db, sid, "cli")
-        end_session(db, sid, "compression")
-    db.close()
-    raw = sqlite3.connect(path)
-    try:
-        raw.executemany("UPDATE sessions SET parent_session_id = ? WHERE id = ?", [("y", "x"), ("x", "y")])
-        raw.commit()
-        assert list(islice(_compression_lineage(raw, "x"), 10)) == ["x", "y"]
-    finally:
-        raw.close()

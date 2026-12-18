@@ -1,4 +1,5 @@
 import type { SettingsOwner } from '@/app/settings/profile-scope'
+import type { StarterDraftNotice } from '@/store/composer-seed'
 import { $activeProfile } from '@/store/profile'
 
 import type { StarterReadiness } from '../catalog/catalog-starters'
@@ -28,10 +29,12 @@ export function pluginStarterReadiness(pkg: PluginPackage | undefined, installed
 export function stagePluginStarter(
   owner: SettingsOwner | undefined,
   profile: null | string | undefined,
-  prompt: string
+  prompt: string,
+  notice?: StarterDraftNotice
 ) {
   return stageStarterDraft(
     { connectionId: owner?.connectionId ?? null, profile: owner?.profile ?? profile ?? $activeProfile.get() },
-    prompt
+    prompt,
+    notice
   )
 }

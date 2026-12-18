@@ -3054,6 +3054,7 @@ export const ruOverrides = {
     editingInComposer: 'Редактирование в композере',
     editingQueuedInComposer: 'Редактирование хода в очереди в композере',
     restoredDraftNotice: 'Восстановлено ваше неотправленное сообщение',
+    starterDisabledNotice: (name: string) => `${name} выключен для этого агента. Если отправить сейчас, агент будет работать без него; включите его заранее, если он нужен.`,
     restoredDraftUndo: 'Отменить',
     queueEdit: 'Изменить',
     queueExpand: 'Раскрыть',

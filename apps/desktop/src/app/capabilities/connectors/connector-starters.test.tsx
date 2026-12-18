@@ -38,7 +38,15 @@ it('shows a turned-off connector as blocked before anything is staged, and only 
   fireEvent.click(screen.getByText(prompt))
 
   // The page's own agent, the exact reviewed words, and nothing else: no connect, sign-in or toggle.
-  expect(stage).toHaveBeenCalledExactlyOnceWith({ connectionId: null, profile: 'work' }, prompt)
+  // The new chat says the app is off beside the draft; the draft itself is the exact sentence.
+  expect(stage).toHaveBeenCalledExactlyOnceWith({ connectionId: null, profile: 'work' }, prompt, { name: 'Gmail' })
+})
+
+it('a connected app stages its starter with no notice', () => {
+  render(<ConnectorStarters card={card('connected')} profile={{}} />)
+  fireEvent.click(screen.getByText(prompt))
+
+  expect(stage).toHaveBeenCalledExactlyOnceWith({ connectionId: null, profile: 'default' }, prompt, undefined)
 })
 
 it.each([

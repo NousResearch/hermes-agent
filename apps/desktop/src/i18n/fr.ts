@@ -4269,6 +4269,7 @@ export const frOverrides = {
     editingInComposer: 'Modification dans le compositeur',
     editingQueuedInComposer: "Modification du tour en file d'attente dans le compositeur",
     restoredDraftNotice: 'Votre message non envoyé a été restauré',
+    starterDisabledNotice: (name: string) => `${name} est désactivé pour cet agent. Si vous envoyez maintenant, l’agent fonctionnera sans ; activez-le d’abord si vous en avez besoin.`,
     restoredDraftUndo: 'Annuler',
     queueEdit: 'Modifier',
     queueExpand: 'Déplier',

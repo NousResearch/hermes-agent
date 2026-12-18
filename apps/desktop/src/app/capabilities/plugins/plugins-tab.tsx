@@ -1056,11 +1056,16 @@ export const PluginsTab = memo(function PluginsTab({
   // A starter opens a new chat with this page's agent, drafted, whatever the plugin's state; the
   // detail says first when the agent could not use it yet.
   const starters = useCallback(
-    (entry: CatalogEntry) => ({
-      prompts: entry.starterPrompts ?? [],
-      readiness: pluginStarterReadiness(packageById.get(entry.id), ownsList && status === 'ready'),
-      onChoose: (prompt: string) => void stagePluginStarter(owner, scope, prompt)
-    }),
+    (entry: CatalogEntry) => {
+      const readiness = pluginStarterReadiness(packageById.get(entry.id), ownsList && status === 'ready')
+      const notice = readiness === 'off' ? { name: entry.name } : undefined
+
+      return {
+        prompts: entry.starterPrompts ?? [],
+        readiness,
+        onChoose: (prompt: string) => void stagePluginStarter(owner, scope, prompt, notice)
+      }
+    },
     [owner, ownsList, packageById, scope, status]
   )
 

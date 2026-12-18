@@ -4254,6 +4254,7 @@ export const esOverrides = {
     editingInComposer: 'Editando en el compositor',
     editingQueuedInComposer: 'Editando turno en cola en el compositor',
     restoredDraftNotice: 'Se restauró tu mensaje sin enviar',
+    starterDisabledNotice: (name: string) => `${name} está desactivado para este agente. Si envías ahora, el agente funcionará sin él; actívalo antes si lo necesitas.`,
     restoredDraftUndo: 'Deshacer',
     queueEdit: 'Editar',
     queueExpand: 'Expandir',

@@ -196,6 +196,7 @@ export const zhHantChat = {
     editingInComposer: '在輸入框中編輯',
     editingQueuedInComposer: '在輸入框中編輯排隊回合',
     restoredDraftNotice: '已還原你未送出的訊息',
+    starterDisabledNotice: (name: string) => `${name} 已對此代理關閉。現在傳送的話，代理會在沒有它的情況下執行；需要的話請先開啟。`,
     restoredDraftUndo: '復原',
     queueEdit: '編輯',
     queueExpand: '展開',

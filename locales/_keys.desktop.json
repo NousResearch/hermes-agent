@@ -1200,6 +1200,7 @@
     "composer.speaking",
     "composer.speakingResponse",
     "composer.startVoice",
+    "composer.starterDisabledNotice",
     "composer.steer",
     "composer.stop",
     "composer.stopAndSend",

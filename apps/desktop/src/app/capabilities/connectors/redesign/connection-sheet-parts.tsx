@@ -226,6 +226,7 @@ export interface SheetHeaderProps {
 
 export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps) {
   const copy = useConnectionsCopy()
+  const { t } = useI18n()
 
   return (
     <header className="conn-sheet-header shrink-0 px-6 pt-4 pb-5">
@@ -259,7 +260,17 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
                 {card.name}
               </h2>
             </SheetTitle>
-            {connected ? <StatusLabel tone="ok">{copy.sheet.connected}</StatusLabel> : null}
+            {/* A turned-off app says so, in the list's own word: the agent can't use it, while the
+                account or install behind it stays as it is (no "disconnected" claim). */}
+            {card.state === 'off' ? (
+              <StatusLabel tone="neutral">
+                <span data-slot="connection-sheet-status">{t.connectorsPage.card.state[card.stateWord]}</span>
+              </StatusLabel>
+            ) : connected ? (
+              <StatusLabel tone="ok">
+                <span data-slot="connection-sheet-status">{copy.sheet.connected}</span>
+              </StatusLabel>
+            ) : null}
           </div>
           {card.description ? <p className="conn-sheet-subtitle">{card.description}</p> : null}
         </div>

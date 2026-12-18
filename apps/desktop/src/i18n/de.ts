@@ -4262,6 +4262,7 @@ export const deOverrides = {
     editingInComposer: 'Bearbeitet im Composer',
     editingQueuedInComposer: 'Bearbeitet eingereihten Turn im Composer',
     restoredDraftNotice: 'Ihre nicht gesendete Nachricht wurde wiederhergestellt',
+    starterDisabledNotice: (name: string) => `${name} ist für diesen Agenten ausgeschaltet. Wenn du jetzt sendest, arbeitet der Agent ohne es; schalte es vorher ein, falls du es brauchst.`,
     restoredDraftUndo: 'Rückgängig',
     queueEdit: 'Bearbeiten',
     queueExpand: 'Ausklappen',

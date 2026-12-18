@@ -20,10 +20,17 @@ const READINESS = {
 } satisfies Record<ConnectorState, StarterReadiness>
 
 export function connectorStarters(card: ConnectorCardModel, profile: ProfileScope): CatalogStarters {
+  const readiness = READINESS[card.state]
+
   return {
     prompts: curatedConnectorStarters(card.slug),
-    readiness: READINESS[card.state],
-    onChoose: prompt => void stageStarterDraft(starterAgentFor(profile), prompt)
+    readiness,
+    onChoose: prompt =>
+      void stageStarterDraft(
+        starterAgentFor(profile),
+        prompt,
+        readiness === 'blocked' ? { name: card.name } : undefined
+      )
   }
 }
 

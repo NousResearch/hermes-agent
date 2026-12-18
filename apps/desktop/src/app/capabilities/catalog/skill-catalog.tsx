@@ -329,10 +329,12 @@ function ScopedSkillCatalog({
     const installed = catalog.isInstalled(entry)
     const skill = skills.find(row => row.name === entry.name)
 
+    const off = installed && skill?.enabled === false
+
     return {
       prompts: curatedSkillStarters(entry),
-      readiness: installed ? (skill?.enabled === false ? 'off' : 'ready') : installedPending ? 'checking' : 'uninstalled',
-      onChoose: prompt => void stageStarterDraft(starterAgentFor(profile), prompt)
+      readiness: installed ? (off ? 'off' : 'ready') : installedPending ? 'checking' : 'uninstalled',
+      onChoose: prompt => void stageStarterDraft(starterAgentFor(profile), prompt, off ? { name: entry.name } : undefined)
     }
   }
 

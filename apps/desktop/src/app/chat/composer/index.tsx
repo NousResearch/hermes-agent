@@ -116,6 +116,7 @@ import {
 } from './rich-editor'
 import { useComposerScope, useComposerSurfaceId } from './scope'
 import { SendTargetHint } from './send-target-hint'
+import { StarterDraftNotice } from './starter-draft-notice'
 import { ComposerStatusStack } from './status-stack'
 import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
 import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
@@ -264,6 +265,7 @@ function ComposerSurfaceBanners({
         onUndone={clearDraft}
         readLiveText={syncDraftFromEditor}
       />
+      <StarterDraftNotice freshDraft={activeQueueSessionKey === null} />
       {/* Portal draws dictation inside its own strip; read-aloud never has one, so its
           playback bar stays here for BOTH bodies (HADESK-378 #16). */}
       {showVoiceActivity && <VoiceActivity state={voiceActivityState} />}

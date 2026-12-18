@@ -5,9 +5,12 @@ model-switch and skills notes) and managed workers (``--safe-mode`` / ``--ignore
 which never pass the inbound step) all expand here. A local session's refusal is the turn's reply:
 its adapter delivers through settlement, so a side ``send`` would never reach the viewer.
 """
+import asyncio
+import dataclasses
 import logging
 import os
 from contextlib import suppress
+from contextvars import ContextVar
 from functools import partial
 from pathlib import Path
 
@@ -15,21 +18,73 @@ from gateway.config import Platform
 
 logger = logging.getLogger(__name__)
 
+# The ``@app:`` proposal (``account_pin.PinProposal``) of the expansion awaited under ``_staged``.
+_app_pins: ContextVar = ContextVar("turn_app_pins", default=None)
 
-async def expand_references(text, *, cwd, context_length, plugins=True, own_home=None):
+
+async def _staged(awaitable):
+    """``(result, proposal)``: what *awaitable* returned and the ``@app:`` choices its accepted
+    expansion staged. Nothing is committed: the turn may still be refused after this step."""
+    token = _app_pins.set(None)
+    try:
+        return await awaitable, _app_pins.get()
+    finally:
+        _app_pins.reset(token)
+
+
+def commit_app_pins(proposal, session_id, profile=None):
+    """Apply a turn's staged ``@app:`` choices once it is about to run, to the session it runs in
+    (a compression rotation or a follow-up may have moved it since the expansion)."""
+    if proposal is None:
+        return
+    from tools.connectors import account_pin
+    rebound = {k: v for k, v in (("session_id", session_id), ("profile", profile)) if v}
+    account_pin.commit(dataclasses.replace(proposal, **rebound) if rebound else proposal)
+
+
+async def proxy_pin_refusal(proposal, session_id):
+    """A text-only proxy cannot enforce a local pin, including one from an earlier turn."""
+    from tools.connectors import account_pin
+    try:
+        pinned = proposal is not None or await asyncio.to_thread(account_pin.pins_for, session_id)
+    except account_pin.PinStoreError:
+        return account_pin.UNREADABLE_MESSAGE
+    if pinned:
+        return ("This proxy cannot enforce @app: account choices. Nothing was sent. "
+                "Open the chat on the machine running the agent to use the selected account.")
+    return None
+
+
+def _failed(text):
+    """``(text, refusal)`` for an expansion that raised (the caller logged it): the text as typed,
+    unless it names an ``@app:`` account, whose choice must never be silently dropped (the turn
+    would run unpinned)."""
+    try:
+        from agent.context_references import parse_context_references
+        names_app = any(ref.kind == "app" for ref in parse_context_references(text, plugins=False))
+    except Exception:
+        logger.warning("@app: reference check failed; matching the literal prefix", exc_info=True)
+        names_app = "@app:" in text
+    return text, ("@app: the account choice could not be checked, so this message was not run; "
+                  "send it again" if names_app else None)
+
+
+async def expand_references(text, *, cwd, context_length, plugins=True, own_home=None, session_id=None):
     """``(text, refusal)``: the expanded text, or the refusal when the injection was refused. A failed
-    expansion leaves the text as typed. ``own_home`` refuses other profiles' files."""
+    expansion leaves the text as typed (refused when it names an ``@app:`` account). ``own_home``
+    refuses other profiles' files. ``@app:`` choices are staged for ``_staged``, never committed here."""
     from agent.i18n import t
     try:
         from agent.context_references import preprocess_context_references_async
         expand = partial(preprocess_context_references_async, cwd=cwd, context_length=context_length, allowed_root=cwd,
-                         own_home=own_home)
+                         own_home=own_home, session_id=session_id, commit_app_pins=False)
         result = await (expand(text) if plugins else expand(text, plugins=False))
-    except Exception as exc:
-        logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
-        return text, None
+    except Exception:
+        logger.warning("@ context reference expansion failed", exc_info=True)
+        return _failed(text)
     if result.blocked:
         return text, "\n".join(result.warnings) or t("gateway.notify.context_injection_refused")
+    _app_pins.set(getattr(result, "app_pins", None))
     return (result.message if result.expanded else text), None
 
 
@@ -57,9 +112,9 @@ async def inbound_references(runner, source, session_key, text):
         cwd = _inbound_cwd(runner, source)
         own_home = get_hermes_home() if _cross_profile_reads_confined(policy_for_source(runner, source)) else None
         context_length = await runner._inbound_model_context_length(source, session_key)
-    except Exception as exc:
-        logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
-        return text, None
+    except Exception:
+        logger.warning("@ context reference expansion failed", exc_info=True)
+        return _failed(text)
     return await expand_references(text, cwd=cwd, context_length=context_length, own_home=own_home)
 
 
@@ -69,19 +124,30 @@ async def turn_references(runner, event, source, session_key, text):
     (``TurnRunner._prepare_turn_message``), so ITS references are expanded and rebound for this
     execution, and the returned text, the stored user row, is ``text`` with the same attached
     context, as a typed turn stores it: later turns still read the content. A refused local turn
-    leaves its refusal on ``event`` for the prepare step to answer with."""
+    leaves its refusal on ``event`` for the prepare step to answer with. An accepted turn's ``@app:``
+    choices wait on ``event._gateway_app_pins`` until the agent run commits them
+    (``TurnRunner``): a turn refused after this step never changes the session's accounts."""
     from gateway.session_cli_turn import cli_turn, rebind_api_text
+    event._gateway_app_pins = None
+    # Process output, proactive payloads and synthetic goal continuations are context,
+    # not instructions to read files or change the user’s connector account.
+    if (getattr(event, "internal", False) or not getattr(event, "allow_gateway_control", True)
+            or getattr(event, "inherit_channel_pin", False)):
+        return text
     api_text = cli_turn(event.message_id).get('api_text')
     target = text if api_text is None else api_text
     if "@" not in target:
         return text
     if source.platform == Platform.LOCAL:
-        expanded, refusal = await inbound_references(runner, source, session_key, target)
+        (expanded, refusal), proposal = await _staged(inbound_references(runner, source, session_key, target))
         if refusal is not None:
             event._gateway_turn_refusal = refusal
             return None
-    elif (expanded := await runner._expand_inbound_context_references(source, session_key, target)) is None:
-        return None
+    else:
+        expanded, proposal = await _staged(runner._expand_inbound_context_references(source, session_key, target))
+        if expanded is None:
+            return None
+    event._gateway_app_pins = proposal
     if api_text is None:
         return expanded
     rebind_api_text(event.message_id, expanded)
@@ -109,7 +175,8 @@ async def managed_turn_text(authority, row, policy):
     """``(text, refusal)`` for a managed worker's admitted text, expanded against the session's
     workspace. Built-in kinds only for a bypass session, which loads no plugins; the context length
     is the frozen policy's, never the profile file a bypass session must not read. ``None`` text means
-    the admitted text as committed."""
+    the admitted text as committed. ``@app:`` choices are only staged (``_staged``): the worker
+    commits them just before the turn starts (``execute_managed``)."""
     text = (row.get('payload') or {}).get('text')
     if not isinstance(text, str) or "@" not in text:
         return None, None
@@ -123,9 +190,9 @@ async def managed_turn_text(authority, row, policy):
         context_length = await get_model_context_length_async(
             policy.current_model(authority) or '', base_url=policy.base_url or '', api_key='',
             provider=policy.provider or '', config_context_length=pinned if isinstance(pinned, int) else None)
-    except Exception as exc:
-        logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
-        return text, None
+    except Exception:
+        logger.warning("@ context reference expansion failed", exc_info=True)
+        return _failed(text)
     return await expand_references(text, cwd=policy.cwd, context_length=context_length,
                                    plugins=not policy.ignore_user_config, own_home=own_home)
 

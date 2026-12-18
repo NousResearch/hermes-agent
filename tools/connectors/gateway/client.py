@@ -54,6 +54,7 @@ _MAX_RETRY_AFTER_SECONDS = 10.0
 # Gateway origins that rejected the single-call execute form; they get the array form for the process.
 _LEGACY_EXECUTE_ORIGINS: set[str] = set()
 _EXECUTE_ROUTE = "connectors.execute"
+_EXECUTE_PINNED_ROUTE = "connectors.execute-pinned"
 # The outcome code of a connect whose 200 envelope says an app's sign-in could not start.
 _CONNECT_FAILED = "CONNECT_FAILED"
 # A vendor's failure text is kept to one readable line in the log.
@@ -308,6 +309,8 @@ class ConnectorClient:
         Each call is its own single-call request; a failure status with an error body is that call's
         error entry. A gateway that predates the single-call form gets the legacy array once and is
         remembered for the process."""
+        if any(plan.pin is not None for plan in planned):
+            return self._execute_with_pins(planned, return_to=return_to, op=op)
         origin = self._endpoint_resolver()
         if origin and origin in _LEGACY_EXECUTE_ORIGINS:
             return self._execute_legacy(planned, return_to=return_to, op=op)
@@ -361,6 +364,98 @@ class ConnectorClient:
                 raise parse_gateway_error(status, payload, headers)
             return {"data": None, "error": _error_dict(failure, status=status, request_id=request_id)}
         raise ToolGatewayError("connector execute retries exhausted", code="TRANSPORT_ERROR", retryable=True)
+
+    def _execute_with_pins(
+        self, planned: Sequence[PlannedCall], *, return_to: Optional[wire.ConnectorReturnTarget], op: Optional[str],
+    ) -> list[dict[str, Any]]:
+        """Request order kept: each pinned call alone on the pinned route, each run of unpinned calls
+        through the ordinary path (legacy fallback included, which never carries a pinned call)."""
+        results: list[dict[str, Any]] = []
+        start = 0
+        while start < len(planned):
+            if planned[start].pin is not None:
+                results.append(self._execute_pinned(planned[start], return_to=return_to, op=op))
+                start += 1
+                continue
+            end = next((slot for slot in range(start, len(planned)) if planned[slot].pin is not None), len(planned))
+            results.extend(self.execute(planned[start:end], return_to=return_to, op=op))
+            start = end
+        return results
+
+    def _execute_pinned(
+        self, plan: PlannedCall, *, return_to: Optional[wire.ConnectorReturnTarget], op: Optional[str],
+    ) -> dict[str, Any]:
+        """One request to the pinned route, the call's result only when the gateway says it enforced the pin.
+
+        Never falls back to the ordinary route or the array form, and never sends an unpinned call:
+        a pin that does not match the call, a gateway without the route, or a success without the
+        enforcement header is that call's error entry. A 5xx is retried once under the same key, which
+        the gateway fingerprints with the pin, so a replay can only return this pinned answer."""
+        pin = plan.pin
+        alias = plan.arguments.get("connector_alias")
+        slug = str(getattr(pin, "slug", "") or "")
+        if pin is None or not slug or slug.lower() != plan.connector.lower() or not getattr(pin, "alias", None) or alias != pin.alias:
+            return _pin_refusal(plan, "ACCOUNT_PIN_MISMATCH",
+                                "This call does not name the app and account the user chose; it was not sent.")
+        try:
+            body = wire.ConnectorExecutePinnedRequest(
+                call=wire.ConnectorExecuteCall(connector=slug, tool=plan.tool, arguments=plan.arguments),
+                return_to=return_to, op=op,
+                expected_connection_id=getattr(pin, "connection_id", ""),
+                expected_updated_at=getattr(pin, "updated_at", ""),
+            ).model_dump(by_alias=True, exclude_none=True)
+        except ValidationError:
+            return _pin_refusal(plan, "ACCOUNT_PIN_MISSING",
+                                "The chosen account has no usable id or change time on record; it was not sent.")
+        url = self._url(wire.CONNECTOR_EXECUTE_PINNED_PATH)
+        idempotency_key = str(uuid.uuid4())
+        for attempt in range(1 + _MAX_RETRIES):
+            response = self._send("POST", url, body, timeout=EXECUTE_TIMEOUT_SECONDS, idempotency_key=idempotency_key,
+                                  retry_transport=attempt < _MAX_RETRIES)
+            if response is None:
+                continue
+            status = int(getattr(response, "status_code", 0))
+            payload = _safe_json(response)
+            request_id = response_request_id(response)
+            headers = getattr(response, "headers", None) or {}
+            enforced = any(str(name).lower() == wire.CONNECTOR_ACCOUNT_PIN_HEADER
+                           and str(value).strip().lower() == wire.CONNECTOR_ACCOUNT_PIN_ENFORCED
+                           for name, value in dict(headers).items())
+            failure = _call_failure(payload)
+            if 200 <= status < 300:
+                if not enforced:
+                    log_connector_outcome(_EXECUTE_PINNED_ROUTE, status, code="ACCOUNT_PIN_NOT_ENFORCED",
+                                          request_id=request_id, call=self._call)
+                    return _pin_refusal(plan, "ACCOUNT_PIN_NOT_ENFORCED",
+                                        "The connector service answered without confirming it held the chosen "
+                                        "account, so the answer was discarded.")
+                reply = _Reply(payload, status, request_id, _EXECUTE_PINNED_ROUTE)
+                try:
+                    parsed = self._checked(wire.ConnectorExecuteSingleResponse, reply, "connector execute result")
+                except ToolGatewayError as exc:
+                    return _pin_refusal(plan, exc.code, str(exc))
+                if parsed.result.account != pin.alias:
+                    # The answer names another account: whatever ran is not the user's choice. Never retried.
+                    log_connector_outcome(_EXECUTE_PINNED_ROUTE, status, code="ACCOUNT_PIN_MISMATCH",
+                                          request_id=request_id, call=self._call)
+                    return _pin_refusal(plan, "ACCOUNT_PIN_MISMATCH",
+                                        f"The connector service answered for the account '{parsed.result.account}', "
+                                        f"not '{pin.alias}' the user chose; the answer was discarded and nothing "
+                                        "was retried.", status=status, request_id=request_id)
+                return _result_dict(parsed.result)
+            code = failure.code if failure else parse_gateway_error(status, payload, headers).code
+            log_connector_outcome(_EXECUTE_PINNED_ROUTE, status, code=code,
+                                  request_id=(failure.request_id if failure else None) or request_id, call=self._call)
+            if status in _RETRY_ONCE_STATUSES and attempt < _MAX_RETRIES:
+                continue
+            if failure is not None and enforced:
+                return {"data": None, "error": _error_dict(failure, status=status, request_id=request_id)}
+            # No pinned route, or an answer that never says the pin was held: nothing else is tried.
+            return _pin_refusal(plan, "ACCOUNT_PIN_UNSUPPORTED",
+                                f"The connector service could not run a call pinned to the chosen account "
+                                f"(HTTP {status}); it was not sent any other way.", status=status, request_id=request_id)
+        return _pin_refusal(plan, "TRANSPORT_ERROR", "The connector service could not be reached; nothing was run "
+                            "on another account.")
 
     def _execute_legacy(
         self, planned: Sequence[PlannedCall], *, return_to: Optional[wire.ConnectorReturnTarget] = None, op: Optional[str] = None,
@@ -471,7 +566,7 @@ class ConnectorClient:
             )
         headers.update(connector_headers(self._call))
         headers["Content-Type"] = "application/json"
-        if urlsplit(url).path.endswith("/" + wire.CONNECTOR_EXECUTE_PATH):
+        if urlsplit(url).path.endswith(("/" + wire.CONNECTOR_EXECUTE_PATH, "/" + wire.CONNECTOR_EXECUTE_PINNED_PATH)):
             headers["x-hermes-file-delivery"] = "1"
         if idempotency_key:
             headers["x-idempotency-key"] = idempotency_key
@@ -594,6 +689,20 @@ def _error_dict(
     if request_id:
         error["request_id"] = str(request_id)
     return error
+
+
+def _pin_refusal(plan: PlannedCall, code: str, message: str, *, status: Optional[int] = None,
+                 request_id: Optional[str] = None) -> dict[str, Any]:
+    error: dict[str, Any] = {
+        "code": code, "message": message, "connector": plan.connector, "family": "product",
+        "hint": "Do not retry with another account or without the account. Tell the user; they can pick the "
+                "account again with @app:<app>/<account>.",
+    }
+    if status is not None:
+        error["status"] = status
+    if request_id:
+        error["request_id"] = str(request_id)
+    return {"data": None, "error": error}
 
 
 def _call_failure(payload: Any) -> Optional[wire.ConnectorExecuteFailure]:

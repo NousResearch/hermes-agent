@@ -20,6 +20,8 @@ Type `@` followed by a reference to inject content directly into your message. H
 | `@staged` | Inject `git diff --staged` (staged changes) |
 | `@git:5` | Inject last N commits with patches (max 10) |
 | `@url:https://example.com` | Fetch and inject web page content |
+| `@app:googledrive/work` | Use only this connected app account for the rest of the conversation |
+| `@app:googledrive/*` | Drop that choice; the app may use any connected account again |
 
 ## Usage Examples
 
@@ -50,6 +52,14 @@ In the interactive CLI, typing `@` triggers autocomplete:
 - `@` shows all reference types (`@diff`, `@staged`, `@file:`, `@folder:`, `@git:`, `@url:`)
 - `@file:` and `@folder:` trigger filesystem path completion with file size metadata
 - Bare `@` followed by partial text shows matching files and folders from the current directory
+
+## Choosing an App Account
+
+Account choices require a hosted connector service that supports pinned calls. If it does not, Hermes refuses the call rather than trying another account. A messaging gateway forwarding chat text through `GATEWAY_PROXY_URL` cannot enforce the choice on the remote agent. It refuses both new account selections and follow-ups in an already pinned conversation before forwarding the message. Use the agent directly for those conversations.
+
+When you have connected more than one account for the same hosted app, `@app:<app>/<account>` names the one to use. Hermes checks the name against your connected accounts (accounts the current profile has turned off are not offered), then holds every call to that app to that account: a call naming a different account is refused, and nothing falls back to your newest account. If the account is reconnected, renamed or removed after you chose it, the next call is refused and Hermes asks you to choose it again. In Desktop, typing `@app:` lists your named accounts; a pick made before a reconnect is refused when you send.
+
+The choice lasts for the whole conversation, including after Hermes compresses it or restarts, and ends only when you write `@app:<app>/*` or start a new conversation. Subagents the conversation delegates to are held to the same account, even when they run as another profile. It belongs to the profile you made it in: another profile's conversations never see or change it. A call to that app that is not tied to a conversation (so Hermes cannot tell which account you chose) is refused rather than sent under a default account while a conversation in that profile used the choice within the last day.
 
 ## Line Ranges
 

@@ -358,3 +358,32 @@ def test_completion_ignores_real_terminal_cwd(tmp_path, monkeypatch):
     )
 
 
+
+
+def test_app_accounts_for_a_draft_read_the_named_profile_and_never_fall_back(monkeypatch):
+    """A new-chat draft has no session: its ``@app:`` rows come from the profile it names, and a
+    profile that does not exist is an error, never the launch profile's accounts."""
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+    from tools.connectors import account_pin
+    from tools.connectors.gateway import client
+
+    work = get_default_hermes_root() / "profiles" / "work"
+    work.mkdir(parents=True)
+    homes = []
+
+    def accounts():
+        homes.append(get_hermes_home().resolve())
+        return [{"connector": "gmail", "alias": "work", "connectionId": "c1", "updatedAt": "t", "status": "ok"}]
+
+    monkeypatch.setattr(account_pin, "_default_accounts", accounts)
+    monkeypatch.setattr(client, "agent_off", lambda: set())
+
+    def call(profile):
+        return server.handle_request({"id": "1", "method": "complete.path",
+                                      "params": {"word": "@app:gm", "profile": profile}})
+
+    resp = call("work")
+    assert [it["display"] for it in resp["result"]["items"]] == ["@app:gmail/work"]
+    assert homes == [work.resolve()]
+    assert "error" in call("nobody-here")
+    assert homes == [work.resolve()]

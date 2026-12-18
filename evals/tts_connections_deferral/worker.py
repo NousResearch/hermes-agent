@@ -196,7 +196,7 @@ def describe_stub(names, **kw):
                                            for n in names if n in known}})
 
 
-def connector_call_stub(name, arguments, tool_call_id=None, turn_id=None, task_id=None):
+def connector_call_stub(name, arguments, tool_call_id=None, turn_id=None, task_id=None, session_id=None) -> str:
     from tools.connectors.gateway.errors import render_connection_required
     from tools.connectors.turn import CARD
     app = name.split("__")[1]
@@ -209,6 +209,8 @@ def connector_call_stub(name, arguments, tool_call_id=None, turn_id=None, task_i
         return json.dumps({"response": {"id": "msg_1", "status": "sent"}})
     return json.dumps({"response": {"results": []}})
 
+
+from unittest.mock import patch
 
 from tools import calls as call_path
 import tools.connectors as connectors_pkg
@@ -227,7 +229,9 @@ for name, handler in (("text_to_speech", tts_stub), ("manage_connections", conn_
 gateway_config.connectors_available = lambda: True
 # manage_connections runs inline in the agent loop (never through the registry handler).
 connectors_tool.manage_connections = connectors_pkg.manage_connections = conn_stub  # ty: ignore[invalid-assignment]
-connectors_dispatch.dispatch_connector_call = connectors_pkg.dispatch_connector_call = connector_call_stub
+# Keep both the lazy package export and the implementation offline for this worker's lifetime.
+for module in (connectors_dispatch, connectors_pkg):
+    patch.object(module, "dispatch_connector_call", connector_call_stub).start()
 connectors_bridge.connector_search_hits = connectors_pkg.connector_search_hits = search_stub
 connectors_bridge.connector_describe = connectors_pkg.connector_describe = describe_stub
 

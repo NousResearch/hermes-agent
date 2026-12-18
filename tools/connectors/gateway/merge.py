@@ -34,6 +34,9 @@ class PlannedCall:
     connector: str
     tool: str
     arguments: dict[str, Any]
+    # The account the user chose for this app (``account_pin.AppPin``): the call goes only to the
+    # pinned execute route and runs only on that account. ``None`` keeps the ordinary route.
+    pin: Optional[Any] = None
 
 
 @dataclass(frozen=True)

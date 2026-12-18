@@ -13,7 +13,7 @@ import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Awaitable, Callable, Sequence
+from typing import Any, Awaitable, Callable, Sequence
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
@@ -33,7 +33,7 @@ from hermes_platform.resolver.git import inspect_git
 
 # --------------------------------------------------------------------------- Plugin context-reference
 # provider API (Issue #26193) ---------------------------------------------------------------------------
-BUILTIN_PREFIXES = frozenset({"diff", "staged", "file", "folder", "git", "url"})
+BUILTIN_PREFIXES = frozenset({"diff", "staged", "file", "folder", "git", "url", "app"})
 
 _context_reference_providers: dict[str, ContextReferenceProvider] = {}
 _context_reference_owners: dict[str, object] = {}  # prefix -> owner given at registration (None: none given)
@@ -108,7 +108,7 @@ def get_context_reference_providers() -> dict[str, ContextReferenceProvider]:
 
 _QUOTED_REFERENCE_VALUE = r'(?:`[^`\n]+`|"[^"\n]+"|\'[^\'\n]+\')'
 REFERENCE_PATTERN = re.compile(
-    rf"(?<![\w/])@(?:(?P<simple>diff|staged)\b|(?P<kind>file|folder|git|url):(?P<value>{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|\S+))"
+    rf"(?<![\w/])@(?:(?P<simple>diff|staged)\b|(?P<kind>file|folder|git|url|app):(?P<value>{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|\S+))"
 )
 # Plugin fallback: any @<word>:<value> the built-in regex did not claim.
 _PLUGIN_REFERENCE_PATTERN = re.compile(
@@ -170,6 +170,8 @@ class ContextReferenceResult:
     injected_tokens: int = 0
     expanded: bool = False
     blocked: bool = False
+    # The turn's ``@app:`` choices (``account_pin.PinProposal``); set only on an accepted expansion.
+    app_pins: Any = None
 
 
 UrlFetcher = Callable[[str], str | Awaitable[str]] | None
@@ -272,11 +274,12 @@ def parse_context_references(message: str, *, plugins: bool = True) -> list[Cont
 
 def preprocess_context_references(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
-    allowed_root: str | Path | None = None,
+    allowed_root: str | Path | None = None, session_id: str | None = None, commit_app_pins: bool = True,
 ) -> ContextReferenceResult:
     """Sync wrapper; safe both without a loop (CLI) and inside a running loop (gateway)."""
     coro = preprocess_context_references_async(
-        message, cwd=cwd, context_length=context_length, url_fetcher=url_fetcher, allowed_root=allowed_root
+        message, cwd=cwd, context_length=context_length, url_fetcher=url_fetcher, allowed_root=allowed_root,
+        session_id=session_id, commit_app_pins=commit_app_pins,
     )
     try:
         asyncio.get_running_loop()
@@ -293,8 +296,12 @@ def preprocess_context_references(
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
     allowed_root: str | Path | None = None, plugins: bool = True, own_home: str | Path | None = None,
+    session_id: str | None = None, commit_app_pins: bool = True,
 ) -> ContextReferenceResult:
-    """``own_home``: the turn is confined to this profile home; another profile's files are refused."""
+    """``own_home``: the turn is confined to this profile home; another profile's files are refused.
+    ``session_id``: the session an ``@app:`` account pin binds to (default: the bound session).
+    ``@app:`` pins and unpins apply only when the expansion is not refused; ``commit_app_pins=False``
+    leaves them on ``result.app_pins`` for a caller that accepts the turn later to commit."""
     refs = parse_context_references(message, plugins=plugins)
     if not refs:
         return ContextReferenceResult(message=message, original_message=message)
@@ -302,6 +309,12 @@ async def preprocess_context_references_async(
     if refusal := host_feature_refusal("context_references", "@-references"):
         return ContextReferenceResult(message=message, original_message=message, references=refs,
                                       warnings=[refusal], blocked=True)
+    app_refs = [ref for ref in refs if ref.kind == "app"]
+    app_blocks, app_pins, app_refusal = _propose_app_references(app_refs, session_id)
+    if app_refusal:
+        return ContextReferenceResult(message=message, original_message=message, references=refs,
+                                      warnings=[app_refusal], blocked=True)
+    refs_to_expand = [ref for ref in refs if ref.kind != "app"]
     cwd_path = Path(cwd).expanduser().resolve()
     # Default root = cwd so @ references cannot escape the workspace unless a caller widens it.
     allowed_root_path = Path(allowed_root).expanduser().resolve() if allowed_root is not None else cwd_path
@@ -313,15 +326,15 @@ async def preprocess_context_references_async(
     tasks = (
         _expand_reference(ref, cwd_path, url_fetcher=url_fetcher, allowed_root=allowed_root_path,
                           max_inline_tokens=hard_limit, own_home=own_home)
-        for ref in refs[:_MAX_EXPANDED_REFERENCES]
+        for ref in refs_to_expand[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)
     warnings = [warning for warning, _ in expanded if warning]
     warnings.extend(
         f"{ref.raw}: not expanded (maximum {_MAX_EXPANDED_REFERENCES} @-references per message)"
-        for ref in refs[_MAX_EXPANDED_REFERENCES:]
+        for ref in refs_to_expand[_MAX_EXPANDED_REFERENCES:]
     )
-    blocks = [block for _, block in expanded if block]
+    blocks = app_blocks + [block for _, block in expanded if block]
     injected_tokens = sum(estimate_tokens_rough(block) for block in blocks)
     result = ContextReferenceResult(
         message=message, original_message=message, references=refs, warnings=warnings, injected_tokens=injected_tokens
@@ -344,7 +357,32 @@ async def preprocess_context_references_async(
         final = f"{final}\n\n--- Attached Context ---\n\n" + "\n\n".join(blocks)
     result.message = final.strip()
     result.expanded = bool(blocks or warnings)
+    result.app_pins = app_pins
+    if commit_app_pins:
+        from tools.connectors import account_pin
+        account_pin.commit(app_pins)
     return result
+
+
+def _propose_app_references(refs: list[ContextReference], session_id: str | None) -> tuple[list[str], Any, str | None]:
+    """Resolve the turn's ``@app:`` choices without applying them: ``(blocks, proposal, None)`` or
+    ``([], None, refusal)``. Any refusal (a conflicting pair included) refuses the whole turn, so it never
+    runs against an account the user did not confirm; the caller commits the proposal once the turn is accepted."""
+    if not refs:
+        return [], None, None
+    from tools.connectors import account_pin
+    sid = session_id or account_pin.current_session_id()
+    if not sid:
+        return [], None, f"{refs[0].raw}: an app account can only be chosen inside a conversation"
+    proposal, refusal = account_pin.propose(sid, [ref.target for ref in refs])
+    if proposal is None:
+        return [], None, refusal
+    blocks = [f"🔗 @app:{slug}/*\nThe user cleared the {slug} account choice; {slug} tools may use any "
+              "connected account again." for slug in proposal.unpins]
+    blocks += [f"🔗 @app:{pin.slug}/{pin.alias}\nThe user chose the {pin.slug} account '{pin.alias}'. "
+               f"Calls to {pin.slug} tools run under this account only; any other account is refused."
+               for pin in proposal.pins]
+    return blocks, proposal, None
 
 
 # Git-backed reference kinds -> f(ref) -> git argv (the label is "git " + argv).

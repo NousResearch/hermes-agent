@@ -65,3 +65,31 @@ async def test_complete_path_refuses_a_session_it_does_not_serve(rpc):
     call, _ = rpc
     reply = await call({'word': '@file:', 'session_id': 'other'})
     assert reply['error']['data']['reason'] == 'not_found'
+
+
+@pytest.mark.asyncio
+async def test_app_accounts_complete_for_a_draft_under_its_own_profile_only(rpc, monkeypatch):
+    """A new-chat draft has no session yet: ``@app:`` still lists the accounts of the connection's own
+    profile (read under that profile's home, whatever the terminal backend), and a profile this
+    authority does not serve is refused, never answered with this profile's accounts."""
+    from hermes_constants import get_hermes_home
+    from tools.connectors import account_pin
+    from tools.connectors.gateway import client
+    call, backend = rpc
+    backend['TERMINAL_ENV'] = 'ssh'
+    homes = []
+
+    def accounts():
+        homes.append(str(get_hermes_home()))
+        return [{'connector': 'gmail', 'alias': 'work', 'connectionId': 'c1', 'updatedAt': 't', 'status': 'ok'}]
+
+    monkeypatch.setattr(account_pin, '_default_accounts', accounts)
+    monkeypatch.setattr(client, 'agent_off', lambda: set())
+    for params in ({'word': '@app:gm'}, {'word': '@app:gm', 'session_id': 's'}):
+        reply = await call(params)
+        assert 'error' not in reply, reply
+        assert [item['display'] for item in reply['result']['items']] == ['@app:gmail/work']
+    assert len(set(homes)) == 1 and homes[0].endswith('home'), homes
+    reply = await call({'word': '@app:gm', 'profile': 'someone-else'})
+    assert reply['error']['data']['reason'] == 'profile_mismatch'
+    assert len(homes) == 2

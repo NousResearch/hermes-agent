@@ -784,11 +784,14 @@ def _run_agent_tool_execution_middleware(
     )
 
     trace = middleware_trace if middleware_trace is not None else []
+    from tools.connectors.account_pin import pin_tool_args  # health: allow PLC0415 -- connectors stay lazy
+    # Relay, middleware and approval prompts see the account the user pinned with @app: (or its refusal).
+    function_args, pin_refusal = pin_tool_args(function_name, function_args, str(getattr(agent, "session_id", "") or ""))
     state = _ManagedToolResult(result=None, args=function_args, middleware_trace=trace, blocked=False, dispatched=False)
     from tools.context import hosted_tool_refusal
-    if hosted_tool_refusal(function_name) is not None:
-        # Refused in a hosted scope before Relay and every request/execution middleware: no
-        # host-side callback sees, rewrites or acts on a call that will not run.
+    if pin_refusal is not None or hosted_tool_refusal(function_name) is not None:
+        # Refused in a hosted scope (or off the user's @app: account) before Relay and every
+        # request/execution middleware: no host-side callback sees, rewrites or acts on a call that will not run.
         state.dispatched = True
         state.result = _dispatch_authorized_once(
             agent, state, _ToolCallRef(function_name, function_args, effective_task_id, tool_call_id, trace),

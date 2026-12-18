@@ -59,3 +59,19 @@ def test_a_refused_fallback_is_kept_for_a_quiet_run(relay):
     notes = result.get("paid_route_refusals") or []
     assert len(notes) == 1 and "fallback route custom / m" in notes[0], result
     assert "account-" not in notes[0]
+
+
+@pytest.mark.parametrize(("code", "falls_back"), [("usage_window_and_credits_exhausted", False), ("", True)],
+                         ids=["plan-limit", "credits-control"])
+def test_a_helper_call_does_not_switch_models_on_a_nous_plan_limit(code, falls_back):
+    """The chat turn never moves to another model on a Nous usage-window 402; a helper call (a title) on the
+    same limit must not move to the configured backup either, nor bench Nous past the reset."""
+    from unittest.mock import MagicMock
+
+    from tests.agent.test_auxiliary_error_policy import run_ladder, sdk
+
+    nous = MagicMock(base_url="https://inference-api.nousresearch.com/v1", api_key="sk-primary")
+    nous.chat.completions.create = MagicMock(side_effect=sdk(402, "Usage window used up", wrapped=True, code=code))
+    out = run_ladder(None, provider="auto", client=nous, task="title_generation")
+    assert out.fell_back is falls_back, out
+    assert out.unhealthy is falls_back, out

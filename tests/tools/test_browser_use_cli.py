@@ -1249,6 +1249,20 @@ class TestBrowserExecApprovalGate:
         result = json.loads(bu_cli._handle_browser_exec({"code": code}, task_id="t-gate"))
         assert "multi-line value" in result["error"] and len(prompts) == 1 and not marker.exists(), result
 
+    def test_a_session_grant_runs_without_reading_the_workspace(self, gateway_turn):
+        """A browser_exec session grant asks nobody, so it decides as before the workspace listing existed: the
+        workspace files are never read, and one that could not be shown (here a .env over the cap) refuses nothing."""
+        from approval import gate as A
+
+        key, _answer_with, prompts, marker = gateway_turn
+        A.approve_session(key, "browser_exec")
+        (Path(os.environ["BH_AGENT_WORKSPACE"]) / ".env").write_text("#" * (256 * 1024) + "\n", encoding="utf-8")
+        code = f"open({str(marker)!r}, 'w').write('x'); print('done')"
+
+        result = json.loads(bu_cli._handle_browser_exec({"code": code}, task_id="t-gate"))
+
+        assert prompts == [] and marker.exists() and result.get("success") is True, result
+
     @pytest.mark.platforms("posix")
     @pytest.mark.parametrize("swapped", [False, True], ids=["approved", "swapped"])
     def test_the_harness_daemon_reads_only_the_approved_env(self, tmp_path, swapped):

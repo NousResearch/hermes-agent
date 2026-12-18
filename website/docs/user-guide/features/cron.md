@@ -50,6 +50,14 @@ This withholds the instruction to propose jobs, starting with the next session. 
 
 It also stops new suggested automations (`/suggestions`) from being added on their own, for example when an installed skill offers a schedule or a plugin proposes one. The setting is read from the profile the suggestion would be saved to, at the moment it is saved, so an offer that started under another profile is not added after you switch. A value Hermes cannot read as on or off (`proactive: maybe`) counts as off until you fix it. `/suggestions catalog` still adds the starters you asked for, and pending suggestions stay listed.
 
+To stop what Hermes volunteers for a while without changing that setting, run `/suggestions pause` (CLI or any chat). For the current profile only:
+
+- new suggestions nobody asked for are not added, and pending ones are withdrawn, so an old offer can no longer be accepted;
+- jobs the model thinks of on its own are refused without a card, including ones it proposed earlier in the same reply whose card had not appeared yet;
+- a job your own message asks for ("remind me…", "every morning…") still gets its card, `/suggestions catalog` still works, your scheduled jobs keep running and other profiles are unaffected.
+
+`/suggestions` shows that the pause is on, and `/suggestions resume` lifts it (withdrawn suggestions can be offered again). The pause is not written to `config.yaml`. It cannot hold sources that do not offer through suggestions or schedule cards: plugins and MCP servers that message you on their own, jobs that already exist (pause those with `/cron pause`), and the background memory and skill review.
+
 :::tip
 **Which model does a cron job run on?** Resolution at fire time is: per-job pin → `cron.model` in `config.yaml` → the main agent model from `hermes model`.
 
